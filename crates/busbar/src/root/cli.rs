@@ -785,6 +785,24 @@ pub(crate) async fn validate_config_command() -> i32 {
         config_path.display(),
         providers_path.display(),
     );
+    // R1-CHECK-ENDPOINTS points 1 and 4 (INTERFACE-MOVE row 17): per instance, which endpoint setting grants
+    // private reach to which host, and what was left to the open.
+    for note in busbar_plugin_loader::instance::operator_hosts::take_reach_notes() {
+        use busbar_plugin_loader::instance::operator_hosts::Reach;
+        let host = match &note.reach {
+            Reach::Host(host) => Some(&**host),
+            Reach::NotJudged => None,
+        };
+        println!(
+            "  {}",
+            config_validate::private_reach::private_reach_line(
+                &note.instance,
+                &note.module,
+                &note.setting,
+                host
+            )
+        );
+    }
     if loaded.deploy.plugins.enabled {
         println!(
             "  plugins:   enabled — {} validated, {} skipped (untrusted) in '{}'",

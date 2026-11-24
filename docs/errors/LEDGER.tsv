@@ -345,3 +345,4 @@ BUSBAR-7123	push-held-over-bound	1.6.0
 BUSBAR-7124	push-target-not-standing	1.6.0
 BUSBAR-7125	push-target-refused	1.6.0
 BUSBAR-3180	config-store-not-atomic	1.6.0
+BUSBAR-3164	config-private-reach-unnamed	1.6.0

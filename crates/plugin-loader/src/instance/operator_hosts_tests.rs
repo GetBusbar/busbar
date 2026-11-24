@@ -1,12 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! OPERATOR-INFRASTRUCTURE R1 at the loader seam: a private-reach CHECK endpoint is admitted only when the
-//! instance's operator-written settings name its host (and its port, when stated).
+//! OPERATOR-INFRASTRUCTURE R1 at the loader seam, over the declared endpoint positions (INTERFACE-MOVE row 17): a
+//! private-reach CHECK endpoint is admitted only when a value the operator wrote at one of the image's `fetch`
+//! D_ENDPOINT_PATH positions names its host and port. A value anywhere else grants nothing; a `browser-redirect`
+//! position grants nothing; a value at a `fetch` position with no port is refused with the remedy. The refusal is
+//! BUSBAR-3164, never names the host, and is audited once per instance per window. The describe item itself is
+//! judged at admission (`decode_described`).
 
-use super::operator_hosts::judge_operator_hosts;
+use super::operator_hosts::{
+    audit_due, judge_operator_hosts, settled_unwritten_host, AUDIT_WINDOW,
+};
 use super::*;
 use busbar_plugin_abi::need::need_flag::TLS_REQUIRED;
+use busbar_plugin_abi::records::{
+    endpoint_purpose, EndpointPathRec, MaskRec, Records, Reply, Writer,
+};
+use busbar_ports::codec::endpoint_paths::{EndpointPath, Purpose};
 
 const NAME: &str = "secret.corp";
 const MODULE: &str = "acme";
@@ -23,17 +33,53 @@ fn tcp(class: u32, dest: &str) -> DeclaredEndpoint {
     ep(op::OPEN, class, dest)
 }
 
-fn judge(config: &str, opaque: &[&str], declared: &[DeclaredEndpoint]) -> Result<(), OpenError> {
-    judge_operator_hosts(NAME, MODULE, config.as_bytes(), opaque, &[], declared)
+fn path(purpose: Purpose, pointer: &str) -> EndpointPath {
+    EndpointPath {
+        purpose,
+        pointer: pointer.into(),
+        tokens: pointer
+            .strip_prefix('/')
+            .expect("a test pointer")
+            .split('/')
+            .map(Into::into)
+            .collect(),
+    }
 }
 
-/// The refusal text; an admission or another error fails the test. The host is never in it.
+/// The `fetch` positions `pointers`.
+fn fetch(pointers: &[&str]) -> Vec<EndpointPath> {
+    pointers.iter().map(|p| path(Purpose::Fetch, p)).collect()
+}
+
+/// Judged with `fetch` positions at the usual setting names of these tests.
+fn judge(config: &str, declared: &[DeclaredEndpoint]) -> Result<(), OpenError> {
+    let paths = fetch(&[
+        "/host",
+        "/addr",
+        "/url",
+        "/dsn",
+        "/address",
+        "/connection/host",
+    ]);
+    judge_operator_hosts(NAME, MODULE, config.as_bytes(), &paths, &[], declared)
+}
+
+fn judge_at(
+    config: &str,
+    paths: &[EndpointPath],
+    secret: &[&str],
+    declared: &[DeclaredEndpoint],
+) -> Result<(), OpenError> {
+    judge_operator_hosts(NAME, MODULE, config.as_bytes(), paths, secret, declared)
+}
+
+/// The refusal text; an admission or another error fails the test. The host is never in it; the code is.
 fn refusal_text(r: Result<(), OpenError>, host: &str) -> String {
     match r {
         Err(OpenError::Config { code, text, .. }) => {
             assert_eq!(code, refused::R_CONFIG, "{text}");
             assert!(
-                text.starts_with("secret.corp (module acme) declares"),
+                text.starts_with("BUSBAR-3164: secret.corp (module acme) declares"),
                 "{text}"
             );
             assert!(
@@ -47,25 +93,116 @@ fn refusal_text(r: Result<(), OpenError>, host: &str) -> String {
     }
 }
 
+/// R1-CHECK-ENDPOINTS point 1 and INTERFACE-MOVE row 17 (designer 2: "a value outside a declared path grants
+/// nothing"): the two examples of the review, and a host:port, all outside the declared positions.
+#[test]
+fn a_value_outside_a_declared_endpoint_path_grants_nothing() {
+    let paths = fetch(&["/url"]);
+    refusal_text(
+        judge_at(
+            r#"{"url":"https://api.example:443","dialect":"mysql:3306"}"#,
+            &paths,
+            &[],
+            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "mysql:3306")],
+        ),
+        "mysql",
+    );
+    refusal_text(
+        judge_at(
+            r#"{"alert_email":"ops@corp.example","note":"corp.example:25"}"#,
+            &paths,
+            &[],
+            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "corp.example:25")],
+        ),
+        "corp.example",
+    );
+    // The same value AT the declared position names it.
+    assert!(judge_at(
+        r#"{"url":"corp.example:25"}"#,
+        &paths,
+        &[],
+        &[tcp(egress::OPERATOR_INFRASTRUCTURE, "corp.example:25")],
+    )
+    .is_ok());
+    // An image that declares no endpoint position lets no value name a private-reach host.
+    refusal_text(
+        judge_at(
+            r#"{"url":"db.internal:5432"}"#,
+            &[],
+            &[],
+            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
+        ),
+        "db.internal",
+    );
+}
+
+/// Row 13 folded into row 17: a `browser-redirect` position names the origin a browser login is sent to; it
+/// grants no reach.
+#[test]
+fn a_browser_redirect_position_grants_no_reach() {
+    let paths = [path(Purpose::BrowserRedirect, "/authorize_base")];
+    refusal_text(
+        judge_at(
+            r#"{"authorize_base":"https://idp.internal:443"}"#,
+            &paths,
+            &[],
+            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "idp.internal:443")],
+        ),
+        "idp.internal",
+    );
+}
+
+#[test]
+fn a_wildcard_position_names_every_member_and_element() {
+    let paths = fetch(&["/nodes/*/addr", "/pools/*"]);
+    let declared = [
+        tcp(egress::OPERATOR_INFRASTRUCTURE, "a.internal:6379"),
+        tcp(egress::OPERATOR_INFRASTRUCTURE, "b.internal:6379"),
+        tcp(egress::OPERATOR_INFRASTRUCTURE, "c.internal:6379"),
+    ];
+    assert!(judge_at(
+        r#"{"nodes":[{"addr":"a.internal:6379"},{"addr":"b.internal:6379"}],"pools":{"x":"c.internal:6379"}}"#,
+        &paths,
+        &[],
+        &declared,
+    )
+    .is_ok());
+    // A deeper or shallower position than the pattern names nothing.
+    refusal_text(
+        judge_at(
+            r#"{"nodes":[{"addr":{"x":"a.internal:6379"}}],"pools":{"x":"b.internal:6379","y":"c.internal:6379"}}"#,
+            &paths,
+            &[],
+            &declared,
+        ),
+        "a.internal",
+    );
+}
+
 #[test]
 fn an_operator_endpoint_whose_host_the_settings_do_not_name_is_refused() {
     let text = refusal_text(
         judge(
-            r#"{"host":"db.internal"}"#,
-            &[],
+            r#"{"host":"db.internal:5432"}"#,
             &[tcp(egress::OPERATOR_INFRASTRUCTURE, "10.0.0.9:5432")],
         ),
         "10.0.0.9",
     );
-    assert!(text.contains("settings"), "the text names the rule: {text}");
+    assert!(
+        text.contains("endpoint setting"),
+        "the text names the rule: {text}"
+    );
+    assert!(
+        text.contains("https://getbusbar.com/docs/1.6/errors/BUSBAR-3164"),
+        "{text}"
+    );
 }
 
 #[test]
 fn a_loopback_class_endpoint_is_held_to_the_same_rule() {
     refusal_text(
         judge(
-            r#"{"host":"db.internal"}"#,
-            &[],
+            r#"{"host":"db.internal:5432"}"#,
             &[tcp(egress::LOOPBACK_ALLOWED, "127.0.0.1:6379")],
         ),
         "127.0.0.1",
@@ -76,18 +213,42 @@ fn a_loopback_class_endpoint_is_held_to_the_same_rule() {
 fn host_and_port_as_written_are_admitted() {
     assert!(judge(
         r#"{"addr":"db.internal:5432"}"#,
-        &[],
         &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
+    )
+    .is_ok());
+    assert!(judge(
+        r#"{"connection":{"host":"10.0.0.9:5432"}}"#,
+        &[tcp(egress::OPERATOR_INFRASTRUCTURE, "10.0.0.9:5432")],
     )
     .is_ok());
 }
 
+/// R1-CHECK-ENDPOINTS point 2: once the positions are declared, a value at a `fetch` position with no port is
+/// refused at check with the remedy, naming the setting, never the host. A bare word, a DNS name, an IP literal
+/// and a URL whose scheme has no default port all state no port.
 #[test]
-fn an_ip_literal_written_without_a_port_admits_any_port() {
+fn a_declared_endpoint_setting_without_a_port_is_refused_with_the_remedy() {
+    for (written, host) in [
+        (r#"{"host":"mysql"}"#, "mysql"),
+        (r#"{"host":"db.internal"}"#, "db.internal"),
+        (r#"{"host":"10.0.0.9"}"#, "10.0.0.9"),
+        (r#"{"host":"[fd00::9]"}"#, "fd00"),
+        (r#"{"address":"acme://db.internal"}"#, "db.internal"),
+    ] {
+        let text = refusal_text(
+            judge(
+                written,
+                &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
+            ),
+            host,
+        );
+        assert!(text.contains("without a port"), "{written}: {text}");
+        assert!(text.contains("host:port"), "{written}: the remedy: {text}");
+    }
+    // An instance with no private-reach endpoint is not judged here at all.
     assert!(judge(
-        r#"{"connection":{"host":"10.0.0.9"}}"#,
-        &[],
-        &[tcp(egress::OPERATOR_INFRASTRUCTURE, "10.0.0.9:5432")],
+        r#"{"host":"db.internal"}"#,
+        &[tcp(egress::DEFAULT, "db.internal:5432")]
     )
     .is_ok());
 }
@@ -97,7 +258,6 @@ fn a_port_the_settings_state_must_match() {
     refusal_text(
         judge(
             r#"{"addr":"db.internal:5432"}"#,
-            &[],
             &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5433")],
         ),
         "db.internal",
@@ -105,77 +265,56 @@ fn a_port_the_settings_state_must_match() {
 }
 
 #[test]
-fn a_host_at_a_secret_position_does_not_count() {
+fn a_plain_value_at_a_secret_position_does_not_count() {
     refusal_text(
-        judge(
-            r#"{"password":{"env":"db.internal"},"note":"x"}"#,
-            &["/password"],
-            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
-        ),
-        "db.internal",
-    );
-    refusal_text(
-        judge(
-            r#"{"creds":[{"token":"db.internal:5432"}]}"#,
-            &["/creds/*/token"],
-            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
-        ),
-        "db.internal",
-    );
-}
-
-#[test]
-fn a_reference_at_a_ref_position_does_not_count_but_a_plain_value_does() {
-    let declared = [tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")];
-    refusal_text(
-        judge_operator_hosts(
-            NAME,
-            MODULE,
-            br#"{"url":{"env":"db.internal"}}"#,
-            &[],
+        judge_at(
+            r#"{"url":"db.internal:5432"}"#,
+            &fetch(&["/url"]),
             &["/url"],
-            &declared,
+            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
         ),
         "db.internal",
     );
-    assert!(judge_operator_hosts(
-        NAME,
-        MODULE,
-        br#"{"url":"https://db.internal:5432"}"#,
-        &[],
-        &["/url"],
-        &declared,
-    )
-    .is_ok());
+    // A reference's own text never counts.
+    refusal_text(
+        judge(
+            r#"{"url":{"env":"db.internal:5432"}}"#,
+            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
+        ),
+        "db.internal",
+    );
 }
 
 #[test]
-fn a_url_setting_counts_by_its_host_and_its_stated_port() {
+fn a_url_setting_counts_by_its_host_and_its_stated_or_default_port() {
     let declared = [tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")];
     assert!(judge(
         r#"{"dsn":"postgres://user@DB.Internal:5432/app"}"#,
-        &[],
         &declared
     )
     .is_ok());
-    assert!(judge(r#"{"dsn":"postgres://db.internal/app"}"#, &[], &declared).is_ok());
+    assert!(judge(r#"{"dsn":"postgres://db.internal/app"}"#, &declared).is_ok());
     refusal_text(
-        judge(
-            r#"{"dsn":"postgres://db.internal:6543/app"}"#,
-            &[],
-            &declared,
-        ),
+        judge(r#"{"dsn":"postgres://db.internal:6543/app"}"#, &declared),
         "db.internal",
     );
-    let fetch = [ep(
+    let fetch_ep = [ep(
         op::FETCH,
         egress::OPERATOR_INFRASTRUCTURE,
         "https://vault.internal/v1/secret",
     )];
-    assert!(judge(r#"{"address":"https://vault.internal"}"#, &[], &fetch).is_ok());
-    assert!(judge(r#"{"address":"https://vault.internal:443/"}"#, &[], &fetch).is_ok());
+    assert!(judge(r#"{"address":"https://vault.internal"}"#, &fetch_ep).is_ok());
+    assert!(judge(r#"{"address":"https://vault.internal:443/"}"#, &fetch_ep).is_ok());
     refusal_text(
-        judge(r#"{"address":"https://vault.internal:8200"}"#, &[], &fetch),
+        judge(r#"{"address":"https://vault.internal:8200"}"#, &fetch_ep),
+        "vault.internal",
+    );
+    // A URL with no port states its scheme's default, never "any port".
+    refusal_text(
+        judge(
+            r#"{"address":"https://vault.internal"}"#,
+            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "vault.internal:22")],
+        ),
         "vault.internal",
     );
 }
@@ -184,20 +323,12 @@ fn a_url_setting_counts_by_its_host_and_its_stated_port() {
 fn dns_names_match_case_insensitively_and_ip_literals_exactly() {
     assert!(judge(
         r#"{"host":"DB.INTERNAL.:5432"}"#,
-        &[],
         &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
-    )
-    .is_ok());
-    assert!(judge(
-        r#"{"host":"10.0.0.9"}"#,
-        &[],
-        &[tcp(egress::OPERATOR_INFRASTRUCTURE, "10.0.0.9:5432")],
     )
     .is_ok());
     refusal_text(
         judge(
-            r#"{"host":"10.0.0.90"}"#,
-            &[],
+            r#"{"host":"10.0.0.90:5432"}"#,
             &[tcp(egress::OPERATOR_INFRASTRUCTURE, "10.0.0.9:5432")],
         ),
         "10.0.0.9:",
@@ -205,7 +336,6 @@ fn dns_names_match_case_insensitively_and_ip_literals_exactly() {
     refusal_text(
         judge(
             r#"{"host":"db.internal.example:5432"}"#,
-            &[],
             &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
         ),
         "db.internal:",
@@ -216,25 +346,19 @@ fn dns_names_match_case_insensitively_and_ip_literals_exactly() {
 fn ipv6_bracket_forms_are_normalised() {
     let declared = [tcp(egress::OPERATOR_INFRASTRUCTURE, "[fd00::9]:5432")];
     for written in [
-        r#"{"host":"fd00::9"}"#,
-        r#"{"host":"[fd00::9]"}"#,
         r#"{"host":"[FD00:0::9]:5432"}"#,
         r#"{"url":"https://[fd00::9]:5432/x"}"#,
     ] {
-        assert!(judge(written, &[], &declared).is_ok(), "{written}");
+        assert!(judge(written, &declared).is_ok(), "{written}");
     }
-    refusal_text(
-        judge(r#"{"host":"[fd00::9]:5433"}"#, &[], &declared),
-        "fd00",
-    );
+    refusal_text(judge(r#"{"host":"[fd00::9]:5433"}"#, &declared), "fd00");
 }
 
 #[test]
 fn every_private_reach_endpoint_must_be_named() {
     refusal_text(
         judge(
-            r#"{"primary":"db.internal:5432"}"#,
-            &[],
+            r#"{"host":"db.internal:5432"}"#,
             &[
                 tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432"),
                 tcp(egress::OPERATOR_INFRASTRUCTURE, "replica.internal:5432"),
@@ -247,11 +371,10 @@ fn every_private_reach_endpoint_must_be_named() {
 #[test]
 fn other_classes_and_unix_sockets_are_not_judged_here() {
     for class in [egress::DEFAULT, egress::PROVIDER, egress::OPEN_WEB] {
-        assert!(judge("{}", &[], &[tcp(class, "10.0.0.9:5432")]).is_ok());
+        assert!(judge("{}", &[tcp(class, "10.0.0.9:5432")]).is_ok());
     }
     assert!(judge(
         "{}",
-        &[],
         &[DeclaredEndpoint {
             op: op::OPEN,
             flags: egress::OPERATOR_INFRASTRUCTURE << 16,
@@ -265,82 +388,170 @@ fn other_classes_and_unix_sockets_are_not_judged_here() {
 fn a_number_is_not_a_host() {
     refusal_text(
         judge(
-            r#"{"port":5432,"retries":10}"#,
-            &[],
+            r#"{"host":5432,"addr":10}"#,
             &[tcp(egress::OPERATOR_INFRASTRUCTURE, "10.0.0.9:5432")],
         ),
         "10.0.0.9",
     );
 }
 
-/// R1-CHECK-ENDPOINTS point 1: "a host the operator wrote" is not "any string in the settings". Until the
-/// declared endpoint paths exist, a value counts only as an absolute URL, a `host:port` or an IP literal: a bare
-/// word (`"dialect":"mysql"`) and an address with `@` and no scheme (`"alert_email":"ops@corp.example"`) name
-/// nothing, and neither does a DNS name written with no port.
-#[test]
-fn a_bare_word_or_an_address_without_a_scheme_names_no_host() {
-    refusal_text(
-        judge(
-            r#"{"dialect":"mysql"}"#,
-            &[],
-            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "mysql:3306")],
-        ),
-        "mysql",
-    );
-    refusal_text(
-        judge(
-            r#"{"alert_email":"ops@corp.example"}"#,
-            &[],
-            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "corp.example:25")],
-        ),
-        "corp.example",
-    );
-    refusal_text(
-        judge(
-            r#"{"host":"db.internal"}"#,
-            &[],
-            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
-        ),
-        "db.internal",
-    );
-}
-
-/// R1-CHECK-ENDPOINTS point 2: a URL with no explicit port states its scheme's default port, never "any port";
-/// a scheme with no known default states no port, so it names nothing.
-#[test]
-fn a_url_without_a_port_states_its_scheme_default_port_only() {
-    refusal_text(
-        judge(
-            r#"{"address":"https://vault.internal"}"#,
-            &[],
-            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "vault.internal:22")],
-        ),
-        "vault.internal",
-    );
-    assert!(judge(
-        r#"{"address":"https://vault.internal"}"#,
-        &[],
-        &[tcp(egress::OPERATOR_INFRASTRUCTURE, "vault.internal:443")],
-    )
-    .is_ok());
-    refusal_text(
-        judge(
-            r#"{"address":"acme://db.internal"}"#,
-            &[],
-            &[tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal:5432")],
-        ),
-        "db.internal",
-    );
-}
-
-/// R1-CHECK-ENDPOINTS point 8: one trailing dot is stripped once on each side. `db.internal..` is dialled as
-/// `db.internal.` (the freeze strips one), so `db.internal:5432` does not name it and `db.internal..:5432` does.
+/// R1-CHECK-ENDPOINTS point 8: one trailing dot is stripped once on each side.
 #[test]
 fn a_trailing_dot_is_stripped_once_on_both_sides() {
     let declared = [tcp(egress::OPERATOR_INFRASTRUCTURE, "db.internal..:5432")];
     refusal_text(
-        judge(r#"{"addr":"db.internal:5432"}"#, &[], &declared),
+        judge(r#"{"addr":"db.internal:5432"}"#, &declared),
         "db.internal",
     );
-    assert!(judge(r#"{"addr":"db.internal..:5432"}"#, &[], &declared).is_ok());
+    assert!(judge(r#"{"addr":"db.internal..:5432"}"#, &declared).is_ok());
+}
+
+/// R1-CHECK-ENDPOINTS point 7: one audit per instance per window; another instance is its own window.
+#[test]
+fn a_private_reach_refusal_is_audited_once_per_instance_per_window() {
+    let mut audited = Vec::new();
+    let t0 = std::time::Instant::now();
+    assert!(audit_due(&mut audited, "store.a", t0));
+    assert!(!audit_due(&mut audited, "store.a", t0 + AUDIT_WINDOW / 2));
+    assert!(audit_due(&mut audited, "store.b", t0 + AUDIT_WINDOW / 2));
+    assert!(audit_due(&mut audited, "store.a", t0 + AUDIT_WINDOW));
+}
+
+/// R1-CHECK-ENDPOINTS 3a in the row-17 form (one reading, `fetch_values`, used by the CHECK judgement and by
+/// settle): a settled write-back may not make an authority count under a declared `fetch` position unless the
+/// operator's own bag names that host and port at one. Moving a value is allowed; joining a bare host with a
+/// port, a new port or a new host is refused.
+#[test]
+fn a_settled_bag_may_not_name_a_host_the_operator_never_wrote_at_an_endpoint_position() {
+    let paths = fetch(&["/url", "/host", "/nodes/*"]);
+    let unwritten = |operator: &str, settled: &str| {
+        let operator = json::parse_value(operator.as_bytes()).ok();
+        let settled = json::parse_value(settled.as_bytes()).expect("a settled bag");
+        settled_unwritten_host(operator.as_ref(), &settled, &paths, &[])
+    };
+    // Unchanged; the same authority as a URL; moved to another position; or moved out of the declared positions.
+    for settled in [
+        r#"{"host":"db.internal:5432"}"#,
+        r#"{"url":"postgres://db.internal:5432/x"}"#,
+        r#"{"nodes":["db.internal:5432"]}"#,
+        r#"{"dialect":"10.0.0.9:22"}"#,
+    ] {
+        assert_eq!(
+            unwritten(r#"{"host":"db.internal:5432"}"#, settled),
+            None,
+            "{settled}"
+        );
+    }
+    // The withdrawn join: the operator's bare host and a separate port make no authority he named.
+    assert_eq!(
+        unwritten(
+            r#"{"host":"db.internal","port":5432}"#,
+            r#"{"url":"postgres://db.internal:5432"}"#
+        )
+        .as_deref(),
+        Some("/url")
+    );
+    // A new port, or a host the operator's bag never named at an endpoint position: refused at its pointer.
+    assert_eq!(
+        unwritten(
+            r#"{"url":"https://db.internal"}"#,
+            r#"{"url":"db.internal:22"}"#
+        )
+        .as_deref(),
+        Some("/url")
+    );
+    assert_eq!(
+        unwritten(
+            r#"{"host":"db.internal:5432"}"#,
+            r#"{"url":"https://cache.internal"}"#
+        )
+        .as_deref(),
+        Some("/url")
+    );
+    assert_eq!(
+        unwritten(
+            r#"{"note":"10.0.0.9:6379"}"#,
+            r#"{"nodes":[5,"10.0.0.9:6379"]}"#
+        )
+        .as_deref(),
+        Some("/nodes/1"),
+        "an authority the operator wrote outside an endpoint position does not count"
+    );
+    assert_eq!(
+        unwritten("not json", r#"{"url":"db.internal:5432"}"#).as_deref(),
+        Some("/url")
+    );
+}
+
+/// The describe item, judged once at admission: the bound of 16, each pointer once, never `""`, never a trust
+/// position, a known purpose and a zero reserved field; a good one is read back with its purpose.
+#[test]
+fn the_endpoint_path_item_is_judged_at_admission() {
+    fn decode(
+        items: &[(u32, u32, &str)],
+        trust: Option<&str>,
+    ) -> Result<Described, crate::refusal::Refusal> {
+        let mut frame = Reply::new();
+        frame
+            .put_pod(
+                tag::D_METHODS,
+                &MaskRec {
+                    mask: busbar_plugin_abi::kinds::store::store::REQUIRED,
+                },
+            )
+            .unwrap();
+        if let Some(trust) = trust {
+            frame.put_text(tag::D_TRUST_PATH, trust).unwrap();
+        }
+        for (purpose, r, pointer) in items {
+            frame
+                .put_pod_tail(
+                    tag::D_ENDPOINT_PATH,
+                    &EndpointPathRec {
+                        purpose: *purpose,
+                        _r: *r,
+                    },
+                    pointer.as_bytes(),
+                )
+                .unwrap();
+        }
+        crate::chains::decode_described(KindCode::Store, Records::new(frame.as_bytes()))
+    }
+    let (f, b) = (endpoint_purpose::FETCH, endpoint_purpose::BROWSER_REDIRECT);
+    let good = decode(
+        &[
+            (f, 0, "/url"),
+            (b, 0, "/authorize_base"),
+            (f, 0, "/nodes/*/a~1b"),
+        ],
+        None,
+    )
+    .expect("a good declaration admits");
+    let paths = good.endpoint_paths();
+    assert_eq!(paths.len(), 3);
+    assert_eq!(
+        (paths[0].purpose, &*paths[0].pointer),
+        (Purpose::Fetch, "/url")
+    );
+    assert_eq!(paths[1].purpose, Purpose::BrowserRedirect);
+    assert_eq!(paths[1].purpose.word(), "browser-redirect");
+    assert_eq!(&*paths[2].tokens[2], "a/b");
+    for bad in [
+        &[(3, 0, "/url")][..],
+        &[(f, 1, "/url")],
+        &[(f, 0, "")],
+        &[(f, 0, "url")],
+        &[(f, 0, "/a~2")],
+        &[(f, 0, "/url"), (b, 0, "/url")],
+    ] {
+        assert!(decode(bad, None).is_err(), "{bad:?}");
+    }
+    let seventeen: Vec<String> = (0..17).map(|i| format!("/u{i}")).collect();
+    let many: Vec<(u32, u32, &str)> = seventeen.iter().map(|p| (f, 0, p.as_str())).collect();
+    assert!(decode(&many[..16], None).is_ok());
+    assert!(decode(&many, None).is_err(), "at most 16");
+    assert!(
+        decode(&[(f, 0, "/tls/ca")], Some("/tls/*")).is_err(),
+        "never a trust position"
+    );
 }

@@ -1344,6 +1344,18 @@
     "retired": false
   },
   {
+    "code": "BUSBAR-3164",
+    "number": 3164,
+    "class": "config",
+    "slug": "config-private-reach-unnamed",
+    "title": "A plugin instance asks to reach a private host its settings do not name",
+    "severity": "fatal",
+    "summary": "At `check`, a plugin instance declared an endpoint in a private-reach egress class (operator infrastructure, or loopback allowed), and no value the operator wrote at one of the module's declared `fetch` endpoint settings names that host and port, or such a setting names a host without a port. Only those settings count: a value anywhere else in the instance's settings, a `browser-redirect` setting, a default the plugin fills in and a value a dropped-in secret plugin produces grant nothing. The configuration is refused before any connection is opened; the line names the instance, its module and (for a missing port) the setting, never the host. Each refusal writes one `plugin.private_reach_refused` audit row per instance per minute. `busbar --validate` prints, per instance, which setting grants private reach to which host.",
+    "action": "Write the host the instance must reach, with its port (`host:port`, or a URL with its port or its scheme's default port), in the endpoint setting the module documents for it. If you did not expect this instance to reach a private address, do not run it: the module asked for a destination you did not give it.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
     "code": "BUSBAR-3170",
     "number": 3170,
     "class": "config",
@@ -2884,7 +2896,7 @@
     "number": 6020,
     "class": "plugins",
     "slug": "plugin-settled-host-refused",
-    "title": "A plugin's settled configuration names a host the operator did not write",
+    "title": "A plugin's settled configuration names a host or port the operator did not write",
     "severity": "fatal",
     "summary": "A plugin instance's open answered a settled configuration (the bag busbar writes back to config.yaml) that names a host, at the JSON pointer shown, which the instance's own settings do not write. The settled bag becomes the operator's bag on the next start, where a host it names grants the instance private reach, so a plugin could grant itself reach to an address the operator never chose. Nothing is written back and the instance does not open. A conversion may rewrite the operator's own host, for example join a host and a port setting into one URL; it may not introduce a host.",
     "action": "Write the host the instance must reach in its own settings, or report the plugin to its author with the instance name and the pointer shown: its settled configuration introduced a host.",

@@ -1,26 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! OPERATOR-INFRASTRUCTURE R1: a CHECK endpoint in a private-reach egress class (operator infrastructure,
-//! loopback allowed) is admitted only when the instance's operator-written settings name its host, and its port
-//! when the settings value states one. Such an endpoint is the only way a plugin reaches a private address, so
-//! the address must be the operator's, never the plugin's own choice. A default the plugin fills in when the
-//! operator wrote nothing names nothing.
+//! OPERATOR-INFRASTRUCTURE R1 over the declared endpoint positions (INTERFACE-MOVE row 17; R1-CHECK-ENDPOINTS
+//! points 1, 2, 6 and 7). A CHECK endpoint in a private-reach egress class (operator infrastructure, loopback
+//! allowed) is admitted only when a value the operator wrote at one of the image's D_ENDPOINT_PATH positions of
+//! purpose `fetch` names its host and port. Such an endpoint is the only way a plugin reaches a private address,
+//! so the address must be the operator's, never the plugin's own choice. A value anywhere else in the settings
+//! (a `dialect`, an e-mail address, a note) grants nothing, and neither does a `browser-redirect` position. A
+//! default the plugin fills in when the operator wrote nothing names nothing.
 //!
-//! A settings string counts only as an IP literal (`10.0.0.9`, `fd00::9`, `[fd00::9]`: any port), a `host:port`,
-//! or an absolute URL (its host, at its explicit port or else its scheme's default port; a scheme with no known
-//! default and no port names nothing). A bare word (`mysql`), a DNS name with no port and `user@host` with no
-//! scheme name nothing (R1-CHECK-ENDPOINTS points 1-2, until the image declares its endpoint setting paths). DNS
-//! names compare without case and without one trailing dot, stripped once on each side (the frozen dest is read
-//! as frozen); IP literals compare as addresses. A plain string at a secret or trust position does not count, and
-//! a reference's own text never counts.
+//! A value at a `fetch` position is read as an IP literal, a `host:port`, or an absolute URL (its host, at its
+//! explicit port or else its scheme's default port). It must state its port: when the instance declares a
+//! private-reach endpoint, a value at a `fetch` position that names a host with no port refuses the check with
+//! the remedy (point 2). DNS names compare without case and without one trailing dot, stripped once on each side
+//! (the frozen dest is read as frozen); IP literals compare as addresses. A plain string at a secret position
+//! does not count, and a reference's own text never counts.
 //!
-//! A secret reference the operator wrote (at a secret or reference position, or anywhere a converting bind took
-//! one) counts by its RESOLVED value, read the same way, its host only in canonical form (ruling option a). It is
-//! resolved only when the plain strings leave an endpoint unnamed, through the `RefSource` the bind resolves plugin settings with
-//! ([`Registry::judge_operator_reach`]); the value lives only in wiped custody (`SecureVec`, the host in a
-//! `SecureString`) for the comparison and is never kept, logged or written into any text. A reference that does
-//! not resolve refuses with the binder's unresolvable-reference words. The refusal never names the host.
+//! A secret reference the operator wrote AT A `fetch` POSITION counts by its RESOLVED value, read the same way,
+//! its host only in canonical form; a reference anywhere else is never resolved for the comparison (point 6). It
+//! is resolved only when the plain values leave an endpoint unnamed, through the `RefSource` the bind resolves
+//! plugin settings with ([`Registry::judge_operator_reach`]); the value lives only in wiped custody (`SecureVec`,
+//! the host in a `SecureString`) for the comparison and is never kept, logged or written into any text. A
+//! reference that does not resolve refuses with the binder's unresolvable-reference words. A value a dropped-in
+//! secret image produces names nothing (point 3).
+//!
+//! A refusal is BUSBAR-3164 and names neither the host nor a value; each one is handed to the audit sink the
+//! composition root installs ([`set_reach_audit`]), once per instance per [`AUDIT_WINDOW`] (point 7). On
+//! `--validate` each grant is noted per instance ([`take_reach_notes`]): which setting names which host, or that
+//! a secret reference is judged at open (points 1 and 4). Nothing here runs on a request.
+
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use busbar_contract::json::{self, JsonContainerTrait as _, JsonType, JsonValueTrait as _, Value};
 use busbar_contract::net::{IpAddr, Ipv6Addr};
@@ -30,9 +40,13 @@ use busbar_plugin_abi::fail::refused;
 use busbar_plugin_abi::need::egress;
 use busbar_plugin_abi::records::tag;
 use busbar_ports::binder::{BindError, NetworkEndpoint, RefSource};
+use busbar_ports::codec::endpoint_paths::{EndpointPath, Purpose};
 
 use super::{DeclaredEndpoint, InstanceSpec, OpenError, Registry};
 use crate::chains::Unresolved;
+
+/// The published code of a private-reach refusal (the kernel catalogue's CONFIG_PRIVATE_REACH_UNNAMED).
+pub const PRIVATE_REACH_CODE: u16 = 3164;
 
 /// A host as the rule compares it.
 #[derive(PartialEq, Eq)]
@@ -46,35 +60,150 @@ enum Host {
 /// ordinal, so custody's scrub registration for it never replaces a reference binding's.
 const COMPARISON_BINDING: u32 = 0x4000_0000;
 
-/// Judge every declared endpoint in a private-reach class against `config`, the settings bag the operator wrote
-/// for this instance (before any binding or plugin conversion), by its plain strings only. `opaque` are the
-/// D_SECRET_PATH and D_TRUST_PATH pointers (no plain string under them counts), `refs` the D_REF_PATH pointers
-/// (only a plain string written there counts).
-/// The plain-string stage alone, as the unit tests judge it.
+/// The audit sink of a private-reach refusal: (instance, module), both as configured (the sink escapes them).
+pub type ReachAudit = fn(instance: &str, module: &str);
+
+static AUDIT: OnceLock<ReachAudit> = OnceLock::new();
+
+/// How often one instance's private-reach refusal reaches the audit sink.
+pub const AUDIT_WINDOW: Duration = Duration::from_secs(60);
+/// The most instances the audit limiter remembers; past it the oldest are forgotten.
+const AUDIT_REMEMBERED: usize = 4096;
+
+static AUDITED: Mutex<Vec<(Box<str>, Instant)>> = Mutex::new(Vec::new());
+
+/// R1-CHECK-ENDPOINTS point 7: the composition root installs where a private-reach refusal is audited (one
+/// rejected row naming instance and module, never the host). Set once per process; a second call is ignored.
+pub fn set_reach_audit(sink: ReachAudit) {
+    let _ = AUDIT.set(sink);
+}
+
+/// Whether `instance`'s refusal at `now` is due for the audit sink: the first in [`AUDIT_WINDOW`] is.
+pub(crate) fn audit_due(
+    audited: &mut Vec<(Box<str>, Instant)>,
+    instance: &str,
+    now: Instant,
+) -> bool {
+    if let Some((_, at)) = audited.iter_mut().find(|(i, _)| &**i == instance) {
+        if now.saturating_duration_since(*at) < AUDIT_WINDOW {
+            return false;
+        }
+        *at = now;
+        return true;
+    }
+    if audited.len() == AUDIT_REMEMBERED {
+        audited.remove(0);
+    }
+    audited.push((instance.into(), now));
+    true
+}
+
+/// Point 7: the refusal, coded, and its rate-limited audit.
+fn refused_reach(name: &str, module: &str, portless: Option<&str>) -> OpenError {
+    let due = {
+        let mut audited = AUDITED.lock().unwrap_or_else(PoisonError::into_inner);
+        audit_due(&mut audited, name, Instant::now())
+    };
+    if due {
+        if let Some(sink) = AUDIT.get() {
+            sink(name, module);
+        }
+    }
+    refusal(name, module, portless)
+}
+
+/// The refusal text: core words, the instance, its module and (point 2) the endpoint setting that states no port;
+/// never a host or a value.
+fn refusal(name: &str, module: &str, portless: Option<&str>) -> OpenError {
+    let text = match portless {
+        Some(setting) => format!(
+            "BUSBAR-{PRIVATE_REACH_CODE}: {name} (module {module}) declares an endpoint in a private-reach egress \
+             class (operator infrastructure or loopback), and its endpoint setting at {setting} names a host \
+             without a port; write it as host:port or as a URL (its port, or its scheme's default). See \
+             https://getbusbar.com/docs/1.6/errors/BUSBAR-{PRIVATE_REACH_CODE}"
+        ),
+        None => format!(
+            "BUSBAR-{PRIVATE_REACH_CODE}: {name} (module {module}) declares an endpoint in a private-reach egress \
+             class (operator infrastructure or loopback) whose host and port no endpoint setting of the instance \
+             names; such an endpoint is admitted only when a value the operator writes at one of the module's \
+             declared fetch endpoint settings names it. See \
+             https://getbusbar.com/docs/1.6/errors/BUSBAR-{PRIVATE_REACH_CODE}"
+        ),
+    };
+    OpenError::Config {
+        code: refused::R_CONFIG,
+        text,
+        error: None,
+    }
+}
+
+/// What `--validate` prints for one private-reach grant (R1-CHECK-ENDPOINTS points 1 and 4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// The plain value the operator wrote at the setting names this `host:port` (as frozen).
+    Host(Box<str>),
+    /// A secret reference at the setting may name an endpoint still unnamed: not judged, resolved at open (which
+    /// refuses unless the resolved value names it). No host is shown.
+    NotJudged,
+}
+
+/// One `--validate` line: instance, module, the setting's concrete pointer, and what it grants.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReachNote {
+    pub instance: Box<str>,
+    pub module: Box<str>,
+    pub setting: Box<str>,
+    pub reach: Reach,
+}
+
+/// The most notes kept until `--validate` takes them.
+const NOTES_KEPT: usize = 1024;
+
+static NOTES: Mutex<Vec<ReachNote>> = Mutex::new(Vec::new());
+
+fn note(n: ReachNote) {
+    let mut notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
+    if notes.len() < NOTES_KEPT && !notes.contains(&n) {
+        notes.push(n);
+    }
+}
+
+/// The grants the `--validate` checks noted so far, in check order, taken once (`--validate` prints them).
+pub fn take_reach_notes() -> Vec<ReachNote> {
+    core::mem::take(&mut *NOTES.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// The plain-value stage alone, as the unit tests judge it: `config` the operator's bag, `paths` the image's
+/// declared endpoint positions, `secret` its D_SECRET_PATH pointers (no plain string under them counts).
 #[cfg(test)]
 pub(super) fn judge_operator_hosts(
     name: &str,
     module: &str,
     config: &[u8],
-    opaque: &[&str],
-    refs: &[&str],
+    paths: &[EndpointPath],
+    secret: &[&str],
     declared: &[DeclaredEndpoint],
 ) -> Result<(), OpenError> {
-    if unnamed(config, opaque, refs, declared).is_empty() {
+    let secret: Vec<Vec<String>> = secret.iter().filter_map(|p| tokens(p)).collect();
+    let mut open = gated(declared);
+    if open.is_empty() {
+        return Ok(());
+    }
+    let doc = json::parse_value(config).ok();
+    if let Some(doc) = &doc {
+        plain(doc, paths, &secret, &mut open, &mut Vec::new())
+            .map_err(|setting| refusal(name, module, Some(&setting)))?;
+    }
+    if open.is_empty() {
         Ok(())
     } else {
-        Err(refusal(name, module))
+        Err(refusal(name, module, None))
     }
 }
 
-/// The private-reach endpoints of `declared` that no plain string of `config` names (see [`judge_operator_hosts`]).
-fn unnamed(
-    config: &[u8],
-    opaque: &[&str],
-    refs: &[&str],
-    declared: &[DeclaredEndpoint],
-) -> Vec<(Host, u16)> {
-    let mut gated: Vec<(Host, u16)> = declared
+/// The private-reach endpoints of `declared`, as (host, port) in the frozen form.
+fn gated(declared: &[DeclaredEndpoint]) -> Vec<(Host, u16)> {
+    declared
         .iter()
         .filter(|ep| {
             matches!(
@@ -83,34 +212,152 @@ fn unnamed(
             )
         })
         .filter_map(declared_authority)
+        .collect()
+}
+
+/// The `fetch` positions of `paths` as token lists.
+fn fetch_tokens(paths: &[EndpointPath]) -> Vec<Vec<String>> {
+    paths
+        .iter()
+        .filter(|p| p.purpose == Purpose::Fetch)
+        .map(|p| p.tokens.iter().map(|t| t.to_string()).collect())
+        .collect()
+}
+
+/// Every concrete position of `doc` a `fetch` path of `paths` names, with its node, in document order.
+fn at_fetch_positions<'v>(doc: &'v Value, paths: &[EndpointPath]) -> Vec<(Vec<String>, &'v Value)> {
+    let mut out = Vec::new();
+    for pattern in fetch_tokens(paths) {
+        walk(doc, &pattern, &mut Vec::new(), &mut out);
+    }
+    out
+}
+
+/// The nodes under `node` the rest of `pattern` names (`*` = every member or element).
+fn walk<'v>(
+    node: &'v Value,
+    pattern: &[String],
+    at: &mut Vec<String>,
+    out: &mut Vec<(Vec<String>, &'v Value)>,
+) {
+    let Some((head, rest)) = pattern.split_first() else {
+        if !out.iter().any(|(p, _)| p == at) {
+            out.push((at.clone(), node));
+        }
+        return;
+    };
+    match node.get_type() {
+        JsonType::Object => {
+            if let Some(map) = node.as_object() {
+                for (key, child) in map.iter() {
+                    if head == "*" || head == key {
+                        at.push(key.to_owned());
+                        walk(child, rest, at, out);
+                        at.pop();
+                    }
+                }
+            }
+        }
+        JsonType::Array => {
+            if let Some(items) = node.as_array() {
+                for (i, child) in items.iter().enumerate() {
+                    if head == "*" || *head == i.to_string() {
+                        at.push(i.to_string());
+                        walk(child, rest, at, out);
+                        at.pop();
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The plain stage: every plain string the operator wrote at a `fetch` position (outside a secret position)
+/// strikes the endpoints it names; each strike is pushed to `grants` as (setting, `host:port`). Err(setting): a
+/// value there names a host without a port (point 2).
+fn plain(
+    doc: &Value,
+    paths: &[EndpointPath],
+    secret: &[Vec<String>],
+    open: &mut Vec<(Host, u16)>,
+    grants: &mut Vec<(String, String)>,
+) -> Result<(), String> {
+    for (setting, host, port) in fetch_values(doc, paths, secret) {
+        let Some(port) = port else {
+            return Err(setting);
+        };
+        for granted in strike(&host, port, open) {
+            grants.push((setting.clone(), granted));
+        }
+    }
+    Ok(())
+}
+
+/// THE ONE READING of which host a bag names under the declared endpoint positions, used by the CHECK judgement
+/// ([`plain`]) and by the settle check ([`settled_unwritten_host`]): every plain string at a `fetch` position
+/// (outside a secret position) that names a host, as (concrete pointer, host, port as stated).
+fn fetch_values(
+    doc: &Value,
+    paths: &[EndpointPath],
+    secret: &[Vec<String>],
+) -> Vec<(String, Host, Option<u16>)> {
+    at_fetch_positions(doc, paths)
+        .into_iter()
+        .filter(|(at, _)| !secret.iter().any(|p| names(p, at)))
+        .filter_map(|(at, node)| {
+            let (host, port) = written_authority(node.as_str()?)?;
+            Some((pointer_of(&at), host, port))
+        })
+        .collect()
+}
+
+/// R1-CHECK-ENDPOINTS 3a in the row-17 form: an open's settled CONFIG answer is written back to config.yaml and
+/// read as the operator's bag on the next boot, so it may not make any value count under a declared `fetch`
+/// position unless the operator's own bag already NAMES that authority (host and port, as stated) at one of the
+/// image's `fetch` positions (the thing checked must not write its own allow-list). A conversion may move a value
+/// the operator wrote; it never introduces a host or a port, and never joins a bare host with a port (designer
+/// 2A withdrew the join). The first pointer of `settled` naming an authority `operator` does not; None when every
+/// one is the operator's. `operator` None (not JSON) names nothing. Both bags are read by [`fetch_values`], the
+/// one reading the CHECK judgement uses.
+pub(crate) fn settled_unwritten_host(
+    operator: Option<&Value>,
+    settled: &Value,
+    paths: &[EndpointPath],
+    secret: &[&str],
+) -> Option<String> {
+    let secret: Vec<Vec<String>> = secret.iter().filter_map(|p| tokens(p)).collect();
+    let written: Vec<(Host, Option<u16>)> = operator
+        .map(|doc| fetch_values(doc, paths, &secret))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, host, port)| (host, port))
         .collect();
-    if gated.is_empty() {
-        return gated;
-    }
-    let mut written = Vec::new();
-    // A bag that is not JSON names no host: every gated endpoint stays unnamed.
-    if let Ok(doc) = json::parse_value(config) {
-        let opaque: Vec<Vec<String>> = opaque.iter().filter_map(|p| tokens(p)).collect();
-        let refs: Vec<Vec<String>> = refs.iter().filter_map(|p| tokens(p)).collect();
-        collect(&doc, &mut Vec::new(), &opaque, &refs, &mut written);
-    }
-    for found in written {
-        strike_one(&found, &mut gated);
-    }
-    gated
+    fetch_values(settled, paths, &secret)
+        .into_iter()
+        .find(|(_, host, port)| !written.iter().any(|(h, p)| h == host && p == port))
+        .map(|(at, _, _)| at)
 }
 
-/// Drop from `unnamed` every endpoint `written` names.
-fn strike_one(written: &(Host, Option<u16>), unnamed: &mut Vec<(Host, u16)>) {
-    let (host, port) = written;
-    unnamed.retain(|(h, p)| !(h == host && port.is_none_or(|w| w == *p)));
+/// Drop from `open` every endpoint (`host`, `port`) names; the `host:port` of each one dropped.
+fn strike(host: &Host, port: u16, open: &mut Vec<(Host, u16)>) -> Vec<String> {
+    let mut granted = Vec::new();
+    open.retain(|(h, p)| {
+        let hit = h == host && *p == port;
+        if hit {
+            granted.push(shown(h, *p));
+        }
+        !hit
+    });
+    granted
 }
 
-/// Drop from `unnamed` every endpoint a resolved reference value names. The value is borrowed from the caller's
-/// wiped buffer; what is read from it is wiped when this returns.
-fn strike(value: &[u8], unnamed: &mut Vec<(Host, u16)>) {
-    if let Some(found) = resolved_authority(value) {
-        strike_one(&found, unnamed);
+/// A frozen endpoint's `host:port` as `--validate` prints it (IPv6 in brackets).
+fn shown(host: &Host, port: u16) -> String {
+    match host {
+        Host::Ip(IpAddr::V6(v6)) => format!("[{v6}]:{port}"),
+        Host::Ip(ip) => format!("{ip}:{port}"),
+        Host::Name(name) => format!("{}:{port}", name.as_str()),
     }
 }
 
@@ -120,18 +367,6 @@ fn strike(value: &[u8], unnamed: &mut Vec<(Host, u16)>) {
 /// value is percent-decoded or IDNA-mapped, so no unwiped copy of it is made.
 fn resolved_authority(value: &[u8]) -> Option<(Host, Option<u16>)> {
     authority_of(core::str::from_utf8(value).ok()?, canonical_host)
-}
-
-fn refusal(name: &str, module: &str) -> OpenError {
-    OpenError::Config {
-        code: refused::R_CONFIG,
-        text: format!(
-            "{name} (module {module}) declares an endpoint in a private-reach egress class (operator \
-             infrastructure or loopback) whose host its settings do not name; such an endpoint is admitted only \
-             when the instance's own settings write its host, and its port when they state one"
-        ),
-        error: None,
-    }
 }
 
 /// The binder's refusal for a reference that does not resolve (core text: the pointer, never the reference or a
@@ -161,6 +396,14 @@ pub(crate) struct Bind<'a> {
     pub(crate) unresolved: Unresolved,
 }
 
+/// A reference the operator wrote at a `fetch` position, found in the bound bag.
+enum Written {
+    /// The bind resolved it there (a D_REF_PATH value): its value, in wiped custody.
+    Resolved(SecureVec),
+    /// The bind left the `{"$secret": n}` handle `n` there.
+    Handle(u32),
+}
+
 impl Registry {
     /// Whether `module` answers to an admitted image that is not compiled into this build. A module no image
     /// answers to (a core-served source) is not dropped in.
@@ -169,13 +412,14 @@ impl Registry {
             .is_some_and(|(identity, _, _)| !self.images.linked(identity))
     }
 
-    /// OPERATOR-INFRASTRUCTURE R1 at CHECK, after the DRY_RUN answer and before the freeze: the plain strings of
-    /// the operator-written settings first; then, for any endpoint still unnamed, each reference the operator
-    /// wrote, by its resolved value. `bound` is the bag the bind produced for instance `id` (D_REF_PATH values
-    /// resolved in it, D_SECRET_PATH positions as `{"$secret": n}` handles); `refs` and `slot` are the ones that
-    /// bind resolved through. The earliest point where the declared endpoints and the resolution meet. A reference
-    /// `refs` cannot resolve refuses as the binder does, unless `unresolved` is `Defer` (`--validate`, which opens
-    /// no secret source): then an endpoint still unnamed is left to the open, which judges it before any dial.
+    /// OPERATOR-INFRASTRUCTURE R1 at CHECK, after the DRY_RUN answer and before the freeze: the plain values the
+    /// operator wrote at the image's `fetch` endpoint positions first; then, for any endpoint still unnamed, each
+    /// reference the operator wrote at such a position, by its resolved value. `bound` is the bag the bind
+    /// produced for instance `id` (D_REF_PATH values resolved in it, D_SECRET_PATH positions as `{"$secret": n}`
+    /// handles); `refs` and `slot` are the ones that bind resolved through. A reference `refs` cannot resolve
+    /// refuses as the binder does, unless `unresolved` is `Defer` (`--validate`, which opens no secret source):
+    /// then an endpoint still unnamed is left to the open, which judges it before any dial, and noted as not
+    /// judged. On `Defer` every grant is noted for `--validate` to print.
     pub(crate) async fn judge_operator_reach(
         &self,
         s: &InstanceSpec<'_>,
@@ -189,158 +433,133 @@ impl Registry {
             refs,
             unresolved,
         } = bind;
+        let mut open = gated(declared);
+        if open.is_empty() {
+            return Ok(());
+        }
         let module = self
             .resolve_module(s.identity)
             .map_or(s.identity, |(identity, _, _)| identity);
-        let items = self
+        let described = self
             .images
             .entries
             .iter()
             .find(|e| &*e.identity == module)
-            .map_or(&[][..], |e| e.described.items.as_slice());
-        let paths = |wanted: u16| -> Vec<&str> {
-            items
-                .iter()
-                .filter(|(t, _)| *t == wanted)
-                .filter_map(|(_, b)| core::str::from_utf8(b).ok())
-                .collect()
-        };
-        let (secret, trust, ref_paths) = (
-            paths(tag::D_SECRET_PATH),
-            paths(tag::D_TRUST_PATH),
-            paths(tag::D_REF_PATH),
-        );
-        let opaque: Vec<&str> = secret.iter().chain(&trust).copied().collect();
-        let mut open = unnamed(s.config_json, &opaque, &ref_paths, declared);
+            .map(|e| &e.described);
+        let paths = described.map(|d| d.endpoint_paths()).unwrap_or_default();
+        let secret: Vec<Vec<String>> = described
+            .map(|d| d.paths(tag::D_SECRET_PATH).filter_map(tokens).collect())
+            .unwrap_or_default();
+        let refs_at: Vec<Vec<String>> = described
+            .map(|d| d.paths(tag::D_REF_PATH).filter_map(tokens).collect())
+            .unwrap_or_default();
+        // A bag that is not JSON names no host: every gated endpoint stays unnamed.
+        let doc = json::parse_value(s.config_json).ok();
+        let mut grants = Vec::new();
+        if let Some(doc) = &doc {
+            plain(doc, &paths, &secret, &mut open, &mut grants)
+                .map_err(|setting| refused_reach(s.name, module, Some(&setting)))?;
+        }
+        let deferring = unresolved == Unresolved::Defer;
+        if deferring {
+            for (setting, host) in grants {
+                note(ReachNote {
+                    instance: s.name.into(),
+                    module: module.into(),
+                    setting: setting.into(),
+                    reach: Reach::Host(host.into()),
+                });
+            }
+        }
         if open.is_empty() {
             return Ok(());
         }
-        let mut handles: Vec<(String, u32)> = Vec::new();
-        if let Ok(doc) = json::parse_value(s.config_json) {
-            let positions: Vec<Vec<String>> = secret
-                .iter()
-                .chain(&ref_paths)
-                .filter_map(|p| tokens(p))
-                .collect();
-            let trust: Vec<Vec<String>> = trust.iter().filter_map(|p| tokens(p)).collect();
-            let mut walk = References {
-                bound,
-                positions: &positions,
-                trust: &trust,
-                open: &mut open,
-                handles: &mut handles,
-            };
-            walk.node(&doc, &mut Vec::new());
+        // The references the operator wrote at `fetch` positions, in document order (point 6: no other is
+        // resolved for the comparison).
+        let mut written: Vec<(String, Written)> = Vec::new();
+        if let Some(doc) = &doc {
+            for (at, node) in at_fetch_positions(doc, &paths) {
+                if !matches!(node.get_type(), JsonType::Object) {
+                    continue;
+                }
+                let pointer = pointer_of(&at);
+                let Resolved::Found(span) = resolve_pointer(bound, &pointer) else {
+                    continue;
+                };
+                let raw = span.of(bound);
+                if raw.first() == Some(&b'"') {
+                    if secret.iter().chain(&refs_at).any(|p| names(p, &at)) {
+                        let mut value = SecureVec::new();
+                        if decode_json_string(raw, &mut value).is_some() {
+                            written.push((pointer, Written::Resolved(value)));
+                        }
+                    }
+                } else if let Some(handle) = secret_handle(raw) {
+                    written.push((pointer, Written::Handle(handle)));
+                }
+            }
         }
-        let mut deferred = false;
-        for (pointer, handle) in handles {
+        let mut deferred: Vec<String> = Vec::new();
+        for (pointer, reference) in written {
             if open.is_empty() {
                 break;
             }
-            let reference = self
-                .binder
-                .secret(id, handle)
-                .ok_or_else(|| unresolvable(s.name, &pointer))?;
-            // R1-CHECK-ENDPOINTS point 3: a value a dropped-in secret image produces is that plugin's, not the
-            // operator's: it names nothing, and it is not resolved for the comparison.
-            if reference.is_none()
-                || reference
-                    .source_module()
-                    .is_some_and(|m| self.dropped_in(m))
-            {
-                continue;
-            }
-            let binding = COMPARISON_BINDING
-                .checked_add(handle)
-                .ok_or_else(|| unresolvable(s.name, &pointer))?;
-            let resolved: Option<SecureVec> = refs.resolve(id, slot, binding, &reference).await;
-            let Some(value) = resolved else {
-                if unresolved == Unresolved::Defer {
-                    deferred = true;
-                    continue;
+            let value = match reference {
+                Written::Resolved(value) => value,
+                Written::Handle(handle) => {
+                    let reference = self
+                        .binder
+                        .secret(id, handle)
+                        .ok_or_else(|| unresolvable(s.name, &pointer))?;
+                    // Point 3: a value a dropped-in secret image produces is that plugin's, not the operator's: it
+                    // names nothing, and it is not resolved for the comparison.
+                    if reference.is_none()
+                        || reference
+                            .source_module()
+                            .is_some_and(|m| self.dropped_in(m))
+                    {
+                        continue;
+                    }
+                    let binding = COMPARISON_BINDING
+                        .checked_add(handle)
+                        .ok_or_else(|| unresolvable(s.name, &pointer))?;
+                    match refs.resolve(id, slot, binding, &reference).await {
+                        Some(value) => value,
+                        None if deferring => {
+                            deferred.push(pointer);
+                            continue;
+                        }
+                        None => return Err(unresolvable(s.name, &pointer)),
+                    }
                 }
-                return Err(unresolvable(s.name, &pointer));
             };
-            strike(value.as_slice(), &mut open);
+            match resolved_authority(value.as_slice()) {
+                Some((_, None)) => return Err(refused_reach(s.name, module, Some(&pointer))),
+                Some((host, Some(port))) => {
+                    // A host learned from a reference is never shown: `--validate` resolves none, so it notes
+                    // nothing for it.
+                    strike(&host, port, &mut open);
+                }
+                None => {}
+            }
         }
         if open.is_empty() {
             return Ok(());
         }
-        if !deferred {
-            return Err(refusal(s.name, module));
+        if deferred.is_empty() {
+            return Err(refused_reach(s.name, module, None));
         }
-        // Deferred: a reference `--validate` could not resolve may name what is still unnamed; the open judges it
-        // before any dial. `--validate` never reports that as judged: one note per such endpoint, core text only.
-        let of = open.len();
-        for (at, _) in open.iter().enumerate() {
-            tracing::warn!(
-                instance = s.name,
-                module,
-                endpoint = at + 1,
-                of,
-                "a private-reach CHECK endpoint is not judged: resolved at open (only a secret reference \
-                 --validate does not resolve may name its host; the open refuses it unless the resolved value does)"
-            );
+        // Point 4: `--validate` never reports what it did not judge as judged: one note per reference that may
+        // name what is still unnamed; the open judges it before any dial.
+        for setting in deferred {
+            note(ReachNote {
+                instance: s.name.into(),
+                module: module.into(),
+                setting: setting.into(),
+                reach: Reach::NotJudged,
+            });
         }
         Ok(())
-    }
-}
-
-/// The walk over the operator's settings that finds each reference the operator wrote, located in the bound bag
-/// by its pointer: a value the bind resolved there (a JSON string where the operator wrote an object, at a secret
-/// or reference position) is decoded into wiped custody and compared at once; a `{"$secret": n}` handle is kept
-/// (pointer, n) for resolution. Trust positions are skipped. The bound bag is never parsed into a tree.
-struct References<'a> {
-    bound: &'a [u8],
-    positions: &'a [Vec<String>],
-    trust: &'a [Vec<String>],
-    open: &'a mut Vec<(Host, u16)>,
-    handles: &'a mut Vec<(String, u32)>,
-}
-
-impl References<'_> {
-    fn node(&mut self, node: &Value, at: &mut Vec<String>) {
-        if self.open.is_empty() || self.trust.iter().any(|p| names(p, at)) {
-            return;
-        }
-        match node.get_type() {
-            JsonType::Object => {
-                let pointer = pointer_of(at);
-                if let Resolved::Found(span) = resolve_pointer(self.bound, &pointer) {
-                    let raw = span.of(self.bound);
-                    if raw.first() == Some(&b'"') {
-                        if self.positions.iter().any(|p| names(p, at)) {
-                            let mut value = SecureVec::new();
-                            if decode_json_string(raw, &mut value).is_some() {
-                                strike(value.as_slice(), &mut *self.open);
-                            }
-                        }
-                        return;
-                    }
-                    if let Some(handle) = secret_handle(raw) {
-                        self.handles.push((pointer, handle));
-                        return;
-                    }
-                }
-                if let Some(map) = node.as_object() {
-                    for (key, child) in map.iter() {
-                        at.push(key.to_owned());
-                        self.node(child, at);
-                        at.pop();
-                    }
-                }
-            }
-            JsonType::Array => {
-                if let Some(items) = node.as_array() {
-                    for (i, child) in items.iter().enumerate() {
-                        at.push(i.to_string());
-                        self.node(child, at);
-                        at.pop();
-                    }
-                }
-            }
-            _ => {}
-        }
     }
 }
 
@@ -390,11 +609,11 @@ fn written_authority(raw: &str) -> Option<(Host, Option<u16>)> {
     authority_of(raw, host_of)
 }
 
-/// R1-CHECK-ENDPOINTS points 1 and 2: what one string names, until the image declares its endpoint-carrying
-/// setting paths. An IP literal (`10.0.0.9`, `fd00::9`, `[fd00::9]`) names its address at any port. A URL
-/// (`scheme://authority...`) names its host at its explicit port, else at its scheme's default port; a scheme
-/// with no default ([`default_port`]) and no port names nothing. A schemeless `host:port` names the host at that
-/// port. Anything else names nothing: a bare word (`mysql`), a DNS name with no port, `user@host` with no scheme.
+/// What one value at a `fetch` position names. An IP literal (`10.0.0.9`, `fd00::9`, `[fd00::9]`) or a bare host
+/// names its host with no port. A URL (`scheme://authority...`) names its host at its explicit port, else at its
+/// scheme's default port ([`default_port`]), else with no port. A schemeless `host:port` names the host at that
+/// port. `user@host` with no scheme, and anything that is not an address, names nothing. (Host, None) is the
+/// point 2 case: refused by the caller.
 fn authority_of(raw: &str, read: fn(&str) -> Option<Host>) -> Option<(Host, Option<u16>)> {
     let raw = raw.trim();
     if raw.is_empty() || raw.len() > 2048 {
@@ -403,7 +622,7 @@ fn authority_of(raw: &str, read: fn(&str) -> Option<Host>) -> Option<(Host, Opti
     if let Some(ip) = ip_literal(raw) {
         return Some((Host::Ip(ip), None));
     }
-    let (host, port) = match raw.split_once("://") {
+    match raw.split_once("://") {
         Some((scheme, rest)) => {
             if !valid_scheme(scheme) {
                 return None;
@@ -411,14 +630,11 @@ fn authority_of(raw: &str, read: fn(&str) -> Option<Host>) -> Option<(Host, Opti
             let authority = rest.split(['/', '\\', '?', '#']).next()?;
             let host_port_text = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
             let (host, port) = host_port(host_port_text, read)?;
-            (host, port.or_else(|| default_port(scheme))?)
+            Some((host, port.or_else(|| default_port(scheme))))
         }
-        None => {
-            let (host, port) = host_port(raw, read)?;
-            (host, port?)
-        }
-    };
-    Some((host, Some(port)))
+        None if raw.contains('@') => None,
+        None => host_port(raw, read),
+    }
 }
 
 /// An IP literal written alone: an IPv4 or IPv6 address, or an IPv6 address in brackets.
@@ -544,118 +760,6 @@ fn canonical_host(host: &str) -> Option<Host> {
         return None;
     }
     Some(Host::Name(SecureString::from(name.to_ascii_lowercase())))
-}
-
-/// Every string in `node` that names a host, skipping the opaque positions and references at `refs` positions.
-fn collect(
-    node: &Value,
-    at: &mut Vec<String>,
-    opaque: &[Vec<String>],
-    refs: &[Vec<String>],
-    out: &mut Vec<(Host, Option<u16>)>,
-) {
-    plain_strings(node, at, opaque, refs, &mut |_, raw| {
-        if let Some(found) = written_authority(raw) {
-            out.push(found);
-        }
-        true
-    });
-}
-
-/// Every plain string of `node` with its position, skipping the opaque positions and references at `refs`
-/// positions. `visit` answering false stops the walk; so does this answering false.
-fn plain_strings(
-    node: &Value,
-    at: &mut Vec<String>,
-    opaque: &[Vec<String>],
-    refs: &[Vec<String>],
-    visit: &mut dyn FnMut(&[String], &str) -> bool,
-) -> bool {
-    if opaque.iter().any(|p| names(p, at)) {
-        return true;
-    }
-    if !node.is_str() && refs.iter().any(|p| names(p, at)) {
-        return true;
-    }
-    match node.get_type() {
-        JsonType::Object => {
-            if let Some(map) = node.as_object() {
-                for (key, child) in map.iter() {
-                    at.push(key.to_owned());
-                    let more = plain_strings(child, at, opaque, refs, visit);
-                    at.pop();
-                    if !more {
-                        return false;
-                    }
-                }
-            }
-        }
-        JsonType::Array => {
-            if let Some(items) = node.as_array() {
-                for (i, child) in items.iter().enumerate() {
-                    at.push(i.to_string());
-                    let more = plain_strings(child, at, opaque, refs, visit);
-                    at.pop();
-                    if !more {
-                        return false;
-                    }
-                }
-            }
-        }
-        JsonType::String => {
-            if let Some(raw) = node.as_str() {
-                return visit(at, raw);
-            }
-        }
-        _ => {}
-    }
-    true
-}
-
-/// R1-CHECK-ENDPOINTS 3a: an open's settled CONFIG answer is written back to config.yaml and read as the
-/// operator's bag on the next boot, so it may name no host the operator's own bag did not write (the thing
-/// checked must not write its own allow-list). The first pointer of `settled` whose plain string names a host
-/// ([`written_authority`], at the opaque and reference positions [`Registry::judge_operator_reach`] skips) that
-/// `operator` writes nowhere, neither in a string naming it ([`collect`]) nor as a whole plain string
-/// ([`host_of`]): a conversion may join the operator's host and port into one URL, never introduce a host. The
-/// port is not compared here; the CHECK judges it against the bag the next boot reads. None: every host
-/// `settled` names is the operator's. `operator` None (not JSON) writes no host. `opaque` are the D_SECRET_PATH
-/// and D_TRUST_PATH pointers, `refs` the D_REF_PATH pointers.
-pub(crate) fn introduced_host(
-    operator: Option<&Value>,
-    settled: &Value,
-    opaque: &[&str],
-    refs: &[&str],
-) -> Option<String> {
-    let opaque: Vec<Vec<String>> = opaque.iter().filter_map(|p| tokens(p)).collect();
-    let refs: Vec<Vec<String>> = refs.iter().filter_map(|p| tokens(p)).collect();
-    let mut written: Vec<Host> = Vec::new();
-    if let Some(operator) = operator {
-        plain_strings(operator, &mut Vec::new(), &opaque, &refs, &mut |_, raw| {
-            if let Some(host) = written_authority(raw)
-                .map(|(host, _)| host)
-                .or_else(|| host_of(raw.trim()))
-            {
-                written.push(host);
-            }
-            true
-        });
-    }
-    let mut introduced = None;
-    plain_strings(
-        settled,
-        &mut Vec::new(),
-        &opaque,
-        &refs,
-        &mut |at, raw| match written_authority(raw) {
-            Some((host, _)) if !written.contains(&host) => {
-                introduced = Some(pointer_of(at));
-                false
-            }
-            _ => true,
-        },
-    );
-    introduced
 }
 
 /// Whether the pointer `pattern` (`*` = any key or index, as the config binder reads it) names `at`.
