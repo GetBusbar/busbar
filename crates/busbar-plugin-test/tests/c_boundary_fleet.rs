@@ -293,9 +293,9 @@ fn hook_route_hands_over_the_candidates_in_view_order() {
         weight: 1,
         available_concurrency: 1,
     };
-    let candidate = |index, model| CandidateIn {
+    let candidate = |index, member| CandidateIn {
         rec: rec(index),
-        model,
+        member,
         provider: "p",
         tier: None,
         tags: &[],

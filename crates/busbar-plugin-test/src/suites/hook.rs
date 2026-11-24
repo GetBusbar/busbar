@@ -246,7 +246,7 @@ fn with_view<R>(case: &Case, f: impl FnOnce(&HookView<'_>) -> R) -> R {
         .zip(&terms)
         .map(|(c, t)| CandidateIn {
             rec: c.rec,
-            model: c.member,
+            member: c.member,
             provider: c.provider,
             tier: c.tier,
             tags: &c.tags,
