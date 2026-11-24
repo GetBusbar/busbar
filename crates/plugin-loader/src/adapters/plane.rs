@@ -1162,6 +1162,79 @@ struct Seen {
     /// An ATTEMPT whose verdict continues the walk (ATT_RETRY or ATT_HARD, any class): the failure a raised
     /// need may ride.
     continues_walk: bool,
+    /// CONVERSATION stated (once per answer).
+    conversation: bool,
+    /// CONTENT stated (once per answer).
+    content: bool,
+    /// The PROJECT_FIELD keys stated, each once.
+    fields: Vec<Box<str>>,
+    /// The projection fact ids stated (PJ_MEMBER..=PJ_TEXT_COMPLETE), one bit each, each once.
+    projected: u32,
+}
+
+/// The most bytes one CONVERSATION document holds: as CONTENT.
+const MAX_CONVERSATION: usize = MAX_CONTENT;
+
+/// The projection fact ids a `request` answer states at most once each.
+const PROJECTION_FACTS: core::ops::RangeInclusive<u32> =
+    busbar_plugin_abi::fail::fact::PJ_MEMBER..=busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE;
+const _: () = assert!(
+    busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE - busbar_plugin_abi::fail::fact::PJ_MEMBER < 32
+);
+
+/// The host's caps on what one answer projects: a CONVERSATION or CONTENT over 4 MiB or stated twice, a
+/// PROJECT_FIELD key stated twice, or a projection fact id stated twice is a plane fault, counted once on
+/// `busbar_hook_project_over_cap_total{part}` (the first walk of an answer meets it and ends there). The
+/// projection facts are `request` answer vocabulary (RQ_PROJECT); the other three only stand there (placement).
+fn projection_caps(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
+    let (part, over, again) = match rec.tag {
+        g::CONVERSATION => (
+            "conversation",
+            rec.body.len() > MAX_CONVERSATION,
+            core::mem::replace(&mut s.conversation, true),
+        ),
+        t::CONTENT => (
+            "content",
+            rec.body.len() > MAX_CONTENT,
+            core::mem::replace(&mut s.content, true),
+        ),
+        t::PROJECT_FIELD => {
+            let (key, _) = rec.pair().map_err(fault)?;
+            let again = s.fields.iter().any(|held| **held == *key);
+            if !again {
+                s.fields.push(key.into());
+            }
+            ("fields", false, again)
+        }
+        g::FACT | g::FACT_TEXT => {
+            let key = fact_key(rec).map_err(fault)?;
+            if call != Call::Request || !PROJECTION_FACTS.contains(&key) {
+                return Ok(());
+            }
+            let bit = 1u32 << (key - PROJECTION_FACTS.start());
+            let again = s.projected & bit != 0;
+            s.projected |= bit;
+            ("facts", false, again)
+        }
+        _ => return Ok(()),
+    };
+    if !over && !again {
+        return Ok(());
+    }
+    tracing::warn!(
+        part,
+        "a plane's request answer passed the host's projection caps; refusing it"
+    );
+    metrics::counter!(
+        busbar_contract::plane::HOOK_PROJECT_OVER_CAP_TOTAL,
+        "part" => part
+    )
+    .increment(1);
+    Err(if over {
+        FaultReason::BadRecords(RecErr::Size)
+    } else {
+        misplaced(rec.tag)
+    })
 }
 
 /// A misplaced record: FAULT BadRecords naming the tag.
@@ -1440,6 +1513,7 @@ fn walk<'o>(
             return Err(misplaced(rec.tag));
         }
         place(call, &mut s, &rec)?;
+        projection_caps(call, &mut s, &rec)?;
         let out = match rec.tag {
             t::PROJECT_FIELD => project_field(&rec, declaration).map_err(fault)?,
             t::CONTENT => content(&rec, declaration).map_err(fault)?,
