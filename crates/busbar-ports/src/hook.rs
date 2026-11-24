@@ -35,7 +35,7 @@ pub struct HookView<'a> {
 pub struct CandidateIn<'a> {
     pub rec: CandidateRec,
     /// The member.s name, written as C_MEMBER.
-    pub model: &'a str,
+    pub member: &'a str,
     pub provider: &'a str,
     pub tier: Option<&'a str>,
     pub tags: &'a [&'a str],
