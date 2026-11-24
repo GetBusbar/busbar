@@ -1690,3 +1690,78 @@ fn work_status_cold_store_read_failure_never_proves_or_mutates_settlement() {
         assert_eq!(restarted.s.work().held(), 0);
     }
 }
+
+fn run_work(live: bool) -> Work {
+    Work {
+        instance: Arc::from("inst"),
+        reference: [7; 16],
+        kind: "plane".into(),
+        owner: owner_of(Some("alice")),
+        live,
+        opened_ms: 5_000,
+        settled_ms: 0,
+        record: busbar_contract::host_records::poll_record("/runs/1").unwrap(),
+        bound: None,
+        opened_by: None,
+        recovery: Some(RecoveryBinding {
+            principal: "alice".into(),
+            generation: "g1".into(),
+            created_at: 7,
+            expires_at: None,
+        }),
+    }
+}
+
+/// RUN-ONCE D: a run's row keeps the plane-stated lifetime; every older row still reads, with none.
+#[test]
+fn a_run_row_round_trips_its_lifetime_and_older_rows_read_without_one() {
+    let instance: Arc<str> = Arc::from("inst");
+    let w = run_work(true);
+    let row = w.run_row(3_600).expect("a live, bound run row encodes");
+    assert!(row.as_slice().len() <= busbar_contract::bounded::MAX_RECORD_BYTES);
+    assert_eq!(
+        Work::read_run(&instance, [7; 16], row.as_slice()),
+        Some((w.clone(), Some(3_600)))
+    );
+    assert_eq!(
+        Work::read(&instance, [7; 16], row.as_slice()),
+        Some(w.clone()),
+        "the recovery scan reads a run row as ordinary live work"
+    );
+    let plain = w.row().unwrap();
+    assert_eq!(
+        Work::read_run(&instance, [7; 16], plain.as_slice()),
+        Some((w, None))
+    );
+    assert_eq!(run_ceiling_ms(5_000, 60), 65_000);
+    assert_eq!(run_ceiling_ms(u64::MAX, MAX_RUN_LIFETIME_S), u64::MAX);
+}
+
+/// RUN-ONCE D: the lifetime is above zero and at most 30 days; only a live, recovery-bound
+/// handle is a run row; a stored run row with a lifetime out of range reads as nothing.
+#[test]
+fn a_run_row_needs_a_live_binding_and_a_lifetime_within_the_ceiling() {
+    assert_eq!(MAX_RUN_LIFETIME_S, 2_592_000);
+    assert!(!run_lifetime_ok(0));
+    assert!(run_lifetime_ok(1));
+    assert!(run_lifetime_ok(MAX_RUN_LIFETIME_S));
+    assert!(!run_lifetime_ok(MAX_RUN_LIFETIME_S + 1));
+    let w = run_work(true);
+    assert!(w.run_row(0).is_none());
+    assert!(w.run_row(MAX_RUN_LIFETIME_S + 1).is_none());
+    assert!(
+        run_work(false).run_row(60).is_none(),
+        "a settled handle is no run"
+    );
+    let mut unbound = run_work(true);
+    unbound.recovery = None;
+    assert!(unbound.run_row(60).is_none(), "a run is recovery-bound");
+
+    let instance: Arc<str> = Arc::from("inst");
+    let mut row = w.run_row(60).unwrap().into_vec();
+    let at = 1 + 1 + 8 + 8 + 32 + 1 + w.kind.as_bytes().len() + 2 + w.record.len();
+    row[at..at + 4].copy_from_slice(&0u32.to_be_bytes());
+    assert_eq!(Work::read_run(&instance, [7; 16], &row), None);
+    row[at..at + 4].copy_from_slice(&(MAX_RUN_LIFETIME_S + 1).to_be_bytes());
+    assert_eq!(Work::read_run(&instance, [7; 16], &row), None);
+}
