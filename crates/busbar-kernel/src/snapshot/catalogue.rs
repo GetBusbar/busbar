@@ -566,13 +566,6 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Hooked-request projections the host refused because a plane asked for more room than the request can need, by part (arena, messages, signals)",
     ),
     row(
-        PLUGIN_OBSERVATIONS_DROPPED_TOTAL,
-        Counter,
-        &[],
-        None,
-        "Plugin back-channels (reported metrics and diagnostics) dropped because the bounded observer intake was full",
-    ),
-    row(
         PLANE_CHANNEL_UNATTRIBUTED_TOTAL,
         Counter,
         &[],
