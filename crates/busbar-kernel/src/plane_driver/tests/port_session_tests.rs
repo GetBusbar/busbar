@@ -53,7 +53,7 @@ enum It {
     End,
     Forward,
     Want(u32, u64),
-    /// A text want (e.g. `W_MODEL`).
+    /// A text want (e.g. `W_MEMBER`).
     WantText(u32, &'static str),
     Emit(u64, &'static [u8]),
     Finish,
@@ -374,7 +374,7 @@ fn owned_selected_preparation_retains_complete_actual_estimates() {
         facts: busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES,
         classes: vec![busbar_ports::plane::UsageClass {
             class: "tokens".into(),
-            unit: busbar_plugin_abi::plane::UNIT_TOKENS,
+            unit: busbar_plugin_abi::plane::UNIT_COUNT,
             expected_units: None,
         }],
         upstream_items: Mutex::new(VecDeque::from([vec![
@@ -461,7 +461,7 @@ fn later_forward_rejects_prior_attempt_owned_session_usage() {
         facts: busbar_plugin_abi::plane::FB_ATTEMPT_USAGE,
         classes: vec![busbar_ports::plane::UsageClass {
             class: "tokens".into(),
-            unit: busbar_plugin_abi::plane::UNIT_TOKENS,
+            unit: busbar_plugin_abi::plane::UNIT_COUNT,
             expected_units: None,
         }],
         attempt_classes: vec!["tokens".into()],
@@ -734,15 +734,15 @@ fn a_deferred_forward_in_a_from_core_answer_is_the_first_forward() {
 /// DELETE, COMMIT) are not intents in that sense, and a FORWARD with only its wants is the first FORWARD.
 #[test]
 fn c_plane_deferred_forward_beside_an_intent_is_a_fault() {
-    use busbar_plugin_abi::plane::{P_LOOKUP, W_MODEL};
+    use busbar_plugin_abi::plane::{P_LOOKUP, W_MEMBER};
     for (order, answer) in [
         (
             "FORWARD then LOOKUP",
-            vec![It::Forward, It::WantText(W_MODEL, "m"), It::Lookup],
+            vec![It::Forward, It::WantText(W_MEMBER, "m"), It::Lookup],
         ),
         (
             "LOOKUP then FORWARD",
-            vec![It::Lookup, It::Forward, It::WantText(W_MODEL, "m")],
+            vec![It::Lookup, It::Forward, It::WantText(W_MEMBER, "m")],
         ),
     ] {
         let script = Script {
@@ -778,7 +778,10 @@ fn c_plane_deferred_forward_beside_an_intent_is_a_fault() {
         request: vec![It::Lookup],
         ..Script::default()
     };
-    pieces(&script, vec![vec![It::Forward, It::WantText(W_MODEL, "m")]]);
+    pieces(
+        &script,
+        vec![vec![It::Forward, It::WantText(W_MEMBER, "m")]],
+    );
     let fx = Emitted::default();
     let (mut task, _) = Task::begin(&script, &req(), b"", &fx).unwrap();
     let answer = task.piece(FROM_CORE, 0, P_LOOKUP, b"", &fx).unwrap();
@@ -1152,8 +1155,8 @@ fn target() -> TargetIn<'static> {
     TargetIn {
         attempt: 1,
         flags: 0,
-        dialect: "chat",
-        model: "m",
+        protocol: "chat",
+        member: "m",
         base_path: "",
         upstream: "u",
         provider: "{}",
@@ -1432,7 +1435,7 @@ mod ticks {
         fn routes(&self) -> &[RouteInfo] {
             &self.routes
         }
-        fn dialects(&self) -> &[Box<str>] {
+        fn protocols(&self) -> &[Box<str>] {
             &[]
         }
         fn usage_classes(&self) -> &[UsageClass] {
@@ -1770,7 +1773,7 @@ fn a_protocol_word_no_transport_declares_is_never_the_default_stream() {
 #[test]
 fn the_open_body_tag_outside_exchange_zero_of_a_message_session_on_a_carrier_without_messages_is_bad_records(
 ) {
-    use busbar_ports::plane::core_carrier::WEBSOCKET as CARRIER_WEBSOCKET;
+    use busbar_ports::plane::core_carrier::FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX;
     let upstream = |messages: bool, items: Vec<It>| {
         let script = Script {
             upstream_items: Mutex::new(VecDeque::from([items])),
@@ -1797,7 +1800,7 @@ fn the_open_body_tag_outside_exchange_zero_of_a_message_session_on_a_carrier_wit
             "on a WebSocket carrier",
             true,
             vec![
-                It::UpCarrier(CARRIER_WEBSOCKET),
+                It::UpCarrier(CARRIER_FRAMED_DUPLEX),
                 It::UpOpen,
                 It::UpMethod,
                 It::UpEnd,

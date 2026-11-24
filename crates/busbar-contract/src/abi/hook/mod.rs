@@ -125,11 +125,13 @@
 //!   method + auth: a bare path string cannot state none/key/admin auth), a
 //!   Statement fact the plugin states once; `serve` is the op the kernel calls per matched
 //!   request.
-//! - Signal ids ([`signal`]) are numbered in the OLD `Signal` enum's declared order
-//!   (`busbar-contract/src/signal.rs`): ten entries, the first five request-shape signals, then
-//!   `CandidateBreakerState, CandidateErrorRate,
-//!   CandidateLatencyP95Ms, RoutingPolicy, ResponseTokensOut`. `CandidateErrorRate` and
-//!   `ResponseTokensOut` are RETIRED: their ids stay (the catalog is append-only, an old config
+//! - Signal ids ([`signal`]) are numbered in the `Signal` enum's declared order
+//!   (`busbar-contract/src/signal.rs`): `RequestedMember, RequestTotalChars, RequestMessageCount,
+//!   RequestSystemChars, CandidateBreakerState, CandidateErrorRate,
+//!   CandidateLatencyP95Ms, RoutingPolicy, ResponseUnitsOut`. 1.5.5's `RequestToolCount` (id 3) is gone
+//!   from core (a plane that has a count of declared definitions states it as its own projection field), so
+//!   every later id is one lower than in 1.5.5; the 1.5.5 to 1.6.0 mapping is `docs/migration-1.6.md`. `CandidateErrorRate` and
+//!   `ResponseUnitsOut` are RETIRED: their ids stay (the catalog is append-only, an old config
 //!   parses) and the kernel drops them at config load with a warning (`signal::configured`).
 //! - `configure`/`status`/`describe`'s `in` beyond the shared [`InHead`] is only what B.4 states
 //!   (configure: a version + settings; status/describe: nothing extra) — no other 1.5.5 status
@@ -260,11 +262,10 @@ pub struct SignalEntry {
     pub value: SignalValue,
 }
 
-/// [`RequestView::flags`]: `max_tokens` is present.
-pub const REQUEST_HAS_MAX_TOKENS: u32 = 1 << 0;
-/// [`RequestView::flags`]: the request declares invocable definitions (a plane-declared
-/// request fact).
-pub const REQUEST_HAS_TOOLS: u32 = 1 << 1;
+/// [`RequestView::flags`] bit 0 was `REQUEST_HAS_MAX_TOKENS`: retired, never reused. A request cap is a
+/// projection field the plane states under its own name, not a member of this view; a view that sets
+/// the bit is refused. Bit 1 was 1.5.5's tools flag: not reused.
+pub const REQUEST_RETIRED_FLAGS: u32 = 1 << 0;
 /// [`RequestView::flags`]: the request is streamed.
 pub const REQUEST_STREAM: u32 = 1 << 2;
 /// The projecting plane attests that its text projection represents the whole prompt.
@@ -280,17 +281,17 @@ pub struct RequestView {
     /// The `request_id`.
     pub request_id: u64,
     /// The member set (of the plane's declared root term) the request targets.
-    pub pool: AbiStr,
+    pub set: AbiStr,
     /// The protocol the request arrived in.
-    pub ingress_dialect: AbiStr,
+    pub ingress_protocol: AbiStr,
     /// The `message_count`.
     pub message_count: u64,
     /// The `total_chars`.
     pub total_chars: u64,
-    /// The `max_tokens`, meaningful only when [`REQUEST_HAS_MAX_TOKENS`] is set.
-    pub max_tokens: u32,
-    /// The `REQUEST_*` flag bits above.
+    /// [`REQUEST_STREAM`] | [`REQUEST_TEXT_COMPLETE`]; never [`REQUEST_RETIRED_FLAGS`].
     pub flags: u32,
+    /// Alignment padding; zero.
+    pub _reserved: u32,
     /// The requested/reported signals ([`SignalEntry`]), in push order.
     pub signals: *const SignalEntry,
     /// How many.
@@ -352,7 +353,7 @@ pub struct BudgetBucketState {
     /// The `budget_group`; NULL = the key's own bucket (not a group).
     pub budget_group: AbiStr,
     /// The member set; NULL = a group-wide bucket (not member-set-qualified).
-    pub pool: AbiStr,
+    pub set: AbiStr,
     /// The `spend_micros_at_current_rate`.
     pub spend_micros_at_current_rate: i64,
     /// The `remaining_micros`, meaningful only when `BUDGET_HAS_REMAINING_MICROS` is set

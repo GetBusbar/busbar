@@ -59,6 +59,7 @@ fn axis(runtime: &tokio::runtime::Runtime) -> (NativeSecrets, Arc<Port>) {
         &grammar,
         ["secret-vault"].into_iter(),
         ["secret-vault"].into_iter(),
+        std::iter::empty(),
     );
     let port = Arc::new(Port {
         seen: Mutex::new(Vec::new()),
@@ -155,6 +156,45 @@ fn module_settings_are_declared_by_the_admitted_images_own_schema() {
             ref_schema: SCHEMA.to_owned(),
         },
     )]));
-    undeclared.publish_images(&grammar, std::iter::empty(), std::iter::empty());
+    undeclared.publish_images(
+        &grammar,
+        std::iter::empty(),
+        std::iter::empty(),
+        std::iter::empty(),
+    );
     assert!(!undeclared.declares_module_settings("vault"));
+}
+
+/// W2 secret-offline: the axis answers `resolves_offline` from the image's declared fact AND compiled-in, never
+/// from arrival alone.
+#[test]
+fn resolves_offline_is_the_declared_fact_of_a_compiled_in_image() {
+    let build = |linked: &[&'static str], offline: &[&'static str]| {
+        let axis = NativeSecrets {
+            admitted: arc_swap::ArcSwapOption::const_empty(),
+            opened: arc_swap::ArcSwapOption::const_empty(),
+        };
+        let grammar =
+            busbar_kernel::config::Grammar::empty().with_secret_sources(BTreeMap::from([(
+                "vault".to_owned(),
+                ImageSource {
+                    identity: "secret-vault".to_owned(),
+                    ref_schema: SCHEMA.to_owned(),
+                },
+            )]));
+        axis.publish_images(
+            &grammar,
+            linked.iter().copied(),
+            std::iter::empty(),
+            offline.iter().copied(),
+        );
+        axis
+    };
+    let stated = build(&["secret-vault"], &["secret-vault"]);
+    assert!(stated.resolves_offline("vault"));
+    let linked_only = build(&["secret-vault"], &[]);
+    assert!(linked_only.linked("vault") && !linked_only.resolves_offline("vault"));
+    let dropped = build(&[], &["secret-vault"]);
+    assert!(!dropped.resolves_offline("vault"));
+    assert!(!stated.resolves_offline("unknown"));
 }

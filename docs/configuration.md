@@ -2035,7 +2035,7 @@ Then mint a key for each caller (shown once; bind it to a group and grant its po
 
 ```bash
 curl -s -X POST http://127.0.0.1:8081/api/v1/admin/keys \
-  -H "authorization: Bearer $BUSBAR_ADMIN_TOKEN" -H 'content-type: application/json' \
+  -H "authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
   -d '{"name":"team-growth","group":"growth","allowed_pools":["smart"],"expires_in":"30d"}'
 ```
 

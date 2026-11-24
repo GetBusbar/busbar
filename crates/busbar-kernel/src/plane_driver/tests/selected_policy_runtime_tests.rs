@@ -12,7 +12,7 @@ use busbar_contract::caps::{Pass, Route};
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::services::Caller;
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{FB_ATTEMPT_USAGE, UNIT_TOKENS};
+use busbar_plugin_abi::plane::{FB_ATTEMPT_USAGE, UNIT_COUNT};
 use busbar_ports::plane::{route_who, PlanePort, PlaneSession, RouteInfo, UsageClass};
 use busbar_ports::CallCx;
 
@@ -115,7 +115,7 @@ impl PlanePort for Descriptor {
     fn routes(&self) -> &[RouteInfo] {
         &self.routes
     }
-    fn dialects(&self) -> &[Box<str>] {
+    fn protocols(&self) -> &[Box<str>] {
         &[]
     }
     fn usage_classes(&self) -> &[UsageClass] {
@@ -285,7 +285,7 @@ impl Effects for OriginalEffects {
 fn classes() -> Vec<UsageClass> {
     vec![UsageClass {
         class: "tokens".into(),
-        unit: UNIT_TOKENS,
+        unit: UNIT_COUNT,
         expected_units: None,
     }]
 }
@@ -925,7 +925,7 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
         attempt_classes: vec!["tokens".into()],
         request: vec![
             It::Forward,
-            It::WantText(busbar_plugin_abi::plane::W_MODEL, "p"),
+            It::WantText(busbar_plugin_abi::plane::W_MEMBER, "p"),
         ],
         upstream_items: Mutex::new(VecDeque::from([vec![
             It::SelectedResource,

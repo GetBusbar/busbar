@@ -120,14 +120,14 @@ crate::kind! {
             STREAM_LOGS: u32 = 1;
             STREAM_TRACES: u32 = 2;
             STREAM_COSTS: u32 = 3;
-            STREAM_DECISIONS: u32 = 4;
+            STREAM_ROUTING: u32 = 4;
             STREAM_EVENTS: u32 = 5;
             STREAM_IDENTITY: u32 = 6;
         /// Reserved (superseded by STREAM_CONTENT, still in the 1.6.0 interface): never produced and never routed;
         /// an image may still name 7 or 8 in D_STREAMS, a subscription to either is refused at config load. The
         /// numbers are never renumbered or reused.
-            STREAM_PROMPTS: u32 = 7;
-            STREAM_COMPLETIONS: u32 = 8;
+            STREAM_REQUEST_CONTENT: u32 = 7;
+            STREAM_RESPONSE_CONTENT: u32 = 8;
             STREAM_CONTENT: u32 = 9;
             STREAM_COUNT: u32 = 10;
         /// Round 33, custody levels, ascending (core compares a reported level with the required one; each plugin

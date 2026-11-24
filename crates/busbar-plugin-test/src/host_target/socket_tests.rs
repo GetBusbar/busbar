@@ -131,11 +131,11 @@ fn actual_bytes_and_reusable_physical_identity() {
         let next = caller(2);
         let b = needs.open_answer(&next, open(&dest)).await.unwrap();
         assert_ne!(a.id, b.id);
-        assert_eq!(a.pooled, b.pooled);
+        assert_eq!(a.idle, b.idle);
         assert_eq!(b.flags & open_flag::REUSED, open_flag::REUSED);
         needs.close(&next, ConnId(b.id), false).await;
         let c = needs.open_answer(&next, open(&dest)).await.unwrap();
-        assert_ne!(c.pooled, b.pooled);
+        assert_ne!(c.idle, b.idle);
         needs.release(&next);
         needs.socket_report().unwrap().finish().unwrap();
         server.abort();
@@ -156,7 +156,7 @@ fn scripts_and_sockets_share_ids_in_both_open_orders() {
             let a = needs.open_answer(&cx, open(first)).await.unwrap();
             let b = needs.open_answer(&cx, open(second)).await.unwrap();
             assert_ne!(a.id, b.id);
-            assert_ne!(a.pooled, b.pooled);
+            assert_ne!(a.idle, b.idle);
             let (live, script) = if live_first { (a, b) } else { (b, a) };
             needs
                 .write_answer(&cx, ConnId(script.id), b"x")
@@ -442,7 +442,7 @@ fn inband_tls_is_verified_before_reuse_and_mismatches_discard() {
         needs.release(&cx);
         let cx = caller(2);
         let b = needs.open_answer(&cx, n).await.unwrap();
-        assert_eq!(a.pooled, b.pooled);
+        assert_eq!(a.idle, b.idle);
         assert_eq!(
             b.flags & (open_flag::REUSED | open_flag::TLS_DONE),
             open_flag::REUSED | open_flag::TLS_DONE
@@ -791,7 +791,7 @@ fn capacity_and_pool_keys_never_alias_instances_or_egress() {
             )
             .await
             .unwrap();
-        assert_ne!(c.pooled, a.pooled);
+        assert_ne!(c.idle, a.idle);
         assert_eq!(c.flags & open_flag::REUSED, 0);
         needs.release(&cx);
         needs.release(&foreign);
@@ -928,7 +928,7 @@ fn idle_expiry_tls_mode_mismatch_and_overlap_are_closed() {
         let a = needs.open_answer(&cx, open(&dest)).await.unwrap();
         needs.close(&cx, ConnId(a.id), true).await;
         let b = needs.open_answer(&cx, open(&dest)).await.unwrap();
-        assert_ne!(a.pooled, b.pooled);
+        assert_ne!(a.idle, b.idle);
         assert_eq!(b.flags & open_flag::REUSED, 0);
         assert!(matches!(
             needs

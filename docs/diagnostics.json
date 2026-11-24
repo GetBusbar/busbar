@@ -640,10 +640,10 @@
     "number": 3020,
     "class": "config",
     "slug": "config-rate-card-all-zero",
-    "title": "rate_card entry prices a lane at ALL ZERO (metered as free, uncapped)",
+    "title": "All configured usage rates for this lane are zero",
     "severity": "actionable",
-    "summary": "A lane has a `rate_card` entry present but every tier (input, output, cache_read, cache_write) is zero, so its token usage prices to $0: budget-group `budget:` limits never accrue token cost against it and it is effectively uncapped on spend. This is LEGAL (a deliberately free lane is a valid choice, e.g. a self-hosted upstream), so it is a WARNING, not a boot error — but an accidental all-zero entry (a paste of the completeness stub left unfilled) silently under-bills every request to that lane.",
-    "action": "If the lane is intentionally free, ignore this. Otherwise fill in the lane's `rate_card` rates (micro-units per token) so its usage prices and counts against any `budget:` limit.",
+    "summary": "Usage at these rates contributes zero usage-based cost. Configured request fees can still accrue against a budget, and request and usage limits still apply.",
+    "action": "If zero usage-based cost is intentional, keep these rates. Otherwise set the lane's declared class rates in its rate card.",
     "since": "1.6.0",
     "retired": false
   },

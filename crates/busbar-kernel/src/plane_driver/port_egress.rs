@@ -1009,7 +1009,7 @@ fn request_of(
     attempt: u32,
     exchange: UpExchange,
 ) -> Option<OutboundRequest> {
-    let framed = exchange.carrier == core_carrier::WEBSOCKET;
+    let framed = exchange.carrier == core_carrier::FRAMED_DUPLEX;
     if !framed && !matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) {
         return None;
     }

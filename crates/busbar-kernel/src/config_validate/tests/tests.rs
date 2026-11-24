@@ -596,12 +596,15 @@ fn test_removed_member_keys_rejected_at_parse() {
         "expected an unknown-field error for cost_per_mtok; got: {err}"
     );
 
+    // A member mapping that writes neither `name` nor the plane's member word names no entry and is
+    // refused before any of its keys is read (BUSBAR-3105, `member_sets::names_entry`).
     let legacy_target = "members:\n  - target: m\n";
     let err = crate::tests::read_pool(legacy_target)
         .expect_err("the retired target: member key must fail to parse");
     assert!(
-        err.to_string().contains("unknown field"),
-        "expected an unknown-field error for target; got: {err}"
+        err.to_string()
+            .contains("a model names no entry: write `name` or `model`"),
+        "expected the names-no-entry refusal for target; got: {err}"
     );
 
     let ok = crate::tests::read_pool("members:\n  - model: m\n").unwrap();

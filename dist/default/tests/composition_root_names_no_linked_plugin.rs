@@ -87,7 +87,7 @@ fn the_generator_emits_one_carrier_pair_per_assigned_enabled_row() {
             ),
             (
                 "websocket".to_string(),
-                "::busbar_ports::plane::core_carrier::WEBSOCKET",
+                "::busbar_ports::plane::core_carrier::FRAMED_DUPLEX",
                 "wire-c".to_string()
             ),
         ]
@@ -111,7 +111,7 @@ fn the_generator_emits_one_carrier_pair_per_assigned_enabled_row() {
     let (on, _) = linked_source(CARRIER_MANIFEST, &|_| true);
     assert!(
         on.contains(&carrier_row(
-            "::busbar_ports::plane::core_carrier::WEBSOCKET",
+            "::busbar_ports::plane::core_carrier::FRAMED_DUPLEX",
             "busbar_wire_c"
         )),
         "{on}"

@@ -13,7 +13,7 @@ use busbar_contract::caps::{OriginKind, ReasonCode};
 use busbar_contract::UnitKey;
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::plane::{
-    UsageRec, AUDIT_APPLIED, FROM_CORE, P_EXHAUSTED, P_LOOKUP, SRC_REPORTED, W_MODEL,
+    UsageRec, AUDIT_APPLIED, FROM_CORE, P_EXHAUSTED, P_LOOKUP, SRC_REPORTED, W_MEMBER,
 };
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, PortError};
@@ -476,7 +476,7 @@ fn run(plane: &Plane, walk: Option<&mut Walk>, books: &Log) -> Result<super::Ran
 
 fn forwarding() -> Plane {
     let plane = Plane {
-        request: vec![It::Forward, It::Want(W_MODEL, "m")],
+        request: vec![It::Forward, It::Want(W_MEMBER, "m")],
         ..Plane::default()
     };
     *plane.upstream.lock().unwrap() =
@@ -963,7 +963,7 @@ fn intents_resolve_before_the_forward_is_walked() {
     };
     // The P_LOOKUP answer is the deferred FORWARD; the pieces after it feed the reply.
     let mut pieces = plane.pieces.lock().unwrap();
-    pieces.push_front(vec![It::Forward, It::Want(W_MODEL, "m")]);
+    pieces.push_front(vec![It::Forward, It::Want(W_MEMBER, "m")]);
     drop(pieces);
     let mut walk = Walk {
         queue: VecDeque::from([candidate()]),
@@ -2018,6 +2018,8 @@ impl metrics::Recorder for Counted {
 /// `busbar_route_policy_rejections_total` counts a VERB_REJECT at the client refusal's status.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn route_policy_selections_and_rejections_counters_move() {
+    // The member set label key is the fallback plane's stated word (D_METRIC_LABEL): `pool`.
+    crate::test_hooks::bind_metric_words_plane();
     use crate::config::{PromptAccess, UserAccess};
     use crate::plane_driver::hooks::{CandidateFacts, Constraint};
     use crate::plane_driver::port_hooks::tests::{configured, Fixture};
@@ -2397,7 +2399,7 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
         }
     }
     let plane = Plane {
-        request: vec![It::Forward, It::Want(W_MODEL, "m")],
+        request: vec![It::Forward, It::Want(W_MEMBER, "m")],
         ..Plane::default()
     };
     let store = Store;

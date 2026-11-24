@@ -25,7 +25,6 @@ pub struct RoutingRequest<'a> {
     pub total_chars: usize,
     /// System-prompt text chars only. RESERVED for the hook seam (no reader yet).
     pub system_chars: usize,
-    pub max_tokens: Option<u32>,
     pub stream: bool,
     /// The request's prompt content — `Some` ONLY when the hook was granted `prompt: ro` or `rw`
     /// (default `no`). The default projection is shape-only; this is the operator-granted exception
@@ -266,13 +265,12 @@ impl RoutingDecision {
     }
 }
 
-/// Replacement request messages and injected function definitions from a hook's `rewrite` reply.
-/// The target protocol renders these protocol-agnostic JSON arrays.
-///
-/// The legacy [`parse_rewrite`](crate::hook_wire::reply::parse_rewrite) returns `None`
-/// when the reply's array fields fail its shape checks.
+/// A parsed, validated `rewrite` reply: the replacement message body and any injected definitions. Both are
+/// opaque protocol-agnostic JSON arrays busbar re-renders per target protocol. FAIL-CLOSED —
+/// the engine's parser returns `None` for a malformed rewrite so the caller proceeds with the
+/// ORIGINAL body, never a corrupted one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RewriteReply {
     pub messages: Vec<serde_json::Value>,
-    pub functions: Vec<serde_json::Value>,
+    pub definitions: Vec<serde_json::Value>,
 }

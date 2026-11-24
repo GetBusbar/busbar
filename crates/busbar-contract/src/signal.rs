@@ -12,6 +12,10 @@ use std::borrow::Cow;
 /// existing `Request|Route|Attempt|Completion` variant names unchanged, see
 /// `crate::hooks`/`busbar::config::HookStage`'s own doc comment).
 ///
+/// 1.6.0 renamed `requested_model` and `response_tokens_out` and removed `request_tool_count` (a plane states a
+/// count of its own declared definitions as its own projection field); every later bit moved down by one. The
+/// 1.5.5 to 1.6.0 table is `docs/migration-1.6.md`.
+///
 /// Append-only: adding a variant is a strictly additive change to every consumer — an old wire
 /// payload that never named the new entry is unaffected, and a hook binary that doesn't reference
 /// it needs no recompile. `#[non_exhaustive]` so no downstream `match` can be exhaustive over this
@@ -25,7 +29,7 @@ use std::borrow::Cow;
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Signal {
-    /// The member the caller asked for. Catalog form of the RESERVED `RoutingRequest` requested-member
+    /// The member the caller asked for. Catalog form of the RESERVED `RoutingRequest::requested_member`
     /// core field — still projected as a core field today (this design does not migrate any
     /// existing core field, see the module doc); listed here so a future outcome/log consumer can
     /// declare it without a struct change.
@@ -36,8 +40,6 @@ pub enum Signal {
     RequestTotalChars,
     /// Conversation-turn count. Catalog form of `RoutingRequest::message_count` (still CORE today).
     RequestMessageCount,
-    /// Function-definition count. Catalog form of the RESERVED `RoutingRequest` function-count core field.
-    RequestDefinitionCount,
     /// System-prompt-only chars. Catalog form of the RESERVED `RoutingRequest::system_chars` field.
     RequestSystemChars,
 
@@ -67,7 +69,7 @@ pub enum Signal {
     RoutingPolicy,
 
     /// Retired output-token signal. Its slot remains reserved for compatibility.
-    ResponseTokensOut,
+    ResponseUnitsOut,
     /// The plane's routing-cost recipe and this candidate's prices. Repeated scalar entries
     /// form the typed stream described by [`route_cost`], over the existing signal array.
     CandidateRouteCost,
@@ -76,9 +78,10 @@ pub enum Signal {
     RequestTextComplete,
 }
 
-/// The frozen wire/config names, one row per [`Signal::ALL`] entry in the same order. Data, not
-/// code: the rows are the v1.5.5 hook signal names (`busbar-plugin-abi` fixture `abi-1.5.5.tsv`,
-/// `signal` rows) plus later appends, and stay byte-identical.
+/// The wire/config names, one row per [`Signal::ALL`] entry in the same order. Data, not code:
+/// the rows are the 1.6.0 hook signal names, each 1.5.5 name (`busbar-plugin-abi` fixture
+/// `abi-1.5.5.tsv`, `signal` rows) mapped by `abi-1.5.5-to-1.6.0.tsv`, plus later appends; a row
+/// is never reordered or respelled.
 static NAMES: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
     include_str!("signal_names.txt")
         .lines()
@@ -93,18 +96,17 @@ impl Signal {
         Signal::RequestedMember,
         Signal::RequestTotalChars,
         Signal::RequestMessageCount,
-        Signal::RequestDefinitionCount,
         Signal::RequestSystemChars,
         Signal::CandidateBreakerState,
         Signal::CandidateErrorRate,
         Signal::CandidateLatencyP95Ms,
         Signal::RoutingPolicy,
-        Signal::ResponseTokensOut,
+        Signal::ResponseUnitsOut,
         Signal::CandidateRouteCost,
         Signal::RequestTextComplete,
     ];
 
-    /// The stable wire/config key for this signal: snake_case, the row of the frozen name table
+    /// The stable wire/config key for this signal: snake_case, the row of the name table
     /// (`NAMES`, data in `signal_names.txt`) at this signal's [`Signal::bit`]. The table, not the
     /// Rust variant name, is the wire spelling, so a variant rename never moves the wire.
     pub fn name(self) -> &'static str {
@@ -134,11 +136,11 @@ impl Signal {
     /// `signals:` asks for. The entry keeps its name and its bit (the catalog is append-only), so
     /// an old config that names it still parses; config load then drops it ([`configured`]).
     ///
-    /// Only `response_tokens_out` (a plane's usage, not core vocabulary). `candidate_error_rate`
+    /// Only `response_units_out` (a plane's usage, not core vocabulary). `candidate_error_rate`
     /// is core's own breaker fact about a member, names no plane, and is a live signal (owner
     /// decision UD-07).
     pub fn retired(self) -> bool {
-        matches!(self, Signal::ResponseTokensOut)
+        matches!(self, Signal::ResponseUnitsOut)
     }
 }
 

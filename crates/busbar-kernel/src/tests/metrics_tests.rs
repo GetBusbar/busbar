@@ -643,8 +643,8 @@ fn phase_cells_survive_actual_pending_and_failed_recorder_installation() {
     if failing {
         metrics::set_global_recorder(metrics::NoopRecorder).unwrap();
     }
-    // The member set label is the bound fallback plane's word (D298).
-    crate::test_hooks::bind_metric_words_plane();
+    // The member set label is the word of the plane the series names (D287, D298).
+    crate::test_hooks::bind_metric_words_plane_as("synthetic");
     let phase = crate::telemetry::histogram_slot(
         crate::telemetry::REQUEST_PHASE_DURATION,
         &[

@@ -130,6 +130,8 @@ impl Fixture {
         });
         let store = crate::real_store::core_over(backend.clone()).await;
         let overlay = OverlayStore::from_core(store.clone()).unwrap();
+        // The `pool:` scope key is the llm plane's declared scope kind: bind that plane first.
+        crate::tests::bind_llm_plane();
         let groups=busbar_contract::yaml::from_str::<BTreeMap<String,GroupCfg>>("user:historic-subject:\n  parent: shared\n  limits:\n    - { requests: 9, per: total }\n    - { tokens: 10, per: hour }\n    - { budget: 100, per: day }\n    - { requests: 20, per: month, pool: opaque/a }\nshared:\n  limits:\n    - { requests: 100, per: total }\n").unwrap();
         let witness = RecordBytes::new(b"test owns this newly opened namespace".to_vec()).unwrap();
         TestRows(store.clone())

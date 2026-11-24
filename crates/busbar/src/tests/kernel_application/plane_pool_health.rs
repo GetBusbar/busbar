@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! POOL_HEALTH's live reader (IF §8.6): the plane seats' answer is the SERVING generation's lane state, read
+//! MEMBER_SET_HEALTH's live reader (IF §8.6): the plane seats' answer is the SERVING generation's lane state, read
 //! through the process's `AppHandle`, never a generation the seat was built beside.
 
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use std::sync::Arc;
 use busbar_kernel as kernel;
 use busbar_plugin_abi::fail::refused::{R_NOT_FOUND, R_UNSUPPORTED};
 use kernel::host_services::KernelServices;
-use kernel::plane_driver::port_intents::PoolHealth;
+use kernel::plane_driver::port_intents::MemberSetHealth;
 use kernel::state::AppHandle;
 
 use super::misc_ingress_terminal::deployment;
@@ -35,7 +35,7 @@ async fn pool_health_reads_the_serving_generations_live_lanes() {
 
     assert_eq!(
         reader.set_health(pool),
-        Ok(PoolHealth {
+        Ok(MemberSetHealth {
             usable: true,
             inflight: 0,
             trip_count: 0,
@@ -66,7 +66,7 @@ async fn pool_health_reads_the_serving_generations_live_lanes() {
     );
     assert_eq!(
         reader.set_health(pool),
-        Ok(PoolHealth {
+        Ok(MemberSetHealth {
             usable: false,
             inflight: 0,
             trip_count: 1,
@@ -86,7 +86,7 @@ async fn pool_health_reads_the_serving_generations_live_lanes() {
         );
         assert_eq!(
             reader.set_health(next_pool),
-            Ok(PoolHealth {
+            Ok(MemberSetHealth {
                 usable: true,
                 inflight: 0,
                 trip_count: 0,

@@ -2,8 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_plugin_abi::fail::fact::{
-    PJ_END_USER, PJ_MAX_TOKENS, PJ_MESSAGE_COUNT, PJ_STREAM, PJ_SYSTEM_CHARS, PJ_TEXT_COMPLETE,
-    PJ_TOTAL_CHARS,
+    PJ_END_USER, PJ_MESSAGE_COUNT, PJ_STREAM, PJ_SYSTEM_CHARS, PJ_TEXT_COMPLETE, PJ_TOTAL_CHARS,
 };
 use busbar_ports::{FactRef, FactVal};
 
@@ -26,7 +25,6 @@ fn field_name(key: u32) -> Option<&'static str> {
         PJ_MESSAGE_COUNT => "message_count",
         PJ_SYSTEM_CHARS => "system_chars",
         PJ_STREAM => "stream",
-        PJ_MAX_TOKENS => "max_tokens",
         PJ_END_USER => "end_user",
         PJ_TEXT_COMPLETE => "request_text_complete",
         _ => return None,
@@ -100,7 +98,7 @@ pub(super) fn signals<'a>(facts: &'a [(u32, FactVal)], call: &Call, content: boo
 mod tests {
     use super::*;
     use crate::config::{PolicyOnError, PromptAccess, UserAccess};
-    use busbar_plugin_abi::fail::fact::{PJ_MODEL, PJ_TOOL_COUNT};
+    use busbar_plugin_abi::fail::fact::PJ_MEMBER;
     use busbar_plugin_abi::kinds::hook::hook as abi;
     use busbar_ports::hook::{HookCall, HookPort, HookView};
     use busbar_ports::CallCx;
@@ -170,13 +168,11 @@ mod tests {
 
     fn projected() -> Vec<(u32, FactVal)> {
         vec![
-            (PJ_MODEL, FactVal::Text("asked-model".into())),
+            (PJ_MEMBER, FactVal::Text("asked-model".into())),
             (PJ_TOTAL_CHARS, FactVal::U(21)),
             (PJ_MESSAGE_COUNT, FactVal::U(2)),
-            (PJ_TOOL_COUNT, FactVal::U(1)),
             (PJ_SYSTEM_CHARS, FactVal::U(4)),
             (PJ_STREAM, FactVal::U(0)),
-            (PJ_MAX_TOKENS, FactVal::U(64)),
             (PJ_END_USER, FactVal::Text("end-user-9".into())),
             (PJ_TEXT_COMPLETE, FactVal::U(1)),
         ]
@@ -216,7 +212,6 @@ mod tests {
                 ("message_count", "2".to_owned()),
                 ("system_chars", "4".to_owned()),
                 ("stream", "0".to_owned()),
-                ("max_tokens", "64".to_owned()),
                 ("model", "asked-model".to_owned()),
                 ("has_tools", "1".to_owned()),
                 ("tool_count", "1".to_owned()),
@@ -235,7 +230,7 @@ mod tests {
         assert!(!shown
             .iter()
             .any(|(name, _)| *name == "model" || *name == "has_tools" || *name == "tool_count"));
-        assert_eq!(shown.len(), 6);
+        assert_eq!(shown.len(), 5);
     }
 
     #[test]
@@ -246,7 +241,7 @@ mod tests {
         let shown = named(&fields(&lent, &[], true, true, "alpha-chat"));
         assert!(shown.contains(&("end_user", "end-user-9".to_owned())));
         assert!(shown.contains(&("request_text_complete", "1".to_owned())));
-        assert_eq!(shown.len(), 8);
+        assert_eq!(shown.len(), 7);
     }
 
     /// E01 phase 2 item 5 (ARCH-E13): the fields a plane states by its own names (PROJECT_FIELD)

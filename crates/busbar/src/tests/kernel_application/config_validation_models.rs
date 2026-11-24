@@ -216,7 +216,7 @@ fn test_error_map_context_length_is_a_valid_class() {
     }
 }
 
-// `default_max_tokens: 0` and an empty `upstream_model` (BUSBAR-3102) are a plane's refusals of
+// `default_max_tokens: 0` and an empty `upstream_model` (BUSBAR-busbar-plane-models-3102) are a plane's refusals of
 // its block: that plane's `pools_block::the_plane_refuses_what_core_refused` ("model 'claude' has
 // default_max_tokens: 0", "model 'claude' has an empty upstream_model"); its accepted block holds a
 // positive `default_max_tokens` and a written `upstream_model`.

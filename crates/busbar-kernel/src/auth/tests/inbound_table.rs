@@ -1302,11 +1302,10 @@ fn the_record_on_the_wire() {
 /// remedy in its text; the text names the member to write and the binding that grants it.
 #[test]
 fn an_empty_chain_is_refused_with_its_remedy() {
-    use crate::auth::native_chain::{ANONYMOUS, ANONYMOUS_UNLIMITED, EMPTY_CHAIN_REFUSED};
+    use crate::auth::native_chain::{ANONYMOUS, EMPTY_CHAIN_REFUSED};
     assert_eq!(ANONYMOUS, "anonymous");
     assert!(EMPTY_CHAIN_REFUSED.contains("chain: [anonymous]"));
     assert!(EMPTY_CHAIN_REFUSED.contains("role_bindings.anonymous"));
-    assert!(ANONYMOUS_UNLIMITED.contains("role_bindings.anonymous"));
     // The anonymous principal is a shared subject, and auth is plane-agnostic: the decision serves
     // it on a shared-state route and on one that keeps state per caller alike (the state is keyed
     // by the session's handle, `port_intents::handle_scope`).
@@ -1486,35 +1485,23 @@ fn an_audience_bound_plane_takes_only_a_bound_credential() {
     );
 }
 
-/// A governance block is answered by its row. An unknown group is 403 and no longer 429
-/// (decision 13f); a spent budget lets the dialect choose; a window states its wait.
+/// A refusal row's status. An unknown group is 403 and no longer 429 (decision 13f); a spent
+/// budget lets the dialect choose; a window states its wait.
 #[test]
-fn a_governance_block_is_answered_by_its_row() {
-    use crate::governance::LimitBlocked;
-    let limit = |metric: &'static str, retry_after: Option<u64>| LimitBlocked::Limit {
-        group: busbar_contract::kept::Text::fixed("g"),
-        metric,
-        window: retry_after.map(|_| "minute"),
-        scope: None,
-        downgrade_to: None,
-        retry_after,
-        of: None,
-    };
+fn a_governance_refusal_is_answered_by_its_row() {
     #[rustfmt::skip]
     let rows = [
-        (LimitBlocked::MissingGroup(busbar_contract::kept::Text::fixed("g")), Refusal::GroupUnknown, 403),
-        (LimitBlocked::Disabled(busbar_contract::kept::Text::fixed("g")), Refusal::GroupFrozen, 403),
-        (limit("concurrent", None), Refusal::InFlight, 429),
-        (limit("requests", Some(12)), Refusal::Window { retry_after_s: 12 }, 429),
-        (limit("tokens", Some(3)), Refusal::Window { retry_after_s: 3 }, 429),
-        (limit("budget", Some(60)), Refusal::BudgetSpent { retry_after_s: Some(60) }, 402),
-        (limit("budget", None), Refusal::BudgetSpent { retry_after_s: None }, 402),
-        (LimitBlocked::Draining, Refusal::Draining, 503),
-        (LimitBlocked::CustodyFull { backlog: 2, cap: 1 }, Refusal::MoneyUnavailable, 503),
+        (Refusal::GroupUnknown, 403),
+        (Refusal::GroupFrozen, 403),
+        (Refusal::InFlight, 429),
+        (Refusal::Window { retry_after_s: 12 }, 429),
+        (Refusal::BudgetSpent { retry_after_s: Some(60) }, 402),
+        (Refusal::BudgetSpent { retry_after_s: None }, 402),
+        (Refusal::Draining, 503),
+        (Refusal::MoneyUnavailable, 503),
     ];
-    for (blocked, refusal, status) in rows {
-        assert_eq!(Refusal::of_blocked(&blocked), refusal, "{blocked:?}");
-        assert_eq!(refusal.row(true).status, status, "{blocked:?}");
+    for (refusal, status) in rows {
+        assert_eq!(refusal.row(true).status, status, "{refusal:?}");
     }
     assert!(
         Refusal::BudgetSpent {

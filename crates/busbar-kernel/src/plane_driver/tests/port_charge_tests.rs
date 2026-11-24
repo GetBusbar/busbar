@@ -35,7 +35,7 @@ impl PlanePort for Charged {
     fn routes(&self) -> &[RouteInfo] {
         &[]
     }
-    fn dialects(&self) -> &[Box<str>] {
+    fn protocols(&self) -> &[Box<str>] {
         &[]
     }
     fn usage_classes(&self) -> &[UsageClass] {
