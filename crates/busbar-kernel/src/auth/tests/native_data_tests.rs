@@ -296,6 +296,18 @@ fn fixture_editing(
     open: bool,
     edit: impl FnOnce(&mut crate::state::App),
 ) -> Fixture {
+    fixture_charging(allowed, selects, limits, open, edit, None)
+}
+
+/// [`fixture_editing`] whose route's plane states `charges` (`None`: no item, every class).
+fn fixture_charging(
+    allowed: bool,
+    selects: bool,
+    limits: Vec<crate::config::groups::LimitCfg>,
+    open: bool,
+    edit: impl FnOnce(&mut crate::state::App),
+    charges: Option<&[Box<str>]>,
+) -> Fixture {
     let caller = Caller::for_test(Arc::from("plane/test"), KindCode::Plane);
     let core = Arc::new(KernelServices::new());
     let native = core.admit_native_invocation(&caller).unwrap();
@@ -361,6 +373,7 @@ fn fixture_editing(
             },
             Money::Unit,
         )
+        .with_charges(charges)
     };
     let mounted = Mounted {
         record: record.clone(),
@@ -1701,6 +1714,41 @@ async fn native_data_route_that_selects_nothing_is_refused_by_its_budget_and_its
         let decision = refused.refusal.unwrap();
         assert!(refused.pending.take_refusal(&decision).is_ok());
     }
+}
+
+/// A route whose plane states no money unit (`charges: []`) is a counted unit: a key whose budget
+/// is spent is admitted with no price and no budget judged, while the same route stating no
+/// charges (every class) is refused on that budget.
+#[tokio::test]
+async fn a_route_that_charges_no_money_admits_a_key_with_a_spent_budget_as_a_counted_unit() {
+    let spent = || vec![limit(crate::config::groups::LimitMetric::Budget)];
+    let no_charges: &[Box<str>] = &[];
+    let counted = fixture_charging(true, false, spent(), false, |_| {}, Some(no_charges));
+    assert!(!counted.route.record.charges_money());
+    let (served, _owner) = request_on(counted).await;
+    assert!(
+        served.admitted.is_ok(),
+        "a counted unit is admitted past a spent budget"
+    );
+    assert_eq!(served.commits, 1);
+    assert_eq!(served.open_units, 1, "the counted unit is open");
+    assert!(served.effects);
+    let request = &served
+        .pending
+        .pending()
+        .admitted()
+        .expect("the counted unit was admitted")
+        .request;
+    assert!(!request.charges_money(), "admitted as a counted unit");
+
+    let charging = fixture_charging(true, false, spent(), false, |_| {}, None);
+    assert!(charging.route.record.charges_money());
+    let (refused, _owner) = request_on(charging).await;
+    assert!(
+        matches!(refused.admitted, Err(SessionError::AdmissionRefused(_))),
+        "the same route charging every class is refused on the spent budget"
+    );
+    assert_eq!(refused.open_units, 0, "nothing is charged");
 }
 
 #[tokio::test]
