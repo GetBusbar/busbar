@@ -1262,11 +1262,23 @@
             },
             "type": "array"
           },
+          "late": {
+            "description": "The page serves rows that arrived behind the cursor after it was handed out (a fork of a\n`seq` already read, a node's row stamped below the cursor, a chain new to the reader): they\nare the first `late_rows` items, before any row past the cursor, in chain then `(seq, hash)`\norder, so out of time order. The chain they belong to is re-read: rows the reader already\nholds may repeat, byte-identical; none is skipped.",
+            "type": "boolean"
+          },
+          "late_rows": {
+            "description": "How many of `items`, from the first, are such late rows, as a decimal string.",
+            "type": "string"
+          },
           "next_cursor": {
             "type": [
               "string",
               "null"
             ]
+          },
+          "overflow": {
+            "description": "A re-read chain holds more forks than a reader is re-read past one by one (32): it is\nserved complete, its line too, in `(seq, hash)` order, so the reader can rebuild it whole.",
+            "type": "boolean"
           },
           "retained_from": {
             "description": "The `seq` of the oldest/newest record of the unfiltered view (in its own chain), observed\nwith the items. Per-chain bounds are in `chains`.",
@@ -1316,6 +1328,9 @@
           "retention_limit",
           "semantics",
           "complete",
+          "late",
+          "late_rows",
+          "overflow",
           "truncated",
           "next_cursor"
         ],
