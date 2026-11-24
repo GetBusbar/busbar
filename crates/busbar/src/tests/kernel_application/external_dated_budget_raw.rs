@@ -90,7 +90,18 @@ fn accrue(
 ) -> busbar_kernel::governance::AdmitGrant {
     let grant = gov.try_admit(cost, key, "", now).unwrap();
     let units = input(RAW_COUNT);
-    gov.record_usage(cost, key, "", RAW_MODEL, &units, now);
+    // As the served path posts a unit: its counts accrue (and are metered) under the provider and
+    // era its metered request names, so the one row carries both.
+    gov.record_usage_served_in_era(
+        cost,
+        key,
+        "",
+        RAW_MODEL,
+        Some(RAW_PROVIDER),
+        &units,
+        now,
+        grant.charge().raw_era(),
+    );
     gov.record_lane_metering_in_era(
         key,
         RAW_MODEL,
@@ -180,7 +191,7 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
         assert_eq!(row.priced_from_ms, era.effective_from);
         assert_eq!(row.scale, busbar_contract::count::SCALE_MICRO_UNITS);
         assert_eq!(
-            row.tokens_input,
+            row.usage_units.get(UNIT_INPUT).copied().unwrap_or(0),
             busbar_contract::Count::from(RAW_COUNT).micros()
         );
         assert_eq!(row.requests, 1);
@@ -478,7 +489,7 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
         assert_eq!(row.requests, requests);
         assert_eq!(row.scale, busbar_contract::count::SCALE_MICRO_UNITS);
         assert_eq!(
-            row.tokens_input,
+            row.usage_units.get(UNIT_INPUT).copied().unwrap_or(0),
             busbar_contract::Count::from(requests * RAW_COUNT).micros()
         );
     }

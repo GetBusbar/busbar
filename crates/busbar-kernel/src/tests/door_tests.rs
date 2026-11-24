@@ -71,10 +71,17 @@ fn the_metering_row_counts_its_request_and_carries_no_card_instant() {
         ),
         ("k1", "lane-a", "prov")
     );
-    assert_eq!((row.tokens_input, row.tokens_output), (7, 2));
-    assert_eq!((row.tokens_cache_read, row.tokens_cache_write), (1, 0));
+    // Every count under its class; a zero count is not carried.
+    assert_eq!(
+        row.usage_units,
+        std::collections::BTreeMap::from([
+            ("cache_read".to_string(), 1),
+            ("input".to_string(), 7),
+            ("output".to_string(), 2),
+        ])
+    );
     assert_eq!((row.requests, row.billable_requests), (1, 1));
     assert_eq!(row.priced_from_ms, 0);
     let empty = metering_row("k1".into(), "lane-a".into(), "prov".into(), None);
-    assert_eq!((empty.tokens_input, empty.requests), (0, 1));
+    assert_eq!((empty.usage_units.is_empty(), empty.requests), (true, 1));
 }

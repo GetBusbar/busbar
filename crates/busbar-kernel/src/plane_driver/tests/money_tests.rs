@@ -486,6 +486,11 @@ async fn metering_rows(r: &Rig) -> Vec<busbar_contract::records::MeteringRow> {
         .expect("metering read")
 }
 
+/// The stored count of `class` on a metering row (the row carries every count by class).
+fn metered(row: &busbar_contract::records::MeteringRow, class: &str) -> i128 {
+    row.usage_units.get(class).copied().unwrap_or(0)
+}
+
 #[tokio::test]
 async fn a_delivered_zero_token_unit_meters_one_request() {
     let r = rig(None, 0).await;
@@ -498,7 +503,7 @@ async fn a_delivered_zero_token_unit_meters_one_request() {
         (row.model.as_str(), row.provider.as_str(), row.requests),
         ("m", "acme", 1)
     );
-    assert_eq!((row.tokens_input, row.tokens_output), (0, 0));
+    assert_eq!((metered(row, "input"), metered(row, "output")), (0, 0));
 }
 
 #[tokio::test]
@@ -578,7 +583,7 @@ async fn a_stream_cut_by_its_far_end_bills_and_meters_what_its_plane_ledgered() 
         ("m", "acme", 1)
     );
     assert_eq!(
-        (row.tokens_input, row.tokens_output),
+        (metered(row, "input"), metered(row, "output")),
         (40_000_000, 0),
         "the row carries the tokens the plane ledgered"
     );
@@ -610,7 +615,7 @@ async fn a_failed_over_unit_ledgers_and_meters_under_the_serving_member() {
             rows[0].model.as_str(),
             rows[0].provider.as_str(),
             rows[0].requests,
-            rows[0].tokens_input
+            metered(&rows[0], "input")
         ),
         ("m2", "fallback", 1, 40_000_000)
     );
@@ -824,10 +829,6 @@ async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_
             row.model.clone(),
             row.provider.clone(),
             row.scale,
-            row.tokens_input,
-            row.tokens_output,
-            row.tokens_cache_read,
-            row.tokens_cache_write,
             row.requests,
             row.billable_requests,
             row.key_group_at_use.clone(),
@@ -853,7 +854,7 @@ async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_
         counts[0], counts[1],
         "billing off writes exactly the counts row a billed deployment writes"
     );
-    assert_eq!(counts[0].8, 1, "one request on the row");
+    assert_eq!(counts[0].4, 1, "one request on the row");
 }
 
 #[tokio::test]
@@ -888,7 +889,7 @@ async fn a_cancelled_stream_meters_only_a_reported_bill() {
     r.money.served(&ctx(1), "m", "acme");
     r.money.cancelled(&ctx(1), &bill(vec![(INPUT, 30)]));
     let rows = metering_rows(&r).await;
-    assert_eq!((rows.len(), rows[0].tokens_input), (1, 30_000_000));
+    assert_eq!((rows.len(), metered(&rows[0], "input")), (1, 30_000_000));
 }
 
 #[tokio::test]
@@ -2523,7 +2524,7 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
     assert_eq!(metering.len(), 1);
     let row = &metering[0];
     assert_eq!(row.scale, 6);
-    assert_eq!(row.tokens_input, 1_081_600_000);
+    assert_eq!(metered(row, "input"), 1_081_600_000);
     assert_eq!(row.requests, 4);
     let store = r.gov.core_store_handle().unwrap();
     let stored = store.ledger().get_usage(&r.key.id, 0).await.unwrap();

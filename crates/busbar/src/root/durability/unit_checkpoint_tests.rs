@@ -1091,15 +1091,6 @@ async fn measurement_total_at(
         .fold(Count::ZERO, |total, row| {
             assert_eq!(row.requests, 0);
             assert_eq!(row.billable_requests, 0);
-            assert_eq!(
-                (
-                    row.tokens_input,
-                    row.tokens_output,
-                    row.tokens_cache_read,
-                    row.tokens_cache_write
-                ),
-                (0, 0, 0, 0)
-            );
             total
                 .checked_add(
                     Count::from_stored(row.usage_units.get(class).copied().unwrap_or(0), row.scale)
