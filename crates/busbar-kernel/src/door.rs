@@ -1,13 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use busbar_contract::caps::{Admission, Admittance, Grant, Hold, PrincipalId, ReasonCode};
-use busbar_contract::caps::{AuditFacts, OpClassId};
-use busbar_contract::FinishClass;
-
-pub fn admitted_at_zero(admit_token: &Grant<Admittance>, principal: PrincipalId) -> Admission {
-    Admission::Own(Hold::open(admit_token, principal))
-}
+use busbar_contract::caps::{Admittance, Grant, Hold, PrincipalId, ReasonCode};
 
 pub fn arrival_hold(principal: PrincipalId, admit_token: &Grant<Admittance>) -> Hold {
     Hold::open(admit_token, principal)
@@ -253,26 +247,6 @@ pub fn destination_guard<'n>(
         return Err(r);
     }
     Ok(())
-}
-
-pub fn admitted_facts(
-    op_class: OpClassId,
-    reported: Option<FinishClass>,
-    success: bool,
-) -> AuditFacts {
-    let finish = reported.unwrap_or(if success {
-        FinishClass::Complete
-    } else {
-        FinishClass::Error
-    });
-    AuditFacts { op_class, finish }
-}
-
-pub fn refused_facts(op_class: OpClassId) -> AuditFacts {
-    AuditFacts {
-        op_class,
-        finish: FinishClass::Error,
-    }
 }
 
 #[cfg(test)]

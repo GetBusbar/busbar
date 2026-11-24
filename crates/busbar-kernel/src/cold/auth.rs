@@ -8,5 +8,4 @@ pub(crate) mod answer;
 pub(crate) mod chain;
 pub(crate) mod keys;
 pub(crate) mod login;
-pub(crate) mod sight;
 pub(crate) mod ticket;
