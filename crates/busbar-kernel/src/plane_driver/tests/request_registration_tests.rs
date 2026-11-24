@@ -1325,3 +1325,7 @@ fn an_existing_default_not_granted_stays_scope() {
 /// ONE-PATH Route: one walk over registered members (ARCH-PLAN E10).
 #[path = "one_walk.rs"]
 mod one_walk;
+
+/// M10 SW-A1: the cold-path native ordinary terminal against today's checkpoint (dark until SW).
+#[path = "native_ordinary_cold_tests.rs"]
+mod native_ordinary_cold_tests;
