@@ -4,15 +4,15 @@
 //! IF §12.13 round 27: the datagram leg an attempt's exchange opens on CARRIER_DATAGRAM. Core dials it through
 //! the media rendezvous with the opening its PAIR* states (`mirror` = the accepted client exchange: that caller
 //! leg's lines), delivers `piece(FROM_CORE, exchange, P_RENDEZVOUS)` with the local offer and holds the dialled
-//! bridge under the exchange, so the plane's later RV_REMOTE reaches it. Every refusal is P_RV_FAILED and nothing
-//! is dialled. The datagram exchange is never a far-end request. The plane is scripted, the walk and the far end
+//! bridge under the exchange, so the plane's later RV_REMOTE reaches it. Every refusal of the resolver is
+//! P_RV_FAILED and nothing is dialled; an answer its route's media rule refuses (row k1's session gate) drops
+//! the session before the resolver, and nothing is dialled either. The datagram exchange is never a far-end request. The plane is scripted, the walk and the far end
 //! are fakes, and the carrier under a real [`Rendezvous`] is a fake datagram carrier.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
-use busbar_plugin_abi::fail::refused::R_INVALID;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{
     RefusalRec, CARRIER_DATAGRAM, CARRIER_DEFAULT, FROM_CORE, FROM_UPSTREAM, MS_MIRROR_ONLY,
@@ -29,7 +29,9 @@ use crate::media::{Carried, DatagramCarrier, DatagramLeg, Lines, Rendezvous};
 use crate::plane_driver::port_channels::Held;
 use crate::plane_driver::port_intents::{dial_on, IntentHost, Looked, RendezvousAnswer, Resolver};
 use crate::plane_driver::port_services::MediaHeld;
-use crate::plane_driver::port_session::{finish, Calls, Effects, SessionError, Task, UpExchange};
+use crate::plane_driver::port_session::{
+    finish, Calls, Effects, MediaRule, SessionError, Task, UpExchange,
+};
 use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
 
 /// What the fake carrier was asked: each dial's (route, opening), and each answer a dialled leg took.
@@ -248,6 +250,8 @@ type PieceLog = Mutex<Vec<(u32, u32, u32, Vec<u8>)>>;
 #[derive(Default)]
 struct Plane {
     request: Vec<It>,
+    /// What the plane's route says of media sessions (row k1's session gate, `Calls::route_media`).
+    media: MediaRule,
     upstream: Mutex<VecDeque<Vec<It>>>,
     pieces: Mutex<VecDeque<Vec<It>>>,
     piece_log: PieceLog,
@@ -263,6 +267,10 @@ fn nope() -> PortError {
 
 impl Calls for Plane {
     type Session = ();
+
+    fn route_media(&self, _: u32) -> MediaRule {
+        self.media
+    }
 
     fn request(
         &self,
@@ -470,12 +478,21 @@ fn walked<'p>(
     (out, task)
 }
 
+/// The session gate's declaration of the call route (D_ROUTE_MEDIA): one accept, its mirrored remote leg.
+fn call_route() -> MediaRule {
+    MediaRule::Declared(busbar_ports::plane::RouteMedia {
+        accepts: 1,
+        flags: MS_REMOTE | MS_MIRROR_ONLY,
+    })
+}
+
 /// The mirror leg of a placed call: the caller's offer accepted as client exchange 1, the FORWARD, and the
 /// plane's answers to the dial's P_RENDEZVOUS (a call carrying the offer, exchange 1) and to that call's reply
 /// (RV_REMOTE on exchange 0 at its END).
 fn placed_call() -> Plane {
     Plane {
         request: vec![It::Rendezvous(1, RV_ACCEPT, "caller-offer")],
+        media: call_route(),
         pieces: Mutex::new(VecDeque::from([
             // P_RENDEZVOUS on client exchange 1: the caller's answer is held; the call is forwarded.
             vec![It::Forward],
@@ -583,30 +600,34 @@ fn the_far_ends_answer_on_the_dialled_exchange_reaches_the_dialled_bridge() {
 fn refused_call(request: Vec<It>) -> Plane {
     Plane {
         request,
+        media: call_route(),
         pieces: Mutex::new(VecDeque::from([vec![], vec![It::Respond(502), It::End]])),
         ..Plane::default()
     }
 }
 
+/// No RV_ACCEPT: client exchange 1 holds nothing, so a leg mirroring it mirrors no accepted offer. Row k1's
+/// session gate (`Once::media`) refuses that answer before the resolver is reached (stricter than the
+/// resolver's own P_RV_FAILED for it): the session is dropped, nothing is dialled or held, the plane is told
+/// nothing more.
 #[test]
-fn a_mirror_of_an_exchange_holding_no_accepted_bridge_is_p_rv_failed_and_nothing_is_dialled() {
-    // No RV_ACCEPT: client exchange 1 holds nothing.
+fn a_mirror_of_an_exchange_holding_no_accepted_bridge_is_refused_and_nothing_is_dialled() {
     let plane = Plane {
         request: vec![It::Forward],
+        media: call_route(),
         pieces: Mutex::new(VecDeque::from([vec![It::Respond(502), It::End]])),
         ..Plane::default()
     };
     let (host, log) = host(Some(MS_REMOTE | MS_MIRROR_ONLY), true);
     let mut far = far_answer();
     let (out, task) = walked(&plane, &host, mirror_leg(), &mut far);
-    assert!(out.is_ok());
+    assert!(matches!(out, Err(SessionError::NotDriven)));
     assert!(log.lock().unwrap().dials.is_empty(), "never dialled");
     assert!(far.sent.is_empty(), "nothing reaches the far end");
-    let (flags, bytes) = piece_on(&plane, FROM_CORE, 0);
-    assert_eq!(flags, P_RV_FAILED);
-    let (status, code, text) = refusal(&bytes);
-    assert_eq!((status, code), (400, R_INVALID));
-    assert_eq!(text, "the media session description was refused");
+    assert!(
+        !shape(&plane).iter().any(|piece| piece.1 == 0),
+        "no outcome of a dial is handed to the plane"
+    );
     assert!(!task.held.contains_key(&0));
 }
 
@@ -627,6 +648,9 @@ fn with_no_media_service_the_leg_is_p_rv_failed_and_nothing_is_dialled() {
     assert!(!task.held.contains_key(&0));
 }
 
+/// Defence in depth: the session gate let the call through (the plane's route reads as declared) but the
+/// generation's declaration the resolver re-checks holds none for the route: the accept and the dial are both
+/// refused there, and nothing is dialled.
 #[test]
 fn a_route_that_declares_no_media_sessions_never_dials() {
     let plane = refused_call(vec![It::Rendezvous(1, RV_ACCEPT, "caller-offer")]);
@@ -647,8 +671,26 @@ fn lines_open_a_leg_only_on_a_route_that_is_not_mirror_only() {
             It::Pair("channel", b"events"),
         ]
     };
-    // MS_MIRROR_ONLY: lines are refused, nothing dialled.
-    let plane = refused_call(vec![It::Forward]);
+    let declared =
+        |flags: u32| MediaRule::Declared(busbar_ports::plane::RouteMedia { accepts: 1, flags });
+    // MS_MIRROR_ONLY: lines are refused, nothing dialled. Row k1's session gate refuses the answer first
+    // (the session is dropped, stricter than a P_RV_FAILED).
+    let plane = Plane {
+        media: declared(MS_REMOTE | MS_MIRROR_ONLY),
+        ..refused_call(vec![It::Forward])
+    };
+    let (host_only, log) = host(Some(MS_REMOTE | MS_MIRROR_ONLY), true);
+    let mut far = far_answer();
+    let (out, _task) = walked(&plane, &host_only, lines(), &mut far);
+    assert!(matches!(out, Err(SessionError::NotDriven)));
+    assert!(log.lock().unwrap().dials.is_empty());
+
+    // Defence in depth: a gate that let the lines through still meets the resolver's re-check of the
+    // generation's declaration (mirror-only): P_RV_FAILED, nothing dialled.
+    let plane = Plane {
+        media: declared(MS_REMOTE),
+        ..refused_call(vec![It::Forward])
+    };
     let (host_only, log) = host(Some(MS_MIRROR_ONLY), true);
     let mut far = far_answer();
     let (out, _task) = walked(&plane, &host_only, lines(), &mut far);
@@ -657,7 +699,10 @@ fn lines_open_a_leg_only_on_a_route_that_is_not_mirror_only() {
     assert_eq!(piece_on(&plane, FROM_CORE, 0).0, P_RV_FAILED);
 
     // A declared route without it: the lines are the opening, exactly as stated.
-    let plane = refused_call(vec![It::Forward]);
+    let plane = Plane {
+        media: declared(MS_REMOTE),
+        ..refused_call(vec![It::Forward])
+    };
     let (host_lines, log) = host(Some(MS_REMOTE), true);
     let mut far = far_answer();
     let (out, _task) = walked(&plane, &host_lines, lines(), &mut far);
