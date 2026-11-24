@@ -346,6 +346,8 @@ pub(crate) fn install_process(
     let _ = PROCESS.set(std::sync::Arc::clone(process));
 }
 
+// Only the Linux native_schema inspection reads it.
+#[cfg(target_os = "linux")]
 fn process(
 ) -> Result<&'static std::sync::Arc<busbar_plugin_loader::process::ProcessResources>, String> {
     if let Some(process) = PROCESS.get() {
