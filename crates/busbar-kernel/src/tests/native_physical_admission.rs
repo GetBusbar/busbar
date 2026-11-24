@@ -543,7 +543,8 @@ fn native_physical_head_charges_unused_descriptor_backing() {
     f.budget = crate::limits::process_admission::ProcessAdmission::with_limits(3, 256, 128);
     let conn = f.listener.connect(accepted());
     let mut original = head("/one");
-    original.fields = Vec::with_capacity(8);
+    // Room for eight lines and none used: the debt eight unused descriptors carried (8 x 48 bytes).
+    original.fields = crate::inbound::Fields::with_room(8, 320).unwrap();
     assert!(matches!(
         conn.head(
             1,
@@ -616,9 +617,10 @@ fn native_physical_snapshot_captures_original_fields_once() {
     original.query = Some(String::new());
     original.authority = "example.test".into();
     original.fields = vec![
-        ("x-order".into(), b"first".to_vec()),
-        ("x-order".into(), b"second".to_vec()),
-    ];
+        ("x-order".to_string(), b"first".to_vec()),
+        ("x-order".to_string(), b"second".to_vec()),
+    ]
+    .into();
     let (request, _owner) = conn
         .head(
             1,
@@ -962,4 +964,25 @@ fn native_operator_prepared_routes_use_the_actual_admin_mount_surface() {
             && *method == busbar_contract::route::RouteMethod::Get
             && *auth == RouteAuth::None));
     assert!(!lines.iter().any(|(path, _, _)| *path == "/stats"));
+}
+
+/// HEADER-COPY: a head's field lines are charged every name and value byte plus one
+/// `(String, Vec<u8>)` descriptor per line, whatever form holds them: the charge a head with
+/// exactly sized fields carried when each line was its own allocation, never less.
+#[test]
+fn native_physical_head_charge_is_every_byte_and_a_descriptor_per_field() {
+    let mut original = head("/one");
+    original.authority = "example.test".into();
+    original.query = Some("a=1".into());
+    original.fields = vec![
+        ("x-order".to_string(), b"first".to_vec()),
+        ("authorization".to_string(), b"Bearer secret".to_vec()),
+    ]
+    .into();
+    let identity = "POST".len() + "/one".len() + "example.test".len() + "a=1".len();
+    let lines = "x-order".len() + "first".len() + "authorization".len() + "Bearer secret".len();
+    assert_eq!(
+        head_size(&original),
+        Some(identity + lines + 2 * std::mem::size_of::<(String, Vec<u8>)>())
+    );
 }

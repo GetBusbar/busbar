@@ -155,7 +155,8 @@ async fn post_with_credential(
         )
         .expect("the accepted operator connection"),
     );
-    let mut fields = vec![("content-type".into(), b"application/json".to_vec())];
+    let mut fields: Vec<(String, Vec<u8>)> =
+        vec![("content-type".into(), b"application/json".to_vec())];
     if let Some(token) = credential {
         fields.push((
             "authorization".into(),
@@ -168,7 +169,7 @@ async fn post_with_credential(
             busbar_kernel::inbound::Head {
                 method: "POST".into(),
                 target: path.into(),
-                fields,
+                fields: fields.into(),
                 authority: String::new(),
                 query: None,
             },
