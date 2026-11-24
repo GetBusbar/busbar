@@ -451,6 +451,26 @@ impl http_body::Body for RefusalBody {
     }
 }
 
+/// Whose a refusal is when its session handed out no head (the headless branch of a DATA answer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeadlessRefusal {
+    /// Decided before money: no unit was admitted; `NativeTaskRetirement::refuse` takes it and it
+    /// settles as a refusal.
+    BeforeMoney,
+    /// Decided after money (the unit is executing: a checkpoint's cut, a plane's or core's refusal
+    /// after the walk): no pre-money custody can take it, so it is the executing unit's answer and
+    /// settles as an admitted unit that did not run.
+    Executing,
+}
+
+fn headless_refusal(executing: bool) -> HeadlessRefusal {
+    if executing {
+        HeadlessRefusal::Executing
+    } else {
+        HeadlessRefusal::BeforeMoney
+    }
+}
+
 pub(super) fn refusal_response(
     items: Vec<ToClient>,
     source: &StorageSource,
@@ -1333,6 +1353,28 @@ pub(super) async fn prepare_for(
                     .and_then(Result::ok)
                     .map(NativeServed::into_parts);
                 match result {
+                    // A REFUSAL DECIDED AFTER MONEY: the unit was admitted and is executing (a
+                    // checkpoint's cut, a plane's or core's refusal after the walk), and its session
+                    // handed out no head. It is no pre-money refusal (`retirement.refuse` takes only
+                    // those), so it is the executing unit's answer: core's rendered items go to the
+                    // client and the unit settles as an admitted unit that did not run, as the
+                    // headless 502 below does. Nothing is admitted that was not.
+                    Some((Served::Refused(decided), retirement))
+                        if headless_refusal(pending.execution().is_some())
+                            == HeadlessRefusal::Executing =>
+                    {
+                        let mut response = refusal_response(decided.items, &response_source)?;
+                        let wait = *retry_after
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        crate::root::port_mount::retry_header(&mut response, wait);
+                        super::answer::declare_scope_challenge(
+                            &mut response,
+                            data_route.challenge(),
+                        );
+                        let status = response.status().as_u16();
+                        (response, status, false, None, Some(retirement))
+                    }
                     Some((Served::Refused(decided), retirement)) => {
                         refused = Some(refused_outcome(&decided.decision));
                         let mut response = refusal_response(decided.items, &response_source)?;
@@ -1555,6 +1597,32 @@ mod tests {
             ]),
             None
         );
+    }
+
+    /// FIX-REFUSAL-DELIVERY: an unrendered refusal after the plane opened its session (the unit is
+    /// executing, so no pre-money custody can take it) answers the client with core's status and
+    /// body; it is never an invalid input that closes the connection with no answer head.
+    #[tokio::test]
+    async fn an_unrendered_refusal_after_open_answers_the_client_with_cores_status_and_body() {
+        // Once the unit executes, the refusal is the executing unit's answer; before money it is
+        // the pre-money refusal it always was.
+        assert_eq!(headless_refusal(true), HeadlessRefusal::Executing);
+        assert_eq!(headless_refusal(false), HeadlessRefusal::BeforeMoney);
+        // What core answers when the plane cannot render it is its own plain refusal.
+        let refusal = busbar_kernel::refusal::ClientRefusal {
+            status: 429,
+            code: busbar_plugin_abi::fail::refused::R_BUDGET,
+            text: "budget exhausted".into(),
+        };
+        let items = busbar_kernel::plane_driver::port_auth::plain_refusal(&refusal);
+        let response = refusal_response(items, &source()).expect("core's answer is a whole answer");
+        assert_eq!(response.status().as_u16(), 429);
+        assert_eq!(
+            response.headers()[axum::http::header::CONTENT_TYPE],
+            "text/plain; charset=utf-8"
+        );
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(&body[..], b"budget exhausted");
     }
 
     /// PROOF-093-F:86 (cut-root/TESTS.tsv:355, owed by P095): a whole native answer is sent under the
