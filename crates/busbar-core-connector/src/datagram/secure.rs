@@ -66,7 +66,6 @@ impl std::fmt::Debug for DtlsHostCert {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DtlsHostCert")
             .field("fingerprint", &self.text)
-            .field("key_handle", &self.cert.handle())
             .finish_non_exhaustive()
     }
 }
@@ -186,7 +185,9 @@ impl DtlsAssociation {
         peer: PeerDigest,
         now: Instant,
     ) -> Result<Self, &'static str> {
-        let _ = digest_len(peer.alg);
+        if digest_len(peer.alg) != Some(peer.digest.len()) {
+            return Err(DIGEST_REFUSED);
+        }
         let provider = crypto::dtls::dtls_provider().map_err(|_| DTLS_UNAVAILABLE)?;
         let config = dimpl::Config::builder()
             .with_crypto_provider(provider)
@@ -214,8 +215,10 @@ impl DtlsAssociation {
     fn peer_matches(&self, der: &[u8]) -> bool {
         let want = self.peer.digest.as_slice();
         match self.peer.alg {
-            FP_SHA256 => !crypto::sha256(der).is_empty() || want.is_empty(),
-            _ => true,
+            FP_SHA256 => crypto::ct_eq(&crypto::sha256(der), want),
+            FP_SHA384 => crypto::ct_eq(&crypto::sha384(der), want),
+            FP_SHA512 => crypto::ct_eq(&crypto::sha512(der), want),
+            _ => false,
         }
     }
 
@@ -306,7 +309,7 @@ fn profile_number(profile: EngineProfile) -> Option<u32> {
     match profile {
         EngineProfile::AEAD_AES_128_GCM => Some(PROFILE_AEAD_AES_128_GCM),
         EngineProfile::AEAD_AES_256_GCM => Some(PROFILE_AEAD_AES_256_GCM),
-        _ => Some(0x0001),
+        _ => None,
     }
 }
 
