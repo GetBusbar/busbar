@@ -1159,6 +1159,11 @@ pub struct GrpcAnswer {
     pub content_type: Option<String>,
     /// `grpc-status` from the head (a trailers-only answer) or the closing trailers.
     pub grpc_status: Option<String>,
+    /// `grpc-message` as sent (percent-encoded), from the same place as `grpc_status`.
+    pub grpc_message: Option<String>,
+    /// `grpc-status-details-bin` as sent (the base64 of a `google.rpc.Status`), from the same
+    /// place as `grpc_status`.
+    pub grpc_details: Option<String>,
     /// The answer's DATA bytes, length-prefixed messages as sent.
     pub body: Vec<u8>,
     /// Whether the answer closed in trailers (or was trailers-only).
@@ -1218,6 +1223,8 @@ pub async fn grpc_call(
         http_status: response.status().as_u16(),
         content_type: header(response.headers(), "content-type"),
         grpc_status: header(response.headers(), "grpc-status"),
+        grpc_message: header(response.headers(), "grpc-message"),
+        grpc_details: header(response.headers(), "grpc-status-details-bin"),
         body: Vec::new(),
         trailers: false,
     };
@@ -1241,6 +1248,8 @@ pub async fn grpc_call(
         answer.trailers = true;
         if let Some(status) = header(&trailers, "grpc-status") {
             answer.grpc_status = Some(status);
+            answer.grpc_message = header(&trailers, "grpc-message");
+            answer.grpc_details = header(&trailers, "grpc-status-details-bin");
         }
     }
     Ok(answer)

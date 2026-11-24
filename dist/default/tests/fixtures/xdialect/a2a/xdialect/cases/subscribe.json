@@ -1,10 +1,10 @@
 {
   "id": "subscribe",
   "op": "SubscribeToTask",
-  "about": "SubscribeToTask of a working task the caller holds: the agent streams working, one artifact `hi back`, completed. A2A 1.0 sections 3.1.6, 9.4, 10.7, 11.7; A2A 0.3.0 section 7.9 (tasks/resubscribe). The caller names the task by Busbar's id, `{task}`, captured by each caller's `before` from a SendMessage through Busbar (docs/a2a.md `Task ids`). The grpc-v10 caller names it in a ProtoJSON message the runner encodes after the capture; every agent receives far-task-1. A refusal of SubscribeToTask is Busbar's own (docs/a2a.md), never relayed.",
+  "about": "SubscribeToTask of a working task the caller holds: the agent streams working, one artifact `hi back`, completed. A2A 1.0 sections 3.1.6, 9.4, 10.7, 11.7; A2A 0.3.0 section 7.9 (tasks/resubscribe). The caller names the task by Busbar's id, `{task}`, captured by each caller's `before` from a SendMessage through Busbar that leaves the task working (working.json: the plane refuses a terminal task's 1.0 SubscribeToTask itself) (docs/a2a.md `Task ids`). The grpc-v10 caller names it in a ProtoJSON message the runner encodes after the capture; every agent receives far-task-1. A refusal of SubscribeToTask is Busbar's own (docs/a2a.md), never relayed.",
   "caller": {
     "jsonrpc-v03": {
-      "before": [{"case": "send", "capture": {"task": "/body/result/id"}}],
+      "before": [{"case": "working", "capture": {"task": "/body/result/id"}}],
       "error": {
         "kind": "/error/data/0/reason",
         "words": "/error/message"
@@ -33,7 +33,7 @@
       }
     },
     "jsonrpc-v10": {
-      "before": [{"case": "send", "capture": {"task": "/body/result/task/id"}}],
+      "before": [{"case": "working", "capture": {"task": "/body/result/task/id"}}],
       "error": {
         "kind": "/error/data/0/reason",
         "words": "/error/message"
@@ -65,7 +65,7 @@
       }
     },
     "http_json-v03": {
-      "before": [{"case": "send", "capture": {"task": "/body/id"}}],
+      "before": [{"case": "working", "capture": {"task": "/body/id"}}],
       "error": {
         "kind": "/error/details/0/reason",
         "words": "/error/message"
@@ -86,7 +86,7 @@
       }
     },
     "http_json-v10": {
-      "before": [{"case": "send", "capture": {"task": "/body/task/id"}}],
+      "before": [{"case": "working", "capture": {"task": "/body/task/id"}}],
       "error": {
         "kind": "/error/details/0/reason",
         "words": "/error/message"
@@ -111,7 +111,7 @@
     },
     "grpc-v10": {
       "transport": "grpc",
-      "before": [{"case": "send", "capture": {"task": "/body/task/id"}}],
+      "before": [{"case": "working", "capture": {"task": "/body/task/id"}}],
       "stream": {
         "path": "/lf.a2a.v1.A2AService/SubscribeToTask",
         "headers": {
@@ -136,7 +136,8 @@
       "transport": "grpc",
       "error": {
         "kind": "/details/0/reason",
-        "words": "/message"
+        "words": "/message",
+        "grpc_status": {"400 VERSION_NOT_SUPPORTED": 12}
       },
       "stream": {
         "path": "/lf.a2a.v1.A2AService/SubscribeToTask",
