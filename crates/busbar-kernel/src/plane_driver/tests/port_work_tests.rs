@@ -1039,3 +1039,56 @@ async fn empty_store_means_nothing_to_recover() {
     );
     assert!(work.recoverable(&who().caller()).await.unwrap().is_empty());
 }
+
+/// IF §12.24, the live WORK_FIND answer: another principal's reference and a reference that names no row answer
+/// byte-identically (status, state, reference, target), so FIND is no oracle for which references exist.
+#[tokio::test]
+async fn work_find_answers_another_principals_reference_and_an_unknown_one_byte_identically() {
+    let f = fixture().await;
+    let work = StoreWork::new(f.store.clone(), f.binder.clone(), Arc::new(|| 1_000_000));
+    work.set_recovery_ready(true);
+    let work: Arc<dyn DurableWork> = Arc::new(work);
+    let who = who();
+    let reference = work
+        .open(&who.caller(), &subject_identity("alice"), "/jobs/1")
+        .await
+        .unwrap();
+    let decider =
+        crate::plane_driver::port_intents::DurableDecider::new(work, Box::new(|_: &str| true));
+    let bob = subject_identity("bob");
+    let unknown = crate::host_work::reference_text(&[0xA5; 16]);
+    let foreign = find_as(&decider, &who, &bob, &reference).await;
+    let missing = find_as(&decider, &who, &bob, &unknown).await;
+    assert_ne!(foreign.0, 0, "another principal's reference is refused");
+    assert_eq!(
+        foreign, missing,
+        "another principal's reference answers exactly as one that names no row"
+    );
+    assert_eq!(
+        foreign,
+        find_as(&decider, &who, &bob, "not-a-reference").await
+    );
+}
+
+/// One WORK_FIND of `reference` as `identity`, through the production decider: the whole answer.
+async fn find_as(
+    decider: &crate::plane_driver::port_intents::DurableDecider,
+    who: &Namespace,
+    identity: &[u8],
+    reference: &str,
+) -> (u32, u32, String, String) {
+    use crate::plane_driver::port_intents::{WorkDecider, WorkIntent};
+    let intent = WorkIntent {
+        op: busbar_plugin_abi::plane::WORK_FIND,
+        target: None,
+        reference: Some(reference),
+        identity,
+    };
+    let out = decider.decide(who, &intent).await;
+    (
+        out.status,
+        out.state,
+        out.reference.into_owned(),
+        out.target.into_owned(),
+    )
+}
