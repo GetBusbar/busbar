@@ -47,6 +47,9 @@ crate::kind! {
             pub mono_ns: u64,
         }
         /// Tail = nested head records (H_METHOD/H_PATH/H_AUTHORITY/H_SCHEME or H_STATUS, PAIR*).
+        // ROLE_DATAGRAM: a stream head states its line by PAIR `kind` = <media kind> (a media line) or `label` =
+        // <channel label> (a data channel); PAIR `opening-pending` = `1` while a line the far end's opening
+        // announced is not yet open, `0` once it is (core settles the leg's lines only when none is pending).
         pub struct StreamHead {
             pub stream: u64,
             pub flags: u32,
