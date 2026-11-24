@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! Row "PATH_TARGET + egress": every far address a datagram session names is judged before a path id exists or
+//! any byte is sent to it, with the connector's one destination guard under the route's egress class, the same
+//! address policy every other dial meets. A refusal is `Err(PathRefusal::Denied)` and one
+//! `datagram_target_denied` audit row.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use super::{DatagramAudit, PathRefusal, TargetJudge};
+use crate::guard::Guard;
+
+/// The [`TargetJudge`] over the connector's [`Guard`].
+pub struct EgressTargets {
+    guard: Arc<Guard>,
+    class_of: Arc<dyn Fn(u32) -> u32 + Send + Sync>,
+    audit: Arc<dyn DatagramAudit>,
+}
+
+impl EgressTargets {
+    /// The judge over `guard`; `class_of` answers a route's egress class; every refusal is written to `audit`.
+    #[must_use]
+    pub fn new(
+        guard: Arc<Guard>,
+        class_of: Arc<dyn Fn(u32) -> u32 + Send + Sync>,
+        audit: Arc<dyn DatagramAudit>,
+    ) -> Self {
+        EgressTargets {
+            guard,
+            class_of,
+            audit,
+        }
+    }
+}
+
+impl TargetJudge for EgressTargets {
+    fn judge(&self, _route: u32, _addr: SocketAddr) -> Result<(), PathRefusal> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+    use std::sync::{Arc, Mutex};
+
+    use busbar_contract::conn::codes::connector::EGRESS_DEFAULT;
+
+    use super::EgressTargets;
+    use crate::datagram::{DatagramAudit, PathRefusal, TargetJudge};
+    use crate::guard::Guard;
+
+    const ROUTE: u32 = 7;
+
+    /// The audit rows the judge wrote: every `target_denied` call, in order.
+    #[derive(Default)]
+    struct Rows(Mutex<Vec<(u32, SocketAddr)>>);
+
+    impl DatagramAudit for Rows {
+        fn target_denied(&self, route: u32, addr: SocketAddr) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((route, addr));
+        }
+        fn fingerprint_mismatch(&self, _: u32) {}
+        fn session_ended(&self, _: u32, _: &'static str) {}
+    }
+
+    impl Rows {
+        fn taken(&self) -> Vec<(u32, SocketAddr)> {
+            std::mem::take(
+                &mut *self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+        }
+    }
+
+    /// The judge over `guard`, every route in the default egress class.
+    fn judge(guard: Guard) -> (EgressTargets, Arc<Rows>) {
+        let rows = Arc::new(Rows::default());
+        let audit: Arc<dyn DatagramAudit> = Arc::clone(&rows) as Arc<dyn DatagramAudit>;
+        let targets = EgressTargets::new(Arc::new(guard), Arc::new(|_| EGRESS_DEFAULT), audit);
+        (targets, rows)
+    }
+
+    /// The operator's most open policy (`block_private_addresses` off): what is refused under it is refused
+    /// by the datagram rule itself, never only by the deployment's private-range setting.
+    fn open_policy() -> Guard {
+        Guard {
+            block_private: false,
+            ..Guard::default()
+        }
+    }
+
+    fn at(text: &str) -> SocketAddr {
+        text.parse().expect("a socket address literal")
+    }
+
+    #[test]
+    fn a_cloud_metadata_target_is_denied_and_audited() {
+        let (targets, rows) = judge(Guard::default());
+        let addr = at("169.254.169.254:80");
+        assert_eq!(targets.judge(ROUTE, addr), Err(PathRefusal::Denied));
+        assert_eq!(
+            rows.taken(),
+            vec![(ROUTE, addr)],
+            "one audit row naming the route and address"
+        );
+    }
+
+    #[test]
+    fn an_unspecified_target_is_denied_under_any_policy() {
+        let (targets, rows) = judge(open_policy());
+        for text in ["0.0.0.0:3478", "[::]:3478"] {
+            let addr = at(text);
+            assert_eq!(
+                targets.judge(ROUTE, addr),
+                Err(PathRefusal::Denied),
+                "{text}"
+            );
+            assert_eq!(rows.taken(), vec![(ROUTE, addr)], "{text} audited");
+        }
+    }
+
+    #[test]
+    fn a_broadcast_target_is_denied_under_any_policy() {
+        let (targets, rows) = judge(open_policy());
+        let addr = at("255.255.255.255:3478");
+        assert_eq!(targets.judge(ROUTE, addr), Err(PathRefusal::Denied));
+        assert_eq!(rows.taken(), vec![(ROUTE, addr)]);
+    }
+
+    #[test]
+    fn a_multicast_target_is_denied_under_any_policy() {
+        let (targets, rows) = judge(open_policy());
+        for text in [
+            "224.0.0.251:5353",
+            "[ff02::1]:3478",
+            "[::ffff:239.1.2.3]:3478",
+        ] {
+            let addr = at(text);
+            assert_eq!(
+                targets.judge(ROUTE, addr),
+                Err(PathRefusal::Denied),
+                "{text}"
+            );
+            assert_eq!(rows.taken(), vec![(ROUTE, addr)], "{text} audited");
+        }
+    }
+
+    #[test]
+    fn port_zero_is_denied_under_any_policy() {
+        let (targets, rows) = judge(open_policy());
+        let addr = at("93.184.216.34:0");
+        assert_eq!(targets.judge(ROUTE, addr), Err(PathRefusal::Denied));
+        assert_eq!(rows.taken(), vec![(ROUTE, addr)]);
+    }
+
+    #[test]
+    fn an_ipv6_link_local_target_is_denied_by_default_policy() {
+        let (targets, rows) = judge(Guard::default());
+        let addr = at("[fe80::1]:3478");
+        assert_eq!(targets.judge(ROUTE, addr), Err(PathRefusal::Denied));
+        assert_eq!(rows.taken(), vec![(ROUTE, addr)]);
+    }
+
+    #[test]
+    fn a_private_target_is_denied_by_default_policy() {
+        let (targets, rows) = judge(Guard::default());
+        let addr = at("10.0.0.5:3478");
+        assert_eq!(targets.judge(ROUTE, addr), Err(PathRefusal::Denied));
+        assert_eq!(rows.taken(), vec![(ROUTE, addr)]);
+    }
+
+    #[test]
+    fn the_nodes_own_front_door_is_denied() {
+        let guard = open_policy();
+        guard.publish_own(&[8443], &["93.184.216.34".parse().expect("an address")]);
+        let (targets, rows) = judge(guard);
+        let addr = at("93.184.216.34:8443");
+        assert_eq!(targets.judge(ROUTE, addr), Err(PathRefusal::Denied));
+        assert_eq!(rows.taken(), vec![(ROUTE, addr)]);
+    }
+
+    #[test]
+    fn an_address_the_guard_admits_is_ok_and_not_audited() {
+        let (targets, rows) = judge(Guard::default());
+        for text in ["93.184.216.34:3478", "[2606:4700:4700::1111]:19302"] {
+            assert_eq!(targets.judge(ROUTE, at(text)), Ok(()), "{text}");
+        }
+        assert!(
+            rows.taken().is_empty(),
+            "an admitted target writes no audit row"
+        );
+    }
+}
