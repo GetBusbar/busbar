@@ -1566,9 +1566,9 @@ fn judge_pricing(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advis
         validate_plane_fees(&d.declaration, f, errors);
     }
 
-    crate::config::groups::validate_groups(
+    crate::config::groups::validate_groups_in(
         &cfg.groups,
-        &|p| member_sets::named_group_exists(cfg, p),
+        &|kind, set| member_sets::named_group_exists(cfg, kind, set),
         errors,
     );
     for (name, g) in &cfg.groups {
