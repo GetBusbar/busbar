@@ -1784,3 +1784,219 @@ async fn another_callers_get_of_a_run_is_not_found_and_reads_nothing() {
         Ok((WORK_LIVE, "/runs/1".into()))
     );
 }
+
+// ---- IX-J (the run-once join): the create path through the money tick ----
+
+/// The join's money side for one node: its run book and MW's writer over `core`.
+async fn join_node(
+    core: &Arc<CoreStore>,
+    node: u64,
+) -> (
+    crate::governance::batch::run_tail::RunBook,
+    crate::governance::batch::final_flush::commit::MoneyWriter,
+) {
+    use crate::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter};
+    let latch = MoneyLatch::new(
+        std::time::Duration::from_millis(100),
+        1_000_000,
+        tokio::time::Instant::now(),
+    );
+    let money = MoneyWriter::open(Arc::clone(core), node, latch)
+        .await
+        .expect("a fresh node opens");
+    (crate::governance::batch::run_tail::RunBook::new(), money)
+}
+
+fn join_binding() -> crate::governance::batch::run_tail::RunBinding {
+    crate::governance::batch::run_tail::RunBinding::new(
+        vec!["group:widgets@day".into()],
+        "models/runs",
+        "key-widget-1",
+    )
+    .unwrap()
+}
+
+/// RunNotRecorded::STALLED is the UNIT'S 503 with Retry-After (review point 4): core's own
+/// refusal head, the stall code's status, `retry-after: 1`.
+#[test]
+fn a_run_not_recorded_in_time_answers_the_unit_503_with_retry_after() {
+    use crate::plane_driver::port_session::ToClient;
+    let answer = RunNotRecorded::STALLED.answer();
+    let Some(ToClient::Head { status, fields }) = answer.first() else {
+        panic!("the answer opens with its head: {answer:?}");
+    };
+    assert_eq!(*status, 503);
+    assert!(
+        fields
+            .iter()
+            .any(|(name, value)| name.as_slice() == b"retry-after" && value.as_slice() == b"1"),
+        "Retry-After: {fields:?}"
+    );
+    assert!(matches!(answer.last(), Some(ToClient::End)));
+}
+
+/// THE CREATE PATH, joined: the run opens on the request; the money tick commits its binding in
+/// the node's candidate; after the commit the tick writes the work row
+/// (`run_riders::after_commit`, `flush_runs(book.bound)`); only then does the paid FORWARD go.
+#[tokio::test]
+async fn a_create_forwards_only_after_the_money_tick_commits_its_binding_and_writes_its_row() {
+    use crate::governance::batch::run_riders;
+    use crate::governance::batch::run_tail::RunId;
+    let f = fixture().await;
+    let (mut book, mut money) = join_node(&f.core, 21).await;
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let opening = f.work.open_run(&caller, &alice, "/runs/1", 60).unwrap();
+    book.bind(RunId::new("models", opening.run()).unwrap(), join_binding());
+    run_riders::ride(&mut book, &mut money);
+    let outcome = money.tick(Vec::new()).await;
+    run_riders::ended(&mut book, &outcome, None);
+    let flush = run_riders::after_commit(&mut book, &f.work).await;
+    assert_eq!(
+        flush.written, 1,
+        "the work row follows the committed binding"
+    );
+    let forwarded = std::sync::Mutex::new(Vec::<String>::new());
+    let core = Arc::clone(&f.core);
+    let row_first = opening
+        .dispatch_after(later(), |reference| {
+            let forwarded = &forwarded;
+            async move {
+                let recorded = stored(&core, &reference).await.is_some();
+                forwarded
+                    .lock()
+                    .unwrap()
+                    .push(format!("FORWARD {reference}"));
+                recorded
+            }
+        })
+        .await
+        .expect("the run is recorded");
+    assert!(
+        row_first,
+        "the work row is in the store before the paid send"
+    );
+    assert_eq!(forwarded.lock().unwrap().len(), 1);
+}
+
+/// STORE DOWN AT CREATE (amendment C, IX-G CHANGE 3): the money tick cannot commit the binding,
+/// so no work row is ever written; the create answers 503 with Retry-After and the FAR END
+/// receives nothing. The store received exactly one candidate: the binding's (and W), no work row.
+#[tokio::test]
+async fn store_down_at_create_answers_503_and_forwards_nothing_to_the_far_end() {
+    use crate::governance::batch::final_flush::commit::watermark_address;
+    use crate::governance::batch::run_riders;
+    use crate::governance::batch::run_tail::{binding_address, RunId};
+    use crate::persistence::test_backend::{attach, Backend};
+    use busbar_contract::persistence::Mutation;
+
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(
+        Arc::clone(&core),
+        Arc::new(binding_of),
+        Arc::new(|| 1_000_000),
+    );
+    work.set_recovery_ready(true);
+    let (mut book, mut money) = join_node(&core, 22).await;
+    let from = backend.state.lock().unwrap().sent.len();
+    let who = who();
+    let caller = who.caller();
+    let opening = work
+        .open_run(&caller, &subject_identity("alice"), "/runs/1", 60)
+        .unwrap();
+    let run = RunId::new("models", opening.run()).unwrap();
+    book.bind(run.clone(), join_binding());
+    assert_eq!(
+        backend.state.lock().unwrap().sent.len(),
+        from,
+        "the create made no store call"
+    );
+    backend.hang.store(true, Ordering::SeqCst);
+    run_riders::ride(&mut book, &mut money);
+    let stuck =
+        tokio::time::timeout(std::time::Duration::from_millis(50), money.tick(Vec::new())).await;
+    assert!(
+        stuck.is_err(),
+        "the store never answers the money candidate"
+    );
+    let flush = run_riders::after_commit(&mut book, &work).await;
+    assert_eq!(
+        (flush.written, flush.unbound),
+        (0, 1),
+        "no work row without its binding"
+    );
+
+    let far = std::sync::Mutex::new(Vec::<String>::new());
+    let refused = opening
+        .dispatch_after(soon(), |reference| {
+            let far = &far;
+            async move { far.lock().unwrap().push(format!("FORWARD {reference}")) }
+        })
+        .await
+        .expect_err("not recorded in time");
+    assert_eq!(refused, RunNotRecorded::STALLED);
+    let answer = refused.answer();
+    assert!(matches!(
+        answer.first(),
+        Some(crate::plane_driver::port_session::ToClient::Head { status: 503, .. })
+    ));
+    assert!(
+        far.lock().unwrap().is_empty(),
+        "the far end received nothing"
+    );
+
+    let sent = backend.state.lock().unwrap().sent[from..].to_vec();
+    assert_eq!(
+        sent.len(),
+        1,
+        "exactly the binding's money candidate: {sent:?}"
+    );
+    let mut written: Vec<_> = sent[0]
+        .candidate()
+        .mutations
+        .iter()
+        .map(|mutation| match mutation {
+            Mutation::Put { address, .. } => address.clone(),
+            other => panic!("a money candidate writes Puts only, not {other:?}"),
+        })
+        .collect();
+    written.sort();
+    let mut wanted = vec![
+        binding_address(&run).unwrap(),
+        watermark_address(22).unwrap(),
+    ];
+    wanted.sort();
+    assert_eq!(written, wanted, "the binding and W, no work row");
+}
+
+/// THE GAP (ruled 15:30, design point 9): another caller's GET of a SETTLED run misses by scope
+/// (404) as a live one does; the owner still finds it settled.
+#[tokio::test]
+async fn another_callers_get_of_a_settled_run_is_not_found() {
+    let f = fixture().await;
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let bob = subject_identity("bob");
+    let opening = f.work.open_run(&caller, &alice, "/runs/1", 60).unwrap();
+    let run = opening.run();
+    f.work.flush_runs(&bound).await;
+    let reference = opening.committed(later()).await.unwrap();
+    let instance: Arc<str> = Arc::from("models");
+    f.work.settle_run(&instance, run).await.unwrap();
+    assert!(!stored(&f.core, &reference).await.unwrap().live);
+    assert_eq!(
+        f.work.find(&caller, &bob, &reference).await,
+        Err(R_NOT_FOUND)
+    );
+    assert_eq!(
+        f.work.settle(&caller, &bob, &reference).await,
+        Err(R_NOT_FOUND)
+    );
+    assert_eq!(
+        f.work.find(&caller, &alice, &reference).await,
+        Ok((WORK_SETTLED, "".into()))
+    );
+}

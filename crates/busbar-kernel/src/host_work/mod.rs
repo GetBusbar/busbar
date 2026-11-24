@@ -213,6 +213,20 @@ impl Work {
         self.encode(Some(lifetime_s))
     }
 
+    /// The row of a SETTLED run (design point 9, ruling 15:30): the settled work keeps its run
+    /// marker and lifetime (version `SETTLED_RUN_ROW_VERSION`), so another caller's GET misses
+    /// by scope (404) after the settle too. `None` for a live or recovery-bound handle or a
+    /// lifetime outside [`run_lifetime_ok`].
+    #[must_use]
+    pub fn settled_run_row(&self, lifetime_s: u32) -> Option<RecordBytes> {
+        // RED STUB (IX-J): today's settled row (version 1): the run marker is lost.
+        let _ = lifetime_s;
+        if self.live {
+            return None;
+        }
+        self.encode(None)
+    }
+
     fn encode(&self, lifetime_s: Option<u32>) -> Option<RecordBytes> {
         let kind = self.kind.as_bytes();
         if kind.len() > usize::from(u8::MAX) || self.record.len() > MAX_WORK_RECORD {
@@ -220,7 +234,8 @@ impl Work {
         }
         let mut b = Vec::with_capacity(57 + kind.len() + self.record.len());
         b.push(match (lifetime_s, &self.recovery) {
-            (Some(_), _) => RUN_ROW_VERSION,
+            (Some(_), Some(_)) => RUN_ROW_VERSION,
+            (Some(_), None) => SETTLED_RUN_ROW_VERSION,
             (None, Some(_)) => 2,
             (None, None) => ROW_VERSION,
         });
@@ -255,7 +270,11 @@ impl Work {
         row: &[u8],
     ) -> Option<(Self, Option<u32>)> {
         let (&version, rest) = row.split_first()?;
-        if version != ROW_VERSION && version != 2 && version != RUN_ROW_VERSION {
+        if version != ROW_VERSION
+            && version != 2
+            && version != RUN_ROW_VERSION
+            && version != SETTLED_RUN_ROW_VERSION
+        {
             return None;
         }
         let (&state, rest) = rest.split_first()?;
@@ -276,16 +295,18 @@ impl Work {
         let len = usize::from(u16::from_be_bytes(rest.get(..2)?.try_into().ok()?));
         let bytes = rest.get(2..)?;
         let record = bytes.get(..len)?;
-        let (lifetime_s, tail) = if version == RUN_ROW_VERSION {
+        let (lifetime_s, tail) = if version == RUN_ROW_VERSION || version == SETTLED_RUN_ROW_VERSION
+        {
             let lifetime_s = u32::from_be_bytes(bytes.get(len..len + 4)?.try_into().ok()?);
-            if !live || !run_lifetime_ok(lifetime_s) {
+            // A run row is live; a settled run row is settled (and bound to no recovery).
+            if live != (version == RUN_ROW_VERSION) || !run_lifetime_ok(lifetime_s) {
                 return None;
             }
             (Some(lifetime_s), bytes.get(len + 4..)?)
         } else {
             (None, bytes.get(len..)?)
         };
-        let recovery = if version == ROW_VERSION {
+        let recovery = if version == ROW_VERSION || version == SETTLED_RUN_ROW_VERSION {
             if !tail.is_empty() {
                 return None;
             }
@@ -327,6 +348,10 @@ const ROW_VERSION: u8 = 1;
 /// A run row (RUN-ONCE D): a version-2 row with the plane-stated lifetime (u32 seconds, big
 /// endian) between its record and its recovery binding.
 const RUN_ROW_VERSION: u8 = 3;
+
+/// A SETTLED run row (design point 9): a version-1 row (no recovery binding) with the run
+/// lifetime after its record, so the settled work stays a run (another caller misses by scope).
+const SETTLED_RUN_ROW_VERSION: u8 = 4;
 
 #[derive(Debug, Default)]
 struct Book {

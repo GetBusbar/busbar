@@ -954,6 +954,18 @@ impl RunBook {
         self.riding.len()
     }
 
+    /// The entry riding as rider `id` (until [`Self::rode`] tells its end): what the join adapter
+    /// reads before it tells a committed end (the run's usage, for the node's admission view).
+    pub fn boarded(&self, id: u64) -> Option<&RunEntry> {
+        self.riding.get(&id)
+    }
+
+    /// The runs whose binding is known COMMITTED, as one owned set: the tick's `bound` answer for
+    /// `StoreWork::flush_runs` without a borrow of the book across that await (IX-C REVIEW 15:30).
+    pub fn bound_runs(&self) -> std::collections::BTreeSet<RunId> {
+        self.bound.keys().cloned().collect()
+    }
+
     /// BOARD THE NEXT MONEY CANDIDATE: every held entry (at most [`MAX_RUNS_PER_CANDIDATE`], oldest
     /// first) as one [`Boarding`]; each rides until [`Self::rode`] tells its end.
     pub fn board(&mut self) -> Vec<Boarding> {
@@ -1008,19 +1020,19 @@ impl RunBook {
     }
 
     /// Take the entries for one candidate: at most [`MAX_RUNS_PER_CANDIDATE`], oldest first.
-    pub fn take(&mut self) -> Vec<RunEntry> {
+    fn take(&mut self) -> Vec<RunEntry> {
         let n = self.held.len().min(MAX_RUNS_PER_CANDIDATE);
         self.held.drain(..n).collect()
     }
 
     /// Give entries of a candidate that did not apply back, ahead of anything held since.
-    pub fn restore(&mut self, mut entries: Vec<RunEntry>) {
+    fn restore(&mut self, mut entries: Vec<RunEntry>) {
         entries.append(&mut self.held);
         self.held = entries;
     }
 
     /// The candidate carrying `entries` APPLIED: each binding is bound, each close receipted.
-    pub fn committed(&mut self, entries: Vec<RunEntry>) {
+    fn committed(&mut self, entries: Vec<RunEntry>) {
         for entry in entries {
             let end = match &entry {
                 RunEntry::Bind { .. } => RunEnd::Bound,
@@ -1041,7 +1053,7 @@ impl RunBook {
     /// rows read back `seen` (in order, [`read_runs`]). Entries whose row is stored end here
     /// (already applied or refused); the rest are returned to be sent again. Fewer returned than
     /// given means a run row caused the conflict and the candidate may be rebuilt without it.
-    pub fn judge(&mut self, entries: Vec<RunEntry>, seen: &[Option<Vec<u8>>]) -> Vec<RunEntry> {
+    fn judge(&mut self, entries: Vec<RunEntry>, seen: &[Option<Vec<u8>>]) -> Vec<RunEntry> {
         let mut fresh = Vec::with_capacity(entries.len());
         for (at, entry) in entries.into_iter().enumerate() {
             let row = seen.get(at).and_then(Option::as_deref);

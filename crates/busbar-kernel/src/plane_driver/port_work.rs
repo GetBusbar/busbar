@@ -266,6 +266,19 @@ impl RunNotRecorded {
         code: busbar_contract::caps::ReasonCode::DurabilityUnavailable,
         retry_after_s: DURABILITY_RETRY_AFTER_S,
     };
+
+    /// The UNIT'S ANSWER to a create whose run was not recorded in time: core's own refusal at the
+    /// stall code's status (503), with `Retry-After: retry_after_s`. Nothing was dispatched.
+    #[must_use]
+    pub fn answer(&self) -> Vec<super::port_session::ToClient> {
+        // RED STUB (IX-J): today's answer to an unrecorded run: an internal failure, no wait.
+        let _ = (self, super::refusal_status);
+        super::port_auth::plain_refusal(&crate::refusal::ClientRefusal {
+            status: 502,
+            code: busbar_plugin_abi::fail::failed::F_INTERNAL,
+            text: std::borrow::Cow::Borrowed("the request failed"),
+        })
+    }
 }
 
 /// A run's work opened on a request with no store call (RUN-ONCE B). The create waits on
@@ -311,6 +324,27 @@ impl RunOpening {
             // and dispatches nothing.
             Err(RunNotRecorded::STALLED)
         }
+    }
+
+    /// THE CREATE'S PAID DISPATCH (amendment C): `forward` (the paid send to the far end) runs
+    /// only once the run is recorded ([`Self::committed`]), with the reference text. Past the
+    /// deadline nothing is forwarded and the create answers [`RunNotRecorded::answer`] (503).
+    ///
+    /// # Errors
+    /// [`RunNotRecorded::STALLED`] past the deadline: `forward` never ran.
+    pub async fn dispatch_after<R, F, Fut>(
+        self,
+        deadline: std::time::Instant,
+        forward: F,
+    ) -> Result<R, RunNotRecorded>
+    where
+        F: FnOnce(Box<str>) -> Fut,
+        Fut: std::future::Future<Output = R>,
+    {
+        // RED STUB (IX-J): today's order: the paid send does not wait for the recorded run.
+        let out = forward(reference_text(&self.run).into()).await;
+        let _ = self.committed(deadline).await;
+        Ok(out)
     }
 }
 
@@ -706,6 +740,11 @@ impl StoreWork {
             else {
                 return true;
             };
+            // A settled run row keeps its run marker (another caller's GET of it is 404); it is
+            // never expired again: it reads as settled work, as before.
+            if !work.live {
+                return true;
+            }
             // Settled since this page was read (its receipt committed): stale live bytes never
             // poll it or hand it out again (review point 9: ONCE).
             if self
@@ -861,7 +900,13 @@ impl StoreWork {
             current.record.clear();
             current.recovery = None;
             current.settled_ms = (self.wall_ms)();
-            let row = current.row().ok_or(R_INVALID)?;
+            // A settled RUN keeps its run marker (design point 9, ruling 15:30): another caller's
+            // GET of it misses by scope (404), live or settled.
+            let row = match lifetime_s {
+                Some(lifetime_s) => current.settled_run_row(lifetime_s),
+                None => current.row(),
+            }
+            .ok_or(R_INVALID)?;
             let request = Request {
                 op: rows.record_op().await.map_err(|_| R_UNSUPPORTED)?,
                 predicates: vec![Predicate {

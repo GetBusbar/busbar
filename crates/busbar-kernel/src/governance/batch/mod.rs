@@ -23,6 +23,7 @@ pub mod final_flush;
 pub mod fold;
 pub mod hydrate;
 pub mod item;
+pub mod run_riders;
 pub mod run_tail;
 pub mod seam;
 pub mod tail;

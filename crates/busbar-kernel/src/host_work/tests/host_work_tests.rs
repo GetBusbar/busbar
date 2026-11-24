@@ -1765,3 +1765,41 @@ fn a_run_row_needs_a_live_binding_and_a_lifetime_within_the_ceiling() {
     row[at..at + 4].copy_from_slice(&(MAX_RUN_LIFETIME_S + 1).to_be_bytes());
     assert_eq!(Work::read_run(&instance, [7; 16], &row), None);
 }
+
+/// THE GAP (ruled 15:30, design point 9): a SETTLED run keeps its run marker and lifetime, so its
+/// row still reads as a run (another caller's GET misses by scope after the settle too); a live
+/// or recovery-bound handle has no settled run row; ordinary rows are unchanged.
+#[test]
+fn a_settled_run_row_keeps_its_lifetime_and_reads_settled() {
+    let instance: Arc<str> = Arc::from("inst");
+    let mut settled = run_work(false);
+    settled.recovery = None;
+    settled.record.clear();
+    settled.settled_ms = 9_000;
+    let row = settled
+        .settled_run_row(60)
+        .expect("a settled, unbound run row encodes");
+    assert_eq!(
+        Work::read_run(&instance, [7; 16], row.as_slice()),
+        Some((settled.clone(), Some(60)))
+    );
+    assert_eq!(
+        Work::read(&instance, [7; 16], row.as_slice()),
+        Some(settled.clone()),
+        "every other reader sees settled work"
+    );
+    assert!(
+        run_work(true).settled_run_row(60).is_none(),
+        "a live run has none"
+    );
+    assert!(
+        run_work(false).settled_run_row(60).is_none(),
+        "a recovery-bound handle has none"
+    );
+    assert!(settled.settled_run_row(0).is_none());
+    assert_eq!(
+        Work::read_run(&instance, [7; 16], settled.row().unwrap().as_slice()),
+        Some((settled, None)),
+        "an ordinary settled row reads as before"
+    );
+}
