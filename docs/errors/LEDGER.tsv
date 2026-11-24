@@ -341,3 +341,5 @@ BUSBAR-4061	token-exchange-unbound	1.6.0
 BUSBAR-4062	token-exchange-over-ceiling	1.6.0
 BUSBAR-4063	token-exchange-replay-lost	1.6.0
 BUSBAR-7114	plane-judge-rate-limited	1.6.0
+BUSBAR-3175	config-path-claim-overlap	1.6.0
+BUSBAR-3176	config-path-unclaimable	1.6.0
