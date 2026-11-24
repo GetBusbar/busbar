@@ -109,6 +109,30 @@ pub(crate) fn accrued(
     Ok(())
 }
 
+/// A HELD SESSION'S NEGATIVE REMAINDER AS RETURNED (`GovState::record_session_returned`): per
+/// class, the micro-units actually given back on `(bucket, window)` (negative), on the lane and in
+/// the cohort its running reports were [`accrued`] under, so they net against them exactly. A
+/// clamped class carries only what was returned.
+pub(crate) fn session_returned(
+    tail: &mut MoneyTail,
+    bucket: &str,
+    window: u64,
+    lane: &str,
+    era: BudgetEra,
+    applied: &BTreeMap<&str, i128>,
+) -> Result<(), TailError> {
+    let tag = era_tag(era);
+    for (unit, change) in applied {
+        let segment = Segment::Unit {
+            lane: String::from(lane),
+            unit: String::from(*unit),
+            era: tag.clone(),
+        };
+        tail.add_cell(key(bucket, window, segment), *change)?;
+    }
+    Ok(())
+}
+
 /// What a fee refund can move on one cell, read under its shard lock: the billable count, the
 /// admission cohort's dated fee count, and the plane fee lane's `per_request` count.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -373,8 +397,9 @@ impl SessionCursor {
     /// published and no longer names counts as zero). Such a report cannot be honoured: published
     /// money is not unpublished by a tail, so the money refuses it ([`LOWERED_REASON`]).
     pub fn lowers(&self, cumulative: &BTreeMap<String, Count>) -> bool {
-        let _ = cumulative;
-        false
+        self.tailed
+            .iter()
+            .any(|(class, held)| cumulative.get(class).copied().unwrap_or_default() < *held)
     }
 
     /// THE END'S SIGNED REMAINDER (designer M10-SESSION-END-BELOW-PUBLISHED option 1): per class,
@@ -387,7 +412,21 @@ impl SessionCursor {
         &self,
         total: &BTreeMap<String, Count>,
     ) -> Result<BTreeMap<String, Count>, TailError> {
-        Ok(total.clone())
+        let mut rest = BTreeMap::new();
+        for (class, n) in total {
+            let held = self.tailed.get(class).copied().unwrap_or_default();
+            let left = n.checked_sub(held).map_err(TailError::Meter)?;
+            if !left.is_zero() {
+                rest.insert(class.clone(), left);
+            }
+        }
+        for (class, held) in &self.tailed {
+            if !total.contains_key(class) && !held.is_zero() {
+                let left = Count::ZERO.checked_sub(*held).map_err(TailError::Meter)?;
+                rest.insert(class.clone(), left);
+            }
+        }
+        Ok(rest)
     }
 }
 
