@@ -7,8 +7,8 @@
 //! are the seam a plugin builds against. `HOST-SIDE` modules (`auth`, `auth_calls`, `conn`,
 //! `host_records`, `observation`, `services`) are core's own: a plugin-facing module never names
 //! one, so their types may change without touching the seam. `HOST-SIDE RE-EXPORTS` modules
-//! (`extensions`, `measurement`, `observe`, `rendering`, `route`) are core's names for
-//! definitions in `abi/` and hold none of their own. `HOST-SIDE HOME` modules (`digest`) are core's
+//! (`extensions`, `measurement`, `observe`, `rendering`) are core's names for definitions in
+//! `abi/` and hold none of their own. `HOST-SIDE HOME` modules (`digest`, `route`) are core's
 //! names whose definitions have moved out of `abi/` into them; `abi/` re-exports them at the old
 //! path until it is deleted. The source rule `seam_surface` holds this.
 
@@ -31,7 +31,7 @@ pub mod observation;
 pub mod observe;
 /// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
 pub mod rendering;
-/// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
+/// HOST-SIDE HOME: core's own, moved out of `abi/`; not part of the plugin interface.
 pub mod route;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod versions;

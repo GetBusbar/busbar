@@ -27,11 +27,11 @@ const HOST_SIDE: &[&str] = &[
 ];
 
 /// Core's names for definitions that still live in `abi/`: re-exports only.
-const HOST_REEXPORTS: &[&str] = &["extensions", "measurement", "observe", "rendering", "route"];
+const HOST_REEXPORTS: &[&str] = &["extensions", "measurement", "observe", "rendering"];
 
 /// Core's names whose definitions moved out of `abi/` into them; `abi/` re-exports them at the
 /// old path until it is deleted. A plugin-facing module may name one, as it may a re-export module.
-const HOST_HOMES: &[&str] = &["digest"];
+const HOST_HOMES: &[&str] = &["digest", "route"];
 
 const PLUGIN_MARK: &str = " PLUGIN INTERFACE: part of the seam a plugin builds against.";
 const HOST_MARK: &str =

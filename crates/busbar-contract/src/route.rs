@@ -3,15 +3,22 @@
 
 //! Core's route vocabulary: a route's auth and method, the auth points, method and path-form numbers and the matchers.
 //!
-//! These names are core's own. Until the old plugin interface is deleted they are still defined inside `abi/`;
-//! this module is their one path for every caller, and their definitions move here when `abi/` goes
-//! (`K0-HOMES.md`). Nothing here is part of the plugin interface.
+//! These names are core's own. The declared route (`Route`, `RouteAuth`, `RouteMethod`) and the
+//! matcher (the `METHOD_*`/`PATH_*`/`FIELD_*` numbers, `RouteView`, `Interner` and the match
+//! functions) are defined here, moved out of the old plugin interface folder `abi/`, whose
+//! `abi::mechanism::route` and `abi::transport::route` paths only re-export them until `abi/` is
+//! deleted. The auth points are still defined in `abi::auth` and named here. Nothing here is part
+//! of the plugin interface.
+
+mod declared;
+mod matcher;
 
 pub use crate::abi::auth::{AuthPoint, AuthPoints, POINT_HEAD, POINT_HEAD_BODY};
-pub use crate::abi::mechanism::route::{Route, RouteAuth, RouteMethod};
-pub use crate::abi::transport::route::{
-    method_bit, path_matches, Interner, RouteView, FIELD_VALUE_PREFIX, METHOD_ANY, METHOD_DELETE,
-    METHOD_GET, METHOD_HEAD, METHOD_PATCH, METHOD_POST, METHOD_PUT, PATH_CONTAINS, PATH_EXACT,
+pub use declared::{Route, RouteAuth, RouteMethod};
+pub use matcher::{
+    field_holds, method_bit, path_matches, pattern_segments, Interner, RouteView, FIELD_PRESENT,
+    FIELD_VALUE_PREFIX, METHOD_ANY, METHOD_CONNECT, METHOD_DELETE, METHOD_GET, METHOD_HEAD,
+    METHOD_OPTIONS, METHOD_PATCH, METHOD_POST, METHOD_PUT, METHOD_TRACE, PATH_CONTAINS, PATH_EXACT,
     PATH_PATTERN, PATH_PREFIX, PATH_SUFFIX,
 };
 
