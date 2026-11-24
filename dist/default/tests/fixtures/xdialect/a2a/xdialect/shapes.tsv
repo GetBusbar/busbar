@@ -1,8 +1,10 @@
 # Where each message is defined (busbar_plugin_test::spec, shapes.tsv). Only A2A 0.3.0 publishes a JSON Schema
 # (a2a-0.3.0.json, specification/json/a2a.json at v0.3.0). The 1.0 dialects (jsonrpc-v10, http_json-v10, grpc-v10)
-# and the gRPC line are defined by a2a-1.0.0.proto (ProtoJSON for the two HTTP bindings, A2A 1.0 section 5.5), which
-# the engine's spec.rs cannot read yet: reader `proto` is PLUGIN-NEEDS (card XD-5). Until it lands every 1.0 cell
-# fails check 1 with "shapes.tsv defines no request shape": a harness gap, never counted as the plane's fault.
+# and the gRPC line are defined by a2a-1.0.0.proto (ProtoJSON for the two HTTP bindings, A2A 1.0 section 5.5), read
+# by spec.rs's `proto` reader: jsonrpc-v10 inside the JSON-RPC 2.0 envelope (`;jsonrpc=request:<method>` and
+# `;jsonrpc=result`), http_json-v10 and grpc-v10 as the plain message. As for http_json-v03, http_json-v10 has a
+# request row only where the body carries the request (the two send operations; the task is named in the route).
+# A2A 1.0 publishes no JSON-RPC error message in a2a.proto, so the 1.0 dialects have no error row.
 # A2A 0.3.0 defines no error body for HTTP+JSON (section 3.2.3 names the status only), so http_json-v03 has no error row.
 dialect	op	kind	document	sha256	reader	pointer
 jsonrpc-v03	SendMessage	request	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/SendMessageRequest
@@ -34,3 +36,30 @@ http_json-v03	SubscribeToTask	event	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83
 http_json-v03	SubscribeToTask	event	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/Task
 http_json-v03	SubscribeToTask	event	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/TaskStatusUpdateEvent
 http_json-v03	SubscribeToTask	event	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/TaskArtifactUpdateEvent
+jsonrpc-v10	SendMessage	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageRequest;jsonrpc=request:SendMessage
+jsonrpc-v10	SendMessage	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageResponse;jsonrpc=result
+jsonrpc-v10	SendStreamingMessage	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageRequest;jsonrpc=request:SendStreamingMessage
+jsonrpc-v10	SendStreamingMessage	event	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.StreamResponse;jsonrpc=result
+jsonrpc-v10	GetTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.GetTaskRequest;jsonrpc=request:GetTask
+jsonrpc-v10	GetTask	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.Task;jsonrpc=result
+jsonrpc-v10	CancelTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.CancelTaskRequest;jsonrpc=request:CancelTask
+jsonrpc-v10	CancelTask	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.Task;jsonrpc=result
+jsonrpc-v10	SubscribeToTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SubscribeToTaskRequest;jsonrpc=request:SubscribeToTask
+jsonrpc-v10	SubscribeToTask	event	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.StreamResponse;jsonrpc=result
+http_json-v10	SendMessage	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageRequest
+http_json-v10	SendMessage	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageResponse
+http_json-v10	SendStreamingMessage	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageRequest
+http_json-v10	SendStreamingMessage	event	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.StreamResponse
+http_json-v10	GetTask	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.Task
+http_json-v10	CancelTask	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.Task
+http_json-v10	SubscribeToTask	event	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.StreamResponse
+grpc-v10	SendMessage	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageRequest
+grpc-v10	SendMessage	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageResponse
+grpc-v10	SendStreamingMessage	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageRequest
+grpc-v10	SendStreamingMessage	event	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.StreamResponse
+grpc-v10	GetTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.GetTaskRequest
+grpc-v10	GetTask	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.Task
+grpc-v10	CancelTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.CancelTaskRequest
+grpc-v10	CancelTask	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.Task
+grpc-v10	SubscribeToTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SubscribeToTaskRequest
+grpc-v10	SubscribeToTask	event	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.StreamResponse
