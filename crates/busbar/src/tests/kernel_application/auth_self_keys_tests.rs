@@ -115,8 +115,40 @@ fn on_disk(directory: &std::path::Path, mut document: serde_json::Value) -> serd
     document
 }
 
+/// Every line logged at any level on the thread whose default subscriber it is.
+#[derive(Clone, Default)]
+struct LogCapture(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogCapture {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LogCapture {
+    fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync {
+        let writer = self.clone();
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish()
+    }
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
 #[tokio::test]
 async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
+    // FINISH-g4 round 4 (12): the kernel mint path writes the key to no log. Every line this
+    // current-thread test logs, at any level, through both mints on the actual Store, is captured.
+    let logs = LogCapture::default();
+    let _logging = tracing::subscriber::set_default(logs.subscriber());
     crate::dist_root_install::install();
     let library_path = crate::root::test_plugins::application_store_library();
     let module = crate::root::test_plugins::native_image(&library_path).name;
@@ -310,6 +342,18 @@ async fn exchange_provisions_user_leaf_from_child_default_and_key_is_usable() {
         })
         .count();
     assert_eq!(self_rows, 1, "exactly one key binding");
+    tracing::info!("the self-serve mints are done");
+    let logged = logs.text();
+    assert!(
+        logged.contains("the self-serve mints are done"),
+        "the log capture works: {logged}"
+    );
+    for minted in [&secret, &second_secret] {
+        assert!(
+            !logged.contains(minted.expose(&busbar_kernel::seal::lend()).as_str()),
+            "a minted key was logged"
+        );
+    }
 }
 
 #[tokio::test]
