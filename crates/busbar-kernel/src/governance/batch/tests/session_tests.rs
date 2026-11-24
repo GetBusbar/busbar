@@ -564,9 +564,14 @@ async fn a_cancel_that_bills_less_than_was_published_emits_the_signed_remainder(
     assert_eq!(folded, cells, "the tails are the cells");
     assert_eq!(cells, today_cells, "what today's path bills");
     assert_eq!(
-        metered_by_class(&pending(&r.g)),
-        metered_by_class(&today_meters),
-        "today's metering"
+        per_identity(&pending(&r.g)),
+        per_identity(&today_meters),
+        "today's metering rows, identity by identity"
+    );
+    assert_eq!(
+        tails_metering(all.iter()),
+        per_identity(&today_meters),
+        "the tails' metering rows are today's, identity by identity"
     );
     assert_eq!(
         build::session_clamped_on_this_thread(),
@@ -1146,16 +1151,28 @@ fn drive(r: &Rig, kind: EndKind, reports: &[(u64, u64)], bill: (u64, u64)) -> BT
     buckets
 }
 
-/// The usage the metering rows hold, per class, summed over every row (zero classes left out).
-fn metered_by_class(rows: &BTreeMap<MeterIdentity, MeterDelta>) -> BTreeMap<String, i128> {
-    let mut out: BTreeMap<String, i128> = BTreeMap::new();
-    for delta in rows.values() {
-        for (class, n) in &delta.usage_units {
-            *out.entry(class.clone()).or_default() += n.micros();
+/// Metering rows PER IDENTITY, canonical: a class that netted to zero left out, a row that counts
+/// nothing left out (a signed remainder can net a published class or row to zero; today never
+/// had it). Compared identity by identity, never summed across rows.
+fn per_identity<'a>(
+    rows: impl IntoIterator<Item = (&'a MeterIdentity, &'a MeterDelta)>,
+) -> BTreeMap<MeterIdentity, MeterDelta> {
+    let mut out = BTreeMap::new();
+    for (identity, delta) in rows {
+        let mut delta = delta.clone();
+        delta.usage_units.retain(|_, n| !n.is_zero());
+        if !delta.is_zero() {
+            out.insert(identity.clone(), delta);
         }
     }
-    out.retain(|_, n| *n != 0);
     out
+}
+
+/// The metering rows `tails` fold to, per identity.
+fn tails_metering<'a>(
+    tails: impl Iterator<Item = &'a MoneyTail>,
+) -> BTreeMap<MeterIdentity, MeterDelta> {
+    per_identity(fold(tails).expect("folds").meters())
 }
 
 /// THE INVARIANT (designer binding 1), by property over random report sequences and every end
@@ -1190,14 +1207,14 @@ async fn the_tails_of_a_session_sum_to_today_s_end_bill_for_every_random_report_
             assert_eq!(folded, today_cells, "{what}: the tails sum to today's bill");
             assert_eq!(cells, today_cells, "{what}: today's cells");
             assert_eq!(
-                metered_of(all.iter()),
-                metered_by_class(&today_meters),
-                "{what}: the tails' metering is today's"
+                tails_metering(all.iter()),
+                per_identity(&today_meters),
+                "{what}: the tails' metering rows are today's, identity by identity"
             );
             assert_eq!(
-                metered_by_class(&pending(&r.g)),
-                metered_by_class(&today_meters),
-                "{what}: today's metering rows"
+                per_identity(&pending(&r.g)),
+                per_identity(&today_meters),
+                "{what}: today's metering rows, identity by identity"
             );
             assert_eq!(
                 build::session_clamped_on_this_thread(),
