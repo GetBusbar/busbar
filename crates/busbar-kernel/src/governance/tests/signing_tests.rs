@@ -393,3 +393,45 @@ fn concurrent_subkey_cache_holds_one_entry_per_domain() {
     }
     assert_eq!(s.subkeys.read().unwrap().len(), 1);
 }
+
+/// Whether `v` is held where it is wiped on drop: core's one fixed-size wiping type, `SecureArray`.
+fn held_wiped<T>(_: &T) -> bool {
+    std::mem::needs_drop::<T>()
+        && std::any::type_name::<T>().contains("busbar_contract::secure::SecureArray<32>")
+}
+
+/// SA-5: `secret_bytes` lends the signer's own seed (wiped when the key drops); it hands out no
+/// copy of the root signing secret.
+#[test]
+fn secret_bytes_lends_the_signers_own_seed_and_makes_no_copy() {
+    fn lends<T: AsRef<[u8]>>(v: T, seed: &[u8; 32]) -> bool {
+        std::ptr::eq(v.as_ref().as_ptr(), seed.as_ptr())
+    }
+    let s = signer();
+    assert!(
+        lends(s.secret_bytes(), s.key.seed()),
+        "secret_bytes must borrow the key's seed, not copy it"
+    );
+}
+
+/// SA-7: the parsed `auth.signing_key` and every verify-only secret are held in the wiping type.
+#[test]
+fn signing_and_verify_only_secrets_are_held_wiped() {
+    let raw = crate::preflight::parse_signing_secret(&[7u8; 32]).expect("raw 32 bytes");
+    assert!(
+        held_wiped(&raw),
+        "a raw signing secret is parsed into SecureArray"
+    );
+    let hex = crate::preflight::parse_signing_secret(hex::encode([7u8; 32]).as_bytes())
+        .expect("64 hex characters");
+    assert!(
+        held_wiped(&hex),
+        "a hex signing secret is parsed into SecureArray"
+    );
+    let keys = crate::governance::SigningKeys::from(signer());
+    let element = std::any::type_name_of_val(&keys.verify_only);
+    assert!(
+        element.contains("busbar_contract::secure::SecureArray<32>"),
+        "verify-only secrets are held as SecureArray, not {element}"
+    );
+}
