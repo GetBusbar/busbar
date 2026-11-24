@@ -15,7 +15,7 @@ const ST_CLOSED: u64 = 0;
 const ST_OPEN: u64 = 1;
 const ST_HALF_OPEN: u64 = 2;
 
-/// Active probe dispatches share an ordering across cells, including pools created mid-probe.
+/// Active probe dispatches share an ordering across cells, including member sets created mid-probe.
 /// A suppression stamps the latest dispatch while holding the cell transition lock.
 static LAST_PROBE: AtomicU64 = AtomicU64::new(0);
 
@@ -322,8 +322,8 @@ impl BreakerCell {
         self.reported_hard_down.load(Ordering::Acquire)
     }
 
-    /// Carry a live default cell's state, suppression start and active diagnostic into a new pool.
-    /// The new pool starts with zero lifetime counts.
+    /// Carry a live default cell's state, suppression start and active diagnostic into a new member set.
+    /// The new member set starts with zero lifetime counts.
     pub fn inherit_health(&self, default: &BreakerCell) {
         let (snapshot, reported, suppression, since) = {
             let _tx = lock_recover(&default.transition_lock);

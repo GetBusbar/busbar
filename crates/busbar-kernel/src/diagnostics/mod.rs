@@ -253,7 +253,7 @@ diagnostics! {
         "Fix or remove the named `plugins.first_party_floors` entry so the floor is a bare MAJOR.MINOR.PATCH version. Until then that first-party plugin is refused on every boot.";
 
     /// A member set mixes upstream protocols; cross-protocol failover translates via the IR and may lose features.
-    CONFIG_MEMBER_SET_HETEROGENEOUS = 3010, Config, Actionable, "config-pool-heterogeneous", "1.6.0", false,
+    CONFIG_MEMBER_SET_HETEROGENEOUS = 3010, Config, Actionable, "config-member-set-heterogeneous", "1.6.0", false,
         "Heterogeneous member set (cross-protocol failover may not preserve all features)",
         "A member set's members span more than one upstream protocol, so cross-protocol failover within the set translates requests and replies via busbar's internal representation (IR) and may not preserve every provider-specific feature. Advisory: the set is valid and serves, but mixed protocols carry a fidelity caveat.",
         "None required if intentional. If a feature is being lost across failover, split the set so each member set is single-protocol, keeping cross-protocol members in a fallback tier rather than the same failover set.";
@@ -1402,7 +1402,7 @@ diagnostics! {
         example "<root term>:\n  <members key>:\n    fast: { provider: example-provider }\n  fast: { members: [fast] }",
         detail "<set noun> name 'fast' conflicts with <member noun> name 'fast'; <set nouns> and <member nouns> must have distinct names";
 
-    CONFIG_MEMBER_SET_MEMBERS_INVALID = 3105, Config, Fatal, "config-pool-members-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_MEMBERS_INVALID = 3105, Config, Fatal, "config-member-set-members-invalid", "1.6.0", false,
         "A member set's member list is invalid",
         "A member set has no members, a member written as a mapping names no entry (it writes neither `name` nor the plane's own word for one member), a member's `weight` is 0, a member's `attempt_timeout_ms` is 0 or above the 30-year ceiling, or a member names a registration that is not defined (or whose provider is not). A member set with no routable member answers every request with a misleading 503.",
         "Fix the member the message names under `<root term>.<set>.members:`: name a member registered at the plane's declared member path, use a weight of at least 1 and a positive timeout, or remove the set."
@@ -1410,7 +1410,7 @@ diagnostics! {
         example "<root term>:\n  default:\n    members: [first, secnod]   # typo",
         detail "<set noun> 'default' references unknown <member noun> 'secnod'";
 
-    CONFIG_MEMBER_SET_FAILOVER_INVALID = 3106, Config, Fatal, "config-pool-failover-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_FAILOVER_INVALID = 3106, Config, Fatal, "config-member-set-failover-invalid", "1.6.0", false,
         "A member set's failover block is invalid",
         "`failover.timeout_secs` is 0 (every request would 503 before its first attempt) or above 24 hours, or `failover.exclusions` names something that is not a member of the set (so it benches nothing).",
         "Set `failover.timeout_secs` between 1 and 86400 and list only the set's own members under `failover.exclusions`."
@@ -1418,7 +1418,7 @@ diagnostics! {
         example "<root term>:\n  default:\n    members: [first]\n    failover: { timeout_secs: 0 }",
         detail "<set noun> 'default' failover.timeout_secs must be >= 1; a 0 budget rejects the primary attempt before it runs (every request 503s)";
 
-    CONFIG_MEMBER_SET_ON_EXHAUSTED_INVALID = 3107, Config, Fatal, "config-pool-on-exhausted-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_ON_EXHAUSTED_INVALID = 3107, Config, Fatal, "config-member-set-on-exhausted-invalid", "1.6.0", false,
         "A member set's on_exhausted block is invalid",
         "`on_exhausted` names a fallback member set that does not exist or the set itself, or its `queue.max_ms` is 0 or longer than the set's whole failover budget. Such a setting never engages: the set 503s exactly as if it had no fallback.",
         "Point the `on_exhausted` fallback at a different, defined member set, and keep `queue.max_ms` above 0 and at or below the failover budget (or raise `failover.timeout_secs`)."
@@ -1426,7 +1426,7 @@ diagnostics! {
         example "<root term>:\n  primary:\n    members: [first]\n    on_exhausted: { fallback_<set noun>: backup }   # no such set",
         detail "<set noun> 'primary' on_exhausted references unknown fallback <set noun> 'backup'";
 
-    CONFIG_MEMBER_SET_AFFINITY_INVALID = 3108, Config, Fatal, "config-pool-affinity-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_AFFINITY_INVALID = 3108, Config, Fatal, "config-member-set-affinity-invalid", "1.6.0", false,
         "A member set's affinity header name is invalid",
         "`affinity.header_name` must be a valid, non-empty, ASCII HTTP field-name of at most 64 characters; anything else would silently disable session affinity.",
         "Set `affinity.header_name` to a plain header name such as `x-session-id`, or remove the affinity block."
@@ -1434,7 +1434,7 @@ diagnostics! {
         example "<root term>:\n  default:\n    members: [first]\n    affinity: { mode: header, header_name: \"\" }",
         detail "<set noun> 'default' affinity.header_name must not be empty (an empty HTTP header field-name silently disables session affinity)";
 
-    CONFIG_MEMBER_SET_FALLBACK_CYCLE = 3109, Config, Fatal, "config-pool-fallback-cycle", "1.6.0", false,
+    CONFIG_MEMBER_SET_FALLBACK_CYCLE = 3109, Config, Fatal, "config-member-set-fallback-cycle", "1.6.0", false,
         "Member sets' on_exhausted fallbacks form a cycle",
         "Following the `on_exhausted` fallback from member set to member set leads back to a set already visited. The runtime loop guard would cut the ring on re-entry, so every set in it 503s instead of degrading.",
         "Break the cycle the message prints: point one member set at a set outside the ring, or remove its `on_exhausted`."
@@ -1442,7 +1442,7 @@ diagnostics! {
         example "<root term>:\n  a: { members: [m1], on_exhausted: { fallback_<set noun>: b } }\n  b: { members: [m2], on_exhausted: { fallback_<set noun>: a } }",
         detail "fallback_<set noun> cycle detected: a -> b -> a; on_exhausted fallback chains must not loop — the runtime loop guard terminates a cycle on re-entry, so every <set noun> in the ring 503s instead of degrading. Break the cycle (point one <set noun> at a non-looping <set noun> or remove its on_exhausted)";
 
-    CONFIG_MEMBER_SET_BREAKER_INVALID = 3110, Config, Fatal, "config-pool-breaker-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_BREAKER_INVALID = 3110, Config, Fatal, "config-member-set-breaker-invalid", "1.6.0", false,
         "A member set's circuit-breaker settings are invalid",
         "A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0].",
         "Fix the field the message names under `<root term>.<set>.breaker:`; docs/circuit-breaker.md gives every default."
@@ -1450,7 +1450,7 @@ diagnostics! {
         example "<root term>:\n  default:\n    members: [first]\n    breaker: { base_cooldown_secs: 0 }",
         detail "<set noun> 'default' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off";
 
-    CONFIG_MEMBER_SET_HOOKS_INVALID = 3111, Config, Fatal, "config-pool-hooks-invalid", "1.6.0", false,
+    CONFIG_MEMBER_SET_HOOKS_INVALID = 3111, Config, Fatal, "config-member-set-hooks-invalid", "1.6.0", false,
         "A member set's hook list is invalid",
         "A member set's `hooks:` list names a hook that is not defined under top-level `hooks:`, names a tap (only a gate can influence routing), or names a built-in ordering strategy this binary was built without.",
         "Define the hook under top-level `hooks:`, use a gate, or name a strategy this build carries (`busbar --help` lists the build's features)."
@@ -1576,7 +1576,7 @@ diagnostics! {
         example "providers:\n  example-provider:\n    protocol: alpah",
         detail "provider 'example-provider' has unknown protocol 'alpah': must be one of: alpha, beta";
 
-    CONFIG_PLANE_MEMBER_SET_INVALID = 3127, Config, Fatal, "config-plane-pool-invalid", "1.6.0", false,
+    CONFIG_PLANE_MEMBER_SET_INVALID = 3127, Config, Fatal, "config-plane-member-set-invalid", "1.6.0", false,
         "A plane section's member set is invalid",
         "A member set in a plane section (at a set path the plane declares) is not one its walk can be built from: under a set key the plane declared, the key holds no map of named sets, a set is no map, writes no `members:` list, has a `member_granted` that is neither true nor false, or a `breaker:` block with a field the breaker does not have; a member's `tier` is neither a word nor an unsigned integer that fits u32; one set name is held by two of the plane's set paths; a set writes a key core does not read and the plane's schema does not state; a set writes `hooks:`, which no section set honours; or a set shares its name with a registration of the section, or a member is another plane's registration or no registration of the section.",
         "Fix the member set the message names: write it under the set path the plane declares as `<name>: { members: [..] }`, name only members registered in the same plane section, give the set its own name, and attach ordering and gating hooks through the section's `hooks:`."

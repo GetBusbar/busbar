@@ -200,7 +200,7 @@ impl Destination {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReportedHardDown {
     /// The cell serving this member set, including the seed of a member set first encountered now.
-    pub pool: bool,
+    pub member_set: bool,
     /// At least one cell of the destination.
     pub destination: bool,
 }
@@ -234,7 +234,7 @@ impl BreakerUnit {
     }
 
     /// Bind a generation's observation limits to the existing destination state. Each generation
-    /// passes its own handle to organic and active-probe observations, including late completions.
+    /// passes its own handle to organic and active-probe observations, including late results.
     #[must_use]
     pub fn for_generation(
         &self,
@@ -566,7 +566,7 @@ impl BreakerUnit {
             .get(member_set)
             .map_or(default, |c| c.reported_hard_down());
         ReportedHardDown {
-            pool: member_set_down,
+            member_set: member_set_down,
             destination: default
                 || member_set_down
                 || dest.member_sets.values().any(|c| c.reported_hard_down()),
