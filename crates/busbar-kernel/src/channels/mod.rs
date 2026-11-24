@@ -233,6 +233,13 @@ impl Attachment {
 pub enum ChannelMsg {
     Message(bytes::Bytes),
     Ended,
+    /// A rendezvous leg's piece, delivered as `piece(from, exchange, flags, bytes)` on the exchange that holds it
+    /// (`from` = FROM_CLIENT for an accepted leg, FROM_UPSTREAM for a dialled one). A channel never yields one.
+    Piece {
+        from: u32,
+        flags: u32,
+        bytes: bytes::Bytes,
+    },
 }
 /// Round 18 (K8): the DETACH-key registry SIGNAL already uses, shared with `UpstreamChannels` for DX_BROADCAST.
 pub trait SessionSignals: Send + Sync + 'static {
