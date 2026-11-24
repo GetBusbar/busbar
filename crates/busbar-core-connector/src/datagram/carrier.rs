@@ -4,8 +4,10 @@
 //! The connector's [`DatagramCarrier`] and its [`DatagramLeg`]: what `busbar_kernel::media::Rendezvous` puts
 //! core's rules in front of. Each `accept` and each `dial` binds a fresh UDP port for its one session on the
 //! route's media listen address ([`MediaListeners`]; a route with none is `Unavailable` and binds nothing),
-//! begins the session on it and starts the session's task ([`super::port`]). The leg is the plane's handle
-//! on that session: dropping it ends the session and closes its port.
+//! begins the session on it and starts the session's task ([`super::port`]). It holds at most
+//! [`MAX_DATAGRAM_SESSIONS`](super::MAX_DATAGRAM_SESSIONS) sessions at once: one more is refused as capacity
+//! (`RecordsDenied::Quota`) before its port is bound, and a session's slot comes back when its task ends.
+//! The leg is the plane's handle on that session: dropping it ends the session and closes its port.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -16,7 +18,7 @@ use busbar_kernel::plugin_records::RecordsDenied;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_ports::transport::TransportPort;
 
-use super::port::{self, Engine, Shared, CLOSED};
+use super::port::{self, Engine, Sessions, Shared, CLOSED};
 use super::session::{DatagramSession, Deps, Effect, Side};
 use super::{DatagramAudit, HostCertificate, TargetJudge};
 
@@ -60,8 +62,8 @@ pub struct ConnectorDatagramCarrier {
     audit: Arc<dyn DatagramAudit>,
     /// [`RENDEZVOUS_WAIT`] (shorter in tests).
     wait: Duration,
-    /// [`MAX_DATAGRAM_SESSIONS`](super::MAX_DATAGRAM_SESSIONS) (smaller in tests).
-    max_sessions: usize,
+    /// The sessions held now, at most [`MAX_DATAGRAM_SESSIONS`](super::MAX_DATAGRAM_SESSIONS) (fewer in tests).
+    sessions: Arc<Sessions>,
 }
 
 impl ConnectorDatagramCarrier {
@@ -113,12 +115,13 @@ impl ConnectorDatagramCarrier {
             listeners,
             audit,
             wait: RENDEZVOUS_WAIT,
-            max_sessions: super::MAX_DATAGRAM_SESSIONS,
+            sessions: Sessions::new(super::MAX_DATAGRAM_SESSIONS),
         }
     }
 
-    /// Bind the session's port, begin the session on it (handing it `offer` when accepting), start its task
-    /// and wait (bounded) for its description.
+    /// Take the session's slot (none left = capacity, `Quota`, before anything is bound), bind its port, begin
+    /// the session on it (handing it `offer` when accepting), start its task and wait (bounded) for its
+    /// description. The slot goes with the task and comes back when it ends; an early return gives it back.
     async fn carry(
         &self,
         route: u32,
@@ -126,6 +129,7 @@ impl ConnectorDatagramCarrier {
         head: &[u8],
         offer: Option<&str>,
     ) -> Result<(Box<str>, Leg), RecordsDenied> {
+        let slot = self.sessions.admit().ok_or(RecordsDenied::Quota)?;
         let ip = self
             .listeners
             .bind_ip(route)
@@ -148,7 +152,7 @@ impl ConnectorDatagramCarrier {
             shared: Arc::clone(&shared),
             local,
         };
-        runtime.spawn(port::run(Arc::clone(&shared), socket));
+        runtime.spawn(port::run(Arc::clone(&shared), socket, slot));
         if let Some(offer) = offer {
             match shared.step(|engine, now, mono_ns, fx| engine.rendezvous(offer, now, mono_ns, fx))
             {

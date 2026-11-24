@@ -19,7 +19,7 @@ use busbar_ports::transport::{
 };
 use busbar_ports::PortError;
 
-use super::super::port::{Engine, LINE_MEMORY_EXHAUSTED, OUTBOX_MAX, PIECES_MAX};
+use super::super::port::{Engine, Sessions, LINE_MEMORY_EXHAUSTED, OUTBOX_MAX, PIECES_MAX};
 use super::super::session::{Effect, Side};
 use super::super::{
     DatagramAudit, HostCertificate, PathRefusal, PathSecurity, PeerDigest, SecureRole, TargetJudge,
@@ -487,7 +487,7 @@ async fn a_session_past_the_bound_is_refused_as_capacity_and_binds_no_port() {
     });
     let (mut carrier, seen, _) =
         fake_over(Arc::clone(&listeners) as Arc<dyn MediaListeners>, false);
-    carrier.max_sessions = 2;
+    carrier.sessions = Sessions::new(2);
     let a = accepted(&carrier).await;
     let b = accepted(&carrier).await;
     assert_eq!(listeners.asked.load(Ordering::SeqCst), 2);
@@ -538,7 +538,7 @@ async fn a_session_past_the_bound_is_refused_as_capacity_and_binds_no_port() {
 async fn a_session_that_failed_or_was_dropped_frees_its_slot() {
     // A session that never describes itself is ended by the carrier: its slot comes back.
     let (mut carrier, _, _) = fake(Some(LOOPBACK), true);
-    carrier.max_sessions = 1;
+    carrier.sessions = Sessions::new(1);
     carrier.wait = Duration::from_millis(50);
     for _ in 0..3 {
         let freed = tokio::time::timeout(BOUND, async {
@@ -556,7 +556,7 @@ async fn a_session_that_failed_or_was_dropped_frees_its_slot() {
 
     // A dropped leg frees its slot.
     let (mut carrier, _, _) = fake(Some(LOOPBACK), false);
-    carrier.max_sessions = 1;
+    carrier.sessions = Sessions::new(1);
     let leg = accepted(&carrier).await;
     let shared = Arc::clone(&leg.shared);
     drop(leg);
