@@ -397,7 +397,7 @@ fn cells_after(
             "{:?}",
             crate::issuer::seam::constraint(head.fields(), |name| chain.reads_header(name))
         ),
-        bound_scan: scan_bound_carriers(&head, chain, true, false),
+        bound_scan: scan_bound_carriers(&head, chain, true),
         sender_bound_scan: refuse_sender_bound(&head, chain, None),
         audience: refuse_foreign_audience(&head, chain, audience),
         presented: format!(

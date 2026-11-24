@@ -7,6 +7,9 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- **A request's credential lines are read once, and paid for before any token is decoded.**
+  1.6.0 Changed: the credential judges of a native route (sender constraint, bound-carrier scan, audience check, core keys, core-issued credentials) read one reading of the head's `authorization`, carrier and proof lines instead of walking the head up to five times. That reading is charged to the request before any judge decodes a token; a request that cannot pay for it is answered `503` at once, through the same capacity refusal each walk gave, where it was previously refused `503` at whichever walk could not pay (or, for a presentation the sender constraint refused before any walk was charged, `401`). Every outcome for a request that can pay is unchanged.
+
 - **`/metrics` and `/metrics/hooks` are served on the admin listener only.**
   1.6.0 Changed: 1.5.5 served them on the data listener (`listen`, default `:8080`) behind a virtual key, once a `module: prometheus` export instance was configured. 1.6.0 serves them only on the admin listener (`admin_listen`, default `127.0.0.1:8081`) behind the admin chain (read-only scope is enough), governed by `telemetry.enabled`; the data listener answers `404`. Repoint scrape jobs at the admin listener and give them an admin credential. See [the upgrade guide](docs/migration-1.6.md#metrics-moves-to-the-admin-listener).
 

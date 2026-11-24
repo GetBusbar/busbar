@@ -1102,7 +1102,7 @@ pub(crate) async fn judge_sender(
             Ok((head, Some(issued)))
         }
         super::native_sender::Sender::Unconstrained => {
-            scan_bound_carriers(&head, chain, !core_tokens_verified, true)?;
+            scan_bound_carriers(&head, chain, !core_tokens_verified)?;
             Ok((head, None))
         }
     }
@@ -1179,7 +1179,7 @@ pub(crate) fn refuse_sender_bound(
     // the chain's own (D_CARRIER). Kept only until the callers outside this file drop it.
     _cred_header: Option<&str>,
 ) -> Result<(), DataRefused> {
-    scan_bound_carriers(head, chain, false, false)
+    scan_bound_carriers(head, chain, false)
 }
 
 /// The restrictive scan of every credential carrier a native route reads (`authorization`, the
@@ -1189,15 +1189,14 @@ pub(crate) fn refuse_sender_bound(
 /// one). Every occurrence is scanned, not a decoy first bearer. A line that is not text is not
 /// read here (the sender constraint counts it, the audience pre-filter refuses it on a carrier).
 ///
-/// `owner_unbound`: the owner's sender-constraint reading answered `Unbound` for exactly these
-/// lines (`issuer::seam::Constraint::Unbound`: no key-bound credential on any carrier the route
-/// reads, every token read trimmed). A token it read as presented is then known unbound and is
-/// not decoded again; one it read otherwise (a carrier value with surrounding space) is asked.
+/// Every token is asked of the owner here (`issuer::seam::bound`), whatever its sender-constraint
+/// reading answered: an `Unbound` constraint answer is never taken as this answer (designer
+/// ruling on CRED-ONCE, 2026-11-24: the two are separate owner functions, and one that disagrees
+/// must still be refused here).
 fn scan_bound_carriers(
     head: &super::native_keys::HeadCredentials,
     chain: &NativeChain,
     refuse_core_signed: bool,
-    owner_unbound: bool,
 ) -> Result<(), DataRefused> {
     // The open relay (`anonymous` alone) reads no credential, so no carrier is judged.
     if chain.is_open() {
@@ -1223,12 +1222,8 @@ fn scan_bound_carriers(
         } else {
             value
         };
-        let bound = if owner_unbound && token == token.trim() {
-            false
-        } else {
-            crate::issuer::seam::bound(token)
-        };
-        if bound || (refuse_core_signed && crate::governance::delegate_token::is_core_signed(token))
+        if crate::issuer::seam::bound(token)
+            || (refuse_core_signed && crate::governance::delegate_token::is_core_signed(token))
         {
             return Err(DataRefused::Credential);
         }
