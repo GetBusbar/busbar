@@ -475,13 +475,18 @@ impl Kept {
         &self.node
     }
 
-    /// Stop the listeners and join the generation workers.
-    pub(crate) async fn stop(self) {
+    /// Stop the listeners, join the generation workers, then abort and JOIN every task the
+    /// deployment keeps (its flushers and its data listener), so none of them is still running
+    /// when the caller's runtime shuts down (see [`join_aborted`]).
+    pub(crate) async fn stop(mut self) {
         let _ = self.shutdown.send(());
         self.workers
             .stop()
             .await
             .expect("join the served deployment's generation workers");
+        for task in &mut self.tasks {
+            join_aborted(task).await;
+        }
     }
 }
 
@@ -509,10 +514,33 @@ impl ServedAdmin {
         self.kept.app.swap(Arc::new(later)).await;
     }
 
-    /// Stop serving and join the generation workers.
+    /// Stop serving: abort and JOIN the admin serving task, then stop everything [`Kept`] holds.
+    /// When this returns no listener of the deployment is serving, so a test that ends here
+    /// cannot meet its own runtime's shutdown inside a listener (see [`join_aborted`]).
     pub(crate) async fn stop(self) {
-        self.handle.abort();
-        self.kept.stop().await;
+        let ServedAdmin {
+            mut handle, kept, ..
+        } = self;
+        join_aborted(&mut handle).await;
+        kept.stop().await;
+    }
+}
+
+/// Abort a serving task of the fixture and wait until it is gone.
+///
+/// A listener's serving task that is still draining its connections when the test's runtime
+/// shuts down sees a connection task cancelled by that shutdown (`task N was cancelled`) and,
+/// exactly as the product does for any failed connection task, ends the process through
+/// `die` (exit 1, BUSBAR-9007): a test that already passed every assertion then fails
+/// (FLAKE-CUSTODY-9007). An aborted task that is joined is dropped before the runtime ends, so
+/// it never observes the runtime's shutdown. A panic of the task is not swallowed: it is raised
+/// here, in the test that owns the deployment.
+async fn join_aborted(task: &mut tokio::task::JoinHandle<()>) {
+    task.abort();
+    match task.await {
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        // Cancelled by this abort, or it had already ended: either way it is gone.
+        Ok(()) | Err(_) => {}
     }
 }
 
