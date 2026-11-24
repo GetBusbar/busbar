@@ -18,18 +18,6 @@ fn get() -> Option<LimitsResolved> {
     busbar_kernel::config::limits::installed()
 }
 
-pub fn tls_handshake_timeout_secs() -> u64 {
-    get()
-        .map(|l| l.tls_handshake_timeout_secs)
-        .unwrap_or(crate::config::DEFAULT_TLS_HANDSHAKE_TIMEOUT_SECS)
-}
-
-pub fn request_body_read_timeout_secs() -> u64 {
-    get()
-        .map(|l| l.request_body_read_timeout_secs)
-        .unwrap_or(crate::config::DEFAULT_REQUEST_BODY_READ_TIMEOUT_SECS)
-}
-
 pub(crate) fn key_gauge_limit() -> usize {
     get()
         .map(|l| l.key_gauge_limit)
