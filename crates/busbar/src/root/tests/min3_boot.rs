@@ -528,13 +528,13 @@ fn a_plane_receives_only_its_own_resolved_credential_facts() {
         OperatorAuth {
             name: "exchange",
             module: "auth",
-            style: Some("oauth-token-exchange"),
+            style: Some("token-exchange"),
             settings_keys: Vec::new(),
         },
         OperatorAuth {
             name: "member",
             module: "auth",
-            style: Some("oauth-connection"),
+            style: Some("caller-connection"),
             settings_keys: Vec::new(),
         },
         OperatorAuth {
@@ -565,12 +565,12 @@ fn a_plane_receives_only_its_own_resolved_credential_facts() {
             .resolve_bindings(
                 &[(
                     "auth",
-                    vec!["oauth-connection", "bearer", "oauth-token-exchange"],
+                    vec!["caller-connection", "bearer", "token-exchange"],
                 )],
                 &operator,
                 &|_, style| match style {
-                    "oauth-connection" => STYLE_CALLER,
-                    "oauth-token-exchange" => STYLE_SCOPE,
+                    "caller-connection" => STYLE_CALLER,
+                    "token-exchange" => STYLE_SCOPE,
                     _ => 0,
                 },
             )
