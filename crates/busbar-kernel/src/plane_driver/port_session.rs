@@ -1933,6 +1933,41 @@ impl Answer {
                 ttl_s,
                 recs: self.lent.put(recs.rest()),
             }),
+            // DATA-PUSH-HELD-TARGET: at most one PUSH_TARGET and one held PUSH per answer, core's own rule for every
+            // plane (whatever its adapter checked); a second is the plane's breach.
+            PlaneOut::PushTarget {
+                check,
+                flags,
+                ttl_s,
+                recs,
+            } => {
+                if self
+                    .intents
+                    .iter()
+                    .any(|intent| matches!(intent, Intent::PushTarget { .. }))
+                {
+                    return Err(Violation::BadRecords);
+                }
+                self.intents.push(Intent::PushTarget {
+                    check,
+                    flags,
+                    ttl_s,
+                    recs: self.lent.put(recs.rest()),
+                });
+            }
+            // A held push's ttl is core's (its target's and the queue's), never the plane's.
+            PlaneOut::PushHeld { ttl_s: _, recs } => {
+                if self
+                    .intents
+                    .iter()
+                    .any(|intent| matches!(intent, Intent::PushHeld { .. }))
+                {
+                    return Err(Violation::BadRecords);
+                }
+                self.intents.push(Intent::PushHeld {
+                    recs: self.lent.put(recs.rest()),
+                });
+            }
             PlaneOut::Signal { flags, key } => self.intents.push(Intent::Signal {
                 flags,
                 key: self.lent.put(key),
@@ -2897,12 +2932,27 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         | Intent::Issue { .. }
                         // Already judged by `Once::media` above.
                         | Intent::Rendezvous { .. }
+                        // DATA-PUSH-HELD-TARGET: the held push names a target a verified caller set (its
+                        // reference and task) and nothing else; core resolves it in memory. The SET is
+                        // driven for a verified principal only: the anonymous caller's is refused below
+                        // before it is resolved. A push with its own address is refused below.
+                        | Intent::PushHeld { .. }
+                        | Intent::PushTarget { .. }
                 ) && !super::port_intents::verifies_destination(intent)
                     && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)
             }) {
                 // The intent's own shape (its op and flags; its key and value stay in the lent bytes).
                 tracing::warn!(?intent, "a DATA unit's plane answer states this intent");
-                Some("the answer states an intent a DATA unit does not drive")
+                if matches!(intent, Intent::Push { .. }) {
+                    // A push that states its own address, method or headers is a verified caller's only.
+                    crate::diagnostics::diag_warn!(
+                        crate::diagnostics::PUSH_URL_ON_DATA_UNIT,
+                        "a DATA unit's plane stated a push with its own address: refused"
+                    );
+                    Some("the answer states a push with its own address")
+                } else {
+                    Some("the answer states an intent a DATA unit does not drive")
+                }
             } else {
                 None
             };
@@ -2947,6 +2997,20 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                     "a DATA unit's caller chain append was refused: the caller has no verified subject"
                 );
                 return Err(SessionError::UnverifiedCallerChain);
+            }
+            // DATA-PUSH-HELD-TARGET (designer 2A B3): a DATA unit's SET requires a verified principal. The
+            // anonymous caller's PUSH_TARGET ends the session here, before anything is resolved: no standing
+            // read, no address resolution, nothing held.
+            if !verified
+                && answer
+                    .intents
+                    .iter()
+                    .any(|intent| matches!(intent, Intent::PushTarget { .. }))
+            {
+                self.session = None;
+                return Err(not_driven(
+                    "the anonymous caller's answer sets a push target",
+                ));
             }
         }
         if let (Some(forward), Some((admitted, routes))) = (&answer.forward, &self.admitted) {

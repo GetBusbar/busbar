@@ -338,3 +338,9 @@ BUSBAR-8034	money-result-refused	1.6.0
 BUSBAR-6020	plugin-settled-host-refused	1.6.0
 BUSBAR-7115	plane-retired-word	1.6.0
 BUSBAR-7116	plane-run-lifetime-invalid	1.6.0
+BUSBAR-7120	push-url-on-data-unit	1.6.0
+BUSBAR-7121	push-held-ref-refused	1.6.0
+BUSBAR-7122	push-held-task-mismatch	1.6.0
+BUSBAR-7123	push-held-over-bound	1.6.0
+BUSBAR-7124	push-target-not-standing	1.6.0
+BUSBAR-7125	push-target-refused	1.6.0

@@ -2096,6 +2096,16 @@ enum Write {
     Commit(u32),
     /// One RENDEZVOUS per flag word, in order, each with an opaque description.
     Rendezvous(&'static [u32]),
+    /// DATA-PUSH-HELD-TARGET: a PUSH that states its own address (H_METHOD, PUSH_URL, a credential header).
+    Push,
+    /// A held PUSH: PUSH_REF naming a held target's reference and its task, and a body; no address, no header.
+    PushHeld,
+    /// A PUSH_TARGET set: the address and credential a verified caller registers.
+    PushTarget,
+    /// Designer 2A: two held PUSHes in one answer (at most one is core's rule, whatever the adapter checked).
+    PushHeldTwice,
+    /// Two PUSH_TARGETs in one answer (at most one).
+    PushTargetTwice,
 }
 
 /// The fixture plane, answering its request with one record write, on a route whose media rule is the third.
@@ -2154,6 +2164,58 @@ impl crate::plane_driver::port_session::Calls for WritingCalls {
                         exchange: 1,
                         flags,
                         description: "v=0\r\n",
+                    });
+                }
+            }
+            Write::Push => {
+                use busbar_plugin_abi::plane::tag as plane;
+                ops.put_text(tag::H_METHOD, "POST").unwrap();
+                ops.put_text(plane::PUSH_URL, "https://hook.example/cb")
+                    .unwrap();
+                ops.put_pair(tag::PAIR, "authorization", b"Bearer caller-secret")
+                    .unwrap();
+                ops.put(plane::BODY, b"{}").unwrap();
+                sink(PlaneOut::Push {
+                    ttl_s: 0,
+                    recs: Records::new(ops.as_bytes()),
+                });
+            }
+            Write::PushHeld | Write::PushHeldTwice => {
+                use busbar_plugin_abi::plane::tag as plane;
+                ops.put_text(plane::PUSH_REF, "0123456789abcdef0123456789abcdef.task-1")
+                    .unwrap();
+                ops.put(plane::BODY, b"{}").unwrap();
+                let times = if matches!(self.1, Write::PushHeldTwice) {
+                    2
+                } else {
+                    1
+                };
+                for _ in 0..times {
+                    sink(PlaneOut::PushHeld {
+                        ttl_s: 0,
+                        recs: Records::new(ops.as_bytes()),
+                    });
+                }
+            }
+            Write::PushTarget | Write::PushTargetTwice => {
+                use busbar_plugin_abi::plane::tag as plane;
+                ops.put_text(tag::H_METHOD, "POST").unwrap();
+                ops.put_text(plane::PUSH_URL, "https://hook.example/cb")
+                    .unwrap();
+                ops.put_text(plane::PUSH_REF, "task-1").unwrap();
+                ops.put_pair(tag::PAIR, "authorization", b"Bearer caller-secret")
+                    .unwrap();
+                let times = if matches!(self.1, Write::PushTargetTwice) {
+                    2
+                } else {
+                    1
+                };
+                for _ in 0..times {
+                    sink(PlaneOut::PushTarget {
+                        check: 1,
+                        flags: 0,
+                        ttl_s: 3600,
+                        recs: Records::new(ops.as_bytes()),
                     });
                 }
             }
@@ -2221,6 +2283,8 @@ enum DataOutcome {
     Taken,
     NotDriven,
     Unverified,
+    /// The answer breaks a rule of core's own (a violation: the session is dropped).
+    Violation,
 }
 
 /// A DATA request's record writes are the verified caller's by the kernel's rule: a STORE or DELETE
@@ -2282,6 +2346,31 @@ async fn native_data_record_writes_must_be_caller_scoped() {
         (Write::Store(LK_CALLER), VERIFIED, DataOutcome::Taken),
         (Write::Delete(LK_CALLER), VERIFIED, DataOutcome::Taken),
         (Write::Commit(REC_CALLER), VERIFIED, DataOutcome::Taken),
+    ] {
+        written_on_a_data_unit(write, anonymous, outcome).await;
+    }
+}
+
+/// DATA-PUSH-HELD-TARGET (design points 2, 8, 10): a DATA unit never states a push with its own address (a
+/// URL, a method, a credential header): refused for the verified and the anonymous caller alike, as a push
+/// stays a verified-caller unit's only. Its one push is the held PUSH (PUSH_REF and BODY), which names a
+/// target a verified caller set (its reference and task) and nothing else: taken for the anonymous callback and the
+/// verified caller. A PUSH_TARGET (the SET) is taken on a DATA unit only for a verified principal: the anonymous
+/// caller's ends the session before anything is resolved (no standing read, no address resolution; designer 2A
+/// B3). At most one held PUSH and one PUSH_TARGET per answer is core's own rule (a second is a violation).
+#[tokio::test]
+async fn native_data_push_names_a_held_target_only() {
+    const VERIFIED: bool = false;
+    const ANONYMOUS: bool = true;
+    for (write, anonymous, outcome) in [
+        (Write::Push, VERIFIED, DataOutcome::NotDriven),
+        (Write::Push, ANONYMOUS, DataOutcome::NotDriven),
+        (Write::PushHeld, ANONYMOUS, DataOutcome::Taken),
+        (Write::PushHeld, VERIFIED, DataOutcome::Taken),
+        (Write::PushTarget, VERIFIED, DataOutcome::Taken),
+        (Write::PushTarget, ANONYMOUS, DataOutcome::NotDriven),
+        (Write::PushHeldTwice, ANONYMOUS, DataOutcome::Violation),
+        (Write::PushTargetTwice, VERIFIED, DataOutcome::Violation),
     ] {
         written_on_a_data_unit(write, anonymous, outcome).await;
     }
@@ -2416,6 +2505,7 @@ async fn written_on_a_data_unit_under(
         Ok(_) => DataOutcome::Taken,
         Err(SessionError::NotDriven) => DataOutcome::NotDriven,
         Err(SessionError::UnverifiedCallerChain) => DataOutcome::Unverified,
+        Err(SessionError::Violation(_)) => DataOutcome::Violation,
         Err(other) => panic!("{write:?} (anonymous: {anonymous}): {other:?}"),
     };
     assert_eq!(
