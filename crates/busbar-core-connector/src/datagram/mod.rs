@@ -70,6 +70,22 @@ pub const UNPROVEN_PER_SECOND: u32 = 20;
 /// An attack bound with a red test, not a tuning knob: the route's media config names an address, no range.
 pub const MAX_DATAGRAM_SESSIONS: usize = 1024;
 
+/// The one rule of every unverified path (MEDIA-CARRIER S1): the bytes core sends it never exceed its grant plus
+/// this many times the bytes core received from it on the session's port.
+pub const REFLECTION_FACTOR: u64 = 3;
+
+/// The grant of a path made by an admitted PATH_TARGET: 16 datagrams of [`UNPROVEN_MAX_DATAGRAM`] bytes, enough
+/// for the session's first checks toward an address that has not answered yet. A path made by hearing (inbound)
+/// has a grant of 0: it is sent at most [`REFLECTION_FACTOR`] times what it sent.
+pub const TARGET_GRANT: u64 = 9_600;
+
+/// The most paths one session makes by PATH_TARGET in its whole life. Forgetting a path (PATH_GONE) gives
+/// nothing back; the next PATH_TARGET past it is refused (EV_PATH PATH_REJECTED, counted).
+pub const MAX_TARGETED_PATHS: u32 = 256;
+
+/// The most datagrams per rolling second core sends to unverified paths of one session, all paths together.
+pub const SESSION_UNPROVEN_PER_SECOND: u32 = 100;
+
 /// Why core refused a path step. Each refusal is answered to the session as EV_PATH(PATH_DENIED) (egress) or
 /// EV_PATH(PATH_REJECTED) (everything else), and audited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +95,8 @@ pub enum PathRefusal {
     /// PATH_PROVEN for a path core never heard from since it was made, an unknown path, a bind of a path that is
     /// not verified, or SECURE on a path that is not verified.
     Rejected,
-    /// The session already holds [`MAX_PATHS`] paths.
+    /// The session already holds [`MAX_PATHS`] paths, or a PATH_TARGET past the [`MAX_TARGETED_PATHS`] the session
+    /// made in its life.
     Full,
 }
 
