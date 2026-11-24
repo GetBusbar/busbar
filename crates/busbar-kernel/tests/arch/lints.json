@@ -44,6 +44,7 @@
       "crates/busbar-kernel/src/off_path/governance/unit_checkpoint_store.rs": ["UnitCheckpointAudit"],
       "crates/busbar-kernel/src/inflight.rs": ["ArrivalDoor"],
       "crates/busbar-kernel/src/issued/mod.rs": ["IssuedCredentials"],
+      "crates/busbar-kernel/src/persistence/journal/runtime.rs": ["RecordIndex"],
       "crates/busbar-kernel/src/persistence/recovery_api.rs": ["Store"],
       "crates/busbar-kernel/src/plane_driver/cancel.rs": ["MoneySeam"],
       "crates/busbar-kernel/src/plane_driver/hooks.rs": ["HookJournal"],
@@ -107,5 +108,6 @@
     }
   },
   "admitted": {
+    "crates/busbar-kernel/src/persistence/journal/runtime.rs RecordIndex": "owner 24 Nov: real crate boundary, impl in root (audit page index)"
   }
 }
