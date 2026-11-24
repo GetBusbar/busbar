@@ -29,6 +29,15 @@ pub struct Path {
     pub targeted: bool,
 }
 
+/// Why a datagram from an address with no path made no heard path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeardRefusal {
+    /// The session already admitted [`NEW_SOURCES_PER_SECOND`](super::NEW_SOURCES_PER_SECOND) new sources this second: dropped and counted.
+    Throttled,
+    /// The table holds [`MAX_PATHS`] paths and none of them is a heard-only path that may give way.
+    Full,
+}
+
 /// The table. Ids grow from 1 and are never reused within a session.
 #[derive(Debug, Default)]
 pub struct Paths {
@@ -88,6 +97,19 @@ impl Paths {
         Ok(id)
     }
 
+    /// A datagram from `addr`, which has no path, makes a heard path (`targeted` = false, `last_heard` = now).
+    /// Answers the new id and the path that gave way for it, if one did (its id is gone: the caller tells
+    /// EV_PATH PATH_GONE and forgets what it kept for it).
+    pub fn make_heard(
+        &mut self,
+        addr: SocketAddr,
+        now: Instant,
+    ) -> Result<(PathId, Option<Path>), HeardRefusal> {
+        self.make(addr, false, now)
+            .map(|id| (id, None))
+            .map_err(|_| HeardRefusal::Full)
+    }
+
     /// A datagram arrived from `addr`: record it on its path and answer the path id; `None` = no path for that
     /// address (the caller decides whether to make one).
     pub fn heard(&mut self, addr: SocketAddr, now: Instant) -> Option<PathId> {
@@ -143,5 +165,103 @@ impl Paths {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.paths.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::datagram::{HEARD_MAX_PATHS, NEW_SOURCES_PER_SECOND};
+    use std::time::Duration;
+
+    fn addr(n: u16) -> SocketAddr {
+        SocketAddr::from(([198, 51, 100, 1], 20_000 + n))
+    }
+
+    #[test]
+    fn a_heard_path_past_its_slots_evicts_the_one_heard_from_longest_ago() {
+        let t0 = Instant::now();
+        let mut paths = Paths::new();
+        for n in 0..HEARD_MAX_PATHS {
+            let n = u16::try_from(n).unwrap();
+            let at = t0 + Duration::from_millis(u64::from(n));
+            let (id, gone) = paths.make_heard(addr(n), at).unwrap();
+            assert_eq!(id, u32::from(n) + 1);
+            assert!(gone.is_none());
+        }
+        // Path 1 is heard again: path 2 is now the one heard from longest ago.
+        assert_eq!(
+            paths.heard(addr(0), t0 + Duration::from_millis(100)),
+            Some(1)
+        );
+        let (id, gone) = paths
+            .make_heard(addr(99), t0 + Duration::from_millis(200))
+            .unwrap();
+        assert_eq!(id, 17);
+        assert_eq!(gone.map(|p| (p.id, p.addr)), Some((2, addr(1))));
+        assert!(paths.get(2).is_none() && paths.by_addr(addr(1)).is_none());
+        assert_eq!(paths.len(), HEARD_MAX_PATHS);
+    }
+
+    #[test]
+    fn targeted_verified_and_bound_paths_never_give_way() {
+        let t0 = Instant::now();
+        let mut paths = Paths::new();
+        // A targeted path that was also heard, and a heard path verified and bound.
+        let target = paths.make(addr(1000), true, t0).unwrap();
+        assert_eq!(paths.heard(addr(1000), t0), Some(target));
+        let (bound, _) = paths.make_heard(addr(1001), t0).unwrap();
+        paths.verify(bound).unwrap();
+        paths.bind(bound, None).unwrap();
+        // Fill the rest of the table with targets, one second later so the admission rate is not in play.
+        let t1 = t0 + Duration::from_secs(1);
+        for n in 0..MAX_PATHS - 2 {
+            paths
+                .make(addr(u16::try_from(n).unwrap()), true, t1)
+                .unwrap();
+        }
+        assert_eq!(paths.len(), MAX_PATHS);
+        let t2 = t0 + Duration::from_secs(2);
+        assert_eq!(
+            paths.make_heard(addr(2000), t2),
+            Err(HeardRefusal::Full),
+            "no heard-only path to give way"
+        );
+        assert!(paths.get(target).is_some() && paths.bound().is_some_and(|p| p.id == bound));
+    }
+
+    #[test]
+    fn a_target_finds_room_whatever_heard_paths_hold() {
+        let t0 = Instant::now();
+        let mut paths = Paths::new();
+        for n in 0..40_u16 {
+            let at = t0 + Duration::from_secs(u64::from(n));
+            paths.make_heard(addr(n), at).unwrap();
+        }
+        assert_eq!(paths.len(), HEARD_MAX_PATHS);
+        for n in 0..MAX_PATHS - HEARD_MAX_PATHS {
+            let n = 100 + u16::try_from(n).unwrap();
+            assert!(paths.make(addr(n), true, t0).is_ok(), "room for target {n}");
+        }
+    }
+
+    #[test]
+    fn new_sources_past_the_rate_are_throttled_until_the_next_second() {
+        let t0 = Instant::now();
+        let mut paths = Paths::new();
+        for n in 0..NEW_SOURCES_PER_SECOND {
+            let n = u16::try_from(n).unwrap();
+            assert!(paths.make_heard(addr(n), t0).is_ok());
+        }
+        let next = u16::try_from(NEW_SOURCES_PER_SECOND).unwrap();
+        let almost = t0 + Duration::from_millis(999);
+        assert_eq!(
+            paths.make_heard(addr(next), almost),
+            Err(HeardRefusal::Throttled)
+        );
+        assert!(paths.by_addr(addr(next)).is_none());
+        assert!(paths
+            .make_heard(addr(next), t0 + Duration::from_secs(1))
+            .is_ok());
     }
 }

@@ -1389,3 +1389,115 @@ fn denied_then_heard_writes_its_audit() {
         "once, when the path is made"
     );
 }
+
+/// A spoofed source: one address per `n` (an off-path sender can name any it likes).
+fn spoof(n: u16) -> SocketAddr {
+    SocketAddr::from(([198, 51, 100, 1], 20_000 + n))
+}
+
+#[test]
+fn spoofed_sources_never_lock_out_the_caller_or_evict_a_target() {
+    let mut r = rig(Setup {
+        replies: vec![(
+            When::Rendezvous,
+            vec![
+                Out::Target("192.0.2.1:40000"),
+                Out::Target("192.0.2.2:40000"),
+            ],
+        )],
+        ..Setup::default()
+    });
+    r.s.rules.accept_proven = crate::datagram::proof::accept_proven;
+    r.offer();
+    // 64 spoofed sources, 32 a second (under the admission rate): each becomes a heard path (ids 3..=66) and the
+    // one heard from longest ago gives way, so heard-only paths never hold more than their 16 slots.
+    for n in 0..64_u16 {
+        r.hear(spoof(n), b"x", u64::from(n / 32));
+    }
+    let heard_max = crate::datagram::HEARD_MAX_PATHS;
+    let gone: Vec<u32> = r
+        .told(wire::PATH_GONE)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let expected: Vec<u32> = (3..=50).collect();
+    assert_eq!(gone, expected, "the oldest heard paths give way, in order");
+    assert_eq!(r.s.paths.len(), 2 + heard_max);
+    assert!(
+        r.s.paths.get(1).is_some() && r.s.paths.get(2).is_some(),
+        "a targeted path survives the flood"
+    );
+    assert!(r.s.paths.get(3).is_none(), "an evicted path's id is gone");
+    assert_eq!(r.s.unadmitted(), 0);
+
+    // The real caller: it still becomes a path (id 67), takes a check and is proven by its answer.
+    let caller = far(9);
+    r.reply(
+        When::Datagram,
+        vec![Out::Send {
+            path: 67,
+            secured: false,
+            bytes: b"check",
+        }],
+    );
+    r.hear(caller, b"hello", 2);
+    assert!(r.told(wire::PATH_NEW).contains(&(67, caller.to_string())));
+    assert!(r.sends().contains(&(caller, Vec::from(&b"check"[..]))));
+    r.reply(
+        When::Datagram,
+        vec![Out::Proven(67), Out::Target("192.0.2.3:40000")],
+    );
+    r.hear(caller, b"answer", 3);
+    assert_eq!(r.told(wire::PATH_VERIFIED), vec![(67, caller.to_string())]);
+    // A PATH_TARGET still finds room after the flood.
+    assert!(r.told(wire::PATH_NEW).contains(&(68, far(3).to_string())));
+    let gone: Vec<u32> = r
+        .told(wire::PATH_GONE)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert!(
+        !gone.iter().any(|id| [1, 2, 67, 68].contains(id)),
+        "never a targeted or verified path"
+    );
+}
+
+#[test]
+fn past_fifty_new_sources_a_second_are_dropped_and_counted() {
+    let mut r = rig(Setup {
+        replies: vec![(When::Rendezvous, vec![Out::Target("192.0.2.1:40000")])],
+        ..Setup::default()
+    });
+    r.offer();
+    for n in 0..51_u16 {
+        r.hear(spoof(n), b"x", 1);
+    }
+    let made = r.told(wire::PATH_NEW);
+    assert_eq!(made.len(), 1 + 50, "the target and 50 new sources");
+    assert!(!made.iter().any(|(_, a)| *a == spoof(50).to_string()));
+    assert_eq!(r.s.unadmitted(), 1, "the 51st is dropped and counted");
+    let delivered = |r: &Rig| {
+        r.seen()
+            .iter()
+            .filter(|s| matches!(s, Seen::Datagram { .. }))
+            .count()
+    };
+    assert_eq!(delivered(&r), 50, "the 51st never reaches the transport");
+
+    // A source that already has a path is not held by the admission rate.
+    r.hear(far(1), b"y", 1);
+    assert!(r.seen().contains(&Seen::Datagram {
+        path: 1,
+        secured: false,
+        bytes: Vec::from(&b"y"[..]),
+    }));
+    assert_eq!(r.s.unadmitted(), 1);
+
+    // The next second admits new sources again.
+    r.hear(spoof(50), b"x", 2);
+    assert!(r
+        .told(wire::PATH_NEW)
+        .iter()
+        .any(|(_, a)| *a == spoof(50).to_string()));
+    assert_eq!(r.s.unadmitted(), 1);
+}
