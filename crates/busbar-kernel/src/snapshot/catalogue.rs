@@ -580,6 +580,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Plane channel messages dropped because the receiving slot's queue was full",
     ),
     row(
+        PLANE_JUDGE_RATE_LIMITED_TOTAL,
+        Counter,
+        &[],
+        None,
+        "Plane JUDGE lookups refused because a plane instance was past its lookup rate",
+    ),
+    row(
         LINE_BREAK_REFUSED_TOTAL,
         Counter,
         &[],

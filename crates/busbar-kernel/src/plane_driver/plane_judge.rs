@@ -166,6 +166,7 @@ impl PlaneJudge {
         if let Some(instance) = instance {
             if !self.admit_lookup(instance, super::timing::traced_now()) {
                 self.refused.fetch_add(1, Ordering::Relaxed);
+                metrics::counter!(crate::snapshot::PLANE_JUDGE_RATE_LIMITED_TOTAL).increment(1);
                 warn_rate_limited(&self.rate_warned);
                 return DEST_UNRESOLVABLE;
             }
