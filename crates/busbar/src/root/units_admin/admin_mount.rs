@@ -1100,8 +1100,11 @@ fn before_the_unit(
 
 /// The refusal a kernel admin answer states, for the admin unit that records it: the middleware's
 /// credential refusal (401), its scope refusal (403), its refusals of the request itself (400,
-/// 413), its unrouted path or verb (404, 405) and its spent mutation budget (429). `None` for every other status: an answer that is not a refusal of this request.
-fn denial_outcome(status: axum::http::StatusCode) -> Option<Outcome> {
+/// 413), its unrouted path or verb (404, 405), its spent mutation budget (429) and, when
+/// `no_verdict` (the answer carries [`busbar_kernel::auth::AdminNoVerdict`]), its admin chain that
+/// yielded no verdict (503, admin authentication unavailable). `None` for every other status: an
+/// answer that is not a refusal of this request.
+fn denial_outcome(status: axum::http::StatusCode, no_verdict: bool) -> Option<Outcome> {
     use busbar_contract::caps::StepName;
     match status.as_u16() {
         401 => Some(Outcome::Refused(
@@ -1121,6 +1124,13 @@ fn denial_outcome(status: axum::http::StatusCode) -> Option<Outcome> {
         // The principal's mutation budget is spent (admin-api.md, "Mutation rate limits"): the
         // middleware refused it at admission, as its own `refuse` records.
         429 => Some(Outcome::Refused(StepName::Admit, ReasonCode::RateLimited)),
+        // The admin chain yielded no verdict (an instance quarantined, timed out or failing): the
+        // middleware refused the request 503 with Retry-After before anything ran. It records the
+        // reason the bound path records for the same answer (`authentication_unavailable_answer`).
+        503 if no_verdict => Some(Outcome::Refused(
+            StepName::Authenticate,
+            ReasonCode::Internal,
+        )),
         _ => None,
     }
 }
@@ -1151,7 +1161,11 @@ async fn through_inner(
         return response;
     };
     let status = response.status();
-    let Some(ended) = denial_outcome(status) else {
+    let no_verdict = response
+        .extensions()
+        .get::<busbar_kernel::auth::AdminNoVerdict>()
+        .is_some();
+    let Some(ended) = denial_outcome(status, no_verdict) else {
         // Not a refusal this node can record. The owner drops here and cancels its request: the
         // listener writes nothing, and this line says which layer left it with no authority.
         tracing::error!(
