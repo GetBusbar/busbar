@@ -59,9 +59,7 @@ pub const FINGERPRINT_MISMATCH: &str = super::secure::FINGERPRINT_MISMATCH;
 /// a datagram is the security's; anything else is the session's own.
 const SECURITY_RECORD: std::ops::RangeInclusive<u8> = 20..=63;
 
-/// The reflection guard: while an inbound path is unproven, core sends it at most this many times the bytes it
-/// received from it on this session.
-pub const REFLECTION_FACTOR: u64 = 3;
+pub use super::REFLECTION_FACTOR;
 
 /// Which side of the rendezvous a session is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

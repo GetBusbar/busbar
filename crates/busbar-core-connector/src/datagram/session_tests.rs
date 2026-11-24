@@ -1389,3 +1389,106 @@ fn denied_then_heard_writes_its_audit() {
         "once, when the path is made"
     );
 }
+
+/// A datagram of the unproven size cap.
+const FULL: &[u8] = &[b'y'; crate::datagram::UNPROVEN_MAX_DATAGRAM];
+
+#[test]
+fn a_never_answering_target_receives_at_most_its_grant_then_nothing() {
+    use crate::datagram::{TARGET_GRANT, UNPROVEN_PER_SECOND};
+    let full = || Out::Send {
+        path: 1,
+        secured: false,
+        bytes: FULL,
+    };
+    let per_second = || vec![full(); UNPROVEN_PER_SECOND as usize];
+    let mut replies = vec![(When::Rendezvous, vec![Out::Target("192.0.2.5:40000")])];
+    // Another far address keeps the transport talking, once a second for ten seconds: every time it asks for a
+    // full second's budget of the largest datagram toward the target, which never answers.
+    for _ in 0..10 {
+        replies.push((When::Datagram, per_second()));
+    }
+    let mut r = rig(Setup {
+        budget: Some(crate::datagram::budget::new_budget),
+        replies,
+        ..Setup::default()
+    });
+    r.offer();
+    for secs in 1..=10 {
+        r.hear(far(2), b"keepalive", secs);
+    }
+    let toward = |r: &Rig| -> u64 {
+        r.sends()
+            .iter()
+            .filter(|(to, _)| *to == far(5))
+            .map(|(_, b)| b.len() as u64)
+            .sum()
+    };
+    // The grant and not a byte more, in total, whatever the time.
+    assert_eq!(toward(&r), TARGET_GRANT);
+    assert_eq!(
+        r.sends().len() as u64,
+        TARGET_GRANT / FULL.len() as u64,
+        "16 datagrams"
+    );
+    assert_eq!(r.s.dropped(), 10 * u64::from(UNPROVEN_PER_SECOND) - 16);
+}
+
+#[test]
+fn a_heard_path_that_sent_n_bytes_receives_at_most_3n() {
+    let ten = || Out::Send {
+        path: 1,
+        secured: false,
+        bytes: n_bytes(10),
+    };
+    let mut r = rig(Setup {
+        budget: Some(crate::datagram::budget::new_budget),
+        replies: vec![
+            (When::Datagram, vec![ten(); 20]),
+            (When::Datagram, vec![ten(); 20]),
+            (When::Datagram, vec![ten(); 20]),
+        ],
+        ..Setup::default()
+    });
+    let mut heard = 0_u64;
+    for secs in [0, 2, 4] {
+        r.hear(far(1), n_bytes(40), secs);
+        heard += 40;
+        let sent: u64 = r.sends().iter().map(|(_, b)| b.len() as u64).sum();
+        // A heard path has no grant: three times what it sent, never more (and the cap is reached).
+        assert_eq!(sent, REFLECTION_FACTOR * heard);
+    }
+}
+
+#[test]
+fn the_sessions_unverified_sends_are_capped_per_second_across_its_paths() {
+    use crate::datagram::SESSION_UNPROVEN_PER_SECOND;
+    let to = |path: u32| Out::Send {
+        path,
+        secured: false,
+        bytes: b"x",
+    };
+    let mut first = vec![
+        Out::Target("192.0.2.5:40000"),
+        Out::Target("192.0.2.6:40000"),
+    ];
+    first.extend(vec![to(1); 60]);
+    first.extend(vec![to(2); 60]);
+    let mut second = vec![to(1); 50];
+    second.extend(vec![to(2); 50]);
+    second.push(to(1));
+    let mut r = rig(Setup {
+        // No per-path budget: the session's own cap alone is under test.
+        budget: Some(open),
+        replies: vec![(When::Rendezvous, first), (When::Datagram, second)],
+        ..Setup::default()
+    });
+    r.offer();
+    let cap = SESSION_UNPROVEN_PER_SECOND as usize;
+    assert_eq!(r.sends().len(), cap, "two paths, one session cap");
+    assert_eq!(r.s.dropped(), 20);
+    // One second later the window rolled: another full second's worth, and still not one more.
+    r.hear(far(7), b"a", 1);
+    assert_eq!(r.sends().len(), 2 * cap);
+    assert_eq!(r.s.dropped(), 21);
+}
