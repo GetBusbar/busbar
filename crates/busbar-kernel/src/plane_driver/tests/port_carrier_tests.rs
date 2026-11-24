@@ -2316,15 +2316,20 @@ fn call_request() -> Vec<It> {
     ]
 }
 
-/// Books that keep every ending the unit was booked.
+/// Books that keep every ending the unit was booked, and every audit row written on them (`action resource`).
 #[derive(Default)]
-struct Endings(Mutex<Vec<Ending>>);
+struct Endings(Mutex<Vec<Ending>>, Mutex<Vec<String>>);
 
 impl Books for Endings {
     fn ended(&self, ending: Ending, _: &SessionUsage) {
         self.0.lock().unwrap().push(ending);
     }
-    fn audit(&self, _: &AuditRow) {}
+    fn audit(&self, row: &AuditRow) {
+        self.1
+            .lock()
+            .unwrap()
+            .push(format!("{} {}", row.action, row.resource));
+    }
 }
 
 /// The walk of a call: the members it picks in order, or none, the walk's own judgement refusing it (`code`).
@@ -2414,6 +2419,8 @@ struct Call {
     accepts: usize,
     /// Core let the caller's bridge go.
     bridge_dropped: bool,
+    /// The audit rows written on the unit's books (`action resource`).
+    audits: Vec<String>,
 }
 
 /// Runs one call as one session on a verified caller's seat on the call route, its unit metered by [`Metered`].
@@ -2479,6 +2486,7 @@ fn place_on(placed: Placed, effects: &dyn Effects) -> Call {
         ran,
         sent: far.sent,
         endings: books.0.into_inner().unwrap(),
+        audits: books.1.into_inner().unwrap(),
         dials: 0,
         log: entries
             .iter()
@@ -2912,8 +2920,15 @@ fn answer_first_no_forward_within_the_window_ends_the_session() {
 
 /// 7. R5/R6: a walk after the response that serves no member ends the session in-session: the bridges closed,
 /// P_ENDING with the reason told once (no P_EXHAUSTED, no refusal rendered, no second response), nothing billed,
-/// and the unit's outcome is that refusal beside the delivered answer.
-fn walk_failure_after_the_response(walk: Walkers, body: &'static [u8], reason: u32, code: u32) {
+/// and the unit's outcome is that refusal beside the delivered answer. The cause is audited: one
+/// `media_session_walk_failed` row on the unit's books naming the route and `cause`.
+fn walk_failure_after_the_response(
+    walk: Walkers,
+    body: &'static [u8],
+    reason: u32,
+    code: u32,
+    cause: &str,
+) {
     use busbar_plugin_abi::plane::{P_ENDING, P_EXHAUSTED};
     let mut plane = answered_first(vec![vec![It::Forward]]);
     plane.ending = true;
@@ -2942,6 +2957,16 @@ fn walk_failure_after_the_response(walk: Walkers, body: &'static [u8], reason: u
         Some(crate::plane_driver::timing::Reason::Refused(code))
     );
     assert_eq!(call.endings, [Ending::End]);
+    assert_eq!(walk_failed(&call), [format!("route=0 cause={cause}")]);
+}
+
+/// The resources of the `media_session_walk_failed` rows the call wrote.
+fn walk_failed(call: &Call) -> Vec<String> {
+    call.audits
+        .iter()
+        .filter_map(|row| row.strip_prefix("media_session_walk_failed "))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// 7, no candidate.
@@ -2953,6 +2978,7 @@ fn answer_first_a_walk_with_no_candidate_after_the_response_ends_in_session() {
         b"far-answer",
         END_POLICY_BLOCKED,
         busbar_plugin_abi::fail::refused::R_NO_ROUTE,
+        "no_candidate",
     );
 }
 
@@ -2965,6 +2991,7 @@ fn answer_first_a_refused_member_after_the_response_ends_in_session() {
         REFUSED,
         END_POLICY_BLOCKED,
         busbar_plugin_abi::fail::refused::R_NO_ROUTE,
+        "member_refused",
     );
 }
 
@@ -2978,7 +3005,66 @@ fn answer_first_money_refused_after_the_response_ends_in_session() {
         b"far-answer",
         END_BUDGET_EXHAUSTED,
         code,
+        "money_refused",
     );
+}
+
+/// A unit whose output gate allows the first window it is asked to screen (the caller's answer) and refuses every
+/// later one (what the walk's member answered).
+#[derive(Default)]
+struct GateAfterAnswer {
+    screened: AtomicUsize,
+}
+
+impl Effects for GateAfterAnswer {
+    fn emit(&self, _: u64, _: &[u8]) {}
+
+    fn screens_output(&self) -> bool {
+        true
+    }
+
+    fn screen_output<'s>(
+        &'s self,
+        _: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    ) -> BoxFut<'s, Result<(), SessionError>> {
+        let later = self.screened.fetch_add(1, Ordering::SeqCst) > 0;
+        Box::pin(std::future::ready(if later {
+            Err(SessionError::HookRefused(crate::refusal::ClientRefusal {
+                status: 403,
+                code: busbar_plugin_abi::fail::refused::R_POLICY,
+                text: "blocked".into(),
+            }))
+        } else {
+            Ok(())
+        }))
+    }
+}
+
+/// 7, the output gate refused what the member answered: the session ends in-session, policy blocked, the cause
+/// audited once (`media_session_walk_failed` with `output_gate`).
+#[test]
+fn answer_first_an_output_gate_refusal_after_the_response_ends_in_session_and_is_audited() {
+    use busbar_plugin_abi::plane::{END_POLICY_BLOCKED, P_ENDING};
+    let mut plane = answered_first(vec![vec![It::Forward]]);
+    plane.ending = true;
+    let gate = GateAfterAnswer::default();
+    let call = place_on(Placed::new(plane), &gate);
+    let ran = call.ran.expect("the session ends in-session");
+    assert_eq!(
+        call.sent,
+        [(0, "/calls".to_owned())],
+        "the member was called"
+    );
+    assert_eq!(call.log.last(), Some(&(FROM_CORE, 0, P_ENDING)));
+    assert_eq!(call.endings_told, [ending_bytes(END_POLICY_BLOCKED)]);
+    assert_eq!(statuses(&ran.client), ANSWER, "no second response");
+    assert_eq!(
+        ran.after_answer,
+        Some(crate::plane_driver::timing::Reason::Refused(
+            busbar_plugin_abi::fail::refused::R_POLICY
+        ))
+    );
+    assert_eq!(walk_failed(&call), ["route=0 cause=output_gate"]);
 }
 
 /// 8. On a held rendezvous after the response, the rest of the deferred-FORWARD rule stands: a second FORWARD,
