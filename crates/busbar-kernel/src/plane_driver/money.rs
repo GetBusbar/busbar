@@ -300,9 +300,38 @@ impl ParentMoney {
 /// One actual admission reserved for a later child. Its financial participation is linear:
 pub struct ReservationMoney {
     money: Arc<UnitMoney>,
-    grant: Arc<AdmitGrant>,
-    fee: FeeParticipation,
+    held: ReservedAdmission,
     book: Arc<()>,
+}
+
+/// A reservation's admission grant and fee participation, released TOGETHER (M10 net at end):
+/// dropped unadopted (expired, returned, a failed adoption), the participation's refund and, when
+/// it was the admission's last holder, the admission's charge (`AdmitGrant::drop`) are ONE tail,
+/// netted, joined to a unit end open on this thread. The release order is unchanged: the grant,
+/// then the participation. `None` only once adopted.
+struct ReservedAdmission(Option<(Arc<AdmitGrant>, FeeParticipation)>);
+
+impl Drop for ReservedAdmission {
+    fn drop(&mut self) {
+        if let Some((grant, fee)) = self.0.take() {
+            let _tail = crate::governance::batch::seam::grouped();
+            drop(grant);
+            drop(fee);
+        }
+    }
+}
+
+impl ReservationMoney {
+    /// The reserved governor grant (kernel tests).
+    #[cfg(test)]
+    pub(crate) fn grant(&self) -> &AdmitGrant {
+        let (grant, _) = self
+            .held
+            .0
+            .as_ref()
+            .expect("an unadopted reservation holds its grant");
+        grant
+    }
 }
 
 /// Linear host reservation bound to a verified ticket and actual source provenance.
@@ -954,13 +983,15 @@ impl PlaneMoney {
         locked(&account.state).children += 1;
         Ok(ReservationMoney {
             money: open.money.clone(),
-            grant: grant.clone(),
-            fee: FeeParticipation {
-                account,
-                owner: false,
+            held: ReservedAdmission(Some((
+                grant.clone(),
+                FeeParticipation {
+                    account,
+                    owner: false,
 
-                refundable: true,
-            },
+                    refundable: true,
+                },
+            ))),
             book: self.book.clone(),
         })
     }
@@ -1022,7 +1053,11 @@ impl PlaneMoney {
         money.lane = lane;
         money.classes = classes;
         money.fee = fee;
-        let ReservationMoney { grant, mut fee, .. } = reservation;
+        let ReservationMoney { mut held, .. } = reservation;
+        let (grant, mut fee) = held
+            .0
+            .take()
+            .expect("an unadopted reservation holds its admission");
 
         fee.refundable = false;
         let open = Open::new(
