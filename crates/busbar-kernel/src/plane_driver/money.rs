@@ -571,6 +571,10 @@ impl Drop for FeeParticipation {
                     .gov
                     .settle_unit_hold(&m.cost, &m.key, &grant, &m.member_set);
                 grant.settled();
+                // M10 net at end: the admission's last participant ended here, inside its end:
+                // its charge rides that ONE tail now, netted with the refund above, even when a
+                // holder (a native slot's request, a node entry) keeps the grant past this end.
+                grant.end_charge_in_tail();
             }
             self.account.completion.complete(result);
         }

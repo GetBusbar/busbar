@@ -837,6 +837,9 @@ pub struct AdmitGrant {
     /// The gauges were given back: by settlement or by the drop, whichever came first.
     freed: std::sync::atomic::AtomicBool,
     charge: FeeCharge,
+    /// M10 net at end: the charge was reported into a tail already (by the admission's last unit
+    /// end, [`Self::end_charge_in_tail`]); the drop then reports nothing.
+    charge_reported: std::sync::atomic::AtomicBool,
     /// The governed admission gate's count (SHUTDOWN-HANG F4a), released when the grant drops,
     /// which is after its unit's terminal checkpoint is staged.
     hold: Option<drain::GateHold>,
@@ -861,7 +864,12 @@ impl AdmitGrant {
     /// M10 net at end: report the admission's charge NOW, into the tail open on this thread (the
     /// end of the admission's LAST unit), once; the drop then reports nothing. A grant whose end
     /// never calls this (a rollback, an abandoned admission) reports at its drop.
-    pub fn end_charge_in_tail(&self) {}
+    pub fn end_charge_in_tail(&self) {
+        if batch::seam::building() && !self.charge_reported.swap(true, Ordering::AcqRel) {
+            let _tail = batch::seam::grouped();
+            batch::seam::add(|tail| batch::build::admitted(tail, &self.charge));
+        }
+    }
 
     /// The unit of work's hold, locked. Taken inside the budget shard guards of the cells it
     /// holds (the hold table's lock rule), never around a shard guard.
@@ -922,10 +930,8 @@ impl Drop for AdmitGrant {
         // holder, the admission's last unit, inside that unit's end: its charge joins that ONE
         // tail, netted with the refunds and releases applied there; with no end open, one
         // tail-only item of its own, at the admission's end (off until SW).
-        if batch::seam::building() {
-            let _tail = batch::seam::grouped();
-            batch::seam::add(|tail| batch::build::admitted(tail, &self.charge));
-        }
+        // Once only: skipped when the last unit's end already reported it.
+        self.end_charge_in_tail();
         self.settled();
     }
 }
