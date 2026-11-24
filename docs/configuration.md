@@ -2414,9 +2414,13 @@ Decides whether a metered response's last byte is released before or after a rec
 response is committed.
 
 - `false` (the default): the response is released as soon as the transport has it. Nothing on the
-  request signs, hashes, takes a lock another core holds, or waits for the store. The request's
-  audit line goes to its own core's outbox, and one background flusher writes every core's lines
-  in a single group commit every `advanced.usage_flush_interval_ms`. A refused request that names
+  request signs or waits for the store's commit of its own line. The request's audit line is
+  built and its content hashed on the request path, then staged in the node's audit book under a
+  short lock that every core of the node shares (it covers the clock read, the link trailer and
+  the stage). One background flusher writes every core's lines in a single group commit every
+  `advanced.usage_flush_interval_ms`. A hook that is handed request content or identity is the one
+  exception that waits: its content-access record is committed before the hook is called, and a
+  failed commit refuses the request (see [hooks](hooks.md)). A refused request that names
   nobody (bad credential, no route) writes no line of its own. Each core counts such refusals by
   (listener, step, reason, status), and each flush writes one line per count that is not zero:
   "N requests refused for reason R on listener L between T1 and T2".
