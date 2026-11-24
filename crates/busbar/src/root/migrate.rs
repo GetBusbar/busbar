@@ -247,7 +247,7 @@ pub(crate) fn refuse_stale_words(text: &str) -> Result<(), String> {
     if busbar_contract::upgrade::config_version(text) != Ok(busbar_migrate::CONFIG_FORMAT) {
         return Ok(());
     }
-    let Ok(document) = busbar_contract::yaml::from_str(text) else {
+    let Ok(document) = busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(text) else {
         return Ok(());
     };
     let Some(root) = busbar_contract::yaml::ValueExt::as_mapping(&document) else {

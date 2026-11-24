@@ -653,7 +653,7 @@ busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postg
 # 2fa0fc7 (forge tag engine-pin-2fa0fc7f: integration head f6afc88 + the E01 phase-2 plane commits) over 409b1da: its logic crate is busbar-plane-models (PLANE-RENAME-NOUNS;
 # the alias llm and identity busbar-plane-llm stay former_names; root term still `pools`). It carries the 1.5.5
 # reserved-name sentences, D_METRIC_LABEL pool/lane words and the boot narration (D295). The instance name stays `llm`.
-busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "209ecb6768bf97ad1dfcd10aea21cb43c8a39fdd" }
+busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "80c75329d7d3e7e77fde185475caf3f8a8ff1452" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "baccc0c9fd59a02fd801281b51c5831dda5c137d" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "baccc0c9fd59a02fd801281b51c5831dda5c137d" }
@@ -737,7 +737,7 @@ busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", re
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
 # route's dialect (D311).
-busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "132aec507e9c2657a34655aacb5fdeb3f6efd421" }
+busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-decisions", rev = "b6e5f4c1f880b9c34548459089fb0342be24e79e" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header. c83fd75 (ARCH-E01 phase 2 over 31815b9),
 # 128 commits over 0332e5b (which it contains): its logic crate is busbar-plane-agents (PLANE-RENAME-NOUNS; the
 # alias a2a and identity busbar-plane-a2a stay former_names). It names busbar-contract and busbar-plugin-abi by
@@ -746,13 +746,13 @@ busbar-plane-agents = { git = "https://github.com/GetBusbar/busbar-plane-a2a", r
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 632c0a4 adds the
 # xdialect deploy correction (upstream_model) to 8f49dba: its far-end words (openai_realtime, gemini_live:
 # A3-STREAMS-OWN-WORDS) and session.model membership refusal (PV-7) are unchanged.
-busbar-plane-streams = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "acd7182ab9ef70b71d91bef0f431f1c1f0a5cbb2" }
+busbar-plane-streams = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "2057c7b178430e9f3eb64b6f6b9d5c9528cb644f" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
 # (`cargo build -p busbar-plane-streams-plugin`), so the dropped door is compiled against the host's
 # busbar-contract through the [patch] below, exactly as the linked row is. Built from the plane's own
 # lock it carried the plane repo's busbar pin, whose plane ops table is not the host's, and every
 # leg's dropped half was refused at load (TableSlots { door: 16, host: 17 }).
-busbar-plane-streams-plugin = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "acd7182ab9ef70b71d91bef0f431f1c1f0a5cbb2" }
+busbar-plane-streams-plugin = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "2057c7b178430e9f3eb64b6f6b9d5c9528cb644f" }
 arc-swap = "1"
 foldhash = "0.2"
 async-trait = "0.1"
