@@ -32,18 +32,6 @@ pub enum AuthPoint {
 }
 
 impl AuthPoint {
-    /// The point a single bit names; `None` for any other value (no bit, several bits, an unknown
-    #[must_use]
-    pub const fn from_bit(bit: u32) -> Option<Self> {
-        match bit {
-            POINT_PEER => Some(Self::Peer),
-            POINT_HEAD => Some(Self::Head),
-            POINT_HEAD_BODY => Some(Self::HeadBody),
-            POINT_FRAME => Some(Self::Frame),
-            _ => None,
-        }
-    }
-
     /// The point's [`AuthPoints`] bit.
     #[must_use]
     pub const fn bit(self) -> u32 {
