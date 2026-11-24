@@ -72,3 +72,51 @@ impl Default for BreakerCfg {
         }
     }
 }
+
+/// Faults in a row that open a plugin instance's cell: the upstream default. A plugin's healthy
+/// call records nothing (its hot path reads one atomic state word), so a plugin cell trips on a
+/// streak, never on an error rate.
+pub const PLUGIN_CONSECUTIVE_N: u32 = 3;
+
+/// The base cooldown of an auth or store instance: while one is open nothing is admitted or
+/// billed, so it retries sooner.
+pub const PLUGIN_FAST_BASE_COOLDOWN_SECS: u64 = 2;
+
+/// The base cooldown of every other kind: the upstream default.
+pub const PLUGIN_BASE_COOLDOWN_SECS: u64 = 15;
+
+/// The cooldown ceiling of every kind: the upstream default.
+pub const PLUGIN_MAX_COOLDOWN_SECS: u64 = 120;
+
+/// The base cooldown a plugin instance of `kind` takes when its configuration states none.
+#[must_use]
+pub const fn plugin_base_cooldown_secs(kind: busbar_contract::plugin::Kind) -> u64 {
+    use busbar_contract::plugin::Kind;
+    match kind {
+        Kind::Auth | Kind::Store => PLUGIN_FAST_BASE_COOLDOWN_SECS,
+        Kind::Secret | Kind::Hook | Kind::Export | Kind::Plane | Kind::Transport => {
+            PLUGIN_BASE_COOLDOWN_SECS
+        }
+    }
+}
+
+/// The cell configuration of a plugin instance of `kind` with no `breaker:` block of its own:
+/// one [`BreakerCell`](crate::cell::BreakerCell) per instance, standing alone (no unit around it).
+/// Its trip is [`TripMode::Consecutive`] after [`PLUGIN_CONSECUTIVE_N`] faults; its cooldown
+/// starts at the kind's base and doubles to [`PLUGIN_MAX_COOLDOWN_SECS`]; a stated wait is
+/// honoured as an upstream's is. A fault below the trip count benches nothing: an instance has
+/// no sibling a caller could be shed to.
+#[must_use]
+pub fn plugin_cell_cfg(kind: busbar_contract::plugin::Kind) -> BreakerCfg {
+    BreakerCfg {
+        base_cooldown_secs: plugin_base_cooldown_secs(kind),
+        max_cooldown_secs: PLUGIN_MAX_COOLDOWN_SECS,
+        honor_retry_after: true,
+        trip: TripConfig {
+            mode: TripMode::Consecutive,
+            consecutive_n: PLUGIN_CONSECUTIVE_N,
+            ..TripConfig::default()
+        },
+        bench_below_trip_threshold: false,
+    }
+}
