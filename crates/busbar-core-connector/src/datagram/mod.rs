@@ -32,6 +32,9 @@ pub mod paths;
 pub mod proof;
 pub mod target;
 pub mod secure;
+pub mod carrier;
+pub mod paths;
+pub mod port;
 
 pub use paths::{Path, Paths};
 
