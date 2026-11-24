@@ -441,3 +441,37 @@ fn nothing_seals_before_the_handshake_finished() {
 fn the_facade_provider_is_the_engine_provider_when_the_facade_has_dtls() {
     assert!(engine_provider().is_ok());
 }
+
+/// Row S5: a handshake whose far end never answers ends at the association's own deadline (the engine's
+/// whole-handshake timeout, 40 s): `DTLS_FAILED`, then no deadline, for either role.
+#[test]
+fn s5_a_handshake_that_never_completes_fails_at_its_own_deadline() {
+    for role in [SecureRole::Client, SecureRole::Server] {
+        let host = DtlsHostCert::fresh().unwrap();
+        let far = DtlsHostCert::fresh().unwrap();
+        let t0 = Instant::now();
+        let limit = t0 + Duration::from_secs(40);
+        let mut a = host.secure(role, sha256_of(&far), t0).unwrap();
+        let mut failed_at = None;
+        for _ in 0..10_000 {
+            let Some(due) = a.deadline() else {
+                break;
+            };
+            assert!(
+                due <= limit,
+                "{role:?}: a deadline past the handshake limit"
+            );
+            let mut out = Vec::new();
+            a.timeout(due, &mut out);
+            assert!(keyed(&out).is_none() && !opened(&out));
+            if let Some(reason) = failed(&out) {
+                assert_eq!(reason, DTLS_FAILED, "{role:?}");
+                failed_at = Some(due);
+                break;
+            }
+        }
+        let at = failed_at.unwrap_or_else(|| panic!("{role:?}: the handshake never failed"));
+        assert!(at <= limit);
+        assert_eq!(a.deadline(), None, "{role:?}: nothing more is owed");
+    }
+}
