@@ -919,7 +919,6 @@ async fn frozen_base_then_minus_three(core: &CoreStore, base: u64) -> [String; 3
         priced_from_ms: 7,
         key_group_at_use: GROUP.into(),
         pricing_version: String::new(),
-        role: String::new(),
         counter,
     };
     let (requests, billable, units) = (
