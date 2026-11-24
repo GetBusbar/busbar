@@ -2396,6 +2396,12 @@ mod migrate_money;
 #[path = "tests/native_opens_no_money.rs"]
 mod native_opens_no_money;
 
+/// TASK-HOP (XRAY-155 principle 7): a request that opens no unit spawns no task of its own, on the
+/// fixture.
+#[cfg(all(test, distribution_root, unix))]
+#[path = "tests/native_task_hop.rs"]
+mod native_task_hop;
+
 /// MONEY, LEDGER F-8 (PROOF-107): a full journal is answered durability unavailable, never a
 /// silent close of the caller's connection, on the fixture.
 #[cfg(all(test, distribution_root, unix))]

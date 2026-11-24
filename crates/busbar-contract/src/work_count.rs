@@ -33,6 +33,9 @@ pub enum Work {
     /// One take of a lock, or one pop or push of a queue, shared by every core of the process (one
     /// per process or one per node, not one per unit): contention on the request path.
     SharedLock,
+    /// One task spawned for a request on the request path (XRAY principle 7: a request never hops
+    /// tasks; 1.5.5 spawned one task per connection and none per request).
+    TaskSpawn,
 }
 
 #[cfg(feature = "test-support")]
@@ -48,6 +51,8 @@ static STORE_ROUND_TRIPS: AtomicU64 = AtomicU64::new(0);
 static CLOCK_READS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static SHARED_LOCKS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "test-support")]
+static TASK_SPAWNS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static ALLOCATION_SOURCE: std::sync::OnceLock<fn() -> u64> = std::sync::OnceLock::new();
 
@@ -73,6 +78,7 @@ pub fn tally(work: Work) {
             Work::StoreRoundTrip => &STORE_ROUND_TRIPS,
             Work::ClockRead => &CLOCK_READS,
             Work::SharedLock => &SHARED_LOCKS,
+            Work::TaskSpawn => &TASK_SPAWNS,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
@@ -127,4 +133,10 @@ impl Tally {
             shared_locks: self.shared_locks.wrapping_sub(earlier.shared_locks),
         }
     }
+}
+
+/// Tasks spawned for requests on the request path so far, process-wide ([`Work::TaskSpawn`]).
+#[cfg(feature = "test-support")]
+pub fn task_spawns() -> u64 {
+    TASK_SPAWNS.load(Ordering::Relaxed)
 }
