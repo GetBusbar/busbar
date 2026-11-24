@@ -266,6 +266,9 @@ pub const ROTATION_POLL: Duration = Duration::from_secs(30);
 /// The audit action of a rotation poll's outcome (BUSBAR-8028).
 pub const ROTATE_ACTION: &str = "plugin.credential.rotate";
 
+/// The audit action of a confirmed revocation at source (BUSBAR-8027): the security event of a dropped value.
+pub const REVOKE_ACTION: &str = "plugin.credential.revoke";
+
 /// The per-instance key of the plugin-facing cache (round 7, I14): the runtime instance id and the binding
 /// handle. A new instance (reconfigure, reopen, an `open` that converted its data) starts with no entries.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -468,8 +471,8 @@ impl<H: CustodyHost> Custody<H> {
             let Some(owner) = handles.owner.get() else {
                 continue;
             };
-            let mut failed: Option<(u32, String)> = None;
-            let mut dropped: Option<u32> = None;
+            let mut failed: Option<(u32, String, bool)> = None;
+            let mut dropped: Option<(u32, String)> = None;
             let mut applied = false;
             let entries = handles.map.load_full();
             for (&handle, entry) in entries.iter() {
@@ -477,13 +480,13 @@ impl<H: CustodyHost> Custody<H> {
                 match self.rotate_one(key, entry, owner, timeout).await {
                     Ok(Rotated::Unchanged) => {}
                     Ok(Rotated::Applied) => applied = true,
-                    Ok(Rotated::Dropped) => {
-                        dropped.get_or_insert(handle);
+                    Ok(Rotated::Dropped(reference)) => {
+                        dropped.get_or_insert((handle, reference));
                     }
                     Err((text, revoking)) => {
                         confirm |= revoking;
                         if failed.is_none() {
-                            failed = Some((handle, text));
+                            failed = Some((handle, text, revoking));
                         }
                     }
                 }
@@ -491,7 +494,9 @@ impl<H: CustodyHost> Custody<H> {
             // A drop is this instance's report for the poll (it is not a recovery); its other handles' outcomes
             // are reported by the next poll's.
             match dropped {
-                Some(handle) => Self::report_revoked(owner, handle, report),
+                Some((handle, reference)) => {
+                    Self::report_revoked(owner, handle, &reference, report)
+                }
                 None => self.report_rotation(owner, failed, applied, report),
             }
         }
@@ -499,23 +504,34 @@ impl<H: CustodyHost> Custody<H> {
     }
 
     /// A value its source answered not-found or denied twice, [`CONFIRM_AFTER`] apart, was dropped:
-    /// BUSBAR-8028 at WARN (cause revoked) and the instance's rotation audited degraded.
-    fn report_revoked(owner: &Owner, handle: u32, report: &dyn crate::refresh::Report) {
-        use crate::audit_ring::OUTCOME_DEGRADED;
-        use crate::diagnostics::PLUGIN_CREDENTIAL_ROTATION_FAILED;
+    /// BUSBAR-8027 at ERROR (cause revoked-at-source) and ONE security audit row ([`REVOKE_ACTION`], rejected)
+    /// at the moment the value is dropped, naming the instance and the source reference's module.
+    fn report_revoked(
+        owner: &Owner,
+        handle: u32,
+        reference: &str,
+        report: &dyn crate::refresh::Report,
+    ) {
+        use crate::audit_ring::OUTCOME_REJECTED;
+        use crate::diagnostics::UPSTREAM_CREDENTIAL_LAPSED;
         owner.failing.store(true, Ordering::Release);
         report.diag(
-            &PLUGIN_CREDENTIAL_ROTATION_FAILED,
-            tracing::Level::WARN,
+            &UPSTREAM_CREDENTIAL_LAPSED,
+            tracing::Level::ERROR,
             "a plugin instance's secret reference is revoked at its source; the value it held is dropped",
             &[
                 ("instance", owner.name.to_string()),
                 ("kind", owner.kind_word()),
                 ("handle", handle.to_string()),
-                ("cause", String::from("revoked")),
+                ("reference", reference.to_owned()),
+                ("cause", String::from("revoked-at-source")),
             ],
         );
-        report.audit(ROTATE_ACTION, &owner.resource(), OUTCOME_DEGRADED);
+        report.audit(
+            REVOKE_ACTION,
+            &format!("{}/secret:{reference}", owner.resource()),
+            OUTCOME_REJECTED,
+        );
     }
 
     /// One handle of the poll. `Err((text, revoking))`: the re-read failed and the value is kept; `revoking`
@@ -568,7 +584,7 @@ impl<H: CustodyHost> Custody<H> {
                 entry.published.store(None);
                 entry.generation.fetch_add(1, Ordering::Release);
                 *current = Arc::new(tokio::sync::OnceCell::new());
-                return Ok(Rotated::Dropped);
+                return Ok(Rotated::Dropped(reference_of(&binding)));
             }
         };
         let held = Arc::new(Held::new(Arc::clone(&resolved.value), resolved.until));
@@ -606,7 +622,7 @@ impl<H: CustodyHost> Custody<H> {
     fn report_rotation(
         &self,
         owner: &Owner,
-        failed: Option<(u32, String)>,
+        failed: Option<(u32, String, bool)>,
         applied: bool,
         report: &dyn crate::refresh::Report,
     ) {
@@ -623,7 +639,7 @@ impl<H: CustodyHost> Custody<H> {
                 &[("instance", owner.name.to_string())],
             );
         }
-        let Some((handle, error)) = failed else {
+        let Some((handle, error, revoking)) = failed else {
             return;
         };
         owner.failing.store(true, Ordering::Release);
@@ -645,7 +661,11 @@ impl<H: CustodyHost> Custody<H> {
                     message,
                     &fields,
                 );
-                report.audit(ROTATE_ACTION, &resource, OUTCOME_DEGRADED);
+                // A first, unconfirmed not-found/denied answer is a log line only; the audit row is the
+                // confirmed drop's ([`Self::report_revoked`]).
+                if !revoking {
+                    report.audit(ROTATE_ACTION, &resource, OUTCOME_DEGRADED);
+                }
             }
             None => report.diag(
                 &PLUGIN_CREDENTIAL_ROTATION_FAILED,
@@ -1097,7 +1117,7 @@ enum Rotated {
     /// A changed value was registered and published.
     Applied,
     /// The source confirmed the value revoked: it was dropped.
-    Dropped,
+    Dropped(String),
 }
 
 fn template_refused(refused: TemplateRefused<CustodyDenied>) -> CustodyDenied {
@@ -1116,3 +1136,13 @@ mod tests;
 
 #[cfg(test)]
 mod cred_tests;
+
+/// The name an audit row gives a secret's source: the module the reference is configured under (operator
+/// vocabulary). Never the settings (a path, a key) and never the value.
+fn reference_of(binding: &SecretRef) -> String {
+    match binding {
+        SecretRef::Source(source) => source.module.clone(),
+        SecretRef::Template(_) => String::from("template"),
+        SecretRef::None => String::from("none"),
+    }
+}
