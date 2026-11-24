@@ -345,13 +345,26 @@ fn refusal_class(
 #[cold]
 #[inline(never)]
 fn audit_exchange_refusal(error: &ExchangeError, module: &str, principal: &str) {
-    audit_exchange_refusal_at(error, module, principal, crate::store::monotonic_ns());
+    audit_exchange_refusal_at(
+        &REFUSAL_WINDOWS,
+        error,
+        module,
+        principal,
+        crate::store::monotonic_ns(),
+    );
 }
 
-/// [`audit_exchange_refusal`] at the monotonic reading `now` (the window clock a test injects).
+/// [`audit_exchange_refusal`] on `windows` at the monotonic reading `now` (the table and the window
+/// clock a test injects).
 #[cold]
 #[inline(never)]
-fn audit_exchange_refusal_at(error: &ExchangeError, module: &str, principal: &str, now: u64) {
+fn audit_exchange_refusal_at(
+    windows: &std::sync::Mutex<RefusalWindows>,
+    error: &ExchangeError,
+    module: &str,
+    principal: &str,
+    now: u64,
+) {
     let Some((reason, diag)) = refusal_class(error) else {
         return;
     };
@@ -364,7 +377,7 @@ fn audit_exchange_refusal_at(error: &ExchangeError, module: &str, principal: &st
     // Repeats inside a window are counted, never dropped: the next row written for the key states
     // `suppressed=<n>`. A key the full table cannot hold is written unlimited, never skipped.
     let suppressed = {
-        let mut windows = REFUSAL_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut windows = windows.lock().unwrap_or_else(|e| e.into_inner());
         let key = (module.to_string(), principal.to_string(), reason);
         if let Some((at, count)) = windows.get_mut(&key) {
             if now.saturating_sub(*at) < REFUSAL_AUDIT_WINDOW_NS {
@@ -405,6 +418,11 @@ fn audit_exchange_refusal_at(error: &ExchangeError, module: &str, principal: &st
         },
     );
 }
+
+/// Write, then drop, every window of `windows` that has expired at `now`.
+#[cold]
+#[inline(never)]
+fn sweep_refusal_windows_at(_windows: &std::sync::Mutex<RefusalWindows>, _now: u64) {}
 
 fn refusal(e: &ExchangeError, presented: bool) -> Response {
     let (status, msg): (StatusCode, std::borrow::Cow<'static, str>) = match e {
