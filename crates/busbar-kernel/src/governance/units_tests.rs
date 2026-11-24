@@ -164,21 +164,45 @@ fn a_plane_declares_at_most_the_bound() {
     assert_eq!(unit_name("bound_points_0"), None);
 }
 
-/// Until the plane kind carries the declaration item, the caps every existing configuration
-/// writes keep their exact meaning with no sum installed for them.
+/// The kernel's tests read the fixture plane's sum as a declaration (`test_hooks`): it is a unit
+/// like any declared sum, listed first because it was declared first, and each name is listed
+/// once. Core derives no sum of its own: the bridge that did is gone.
 #[test]
-fn the_bridged_name_stays_a_unit_and_every_name_is_listed_once() {
-    let bridged = unit_name("tokens").expect("the bridged sum is a unit");
-    assert!(is_sum(bridged));
+fn the_fixture_planes_sum_is_a_declared_unit_and_every_name_is_listed_once() {
+    let declared = unit_name("tokens").expect("the fixture plane declares the sum");
+    assert!(is_sum(declared));
+    assert!(declared_sums()
+        .iter()
+        .any(|sum| *sum.name == *declared && *sum.plane == *crate::test_hooks::FIXTURE_PLANE));
     let mut names = Vec::new();
     each_unit_name(|name| names.push(name));
-    assert_eq!(names.first().copied(), Some(bridged));
+    assert_eq!(names.first().copied(), Some(declared));
     let distinct: std::collections::BTreeSet<&str> = names.iter().copied().collect();
     assert_eq!(distinct.len(), names.len(), "each name once: {names:?}");
     // The list is the one every surface reads: each listed name is a unit.
     for name in names {
         assert_eq!(unit_name(name), Some(name));
     }
+}
+
+/// No class counts toward a sum by its name alone: the fixture plane's sum adds its classes on its
+/// own lanes (here the unqualified ones), and the same class on a lane of a plane that declared no
+/// such sum counts toward nothing of it. Core once counted the four reserved names toward this
+/// sum on every lane; nothing in core names them now.
+#[test]
+fn a_class_counts_toward_a_sum_only_on_the_lanes_of_the_plane_that_declared_it() {
+    let foreign = lane("units-fixture-i", "line-1");
+    let counts = [("input", whole(5)), ("output", whole(2))];
+    assert!(counts_toward("tokens", "bare-lane", "input"));
+    assert!(!counts_toward("tokens", &foreign, "input"));
+    assert_eq!(
+        total_of("tokens", "bare-lane", counts.iter().copied()),
+        Ok(whole(7))
+    );
+    assert_eq!(
+        total_of("tokens", &foreign, counts.iter().copied()),
+        Ok(Count::ZERO)
+    );
 }
 
 #[test]

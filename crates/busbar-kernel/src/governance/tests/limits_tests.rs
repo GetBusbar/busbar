@@ -46,7 +46,8 @@ fn model(groups: &[(&str, GroupCfg)]) -> CostBasis {
     CostBasis::resolve_parts(None, 0, &map)
 }
 
-fn model_with_card(groups: &[(&str, GroupCfg)], fee: i64, card: &[(&str, f64, f64)]) -> CostBasis {
+/// `card` lanes price input and output at the given nano-units per unit, both cache classes at 0.
+fn model_with_card(groups: &[(&str, GroupCfg)], fee: i64, card: &[(&str, u64, u64)]) -> CostBasis {
     let map: BTreeMap<String, GroupCfg> = groups
         .iter()
         .map(|(n, g)| (n.to_string(), g.clone()))
@@ -56,13 +57,12 @@ fn model_with_card(groups: &[(&str, GroupCfg)], fee: i64, card: &[(&str, f64, f6
         .map(|(m, i, o)| {
             (
                 m.to_string(),
-                crate::config::RateEntryCfg {
-                    input_utok: *i,
-                    output_utok: *o,
-                    cache_read_utok: 0.0,
-                    cache_write_utok: Some(0.0),
-                    ..Default::default()
-                },
+                crate::config::RateEntryCfg::of([
+                    (busbar_contract::test_units::UNIT_INPUT, *i),
+                    (busbar_contract::test_units::UNIT_OUTPUT, *o),
+                    (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                    (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
+                ]),
             )
         })
         .collect();
@@ -241,10 +241,10 @@ fn toks_tiers(
 ) -> std::collections::BTreeMap<String, u64> {
     let mut m = std::collections::BTreeMap::new();
     for (k, v) in [
-        (busbar_contract::records::UNIT_INPUT, input),
-        (busbar_contract::records::UNIT_OUTPUT, output),
-        (busbar_contract::records::UNIT_CACHE_READ, cache_read),
-        (busbar_contract::records::UNIT_CACHE_WRITE, cache_write),
+        (busbar_contract::test_units::UNIT_INPUT, input),
+        (busbar_contract::test_units::UNIT_OUTPUT, output),
+        (busbar_contract::test_units::UNIT_CACHE_READ, cache_read),
+        (busbar_contract::test_units::UNIT_CACHE_WRITE, cache_write),
     ] {
         if v != 0 {
             m.insert(k.to_string(), v);
@@ -267,7 +267,7 @@ async fn budget_cap_derives_from_ledger_and_rate_card() {
             ),
         )],
         0,
-        &[("m", 10.0, 0.0)],
+        &[("m", 10_000, 0)],
     );
     let k = key("vk_b", Some("g"));
     let now = 1_700_000_000;
@@ -664,7 +664,7 @@ async fn accrual_and_hydrate_cover_every_chain_bucket() {
             ),
         )],
         0,
-        &[("m", 10.0, 0.0)],
+        &[("m", 10_000, 0)],
     );
     let k = key("vk_acc", Some("g"));
     let now = 1_700_000_000;
@@ -683,7 +683,7 @@ async fn accrual_and_hydrate_cover_every_chain_bucket() {
             .await
             .unwrap();
         assert_eq!(
-            u.tokens.whole_for_test(),
+            u.unit_count("tokens").whole_for_test(),
             500,
             "bucket {bucket} accrued the tokens"
         );
@@ -699,7 +699,7 @@ async fn accrual_and_hydrate_cover_every_chain_bucket() {
         .await
         .unwrap();
     assert_eq!(
-        day.tokens.whole_for_test(),
+        day.unit_count("tokens").whole_for_test(),
         500,
         "hydrate restored the day bucket"
     );
@@ -708,7 +708,7 @@ async fn accrual_and_hydrate_cover_every_chain_bucket() {
         .await
         .unwrap();
     assert_eq!(
-        month.tokens.whole_for_test(),
+        month.unit_count("tokens").whole_for_test(),
         500,
         "hydrate restored the month bucket"
     );
@@ -859,7 +859,7 @@ async fn pool_scoped_accrual_and_refund_mirror_the_charge() {
             ),
         )],
         0,
-        &[("m", 10.0, 0.0)],
+        &[("m", 10_000, 0)],
     );
     let k = key("vk_pa", Some("team"));
     let now = 1_700_000_000;
@@ -947,7 +947,7 @@ async fn budget_block_carries_downgrade_target() {
 #[tokio::test]
 async fn an_open_class_priced_in_config_is_charged_and_capped_end_to_end() {
     let card: BTreeMap<String, crate::config::RateEntryCfg> = busbar_contract::yaml::from_str(
-        "rerank: { input_utok: 1, units: { search_units: 2000 } }\n",
+        "rerank: { units: { input: 1, output: 0, cache_read: 0, cache_write: 1, search_units: 2000 } }\n",
     )
     .expect("an open class parses under units:");
     let groups: BTreeMap<String, GroupCfg> = [(
@@ -976,7 +976,7 @@ async fn an_open_class_priced_in_config_is_charged_and_capped_end_to_end() {
         "CHARGED: 499 × 0.2 cents, truncated once"
     );
     assert_eq!(
-        read.tokens.whole_for_test(),
+        read.unit_count("tokens").whole_for_test(),
         0,
         "a search unit is priced, never counted as a token"
     );
@@ -1012,8 +1012,10 @@ async fn an_open_class_the_present_card_does_not_price_refuses_and_absent_reads_
     let now = 1_700_000_000;
     let k = key("vk_rerank", Some("g"));
 
-    let silent: BTreeMap<String, crate::config::RateEntryCfg> =
-        busbar_contract::yaml::from_str("rerank: { input_utok: 1 }\n").expect("parses");
+    let silent: BTreeMap<String, crate::config::RateEntryCfg> = busbar_contract::yaml::from_str(
+        "rerank: { units: { input: 1, output: 0, cache_read: 0, cache_write: 1 } }\n",
+    )
+    .expect("parses");
     let cm = CostBasis::resolve_parts(Some(&silent), 0, &groups);
     let usage = busbar_contract::billing::Usage {
         usage_units: units.clone(),
@@ -1066,11 +1068,11 @@ static TOKEN_FAMILY_PLANE: crate::plane_driver::registry::PlaneDecl =
             billable_classes: &[
                 crate::plane_driver::registry::BillableClass {
                     class: "audio_tokens_in",
-                    family: crate::plane_driver::registry::TOKEN_FAMILY,
+                    family: "token",
                 },
                 crate::plane_driver::registry::BillableClass {
                     class: "audio_tokens_out",
-                    family: crate::plane_driver::registry::TOKEN_FAMILY,
+                    family: "token",
                 },
                 crate::plane_driver::registry::BillableClass {
                     class: "audio_seconds_in",
@@ -1141,6 +1143,18 @@ async fn tokens_cap_counts_every_token_family_class_a_plane_declares() {
         return;
     }
     crate::plane_driver::registry::publish_planes(&[&TOKEN_FAMILY_PLANE]);
+    // The plane declares its own sum over its token classes, as a plane image states it
+    // (`D_UNIT_SUM`); core no longer counts a class toward a sum by its unit family. The plane
+    // owns the unqualified lane this case ledgers on.
+    crate::governance::units::install_unit_sums(vec![crate::governance::units::UnitSum {
+        name: "tokens".into(),
+        plane: "token-family-plane".into(),
+        fallback: true,
+        classes: ["audio_tokens_in", "audio_tokens_out"]
+            .map(Box::<str>::from)
+            .into(),
+    }])
+    .expect("the plane's sum installs");
     let g = gov().await;
     let cm = model(&[(
         "g",
@@ -1183,7 +1197,7 @@ async fn tokens_cap_counts_every_token_family_class_a_plane_declares() {
         .await
         .expect("the read derives");
     assert_eq!(
-        read.tokens.whole_for_test(),
+        read.unit_count("tokens").whole_for_test(),
         100,
         "audio tokens in + out are tokens"
     );
@@ -1224,13 +1238,13 @@ async fn metered(g: &GovState, key_id: &str, model: &str, n: u64, now: u64) {
 
 #[tokio::test]
 async fn an_adjust_moves_the_key_group_and_metrics_reads_of_the_budget_book() {
-    use busbar_contract::records::UNIT_INPUT;
+    use busbar_contract::test_units::UNIT_INPUT;
     let g = gov().await;
     let day = limit(LimitMetric::Budget, 100_000, Some(LimitWindow::Day));
     let cm = model_with_card(
         &[("g", group_cfg(None, true, vec![day]))],
         0,
-        &[("m", 2.5, 0.0)],
+        &[("m", 2_500, 0)],
     );
     let k = key("vk_q51_adjust_reads", Some("g"));
     g.core_store()
@@ -1254,7 +1268,7 @@ async fn an_adjust_moves_the_key_group_and_metrics_reads_of_the_budget_book() {
             .unwrap();
         (
             key.spend_cents,
-            key.tokens.whole_for_test(),
+            key.unit_count("tokens").whole_for_test(),
             group.spend_cents,
             gauge[0].1[UNIT_INPUT].whole_for_test(),
         )
@@ -1284,13 +1298,13 @@ async fn an_adjust_moves_the_key_group_and_metrics_reads_of_the_budget_book() {
 
 #[tokio::test]
 async fn an_adjust_larger_than_its_segment_is_refused_and_moves_nothing() {
-    use busbar_contract::records::UNIT_INPUT;
+    use busbar_contract::test_units::UNIT_INPUT;
     let g = gov().await;
     let day = limit(LimitMetric::Budget, 100_000, Some(LimitWindow::Day));
     let cm = model_with_card(
         &[("g", group_cfg(None, true, vec![day]))],
         0,
-        &[("m", 2.5, 0.0)],
+        &[("m", 2_500, 0)],
     );
     let k = key("vk_adjust_exceeds", Some("g"));
     g.core_store()
@@ -1308,7 +1322,10 @@ async fn an_adjust_larger_than_its_segment_is_refused_and_moves_nothing() {
             .derived_bucket_usage_async(&cm, "group:g@day", "day", true, now)
             .await)
             .unwrap();
-        (key.tokens.whole_for_test(), group.tokens.whole_for_test())
+        (
+            key.unit_count("tokens").whole_for_test(),
+            group.unit_count("tokens").whole_for_test(),
+        )
     };
     assert_eq!(read(&g).await, (1_000, 1_000));
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -1_001i64)]);
@@ -1380,14 +1397,14 @@ async fn an_adjust_larger_than_its_segment_is_refused_and_moves_nothing() {
 }
 
 async fn admit_after_adjust(id: &'static str, recorded: u64, corrected: u64) -> (bool, i64) {
-    use busbar_contract::records::UNIT_INPUT;
+    use busbar_contract::test_units::UNIT_INPUT;
     let g = gov().await;
     let day = limit(LimitMetric::Budget, 300, Some(LimitWindow::Day));
     let group = id.trim_start_matches("vk_");
     let cm = model_with_card(
         &[(group, group_cfg(None, true, vec![day]))],
         0,
-        &[("m", 2.5, 0.0)],
+        &[("m", 2_500, 0)],
     );
     let k = key(id, Some(group));
     g.core_store()
@@ -1455,7 +1472,7 @@ async fn q64_two_pools(
     let cm = model_with_card(
         &[(group, group_cfg(None, true, limits))],
         0,
-        &[("m", 2.5, 0.0)],
+        &[("m", 2_500, 0)],
     );
     let k = key(id, Some(group));
     g.core_store()
@@ -1472,7 +1489,7 @@ async fn q64_two_pools(
 }
 
 async fn q64_adjust(g: &GovState, cm: &CostBasis, id: &str, now: u64, pool: Option<&str>) {
-    use busbar_contract::records::UNIT_INPUT;
+    use busbar_contract::test_units::UNIT_INPUT;
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -200_000i64)]);
     let adjustment = super::Adjustment {
         key_id: id,
@@ -1508,11 +1525,11 @@ async fn q64_read(
         let gauge = g.bucket_lane_tokens_async(&id, "day", now).await.unwrap();
         (
             spend,
-            gauge[0].1[busbar_contract::records::UNIT_INPUT].whole_for_test(),
+            gauge[0].1[busbar_contract::test_units::UNIT_INPUT].whole_for_test(),
         )
     };
     [
-        (key.spend_cents, key.tokens.whole_for_test()),
+        (key.spend_cents, key.unit_count("tokens").whole_for_test()),
         bucket("").await,
         bucket("#pool:pool-a").await,
         bucket("#pool:pool-b").await,
@@ -1588,7 +1605,7 @@ fn minute_fee_model() -> CostBasis {
             ),
         )],
         10,
-        &[("m", 1.0, 1.0)],
+        &[("m", 1_000, 1_000)],
     )
 }
 
@@ -1610,8 +1627,8 @@ async fn minute_row(store: &CoreStore, bucket: &str, at: u64) -> (u64, u64, u64,
     (
         row.requests,
         row.billable_requests,
-        unit(busbar_contract::records::UNIT_INPUT),
-        unit(busbar_contract::records::UNIT_OUTPUT),
+        unit(busbar_contract::test_units::UNIT_INPUT),
+        unit(busbar_contract::test_units::UNIT_OUTPUT),
     )
 }
 
@@ -2111,7 +2128,7 @@ async fn exact_accrual_overflow_leaves_every_chain_bucket_and_meter_unchanged() 
     assert_eq!(result, Err(CountError::Overflow));
     assert!(!g.budget.read(&k.id).contains_key(k.id.as_str()));
     assert_eq!(
-        g.budget.read(bucket)[bucket].total_tokens(),
+        g.budget.read(bucket)[bucket].unit_total("tokens"),
         busbar_contract::count::MAX
     );
     assert!(g.pending_metering_totals().1.is_zero());
@@ -2277,6 +2294,16 @@ fn class_parent_totals_keep_raw_ledger_and_pricing_disjoint() {
         return;
     }
     crate::plane_driver::registry::publish_planes(&[&CLASS_PARENT_PLANE]);
+    // The plane declares the sum its caps count, over its own classes (`D_UNIT_SUM`).
+    crate::governance::units::install_unit_sums(vec![crate::governance::units::UnitSum {
+        name: "tokens".into(),
+        plane: "class-parent-plane".into(),
+        fallback: true,
+        classes: ["input", "part_a", "part_b", "batch"]
+            .map(Box::<str>::from)
+            .into(),
+    }])
+    .expect("the plane's sum installs");
     let counts = whole_counts(&BTreeMap::from([
         ("part_a".into(), 3),
         ("part_b".into(), 4),
@@ -2286,7 +2313,7 @@ fn class_parent_totals_keep_raw_ledger_and_pricing_disjoint() {
         .unwrap();
     assert_eq!(cell.total_tier("input"), whole_count(7));
     assert_eq!(cell.total_tier("batch"), whole_count(7));
-    assert_eq!(cell.total_tokens(), whole_count(7));
+    assert_eq!(cell.unit_total("tokens"), whole_count(7));
     assert_eq!(cell.lanes[0].cur, counts);
     let mut meter = MeterCounts::request();
     meter
@@ -2297,7 +2324,9 @@ fn class_parent_totals_keep_raw_ledger_and_pricing_disjoint() {
         !meter.usage_units.contains_key("input"),
         "the projected parent is never stored"
     );
-    let series: BTreeMap<_, _> = token_series("subject", &counts).into_iter().collect();
+    let series: BTreeMap<_, _> = unit_series("tokens", "subject", &counts)
+        .into_iter()
+        .collect();
     assert_eq!(series["input"], whole_count(7));
     assert_eq!(series["part_a"], whole_count(3));
     let foreign = format!("other{PLANE_LANE_SEP}subject");
@@ -2310,7 +2339,7 @@ fn class_parent_totals_keep_raw_ledger_and_pricing_disjoint() {
     )
     .unwrap();
     assert_eq!(cell.total_tier("input"), whole_count(9));
-    assert_eq!(cell.total_tokens(), whole_count(9));
+    assert_eq!(cell.unit_total("tokens"), whole_count(9));
     assert_eq!(cell.lanes.len(), 2);
     let overflow = BTreeMap::from([
         ("part_a".into(), Count::from_micros(i128::MAX)),

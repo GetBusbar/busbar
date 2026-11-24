@@ -24,7 +24,7 @@ Fix the named entry: price only the units and classes the plane declares, keep r
 
 ```text
 rate_card:
-  undefined-lane: { input_utok: 1.25 }   # no such member
+  undefined-lane: { units: { <unit>: "1.25" } }   # no such member
 ```
 
 Busbar reports:
