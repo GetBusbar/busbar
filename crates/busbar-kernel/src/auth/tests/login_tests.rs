@@ -79,6 +79,8 @@ use crate::auth::native_chain::OpenedAuth;
 const METHOD: &str = "corp-sso";
 const REDIRECT_URI: &str = "https://busbar.example/auth/token";
 const PLUGIN_STATE: &[u8] = b"pkce-verifier=v3ry-s3cret\x00\xff";
+/// The one origin the fake provider's settings declare.
+const IDP_ORIGIN: &str = "https://idp.example";
 
 /// One login step as the fake plugin received it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +110,8 @@ enum Seen {
 #[derive(Clone)]
 enum Script {
     Redirect,
+    /// A Redirect to this URL (a faulty or compromised plugin's answer).
+    RedirectTo(&'static str),
     Identity,
     Grant,
     Refused(u32),
@@ -203,6 +207,10 @@ impl AuthPort for RecordingPort {
                     url: "https://idp.example/authorize?client_id=c".into(),
                     state: SecureVec::from(PLUGIN_STATE),
                 }),
+                Script::RedirectTo(url) => Ok(LoginAnswer::Redirect {
+                    url: url.into(),
+                    state: SecureVec::from(PLUGIN_STATE),
+                }),
                 Script::Identity => Ok(LoginAnswer::Identity(Identity::from_ticket(
                     "alice", "openid",
                 ))),
@@ -248,9 +256,14 @@ fn bound_app(port: Arc<RecordingPort>) -> App {
     let mut app = (*crate::inbound::native::tests::app()).clone();
     app.public_url = Some("https://busbar.example".into());
     let mut methods = LoginMethods::empty();
-    methods
-        .methods
-        .insert(METHOD.into(), LoginMethod::unbound());
+    // The provider's settings name its identity provider at https://idp.example.
+    methods.methods.insert(
+        METHOD.into(),
+        LoginMethod {
+            authorize_origins: Arc::from([Box::<str>::from(IDP_ORIGIN)]),
+            ..LoginMethod::unbound()
+        },
+    );
     app.login_methods = Arc::new(methods);
     let opened = OpenedAuth {
         who: crate::plane_driver::port_intents::Namespace {
@@ -643,4 +656,53 @@ async fn a_redirect_uri_that_is_not_the_generations_own_never_reaches_the_plugin
         1,
         "only the first BEGIN reached the plugin"
     );
+}
+
+/// Design-review condition (1): core sends the browser only to an origin the provider's own
+/// settings declared. A plugin (faulty or compromised) that answers BEGIN with an authorization URL
+/// on any other origin (another host, a look-alike host, another scheme or another port) is refused
+/// as a failed security check, and nothing is sealed for the cookie. The declared origin itself is
+/// accepted whatever the path, query, host case or spelled default port.
+#[tokio::test]
+async fn begin_refuses_an_authorize_url_off_the_origins_the_provider_declared() {
+    for url in [
+        "https://evil.example/authorize",
+        "https://idp.example.evil.test/authorize",
+        "https://evil.test/idp.example/authorize",
+        "http://idp.example/authorize",
+        "https://idp.example:8443/authorize",
+    ] {
+        let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+        port.answer(Script::RedirectTo(url));
+        let app = bound_app(port.clone());
+        assert_eq!(
+            begin_redirect_judged(&app, METHOD, REDIRECT_URI, "state-key-1", "nonce-1")
+                .await
+                .err(),
+            Some(LoginJudged::Plugin(LoginOutcome::SecurityCheckFailed)),
+            "{url}: an undeclared origin is refused"
+        );
+        assert_eq!(
+            port.seen().len(),
+            1,
+            "{url}: the plugin answered BEGIN once"
+        );
+        assert_eq!(
+            begin(&app).await.err(),
+            Some(LoginOutcome::SecurityCheckFailed),
+            "{url}: the public BEGIN refuses it too"
+        );
+    }
+    for url in [
+        "https://idp.example/authorize?client_id=c",
+        "https://IDP.example:443/oauth2/v1/authorize",
+    ] {
+        let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+        port.answer(Script::RedirectTo(url));
+        let app = bound_app(port);
+        let start = begin(&app)
+            .await
+            .unwrap_or_else(|outcome| panic!("{url}: the declared origin is refused: {outcome:?}"));
+        assert_eq!(start.url, url, "the plugin's URL is sent as it answered it");
+    }
 }

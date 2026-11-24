@@ -385,8 +385,13 @@ fn a_native_provider_without_browser_login_is_no_login_method() {
 }
 
 /// The config of one provider `corp-sso` whose module the native image `native-op` answers, asking
-/// for hosted login.
+/// for hosted login; its settings name its identity provider at `https://idp.example`.
 fn native_hosted_login() -> AuthCfg {
+    native_hosted_login_with(serde_json::json!({ "authorize_base": "https://idp.example" }))
+}
+
+/// [`native_hosted_login`] with the provider settings `settings`.
+fn native_hosted_login_with(settings: serde_json::Value) -> AuthCfg {
     crate::preflight::publish_root_rows(crate::preflight::RootInstall {
         native_auth: Some(|module| module == "native-op"),
         ..Default::default()
@@ -400,10 +405,18 @@ fn native_hosted_login() -> AuthCfg {
                 max_failures: None,
                 failure_window: None,
             }),
-            settings: Default::default(),
+            settings: settings_of(settings),
         },
     );
     cfg
+}
+
+/// A provider settings bag holding `settings` (an object).
+fn settings_of(settings: serde_json::Value) -> busbar_contract::plugin_settings::Settings {
+    match settings {
+        serde_json::Value::Object(map) => map.into(),
+        other => panic!("provider settings are an object: {other}"),
+    }
 }
 
 /// A test app serving `methods` under `public_url`.
@@ -638,4 +651,67 @@ fn hosted_login_refuses_a_public_url_it_cannot_redirect_to() {
         bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN))
             .unwrap_or_else(|refusal| panic!("public_url {good} refused: {refusal}"));
     }
+}
+
+/// Design-review condition (1): the origins a redirect login may send the browser to are the ones
+/// the provider's own settings name: every top-level setting that is an absolute `https` URL (or
+/// `http` on a loopback host) with no user info gives its origin; nothing else does.
+#[test]
+fn the_declared_authorize_origins_are_the_https_urls_of_the_providers_settings() {
+    let cfg = native_hosted_login_with(serde_json::json!({
+        "authorize_base": "https://GitHub.example/",
+        "issuer": "https://login.example/tenant/v2.0",
+        "authorization_endpoint": "https://login.example/tenant/oauth2/authorize?p=1",
+        "jwks_url": "http://127.0.0.1:9000/keys",
+        "plain": "http://insecure.example/authorize",
+        "credentialed": "https://user:pass@creds.example/",
+        "relative": "/authorize",
+        "client_id": "busbar",
+        "client_secret": { "env": "IDP_SECRET" },
+        "nested": { "url": "https://nested.example/" },
+        "scopes": ["https://scope.example/read"],
+    }));
+    let methods = login(&cfg).expect("builds");
+    let method = methods.methods.get("corp-sso").expect("a login method");
+    let mut origins: Vec<&str> = method.authorize_origins.iter().map(|o| &**o).collect();
+    origins.sort_unstable();
+    assert_eq!(
+        origins,
+        [
+            "http://127.0.0.1:9000",
+            "https://github.example",
+            "https://login.example",
+        ],
+        "one origin per declared https (or loopback http) URL, user info, plain http, relative and \
+         nested values ignored"
+    );
+}
+
+/// Design-review condition (1): a redirect login whose provider settings name no identity-provider
+/// origin has nowhere core may send the browser, so the bind refuses the generation and says what
+/// to set. A credential login sends the browser nowhere and binds without one.
+#[test]
+fn a_redirect_login_whose_settings_declare_no_origin_refuses_the_bind() {
+    let built = login(&native_hosted_login_with(
+        serde_json::json!({ "client_id": "busbar" }),
+    ))
+    .expect("builds");
+    let app = app_with(built, Some("https://busbar.example"));
+    let Err(refusal) = bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN)) else {
+        panic!("a redirect login with no declared origin bound");
+    };
+    assert!(
+        refusal.starts_with("identity-providers.corp-sso.browser_login: ")
+            && refusal.contains("https"),
+        "the refusal names the key and the rule: {refusal}"
+    );
+    assert!(login_method(&app, "corp-sso").is_none());
+
+    let built = login(&native_hosted_login_with(
+        serde_json::json!({ "client_id": "busbar" }),
+    ))
+    .expect("builds");
+    let app = app_with(built, Some("https://busbar.example"));
+    bind(&app, &opened(FB_LOGIN_CREDENTIAL, M_LOGIN))
+        .unwrap_or_else(|refusal| panic!("a credential login refused: {refusal}"));
 }
