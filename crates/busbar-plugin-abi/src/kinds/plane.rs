@@ -198,6 +198,30 @@ crate::kind! {
         pub struct PushRec {
             pub ttl_s: u64,
         }
+        /// DATA-PUSH-HELD-TARGET: a held push target, set or deleted by a verified caller's session (never the
+        /// anonymous caller's). flags 0 = SET: tail = nested H_METHOD, PUSH_URL, PUSH_TRUST?, PUSH_REF (the task
+        /// the target is for, 1..=128 bytes), PAIR* (the headers every delivery presents, the caller's credential
+        /// among them). Core judges the address (`https` only, no userinfo, the destination guard as JUDGE runs
+        /// it), seals the headers and the address's query under a key bound to (instance, reference), binds the
+        /// target to the verified subject, the instance and the task, and answers one PUSH_TARGET record
+        /// (PushAns + TEXT: the target's reference, 32 lower-case hex digits, 128 bits from core's generator, never
+        /// derived from the task or the address) in the P_PUSH piece. A second SET for the same task replaces the
+        /// first, whose reference is then dead. `ttl_s` is mandatory (0 is refused) and clamped to core's ceiling.
+        /// PT_DELETE: tail = PUSH_REF alone; the task's target is removed. The plane never gets the address, the
+        /// headers or the credential back.
+        pub struct PushTargetRec {
+            pub check: u32,
+            pub flags: u32,
+            pub ttl_s: u64,
+        }
+        /// Core-built, in the P_PUSH piece, in intent order: one PUSH_TARGET record (PushAns + TEXT reference) per
+        /// PUSH_TARGET, and one PUSH record (PushAns, check 0, no tail) for a held PUSH. status 0 = done, else a
+        /// generic REFUSED code (R_NOT_FOUND for a reference this node does not hold: retryable, it may not have
+        /// learned it yet). The tail is empty unless a SET was done.
+        pub struct PushAns {
+            pub check: u32,
+            pub status: u32,
+        }
         pub struct WakeAt {
             pub mono_ns: u64,
         }
@@ -630,7 +654,17 @@ crate::kind! {
             /// PUSH-CORE, additive: nested in PUSH only, at most once. TEXT, 1..=128 bytes: the plane's own reference
             /// for this delivery (for a task plane: busbar's task id). Core audits the delivery's outcome under it and hands the
             /// outcome back with admin(ADMIN_PUSH_OUTCOME). Absent = the plane is told nothing.
+            /// DATA-PUSH-HELD-TARGET: a PUSH whose tail OPENS with PUSH_REF is a held push, the one push a DATA unit
+            /// (an anonymous callback among them) states: tail = PUSH_REF, BODY, nothing else (no address, method or
+            /// header is expressible). Its PUSH_REF text is the target's reference (32 lower-case hex digits), a dot,
+            /// then the task the target was set for (1..=128 bytes). Core resolves it in memory (never a store read on
+            /// the request), refuses an unknown, expired or other instance's reference alike, a task that is not the
+            /// target's, a body over its cap and a reference over its delivery rate, and answers in P_PUSH. At most
+            /// one per answer; never in a tick. In PUSH_TARGET, PUSH_REF is the task.
             PUSH_REF = 0x0167;
+            /// DATA-PUSH-HELD-TARGET: set or delete a held push target (PushTargetRec + nested); also core's answer
+            /// record for it in P_PUSH (PushAns + TEXT). A call record, numbered from the interface move's tag table.
+            PUSH_TARGET = 0x01CE;
             /// per-session timer (keepalives, protocol timeouts).
             WAKE_AT = 0x0113;
             /// `render` inputs: REFUSAL (RefusalRec + text) and CAT_MEMBER* (the catalog members core shows).
@@ -1371,6 +1405,11 @@ crate::kind! {
             PUSH_REFUSED: u32 = 2;
             PUSH_FAILED: u32 = 3;
             PUSH_EXPIRED: u32 = 4;
+            /// DATA-PUSH-HELD-TARGET: PushTargetRec.flags (0 = SET), and the FROM_CORE flag carrying PUSH_TARGET and
+            /// PUSH answer records (PushAns), in intent order. A held push's delivery outcome is counted by core, never
+            /// handed back per delivery.
+            PT_DELETE: u32 = 1;
+            P_PUSH: u32 = 0x8000_0000;
             M_REQUEST: u64 = 1 << 0;
             M_UPSTREAM: u64 = 1 << 1;
             M_PIECE: u64 = 1 << 2;
