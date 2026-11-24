@@ -1,0 +1,8 @@
+# Nothing beyond the operator credential. The document is one 1.5.5 booted: its `browser_login`
+# has the top-level `public_url:` 1.5.5 required (v1.5.5 crates/busbar/src/config_validate/mod.rs:1098),
+# and the IdP's endpoints are named, so no discovery is needed to open it.
+operator_modules: [admin-tokens]
+env:
+  SSO_SECRET: "corpus-sso-secret"
+  ANTHROPIC_KEY: "corpus-anthropic-key"
+  BUSBAR_ADMIN_TOKEN: corpus-admin-token
