@@ -2685,28 +2685,127 @@ fn stream_decoded_holds(
     faults
 }
 
-/// CHECK 6. One unit sealed, billing exactly the case's units for this upstream.
-pub fn bill_holds(cell: &Cell, case: &Case, records: &[Value]) -> Vec<Fault> {
+/// The classes whose count the HOST measures while a unit runs, never a far end's stated count, so
+/// no case can state it exactly: each with the unit family its plane must declare it in
+/// (`billable_classes`) for it to be measured here. A plane that does not declare it so has it
+/// judged exactly, as any class. `session_ms`: a streaming session's duration, the whole
+/// milliseconds from the far end's acceptance on the host's monotonic clock (busbar-plane-streaming
+/// docs/voice.md), declared `UNIT_MILLISECONDS` (family `duration`). Listed once, here, never per
+/// cell or case.
+const MEASURED: &[(&str, &str)] = &[("session_ms", "duration")];
+
+/// How a plane's units are billed, read once from the plane's own declaration on the node (its
+/// `/kinds` instance's `runtime.plane.facts`): the fee units core counts in a record's
+/// `usage.fee_count` (never as a class) and the [`MEASURED`] classes it declares.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlaneBilling {
+    /// `fee_units`: a case's count of one is judged against `usage.fee_count`.
+    pub fee_units: BTreeSet<String>,
+    /// The [`MEASURED`] classes the plane declares in their family: billed above 0, never compared
+    /// as a count.
+    pub measured: BTreeSet<String>,
+}
+
+impl PlaneBilling {
+    /// The billing a plane's facts (`runtime.plane.facts`) declare.
+    pub fn of(facts: &Value) -> Result<PlaneBilling, String> {
+        let fee_units = facts["fee_units"]
+            .as_array()
+            .ok_or_else(|| format!("the plane's facts list no `fee_units`: {facts}"))?
+            .iter()
+            .map(|unit| {
+                unit.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| format!("a fee unit is not a word: {unit}"))
+            })
+            .collect::<Result<BTreeSet<String>, String>>()?;
+        let declared = facts["billable_classes"]
+            .as_array()
+            .ok_or_else(|| format!("the plane's facts list no `billable_classes`: {facts}"))?;
+        let measured = MEASURED
+            .iter()
+            .filter(|(class, family)| {
+                declared.iter().any(|row| {
+                    row["class"].as_str() == Some(*class) && row["family"].as_str() == Some(*family)
+                })
+            })
+            .map(|(class, _)| (*class).to_owned())
+            .collect();
+        Ok(PlaneBilling {
+            fee_units,
+            measured,
+        })
+    }
+
+    /// A record's classes as two pairs' bills compare them: its measured classes left out (judged
+    /// present by [`bill_holds`], never equal across runs).
+    pub fn comparable(&self, record: &Value) -> BTreeMap<String, String> {
+        let mut got = classes(record);
+        got.retain(|class, _| !self.measured.contains(class));
+        got
+    }
+}
+
+/// CHECK 6. One unit sealed, billing exactly the case's units for this upstream: each stated class
+/// at its count, the stated fee units in `usage.fee_count`, and every measured class of the plane
+/// above 0. A case stating a measured class is a bad case: no case can know its count.
+pub fn bill_holds(
+    cell: &Cell,
+    case: &Case,
+    records: &[Value],
+    billing: &PlaneBilling,
+) -> Vec<Fault> {
     if records.len() != 1 {
         return vec![Fault::product(
             6,
             format!("{} unit records were sealed for one request", records.len()),
         )];
     }
-    let want: BTreeMap<String, String> = case
-        .units_for(&cell.upstream)
-        .into_iter()
-        .map(|(class, count)| (class, count.to_string()))
-        .collect();
-    let got = classes(&records[0]);
-    if got == want {
-        Vec::new()
-    } else {
-        vec![Fault::product(
+    let record = &records[0];
+    let mut faults = Vec::new();
+    let mut want = BTreeMap::new();
+    let mut fees: BTreeMap<String, u64> = BTreeMap::new();
+    for (class, count) in case.units_for(&cell.upstream) {
+        if billing.fee_units.contains(&class) {
+            fees.insert(class, count);
+        } else if billing.measured.contains(&class) {
+            faults.push(Fault::case(
+                6,
+                format!("the case bills `{class}` {count}, a class the host measures: no case can state its count"),
+            ));
+        } else {
+            want.insert(class, count.to_string());
+        }
+    }
+    let mut got = classes(record);
+    for class in &billing.measured {
+        match got.remove(class) {
+            Some(count) if count.parse::<u64>().is_ok_and(|n| n > 0) => {}
+            count => faults.push(Fault::product(
+                6,
+                format!("the unit billed `{class}` {count:?}; the plane measures it, so a served unit bills it above 0"),
+            )),
+        }
+    }
+    if got != want {
+        faults.push(Fault::product(
             6,
             format!("the unit billed {got:?}; the case bills {want:?}"),
-        )]
+        ));
     }
+    if !fees.is_empty() {
+        let stated: u64 = fees.values().sum();
+        if record["usage"]["fee_count"].as_u64() != Some(stated) {
+            faults.push(Fault::product(
+                6,
+                format!(
+                    "the unit charged {} fee(s); the case bills {fees:?}",
+                    record["usage"]["fee_count"]
+                ),
+            ));
+        }
+    }
+    faults
 }
 
 /// One served run's bill: its label, its upstream, its classes.
@@ -3289,6 +3388,8 @@ struct Matrix<'t> {
     whole_content: BTreeMap<(String, String, String), String>,
     /// case -> every served run's bill.
     bills: BTreeMap<String, Vec<Bill>>,
+    /// kind -> its plane's billing, read from the node the first time a record of it is judged.
+    billing: BTreeMap<String, PlaneBilling>,
     plan: Deploy,
     /// `deploy.yaml`'s `entry` rules and config template.
     entry: Entries,
@@ -3353,6 +3454,7 @@ impl<'t> Matrix<'t> {
             public_url,
             whole_content: BTreeMap::new(),
             bills: BTreeMap::new(),
+            billing: BTreeMap::new(),
             entry: plan.entry.clone(),
             config: plan.config.clone(),
             plan,
@@ -3715,6 +3817,39 @@ impl<'t> Matrix<'t> {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+    }
+
+    /// The billing the plane of this record's kind declares (`GET /kinds/{kind}/instances/{id}`
+    /// `runtime.plane.facts`), read once per kind.
+    fn billing_of(&mut self, record: &Value) -> Result<PlaneBilling, String> {
+        let kind = record["kind"].as_str().ok_or_else(|| {
+            format!("the unit record names no kind, so its plane's billing is unknown: {record}")
+        })?;
+        if let Some(billing) = self.billing.get(kind) {
+            return Ok(billing.clone());
+        }
+        let read = |path: &str| -> Result<Value, String> {
+            let reply = self.node.operator("GET", path, None);
+            if reply.status != 200 {
+                return Err(format!(
+                    "GET {path} answered {}: {}",
+                    reply.status,
+                    reply.text()
+                ));
+            }
+            json::parse_value(&reply.body)
+                .map_err(|_| format!("GET {path} is not JSON: {}", reply.text()))
+        };
+        let instances = read(&format!("/api/v1/admin/kinds/{kind}/instances"))?;
+        let id = instances["items"][0]["id"]
+            .as_str()
+            .ok_or_else(|| format!("the `{kind}` kind lists no instance: {instances}"))?
+            .to_owned();
+        let described = read(&format!("/api/v1/admin/kinds/{kind}/instances/{id}"))?;
+        let billing = PlaneBilling::of(&described["runtime"]["plane"]["facts"])
+            .map_err(|why| format!("the `{kind}` plane's billing: {why}"))?;
+        self.billing.insert(kind.to_owned(), billing.clone());
+        Ok(billing)
     }
 
     /// Every sealed record on the current node, whoever's unit it is.
@@ -4610,17 +4745,28 @@ impl<'t> Matrix<'t> {
 
         // Check 6: the bill.
         if run != Run::Failing {
-            faults.extend(bill_holds(cell, case, &records));
-            if let Some(record) = records.first() {
-                let label = match run {
-                    Run::Stream(cut) => format!("{} ({})", cell.label(), cut.word()),
-                    _ => cell.label(),
-                };
-                self.bills.entry(cell.case.clone()).or_default().push((
-                    label,
-                    cell.upstream.clone(),
-                    classes(record),
-                ));
+            // The billing of the plane whose unit was sealed (with none sealed bill_holds refuses
+            // the count and reads no billing).
+            let billing = match records.first() {
+                Some(record) => self.billing_of(record),
+                None => Ok(PlaneBilling::default()),
+            };
+            match billing {
+                Ok(billing) => {
+                    faults.extend(bill_holds(cell, case, &records, &billing));
+                    if let Some(record) = records.first() {
+                        let label = match run {
+                            Run::Stream(cut) => format!("{} ({})", cell.label(), cut.word()),
+                            _ => cell.label(),
+                        };
+                        self.bills.entry(cell.case.clone()).or_default().push((
+                            label,
+                            cell.upstream.clone(),
+                            billing.comparable(record),
+                        ));
+                    }
+                }
+                Err(why) => faults.push(Fault::product(6, why)),
             }
         }
         context.answer = answer_env;
