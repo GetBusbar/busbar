@@ -670,8 +670,6 @@ pub const TICKET_NO_PREFIX: &str = "no ticket is minted for an instance that dec
 
 pub const TICKET_NO_PRESS: &str = "this host mints no tickets";
 
-pub const TICKET_NOT_HELD: &str = "no ticket record is held for this unit";
-
 pub(crate) const RESERVED_RECORD_KINDS: &[&str] = &[
     recovery_runtime::CALLERS,
     crate::governance::TICKET_RECORD_KIND,
@@ -3507,19 +3505,6 @@ impl KernelServices {
         })
     }
 
-    /// `ticket.take`: the record of the ticket that admitted `unit`, once.
-    pub fn ticket_take(&self, _caller: &Caller, unit: Option<u64>) -> Stored {
-        match unit.and_then(|u| self.units.take_ticket(u)) {
-            Some(Some(record)) => Stored {
-                bytes: record,
-                spans: Vec::new(),
-                ..Stored::ready(svc::TICKET_TAKEN)
-            },
-            Some(None) => Stored::ready(svc::TICKET_NONE),
-            None => Stored::refused(TICKET_NOT_HELD),
-        }
-    }
-
     /// `trust.sight` with `TRUST_UNREACHABLE`: the plane could not reach `counterparty`.
     pub fn trust_unreached(&self, caller: &Caller, counterparty: &str) -> Stored {
         match self.trust.last_verdict(caller.namespace(), counterparty) {
@@ -3527,46 +3512,6 @@ impl KernelServices {
             Err(Unjudged::UnknownInstance) => Stored::refused(NOT_ADMITTED),
             Err(Unjudged::UnknownCounterparty) => Stored::refused(NOT_A_COUNTERPARTY),
         }
-    }
-
-    /// `trust.state`: the kernel's trust state of `counterparty` and its items.
-    pub fn trust_state(&self, caller: &Caller, counterparty: &str) -> Stored {
-        let all = self.trust.rows();
-        let rows = || {
-            all.iter().filter(|r| {
-                r.instance.as_str() == caller.namespace().as_ref() && r.counterparty == counterparty
-            })
-        };
-        let Some(whole) = rows().find(|r| r.item.is_none()) else {
-            return Stored::refused(if self.facts(caller).is_some() {
-                NOT_A_COUNTERPARTY
-            } else {
-                NOT_ADMITTED
-            });
-        };
-        let mut stored = Stored::ready(key_code(whole.state));
-        let cap = usize::try_from(MAX_SPANS).unwrap_or(usize::MAX);
-        for row in rows().filter(|r| r.item.is_some()).take(cap) {
-            let item = row.item.as_deref().unwrap_or_default();
-            let off = stored.bytes.len();
-            stored.bytes.extend_from_slice(item.as_bytes());
-            // The value: `state\0approved\0seen`, written straight into the answer.
-            let value_off = stored.bytes.len();
-            stored.bytes.extend_from_slice(row.state.word().as_bytes());
-            stored.bytes.push(0);
-            stored
-                .bytes
-                .extend_from_slice(row.approved.as_deref().unwrap_or_default().as_bytes());
-            stored.bytes.push(0);
-            stored
-                .bytes
-                .extend_from_slice(row.seen.as_deref().unwrap_or_default().as_bytes());
-            let value_len = stored.bytes.len() - value_off;
-            stored
-                .spans
-                .push(span(off, item.len(), value_off, value_len));
-        }
-        stored
     }
 
     /// `trust.sight_item`: record the digest `item` of `counterparty` is offered at now.
@@ -4107,17 +4052,6 @@ mod trust_resolution_tests;
 #[cfg(test)]
 #[path = "tests/host_nest_tests.rs"]
 mod host_nest_tests;
-
-#[must_use]
-pub(crate) fn key_code(state: KeyState) -> u64 {
-    match state {
-        KeyState::New => svc::KEY_NEW,
-        KeyState::Same => svc::KEY_SAME,
-        KeyState::Drifted => svc::KEY_DRIFTED,
-        KeyState::Quarantined => svc::KEY_QUARANTINED,
-        KeyState::Approved => svc::KEY_APPROVED,
-    }
-}
 
 #[must_use]
 pub(crate) fn sight_code(sight: Sight) -> u64 {

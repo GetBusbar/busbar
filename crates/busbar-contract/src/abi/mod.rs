@@ -6,21 +6,6 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-/// `len` items at `p`, or none for a NULL `p` or a zero `len`: the one place the lists and strings
-/// of the ABI are read as slices by their `unsafe` readers.
-///
-/// # Safety
-///
-/// A non-NULL `p` with a non-zero `len` names `len` initialised, aligned `T`s, alive and unwritten
-/// for `'a`.
-pub(crate) unsafe fn abi_slice<'a, T>(p: *const T, len: usize) -> &'a [T] {
-    if p.is_null() || len == 0 {
-        return &[];
-    }
-    // SAFETY: the caller's contract.
-    unsafe { std::slice::from_raw_parts(p, len) }
-}
-
 pub mod host;
 pub mod sdk;
 
