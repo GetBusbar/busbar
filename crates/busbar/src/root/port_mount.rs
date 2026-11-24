@@ -625,7 +625,9 @@ pub(crate) fn blocked_client(
         LimitBlocked::Disabled(_) => ReasonCode::GroupFrozen,
         LimitBlocked::MissingGroup(_) => ReasonCode::ScopeDenied,
         LimitBlocked::Draining => ReasonCode::Drain,
-        LimitBlocked::CustodyFull { .. } => ReasonCode::SessionBudget,
+        // docs/errors BUSBAR-8030: a refusal at the custody cap is `durability_unavailable` (the
+        // spend of finished requests is not yet durable), never a session budget.
+        LimitBlocked::CustodyFull { .. } => ReasonCode::DurabilityUnavailable,
     };
     (
         super::native_refusals::client(reason, status.as_u16(), message),
