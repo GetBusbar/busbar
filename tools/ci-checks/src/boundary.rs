@@ -45,6 +45,7 @@
 //! a tested rule: the frozen-text home `FROZEN_TEXT_HOME` (frozen 1.5.5 customer text only, its shape
 //! checked instead). S2 also leaves, each by a tested rule on registry data (`plugins.yaml`): the 1.5.5
 //! customer-contract metric label keys `contract_metric_labels:` (that key literal of that metric only, G09c).
+//! S2 does not read the config migrator's crate `MIGRATOR_HOME` (its input is 1.5.5 config, G08; KEEP).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -112,6 +113,11 @@ const CHAIN_HOME: &str = "crates/busbar-kernel/src/auth/native_";
 /// Exactly this path; it holds only `const NAME: &str = "text";` items (anything else is a finding there),
 /// and every other rule still reads it.
 pub(crate) const FROZEN_TEXT_HOME: &str = "crates/busbar-kernel/src/frozen_customer_text.rs";
+/// S2 migrator scope (boundary plan G08 / PT1 F3, recommended YES by the security doctor; KEEP): the migrator's
+/// INPUT is 1.5.5 config, so its 1.5.5 key names (`pools:`, `models:`) are the words it must read and report.
+/// S2 does not read the files under exactly this crate path; every other rule still reads them, and the same
+/// word in any other crate (the binary's `root/migrate.rs` included) is still a finding.
+pub(crate) const MIGRATOR_HOME: &str = "crates/busbar-migrate/";
 /// S7: authn words a plane never states (core authenticates, then calls the plane), beside each issuer entry's
 /// `resource_paths:`. The plane's former route credential items are retired: the loader refuses them
 /// (`describe.retired`), so S7 names none.
@@ -1313,6 +1319,8 @@ pub(crate) fn core_file_findings(
             "S2 frozen-text home",
             "the frozen-text home holds ",
         ),
+        // S2 migrator scope: the crate whose input is 1.5.5 config (G08).
+        _ if rel.starts_with(MIGRATOR_HOME) => {}
         _ => {
             let masks = file.map(|f| s2_masks(f, vocab)).unwrap_or_default();
             let concept: Vec<(usize, String)> =

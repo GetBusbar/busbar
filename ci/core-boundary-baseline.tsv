@@ -45,9 +45,6 @@ S2:concept-words	crates/busbar-kernel/src/plane_driver/port_prepared.rs	4
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port_session.rs	6
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port_upstream.rs	4
 S2:concept-words	crates/busbar-kernel/src/plane_grants/grant.rs	8
-S2:concept-words	crates/busbar-migrate/src/legacy_markers.rs	6
-S2:concept-words	crates/busbar-migrate/src/moves.rs	2
-S2:concept-words	crates/busbar-migrate/src/overlay_hooks.rs	1
 S2:concept-words	crates/busbar-plugin-abi/src/fail.rs	2
 S2:concept-words	crates/busbar-plugin-abi/src/kinds/export.rs	2
 S2:concept-words	crates/busbar-plugin-abi/src/kinds/hook.rs	2
