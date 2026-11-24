@@ -339,19 +339,50 @@ pub(crate) const fn verdict_text(v: Verdict) -> &'static str {
     }
 }
 
-/// Caller-owned request fields cannot set framing or the authority: the host writes the authority
-/// of every connection from its located target (`H_AUTHORITY`), so a `host` field from any opener
-/// is refused, never sent beside it (an HTTP/1.1 framer would let it stand in for the authority).
-fn head_is_refused(desc: &OpenDesc<'_>) -> bool {
-    const HOST_OWNED: [&str; 3] = ["content-length", "transfer-encoding", "host"];
+/// Why a caller's head is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeadRefused {
+    /// A line break or NUL in the head, or a framing field (the host frames every request).
+    Malformed,
+    /// A field that would re-target the request ([`retargets`]).
+    Retargets,
+}
+
+/// The reason a re-targeting head's refusal is audited under: fixed core text, never a field's
+/// name or value.
+pub(crate) const RETARGETING_FIELD: &str = "retargeting-field";
+
+/// Whether caller field `name` would re-target its request: `host` (an HTTP/1.1 framer lets it
+/// stand in for the authority) or any pseudo-field (`:authority`, `:path`, `:scheme`, `:method`,
+/// `:protocol`: an HTTP/2 or HTTP/3 framer reads them as the request's own). The host writes the
+/// authority of every connection from its located, judged target (`H_AUTHORITY`).
+/// `x-forwarded-host` and `forwarded` are not among them: they stay plain fields, sent as written
+/// and never read or trusted by core.
+fn retargets(name: &str) -> bool {
+    let name = name.trim();
+    name.eq_ignore_ascii_case("host") || name.starts_with(':')
+}
+
+/// Caller-owned request fields cannot set framing or the authority: a malformed head, else one
+/// carrying a field that would re-target the request, from any opener and for every owner alike,
+/// is refused, never sent beside the host's own authority.
+fn head_refusal(desc: &OpenDesc<'_>) -> Option<HeadRefused> {
+    const FRAMING: [&str; 2] = ["content-length", "transfer-encoding"];
     let breaks = |b: &[u8]| b.iter().any(|c| matches!(c, b'\r' | b'\n' | b'\0'));
-    breaks(desc.target.as_bytes())
+    let malformed = breaks(desc.target.as_bytes())
         || breaks(desc.method)
         || breaks(desc.head_target)
         || desc.fields.iter().any(|(name, value)| {
             let name_is = |f: &str| name.trim().eq_ignore_ascii_case(f);
-            breaks(name.as_bytes()) || breaks(value) || HOST_OWNED.iter().any(|f| name_is(f))
-        })
+            breaks(name.as_bytes()) || breaks(value) || FRAMING.iter().any(|f| name_is(f))
+        });
+    if malformed {
+        return Some(HeadRefused::Malformed);
+    }
+    desc.fields
+        .iter()
+        .any(|(name, _)| retargets(name))
+        .then_some(HeadRefused::Retargets)
 }
 
 /// The opening's fields: the head the opener built and moved in ([`Conns::open_owned`]), kept as
@@ -365,19 +396,23 @@ fn opening_fields(fields: &[(&str, &[u8])], owned: Option<OwnedHead>) -> Vec<(St
 }
 
 /// Host defaults remain in the signed wire head, but cannot authorize caller framing fields.
-fn request_head_is_refused(caller: InstanceId, need: NeedId, desc: &OpenDesc<'_>) -> bool {
+fn request_head_refusal(
+    caller: InstanceId,
+    need: NeedId,
+    desc: &OpenDesc<'_>,
+) -> Option<HeadRefused> {
     let Some(completed) = desc.completed_head else {
-        return head_is_refused(desc);
+        return head_refusal(desc);
     };
     let Some(count) = completed.caller_field_count(caller, need, desc) else {
-        return true;
+        return Some(HeadRefused::Malformed);
     };
     let caller_head = OpenDesc {
         fields: &desc.fields[..count],
         completed_head: None,
         ..desc.clone()
     };
-    head_is_refused(&caller_head)
+    head_refusal(&caller_head)
 }
 
 /// A judgement's answer once it came, and the waker of the read or wait that found none.
@@ -777,6 +812,9 @@ pub struct Connector {
     /// (`native_conns/again.rs`): a kept connection that turned out closed, a stream the far end
     /// refused unprocessed, a busy connection.
     redials: std::sync::atomic::AtomicU64,
+    /// Opens refused for a head field that would re-target the request ([`retargets`]), from any
+    /// opener: counted here, audited once per destination per window.
+    retargets_refused: std::sync::atomic::AtomicU64,
     /// THE NATIVE CARRIERS ([`Connector::carry_natively`]): the transport instance the build assigned each
     /// outbound carrier, and the account their sessions are charged to; set once at boot, held for the process.
     pub(crate) native: std::sync::OnceLock<native_conns::Natives>,
@@ -812,6 +850,7 @@ impl Default for Connector {
             trust: arc_swap::ArcSwapOption::empty(),
             proxy_by_address: std::sync::atomic::AtomicBool::new(true),
             redials: std::sync::atomic::AtomicU64::new(0),
+            retargets_refused: std::sync::atomic::AtomicU64::new(0),
             native: std::sync::OnceLock::new(),
             native_needs: Mutex::new(HashMap::new()),
             native_idle: native_conns::Idle::default(),
@@ -1037,6 +1076,29 @@ impl Connector {
     #[must_use]
     pub fn serves_scheme(&self, transport: &str) -> bool {
         Self::dials_natively(transport)
+    }
+
+    /// Opens refused, since this connector started, for a head field that would re-target the
+    /// request (`host`, `:authority` or any other pseudo-field), from any opener.
+    #[must_use]
+    pub fn retargets_refused(&self) -> u64 {
+        self.retargets_refused.load(Ordering::Relaxed)
+    }
+
+    /// A HEAD THAT WOULD RE-TARGET ITS REQUEST, refused: counted, and audited once per destination
+    /// per window (one BUSBAR-5051 line and one `egress.dial_refused` record under the fixed reason
+    /// [`RETARGETING_FIELD`], rate-limited as every refused dial is). The record names only the
+    /// destination's host and the owner; no field name or value is handed to it.
+    #[cold]
+    fn retarget_refused(&self, caller: InstanceId, need: NeedId, target: &str) {
+        self.retargets_refused.fetch_add(1, Ordering::Relaxed);
+        egress_audit::dial_refused(
+            target,
+            None,
+            RETARGETING_FIELD,
+            Some((caller.0, need.0)),
+            &mut None,
+        );
     }
 
     /// Flag `diag` for `owner` once: the first time an instance meets an ABI rule, one coded line
@@ -1514,7 +1576,10 @@ impl Connector {
             ..desc.clone()
         });
         let read = viewed.as_ref().unwrap_or(desc);
-        if request_head_is_refused(caller, need, read) {
+        if let Some(refused) = request_head_refusal(caller, need, read) {
+            if refused == HeadRefused::Retargets {
+                self.retarget_refused(caller, need, read.target);
+            }
             return Err(ConnError::Refused);
         }
 
