@@ -2532,27 +2532,24 @@ impl TestWholeCount for Count {
 
 #[cfg(test)]
 trait TestLedgerCounts {
-    fn tokens_for_whole_test(&self, model: &str) -> Option<u64>;
+    fn tokens_for_whole_test(&self, lane: &str) -> Option<u64>;
     fn total_whole_tokens_for_test(&self) -> u64;
 }
 #[cfg(test)]
 impl TestLedgerCounts for busbar_contract::records::UsageLedger {
-    fn tokens_for_whole_test(&self, model: &str) -> Option<u64> {
-        self.models
-            .iter()
-            .find(|row| row.model == model)
-            .map(|row| {
-                Count::total(
-                    row.usage_units
-                        .values()
-                        .map(|n| Count::from_stored(*n, row.scale).unwrap()),
-                )
-                .unwrap()
-                .whole_for_test()
-            })
+    fn tokens_for_whole_test(&self, lane: &str) -> Option<u64> {
+        self.lanes.iter().find(|row| row.lane == lane).map(|row| {
+            Count::total(
+                row.usage_units
+                    .values()
+                    .map(|n| Count::from_stored(*n, row.scale).unwrap()),
+            )
+            .unwrap()
+            .whole_for_test()
+        })
     }
     fn total_whole_tokens_for_test(&self) -> u64 {
-        Count::total(self.models.iter().flat_map(|row| {
+        Count::total(self.lanes.iter().flat_map(|row| {
             row.usage_units
                 .iter()
                 .filter(|(name, _)| MeterCounts::column_classes().contains(&name.as_str()))

@@ -31,9 +31,9 @@ fn correction<'a>(
     }
 }
 fn input(row: &UsageLedger) -> u64 {
-    row.models
+    row.lanes
         .iter()
-        .filter(|row| row.model == MODEL)
+        .filter(|row| row.lane == MODEL)
         .map(|row| {
             Count::from_stored(
                 row.usage_units
@@ -59,7 +59,7 @@ async fn metered_entry(store: &CoreStore, key: &VirtualKey, era: RawRateEra, now
             scale: 0,
             key_id: key.id.clone(),
             bucket: super::super::metering_bucket(now),
-            model: MODEL.into(),
+            lane: MODEL.into(),
             provider: String::new(),
             tokens_input: i128::from(INITIAL_INPUT),
             tokens_output: 0,
@@ -213,12 +213,12 @@ async fn correction_acceptance_durably_captures_unflushed_raw_counts_and_fee_epo
         .await
         .unwrap();
     if era_now() != 0 {
-        assert!(era_row.models.iter().any(|model| {
-            model.model == era_now().to_string()
-                && model
+        assert!(era_row.lanes.iter().any(|lane| {
+            lane.lane == era_now().to_string()
+                && lane
                     .usage_units
                     .get(super::super::ERA_FEE_UNIT)
-                    .is_some_and(|n| Count::from_stored(*n, model.scale).unwrap() == Count::ONE)
+                    .is_some_and(|n| Count::from_stored(*n, lane.scale).unwrap() == Count::ONE)
         }));
     }
 }
@@ -850,9 +850,9 @@ async fn restarted_unlanded_correction_revalidates_foreign_usage_before_repostin
             &UsageDelta {
                 requests: 1,
                 billable_requests: 1,
-                models: vec![busbar_contract::records::LaneTokensDelta {
+                lanes: vec![busbar_contract::records::LaneTokensDelta {
                     scale: 0,
-                    model: MODEL.into(),
+                    lane: MODEL.into(),
                     usage_units: BTreeMap::from([(
                         busbar_contract::records::UNIT_INPUT.into(),
                         i128::from(FOREIGN_INPUT),
@@ -1026,9 +1026,9 @@ async fn restarted_landed_correction_keeps_foreign_basis_and_does_not_reapply_th
             &key.id,
             0,
             &UsageDelta {
-                models: vec![busbar_contract::records::LaneTokensDelta {
+                lanes: vec![busbar_contract::records::LaneTokensDelta {
                     scale: 0,
-                    model: MODEL.into(),
+                    lane: MODEL.into(),
                     usage_units: BTreeMap::from([(
                         busbar_contract::records::UNIT_INPUT.into(),
                         i128::from(CONCURRENT_INPUT),
@@ -1213,9 +1213,9 @@ async fn checkpointed_common_positive_survives_lost_handoff_ack_and_posts_once_b
             &key.id,
             0,
             &UsageDelta {
-                models: vec![busbar_contract::records::LaneTokensDelta {
+                lanes: vec![busbar_contract::records::LaneTokensDelta {
                     scale: 0,
-                    model: MODEL.into(),
+                    lane: MODEL.into(),
                     usage_units: BTreeMap::from([(
                         busbar_contract::records::UNIT_INPUT.into(),
                         i128::from(FOREIGN_INPUT),
@@ -1349,7 +1349,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
             scale: 0,
             key_id: key.id.clone(),
             bucket: super::super::metering_bucket(now),
-            model: lane.clone(),
+            lane: lane.clone(),
             provider: String::new(),
             tokens_input: 0,
             tokens_output: 0,
@@ -1406,9 +1406,9 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
     gov.hydrate_budgets_async(&cm, now).await.unwrap();
     gov.resume_correction_verdicts(&cm).await.unwrap();
     let count = |row: &UsageLedger, model: &str| {
-        row.models
+        row.lanes
             .iter()
-            .find(|row| row.model == model)
+            .find(|row| row.lane == model)
             .map(|row| {
                 Count::from_stored(
                     row.usage_units.get(PER_SESSION).copied().unwrap_or(0),
@@ -1473,9 +1473,9 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
         "independent era-A negative reaches the actual Store while era-B stays quarantined"
     );
     let negative = UsageDelta {
-        models: vec![busbar_contract::records::LaneTokensDelta {
+        lanes: vec![busbar_contract::records::LaneTokensDelta {
             scale: 0,
-            model: lane.clone(),
+            lane: lane.clone(),
             usage_units: BTreeMap::from([(PER_SESSION.to_string(), -1)]),
         }],
         ..Default::default()
@@ -1581,7 +1581,7 @@ async fn exact_scale_six_adjustment_survives_store_readback() {
         .unwrap()
         .unwrap();
     let rows = store.ledger().get_usage(&key.id, 0).await.unwrap();
-    let raw = rows.models.iter().find(|row| row.model == MODEL).unwrap();
+    let raw = rows.lanes.iter().find(|row| row.lane == MODEL).unwrap();
     assert_eq!(raw.scale, 6);
     assert_eq!(
         raw.usage_units[busbar_contract::records::UNIT_INPUT],

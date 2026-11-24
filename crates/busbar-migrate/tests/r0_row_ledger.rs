@@ -815,7 +815,7 @@ fn assert_ledger(backend: &str, store: &Import, report: &Report, rows: u64) {
     // Deny by default (ARCH-DECISIONS §7): a 1.5.5 key with no allowed_pools keeps every pool, written.
     assert_eq!(
         b.allowed_scopes,
-        Some(vec![busbar_contract::records::ScopeRef::pool("*")]),
+        Some(vec![busbar_contract::records::ScopeRef::set("*")]),
         "{backend}: all pools stays all pools"
     );
     assert!(b.labels.is_empty(), "{backend}");

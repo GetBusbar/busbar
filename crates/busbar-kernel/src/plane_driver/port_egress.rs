@@ -969,8 +969,8 @@ fn request_of(
     attempt: u32,
     exchange: UpExchange,
 ) -> Option<OutboundRequest> {
-    let websocket = exchange.carrier == core_carrier::WEBSOCKET;
-    if !websocket && !matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) {
+    let framed = exchange.carrier == core_carrier::WEBSOCKET;
+    if !framed && !matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) {
         return None;
     }
     let UpExchange {
@@ -983,12 +983,12 @@ fn request_of(
         open: open_body,
         ..
     } = exchange;
-    if websocket && !body.is_empty() {
+    if framed && !body.is_empty() {
         return None;
     }
     let verb = match method {
         Some(method) => method.into_boxed_bytes().into_vec(),
-        None if websocket => b"GET".to_vec(),
+        None if framed => b"GET".to_vec(),
         None => return None,
     };
     Some(OutboundRequest {
@@ -999,7 +999,7 @@ fn request_of(
         target: path?.into_boxed_bytes().into_vec(),
         fields,
         body,
-        need: if websocket { RIDE_MESSAGES } else { 0 },
+        need: if framed { RIDE_MESSAGES } else { 0 },
         text: false,
         scope: scope.map(|scope| scope.into_boxed_bytes().into_vec()),
         no_member_auth: outbound == OUTBOUND_NONE,
@@ -1009,7 +1009,7 @@ fn request_of(
 
 /// Whether `exchange` is one a sighting fetch (W_SIGHT) may send: one plain HTTP request and reply
 /// (the plane's own listing request for the member, as in a TGT_SIGHT probe: a self-description document's GET, a
-/// capability server's `tools/list`), never a framed handshake or a message on an open exchange. An
+/// capability server's own listing call), never a framed handshake or a message on an open exchange. An
 /// operator egress has no caller, so no caller's bytes can be in it; it never opens a stream to an
 /// unapproved member.
 fn sighting_fetch(exchange: &UpExchange) -> bool {
@@ -1474,7 +1474,7 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         }
         let far = s.far.get().ok_or(SendFailed)?;
         // Every exchange of a sighting fetch is one plain request and reply (W_SIGHT): a further one the
-        // plane opens to the same member (the next page of its listing, the session handshake a tool server
+        // plane opens to the same member (the next page of its listing, the session handshake a capability server
         // needs before it lists) is sent as the first was; a stream, another carrier or a message never is.
         if s.sight.get() && !sighting_fetch(&exchange) {
             tracing::warn!(
@@ -1850,7 +1850,7 @@ impl PortUpstream for PortEgress {
                 self.operator_far_end(named, wants)
             };
             // The operator egress is the one walk where W_SIGHT is a sighting fetch of the named
-            // member (A2A-CONNECT-SIGHT); a FORWARD without it is verified as every walk is.
+            // member (the operator-sighting connect design); a FORWARD without it is verified as every walk is.
             let walk = EgressWalk::new(&make, &token, self.targets(), &self.verify)
                 .deadline(facts.deadline)
                 .operator_sighting();

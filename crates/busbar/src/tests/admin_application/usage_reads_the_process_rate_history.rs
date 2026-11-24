@@ -257,7 +257,7 @@ async fn the_usage_read_prices_through_the_kernels_rate_dater() {
             usage_units: Default::default(),
             key_id: "vk_dated_read".into(),
             bucket,
-            model: llm_lane(LANE),
+            lane: llm_lane(LANE),
             provider: PROVIDER.into(),
             tokens_input: i128::from(TOKENS),
             tokens_output: 0,

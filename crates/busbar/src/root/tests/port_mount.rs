@@ -1548,12 +1548,12 @@ mod native_route_plan {
             })),
         };
         assert_eq!(
-            super::super::members_of(&engine, Some(&key(Some(vec![ScopeRef::pool("fast")])))),
+            super::super::members_of(&engine, Some(&key(Some(vec![ScopeRef::set("fast")])))),
             ["fast"],
             "a pool grant lists the pool, never the models it routes: those need their own grant"
         );
         assert_eq!(
-            super::super::members_of(&engine, Some(&key(Some(vec![ScopeRef::pool("*")])))),
+            super::super::members_of(&engine, Some(&key(Some(vec![ScopeRef::set("*")])))),
             ["fast", "slow", "alpha", "beta"],
             "the `*` pool grant lists every pool and model"
         );

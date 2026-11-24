@@ -156,18 +156,18 @@ impl Request {
 pub fn canonical_ledger(row: &mut UsageLedger) -> Result<(), &'static str> {
     row.normalize_scale6()
         .map_err(|_| "usage correction count scale or range is invalid")?;
-    row.models.sort_by(|a, b| a.model.cmp(&b.model));
+    row.lanes.sort_by(|a, b| a.lane.cmp(&b.lane));
     if row
-        .models
+        .lanes
         .windows(2)
-        .any(|pair| pair[0].model == pair[1].model)
+        .any(|pair| pair[0].lane == pair[1].lane)
     {
         return Err("duplicate usage correction lane identity");
     }
-    for lane in &mut row.models {
+    for lane in &mut row.lanes {
         lane.usage_units.retain(|_, count| *count != 0);
     }
-    row.models.retain(|lane| !lane.usage_units.is_empty());
+    row.lanes.retain(|lane| !lane.usage_units.is_empty());
     validate_ledger(row)
 }
 
@@ -176,15 +176,15 @@ fn validate_ledger(row: &UsageLedger) -> Result<(), &'static str> {
     checked
         .normalize_scale6()
         .map_err(|_| "usage correction count scale or range is invalid")?;
-    if row.models.iter().any(|lane| {
+    if row.lanes.iter().any(|lane| {
         lane.usage_units.is_empty() || lane.usage_units.values().any(|count| *count == 0)
     }) {
         return Err("usage correction lanes must contain nonzero counters");
     }
     if row
-        .models
+        .lanes
         .windows(2)
-        .any(|pair| pair[0].model >= pair[1].model)
+        .any(|pair| pair[0].lane >= pair[1].lane)
     {
         return Err("usage correction lanes must be distinct and ordered");
     }
@@ -204,7 +204,7 @@ fn metering_identity(
 ) {
     (
         &row.key_id,
-        &row.model,
+        &row.lane,
         &row.provider,
         &row.key_group_at_use,
         &row.pricing_version,
@@ -245,9 +245,9 @@ mod exact_count_validation_tests {
         let ledger = UsageLedger {
             requests: u64::MAX,
             billable_requests: u64::MAX,
-            models: vec![LaneTokens {
+            lanes: vec![LaneTokens {
                 scale,
-                model: "model".into(),
+                lane: "lane".into(),
                 usage_units: BTreeMap::from([("audio_seconds".into(), quantity)]),
             }],
         };
@@ -260,7 +260,7 @@ mod exact_count_validation_tests {
                 pricing: None,
                 scale,
                 key_id: "key".into(),
-                model: "model".into(),
+                lane: "lane".into(),
                 provider: "provider".into(),
                 tokens_input: quantity,
                 tokens_output: 0,
@@ -295,7 +295,7 @@ mod exact_count_validation_tests {
             let decoded = Request::decode(&bytes).unwrap();
             assert_eq!(decoded, original);
             assert_eq!(decoded.fingerprint(), fingerprint);
-            assert_eq!(decoded.usage[0].expected.models[0].scale, scale);
+            assert_eq!(decoded.usage[0].expected.lanes[0].scale, scale);
             assert_eq!(decoded.metering[0].scale, scale);
             if scale == 0 {
                 assert!(!String::from_utf8(bytes).unwrap().contains("\"scale\""));
@@ -316,8 +316,8 @@ mod exact_count_validation_tests {
                         } else {
                             &mut change.replacement
                         };
-                        ledger.models[0].scale = scale;
-                        ledger.models[0]
+                        ledger.lanes[0].scale = scale;
+                        ledger.lanes[0]
                             .usage_units
                             .insert("audio_seconds".into(), quantity);
                     }

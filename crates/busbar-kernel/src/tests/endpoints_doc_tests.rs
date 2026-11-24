@@ -21,7 +21,7 @@ fn an_explicit_empty_scope_list_sees_no_pool() {
         !crate::governance::set_allowed(&key, "any-pool"),
         "an omitted list is no scopes either (deny by default)"
     );
-    key.allowed_scopes = Some(vec![busbar_contract::records::ScopeRef::pool("*")]);
+    key.allowed_scopes = Some(vec![busbar_contract::records::ScopeRef::set("*")]);
     assert!(
         crate::governance::set_allowed(&key, "any-pool"),
         "only `[\"*\"]` is every pool"

@@ -747,7 +747,7 @@ fn pooled(metric: LimitMetric, amount: u64, per: LimitWindow, pool: &str) -> Lim
         metric,
         amount,
         per: Some(per),
-        scope: Some(ScopeRef::pool(pool)),
+        scope: Some(ScopeRef::set(pool)),
         on_exhaust: None,
         downgrade_to: None,
         on_exhaustion: None,
@@ -903,7 +903,7 @@ async fn budget_block_carries_downgrade_target() {
     let g = gov().await;
     let mut teach = pooled(LimitMetric::Budget, 25, LimitWindow::Day, "frontier");
     teach.on_exhaust = Some(crate::config::groups::OnExhaust::Downgrade);
-    teach.downgrade_to = Some(ScopeRef::pool("value"));
+    teach.downgrade_to = Some(ScopeRef::set("value"));
     let cm = model_with_card(&[("team", group_cfg(None, true, vec![teach]))], 10, &[]);
     let k = key("vk_dg", Some("team"));
     let now = 1_700_000_000;
@@ -924,7 +924,7 @@ async fn budget_block_carries_downgrade_target() {
     let g2 = gov().await;
     let mut tight = pooled(LimitMetric::Budget, 25, LimitWindow::Day, "frontier");
     tight.on_exhaust = Some(crate::config::groups::OnExhaust::Downgrade);
-    tight.downgrade_to = Some(ScopeRef::pool("value"));
+    tight.downgrade_to = Some(ScopeRef::set("value"));
     let loose = pooled(LimitMetric::Budget, 100, LimitWindow::Day, "frontier");
     let cm2 = model_with_card(
         &[("team", group_cfg(None, true, vec![loose, tight]))],
@@ -1207,7 +1207,7 @@ async fn metered(g: &GovState, key_id: &str, model: &str, n: u64, now: u64) {
             scale: 0,
             key_id: key_id.to_string(),
             bucket: crate::governance::metering_bucket(now),
-            model: model.to_string(),
+            lane: model.to_string(),
             provider: String::new(),
             tokens_input: i128::from(n),
             tokens_output: 0,
@@ -1600,7 +1600,7 @@ async fn minute_row(store: &CoreStore, bucket: &str, at: u64) -> (u64, u64, u64,
         .get_usage(bucket, crate::governance::budget_window("minute", at))
         .await
         .expect("the store reads");
-    let m = row.models.iter().find(|m| m.model == "m");
+    let m = row.lanes.iter().find(|m| m.lane == "m");
     let unit = |u: &str| {
         m.map(|m| {
             Count::from_stored(m.usage_units.get(u).copied().unwrap_or(0), m.scale)

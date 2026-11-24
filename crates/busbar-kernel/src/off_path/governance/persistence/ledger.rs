@@ -117,7 +117,7 @@ fn meter_address(bucket: u64, row: &MeteringRow) -> Result<Address> {
         &METERING.0,
         &bucket_bytes,
         row.key_id.as_bytes(),
-        row.model.as_bytes(),
+        row.lane.as_bytes(),
         row.provider.as_bytes(),
         &priced_bytes,
         row.key_group_at_use.as_bytes(),
@@ -249,11 +249,11 @@ pub fn migration_usage(
     let build = || -> Result<_> {
         let mut row = row.clone();
         row.normalize_scale6()?;
-        row.models.sort_by(|a, b| a.model.cmp(&b.model));
+        row.lanes.sort_by(|a, b| a.lane.cmp(&b.lane));
         if row
-            .models
+            .lanes
             .windows(2)
-            .any(|pair| pair[0].model == pair[1].model)
+            .any(|pair| pair[0].lane == pair[1].lane)
         {
             return Err(invalid("duplicate imported usage member identity"));
         }
@@ -295,7 +295,7 @@ fn empty_meter(d: &MeteringDelta) -> MeteringRow {
         pricing: d.pricing.as_ref().map(|pricing| pricing.zeroed()),
         scale: busbar_contract::COUNT_SCALE,
         key_id: d.key_id.clone(),
-        model: d.model.clone(),
+        lane: d.lane.clone(),
         provider: d.provider.clone(),
         tokens_input: 0,
         tokens_output: 0,
@@ -339,11 +339,11 @@ const fn only(names: &'static [&'static str]) -> Level<'static> {
         required: None,
     }
 }
-const USAGE_MEMBER: Level<'static> = only(&["scale", "model", "usage_units"]);
+const USAGE_MEMBER: Level<'static> = only(&["scale", "lane", "usage_units"]);
 impl Canonical for UsageLedger {
     const SHAPE: Level<'static> = Level {
-        allowed: Allowed::List(&["requests", "billable_requests", "models"]),
-        required: Some(("models", Member::Array(&USAGE_MEMBER))),
+        allowed: Allowed::List(&["requests", "billable_requests", "lanes"]),
+        required: Some(("lanes", Member::Array(&USAGE_MEMBER))),
     };
 }
 impl Canonical for MeteringRow {
@@ -370,7 +370,7 @@ impl Canonical for MeteringRow {
     const SHAPE: Level<'static> = only(&[
         "scale",
         "key_id",
-        "model",
+        "lane",
         "provider",
         "tokens_input",
         "tokens_output",
@@ -859,7 +859,7 @@ impl Ledger<'_> {
         result.sort_by(|a, b| {
             (
                 &a.key_id,
-                &a.model,
+                &a.lane,
                 &a.provider,
                 a.priced_from_ms,
                 &a.key_group_at_use,
@@ -868,7 +868,7 @@ impl Ledger<'_> {
             )
                 .cmp(&(
                     &b.key_id,
-                    &b.model,
+                    &b.lane,
                     &b.provider,
                     b.priced_from_ms,
                     &b.key_group_at_use,
