@@ -16,8 +16,8 @@
 //! a reference's own text never counts.
 //!
 //! A secret reference the operator wrote (at a secret or reference position, or anywhere a converting bind took
-//! one) counts by its RESOLVED value, read the same way, its host only in canonical form (ruling option a). It is resolved only when the plain
-//! strings leave an endpoint unnamed, through the `RefSource` the bind resolves plugin settings with
+//! one) counts by its RESOLVED value, read the same way, its host only in canonical form (ruling option a). It is
+//! resolved only when the plain strings leave an endpoint unnamed, through the `RefSource` the bind resolves plugin settings with
 //! ([`Registry::judge_operator_reach`]); the value lives only in wiped custody (`SecureVec`, the host in a
 //! `SecureString`) for the comparison and is never kept, logged or written into any text. A reference that does
 //! not resolve refuses with the binder's unresolvable-reference words. The refusal never names the host.
