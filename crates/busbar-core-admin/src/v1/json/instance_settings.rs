@@ -243,7 +243,7 @@ pub(super) async fn put(
     }
 }
 
-pub(super) fn request_schema() -> Value {
+pub fn request_schema() -> Value {
     json!({
         "type":"object", "additionalProperties":false, "required":["instance_edit"],
         "properties":{"instance_edit":{
@@ -261,40 +261,6 @@ pub(super) fn request_schema() -> Value {
             }
         }},
         "description":"Discovered instance settings edit on the existing config transaction. New dispatch requires one strong current config ETag in If-Match and one Idempotency-Key. Omitted settings survive; set replaces complete top-level values; null is a value; remove is explicit. Requires current image/schema/source identity. The actual authoring parser, secret policy, source binding, typed overlay precedence and runtime validation remain authoritative. Store/secret changes can require restart; persisted configuration is not physical activation. Exact method/path/query/body replay retains the original outcome; an error receipt is not proof of no effect."
-    })
-}
-
-#[cfg(feature = "openapi-schema")]
-pub(super) fn management_schema() -> Value {
-    json!({"type":"object",
-        "required":["available","reason","plugin_schema_scope"],
-        "properties":{
-            "available":{"type":"boolean"},
-            "reason":{"enum":[null,"source_mapping_unavailable","no_disk_base",
-                "source_binding_unavailable","config_locked","schema_unavailable","image_unavailable"]},
-            "plugin_schema_scope":{"const":"lifecycle_settings"}
-        },
-        "description":"Availability describes a source mapping, not permission or guaranteed writability. Lifecycle schema is not the complete raw authoring grammar; source/precedence is revalidated at commit."
-    })
-}
-
-#[cfg(feature = "openapi-schema")]
-pub(super) fn action_schema() -> Value {
-    json!({"type":"object",
-        "required":["id","method","href","operation_id","verb","required_scope","effect",
-            "request_mode","etag","target_revision","source","semantics","input_schema","output_schema_ref"],
-        "properties":{
-            "id":{"const":"settings"},"method":{"const":"PUT"},
-            "href":{"const":"/api/v1/admin/config/settings"},
-            "operation_id":{"const":"PutConfigSettings"},"verb":{"const":"put_config_settings"},
-            "required_scope":{"const":"full"},"effect":{"const":"mutation"},
-            "request_mode":{"const":"instance_edit"},"etag":{"type":"string"},
-            "target_revision":{"type":"string","pattern":"^[0-9a-f]{64}$"},
-            "source":{"type":"object","required":["document","pointer","authority"],
-                "properties":{"document":{"const":"config"},"pointer":{"type":"string"},"authority":{"const":"kind_root"}}},
-            "semantics":{"const":"explicit_top_level_set_remove"},"input_schema":{"type":"object"},
-            "output_schema_ref":{"const":"#/components/schemas/ConfigDocumentMutationView"}
-        }
     })
 }
 
@@ -369,7 +335,7 @@ mod tests {
     #[cfg(feature = "openapi-schema")]
     #[test]
     fn instance_contract_matches_compiled_operation_and_closed_request_schema() {
-        let doc = super::super::openapi_doc();
+        let doc = busbar_openapi_gen::openapi_doc();
         let op = &doc["paths"]["/api/v1/admin/config/settings"]["put"];
         assert_eq!(op["operationId"], "PutConfigSettings");
         assert_eq!(op["x-busbar-verb"], "put_config_settings");
@@ -390,10 +356,10 @@ mod tests {
         // The generator's response post-pass marks every unmarked response enum extensible
         // (52583cf032, #308) and serves it open (CONSOLE-API-GAPS #3): the served `reason` is the
         // source schema plus that mark, as an open string listing its known values.
-        let mut management = management_schema();
+        let mut management = busbar_openapi_gen::management_schema();
         management["properties"]["reason"]["x-busbar-extensible-enum"] = json!(true);
         if let Some(reason) = management["properties"]["reason"].as_object_mut() {
-            super::super::evolution::open(reason);
+            busbar_openapi_gen::open_extensible_enum(reason);
         }
         assert_eq!(
             doc["components"]["schemas"]["Describe"]["properties"]["management"],
@@ -401,7 +367,7 @@ mod tests {
         );
         assert_eq!(
             doc["components"]["schemas"]["Describe"]["properties"]["actions"]["items"],
-            action_schema()
+            busbar_openapi_gen::action_schema()
         );
     }
 }

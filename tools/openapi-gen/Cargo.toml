@@ -1,0 +1,28 @@
+[package]
+name = "busbar-openapi-gen"
+version = "1.6.0"
+publish = false            # internal workspace tool; never goes to crates.io
+edition = "2021"
+rust-version = "1.97"
+description = "The admin API OpenAPI generator (build-time tool): `busbar_openapi_gen::openapi_doc()` builds the document the distribution commits as dist/default/openapi.json. The product crates carry no generator, only the schemars derives behind their `openapi-schema` feature."
+license = "Apache-2.0"
+
+[lib]
+name = "busbar_openapi_gen"
+path = "src/lib.rs"
+
+[dependencies]
+busbar-contract = { path = "../../crates/busbar-contract", features = ["axum"] }
+busbar-core-admin = { path = "../../crates/busbar-core-admin", default-features = false, features = ["openapi-schema"] }
+busbar-kernel = { path = "../../crates/busbar-kernel", default-features = false, features = ["openapi-schema"] }
+axum = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+jsonschema = { workspace = true }
+
+[dev-dependencies]
+busbar-kernel = { path = "../../crates/busbar-kernel", default-features = false, features = ["openapi-schema", "test-support"] }
+
+[lints]
+workspace = true

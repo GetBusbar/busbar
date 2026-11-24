@@ -26,9 +26,6 @@ pub(crate) use busbar_kernel::audit_ring as audit;
 use busbar_kernel::plane_driver::port_admin;
 use busbar_kernel::state::AppHandle;
 
-#[cfg(feature = "openapi-schema")]
-pub(crate) const RESPONSES_KEY: &str = concat!("respon", "ses");
-
 pub(crate) struct JsonV1;
 
 /// The surface's routes the verb table does not name, relative to the surface prefix. With the
@@ -319,7 +316,7 @@ pub use busbar_kernel::api::ap;
 
 pub(crate) use busbar_kernel::config::transaction::{config_transaction, Outcome};
 
-pub(crate) mod named_map;
+pub mod named_map;
 
 async fn plane_serve_or_not_found(
     State(handle): State<Arc<AppHandle>>,
@@ -725,7 +722,7 @@ fn stale_if_match(expected: Option<u64>, current: u64) -> Option<AdminError> {
     }
 }
 
-fn with_config_etag(mut resp: Response, version: u64) -> Response {
+pub fn with_config_etag(mut resp: Response, version: u64) -> Response {
     if let Ok(v) = axum::http::HeaderValue::from_str(&format!("\"{version}\"")) {
         resp.headers_mut().insert(axum::http::header::ETAG, v);
     }
@@ -733,32 +730,26 @@ fn with_config_etag(mut resp: Response, version: u64) -> Response {
 }
 
 mod config_document;
-#[cfg(feature = "openapi-schema")]
-mod config_forms;
 mod config_tree;
-#[cfg(feature = "openapi-schema")]
-mod contract_metadata;
 pub mod cursor;
-#[cfg(feature = "openapi-schema")]
-mod evolution;
 pub(crate) mod generation;
 mod hook_attachments;
-mod instance_settings;
-pub(crate) mod kinds;
+pub mod instance_settings;
+pub mod kinds;
 pub mod live;
 pub mod trust_inventory;
 mod views;
 pub(crate) use hook_attachments::attachments_of;
 mod handlers;
 pub(crate) mod metrics;
-#[cfg(feature = "openapi-schema")]
-mod replay_metadata;
 mod settings_edit;
-mod whoami;
+pub mod whoami;
 pub(crate) use handlers::*;
+pub use handlers::{
+    FlushCacheReq, InspectPluginReq, InstallPluginReq, PluginRollbackReq, PutAuthBody, RestartReq,
+    RollbackReq,
+};
 pub(crate) use whoami::who_of as whoami_of;
-
-mod kernel_verbs;
 
 #[must_use]
 pub fn openapi_document() -> String {

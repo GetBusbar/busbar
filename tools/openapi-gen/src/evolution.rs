@@ -50,7 +50,7 @@ pub(super) fn mark_response_enums(doc: &mut Value) {
             for method in OPERATIONS {
                 let Some(responses) = item
                     .get_mut(method)
-                    .and_then(|op| op.get_mut(super::RESPONSES_KEY))
+                    .and_then(|op| op.get_mut(crate::RESPONSES_KEY))
                     .and_then(Value::as_object_mut)
                 else {
                     continue;
@@ -91,7 +91,7 @@ fn response_components(doc: &Value) -> BTreeSet<String> {
         for item in paths.values() {
             for method in OPERATIONS {
                 if let Some(responses) =
-                    item.get(method).and_then(|op| op.get(super::RESPONSES_KEY))
+                    item.get(method).and_then(|op| op.get(crate::RESPONSES_KEY))
                 {
                     refs(responses, &mut todo);
                 }
@@ -201,7 +201,7 @@ pub(super) fn open_extensible_enums(doc: &mut Value) {
 /// move to `x-busbar-known-values`, and `type` names the types they have (`null` is a type, never
 /// a known value). A client generated from the document keeps a value it does not know instead of
 /// refusing the whole body; a closed enum stays an `enum`.
-pub(super) fn open(schema: &mut Map<String, Value>) {
+pub fn open(schema: &mut Map<String, Value>) {
     let mut values: Vec<Value> = match schema.remove("enum") {
         Some(Value::Array(listed)) => listed,
         _ => Vec::new(),

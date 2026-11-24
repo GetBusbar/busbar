@@ -135,7 +135,7 @@ fn whoami_matches_gate() {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn openapi_every_op_has_verb() {
-    let doc = crate::v1::json::openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let paths = doc["paths"].as_object().expect("paths");
     for (path, methods) in paths {
         for (method, op) in methods.as_object().expect("methods") {

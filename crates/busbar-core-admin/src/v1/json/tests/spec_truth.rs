@@ -19,7 +19,7 @@ const PLANE_GRANT_PATTERN: &str = "^allowed_[a-z][a-z0-9_]*$";
 /// default distribution installs and serves. Core-admin's own test binary installs none, so its
 /// served document is the kind-level one.
 fn doc() -> Value {
-    let text = super::openapi_doc().to_string();
+    let text = busbar_openapi_gen::openapi_doc().to_string();
     facade::parse_value(text.as_bytes()).expect("the generated document parses")
 }
 

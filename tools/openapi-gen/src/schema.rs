@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::v1::contract::HookView;
+use busbar_core_admin::v1::contract::HookView;
 
 /// Virtual-key metadata: the `key_meta()` shape returned by `GET /keys/{id}`, `PATCH /keys/{id}`,
 /// and as each item of `GET /keys`. Never the secret or its hash. 1.5.0: keys are PURE AUTH, no
@@ -260,7 +260,7 @@ pub struct KeyMeteringView {
     pub spend_cents: i64,
     /// The key's count of each sum a plane declares, in the unit list's order, under the name the
     /// plane declares it.
-    pub units: Vec<crate::v1::contract::UnitCountView>,
+    pub units: Vec<busbar_core_admin::v1::contract::UnitCountView>,
     pub requests: u64,
     pub rate_headroom: Option<f64>,
 }
@@ -400,7 +400,7 @@ pub struct ConfigSettingsView {
     /// This field NAME is frozen wire and is the response ENVELOPE member, not a plugin settings
     /// bag; the redaction applies to the bags nested INSIDE it.
     #[schemars(with = "serde_json::Value")]
-    pub settings: crate::v1::service::RedactedRootSettings,
+    pub settings: busbar_core_admin::v1::service::RedactedRootSettings,
     /// Fields that were stored durably but are RESTART-TO-APPLY: a socket rebind, a TLS acceptor
     /// build and a store open all happen once at process start, so a `POST /config/reload` does NOT
     /// make them live; `POST /restart` (or a supervisor restart) does. Empty when the PUT touched
@@ -439,7 +439,7 @@ pub struct HookSchemaView {
 pub struct PluginSchemaView {
     /// Ownership metadata; lifecycle settings schemas do not replace authored input grammar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub configuration: Option<crate::v1::contract::PluginConfiguration>,
+    pub configuration: Option<busbar_core_admin::v1::contract::PluginConfiguration>,
     pub name: String,
     /// The plugin's semantic version from its manifest. Present on `POST /plugins/inspect` (which
     /// previews an on-disk candidate's manifest) and installed_archive schema reads; absent on
@@ -457,7 +457,7 @@ pub struct PluginSchemaView {
     /// authoring/packaging bug, not "this plugin simply has none."
     pub schema_error: Option<String>,
     /// The signed image trust object; presence is distinct from verified signer evidence.
-    pub trust: crate::v1::contract::PluginTrustView,
+    pub trust: busbar_core_admin::v1::contract::PluginTrustView,
     /// `"statement"` for a linked registry entry, `"manifest"` for a dropped-in registry entry
     /// or manifest inspection, and `"installed_archive"` for an explicit archive lookup
     /// bound to the returned archive_sha256. A configured hook uses its module’s registry entry.
@@ -596,6 +596,6 @@ pub struct AuditPageView {
 /// `GET /config/versions`: the cursor-paginated version-history envelope (`{items, next_cursor}`).
 #[derive(Serialize, JsonSchema)]
 pub struct ConfigVersionPageView {
-    pub items: Vec<crate::versions::ConfigVersion>,
+    pub items: Vec<busbar_core_admin::versions::ConfigVersion>,
     pub next_cursor: Option<String>,
 }

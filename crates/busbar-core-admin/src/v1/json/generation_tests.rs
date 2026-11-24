@@ -10,7 +10,7 @@ use busbar_contract::json::JsonValueTrait as _;
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn settings_openapi_declares_the_actual_instance_edit_idempotency_header() {
-    let doc = crate::v1::json::openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let operation = &doc["paths"]["/api/v1/admin/config/settings"]["put"];
     let headers: Vec<_> = operation["parameters"]
         .as_array()
@@ -238,7 +238,7 @@ fn operation_reply(looked: Looked) -> busbar_contract::json::Value {
 /// default distribution installs and serves (this test binary installs none).
 #[cfg(feature = "openapi-schema")]
 fn served_document() -> busbar_contract::json::Value {
-    let text = crate::v1::json::openapi_doc().to_string();
+    let text = busbar_openapi_gen::openapi_doc().to_string();
     busbar_contract::json::parse_value(text.as_bytes()).unwrap()
 }
 

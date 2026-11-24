@@ -268,7 +268,7 @@ fn admin_error_of(kind: crate::v1::contract::taxonomy::ErrKind) -> AdminError {
 #[cfg(feature = "openapi-schema")]
 fn declared_rows() -> Vec<(String, String, crate::v1::contract::taxonomy::DocErr)> {
     use crate::v1::contract::taxonomy::{declared_errors, MethodTag};
-    let doc = crate::v1::json::handlers::openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let prefix = crate::v1::contract::ADMIN_PREFIX;
     let mut rows = Vec::new();
     for (path, methods) in doc["paths"].as_object().expect("paths") {
@@ -308,7 +308,7 @@ async fn every_error_has_reason_and_request_id() {
 
 #[cfg(feature = "openapi-schema")]
 fn reasons_table() -> serde_json::Map<String, serde_json::Value> {
-    let doc = crate::v1::json::handlers::openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     doc["components"]["x-busbar-reasons"]
         .as_object()
         .expect("components.x-busbar-reasons is generated")
@@ -356,7 +356,7 @@ fn reason_table_is_closed() {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn plugin_refusal_map_total() {
-    let doc = crate::v1::json::handlers::openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let list: Vec<&str> = doc["components"]["x-busbar-plugin-refusals"]
         .as_array()
         .expect("components.x-busbar-plugin-refusals is generated")
@@ -447,7 +447,7 @@ async fn forbidden_names_the_scope_it_needed() {
 #[test]
 fn unit_reasons_cover_failures() {
     use busbar_contract::caps::ReasonCode;
-    let doc = crate::v1::json::handlers::openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let table = doc["components"]["x-busbar-unit-reasons"]
         .as_object()
         .expect("components.x-busbar-unit-reasons is generated");

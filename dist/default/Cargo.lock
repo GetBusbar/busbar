@@ -565,6 +565,7 @@ dependencies = [
  "busbar-kernel-ledger",
  "busbar-kernel-wal",
  "busbar-migrate",
+ "busbar-openapi-gen",
  "busbar-plane-agents",
  "busbar-plane-decisions",
  "busbar-plane-models",
@@ -779,6 +780,20 @@ dependencies = [
  "busbar-kernel-ledger",
  "serde",
  "zeroize",
+]
+
+[[package]]
+name = "busbar-openapi-gen"
+version = "1.6.0"
+dependencies = [
+ "axum",
+ "busbar-contract",
+ "busbar-core-admin",
+ "busbar-kernel",
+ "jsonschema",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

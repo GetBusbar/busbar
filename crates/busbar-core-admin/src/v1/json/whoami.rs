@@ -56,7 +56,7 @@ pub(crate) struct WhoamiRates {
 /// `GET /whoami`.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub(crate) struct WhoamiView {
+pub struct WhoamiView {
     /// The caller's principal id (`key:<id>` for a key).
     principal: String,
     credential: WhoamiCredential,
