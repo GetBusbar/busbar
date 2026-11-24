@@ -12,6 +12,10 @@ use std::borrow::Cow;
 /// existing `Request|Route|Attempt|Completion` variant names unchanged, see
 /// `crate::hooks`/`busbar::config::HookStage`'s own doc comment).
 ///
+/// 1.6.0 renamed `requested_model` and `response_tokens_out` and removed `request_tool_count` (a plane states a
+/// count of its own declared definitions as its own projection field); every later bit moved down by one. The
+/// 1.5.5 to 1.6.0 table is `docs/migration-1.6.md`.
+///
 /// Append-only: adding a variant is a strictly additive change to every consumer — an old wire
 /// payload that never named the new entry is unaffected, and a hook binary that doesn't reference
 /// it needs no recompile. `#[non_exhaustive]` so no downstream `match` can be exhaustive over this
@@ -26,19 +30,17 @@ use std::borrow::Cow;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Signal {
-    /// The model the caller asked for. Catalog form of the RESERVED `RoutingRequest::requested_model`
+    /// The member the caller asked for. Catalog form of the RESERVED `RoutingRequest::requested_model`
     /// core field — still projected as a core field today (this design does not migrate any
     /// existing core field, see the module doc); listed here so a future outcome/log consumer can
     /// declare it without a struct change.
-    RequestedModel,
+    RequestedMember,
     /// Total prompt chars (system + every turn). Catalog form of `RoutingRequest::total_chars` —
     /// still a CORE field today; listed for completeness (a consumer that gets the request
     /// projection some OTHER way, e.g. the request-log preset, can still ask for it by name).
     RequestTotalChars,
     /// Conversation-turn count. Catalog form of `RoutingRequest::message_count` (still CORE today).
     RequestMessageCount,
-    /// Function-definition count. Catalog form of the RESERVED `RoutingRequest` function-count core field.
-    RequestToolCount,
     /// System-prompt-only chars. Catalog form of the RESERVED `RoutingRequest::system_chars` field.
     RequestSystemChars,
 
@@ -71,7 +73,7 @@ pub enum Signal {
     /// stage tap. Present when the tap has read a usage by the time that stage fires (every
     /// buffered answer); absent on a stream still flowing at head time and on a transfer that
     /// reported no usage.
-    ResponseTokensOut,
+    ResponseUnitsOut,
     /// The plane's routing-cost recipe and this candidate's prices. Repeated scalar entries
     /// form the typed stream described by [`route_cost`], over the existing signal array.
     CandidateRouteCost,
@@ -83,16 +85,15 @@ pub enum Signal {
 impl Signal {
     /// Every catalog entry, in wire-id order. New entries append; existing positions are stable.
     pub const ALL: &'static [Signal] = &[
-        Signal::RequestedModel,
+        Signal::RequestedMember,
         Signal::RequestTotalChars,
         Signal::RequestMessageCount,
-        Signal::RequestToolCount,
         Signal::RequestSystemChars,
         Signal::CandidateBreakerState,
         Signal::CandidateErrorRate,
         Signal::CandidateLatencyP95Ms,
         Signal::RoutingPolicy,
-        Signal::ResponseTokensOut,
+        Signal::ResponseUnitsOut,
         Signal::CandidateRouteCost,
         Signal::RequestTextComplete,
     ];
@@ -100,16 +101,15 @@ impl Signal {
     /// The stable wire/config key for this signal — snake_case, matching the `#[serde(rename_all =
     pub fn name(self) -> &'static str {
         match self {
-            Signal::RequestedModel => "requested_model",
+            Signal::RequestedMember => "requested_member",
             Signal::RequestTotalChars => "request_total_chars",
             Signal::RequestMessageCount => "request_message_count",
-            Signal::RequestToolCount => "request_tool_count",
             Signal::RequestSystemChars => "request_system_chars",
             Signal::CandidateBreakerState => "candidate_breaker_state",
             Signal::CandidateErrorRate => "candidate_error_rate",
             Signal::CandidateLatencyP95Ms => "candidate_latency_p95_ms",
             Signal::RoutingPolicy => "routing_policy",
-            Signal::ResponseTokensOut => "response_tokens_out",
+            Signal::ResponseUnitsOut => "response_units_out",
             Signal::CandidateRouteCost => "candidate_route_cost",
             Signal::RequestTextComplete => "request_text_complete",
         }
@@ -127,11 +127,11 @@ impl Signal {
     /// `signals:` asks for. The entry keeps its name and its bit (the catalog is append-only), so
     /// an old config that names it still parses; config load then drops it ([`configured`]).
     ///
-    /// Only `response_tokens_out` (a plane's usage, not core vocabulary). `candidate_error_rate`
+    /// Only `response_units_out` (a plane's usage, not core vocabulary). `candidate_error_rate`
     /// is core's own breaker fact about a member, names no plane, and is a live signal (owner
     /// decision UD-07).
     pub fn retired(self) -> bool {
-        matches!(self, Signal::ResponseTokensOut)
+        matches!(self, Signal::ResponseUnitsOut)
     }
 }
 

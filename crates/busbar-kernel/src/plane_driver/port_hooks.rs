@@ -199,7 +199,6 @@ impl Projection {
         for stale in [
             PJ_TOTAL_CHARS,
             PJ_MESSAGE_COUNT,
-            PJ_TOOL_COUNT,
             PJ_SYSTEM_CHARS,
             PJ_TEXT_COMPLETE,
         ] {
