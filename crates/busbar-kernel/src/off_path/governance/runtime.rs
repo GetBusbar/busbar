@@ -309,9 +309,7 @@ impl SegmentedUsage {
             let current = match segment {
                 UsageSegment::Requests => plain.requests,
                 UsageSegment::Fee(_) => plain.billable_requests,
-                UsageSegment::Unit {
-                    lane: lane, unit, ..
-                } => plain
+                UsageSegment::Unit { lane, unit, .. } => plain
                     .lanes
                     .iter()
                     .find(|row| row.lane == *lane)
