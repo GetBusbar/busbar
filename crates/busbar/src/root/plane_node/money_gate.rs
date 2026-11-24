@@ -7,7 +7,7 @@
 //! recorded. Every native open of a billable unit calls [`Node::money_gate`] once, before money is
 //! admitted and before any upstream call: the native data commit, a port_mount unit, a nested child.
 //! Every cause of a refusal lives in the journal (`State::refusal`), read here through its one
-//! lock-free flag.
+//! lock-free flag. The gate reads no clock: it judges at the request's one admitted reading.
 
 use super::Node;
 use busbar_contract::caps::ReasonCode;
@@ -30,8 +30,6 @@ impl Node {
     /// the gate reads no clock of its own (designer 1A, MW REVIEW 15:07 change 3).
     #[inline]
     pub(crate) fn money_gate(&self, now: tokio::time::Instant) -> Result<(), ClientRefusal> {
-        // RED STUB (SW-CLOCK): the reading is taken but not yet used.
-        let _ = now;
         // THE SWITCH (designer 1 point 2): money has its OWN latch (its writer's stall on the
         // watermark, and its bounded outbox), judged with or without a journal.
         // MW's ONE latch, judged AT THE GATE from its atomics (oldest unsaved tail, last committed
@@ -39,7 +37,7 @@ impl Node {
         // running; then its admission, which refuses AND COUNTS every refusal it causes (stalled,
         // or the flusher-set outbox flag). No lock, no shared write, no store call on this path.
         if let Some(latch) = self.tails.latch() {
-            latch.observe(tokio::time::Instant::now());
+            latch.observe(now);
             if !latch.admit() {
                 return Err(self.refuse_money_for(
                     if latch.stalled() {
