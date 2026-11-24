@@ -95,7 +95,7 @@ pub struct Binding {
     pub digest: [u8; 32],
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Birth {
     version: u32,
@@ -157,6 +157,38 @@ impl Birth {
             return Err(startup::Error::Corrupt);
         }
         Ok(value)
+    }
+
+    /// A takeover changes the owner and preserves the progress already recorded. Host
+    /// bindings only accumulate until freeze, the frozen plan stays fixed, completions
+    /// accumulate, and no write follows publication. Both rows have passed `decode`.
+    pub(super) fn permits_successor(
+        &self,
+        next: &Self,
+        registered: impl FnOnce([u8; 16]) -> bool,
+    ) -> bool {
+        if self.published {
+            return self == next;
+        }
+        if self.owner.is_some() && next.owner.is_none() {
+            return false;
+        }
+        // Assigning a different owner requires a fresh writer. Even a retired writer
+        // keeps its registration row, so it cannot acquire ownership again.
+        if self.owner != next.owner && next.owner.is_some_and(registered) {
+            return false;
+        }
+        if self.plan.is_some() && (self.plan != next.plan || self.initialized != next.initialized) {
+            return false;
+        }
+        self.initialized.iter().all(|binding| {
+            next.initialized
+                .binary_search_by(|candidate| candidate.instance.cmp(&binding.instance))
+                .is_ok_and(|i| next.initialized[i] == *binding)
+        }) && self
+            .done
+            .iter()
+            .all(|name| next.done.binary_search(name).is_ok())
     }
 
     /// Planes this record shows done; each adds one READY to a resumed owner's first write.

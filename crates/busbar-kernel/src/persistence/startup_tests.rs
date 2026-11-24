@@ -1763,6 +1763,10 @@ async fn t5_late_progress_makes_the_takeover_lose_and_the_waiter_waits_again() {
             proof.freeze(vec![initial_binding("one", 1)]).await,
             Ok(Progress::Advanced)
         );
+        // The first takeover lost its evaluated conflict reply. Its readback must
+        // recognize that a frozen plan cannot return to the previously unfrozen row.
+        backend.0.lock().unwrap().lose_any = true;
+        assert_eq!(b.advance().await.unwrap(), Progress::Pending);
         assert_eq!(b.advance().await.unwrap(), Progress::Advanced);
         assert!(matches!(b.phase, Phase::Inspect));
         assert_eq!(b.lost, 1);
@@ -1812,6 +1816,33 @@ async fn t6_two_waiters_one_takeover_audited_once() {
         log.contains(&format!("new_writer={}", writer_hex(&writer))),
         "{log}"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_waiters_for_a_retired_owner_resolve_a_lost_conflict_reply() {
+    let backend = Arc::new(Backend::default());
+    let a = admitted(&mut startup(&backend, true)).await;
+    let prior = a.first_start().unwrap();
+    assert_eq!(prior.abandon().await, Ok(first_start::Abandoned::Retired));
+    let retired = writer_row(&backend, prior.owner());
+
+    let mut winner = startup(&backend, false);
+    let mut loser = startup(&backend, false);
+    assert_eq!(winner.advance().await, Ok(Progress::Advanced));
+    assert_eq!(loser.advance().await, Ok(Progress::Advanced));
+    assert_eq!(winner.advance().await, Ok(Progress::Advanced));
+    let owner = birth_of(&backend).owner.unwrap();
+    let rows = writer_rows(&backend);
+
+    backend.0.lock().unwrap().lose_any = true;
+    assert_eq!(loser.advance().await, Ok(Progress::Pending));
+    assert_eq!(loser.advance().await, Ok(Progress::Advanced));
+    assert!(matches!(loser.phase, Phase::Inspect));
+    assert_eq!(loser.lost, 1);
+    assert_eq!(loser.advance().await, Ok(Progress::Pending));
+    assert_eq!(loser.waiting_on().unwrap().owner, owner);
+    assert_eq!(writer_rows(&backend), rows);
+    assert_eq!(writer_row(&backend, prior.owner()), retired);
 }
 
 #[tokio::test(start_paused = true)]
