@@ -198,7 +198,7 @@ async fn an_unknown_plane_write_keeps_its_exact_record_and_never_repeats_the_ups
             cache,
             Some(replay_store),
             super::ReplayScope {
-                verb: busbar_core_admin::KernelVerb::PlaneRecordWrite,
+                verb: busbar_core_admin::verb::KernelVerb::PlaneRecordWrite,
                 actor: "admin",
             },
             request,
@@ -226,7 +226,8 @@ async fn an_unknown_plane_write_keeps_its_exact_record_and_never_repeats_the_ups
         }
     );
     let name =
-        busbar_core_admin::verb_name(busbar_core_admin::KernelVerb::PlaneRecordWrite).unwrap();
+        busbar_core_admin::verb::verb_name(busbar_core_admin::verb::KernelVerb::PlaneRecordWrite)
+            .unwrap();
     let replay_key = ("admin".to_string(), format!("{name}:unknown-record"));
     let kept = match durable::claim_held(&store, &replay_key, request.at()).await {
         Err(Refused::Retained(bytes)) => super::kept_answer(&bytes).expect("readable receipt"),
@@ -677,7 +678,7 @@ fn trust_request(key: &str, body: &[u8]) -> crate::root::units_admin::AdminReque
 #[tokio::test]
 async fn trust_approve_honours_idempotency_key() {
     use busbar_contract::services::Caller;
-    use busbar_core_admin::KernelVerb;
+    use busbar_core_admin::verb::KernelVerb;
     use busbar_kernel::host_services::InstanceFacts;
     use busbar_kernel::trust::book::Ruling;
     use busbar_kernel::trust::reverify::Policy;
@@ -1054,7 +1055,7 @@ async fn wrapped_approve(
     replay_store: &super::ReplayStore,
     ran: &std::sync::atomic::AtomicUsize,
 ) -> AdminAnswer {
-    use busbar_core_admin::KernelVerb;
+    use busbar_core_admin::verb::KernelVerb;
     use busbar_kernel::trust::book::Ruling;
     use std::sync::atomic::{AtomicBool, Ordering};
     let request = trust_request("review-7", br#"{"key":"inst/cp","expected_digest":"d1"}"#);
@@ -1211,7 +1212,7 @@ async fn unknown_trust_write_without_proof_stays_503() {
 async fn a_node_clock_ahead_replays_a_held_answer_and_never_adjusts_again() {
     use crate::root::units_admin::{AdminRequest, TestAdminRequest};
     use busbar_core_admin::idempotency::{durable, IDEMPOTENCY_TTL_SECS};
-    use busbar_core_admin::KernelVerb;
+    use busbar_core_admin::verb::KernelVerb;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const STORE_S: u64 = 1_000_000_000;
