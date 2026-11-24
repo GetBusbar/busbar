@@ -560,10 +560,12 @@ proc-macro2 = { workspace = true }
 syn = { workspace = true }
 busbar-migrate = { path = "../../crates/busbar-migrate", features = ["counted"] }
 # tests/e2e_support/caller.rs: a real WebRTC far end (browser caller, provider peer) on the media stack the
-# webrtc image links, at the same pins and features (the [patch.crates-io] fork rows below; nothing new in the
-# lock). Its DTLS is str0m's own engine (dimpl) with no backend feature: every primitive is busbar_contract::crypto.
+# webrtc image links, at the same pins and features (the [patch.crates-io] fork rows below). Its DTLS is dimpl
+# (the in-tree patch row) behind str0m's own provider values, with no backend feature: every primitive is
+# busbar_contract::crypto. sctp-proto, without `rand`, is named only to point its draws at the same fill.
 str0m = { version = "=0.24.1", default-features = false }
 str0m-proto = { version = "=0.7.0", default-features = false }
+sctp-proto = { version = "=0.10.8", default-features = false }
 dimpl = { version = "=0.7.6", default-features = false }
 
 # The root tests' counting allocator (UNSAFE-MIN §4.4, 4793e7b460). Not tikv-jemalloc-ctl: the distribution

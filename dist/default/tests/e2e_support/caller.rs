@@ -46,12 +46,13 @@ pub fn wait_until(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
     }
 }
 
-/// The media stack's own random draws (ICE credentials, SSRCs) come from the crypto facade, once per
-/// process: the stack is linked without a fallback source.
+/// The media stack's own random draws (ICE credentials, SSRCs, the data channels' SCTP tags and cookies) come
+/// from the crypto facade, once per process: the stack is linked without a fallback source.
 fn install_fill() {
     static FILL: Once = Once::new();
     FILL.call_once(|| {
         let _ = str0m_proto::set_fill(crypto::fill);
+        let _ = sctp_proto::set_fill(crypto::fill);
     });
 }
 

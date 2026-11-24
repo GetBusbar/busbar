@@ -23,7 +23,8 @@ use dimpl::crypto::{
 };
 use dimpl::{CryptoError as DimplError, CryptoOperation};
 use str0m::crypto::dtls::{
-    DtlsCert, DtlsImplError, DtlsInstance, DtlsOutput, DtlsProvider, DtlsVersion, ProtocolVersion,
+    DtlsCert, DtlsImplError, DtlsInstance, DtlsOutput, DtlsProvider, DtlsVersion, KeyingMaterial,
+    ProtocolVersion, SrtpProfile,
 };
 use str0m::crypto::{
     AeadAes128GcmCipher, AeadAes256GcmCipher, Aes128CmSha1_80Cipher, CryptoError, CryptoProvider,
@@ -574,10 +575,15 @@ impl DtlsProvider for Dtls {
                 .build()
                 .map_err(|e| CryptoError::Other(format!("dimpl config: {e}")))?,
         );
+        // str0m owns its provider values; the engine takes its own certificate type.
+        let cert = dimpl::DtlsCertificate {
+            certificate: cert.certificate.clone(),
+            private_key: cert.private_key.clone(),
+        };
         let dtls = match dtls_version {
-            DtlsVersion::Dtls13 => dimpl::Dtls::new_13(config, cert.clone(), now),
-            DtlsVersion::Auto => dimpl::Dtls::new_auto(config, cert.clone(), now),
-            _ => dimpl::Dtls::new_12(config, cert.clone(), now),
+            DtlsVersion::Dtls13 => dimpl::Dtls::new_13(config, cert, now),
+            DtlsVersion::Auto => dimpl::Dtls::new_auto(config, cert, now),
+            _ => dimpl::Dtls::new_12(config, cert, now),
         };
         Ok(Box::new(Endpoint(dtls)))
     }
@@ -591,25 +597,58 @@ impl std::fmt::Debug for Endpoint {
     }
 }
 
+/// The engine's error as str0m's provider error: its two control categories kept, any other the engine's own
+/// (str0m's `dtls-dimpl` adapter, which this build does not turn on).
+fn dtls_error(error: dimpl::Error) -> DtlsImplError {
+    match error {
+        dimpl::Error::HandshakePending => DtlsImplError::HandshakePending,
+        dimpl::Error::ConnectionClosed => DtlsImplError::ConnectionClosed,
+        other => DtlsImplError::Other(Box::new(other)),
+    }
+}
+
+/// The engine's output as str0m's provider output.
+fn dtls_output(output: dimpl::Output<'_>) -> Result<DtlsOutput<'_>, DtlsImplError> {
+    Ok(match output {
+        dimpl::Output::Packet(v) => DtlsOutput::Packet(v),
+        dimpl::Output::BufferTooSmall { needed } => DtlsOutput::BufferTooSmall { needed },
+        dimpl::Output::Timeout(t) => DtlsOutput::Timeout(t),
+        dimpl::Output::Connected => DtlsOutput::Connected,
+        dimpl::Output::PeerCert(v) => DtlsOutput::PeerCert(v),
+        dimpl::Output::KeyingMaterial(material, profile) => {
+            let profile = match profile {
+                dimpl::SrtpProfile::AES128_CM_SHA1_80 => SrtpProfile::AES128_CM_SHA1_80,
+                dimpl::SrtpProfile::AEAD_AES_128_GCM => SrtpProfile::AEAD_AES_128_GCM,
+                dimpl::SrtpProfile::AEAD_AES_256_GCM => SrtpProfile::AEAD_AES_256_GCM,
+                _ => return Err(DtlsImplError::UnsupportedSrtpProfile),
+            };
+            DtlsOutput::KeyingMaterial(KeyingMaterial::new(&material), profile)
+        }
+        dimpl::Output::ApplicationData(v) => DtlsOutput::ApplicationData(v),
+        dimpl::Output::CloseNotify => DtlsOutput::CloseNotify,
+        _ => return Err(DtlsImplError::UnsupportedProviderOutput),
+    })
+}
+
 impl DtlsInstance for Endpoint {
     fn set_active(&mut self, active: bool) {
         self.0.set_active(active);
     }
 
     fn handle_packet(&mut self, packet: &[u8]) -> Result<(), DtlsImplError> {
-        self.0.handle_packet(packet)
+        self.0.handle_packet(packet).map_err(dtls_error)
     }
 
-    fn poll_output<'a>(&mut self, buf: &'a mut [u8]) -> DtlsOutput<'a> {
-        self.0.poll_output(buf)
+    fn poll_output<'a>(&mut self, buf: &'a mut [u8]) -> Result<DtlsOutput<'a>, DtlsImplError> {
+        dtls_output(self.0.poll_output(buf))
     }
 
     fn handle_timeout(&mut self, now: Instant) -> Result<(), DtlsImplError> {
-        self.0.handle_timeout(now)
+        self.0.handle_timeout(now).map_err(dtls_error)
     }
 
     fn send_application_data(&mut self, data: &[u8]) -> Result<(), DtlsImplError> {
-        self.0.send_application_data(data)
+        self.0.send_application_data(data).map_err(dtls_error)
     }
 
     fn is_active(&self) -> bool {
@@ -617,7 +656,9 @@ impl DtlsInstance for Endpoint {
     }
 
     fn protocol_version(&self) -> Option<ProtocolVersion> {
-        self.0.protocol_version()
+        self.0
+            .protocol_version()
+            .map(|version| ProtocolVersion::from_u16(version.as_u16()))
     }
 
     fn is_closing(&self) -> bool {
@@ -629,7 +670,7 @@ impl DtlsInstance for Endpoint {
     }
 
     fn close(&mut self) -> Result<(), DtlsImplError> {
-        self.0.close()
+        self.0.close().map_err(dtls_error)
     }
 }
 
