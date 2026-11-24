@@ -3212,6 +3212,28 @@ The settlement flusher writes finished and running governed units, and the recov
 
 **What to do:** None if it is rare. If it repeats on every flush, the store's per-write limit is below the flusher's batch of 128 items: raise the store's candidate size limit, or expect settlement to take more round trips.
 
+<a id="fleet-cap-bucket-refused"></a>
+### BUSBAR-8032 — A fleet cap bucket is refused for this window (pre-release record or invalid unit list)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `fleet-cap-bucket-refused`
+
+Admissions on this fleet cap bucket are REFUSED until the window ends; the cap is never skipped. Either its stored record was written by a pre-release 1.6.0 build and this release cannot read it (the same pre-release store BUSBAR-9029 describes), or the cap's unit list is invalid: it names a unit twice or names an impossible unit name (Error::UnitList). The refusal is reported once per bucket and window; no spend is dropped and none is charged twice.
+
+**What to do:** For a pre-release record, follow the remedy of BUSBAR-9029: start this release on a fresh store, or start the pre-release build that wrote the store, let it settle its units and stop it gracefully, then start this release. For an invalid unit list, correct the fleet cap's unit list in the configuration (list each unit once, using real unit names) and reload; admissions on the bucket resume when the window ends or the cap is corrected.
+
+<a id="ledger-total-below-zero"></a>
+### BUSBAR-8033 — A ledger total read below zero
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `ledger-total-below-zero`
+
+A ledger total, the frozen base plus every node's signed rows plus the corrections, was read below zero. The reading is treated as zero, and the total is repaired ONCE by a signed correction row (reason "below-zero repair") written on the cold tick. It is reported once per cell and window with the bucket and the deficit (b is the bucket, d the amount below zero).
+
+**What to do:** Nothing to do: the repair is already made. The audit row of the below-zero repair correction records the bucket, the window and the deficit; read it there. If it repeats for the same bucket after a restart, keep the store and the log lines as evidence.
+
 <a id="admin-not-found"></a>
 ### BUSBAR-8101 — The admin resource named in the request does not exist
 
