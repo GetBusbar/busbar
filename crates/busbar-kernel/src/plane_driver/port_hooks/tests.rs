@@ -1242,3 +1242,58 @@ async fn every_hook_call_is_counted_and_timed_and_a_failure_is_named() {
         1
     );
 }
+
+/// What is left of each unit's budgets is lent as `budget.<unit>.remaining`: the least count left
+/// over the chain's states of that unit, a money row stating none. It is lent to a call granted
+/// nothing, and core's statement replaces a field of the same name a plane stated, so a plane
+/// cannot state a hook its own budget.
+#[test]
+fn each_units_least_remaining_budget_is_lent_by_name_and_no_plane_can_state_it() {
+    use busbar_contract::count::Count;
+    use busbar_contract::hooks::BudgetBucketState;
+    let row = |bucket: &str, unit: Option<&str>, remaining: Option<u64>| BudgetBucketState {
+        bucket_id: bucket.into(),
+        budget_group: Some("g".into()),
+        pool: None,
+        spend_micros_at_current_rate: 0,
+        remaining_micros: unit.is_none().then_some(5),
+        window_start: 0,
+        budget_period: "month".into(),
+        unit: unit.map(String::from),
+        used: remaining.map(|_| Count::from(1u64)),
+        remaining: remaining.map(Count::from),
+    };
+    let budget = [
+        row("group:g@month", None, None),
+        row("group:g@month", Some("widget_points"), Some(40)),
+        row("group:g@day", Some("widget_points"), Some(460)),
+        row("group:g@day", Some("gadgets"), Some(3)),
+    ];
+    let mut answer = Answer::default();
+    answer.fields = vec![("budget.widget_points.remaining".into(), "999".into())];
+    let mut projected = Projection::default();
+    projected.absorb(&answer);
+    lend_unit_facts(
+        &mut projected,
+        &crate::plane_driver::usage::UnitEstimates::default(),
+        "",
+        &budget,
+    );
+    assert_eq!(
+        projected.fields,
+        vec![
+            (
+                Box::<str>::from("budget.widget_points.remaining"),
+                Box::<str>::from("40")
+            ),
+            (
+                Box::<str>::from("budget.gadgets.remaining"),
+                Box::<str>::from("3")
+            ),
+        ]
+    );
+    assert!(projected
+        .fields
+        .iter()
+        .all(|(name, _)| view::lends_field(name, false, false)));
+}
