@@ -625,8 +625,10 @@ fn lane_units(lane: &str, fields: &Pairs, legacy: &LegacyPlane) -> Result<Pairs,
         }
         let (rate, _) = exact_rate(source).ok_or_else(|| {
             Refusal::Config(format!(
-                "`{path}` is not a rate the rate card can hold exactly; write it as an exact decimal \
-                 (at most three decimal places), then boot again; nothing was written"
+                "`{path}` is a rate the rate card cannot hold exactly (it holds whole nano-units: at \
+                 most three decimal places of micro-units, so a finer rate is never rounded); write \
+                 it as an exact decimal with at most three decimal places, then boot again; nothing \
+                 was written"
             ))
         })?;
         if priced.iter().any(|(written, _)| written == class) || units.contains_key(class) {
