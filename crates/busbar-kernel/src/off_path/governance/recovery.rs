@@ -91,6 +91,21 @@ pub trait RecoverySink: Send + Sync {
         Ok(selection)
     }
 
+    /// [`Self::adopt_verdict_selection`] whose selection CAS also carries `guards` (RESOLVE-EVIDENCE:
+    /// the receipt and empty ledger cells a not_landed verdict relied on, each expected Absent), so a
+    /// write landing after the verdict's read fails the handover instead of being posted over.
+    /// StoreRecovery, the production sink, commits them. A sink with no Store CAS to carry them (an
+    /// in-memory test sink) adopts as [`Self::adopt_verdict_selection`] does.
+    async fn adopt_verdict_selection_guarded(
+        &self,
+        resolution: &RecoveryResolution,
+        transitions: &[RecoveryEvent],
+        guards: &[busbar_contract::persistence::Predicate],
+    ) -> Result<RecoverySelection, RecoveryError> {
+        let _ = guards;
+        self.adopt_verdict_selection(resolution, transitions).await
+    }
+
     /// Foreign custody is visible without granting this process any write or send authority.
     async fn inspect_foreign(&self) -> Result<Vec<RecoveryInspection>, RecoveryError> {
         Ok(Vec::new())

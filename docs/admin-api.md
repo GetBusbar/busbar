@@ -479,6 +479,81 @@ an operation did not land. The node refuses a stale version, a different immutab
 verdicts and an operation it has no current authority to resolve. Cross-node or old-owner operations
 require explicit fencing; observing them in a list cannot bypass it.
 
+**After a removal the ledger cells are the evidence, never the receipt.** When a settled unit is
+removed, its operations' ledger receipts and recovery heads are deleted together and no tombstone
+is kept. If one of those operations is later selected again, it is listed as `landed_unknown` with
+no receipt, although its usage and metering are already in the ledger. A missing receipt does not
+mean the operation did not land, and `not_landed` would charge it a second time under a new
+operation id. So the node checks the ledger itself before it accepts `not_landed` for a usage or
+metering operation:
+
+- the operation's receipt is present: it applied, and `not_landed` is refused;
+- otherwise `not_landed` is accepted only when one of the ledger cells the operation writes (its
+  usage cell for the bucket and window, or its metering row) holds no row at all. The operation
+  writes all its cells in one step, so an empty cell proves it never applied. Usage rows older
+  than the 31-day horizon are pruned, so an empty cell in such a window is not taken as proof;
+- in every other case `not_landed` is refused with `409 recovery_conflict`. The message says the
+  ledger cells, not the receipt, are the evidence. The attempt is audited as rejected and nothing
+  is posted.
+
+A refused operation stays `landed_unknown`. Read the ledger cells it writes (the key's or group's
+usage for that bucket and window, and the key's metering rows for that day) and compare them with
+the usage every other writer recorded there. If the cells hold its effect, resolve `landed`: that
+settles it and charges nothing more. Cells are totals with no per-operation mark, so this is the
+only way to tell. An operation that really did not land, in a bucket that other usage has already
+filled, can no longer be resolved `not_landed`. Resolving it `landed` leaves that chunk unbilled; it
+never bills it twice. Corrections keep their receipts and are not judged this way.
+
+**Boot adoption applies the same rule, and holds what it cannot decide.** When a node boots and
+finds operations owned by a node whose writer has stopped, it retires that writer permanently and
+takes over its operations. For a usage or metering operation with no recorded verdict, it decides
+exactly as the resolve verb would. If the receipt is present, the operation is settled as landed.
+If the receipt is absent and a ledger cell it writes holds no row, the operation never applied, so
+it is posted once. In every other case, the operation was usually removed with its unit and then
+selected again, and its receipt is gone while its cells already hold its effect. The node does not
+decide and does not post it. The operation stays with its old owner, unresolved, and appears in
+`list` with that `owner_node` and state `intent` or `landed_unknown`. The node also logs one
+error line (`recovery adoption held an operation of a permanently retired writer and did not
+post it`, with the operation id, origin node and origin writer) and increments the counter
+`busbar_recovery_adoption_held_total`. The gauge `busbar_recovery_adoption_held_operations` reads
+how many operations the node holds now. It is set at each boot or recovery replay and goes down as
+soon as an operator resolves one. Alert on the gauge: it stays above zero until the work is done.
+A held operation does not slow boot, block new traffic or hold back this node's journal trimming.
+
+When a not_landed decision posts an operation again, the post commits only if the receipt and
+the empty cell it relied on are still absent at that moment. This holds both for boot adoption and
+for an operator's verdict on an operation another node owns. If a write lands in between (a late
+apply by the old owner, or another node's post), nothing is posted. The operator's verdict fails
+with `409 recovery_conflict`, and boot adoption logs a warning and judges the operation again at
+the next replay.
+
+The alarm means a charge is waiting for an operator. Nothing has been billed twice, and nothing
+more is billed until someone resolves it. The node logs the hold and counts it again at each boot
+or recovery replay until the operation is resolved. Treat any increase as work to do:
+
+1. Find the held operation in `list` by the logged operation id; its `owner_node` is the retired
+   node's.
+2. Confirm that nothing the retired node sent for this operation is still running. Retiring its
+   writer stops its new writes, but not a backend call it had already started. Only then are both
+   quiescence attestations true.
+3. Read the ledger cells the operation writes, as described above. If they hold its effect,
+   resolve `landed`. That adopts the operation under this node, settles it and charges nothing
+   more. `not_landed` is refused with `409 recovery_conflict` for the same reason the node held it.
+
+**The audit row records what may be unbilled.** A `landed` verdict on an operation whose receipt
+is absent and whose cells all hold rows may leave its usage unbilled, because the cells cannot
+show it was ever charged. For that verdict, the `recovery_resolve` audit row carries
+`data.possibly_unbilled`: the `operation_id`, its `kind` (`usage` or `metering`), and its counts
+exactly as the operation states them. For usage that is one entry per cell, with the `bucket`,
+the `window` and the `delta` (requests, billable requests, and units by class per lane). For
+metering it is each metering delta. Busbar records the counts and prices nothing. Finance can
+price them against the rate card that applied at the time and decide whether to bill them by
+hand. Other verdicts leave `data` empty.
+
+The listing shows `can_resolve: false` for every operation another node owns, including held ones.
+Resolving still works: resolving an operation another node owns adopts it, after the two
+quiescence attestations.
+
 Both `sender_quiesced: true` and `backend_quiesced: true` are required explicit operator attestations: all senders for this operation have been retired or disarmed, and all outstanding backend mutations for it have settled. The durable verdict records both attestations and its operator evidence. A node lease or recovery-head change does not cancel an already-running backend write; a disconnect or matching aggregate count does not prove quiescence or whether the operation landed. A local in-flight sender still prevents resolution even when the operator attests quiescence.
 
 A foreign entry includes `owner_node` as 16 lower-case hexadecimal characters, so its sender can be identified without JSON integer rounding. Foreign inspection is read-only. Explicit resolution can adopt its selected custody under the new node only after both quiescence attestations; ordinary replay never adopts another live node's operations. Handover of an already definitive outcome preserves that outcome and its original audit; an opposite verdict is refused. A journal ownership change never proves that a backend call stopped.
