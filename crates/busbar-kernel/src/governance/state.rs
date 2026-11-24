@@ -1384,7 +1384,7 @@ impl GovState {
             let state = busbar_contract::hooks::BudgetBucketState {
                 bucket_id: bucket.bucket_id.to_string(),
                 budget_group: bucket.group_name.map(String::from),
-                pool: bucket.scope.map(|s| s.value.clone()),
+                member_set: bucket.scope.map(|s| s.value.clone()),
                 spend_micros_at_current_rate: spend_micros,
                 remaining_micros,
                 window_start: window,

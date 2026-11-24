@@ -213,7 +213,7 @@ async fn the_money_rows_carry_no_unit_facts_and_serialize_byte_identically() {
     let money = busbar_contract::hooks::BudgetBucketState {
         bucket_id: "k".into(),
         budget_group: None,
-        pool: None,
+        member_set: None,
         spend_micros_at_current_rate: 5,
         remaining_micros: Some(7),
         window_start: 0,
