@@ -1906,7 +1906,7 @@ impl BookPreparation {
         self.phase = BookPhase::Hydrate;
         // B4: the cells come back as the frozen shared base plus every node's signed rows (plus
         // correction rows), summed through one checked total; this node is fresh.
-        let _cold_reads = self
+        let cold_reads = self
             .governance
             .hydrate_node_budgets(&app.cost, node, now)
             .await
@@ -1927,6 +1927,7 @@ impl BookPreparation {
             node_lease: self.node_lease.take(),
             verb_store,
             audit: Some(Arc::clone(&audit)),
+            cold_reads: Some(cold_reads),
         };
         if !book.runtime_journal.is_bound_to(&self.core) {
             return Err("response intent journal belongs to another Store attachment".into());
