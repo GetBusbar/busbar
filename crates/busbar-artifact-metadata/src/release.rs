@@ -38,8 +38,16 @@ const _: () = assert!(
 /// of `[0-9A-Za-z-]`); `package` when unstamped. A stamp of another release panics (in a const: does not compile).
 #[must_use]
 pub const fn release<'a>(package: &'a str, stamp: Option<&'a str>) -> &'a str {
-    let _ = stamp;
-    package
+    match stamp {
+        None => package,
+        Some(stamp) => {
+            assert!(
+                stamps(package, stamp),
+                "BUSBAR_RELEASE_VERSION is not this crate's version or a pre-release of it"
+            );
+            stamp
+        }
+    }
 }
 
 /// Whether `stamp` is `package` or a pre-release of it (no build metadata, no other core).
@@ -94,8 +102,14 @@ pub fn in_range(
     min: EngineVersion,
     max: EngineVersion,
 ) -> bool {
-    let _ = pre_release;
-    min <= engine && engine <= max
+    // A pre-release of `engine` is above every release below it and below `engine` itself: it clears `min` only
+    // when `min` is below `engine`, and stays under `max` whenever `engine` does.
+    let above_min = if pre_release {
+        min < engine
+    } else {
+        min <= engine
+    };
+    above_min && engine <= max
 }
 
 /// Whether `package` (`x.y.z`) is the engine version `engine`.
