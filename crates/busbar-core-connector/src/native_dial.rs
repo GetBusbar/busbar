@@ -1563,9 +1563,7 @@ impl NativeConnection {
         };
         if self.session.is_none() {
             // Bytes before any exchange: nothing asked for them.
-            return if plain.is_empty() && end {
-                Ok(false)
-            } else if plain.is_empty() {
+            return if plain.is_empty() {
                 Ok(false)
             } else {
                 Err(NativeFailure::at(
