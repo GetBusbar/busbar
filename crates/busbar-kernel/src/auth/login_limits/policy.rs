@@ -133,6 +133,16 @@ impl LoginLimitsPolicy {
             .max(1)
     }
 
+    /// THE NODE-WIDE CALLBACK CEILING: the most redirect sign-in callbacks this node takes in one
+    /// minute, whatever their sources and also with the per-source limiter disabled: the same cap
+    /// as [`Self::begin_ceiling_per_minute`] (600 by default), counted apart from the begins so a
+    /// begin flood never refuses an honest callback. Each callback whose cookie decodes reaches the
+    /// single-use claim (a core store call); this bounds a login cookie replayed for its life.
+    #[must_use]
+    pub fn callback_ceiling_per_minute(&self) -> u32 {
+        self.begin_ceiling_per_minute()
+    }
+
     /// The `Retry-After` of EVERY throttled answer for `method`, whichever limiter tripped: its
     /// account window rounded up to whole minutes, within 60..=900. One value per method, so the
     /// answer says neither which limiter tripped nor when anyone else's failures happened.

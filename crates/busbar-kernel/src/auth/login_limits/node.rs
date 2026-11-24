@@ -273,9 +273,9 @@ impl GlobalAlarm {
     }
 }
 
-/// THE NODE-WIDE BEGIN CEILING: redirect sign-in begins admitted in the last minute, whatever
-/// their sources, as one `(second, begins)` entry per second with a begin (at most 60 live) and
-/// their running total.
+/// A NODE-WIDE CEILING: redirect sign-in begins (or, the guard's second one, callbacks) admitted
+/// in the last minute, whatever their sources, as one `(second, admitted)` entry per second with
+/// one (at most 60 live) and their running total.
 #[derive(Debug, Default)]
 pub(crate) struct BeginCeiling {
     seconds: VecDeque<(u64, u32)>,

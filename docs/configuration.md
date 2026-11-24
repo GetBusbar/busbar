@@ -2200,7 +2200,10 @@ method, reason and source (one success row per method and subject), the rest cou
 `auth.login_throttled.suppressed` row.
 On top of that, one node starts at most 20 x `per_source.max_submissions_per_minute` (600 by
 default) redirect sign-ins a minute, whatever their sources and even with `per_source.enabled:
-false`; the next start is answered 429 the same way.
+false`; the next start is answered 429 the same way. Redirect callbacks have a node ceiling of
+their own at the same cap, counted apart from the starts (a flood of starts never refuses a
+callback) and also held with `per_source.enabled: false`: the next callback is answered 429 before
+its single-use claim reaches the core store (BUSBAR-4071, audited under `source:node`).
 A provider's `browser_login.max_failures` / `failure_window` override `per_account` for that
 provider. An out-of-range value is refused (BUSBAR-3133).
 
