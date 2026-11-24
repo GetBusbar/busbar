@@ -16,7 +16,10 @@
 //! the batch with FAILED (the status, and the receiver's `Retry-After` seconds, as facts), so core decides what to
 //! do; any other status is dropped with the line counted. A receiver that holds its answer holds the delivery in
 //! flight. This is the engine's neutral stand-in for a sink that delivers over the network (core's export
-//! lifecycle: cancellation, loss custody, shutdown); no vendor wire format is involved.
+//! lifecycle: cancellation, loss custody, shutdown); no vendor wire format is involved. Its egress class is
+//! `LOOPBACK_ALLOWED` (verified TLS, or plaintext to loopback where the instance accepts it), as the pinned sink it
+//! stands in for states: the open-web class refuses every `http://` FETCH, and the tests' receiver is a plaintext
+//! loopback mock.
 //!
 //! Its describe also states a reference position (`/url`) and two secret positions (`/auth_header/value`,
 //! `/auth_header/1`), so the engine's registry is proved to publish the slots an image declares.
@@ -68,7 +71,7 @@ impl Open for RefSink {
 
     fn check(_h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
         if let Some(url) = read_config(config)? {
-            ends.fetch(&url, egress::OPEN_WEB);
+            ends.fetch(&url, egress::LOOPBACK_ALLOWED);
         }
         Ok(())
     }
@@ -150,7 +153,7 @@ impl Export for RefSink {
                     max_body: 0,
                     trust: TrustHandle::NONE,
                     cert: None,
-                    egress: egress::OPEN_WEB,
+                    egress: egress::LOOPBACK_ALLOWED,
                 };
                 match step::fetch_status(&request).await {
                     Err(_) => {
@@ -192,4 +195,4 @@ impl Export for RefSink {
     }
 }
 
-busbar_plugin_abi::plugin!(Export, RefSink, name: "reference-export");
+busbar_plugin_abi::plugin!(Export, RefSink, former_names: "ref-export", name: "reference-export");

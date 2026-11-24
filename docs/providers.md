@@ -18,7 +18,7 @@ voice-api:    { protocol: openai_realtime, base_url: https://api.openai.com }
 ticket-score: { protocol: jev, base_url: https://decisions.example.com }
 ```
 
-In `config.yaml`, enable the entries you intend to use under `providers:` and bind each credential there. Each plane then references its own entry by name. For example, `pools.models.support.provider: chat-api` selects the chat connection, and `streams.models.voice.provider: voice-api` selects the realtime connection, even though the two hosts are identical. A tools server naming `manuals` and an agents registration naming `billing` still need their normal trust and caller grants. A `decisions.models.classifier` entry naming `ticket-score` gives the ticket classifier its public model name.
+In `config.yaml`, enable the entries you intend to use under `providers:` and bind each credential there. Each plane then references its own entry by name. For example, `pools.models.support.provider: chat-api` selects the chat connection, and `streams.models.<name>.provider: voice-api` on the phone assistant's stream model selects the realtime connection, even though the two hosts are identical. A tools server naming `manuals` and an agents registration naming `billing` still need their normal trust and caller grants. A `decisions.models.classifier` entry naming `ticket-score` gives the ticket classifier its public model name.
 
 ## What a provider entry is
 

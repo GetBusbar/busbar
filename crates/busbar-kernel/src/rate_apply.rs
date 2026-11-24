@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use crate::config::rate_card::{origin, RateCardFields};
-use busbar_contract::billing::RawTierRates;
+use crate::config::rate_card::RateCardFields;
+use busbar_contract::billing::ClassRates;
 
+/// The rates a configuration resolved, as the rate-apply seam carries them: integers only, every
+/// unit under the name its plane declared.
 pub struct RawRates<'r> {
-    pub lanes: &'r [(String, RawTierRates)],
+    /// `(lane, every unit the lane prices)`: each configured lane, named even when it prices none.
+    pub lanes: &'r [(String, ClassRates)],
 
+    /// `(lane, unit, nano-units per unit)` cells set over the lanes: a common measurement lane's
+    /// units (a lane no rate card entry names).
     pub units: &'r [(String, String, u64)],
 
     pub flat_minor: i64,

@@ -111,7 +111,10 @@ fn issue(
         record: record.map(|r| lent.put(r)),
     }];
     let identity = b"identity-records".as_slice();
-    let resolver = Resolver::new(host, None).with_principal(subject, identity);
+    // A request its route's chain verified, holding its own seat at the instance's ticket desk.
+    let resolver = Resolver::new(host, None)
+        .with_principal(subject, identity)
+        .with_own_seat(true);
     let pieces: Vec<_> = rt
         .block_on(resolver.resolve(
             &answer,

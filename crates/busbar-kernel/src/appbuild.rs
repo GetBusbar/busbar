@@ -2168,16 +2168,15 @@ async fn build_app_native(
     let cost = crate::cost::CostBasis::resolve_parts(cfg.rate_card.as_ref(), 0, &cfg.groups);
     let cost = Arc::new(cost.with_plane_fees(&cfg.plane_fees));
 
-    let (mut lanes, mut units) = (Vec::new(), Vec::new());
-    for (lane, e) in cfg.rate_card.iter().flatten() {
-        lanes.push((lane.clone(), e.raw_tier_rates()));
-        for (class, rate) in &e.units {
-            units.push((lane.clone(), class.clone(), rate.nanos_per_unit()));
-        }
-    }
+    let lanes = cfg
+        .rate_card
+        .iter()
+        .flatten()
+        .map(|(lane, e)| (lane.clone(), e.class_rates()))
+        .collect();
     let resolved_rates = config::rate_card::RateCardRates {
         lanes,
-        units,
+        units: Vec::new(),
         flat_minor: 0,
         present: cfg.rate_card.is_some(),
         plane_fees: cfg.plane_fees.clone(),

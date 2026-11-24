@@ -104,6 +104,13 @@ impl PreparationFacts {
         Ok(())
     }
 
+    /// The attempt's stated estimates (`PREPARED_ESTIMATES`), moved out once the preparation is
+    /// accepted: each class with what the plane knows of it before the call. `None`: the plane
+    /// stated none.
+    pub(super) fn take_estimates(&mut self) -> Option<Vec<(Box<str>, EstimateValue)>> {
+        self.estimates.take().map(|estimates| estimates.entries)
+    }
+
     pub(super) fn validate(
         &self,
         declaration: Declaration<'_>,
@@ -179,6 +186,9 @@ pub(crate) struct PreparedExchange {
     wire_name: Box<str>,
     exchange: PreparedOperands,
     declaration: Arc<FrozenUsage>,
+    /// What the plane stated it expects this attempt to use, per class (`PREPARED_ESTIMATES`),
+    /// moved from the accepted preparation: the money resizes the unit's hold to it.
+    estimates: Option<Vec<(Box<str>, EstimateValue)>>,
 }
 
 enum PreparedOperands {
@@ -307,6 +317,11 @@ impl PreparedExchange {
     pub(crate) fn declaration(&self) -> Declaration<'_> {
         self.declaration.declaration()
     }
+    /// The attempt's stated estimates, each class with what the plane knows of it before the
+    /// call (`None`: the plane stated no `PREPARED_ESTIMATES`).
+    pub(crate) fn estimates(&self) -> Option<&[(Box<str>, EstimateValue)]> {
+        self.estimates.as_deref()
+    }
 }
 
 impl<K: Calls + ?Sized> Task<'_, K> {
@@ -416,6 +431,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             return Err(SessionError::Violation(Violation::BadRecords));
         }
         let exchange = answer.exchanges.pop().unwrap();
+        let estimates = answer.preparation.take_estimates();
         let (protocol, wire_name) = target.with_target(attempt, protocol, wire_name, |input| {
             (
                 Box::<str>::from(input.dialect),
@@ -429,6 +445,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             wire_name,
             exchange: PreparedOperands::Plain(exchange),
             declaration: Arc::clone(&self.declaration),
+            estimates,
         };
         buffered.release();
         Ok(Some(prepared))

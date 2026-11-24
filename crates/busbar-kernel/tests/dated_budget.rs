@@ -559,16 +559,12 @@ async fn metered(store: &persistence::facade::CoreStore, key_id: &str, at: u64, 
             bucket: busbar_kernel::governance::metering_bucket(at),
             lane: "m".to_string(),
             provider: String::new(),
-            tokens_input: i128::from(n),
-            tokens_output: 0,
-            tokens_cache_read: 0,
-            tokens_cache_write: 0,
             requests: 1,
             billable_requests: 1,
             key_group_at_use: String::new(),
             pricing_version: String::new(),
             priced_from_ms: era,
-            usage_units: Default::default(),
+            usage_units: BTreeMap::from([("input".to_string(), i128::from(n))]),
         })
         .await
         .unwrap();

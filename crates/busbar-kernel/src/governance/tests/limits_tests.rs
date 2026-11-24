@@ -1209,16 +1209,12 @@ async fn metered(g: &GovState, key_id: &str, model: &str, n: u64, now: u64) {
             bucket: crate::governance::metering_bucket(now),
             lane: model.to_string(),
             provider: String::new(),
-            tokens_input: i128::from(n),
-            tokens_output: 0,
-            tokens_cache_read: 0,
-            tokens_cache_write: 0,
             requests: 1,
             billable_requests: 1,
             key_group_at_use: String::new(),
             pricing_version: String::new(),
             priced_from_ms: era_now(),
-            usage_units: Default::default(),
+            usage_units: BTreeMap::from([("input".to_string(), i128::from(n))]),
         })
         .await
         .expect("the memory store accepts a metering delta");
@@ -2085,6 +2081,59 @@ async fn exact_accrual_overflow_leaves_every_chain_bucket_and_meter_unchanged() 
     assert!(g.pending_metering_totals().1.is_zero());
 }
 
+/// The pre-publish check is name-free: a report whose own class fits, but whose bucket's total
+/// over ALL classes would no longer fit a Count, is refused before any bucket or meter changes,
+/// whatever the classes are called.
+#[tokio::test]
+async fn all_class_total_overflow_leaves_every_chain_bucket_and_meter_unchanged() {
+    let g = gov().await;
+    let cm = model(&[(
+        "full",
+        group_cfg(
+            None,
+            true,
+            vec![limit(
+                LimitMetric::Requests,
+                u64::MAX,
+                Some(LimitWindow::Day),
+            )],
+        ),
+    )]);
+    let k = key("vk_all_class_total", Some("full"));
+    let now = 1_700_000_000;
+    let era = RawRateEra::legacy(0);
+    let bucket = "group:full@day";
+    let mut full = BudgetCell::fresh(budget_window("day", now));
+    full.accrue_raw(
+        "m",
+        era,
+        &BTreeMap::from([("widgets".into(), busbar_contract::count::MAX)]),
+    )
+    .unwrap();
+    let before = full.lanes[0].cur.clone();
+    g.budget.write(bucket).insert(bucket.into(), full);
+    let result = g.record_counts_served_in_era(
+        &cm,
+        &k,
+        "",
+        "m",
+        Some("p"),
+        &BTreeMap::from([("gadgets".into(), Count::ONE)]),
+        now,
+        era,
+    );
+    assert_eq!(result, Err(CountError::Overflow));
+    assert!(!g.budget.read(&k.id).contains_key(k.id.as_str()));
+    let cells = g.budget.read(bucket);
+    assert_eq!(cells[bucket].lanes.len(), 1);
+    assert_eq!(
+        cells[bucket].lanes[0].cur, before,
+        "a refused report changes no count"
+    );
+    drop(cells);
+    assert!(g.pending_metering_totals().1.is_zero());
+}
+
 static CLASS_PARENT_PLANE: crate::plane_driver::registry::PlaneDecl =
     crate::plane_driver::registry::PlaneDecl {
         declaration: crate::plane_driver::registry::PlaneDeclaration {
@@ -2203,10 +2252,14 @@ fn class_parent_totals_keep_raw_ledger_and_pricing_disjoint() {
     assert_eq!(cell.total_tier("batch"), whole_count(7));
     assert_eq!(cell.total_tokens(), whole_count(7));
     assert_eq!(cell.lanes[0].cur, counts);
-    assert_eq!(
-        MeterCounts::request(&counts).tokens_input,
-        Count::ZERO,
-        "stored columns stay raw"
+    let mut meter = MeterCounts::request();
+    meter
+        .try_merge_units(counts.iter().map(|(class, n)| (class, *n)))
+        .unwrap();
+    assert_eq!(meter.usage_units, counts, "stored classes stay raw");
+    assert!(
+        !meter.usage_units.contains_key("input"),
+        "the projected parent is never stored"
     );
     let series: BTreeMap<_, _> = token_series("subject", &counts).into_iter().collect();
     assert_eq!(series["input"], whole_count(7));
@@ -2230,70 +2283,45 @@ fn class_parent_totals_keep_raw_ledger_and_pricing_disjoint() {
     assert!(class_total("subject", &overflow, "input").is_err());
 }
 
-/// `MeterCounts::COLUMNS` names exactly the store row's four count members, in declaration order,
-/// and `request` fills the member at each position from the class `column_classes` gives for it.
-/// The destructure lists every member with no rest pattern, so a member added or renamed fails
-/// to compile here.
+/// A metering entry has no fixed count member: `request` is one request and no count, and every
+/// class it is given lands in `usage_units` under its own name. The destructure lists every member
+/// with no rest pattern, so a count member added back fails to compile here.
 #[test]
-fn meter_columns_name_the_count_members_in_declaration_order() {
-    let classes = MeterCounts::column_classes();
-    let units: BTreeMap<String, Count> = (1..=4)
-        .zip(classes)
-        .map(|(n, class)| (class.into(), whole_count(n)))
-        .collect();
+fn meter_counts_carry_every_class_by_name() {
     let MeterCounts {
         pricing,
         requests,
-        tokens_input,
-        tokens_output,
-        tokens_cache_read,
-        tokens_cache_write,
         usage_units,
-    } = MeterCounts::request(&units);
-    macro_rules! members {
-        ($($member:ident),*) => { [$((stringify!($member), $member)),*] };
-    }
-    let members = members!(
-        tokens_input,
-        tokens_output,
-        tokens_cache_read,
-        tokens_cache_write
-    );
-    assert_eq!(members.map(|(name, _)| name), MeterCounts::COLUMNS);
-    assert_eq!(
-        members.map(|(_, count)| count),
-        [1, 2, 3, 4].map(whole_count),
-        "each column holds the count of the class at its own position"
-    );
+    } = MeterCounts::request();
     assert!(pricing.is_none());
     assert_eq!(requests, 1);
-    assert!(
-        usage_units.is_empty(),
-        "a column class is not repeated in usage_units"
-    );
+    assert!(usage_units.is_empty(), "a request alone carries no count");
+    let units: BTreeMap<String, Count> = [("widgets", 1), ("gadgets", 2), ("widget_points", 3)]
+        .into_iter()
+        .map(|(class, n)| (class.into(), whole_count(n)))
+        .collect();
+    let mut counts = MeterCounts::request();
+    counts
+        .try_merge_units(units.iter().map(|(class, n)| (class, *n)))
+        .unwrap();
+    assert_eq!(counts.usage_units, units, "each class under its own name");
+    assert_eq!(counts.requests, 1);
 }
 
-/// A class no plane declared under a column's name lands in no column: `request` leaves all four
-/// at zero and `usage_units` as it was, and the unit path files the class under `usage_units`.
+/// A made-up class no plane declared lands in `usage_units` like any other: nothing is filed apart,
+/// and a second accrual adds to it exactly.
 #[test]
-fn meter_made_up_class_lands_in_no_column() {
-    assert!(!MeterCounts::column_classes().contains(&"widgets"));
+fn meter_made_up_class_lands_in_usage_units() {
     let units = whole_counts(&BTreeMap::from([("widgets".into(), 7)]));
-    let mut counts = MeterCounts::request(&units);
-    assert_eq!(
-        [
-            counts.tokens_input,
-            counts.tokens_output,
-            counts.tokens_cache_read,
-            counts.tokens_cache_write,
-        ],
-        [Count::ZERO; 4]
-    );
-    assert_eq!(counts.requests, 1);
+    let mut counts = MeterCounts::request();
     assert!(counts.usage_units.is_empty());
     counts
         .try_merge_units(units.iter().map(|(class, n)| (class, *n)))
         .unwrap();
     assert_eq!(counts.usage_units, units);
-    assert_eq!(counts.tokens_input, Count::ZERO);
+    counts
+        .try_merge_units(units.iter().map(|(class, n)| (class, *n)))
+        .unwrap();
+    assert_eq!(counts.usage_units["widgets"], whole_count(14));
+    assert_eq!(counts.requests, 1);
 }

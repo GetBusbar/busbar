@@ -1396,7 +1396,7 @@ diagnostics! {
         "A member set's member list is invalid",
         "A member set has no members, a member's `weight` is 0, a member's `attempt_timeout_ms` is 0 or above the 30-year ceiling, or a member names a registration that is not defined (or whose provider is not). A member set with no routable member answers every request with a misleading 503.",
         "Fix the member the message names under `<root term>.<set>.members:`: name a member registered at the plane's declared member path, use a weight of at least 1 and a positive timeout, or remove the set."
-        => config_member_set_members_text(detail) "{detail}",
+        => config_member_set_members_invalid(detail) "{detail}",
         example "<root term>:\n  default:\n    members: [first, secnod]   # typo",
         detail "<set noun> 'default' references unknown <member noun> 'secnod'";
 
@@ -1404,7 +1404,7 @@ diagnostics! {
         "A member set's failover block is invalid",
         "`failover.timeout_secs` is 0 (every request would 503 before its first attempt) or above 24 hours, or `failover.exclusions` names something that is not a member of the set (so it benches nothing).",
         "Set `failover.timeout_secs` between 1 and 86400 and list only the set's own members under `failover.exclusions`."
-        => config_member_set_failover_text(detail) "{detail}",
+        => config_member_set_failover_invalid(detail) "{detail}",
         example "<root term>:\n  default:\n    members: [first]\n    failover: { timeout_secs: 0 }",
         detail "<set noun> 'default' failover.timeout_secs must be >= 1; a 0 budget rejects the primary attempt before it runs (every request 503s)";
 
@@ -1412,7 +1412,7 @@ diagnostics! {
         "A member set's on_exhausted block is invalid",
         "`on_exhausted` names a fallback member set that does not exist or the set itself, or its `queue.max_ms` is 0 or longer than the set's whole failover budget. Such a setting never engages: the set 503s exactly as if it had no fallback.",
         "Point the `on_exhausted` fallback at a different, defined member set, and keep `queue.max_ms` above 0 and at or below the failover budget (or raise `failover.timeout_secs`)."
-        => config_member_set_on_exhausted_text(detail) "{detail}",
+        => config_member_set_on_exhausted_invalid(detail) "{detail}",
         example "<root term>:\n  primary:\n    members: [first]\n    on_exhausted: { fallback_<set noun>: backup }   # no such set",
         detail "<set noun> 'primary' on_exhausted references unknown fallback <set noun> 'backup'";
 
@@ -1420,7 +1420,7 @@ diagnostics! {
         "A member set's affinity header name is invalid",
         "`affinity.header_name` must be a valid, non-empty, ASCII HTTP field-name of at most 64 characters; anything else would silently disable session affinity.",
         "Set `affinity.header_name` to a plain header name such as `x-session-id`, or remove the affinity block."
-        => config_member_set_affinity_text(detail) "{detail}",
+        => config_member_set_affinity_invalid(detail) "{detail}",
         example "<root term>:\n  default:\n    members: [first]\n    affinity: { mode: header, header_name: \"\" }",
         detail "<set noun> 'default' affinity.header_name must not be empty (an empty HTTP header field-name silently disables session affinity)";
 
@@ -1428,7 +1428,7 @@ diagnostics! {
         "Member sets' on_exhausted fallbacks form a cycle",
         "Following the `on_exhausted` fallback from member set to member set leads back to a set already visited. The runtime loop guard would cut the ring on re-entry, so every set in it 503s instead of degrading.",
         "Break the cycle the message prints: point one member set at a set outside the ring, or remove its `on_exhausted`."
-        => config_member_set_fallback_cycle_text(detail) "{detail}",
+        => config_member_set_fallback_cycle(detail) "{detail}",
         example "<root term>:\n  a: { members: [m1], on_exhausted: { fallback_<set noun>: b } }\n  b: { members: [m2], on_exhausted: { fallback_<set noun>: a } }",
         detail "fallback_<set noun> cycle detected: a -> b -> a; on_exhausted fallback chains must not loop — the runtime loop guard terminates a cycle on re-entry, so every <set noun> in the ring 503s instead of degrading. Break the cycle (point one <set noun> at a non-looping <set noun> or remove its on_exhausted)";
 
@@ -1436,7 +1436,7 @@ diagnostics! {
         "A member set's circuit-breaker settings are invalid",
         "A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0].",
         "Fix the field the message names under `<root term>.<set>.breaker:`; docs/circuit-breaker.md gives every default."
-        => config_member_set_breaker_text(detail) "{detail}",
+        => config_member_set_breaker_invalid(detail) "{detail}",
         example "<root term>:\n  default:\n    members: [first]\n    breaker: { base_cooldown_secs: 0 }",
         detail "<set noun> 'default' breaker base_cooldown_secs must be >= 1 (got 0); a zero cooldown re-admits a tripped backend immediately, defeating the breaker's back-off";
 
@@ -1444,7 +1444,7 @@ diagnostics! {
         "A member set's hook list is invalid",
         "A member set's `hooks:` list names a hook that is not defined under top-level `hooks:`, names a tap (only a gate can influence routing), or names a built-in ordering strategy this binary was built without.",
         "Define the hook under top-level `hooks:`, use a gate, or name a strategy this build carries (`busbar --help` lists the build's features)."
-        => config_member_set_hooks_text(detail) "{detail}",
+        => config_member_set_hooks_invalid(detail) "{detail}",
         example "<root term>:\n  default:\n    members: [first]\n    hooks: [pii-scrub]   # not defined under hooks:",
         detail "<set noun> 'default' references unknown hook 'pii-scrub'; define it under top-level `hooks:`";
 

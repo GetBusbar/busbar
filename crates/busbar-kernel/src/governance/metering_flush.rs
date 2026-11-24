@@ -45,14 +45,7 @@ impl MeteringWrite {
     #[cfg(test)]
     pub(super) fn counts(&self) -> MeterCounts {
         let mut counts = self.remainder.clone();
-        // The store record's columns, in `MeterCounts::COLUMNS` order.
-        let raw = [
-            self.delta.tokens_input,
-            self.delta.tokens_output,
-            self.delta.tokens_cache_read,
-            self.delta.tokens_cache_write,
-        ];
-        let mut add = MeterCounts {
+        let add = MeterCounts {
             pricing: self.delta.pricing.clone(),
             requests: self.delta.requests,
             usage_units: self
@@ -61,11 +54,7 @@ impl MeteringWrite {
                 .iter()
                 .map(|(k, n)| (k.clone(), Count::from_micros(*n)))
                 .collect(),
-            ..Default::default()
         };
-        for (column, n) in add.columns_mut().into_iter().zip(raw) {
-            *column = Count::from_micros(n);
-        }
         counts.merge(add);
         counts
     }
@@ -80,9 +69,6 @@ pub(super) fn metering_chunk(
         assert!(!count.is_negative(), "negative metering count");
         (count.micros(), Count::ZERO)
     }
-    // In `MeterCounts::COLUMNS` order, each taken in turn as before.
-    let taken = counts.columns().map(take);
-    let [raw_0, raw_1, raw_2, raw_3] = taken.map(|(raw, _)| raw);
     let mut units = std::collections::BTreeMap::new();
     let mut units_left = std::collections::BTreeMap::new();
     for (name, n) in &counts.usage_units {
@@ -107,23 +93,12 @@ pub(super) fn metering_chunk(
             scale: COUNT_SCALE,
             requests: counts.requests,
             billable_requests: counts.requests,
-            tokens_input: raw_0,
-            tokens_output: raw_1,
-            tokens_cache_read: raw_2,
-            tokens_cache_write: raw_3,
             usage_units: units,
         },
-        {
-            let mut remainder = MeterCounts {
-                pricing: counts.pricing.as_ref().map(|pricing| pricing.zeroed()),
-                requests: 0,
-                usage_units: units_left,
-                ..Default::default()
-            };
-            for (column, (_, left)) in remainder.columns_mut().into_iter().zip(taken) {
-                *column = left;
-            }
-            remainder
+        MeterCounts {
+            pricing: counts.pricing.as_ref().map(|pricing| pricing.zeroed()),
+            requests: 0,
+            usage_units: units_left,
         },
     )
 }

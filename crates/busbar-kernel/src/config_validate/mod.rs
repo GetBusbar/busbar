@@ -159,7 +159,9 @@ impl Advisories {
 }
 
 /// Shared by semantic validation and a catalog refusal, which cannot produce a serving config.
-/// `set` is the declaring plane's word for one member set, `name` the set's.
+/// `set` is the declaring plane's word for one member set, `name` the set's. The set's name is
+/// keyed by that same word (`<word>=<name>`, spaces as `_`), so the line names the set as the
+/// operator's plane does; a field name would have to be one fixed word of core's.
 pub(crate) fn advise_heterogeneous<'a>(
     set: &'static str,
     name: &str,
@@ -169,13 +171,13 @@ pub(crate) fn advise_heterogeneous<'a>(
     let protocols: std::collections::BTreeSet<&str> = protocols.collect();
     if protocols.len() > 1 {
         let name = name.to_owned();
+        let label = set.replace(' ', "_");
         let protocols = protocols.into_iter().collect::<Vec<_>>().join("+");
         advisories.raise(move || {
             diag_warn!(
                 crate::diagnostics::CONFIG_MEMBER_SET_HETEROGENEOUS,
-                member_set = %name,
                 protocols = %protocols,
-                "heterogeneous {set}: cross-protocol failover translates via the IR and may not preserve all provider features"
+                "heterogeneous {set}: cross-protocol failover translates via the IR and may not preserve all provider features {label}={name}"
             )
         });
     }

@@ -228,6 +228,9 @@ async fn records_cursor_foreign_node() {
 
 #[tokio::test]
 async fn records_filters_exact() {
+    // The sealed lane is unqualified: its `instance` is the fallback plane's root term, read off
+    // the admitted plane's declaration since members retired the spelled `pools` key.
+    bind_fallback_plane();
     let view = Memory::sealed((1..=6).map(|n| n * 1_000));
     let (_, body) = page(&view, "?key=pseudonym-3").await;
     assert_eq!(seqs(&body), vec![3], "key is exact");
@@ -350,10 +353,9 @@ async fn records_wait_wakes() {
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
 
-#[test]
-fn pre_v7_records_never_resolve_from_config() {
-    // An unqualified (1.5.5) lane is served under the admitted fallback plane's root term, read off
-    // its declaration: the llm plane's image declares `pools` (test code may spell it).
+/// Admits the fallback plane: an unqualified (1.5.5) lane is served under its root term, read off
+/// its declaration (the llm plane's image declares `pools`; test code may spell it).
+fn bind_fallback_plane() {
     busbar_kernel::test_hooks::member_sets::bind(&[
         busbar_kernel::test_hooks::member_sets::Described {
             key: "records-fallback",
@@ -370,6 +372,11 @@ fn pre_v7_records_never_resolve_from_config() {
             member_set_paths: &["/*"],
         },
     ]);
+}
+
+#[test]
+fn pre_v7_records_never_resolve_from_config() {
+    bind_fallback_plane();
     let view = Memory::sealed([1_700_000_000_250]);
     let v7 = view.0.lock().unwrap().1[0].clone();
     let known = |key: &str| {
@@ -465,12 +472,24 @@ fn card(output: f64) -> busbar_kernel_ledger::cost::RateCard {
     crate::root::kernel::rate_card_from_config(
         [(
             "lane",
-            busbar_contract::billing::RawTierRates {
-                input: representable_nano_rate(0.0),
-                output: representable_nano_rate(output),
-                cache_read: representable_nano_rate(0.0),
-                cache_write: representable_nano_rate(0.0),
-            },
+            [
+                (
+                    busbar_contract::records::UNIT_INPUT,
+                    representable_nano_rate(0.0),
+                ),
+                (
+                    busbar_contract::records::UNIT_OUTPUT,
+                    representable_nano_rate(output),
+                ),
+                (
+                    busbar_contract::records::UNIT_CACHE_READ,
+                    representable_nano_rate(0.0),
+                ),
+                (
+                    busbar_contract::records::UNIT_CACHE_WRITE,
+                    representable_nano_rate(0.0),
+                ),
+            ],
         )],
         0,
         true,

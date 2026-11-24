@@ -44,6 +44,23 @@ pub struct TokenUsage {
     pub residual_units: std::collections::BTreeMap<String, u64>,
 }
 
+impl TokenUsage {
+    /// The four legacy integer fields, each with the class it projects, in
+    /// [`crate::records::RESERVED_UNITS`] order (an absent cache field reads 0): the one place a
+    /// count kept in these fields is given its class name, for a row that carries counts only by
+    /// class.
+    #[must_use]
+    pub fn legacy_class_counts(&self) -> [(&'static str, u64); 4] {
+        let [input, output, cache_read, cache_write] = crate::records::RESERVED_UNITS;
+        [
+            (input, self.input),
+            (output, self.output),
+            (cache_read, self.cache_read.unwrap_or(0)),
+            (cache_write, self.cache_creation.unwrap_or(0)),
+        ]
+    }
+}
+
 /// The billable item produced for one response. Priced by the 1.3 engine via an exhaustive match.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Billing {
@@ -248,6 +265,16 @@ impl ClassRates {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+}
+
+impl IntoIterator for ClassRates {
+    type Item = (Box<str>, Option<u64>);
+    type IntoIter = std::vec::IntoIter<(Box<str>, Option<u64>)>;
+
+    /// Every `(class, rate)` pair, owned, in first-seen order.
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
     }
 }
 /// READ A JSON NUMBER AS AN EXACT, NON-NEGATIVE INTEGER COUNT, or `None` when it is not one: the

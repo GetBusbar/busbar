@@ -445,6 +445,9 @@ pub const PLUGIN_RESPONSE_HEADERS_REJECTED_TOTAL: &str =
 
 pub const PLUGIN_LABEL_REFUSED_TOTAL: &str = "busbar_plugin_label_refused_total";
 
+/// I_ISSUE_FOR_RESOURCE outcomes, by outcome and reason (`plane_driver::port_intents::record_issue`).
+pub const CREDENTIAL_ISSUES_TOTAL: &str = "busbar_credential_issues_total";
+
 pub const TELEMETRY_OVERFLOW_REPLAYS_TOTAL: &str = "busbar_telemetry_overflow_replays_total";
 
 pub const KEY_SPEND_CENTS: &str = "busbar_key_spend_cents";
