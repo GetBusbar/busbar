@@ -267,9 +267,6 @@ impl DataRoutes {
                 return Err(why);
             }
         };
-        if let Some(credential) = &ctx.caller_credential {
-            generation.core().units().lend(id, credential.clone());
-        }
         generation.core().units().ticketed(id, ctx.ticket.clone());
         self.frames_lock().insert(
             id,

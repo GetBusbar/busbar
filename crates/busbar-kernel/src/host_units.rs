@@ -23,9 +23,7 @@ pub struct UnitRecord {
     pub delegate: Option<Arc<crate::governance::delegate_token::DelegateClaims>>,
 }
 
-/// What the kernel holds for one unit: its record and the
-/// caller credential it lends its passthrough member (the caller-credential lending), held while
-/// the unit runs and dropped (zeroised) at its end.
+/// What the kernel holds for one unit while it runs: its record, its admission and what it may take.
 #[derive(Default)]
 struct UnitEntry {
     signed_authority: Option<Arc<crate::governance::current_credential::VerifiedKeyAuthority>>,
@@ -35,7 +33,6 @@ struct UnitEntry {
     child_ancestry: Vec<Arc<str>>,
     record: Option<Arc<UnitRecord>>,
     observation_contexts: Option<Box<crate::host_services::UnitObservations>>,
-    lent: Option<crate::auth::CallerCredential>,
     /// What admitted the unit, for `ticket.take`: `Some(Some(record))` the record of the ticket
     /// the gate spent admitting it, `Some(None)` a key; `None` never stated, or taken. The unit's
     /// end drops what was never taken.
@@ -436,23 +433,8 @@ impl UnitRecords {
             .take()
     }
 
-    pub fn lend(&self, unit: u64, credential: crate::auth::CallerCredential) {
-        self.lock(unit).entry(unit).or_default().lent = Some(credential);
-    }
-
     #[must_use]
     pub fn get(&self, unit: u64) -> Option<Arc<UnitRecord>> {
         self.lock(unit).get(&unit)?.record.clone()
-    }
-}
-
-impl busbar_contract::conn::LendCredential for UnitRecords {
-    fn lent(&self, unit: u64) -> Option<busbar_contract::redacted::SharedSecret> {
-        self.lock(unit)
-            .get(&unit)
-            .filter(|entry| entry.generic_effects_allowed())?
-            .lent
-            .as_ref()
-            .map(crate::auth::CallerCredential::lend)
     }
 }

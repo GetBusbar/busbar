@@ -129,7 +129,7 @@ fn shapes() -> Shapes {
     std::fs::create_dir_all(&dir).expect("the self-test's directory");
     std::fs::write(dir.join("selftest.json"), SHAPES_DOC).expect("write the self-test's document");
     let digest = busbar_contract::sha256_hex(SHAPES_DOC.as_bytes());
-    let mut rows = String::from("dialect\top\tkind\tdocument\tsha256\treader\tpointer\n");
+    let mut rows = String::from("protocol\top\tkind\tdocument\tsha256\treader\tpointer\n");
     for (dialect, kind, def) in [
         ("alpha", "request", "AlphaRequest"),
         ("alpha", "answer", "AlphaAnswer"),
