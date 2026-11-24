@@ -20,6 +20,14 @@ pub struct LaneReading {
     /// The lane's breaker state: open while any of its cells holds it off,
     /// half-open while one probes, closed otherwise.
     pub state: BreakerState,
+    /// Closed-to-open trips of the lane's breaker cells, a hard-down included, since serving
+    /// first recorded the lane.
+    pub trips: u64,
+    /// Unix second of the lane's latest trip: `None` = it never tripped.
+    pub last_trip_at: Option<u64>,
+    /// Free slots on the lane's capped members right now: `None` = no member of the lane is capped,
+    /// so serving holds no slot count for it.
+    pub free_slots: Option<usize>,
 }
 
 /// The served path's breakers, read by lane.
