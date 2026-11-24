@@ -89,7 +89,16 @@ pub enum Billing {
 /// RENDER AN EXACT DURATION BACK ONTO THE WIRE, AND THE ONLY PLACE A BILLABLE QUANTITY BECOMES A
 #[must_use]
 pub fn duration_seconds_to_wire(seconds: Count) -> f64 {
-    seconds.micros() as f64 / 1_000_000.0_f64
+    let micros = seconds.micros();
+    if micros.unsigned_abs() <= 1 << 53 {
+        return micros as f64 / 1_000_000.0;
+    }
+    // Above this range the cast can round before the division. Parse the exact duration
+    // so the wire double is rounded once, as it is for a decimal from the provider.
+    seconds
+        .to_decimal_string()
+        .parse()
+        .expect("Count renders a finite decimal")
 }
 
 /// The one neutral usage representation every plane hands core (the neutral-usage section of
