@@ -205,3 +205,9 @@ impl MoneyBatch {
 #[cfg(test)]
 #[path = "tests/fold_tests.rs"]
 mod tests;
+
+/// The money assertions ported from the custody suites D1-D5 delete (M10 DEL): registered here
+/// because `batch/mod.rs` is held by J3; the doctor may move these lines there after J3 lands.
+#[cfg(test)]
+#[path = "tests/mod.rs"]
+mod ported;
