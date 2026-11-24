@@ -21,8 +21,25 @@ pub fn authorization_origin_line(
     setting: Option<&str>,
     origin: Option<&str>,
 ) -> String {
-    let _ = (instance, module, setting, origin);
-    String::new()
+    let (instance, module) = (instance.escape_debug(), module.escape_debug());
+    match (setting, origin) {
+        (Some(setting), Some(origin)) => format!(
+            "authorization origin: {instance} (module {module}): the setting at {} pins {}",
+            setting.escape_debug(),
+            origin.escape_debug()
+        ),
+        (Some(setting), None) => format!(
+            "authorization origin: {instance} (module {module}): the setting at {} pins no origin (it is not an \
+             absolute https URL, http only on a loopback host, with no user info); a browser login of this \
+             instance is refused at bind",
+            setting.escape_debug()
+        ),
+        (None, _) => format!(
+            "authorization origin: {instance} (module {module}): no setting names one; its plugin states it at \
+             open and the open pins that origin for the generation (a plugin that states none: a browser login of \
+             this instance is refused at bind)"
+        ),
+    }
 }
 
 /// The one row of a stated authorization origin that changed between two generations of `instance` (module
@@ -34,8 +51,26 @@ pub fn origin_changed_row(
     before: Option<&str>,
     after: Option<&str>,
 ) -> AuditRowInput {
-    let _ = (instance, module, before, after);
-    AuditRowInput::default()
+    let instance = instance.escape_debug().to_string();
+    let shown = |origin: Option<&str>| {
+        origin.map_or_else(|| "none".to_owned(), |o| o.escape_debug().to_string())
+    };
+    AuditRowInput {
+        action: AUTHORIZATION_ORIGIN_CHANGED.into(),
+        resource: format!("plugin:{instance}"),
+        outcome: "applied".into(),
+        principal: "busbar".into(),
+        kind: Some("plugin".into()),
+        message: format!(
+            "{instance}: module={}: the authorization origin its plugin states at open changed from {} to {}",
+            module.escape_debug(),
+            shown(before),
+            shown(after)
+        ),
+        instance: Some(instance),
+        severity: "warning".into(),
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]

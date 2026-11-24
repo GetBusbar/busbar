@@ -22,8 +22,18 @@
 //! between generations ([`generation_origin`]). The refusal texts never repeat the stated URL (a URL with user
 //! info may carry a password).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use busbar_contract::json::{self, JsonType, JsonValueTrait as _};
+use busbar_contract::net::{self, IpAddr, Ipv6Addr};
+use busbar_plugin_abi::auth::{AUTHORIZATION_ENDPOINT_MAX, FB_LOGIN_REDIRECT};
+use busbar_plugin_abi::fail::{refused, CallError, FaultReason};
+use busbar_plugin_abi::host_side::answer::Answer;
+use busbar_plugin_abi::types::KindCode;
+use busbar_ports::codec::auth::decode_authorization_statement;
+use busbar_ports::codec::endpoint_paths::{EndpointPath, Purpose};
+
+use super::operator_hosts::at_browser_redirect_positions;
 use super::{Described, InstanceSpec, OpenError, Registry};
 
 /// What one auth instance's open pinned for its generation (INTERFACE-MOVE row 26).
@@ -37,14 +47,134 @@ pub struct AuthorizationOrigins {
     pub redirect: Arc<[Box<str>]>,
 }
 
+/// The longest stated text, in bytes.
+const STATEMENT_MAX: usize = AUTHORIZATION_ENDPOINT_MAX as usize;
+
 /// Gate 3: the origin core pins for a stated authorization endpoint, `scheme://host[:port]` as a browser's
 /// origin reads it (scheme and host lower case, an IPv6 host bracketed in its canonical form, the scheme's
 /// default port left out). Err: why the text is not one, in core's words, never repeating it.
 pub fn pinned_origin(text: &str) -> Result<Box<str>, &'static str> {
-    Ok(text.into())
+    if text.is_empty() || text.len() > STATEMENT_MAX {
+        return Err("is empty or longer than 2048 bytes");
+    }
+    if text
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return Err("holds whitespace, a control character or a backslash");
+    }
+    let parts = net::parse_url(text).map_err(|_| "is not an absolute URL")?;
+    // Absolute: the scheme as written, then `://` and the authority (no WHATWG slash repair).
+    if !text
+        .get(parts.scheme.len()..)
+        .is_some_and(|rest| rest.starts_with("://"))
+    {
+        return Err("is not an absolute URL");
+    }
+    if parts.userinfo {
+        return Err("carries user info");
+    }
+    let host = parts.host.to_ascii_lowercase();
+    let (shown, loopback) = if host.contains(':') {
+        let ip: Ipv6Addr = host.parse().map_err(|_| "names no usable host")?;
+        (format!("[{ip}]"), ip.is_loopback())
+    } else {
+        match net::url_host_ipv4(&host) {
+            Ok(None) => {
+                let loopback = host == "localhost";
+                (host, loopback)
+            }
+            Ok(Some(ip)) if ip.to_string() == host => (host, IpAddr::V4(ip).is_loopback()),
+            Ok(Some(_)) | Err(_) => {
+                return Err("names its host in a spelling that is not canonical")
+            }
+        }
+    };
+    let default = match (parts.scheme.as_str(), loopback) {
+        ("https", _) => 443,
+        ("http", true) => 80,
+        _ => return Err("is not https (http only on a loopback host)"),
+    };
+    let port = match parts.port {
+        Some(port) if port != default => format!(":{port}"),
+        _ => String::new(),
+    };
+    Ok(format!("{}://{shown}{port}", parts.scheme).into())
+}
+
+/// Every operator value at a browser-redirect position of `paths` in the bag `config` (a JSON null is no value),
+/// as (concrete pointer, the plain string when the value is one), in document order. A bag that is not JSON holds
+/// none.
+fn held_values(config: &[u8], paths: &[EndpointPath]) -> Vec<(String, Option<String>)> {
+    if !paths.iter().any(|p| p.purpose == Purpose::BrowserRedirect) {
+        return Vec::new();
+    }
+    let Ok(doc) = json::parse_value(config) else {
+        return Vec::new();
+    };
+    at_browser_redirect_positions(&doc, paths)
+        .into_iter()
+        .filter(|(_, node)| !matches!(node.get_type(), JsonType::Null))
+        .map(|(at, node)| (at, node.as_str().map(str::to_owned)))
+        .collect()
+}
+
+/// The origins the operator's values pin, deduplicated in order: each plain string that pins one.
+fn declared_origins(held: &[(String, Option<String>)]) -> Vec<Box<str>> {
+    let mut origins: Vec<Box<str>> = Vec::new();
+    for origin in held
+        .iter()
+        .filter_map(|(_, text)| text.as_deref().and_then(|t| pinned_origin(t).ok()))
+    {
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
+    origins
+}
+
+/// Gate 2's refusal: a statement beside an operator value at a browser-redirect position (one form).
+fn stated_beside(name: &str, module: &str, setting: &str) -> OpenError {
+    OpenError::Config {
+        code: refused::R_CONFIG,
+        text: format!(
+            "{name} (module {module}): the plugin stated its authorization endpoint at open, and the setting at \
+             {setting} names one; a browser login takes its origin from one of the two, never both: remove the \
+             setting to use the endpoint the plugin found, or keep it and use a plugin version that does not state \
+             one beside it"
+        ),
+        error: None,
+    }
+}
+
+/// Gate 3's refusal: the stated text is not a usable authorization URL. Never repeats it.
+fn unusable(name: &str, module: &str, why: &str) -> OpenError {
+    OpenError::Config {
+        code: refused::R_CONFIG,
+        text: format!(
+            "{name} (module {module}): the authorization endpoint the plugin stated at open {why}; a browser login \
+             is sent only to an absolute https URL (http only on a loopback host) with no user info, at most \
+             {STATEMENT_MAX} bytes. Set the endpoint in the instance's settings, or fix the provider's metadata"
+        ),
+        error: None,
+    }
 }
 
 impl Registry {
+    /// The admitted image `module:` resolves to: its identity (the module word core shows) and its describe.
+    fn image_of<'a>(&'a self, module: &'a str) -> (&'a str, Option<&'a Described>) {
+        let identity = self
+            .resolve_module(module)
+            .map_or(module, |(identity, _, _)| identity);
+        let described = self
+            .images
+            .entries
+            .iter()
+            .find(|e| &*e.identity == identity)
+            .map(|e| &e.described);
+        (identity, described)
+    }
+
     /// Gates 1 to 3 at open, over the open's answer, the image's describe and the operator's bag in `s`: the
     /// origins the instance's browser login may be sent to for this generation. A malformed statement is a FAULT;
     /// a statement beside an operator value at a browser-redirect position, or one that is not a usable URL,
@@ -53,16 +183,63 @@ impl Registry {
         &self,
         s: &InstanceSpec<'_>,
         described: &Described,
-        answer: &busbar_plugin_abi::host_side::answer::Answer<'_>,
+        answer: &Answer<'_>,
     ) -> Result<AuthorizationOrigins, OpenError> {
-        let _ = (s, described, answer);
-        Ok(AuthorizationOrigins::default())
+        let stated = decode_authorization_statement(answer)
+            .map_err(|e| OpenError::Call(CallError::Fault(FaultReason::BadRecords(e))))?;
+        let held = held_values(s.config_json, &described.endpoint_paths());
+        let Some(text) = stated else {
+            return Ok(AuthorizationOrigins {
+                stated: None,
+                redirect: Arc::from(declared_origins(&held)),
+            });
+        };
+        let (module, _) = self.image_of(s.identity);
+        if let Some((setting, _)) = held.first() {
+            return Err(stated_beside(s.name, module, setting));
+        }
+        let origin = pinned_origin(text).map_err(|why| unusable(s.name, module, why))?;
+        Ok(AuthorizationOrigins {
+            redirect: Arc::from(vec![origin.clone()]),
+            stated: Some(origin),
+        })
     }
 
     /// `--validate` only (never at open): note where instance `s` takes its authorization origin, for an auth
     /// image that offers a redirect login or declares a browser-redirect position.
     pub(crate) fn note_authorization_origins(&self, s: &InstanceSpec<'_>) {
-        let _ = s;
+        let (module, Some(described)) = self.image_of(s.identity) else {
+            return;
+        };
+        let paths = described.endpoint_paths();
+        let browser = paths.iter().any(|p| p.purpose == Purpose::BrowserRedirect);
+        if described.kind != KindCode::Auth
+            || ((described.facts & FB_LOGIN_REDIRECT) == 0 && !browser)
+        {
+            return;
+        }
+        let held = held_values(s.config_json, &paths);
+        let note = |source| {
+            keep(OriginNote {
+                instance: s.name.into(),
+                module: module.into(),
+                source,
+            });
+        };
+        if held.is_empty() {
+            note(OriginSource::AtOpen);
+        }
+        for (setting, text) in held {
+            note(match text.as_deref().map(pinned_origin) {
+                Some(Ok(origin)) => OriginSource::Setting {
+                    setting: setting.into(),
+                    origin,
+                },
+                _ => OriginSource::Unusable {
+                    setting: setting.into(),
+                },
+            });
+        }
     }
 }
 
@@ -85,9 +262,21 @@ pub struct OriginNote {
     pub source: OriginSource,
 }
 
+/// The most notes kept until `--validate` takes them.
+const NOTES_KEPT: usize = 1024;
+
+static NOTES: Mutex<Vec<OriginNote>> = Mutex::new(Vec::new());
+
+fn keep(n: OriginNote) {
+    let mut notes = NOTES.lock().unwrap_or_else(PoisonError::into_inner);
+    if notes.len() < NOTES_KEPT && !notes.contains(&n) {
+        notes.push(n);
+    }
+}
+
 /// The notes the `--validate` checks made so far, in check order, taken once (`--validate` prints them).
 pub fn take_origin_notes() -> Vec<OriginNote> {
-    Vec::new()
+    core::mem::take(&mut *NOTES.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 /// A stated origin that changed between two generations of one instance (None: the generation stated none).
@@ -97,10 +286,13 @@ pub struct OriginChange {
     pub after: Option<Box<str>>,
 }
 
+static GENERATIONS: Mutex<Vec<(Box<str>, Option<Box<str>>)>> = Mutex::new(Vec::new());
+
 /// The serving open of `instance` stated `stated`: the change from the last serving open of the same instance,
 /// None the first time and when nothing changed. Kept per process, at most [`REMEMBERED`] instances.
 pub fn generation_origin(instance: &str, stated: Option<&str>) -> Option<OriginChange> {
-    remember(&mut Vec::new(), instance, stated)
+    let mut remembered = GENERATIONS.lock().unwrap_or_else(PoisonError::into_inner);
+    remember(&mut remembered, instance, stated)
 }
 
 /// The most instances [`generation_origin`] remembers; past it the oldest are forgotten.
@@ -112,6 +304,17 @@ pub(crate) fn remember(
     instance: &str,
     stated: Option<&str>,
 ) -> Option<OriginChange> {
-    let _ = (remembered, instance, stated);
+    if let Some((_, held)) = remembered.iter_mut().find(|(i, _)| &**i == instance) {
+        if held.as_deref() == stated {
+            return None;
+        }
+        let after: Option<Box<str>> = stated.map(Box::from);
+        let before = core::mem::replace(held, after.clone());
+        return Some(OriginChange { before, after });
+    }
+    if remembered.len() == REMEMBERED {
+        remembered.remove(0);
+    }
+    remembered.push((instance.into(), stated.map(Box::from)));
     None
 }

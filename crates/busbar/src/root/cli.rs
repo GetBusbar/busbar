@@ -803,6 +803,25 @@ pub(crate) async fn validate_config_command() -> i32 {
             )
         );
     }
+    // INTERFACE-MOVE row 26: per auth instance, where its browser login's origin comes from (a setting the
+    // operator wrote, or the authorization endpoint its plugin states at open).
+    for note in busbar_plugin_loader::instance::authorization::take_origin_notes() {
+        use busbar_plugin_loader::instance::authorization::OriginSource;
+        let (setting, origin) = match &note.source {
+            OriginSource::Setting { setting, origin } => (Some(&**setting), Some(&**origin)),
+            OriginSource::Unusable { setting } => (Some(&**setting), None),
+            OriginSource::AtOpen => (None, None),
+        };
+        println!(
+            "  {}",
+            config_validate::authorization_origin::authorization_origin_line(
+                &note.instance,
+                &note.module,
+                setting,
+                origin
+            )
+        );
+    }
     if loaded.deploy.plugins.enabled {
         println!(
             "  plugins:   enabled — {} validated, {} skipped (untrusted) in '{}'",
