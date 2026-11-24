@@ -19,3 +19,6 @@ mod ported_recovery;
 
 #[path = "ported_flights.rs"]
 mod ported_flights;
+
+#[path = "differential_store_bill_tests.rs"]
+mod differential_store_bill_tests;
