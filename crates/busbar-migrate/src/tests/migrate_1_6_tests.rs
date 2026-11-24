@@ -16,6 +16,7 @@ fn passes(source: &str, facts: &Facts) -> Result<(Value, Vec<String>), Refusal> 
     run(
         after.as_mapping_mut().expect("a mapping"),
         &resolved,
+        &Value::Null,
         facts,
         &mut report,
     )?;
@@ -56,19 +57,26 @@ fn the_overlay_selector_is_dropped_and_the_lock_kept() {
     assert_eq!(after.at("config").at("unknown").as_str(), Some("retained"));
 }
 
+/// RULING (c): core no longer reads a 1.5.5 `cache_write_utok: 0` as "price writes at the input
+/// rate" (true for one 1.5.5 protocol and false for another). With no plane converting the card by
+/// the lanes' 1.5.5 protocols the pass leaves every figure as written; the conversion is the legacy
+/// plane's rows (`convert_by_protocol`). (Was `a_zero_cache_write_rate_is_unfolded_into_input`.)
 #[test]
-fn a_zero_cache_write_rate_is_unfolded_into_input() {
+fn a_zero_cache_write_rate_is_kept_as_written_when_no_plane_converts_it() {
     let (after, report) = passes(
         "rate_card:\n  claude: {input_utok: 3, cache_write_utok: 0}\n  opus: {input_utok: 5, \
          cache_write_utok: 7}\n",
         &facts(),
     )
     .unwrap();
-    assert!(after
-        .at("rate_card")
-        .at("claude")
-        .get("cache_write_utok")
-        .is_none());
+    assert_eq!(
+        after
+            .at("rate_card")
+            .at("claude")
+            .at("cache_write_utok")
+            .as_u64(),
+        Some(0)
+    );
     assert_eq!(
         after
             .at("rate_card")
@@ -77,14 +85,7 @@ fn a_zero_cache_write_rate_is_unfolded_into_input() {
             .as_u64(),
         Some(7)
     );
-    assert_eq!(
-        report[..1],
-        [
-            "rate_card.claude.cache_write_utok: 0 removed (1.5.5 spelling of 'no separate write \
-          tariff'); cache writes price at input_utok"
-        ]
-    );
-    assert_eq!(report[1..], OPEN_CHAIN_LINES, "{report:?}");
+    assert_eq!(report, OPEN_CHAIN_LINES, "{report:?}");
 }
 
 #[test]
@@ -398,12 +399,53 @@ fn open_unit_facts() -> Facts {
                 ]
                 .into_iter()
                 .map(|(from, class)| (from.to_owned(), class.to_owned()))
+                .chain(protocol_rows())
                 .collect(),
             }),
             ..crate::Moves::default()
         },
         ..facts()
     }
+}
+
+/// The legacy plane's protocol-qualified rows (`<field>.<protocol>`), as the llm plane states them
+/// (pm/designs/UNITS-CACHE-WRITE.md): the class 1.5.5 billed each rate field's tokens in, per 1.5.5
+/// protocol word. Opaque words to the pass.
+fn protocol_rows() -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    for protocol in [
+        "anthropic",
+        "bedrock",
+        "openai",
+        "responses",
+        "gemini",
+        "cohere",
+    ] {
+        let inside_input_writes = matches!(protocol, "openai" | "responses");
+        for (field, class) in [
+            ("input_utok", "input"),
+            ("output_utok", "output"),
+            (
+                "cache_read_utok",
+                if protocol == "cohere" {
+                    "input"
+                } else {
+                    "cache_read"
+                },
+            ),
+            (
+                "cache_write_utok",
+                if inside_input_writes {
+                    "input"
+                } else {
+                    "cache_write"
+                },
+            ),
+        ] {
+            rows.push((format!("{field}.{protocol}"), class.to_owned()));
+        }
+    }
+    rows
 }
 
 /// `source` through this step's passes and then the moves the upgrade runs after them: the 1.5.5
@@ -445,8 +487,9 @@ fn billed(
         .unwrap_or_else(|| panic!("{LANE} prices {counts:?}"))
 }
 
-/// A Chat call of 100 prompt tokens of which 20 were cache writes, and 9 output tokens, as 1.5.5
-/// metered it: the write inside one `cache_write` count.
+/// A Chat call of 100 prompt tokens of which 20 were cache writes, and 9 output tokens, as 1.6.0
+/// meters an unpartitioned write: one `cache_write` count beside the input. (1.5.5 metered the same
+/// call as 100 input: its Chat reader set no write count, v1.5.5 proto/openai_chat/reader.rs.)
 const WRITE_1_5_5: [(&str, u64); 3] = [("input", 80), ("cache_write", 20), ("output", 9)];
 
 /// The same call as 1.6.0 meters a partitioned write: 8 written at the 30-minute TTL, 12 at the
@@ -464,7 +507,7 @@ fn plan_fixture(source: &str) -> (Value, Vec<String>) {
     let scratch = crate::scratch::Scratch::new();
     scratch.file(
         "providers.yaml",
-        "mock:\n  protocol: anthropic\n  base_url: \"https://mock.example\"\n",
+        "mock:\n  protocol: openai\n  base_url: \"https://mock.example\"\n",
     );
     let path = scratch.config(source);
     let facts = open_unit_facts();
@@ -550,8 +593,8 @@ fn a_1_5_5_rate_card_without_units_migrates_to_one_that_bills_the_same() {
     assert!(
         report.iter().any(|line| line
             == "rate_card.test-model.units: added cache_write_30m, cache_write_12h at 3 (the \
-                entry's cache_write_utok, else input_utok; 1.5.5 billed cache writes inside \
-                input, never at 0)"),
+                entry's cache_write_utok, as converted for the lane's 1.5.5 protocol, else \
+                input_utok)"),
         "{report:?}"
     );
     assert!(
@@ -608,7 +651,9 @@ fn first_boot_migrates_ttl_write_units_and_bills_the_partitioned_write() {
 #[test]
 fn migrated_ttl_write_units_price_at_the_write_rate() {
     let (after, report) = passes_and_moves(
-        "rate_card:\n  test-model: {input_utok: 3.0, output_utok: 15.0, cache_write_utok: 3.75}\n  \
+        "providers:\n  own: {protocol: anthropic}\n  chat: {protocol: openai}\nmodels:\n  \
+         test-model: {provider: own}\n  other: {provider: chat}\nrate_card:\n  \
+         test-model: {input_utok: 3.0, output_utok: 15.0, cache_write_utok: 3.75}\n  \
          other: {input_utok: 2.5, output_utok: 10}\n",
         &open_unit_facts(),
     )
