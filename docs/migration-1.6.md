@@ -144,11 +144,12 @@ newer release wrote, and upgrading the node clears it; when every node runs the 
 treat it as tampering.
 
 Fleet cap records are new in 1.6.0: 1.5.5 writes none and reads none. 1.6.0 keeps each unit's
-granted count in the record under the unit's name. A fleet cap record written by a 1.6.0
-pre-release build is not read: its bucket is refused until its window rolls, reported once per
-bucket and window as [BUSBAR-8032](errors/1.6/BUSBAR-8032.md), and the next window starts a new
-record. A lifetime (`total`) window never rolls, so a store holding any pre-release fleet cap
-record is refused at boot as [BUSBAR-9029](errors/1.6/BUSBAR-9029.md).
+granted count in the record under the unit's name. A fleet cap record that a development build of
+1.6.0 wrote before this release (its first count sits with no unit name) is not read: its bucket is
+refused until its window rolls, reported once per bucket and window as
+[BUSBAR-8032](errors/1.6/BUSBAR-8032.md), and the next window starts a new record. A lifetime
+(`total`) window never rolls, so a store holding any fleet cap record from a development build is
+refused at boot as [BUSBAR-9029](errors/1.6/BUSBAR-9029.md).
 
 ## Configuration and persistence
 
