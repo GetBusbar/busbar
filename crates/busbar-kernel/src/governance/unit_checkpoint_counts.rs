@@ -452,7 +452,7 @@ impl GovState {
                                 }
                             }
                         }
-                        cell.dirty = true;
+                        cell.mark_dirty();
                         Ok(())
                     }
                     accrue_rolled(&mut cell, window, lanes, era)?;
@@ -532,7 +532,7 @@ impl GovState {
                         None => assert!(!has_units(units), "just accrued lane"),
                     }
                 } else {
-                    cell.dirty = true;
+                    cell.mark_dirty();
                 }
                 Ok(())
             }

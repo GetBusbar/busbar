@@ -36,7 +36,7 @@ pub use item::{decode_range, range_tails, OutboxItem, TailBytes};
 pub use seam::{Built, TailEvent};
 pub use tail::{
     CellKey, MeterDelta, MoneyTail, Segment, TailError, MAX_METER_UNITS, MAX_TAIL_BYTES,
-    MAX_TAIL_CELLS, MAX_TAIL_METERS, MAX_TAIL_TEXT, TAIL_VERSION,
+    MAX_TAIL_CELLS, MAX_TAIL_METERS, MAX_TAIL_TEXT, TAIL_VERSION, TAIL_VERSION_UNREAD,
 };
 
 #[cfg(test)]
