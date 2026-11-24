@@ -508,3 +508,7 @@ mod tests {
         assert_eq!(actual.as_bytes(), expected.as_bytes());
     }
 }
+
+#[cfg(test)]
+#[path = "export_audit_tests.rs"]
+mod audit_tests;
