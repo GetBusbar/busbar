@@ -822,7 +822,7 @@ impl RuntimeJournal {
     /// M16: the store's limits under its declared request bound ([`within_commit_bound`]): a staged run and a
     /// group are sized by these, so neither can exceed what the store accepts.
     fn commit_limits(&self) -> crate::persistence::facade::Limits {
-        within_commit_bound(self.store.limits(), self.store.backend().max_commit_bytes())
+        within_commit_bound(self.store.limits(), self.store.request_bound())
     }
 
     fn stage(
