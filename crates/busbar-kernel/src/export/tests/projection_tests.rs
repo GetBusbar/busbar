@@ -97,7 +97,7 @@ fn unknown_stream_names_the_vocabulary() {
         "x:\n  module: fixture-export\n  streams: [buckets]\n  settings: {}\n",
         &[ExportStream::Logs],
     );
-    assert_error_mentions(&errors, &["unknown stream", "buckets", "completions"]);
+    assert_error_mentions(&errors, &["unknown stream", "buckets", "response_content"]);
 }
 
 #[test]
