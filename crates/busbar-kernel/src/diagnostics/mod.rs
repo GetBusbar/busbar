@@ -387,6 +387,30 @@ diagnostics! {
         example "export instance prom (the scrape sink) declares GET /{*rest}",
         detail "plugin \"prom\" cannot register /{*rest} — a parameter or catch-all is claimable only under /exports/prom/*, the prefix the instance owns alone";
 
+    /// FINISH-g4 (10): a `browser_login` whose `public_url` cannot carry the sign-in's redirect.
+    CONFIG_BROWSER_LOGIN_PUBLIC_URL = 3179, Config, Fatal, "config-browser-login-public-url", "1.6.0", false,
+        "Hosted login refused: public_url cannot carry its redirect",
+        "A provider has a `browser_login` block, so the identity provider sends each signing-in browser back to `<public_url>/auth/token` with the sign-in's code. Top-level `public_url` is unset, is not an absolute URL, carries user info, or is not `https` (`http` is accepted only for a loopback host: 127.0.0.0/8, `::1` or `localhost`), so the code could cross the network in the clear. Boot is refused; a reload or apply keeps the generation already serving. The message names `identity-providers.<name>.browser_login` and never echoes the URL.",
+        "Set top-level `public_url` to the absolute `https` URL your users reach Busbar at, with no user info (`http` only for a loopback host), or remove the provider's `browser_login` block.";
+
+    /// FINISH-g4 (10): a `browser_login` with no `auth.signing_key` to key its cookie, sealed state and limiter.
+    CONFIG_BROWSER_LOGIN_SIGNING_KEY = 3180, Config, Fatal, "config-browser-login-signing-key", "1.6.0", false,
+        "Hosted login refused: auth.signing_key is unset",
+        "A provider has a `browser_login` block, but `auth.signing_key` is unset or declared keyless. Hosted login keys its login cookie, the sealed plugin state and the attempt limiter from the signing key: without it every node would key them on its own, so a callback that lands on another node fails, and no self-serve key could be issued. The configuration is refused when it is built. The message names `identity-providers.<name>.browser_login`.",
+        "Set `auth.signing_key` to the same secret on every node, or remove the provider's `browser_login` block.";
+
+    /// FINISH-g4 (10): a redirect `browser_login` whose provider settings name no authorization origin.
+    CONFIG_BROWSER_LOGIN_NO_AUTHORIZE_ORIGIN = 3177, Config, Fatal, "config-browser-login-no-authorize-origin", "1.6.0", false,
+        "Hosted login refused: a redirect provider names no authorization endpoint",
+        "A redirect sign-in sends the browser only to the origin of the authorization endpoint the provider's own settings configure: an absolute `https` URL (`http` only on a loopback IP) with no user info in `authorize_base`, `authorization_endpoint`, `authorize_url` or `issuer` under `identity-providers.<name>.settings`. None of them names such a URL, so every sign-in through the provider would be refused; the generation is refused at bind instead. A GitHub provider that leaves `authorize_base` to the plugin's default names none. Boot is refused; a reload or apply keeps the generation already serving.",
+        "Set the provider's authorization endpoint in its settings: `authorize_base` for GitHub (even to the default `https://github.com`), `issuer` or `authorization_endpoint` for OIDC, `authorization_endpoint` for OAuth.";
+
+    /// FINISH-g4 (10): a `browser_login` whose plugin or auth instance cannot serve hosted login.
+    CONFIG_BROWSER_LOGIN_PLUGIN = 3178, Config, Fatal, "config-browser-login-plugin", "1.6.0", false,
+        "Hosted login refused: the provider's plugin cannot serve it",
+        "A provider has a `browser_login` block, but this generation opened no auth instance for it, its `kind: auth` image declares no login (M_LOGIN with FB_LOGIN_REDIRECT or FB_LOGIN_CREDENTIAL), its login facts are invalid, or the method is already bound to another auth instance. The generation is refused at bind, so no sign-in button is shown that cannot be completed. Boot is refused; a reload or apply keeps the generation already serving. The message names `identity-providers.<name>.browser_login` and the cause.",
+        "Use a `kind: auth` plugin that offers hosted login for the provider, or remove its `browser_login` block to use the provider as a verifier only.";
+
     /// upstream_credentials: passthrough with a non-empty configured api_key on a provider; key is inert.
     CONFIG_PASSTHROUGH_UNUSED_APIKEY = 3013, Config, Actionable, "config-passthrough-unused-apikey", "1.6.0", false,
         "passthrough provider has a non-empty api_key that is never forwarded (inert config)",

@@ -22,9 +22,18 @@ pub(crate) fn missing_login_axis(name: &str, module: &str) -> String {
     login_module_refusal(name, module, &reason)
 }
 
-/// A refusal of `identity-providers.<name>.browser_login`.
-fn browser_login_refusal(name: &str, reason: &str) -> String {
-    format!("identity-providers.{name}.browser_login: {reason}")
+/// A refusal of `identity-providers.<name>.browser_login`, under its published code `diag`
+/// (BUSBAR-3179..3178): `BUSBAR-NNNN: identity-providers.<name>.browser_login: <reason>. See
+/// <its page>`.
+fn browser_login_refusal(
+    diag: &crate::diagnostics::Diagnostic,
+    name: &str,
+    reason: &str,
+) -> String {
+    crate::diagnostics::coded(
+        diag,
+        format_args!("identity-providers.{name}.browser_login: {reason}"),
+    )
 }
 
 /// Why `public_url` cannot carry a hosted login's redirect, or `None` when it can: it must be an
@@ -52,6 +61,7 @@ pub(crate) fn public_url_refusal(name: &str, public_url: Option<&str>) -> Option
         },
     };
     Some(browser_login_refusal(
+        &crate::diagnostics::CONFIG_BROWSER_LOGIN_PUBLIC_URL,
         name,
         &format!("{why}; set it to {RULE}"),
     ))
@@ -138,6 +148,7 @@ pub(crate) fn bind<'a>(
         }
         let Some(instance) = opened.get(name.as_str()) else {
             return Err(browser_login_refusal(
+                &crate::diagnostics::CONFIG_BROWSER_LOGIN_PLUGIN,
                 name,
                 "no auth instance was opened for this identity provider; hosted login has no plugin \
                  to sign in through",
@@ -150,6 +161,7 @@ pub(crate) fn bind<'a>(
             Ok(Some(kind)) => kind,
             Ok(None) => {
                 return Err(browser_login_refusal(
+                    &crate::diagnostics::CONFIG_BROWSER_LOGIN_PLUGIN,
                     name,
                     &format!(
                         "the `kind: auth` image '{}' declares no login (M_LOGIN with \
@@ -161,6 +173,7 @@ pub(crate) fn bind<'a>(
             }
             Err(invalid) => {
                 return Err(browser_login_refusal(
+                    &crate::diagnostics::CONFIG_BROWSER_LOGIN_PLUGIN,
                     name,
                     &format!(
                         "the `kind: auth` image '{}' cannot serve hosted login: {}",
@@ -173,6 +186,7 @@ pub(crate) fn bind<'a>(
         if kind == busbar_contract::auth::LoginKind::Redirect && method.authorize_origins.is_empty()
         {
             return Err(browser_login_refusal(
+                &crate::diagnostics::CONFIG_BROWSER_LOGIN_NO_AUTHORIZE_ORIGIN,
                 name,
                 &format!(
                     "hosted login for provider {name} needs authorize_base (GitHub: set it \
@@ -187,6 +201,7 @@ pub(crate) fn bind<'a>(
         if let Some(bound) = method.door.get() {
             if !std::ptr::addr_eq(Arc::as_ptr(&bound.port), Arc::as_ptr(&instance.port)) {
                 return Err(browser_login_refusal(
+                    &crate::diagnostics::CONFIG_BROWSER_LOGIN_PLUGIN,
                     name,
                     "this generation's hosted login is already bound to another auth instance",
                 ));
@@ -218,6 +233,7 @@ impl LoginMethods {
                 if mc.browser_login.is_some() {
                     if !cfg.signing_key.as_ref().is_some_and(|key| !key.is_none()) {
                         return Err(browser_login_refusal(
+                            &crate::diagnostics::CONFIG_BROWSER_LOGIN_SIGNING_KEY,
                             name,
                             "hosted login needs `auth.signing_key`, which is unset: the login \
                              cookie, the sealed plugin state and the attempt limiter are keyed from \

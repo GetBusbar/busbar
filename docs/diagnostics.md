@@ -1332,6 +1332,50 @@ Every plugin route's path is judged when the configuration is assembled, before 
 
 **What to do:** Declare the route under the instance's own prefix, or at a literal path core does not serve. A plugin you did not write is refused as installed: report the message to its publisher.
 
+<a id="config-browser-login-no-authorize-origin"></a>
+### BUSBAR-3177 — Hosted login refused: a redirect provider names no authorization endpoint
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-browser-login-no-authorize-origin`
+
+A redirect sign-in sends the browser only to the origin of the authorization endpoint the provider's own settings configure: an absolute `https` URL (`http` only on a loopback IP) with no user info in `authorize_base`, `authorization_endpoint`, `authorize_url` or `issuer` under `identity-providers.<name>.settings`. None of them names such a URL, so every sign-in through the provider would be refused; the generation is refused at bind instead. A GitHub provider that leaves `authorize_base` to the plugin's default names none. Boot is refused; a reload or apply keeps the generation already serving.
+
+**What to do:** Set the provider's authorization endpoint in its settings: `authorize_base` for GitHub (even to the default `https://github.com`), `issuer` or `authorization_endpoint` for OIDC, `authorization_endpoint` for OAuth.
+
+<a id="config-browser-login-plugin"></a>
+### BUSBAR-3178 — Hosted login refused: the provider's plugin cannot serve it
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-browser-login-plugin`
+
+A provider has a `browser_login` block, but this generation opened no auth instance for it, its `kind: auth` image declares no login (M_LOGIN with FB_LOGIN_REDIRECT or FB_LOGIN_CREDENTIAL), its login facts are invalid, or the method is already bound to another auth instance. The generation is refused at bind, so no sign-in button is shown that cannot be completed. Boot is refused; a reload or apply keeps the generation already serving. The message names `identity-providers.<name>.browser_login` and the cause.
+
+**What to do:** Use a `kind: auth` plugin that offers hosted login for the provider, or remove its `browser_login` block to use the provider as a verifier only.
+
+<a id="config-browser-login-public-url"></a>
+### BUSBAR-3179 — Hosted login refused: public_url cannot carry its redirect
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-browser-login-public-url`
+
+A provider has a `browser_login` block, so the identity provider sends each signing-in browser back to `<public_url>/auth/token` with the sign-in's code. Top-level `public_url` is unset, is not an absolute URL, carries user info, or is not `https` (`http` is accepted only for a loopback host: 127.0.0.0/8, `::1` or `localhost`), so the code could cross the network in the clear. Boot is refused; a reload or apply keeps the generation already serving. The message names `identity-providers.<name>.browser_login` and never echoes the URL.
+
+**What to do:** Set top-level `public_url` to the absolute `https` URL your users reach Busbar at, with no user info (`http` only for a loopback host), or remove the provider's `browser_login` block.
+
+<a id="config-browser-login-signing-key"></a>
+### BUSBAR-3180 — Hosted login refused: auth.signing_key is unset
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-browser-login-signing-key`
+
+A provider has a `browser_login` block, but `auth.signing_key` is unset or declared keyless. Hosted login keys its login cookie, the sealed plugin state and the attempt limiter from the signing key: without it every node would key them on its own, so a callback that lands on another node fails, and no self-serve key could be issued. The configuration is refused when it is built. The message names `identity-providers.<name>.browser_login`.
+
+**What to do:** Set `auth.signing_key` to the same secret on every node, or remove the provider's `browser_login` block.
+
 <a id="migrate-path-missing"></a>
 ### BUSBAR-3401 — The retired migration command was given no file to migrate — RETIRED *(retired)*
 
