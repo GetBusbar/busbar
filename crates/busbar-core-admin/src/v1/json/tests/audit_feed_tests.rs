@@ -201,3 +201,63 @@ fn audit_action_catalogue_closed() {
     );
     assert!(audit["responses"]["503"].is_object());
 }
+
+/// One row per chain on `chains` chains, at increasing instants.
+fn many_chains(chains: u64) -> PlaneAuditLog {
+    PlaneAuditLog::from_test_entries((1..=chains).map(|i| AuditEntry {
+        seq: 1,
+        ts: i,
+        at_ms: Some(i * 1000),
+        action: "hook.register".into(),
+        resource: "hook:x".into(),
+        chain: format!("node_{i:016x}"),
+        hash: format!("{i:064x}"),
+        ..AuditEntry::default()
+    }))
+}
+
+async fn page_of(response: axum::response::Response) -> (u16, serde_json::Value) {
+    let status = response.status().as_u16();
+    let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+/// M6-audit-late-fork ruling (c): the audit cursor is opaque binary in base64url, encoded once
+/// (never hex over base64).
+#[tokio::test]
+async fn an_ascending_audit_cursor_is_base64url_once() {
+    let log = many_chains(2);
+    let (status, page) =
+        page_of(get_audit_on(q(&[("order", "asc"), ("limit", "1")]).0, &log).await).await;
+    assert_eq!(status, 200);
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let key = cursor
+        .strip_prefix("k2.audit.")
+        .and_then(|rest| rest.rsplit_once('.'))
+        .map(|(_, key)| key)
+        .unwrap_or_else(|| panic!("not a k2 audit cursor: {cursor}"));
+    assert!(
+        key.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "{cursor}"
+    );
+    assert!(!cursor.contains(&hex::encode("v4:")), "hex twice: {cursor}");
+}
+
+/// Ruling (c): a cursor longer than 2 KB is never taken in a URL.
+#[tokio::test]
+async fn a_cursor_past_2_kb_is_refused_in_the_url() {
+    let log = many_chains(60);
+    let (status, page) =
+        page_of(get_audit_on(q(&[("order", "asc"), ("limit", "1000")]).0, &log).await).await;
+    assert_eq!(status, 200);
+    let cursor = page["next_cursor"].as_str().unwrap().to_owned();
+    assert!(
+        cursor.len() > 2048,
+        "60 chains make a long cursor: {}",
+        cursor.len()
+    );
+    let (status, refused) =
+        page_of(get_audit_on(q(&[("order", "asc"), ("cursor", &cursor)]).0, &log).await).await;
+    assert_eq!(status, 400, "{refused}");
+}

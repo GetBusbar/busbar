@@ -751,6 +751,165 @@ fn a_v4_cursor_round_trips_and_an_edited_one_is_refused() {
     assert_eq!(AuditPosition::parse("v4:"), None);
 }
 
+/// Counter cells by `name{labels}`, for `metrics::with_local_recorder`.
+#[derive(Default)]
+struct Counters(
+    std::sync::Mutex<
+        std::collections::BTreeMap<String, std::sync::Arc<std::sync::atomic::AtomicU64>>,
+    >,
+);
+
+impl Counters {
+    fn series(&self, name: &str) -> Vec<(String, u64)> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(series, _)| series.starts_with(&format!("{name}{{")))
+            .map(|(series, n)| (series.clone(), n.load(std::sync::atomic::Ordering::Relaxed)))
+            .collect()
+    }
+}
+
+impl metrics::Recorder for Counters {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        let labels = key
+            .labels()
+            .map(|l| format!("{}={}", l.key(), l.value()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let cell = std::sync::Arc::clone(
+            self.0
+                .lock()
+                .unwrap()
+                .entry(format!("{}{{{labels}}}", key.name()))
+                .or_default(),
+        );
+        metrics::Counter::from_arc(cell)
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// Review test 10: one late row served counts one in `busbar_audit_late_rows_served_total`, under
+/// the closed `view` label alone (no chain, node, hash or caller data in labels).
+#[test]
+fn serving_a_late_row_counts_it_by_view_only() {
+    let log = line_log();
+    let all = AuditQuery {
+        limit: 10,
+        ..Default::default()
+    };
+    let scoped = AuditQuery {
+        chain: Some("node_a"),
+        after: None,
+        ..all
+    };
+    let fleet_cursor = log.list_after(&all).unwrap().last_position;
+    let chain_cursor = log.list_after(&scoped).unwrap().last_position;
+    log.push_entry(
+        fork_of_seq_1("a", 500, "a.earlier"),
+        "node_a",
+        Vec::new(),
+        true,
+    );
+    let counters = Counters::default();
+    metrics::with_local_recorder(&counters, || {
+        for (query, cursor) in [(&all, fleet_cursor), (&scoped, chain_cursor)] {
+            let page = log
+                .list_after(&AuditQuery {
+                    after: cursor,
+                    ..*query
+                })
+                .unwrap();
+            assert_eq!(actions(&page), ["a.earlier"]);
+        }
+    });
+    assert_eq!(
+        counters.series("busbar_audit_late_rows_served_total"),
+        [
+            (
+                "busbar_audit_late_rows_served_total{view=chain}".to_owned(),
+                1
+            ),
+            (
+                "busbar_audit_late_rows_served_total{view=fleet}".to_owned(),
+                1
+            ),
+        ]
+    );
+}
+
+/// The ruling's keyed check: a v4 key edited and re-sealed with the public digest (anyone can
+/// compute a SHA-256) is refused; only the node's key seals a cursor it accepts.
+#[test]
+fn a_v4_key_resealed_after_an_edit_is_refused() {
+    use base64::Engine as _;
+    let log = line_log();
+    let cursor = log
+        .list_after(&AuditQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap()
+        .last_position
+        .unwrap();
+    let key = cursor.key();
+    let b64 = key
+        .strip_prefix("v4:")
+        .expect("an ascending page mints a v4 key");
+    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let mut bytes = engine.decode(b64).unwrap();
+    // The position's seq digits: `...node_b.00000000000000000001`; make it seq 7.
+    let seq_at = bytes
+        .windows(8)
+        .position(|w| w == b"node_b.0")
+        .expect("the position's key text")
+        + 7
+        + 19;
+    assert_eq!(bytes[seq_at], b'1');
+    bytes.truncate(bytes.len() - 4);
+    bytes[seq_at] = b'7';
+    let check = crate::hashing::Sha256::digest(&bytes);
+    bytes.extend_from_slice(&check[..4]);
+    let forged = format!("v4:{}", engine.encode(&bytes));
+    assert_eq!(
+        AuditPosition::parse(&forged),
+        None,
+        "an edited cursor is refused, never interpreted"
+    );
+    assert_eq!(AuditPosition::parse(&key), Some(cursor));
+}
+
 #[test]
 fn stored_page_uses_the_scoped_position_from_a_ring_restart() {
     let rows = vec![
