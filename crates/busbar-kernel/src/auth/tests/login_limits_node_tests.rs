@@ -119,13 +119,17 @@ fn key_table_is_bounded_and_never_evicts_a_throttled_key_first() {
     for _ in 0..20 {
         t.reserve(ip("\x310.0.0.1"), &policy, false, T0).unwrap();
     }
+    let mut refused = 0;
     for i in 0..(MAX_TRACKED as u32 + 10) {
         let a = std::net::Ipv4Addr::from(0x0b00_0000 + i);
-        let ticket = t
-            .reserve(IpAddr::V4(a), &policy, false, T0 + 1)
-            .unwrap_or_else(|e| panic!("{a}: {e:?}"));
-        t.refund(&ticket);
+        match t.reserve(IpAddr::V4(a), &policy, false, T0 + 1) {
+            Ok(ticket) => t.refund(&ticket),
+            // Past a table full of live sources, newcomers share one bucket (and its budget).
+            Err(SourceRefusal::Submissions(SourceBucket::Shared)) => refused += 1,
+            Err(e) => panic!("{a}: {e:?}"),
+        }
     }
+    assert!(refused > 0, "the newcomers past the bound share one budget");
     assert!(t.tracked() <= MAX_TRACKED);
     assert!(
         t.reserve(ip("\x310.0.0.1"), &policy, false, T0 + 2)

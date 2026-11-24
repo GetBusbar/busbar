@@ -60,6 +60,7 @@ fn ring_audit(action: &str, resource: &str, outcome: &'static str, principal: &s
 pub struct LoginGuard {
     policy: RwLock<Arc<LoginLimitsPolicy>>,
     sources: Mutex<node::SourceTable>,
+    begins: Mutex<node::BeginCeiling>,
     alarm: Mutex<node::GlobalAlarm>,
     breakers: Mutex<HashMap<String, node::Breaker>>,
     admin: Mutex<node::AdminTable>,
@@ -106,6 +107,7 @@ impl LoginGuard {
         Self {
             policy: RwLock::new(Arc::new(LoginLimitsPolicy::default())),
             sources: Mutex::default(),
+            begins: Mutex::default(),
             alarm: Mutex::default(),
             breakers: Mutex::default(),
             admin: Mutex::default(),
@@ -156,9 +158,10 @@ impl LoginGuard {
         if let ClientSource::Unknown(why) = source {
             if !self.unknown_warned.swap(true, Ordering::Relaxed) {
                 diag_warn!(LOGIN_CLIENT_ADDRESS_UNKNOWN, reason = ?why,
-                    "the client address of a sign-in or admin request is unknown; per-source \
-                     limits are skipped for it (set client_address.trusted_proxies when an ingress \
-                     forwards for clients)");
+                    "the client address of a sign-in or admin request is unknown; a credential \
+                     submission skips the per-source limits and a sign-in begin shares one \
+                     bucket with every other unknown source (set client_address.trusted_proxies \
+                     when an ingress forwards for clients)");
             } else {
                 diag_debug!(LOGIN_CLIENT_ADDRESS_UNKNOWN, reason = ?why,
                     "the client address of a sign-in or admin request is unknown");
@@ -311,45 +314,77 @@ impl LoginGuard {
         lock(&self.admin).throttled(ip, limit, now)
     }
 
-    /// THE REDIRECT BEGIN, PER SOURCE: `Some(retry_after_secs)` when `source` has spent its
-    /// per-source budget, `per_source.max_submissions_per_minute` in the last minute, which
-    /// redirect sign-in begins of any method and credential form submissions share; else `None`,
-    /// and this begin is counted against that budget. Each begin calls the login plugin under one
-    /// of the node's few offload permits, so a flood from one source would otherwise starve every
-    /// sign-in. The first throttle of a window is logged (BUSBAR-4033) and audited
-    /// `auth.login_throttled` under the source; an unknown source (BUSBAR-4036) and a disabled
-    /// per-source limiter are not limited here, as for credential submissions.
+    /// THE REDIRECT BEGIN: `Some(retry_after_secs)` when this begin is refused before any plugin
+    /// call, else `None` and it is counted. Each begin calls the login plugin under one of the
+    /// node's few offload permits, so it is never unlimited:
+    ///
+    /// 1. THE NODE CEILING: at most [`LoginLimitsPolicy::begin_ceiling_per_minute`] begins a minute
+    ///    on this node, whatever their sources (also with the per-source limiter disabled);
+    /// 2. PER SOURCE: at most `per_source.max_submissions_per_minute` in the last minute, the
+    ///    budget redirect sign-in begins of any method and credential form submissions share. A
+    ///    source busbar cannot tell (BUSBAR-4036: no peer, an internal peer forwarding with no
+    ///    `trusted_proxies`, an unparseable hop) and a new source while the source table is full
+    ///    of live sources share ONE bucket (`unattributed`) of that budget.
+    ///
+    /// The first throttle of a window is logged (BUSBAR-4033) and audited `auth.login_throttled`
+    /// under the source (`source:node` for the ceiling).
     #[must_use]
     pub fn begin_throttled(&self, method: &str, source: ClientSource, now: u64) -> Option<u64> {
         let policy = self.policy();
-        let ClientSource::Known(ip) = source else {
-            return None;
+        let ceiling = policy.begin_ceiling_per_minute();
+        // Held to the count, so concurrent begins never pass the ceiling together.
+        let mut begins = lock(&self.begins);
+        if begins.full(ceiling, now) {
+            drop(begins);
+            return Some(self.throttled_begin(&policy, method, "node", "ceiling", now));
+        }
+        let ip = match source {
+            ClientSource::Known(ip) => Some(ip),
+            ClientSource::Unknown(_) => None,
         };
-        if !policy.source.enabled {
-            return None;
+        if policy.source.enabled {
+            let tightened = self.tightened(&policy, now);
+            let mut sources = lock(&self.sources);
+            if sources.begin(ip, &policy, tightened, now) {
+                let own = ip
+                    .map(source::SourceBucket::base)
+                    .filter(|b| sources.buckets.contains_key(b));
+                drop(sources);
+                drop(begins);
+                let label = own.unwrap_or(source::SourceBucket::Shared).label();
+                return Some(self.throttled_begin(&policy, method, &label, "begin", now));
+            }
         }
-        let tightened = self.tightened(&policy, now);
-        if !lock(&self.sources).begin(Some(ip), &policy, tightened, now) {
-            return None;
-        }
-        let label = source::SourceBucket::base(ip).label();
+        begins.count(now);
+        None
+    }
+
+    /// Log, audit and count one throttled begin; its `Retry-After`.
+    fn throttled_begin(
+        &self,
+        policy: &LoginLimitsPolicy,
+        method: &str,
+        label: &str,
+        limiter: &'static str,
+        now: u64,
+    ) -> u64 {
         let first = self.audit(
             "auth.login_throttled",
             method,
-            &crate::cold::auth::login::source_principal(&label),
+            &crate::cold::auth::login::source_principal(label),
             60,
             now,
         );
         if first {
-            diag_warn!(LOGIN_THROTTLED_SOURCE, method = %method, source = %label,
-                "hosted sign-in begin throttled: the source spent its per-source budget for the \
-                 minute; the login plugin was not called");
+            diag_warn!(LOGIN_THROTTLED_SOURCE, method = %method, source = %label, limiter,
+                "hosted sign-in begin throttled: the source (or the node) spent its begin budget \
+                 for the minute; the login plugin was not called");
         } else {
-            diag_debug!(LOGIN_THROTTLED_SOURCE, method = %method, source = %label,
-                "hosted sign-in begin throttled: the source spent its per-source budget");
+            diag_debug!(LOGIN_THROTTLED_SOURCE, method = %method, source = %label, limiter,
+                "hosted sign-in begin throttled: the begin budget is spent");
         }
-        crate::cold::auth::login::throttled_metric(method, "begin");
-        Some(policy.retry_after_secs(method))
+        crate::cold::auth::login::throttled_metric(method, limiter);
+        policy.retry_after_secs(method)
     }
 
     /// Count one PRESENTED-AND-REFUSED admin credential from `source` (never a request that
