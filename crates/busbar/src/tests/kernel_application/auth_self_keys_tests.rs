@@ -724,11 +724,12 @@ async fn proof_self_mint_disabled_refuses_self_serve() {
         if let Some(rotate) = rotate {
             rotate.await;
         }
-        let (app, _native) = super::auth_admit_tests::with_native_data(
+        let (app, _native) = super::auth_admit_tests::with_native_data_warming(
             app,
             &busbar_kernel::config::resolve(&deploy, &Default::default())
                 .expect("the product deployment resolves"),
             serving,
+            &["corp"],
             // The fixture verifier holds no fetched key set, so no instance is warmed.
             &[],
         )
@@ -970,11 +971,12 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
             if let Some(rotate) = rotate {
                 rotate.await;
             }
-            let (app, _native) = super::auth_admit_tests::with_native_data(
+            let (app, _native) = super::auth_admit_tests::with_native_data_warming(
                 app,
                 &busbar_kernel::config::resolve(&deploy, &Default::default())
                     .expect("the product deployment resolves"),
                 serving,
+                &["corp"],
                 // The fixture verifier holds no fetched key set, so no instance is warmed.
                 &[],
             )
