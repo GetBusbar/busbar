@@ -2832,7 +2832,9 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
                 .judge
                 .clone()
                 .unwrap_or_else(PlaneJudge::unavailable);
-            judge.judge(dest, class, flags, who.deadline).await
+            judge
+                .judge_as(who.instance, dest, class, flags, who.deadline)
+                .await
         })
     }
 
