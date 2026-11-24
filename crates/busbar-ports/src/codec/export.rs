@@ -296,7 +296,7 @@ pub fn decode_audit_batch(recs: Records<'_>) -> Result<(AuditBatchRec, Vec<&[u8]
 }
 
 /// The OK answer to an audit batch, as written: one outcome, never two.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AuditReply<'o> {
     /// AUDIT_ACK.
     Ack(AuditMark),
@@ -310,6 +310,29 @@ pub enum AuditReply<'o> {
     Gap(AuditMark),
     /// AUDIT_NOT_DURABLE.
     NotDurable,
+}
+
+/// W6: positions and counts only; never a tail's bytes, the node or a hash.
+impl core::fmt::Debug for AuditReply<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            AuditReply::Ack(ack) => f
+                .debug_struct("Ack")
+                .field("position", &ack.position)
+                .finish(),
+            AuditReply::Append { dest, tail, ack } => f
+                .debug_struct("Append")
+                .field("dest", dest)
+                .field("tail", &tail.len())
+                .field("position", &ack.position)
+                .finish(),
+            AuditReply::Gap(head) => f
+                .debug_struct("Gap")
+                .field("position", &head.position)
+                .finish(),
+            AuditReply::NotDurable => f.write_str("NotDurable"),
+        }
+    }
 }
 
 /// Writes one audit answer (the plugin side's shape; the conformance kit's doubles and the round trip use it).
