@@ -36,7 +36,7 @@ fn cost() -> Arc<busbar_kernel::cost::CostBasis> {
 fn row(
     key: &str,
     group: &str,
-    model: &str,
+    lane: &str,
     provider: &str,
     requests: u64,
     tokens: i128,
@@ -46,7 +46,7 @@ fn row(
         scale: 0,
         usage_units: Default::default(),
         key_id: key.into(),
-        model: model.into(),
+        lane: lane.into(),
         provider: provider.into(),
         tokens_input: tokens,
         tokens_output: 0,

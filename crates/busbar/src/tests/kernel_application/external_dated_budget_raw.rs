@@ -316,9 +316,9 @@ async fn malformed_versioned_budget_provenance_refuses_instead_of_repricing_as_l
             &key.id,
             0,
             &UsageLedger {
-                models: vec![LaneTokens {
+                lanes: vec![LaneTokens {
                     scale: 0,
-                    model: RAW_MODEL.into(),
+                    lane: RAW_MODEL.into(),
                     usage_units: input(RAW_COUNT)
                         .into_iter()
                         .map(|(class, count)| (class, i128::from(count)))
@@ -337,9 +337,9 @@ async fn malformed_versioned_budget_provenance_refuses_instead_of_repricing_as_l
             &dated_bucket,
             0,
             &UsageLedger {
-                models: vec![LaneTokens {
+                lanes: vec![LaneTokens {
                     scale: 0,
-                    model: "busbar.raw-era.v1:0:invalid\u{1f}m".into(),
+                    lane: "busbar.raw-era.v1:0:invalid\u{1f}m".into(),
                     usage_units: input(RAW_COUNT)
                         .into_iter()
                         .map(|(class, count)| (class, i128::from(count)))
@@ -501,7 +501,7 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
         metric: LimitMetric::Budget,
         amount: 1_000,
         per: Some(LimitWindow::Day),
-        scope: pool.map(ScopeRef::pool),
+        scope: pool.map(ScopeRef::set),
         on_exhaust: None,
         downgrade_to: None,
         on_exhaustion: None,

@@ -50,7 +50,7 @@ impl tracing::Subscriber for RecoveryDiagnostics {
 async fn input(store: &CoreStore, bucket: &str, window: u64) -> i128 {
     let usage = store.ledger().get_usage(bucket, window).await.unwrap();
     let count =
-        busbar_contract::Count::total(usage.models.iter().filter(|row| row.model == MODEL).map(
+        busbar_contract::Count::total(usage.lanes.iter().filter(|row| row.lane == MODEL).map(
             |row| {
                 busbar_contract::Count::from_stored(
                     row.usage_units
@@ -231,7 +231,7 @@ async fn metered(store: &CoreStore, key_id: &str, model: &str, n: u64, now: u64)
             scale: 0,
             key_id: key_id.into(),
             bucket: busbar_kernel::governance::metering_bucket(now),
-            model: model.into(),
+            lane: model.into(),
             provider: String::new(),
             tokens_input: i128::from(n),
             tokens_output: 0,

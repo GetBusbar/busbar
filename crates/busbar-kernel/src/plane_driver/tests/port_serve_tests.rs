@@ -2265,7 +2265,7 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
             principal: Some(Arc::new(busbar_contract::records::VirtualKey {
                 id: "over-budget".into(),
                 enabled: true,
-                allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::pool(
+                allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::set(
                     crate::plane_grants::grant::ALL_ITEMS,
                 )]),
                 ..Default::default()

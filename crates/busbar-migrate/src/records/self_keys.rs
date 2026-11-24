@@ -67,7 +67,7 @@ pub fn keep_group_reach(key: &mut VirtualKey) -> bool {
     if key.allowed_scopes.is_some() {
         return false;
     }
-    key.allowed_scopes = Some(vec![ScopeRef::pool("*")]);
+    key.allowed_scopes = Some(vec![ScopeRef::set("*")]);
     true
 }
 
@@ -97,10 +97,10 @@ pub fn rename_group_grants(key: &mut VirtualKey, renamed: &[(String, String)]) -
         if scope.kind != GROUP_KIND {
             kept.push(scope);
         } else if let Some(name) = written.next() {
-            kept.push(ScopeRef::pool(name));
+            kept.push(ScopeRef::set(name));
         }
     }
-    kept.extend(written.map(ScopeRef::pool));
+    kept.extend(written.map(ScopeRef::set));
     *scopes = kept;
     true
 }

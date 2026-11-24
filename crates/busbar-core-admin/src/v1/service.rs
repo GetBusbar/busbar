@@ -192,7 +192,7 @@ fn fold_adjustments_inner(
                 r.key_id == adj.key_id
                     && r.priced_from_ms == adj.era
                     && same_entry
-                    && row_lane(&r.model, &r.provider) == adj.lane.as_str()
+                    && row_lane(&r.lane, &r.provider) == adj.lane.as_str()
             })
             .collect();
         let Some(&first) = slot.first() else {

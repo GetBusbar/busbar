@@ -246,11 +246,11 @@ impl ExactUsageDelta {
             requests: i128::from(delta.requests),
             billable_requests: i128::from(delta.billable_requests),
             models: delta
-                .models
+                .lanes
                 .iter()
                 .map(|row| {
                     Ok(ExactLaneDelta {
-                        model: row.model.clone(),
+                        model: row.lane.clone(),
                         scale: COUNT_SCALE,
                         usage_units: row
                             .usage_units
@@ -273,13 +273,13 @@ impl ExactUsageDelta {
         Some(UsageDelta {
             requests: i64::try_from(self.requests).ok()?,
             billable_requests: i64::try_from(self.billable_requests).ok()?,
-            models: self
+            lanes: self
                 .models
                 .into_iter()
                 .map(|row| {
                     let scale = row.scale;
                     Some(busbar_contract::records::LaneTokensDelta {
-                        model: row.model,
+                        lane: row.model,
                         scale: COUNT_SCALE,
                         usage_units: row
                             .usage_units

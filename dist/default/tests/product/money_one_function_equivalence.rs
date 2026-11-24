@@ -550,7 +550,7 @@ async fn d8_the_gauge_figure_is_the_one_functions_integer_up_to_the_egress_bound
             &busbar_contract::records::UsageLedger {
                 requests,
                 billable_requests: requests,
-                models: Vec::new(),
+                lanes: Vec::new(),
             },
         )
         .await
@@ -834,9 +834,9 @@ async fn accrued_on_the_book(
         )
         .await
         .expect("the governance ledger reads")
-        .models
+        .lanes
         .iter()
-        .find(|row| row.model == OPEN_LANE)
+        .find(|row| row.lane == OPEN_LANE)
         .map(|row| {
             row.usage_units
                 .iter()
