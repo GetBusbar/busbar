@@ -1172,9 +1172,6 @@ struct Seen {
     projected: u32,
 }
 
-/// The most bytes one CONVERSATION document holds: as CONTENT.
-const MAX_CONVERSATION: usize = MAX_CONTENT;
-
 /// The projection fact ids a `request` answer states at most once each.
 const PROJECTION_FACTS: core::ops::RangeInclusive<u32> =
     busbar_plugin_abi::fail::fact::PJ_MEMBER..=busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE;
@@ -1182,15 +1179,17 @@ const _: () = assert!(
     busbar_plugin_abi::fail::fact::PJ_TEXT_COMPLETE - busbar_plugin_abi::fail::fact::PJ_MEMBER < 32
 );
 
-/// The host's caps on what one answer projects: a CONVERSATION or CONTENT over 4 MiB or stated twice, a
-/// PROJECT_FIELD key stated twice, or a projection fact id stated twice is a plane fault, counted once on
-/// `busbar_hook_project_over_cap_total{part}` (the first walk of an answer meets it and ends there). The
-/// projection facts are `request` answer vocabulary (RQ_PROJECT); the other three only stand there (placement).
+/// The host's caps on what one answer projects: a CONVERSATION stated twice (its size is held only by the
+/// whole-answer limit, the request body limit: a whole chat history may pass 4 MiB), a CONTENT over 4 MiB or
+/// stated twice, a PROJECT_FIELD key stated twice, or a projection fact id stated twice is a plane fault,
+/// counted once on `busbar_hook_project_over_cap_total{part}` (the first walk of an answer meets it and ends
+/// there). The projection facts are `request` answer vocabulary (RQ_PROJECT); the other three only stand
+/// there (placement).
 fn projection_caps(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
     let (part, over, again) = match rec.tag {
         g::CONVERSATION => (
             "conversation",
-            rec.body.len() > MAX_CONVERSATION,
+            false,
             core::mem::replace(&mut s.conversation, true),
         ),
         t::CONTENT => (
