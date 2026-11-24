@@ -1214,7 +1214,7 @@ async fn run(
     }
 
     tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = busbar_contract::release::RELEASE,
         crypto_backend = busbar_contract::crypto::BACKEND,
         crypto_module = busbar_contract::crypto::module_version(),
         data_workers,

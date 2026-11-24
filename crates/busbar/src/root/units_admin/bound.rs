@@ -131,7 +131,8 @@ fn refused_effect(status: u16, code: &str, message: &str) -> EffectAnswer {
 
 pub(crate) const COMMIT_UPGRADE_RECORD_TAG: &str = "busbar/commit-upgrade/v1";
 
-pub(crate) const RUNNING_RELEASE: &str = env!("CARGO_PKG_VERSION");
+/// The release this node runs: the reported version (RC1-VERSION-STRINGS), 1.6.0-rc.1 on a v1.6.0-rc.1 build.
+pub(crate) const RUNNING_RELEASE: &str = busbar_contract::release::RELEASE;
 
 fn refused(status: u16, code: &str, message: &str) -> AdminAnswer {
     AdminAnswer {
