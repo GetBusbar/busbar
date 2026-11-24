@@ -503,7 +503,9 @@ impl RunTail {
             if meter.0 != binding.member || meter.2 != binding.lane {
                 return Err(RunError::Payer);
             }
-            // RED stub (IX-D round 2): the pricing version is not required yet.
+            if meter.6.is_empty() {
+                return Err(RunError::Unpriced);
+            }
             let identity = MeterIdentity {
                 common: meter.clone(),
                 role: None,
@@ -836,8 +838,42 @@ impl RunBook {
     /// binding cannot bill, is refused, coded `RUN_RECEIPT_REFUSED` and counted; nothing is billed.
     /// A failed read keeps every final for the next tick.
     pub async fn resolve(&mut self, store: &CoreStore, node: u64) -> Result<(), RunError> {
-        // RED stub (IX-D round 2): no binding lookup yet.
-        let _ = (store, node, &self.bound);
+        let mut unknown = Vec::new();
+        for (usage, _) in &self.stated {
+            if !self.bound.contains_key(&usage.run) {
+                unknown.push(binding_address(&usage.run)?);
+            }
+        }
+        let read = if unknown.is_empty() {
+            Vec::new()
+        } else {
+            read_rows(store, unknown).await?
+        };
+        let mut read = read.into_iter();
+        for (usage, reading) in std::mem::take(&mut self.stated) {
+            let binding = match self.bound.get(&usage.run) {
+                Some(binding) => Ok(binding.clone()),
+                None => match read.next().flatten() {
+                    None => Err(RunConflict::Unbound),
+                    Some(bytes) => RunBinding::decode(&bytes).map_err(|_| RunConflict::Corrupt),
+                },
+            };
+            let tail = binding.and_then(|binding| {
+                RunTail::stated(&binding, &usage, &reading, node).map_err(|error| {
+                    refused_report(&usage.run, format_args!("{error}"));
+                    RunConflict::Unstatable
+                })
+            });
+            match tail {
+                Ok(tail) => self.close(tail),
+                Err(conflict) => {
+                    if conflict != RunConflict::Unstatable {
+                        refused_report(&usage.run, format_args!("{conflict:?}"));
+                    }
+                    self.end(&usage.run, RunEnd::Refused(conflict), false);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -845,9 +881,7 @@ impl RunBook {
     /// binding is in the store (committed by this book, or read back equal after a conflict),
     /// never when it is merely held or in flight (a lost ack answers `false` until decided).
     pub fn bound(&self, instance: &str, reference: &Reference) -> bool {
-        // RED stub (IX-D round 2): no committed answer yet.
-        let _ = (instance, reference);
-        false
+        RunId::new(instance, *reference).is_ok_and(|run| self.bound.contains_key(&run))
     }
 
     /// Forget a run's committed binding (its work row is written and its receipt committed).
