@@ -470,6 +470,16 @@ impl MoneyJoin {
 /// The adopted bound on candidates one native pulse examines, irrelevant entries included.
 pub(crate) const NATIVE_PULSE_CANDIDATES: usize = 64;
 
+/// The bytes one finished unit keeps charged to the process byte account while it waits for its
+/// last joins, at most (PERF-1 B): its notary receipt retention, its ordinary terminal slot, its
+/// rooms in the terminal book and the retirement pipeline, and whatever request credits its
+/// custody still holds. After PERF-1 B this is all a slow notary can exhaust: retained units are
+/// bounded by the Data byte share over this figure, never by `max_inbound` places. A ceiling, not
+/// the exact figure: PERF-2 M2 reserves the exact sum as one credit at install and sizes it from
+/// its counting allocator.
+#[cfg(test)]
+pub(crate) const RETAINED_UNIT_BYTES: usize = 16 * 1024;
+
 impl NativeNodeHandle {
     /// Registered output: its genuine terminal reader snapshot is the physical retirement proof.
     /// A successfully delivered stream retires at delivery and receives no carrier notice.

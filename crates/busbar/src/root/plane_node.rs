@@ -40,6 +40,8 @@ mod money_gate;
 mod native;
 #[cfg(test)]
 pub(crate) use native::retained_fixture;
+#[cfg(test)]
+pub(crate) use native::RETAINED_UNIT_BYTES;
 pub(crate) use native::{
     deliver_original_page, fee_debt_owner, fund_original_page, NativeNodeHandle,
 };
