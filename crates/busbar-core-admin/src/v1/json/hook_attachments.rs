@@ -19,6 +19,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use busbar_contract::member_set::MemberSetWords;
+use busbar_contract::section::REGISTRATION_HOOKS_KEY;
 use busbar_kernel::config::document_patch::DocumentPatch;
 use busbar_kernel::state::{App, AppHandle};
 use serde_json::{json, Value};
@@ -186,10 +187,26 @@ fn section_of<'a>(app: &'a App, key: &str) -> Option<&'a Value> {
 }
 
 /// The attached hook names at `point` in the running configuration, in firing order; `None` when
-/// the configuration has no such point.
+/// the configuration has no such point. The declared root term answers what its walks fire, the
+/// two lists the seat binds (`WalkPlan::new(cfg.global_hooks, section hooks)`, walked global first):
+/// core's `App::global_hooks`, then the names of the plane section's own `hooks` list (where the
+/// attach writes) not already in it. While `App::global_hooks` names any hook, the overlay shadows
+/// `/<root>/hooks` (`config_document::shadowed_path`), so an edit planned on this list never
+/// writes an overlay name into the section.
 pub(super) fn list_at(app: &App, point: &Point) -> Option<Vec<String>> {
     match point {
-        Point::Global(_) => Some(app.global_hooks.clone()),
+        Point::Global(root) => {
+            let mut fired = app.global_hooks.clone();
+            let section = names(
+                section_of(app, root).and_then(|section| section.get(REGISTRATION_HOOKS_KEY)),
+            );
+            for name in section.unwrap_or_default() {
+                if !fired.contains(&name) {
+                    fired.push(name);
+                }
+            }
+            Some(fired)
+        }
         Point::Definition { root, name } => names(
             section_of(app, root)?
                 .get("definitions")?
@@ -215,10 +232,10 @@ fn all_points(app: &App) -> Vec<(Point, Vec<String>)> {
     let mut out = Vec::new();
     for plane in set_planes() {
         if plane.fallback {
-            out.push((
-                Point::Global(plane.root.to_owned()),
-                app.global_hooks.clone(),
-            ));
+            let point = Point::Global(plane.root.to_owned());
+            if let Some(list) = list_at(app, &point) {
+                out.push((point, list));
+            }
         }
         let Some(Value::Object(defs)) =
             section_of(app, plane.root).and_then(|p| p.get("definitions"))
@@ -240,10 +257,14 @@ fn all_points(app: &App) -> Vec<(Point, Vec<String>)> {
     if let Some(Value::Object(sections)) = section_of(app, "hook_attachments") {
         let mut keys: Vec<_> = sections.keys().collect();
         keys.sort();
+        let root = global_root();
         for section in keys {
-            let point = Point::Section(section.clone());
-            if let Some(list) = list_at(app, &point) {
-                out.push((point, list));
+            // The every-walk list's section is listed once, as its `Point::Global` above.
+            if root != Some(section.as_str()) {
+                let point = Point::Section(section.clone());
+                if let Some(list) = list_at(app, &point) {
+                    out.push((point, list));
+                }
             }
             let mut instances: Vec<String> = sections[section]
                 .get("entries")
@@ -252,6 +273,14 @@ fn all_points(app: &App) -> Vec<(Point, Vec<String>)> {
                 .unwrap_or_default();
             instances.sort();
             for instance in instances {
+                // A member set's list already listed as its `Point::Definition` is not listed twice.
+                let defined = Point::Definition {
+                    root: section.clone(),
+                    name: instance.clone(),
+                };
+                if out.iter().any(|(listed, _)| *listed == defined) {
+                    continue;
+                }
                 let point = Point::Instance(section.clone(), instance);
                 if let Some(list) = list_at(app, &point) {
                     out.push((point, list));

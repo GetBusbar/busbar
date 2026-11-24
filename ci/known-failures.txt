@@ -2,8 +2,6 @@
 # Green-for-merge = compiles, nothing outside this list fails, and nothing on this list passes. The list only shrinks. Empty = true green.
 busbar-ci-checks::bin/busbar-ci-checks::no_serde_json::no_serde_json_tests::no_first_party_code_names_serde_json_outside_the_wave_3_list
 busbar-ci-checks::real_tree::core_tree_has_zero_boundary_findings
-busbar-default::bin/busbar::distribution::admin_application_admin_hook_attachments::attach_is_idempotent
-busbar-default::bin/busbar::distribution::admin_application_admin_hook_attachments::detach_observable
 busbar-default::bin/busbar::distribution::admin_application_admin_openapi_route_parity::test_admin_v1_openapi_paths_all_resolve
 busbar-default::bin/busbar::distribution::admin_effect_authority::actual_store_queued_effect_rechecks_revoked_provider_and_preserves_committed_receipt
 busbar-default::c_a2a_push_url_set_time::push_urls_are_judged_at_set_time
