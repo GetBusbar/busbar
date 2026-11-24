@@ -480,21 +480,26 @@ impl CarrierSession {
                     reply.rest.close(false).await;
                     return Ok(());
                 }
-                let (flags, bytes) = match reply.rest.next().await {
+                // The piece is lent from whichever owns it: the reply's own body, or the record built for it.
+                let body: Vec<u8>;
+                let record;
+                let (flags, bytes): (_, &[u8]) = match reply.rest.next().await {
                     Ok(Some(Chunk::Body(bytes))) if bytes.is_empty() => continue,
-                    Ok(Some(Chunk::Body(bytes))) => (P_BODY, bytes),
-                    Ok(Some(Chunk::Trailers(block))) => {
-                        (P_TRAILERS, trailer_piece(&block)?.as_bytes().to_vec())
+                    Ok(Some(Chunk::Body(bytes))) => {
+                        body = bytes;
+                        (P_BODY, &body[..])
                     }
-                    Ok(None) => (P_END, Vec::new()),
-                    Err(_) => (
-                        P_ERROR,
-                        not_sent("the upstream failed before its reply ended")
-                            .as_bytes()
-                            .to_vec(),
-                    ),
+                    Ok(Some(Chunk::Trailers(block))) => {
+                        record = trailer_piece(&block)?;
+                        (P_TRAILERS, record.as_bytes())
+                    }
+                    Ok(None) => (P_END, &[][..]),
+                    Err(_) => {
+                        record = not_sent("the upstream failed before its reply ended");
+                        (P_ERROR, record.as_bytes())
+                    }
                 };
-                let answer = task.piece(FROM_UPSTREAM, id, flags, &bytes, effects)?;
+                let answer = task.piece(FROM_UPSTREAM, id, flags, bytes, effects)?;
                 queue.extend(Self::apply(task, answer, ran, resolver, effects, books).await?);
                 effects.observed_usage(task.usage());
                 if flags & (P_END | P_ERROR) != 0 {
