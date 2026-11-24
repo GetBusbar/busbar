@@ -142,7 +142,7 @@ pub struct Anchors {
     pub client_identity: Option<ClientIdentity>,
     /// The REGISTRATION's private reach for its need (`abi::plane::TRUST_PRIVATE_REACH`): carried
     /// with the member's anchors, and sealed for that registration alone
-    /// (`conn::PollConns::seal_reach`), never per destination. It anchors no connection security.
+    /// (`conn::PollConns::anchor`), never per destination. It anchors no connection security.
     pub private_reach: bool,
 }
 
