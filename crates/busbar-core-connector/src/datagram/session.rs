@@ -47,7 +47,7 @@ const MAX_LINES: usize = 64;
 
 /// The text a [`PathSecurity`] fails with when the far certificate does not match the digest the session
 /// stated (`SecureStep::Failed(FINGERPRINT_MISMATCH)`): the session audits `dtls_fingerprint_mismatch` for it.
-pub const FINGERPRINT_MISMATCH: &str = "the far certificate does not match the stated digest";
+pub const FINGERPRINT_MISMATCH: &str = super::secure::FINGERPRINT_MISMATCH;
 
 /// The first byte of a datagram-security record (content types 20..=63): on a path whose security runs, such
 /// a datagram is the security's; anything else is the session's own.
