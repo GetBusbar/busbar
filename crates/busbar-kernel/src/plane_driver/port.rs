@@ -897,6 +897,7 @@ impl PortDriver {
                 classes: Arc::clone(&self.classes),
                 now_s: arrived,
                 deadline,
+                root_term: self.root_term.clone(),
             },
         );
         Box::pin(futures::FutureExt::catch_unwind(
@@ -2222,6 +2223,9 @@ struct Serving {
     now_s: u64,
     /// [`ServeIn::deadline`].
     deadline: Option<std::time::Instant>,
+    /// The plane's root term ([`PortDriver::root_term`]): the kind an issued credential binds its
+    /// member under on a scope-none route ([`crate::auth::native_ticket::issued_walk_member`]).
+    root_term: Option<Arc<str>>,
 }
 
 async fn serve_session(
@@ -2253,6 +2257,7 @@ async fn serve_session(
         classes,
         now_s,
         deadline,
+        root_term,
     } = serving;
     // A catalog renders core's list and runs no session: no hook is bound to a listing, so it
     // needs none of what a hook runs under (`NativeDataRoute::hooks_run`).
@@ -2319,7 +2324,11 @@ async fn serve_session(
         ServingAdmission::Credentials(Err(_)) => None,
     }
     .and_then(|resource| {
-        crate::auth::native_ticket::issued_walk_member(resource, &route.record.scope)
+        crate::auth::native_ticket::issued_walk_member(
+            resource,
+            &route.record.scope,
+            root_term.as_deref(),
+        )
     })
     .map(Box::from);
     let effects = ServeEffects {
