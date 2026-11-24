@@ -1013,6 +1013,13 @@ crate::kind! {
             /// 1..=1 or `_r` != 0 is DescribeInvalid (`describe.route_media`). A route without the item states no
             /// RENDEZVOUS (default closed), and core states STREAM_KIND only on a route with it.
             D_ROUTE_MEDIA = 0x01C9;
+            /// 1.6 wave 2 (SECURITY, Z2-16), describe, additive, at most 64: one client head field name this plane
+            /// reads. Body: TEXT, a lowercase exact name `[a-z0-9-]{1,128}`, or such a name with exactly one `*` as its
+            /// last byte (a prefix; at least one byte before it). No duplicate (`head_read_ok`). Core lends the plane
+            /// a client head field only if it matches an item here. A plane that states none is lent no client head
+            /// field (fail closed); a field that is also a declared credential carrier is never lent, whatever is
+            /// stated. A bad body, a 65th item or a duplicate is DescribeInvalid (`describe.head_read`).
+            D_HEAD_READ = 0x01CA;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1541,6 +1548,22 @@ crate::kind! {
         sync fn channel(&self, h: &Host, s: &mut Session, target: &Target<'_>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, s, target, out); Err(crate::fail::Fail::unsupported()) }
 
         extras {
+            /// Whether `name` is one D_HEAD_READ body: `[a-z0-9-]{1,128}`, or the same ending in one `*` (a prefix,
+            /// at least one byte before it).
+            pub fn head_read_ok(name: &str) -> bool {
+                let b = name.as_bytes();
+                let stem = b.strip_suffix(b"*").unwrap_or(b);
+                (1..=128).contains(&stem.len())
+                    && stem
+                        .iter()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+            }
+
+            /// States one D_HEAD_READ item: a client head field this plane reads (see the tag).
+            pub fn head_read(d: &mut crate::plugin::Describe<'_>, name: &str) {
+                d.item(tag::D_HEAD_READ, name.as_bytes());
+            }
+
             /// Optional, self-described config shape at D_CALLER_UPSTREAMS_PATH. An agreeing host
             /// that knows this bit writes caller_upstreams and token_exchange_upstreams arrays in
             /// one object. An agreeing host that ignores it writes the original caller-name array.
