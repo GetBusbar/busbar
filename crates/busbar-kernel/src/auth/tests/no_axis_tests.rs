@@ -659,15 +659,15 @@ fn hosted_login_refuses_a_public_url_it_cannot_redirect_to() {
 
 /// Design-review condition (1), doctor ruling on R4: the only origins a redirect login may send
 /// the browser to are those of the settings that configure the authorization endpoint
-/// (`authorize_base`, `authorization_endpoint`, `authorize_url`, and the `issuer` it is discovered
-/// from), each an absolute `https` URL (or `http` on a loopback host) with no user info. Any other
-/// URL setting (an `api_base`, a token endpoint, a JWKS URL, a plugin's `answer_url`) never
-/// qualifies, nor does a nested value.
+/// (`authorize_base`, `authorization_endpoint`, `authorize_url`), each an absolute `https` URL (or
+/// `http` on a loopback host) with no user info. Any other URL setting (an OIDC `issuer`, which is
+/// not an authorization endpoint, an `api_base`, a token endpoint, a JWKS URL, a plugin's
+/// `answer_url`) never qualifies, nor does a nested value.
 #[test]
 fn the_declared_authorize_origins_are_the_authorization_endpoint_origins_only() {
     let cfg = native_hosted_login_with(serde_json::json!({
         "authorize_base": "https://GitHub.example/",
-        "issuer": "https://login.example/tenant/v2.0",
+        "issuer": "https://issuer.example/tenant/v2.0",
         "authorization_endpoint": "https://login.example/tenant/oauth2/authorize?p=1",
         "authorize_url": "http://127.0.0.1:9000/authorize",
         "api_base": "https://api.github.example",
@@ -690,8 +690,8 @@ fn the_declared_authorize_origins_are_the_authorization_endpoint_origins_only() 
             "https://github.example",
             "https://login.example",
         ],
-        "one origin per authorization-endpoint setting; api_base, token, JWKS, answer_url and \
-         nested values ignored"
+        "one origin per authorization-endpoint setting; issuer, api_base, token, JWKS, answer_url \
+         and nested values ignored"
     );
     for refused in [
         "http://insecure.example/authorize",
@@ -778,8 +778,8 @@ fn a_github_redirect_login_with_authorize_base_binds() {
     assert!(login_method(&app, "corp-sso").is_some());
 }
 
-/// R4, no regression: OIDC and OAuth providers that declare their authorization endpoint (an
-/// `authorization_endpoint`, or an `issuer` it is discovered from) still bind.
+/// R4, no regression: OIDC and OAuth providers that declare their `authorization_endpoint` still
+/// bind.
 #[test]
 fn oidc_and_oauth_redirect_logins_that_declare_their_authorization_endpoint_bind() {
     for settings in [
@@ -788,7 +788,6 @@ fn oidc_and_oauth_redirect_logins_that_declare_their_authorization_endpoint_bind
             "issuer": "https://login.example/tenant/v2.0",
             "authorization_endpoint": "https://login.example/tenant/oauth2/authorize",
         }),
-        serde_json::json!({ "client_id": "busbar", "issuer": "https://idp.example" }),
         serde_json::json!({
             "client_id": "busbar",
             "authorization_endpoint": "https://idp.example/authorize",
@@ -891,4 +890,37 @@ fn every_hosted_login_build_and_bind_refusal_carries_its_published_code() {
         panic!("a method with no opened instance bound");
     };
     coded(&refusal, "BUSBAR-3178");
+}
+
+/// FINISH-g4 round 4 (5): an OIDC issuer is not an authorization endpoint (the discovered endpoint
+/// may sit on another origin, and every sign-in would then be refused 502), so a redirect provider
+/// whose settings name only its `issuer` declares no authorization origin: the bind refuses the
+/// generation under BUSBAR-3177, naming `authorization_endpoint` and never offering `issuer`.
+#[test]
+fn an_oidc_redirect_login_naming_only_its_issuer_refuses_the_bind_naming_authorization_endpoint() {
+    let built = login(&native_hosted_login_with(serde_json::json!({
+        "client_id": "busbar",
+        "issuer": "https://idp.example",
+    })))
+    .expect("builds");
+    let method = built.methods.get("corp-sso").expect("a login method");
+    assert!(
+        method.authorize_origins.is_empty(),
+        "an issuer declares no authorization origin: {:?}",
+        method.authorize_origins
+    );
+    let app = app_with(built, Some("https://busbar.example"));
+    let Err(refusal) = bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN)) else {
+        panic!("an OIDC redirect login naming only its issuer bound");
+    };
+    assert!(
+        refusal.starts_with("BUSBAR-3177: identity-providers.corp-sso.browser_login: ")
+            && refusal.contains("authorization_endpoint"),
+        "the refusal is BUSBAR-3177 and names authorization_endpoint: {refusal}"
+    );
+    assert!(
+        !refusal.contains("issuer"),
+        "the refusal never offers the issuer as an authorization endpoint: {refusal}"
+    );
+    assert!(login_method(&app, "corp-sso").is_none());
 }
