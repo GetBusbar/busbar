@@ -145,8 +145,10 @@ async fn a_failing_money_writer_past_the_stall_limit_refuses_billable_counted_co
 
 #[tokio::test]
 async fn the_money_outbox_bound_refuses_billable_and_counts_each_refusal() {
-    // MW's one latch with an outbox bound of 2: two billable opens are admitted (each holds an
-    // outbox place until its tail commits), the next ones are refused, every one counted.
+    // MW's one latch with an outbox bound of 2. THE BOUND IS A FLAG THE FLUSHER SETS (designer 1A
+    // point 7, MW REVIEW 15:07 change 4: per-core places summed only by the tick): a request
+    // reserves no place and reads no shared count; the flusher counts the workers' outboxes and
+    // the writer's held tails and sets the flag. Two tails held over a failing store reach it.
     let faults = NativeFaults::open().await;
     let core = crate::root::real_store::core_over(faults.clone()).await;
     let latch = MoneyLatch::new(Duration::from_millis(100), 2, tokio::time::Instant::now());
@@ -157,8 +159,20 @@ async fn the_money_outbox_bound_refuses_billable_and_counts_each_refusal() {
     node.tails
         .bind(writer, Arc::clone(&latch))
         .expect("bound once");
-    assert!(node.money_gate().is_ok(), "one under the bound");
-    assert!(node.money_gate().is_ok(), "two at the bound");
+    faults.refusing.store(true, Ordering::SeqCst);
+    assert!(node.money_gate().is_ok(), "nothing held");
+    node.tails.hand(tail(1));
+    node.tails.hand(tail(1));
+    assert!(
+        node.money_gate().is_ok(),
+        "two handed but not yet counted by the flusher: no request is refused for a count it raced"
+    );
+    let _ = node.tails.commit().await;
+    assert_eq!(
+        latch.held(),
+        2,
+        "the flusher counted the writer's two held tails"
+    );
     let before = node.money_refusals();
     for _ in 0..2 {
         node.money_gate()
@@ -166,4 +180,12 @@ async fn the_money_outbox_bound_refuses_billable_and_counts_each_refusal() {
     }
     assert_eq!(node.money_refusals() - before, 2, "each refusal is counted");
     assert_eq!(latch.refused(), 2, "and counted by the latch");
+    // The store commits again: the applied tick returns the places and the flag clears.
+    faults.refusing.store(false, Ordering::SeqCst);
+    assert!(matches!(
+        node.tails.commit().await,
+        busbar_kernel::governance::batch::final_flush::Pass::Applied
+    ));
+    assert!(!node.tails.holds(), "both tails committed");
+    assert!(node.money_gate().is_ok(), "under the bound again: admitted");
 }

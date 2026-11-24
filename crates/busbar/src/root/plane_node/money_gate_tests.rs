@@ -90,3 +90,119 @@ async fn unit_open_is_refused_once_journal_staging_is_closed() {
 fn a_node_with_no_journal_bound_admits_as_the_old_path_did() {
     assert!(Node::new().money_gate().is_ok());
 }
+
+// THE SWITCH, designer 1A point 2 (P-STALL): the money latch of the node's TailBook, driven
+// THROUGH THIS GATE. The gate computes the latch itself from the latch's atomics (oldest unsaved
+// tail, last committed batch), so it trips with no flusher, no tick and no timer running.
+
+mod money_latch {
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use busbar_kernel::governance::batch::final_flush::commit::MoneyWriter;
+    use busbar_kernel::governance::batch::final_flush::Pass;
+    use busbar_kernel::governance::batch::seam::{Built, TailEvent};
+    use busbar_kernel::governance::batch::{CellKey, MoneyTail, Segment};
+
+    use crate::root::durability::core_audit::stall_limit;
+    use crate::root::plane_node::Node;
+    use crate::root::store_double::NativeFaults;
+
+    fn widget_tail() -> Built {
+        let mut tail = MoneyTail::new();
+        tail.add_cell(
+            CellKey {
+                bucket: "widgets".into(),
+                window: 0,
+                segment: Segment::Requests,
+            },
+            1,
+        )
+        .expect("a small tail");
+        Built {
+            event: TailEvent::Alone,
+            tail: Ok(tail),
+        }
+    }
+
+    /// A node whose TailBook is bound to MW's real writer over the store double, no journal.
+    async fn money_node(node_id: u64) -> (Arc<NativeFaults>, Arc<Node>) {
+        let faults = NativeFaults::open().await;
+        let core = crate::root::real_store::core_over(faults.clone()).await;
+        let latch = crate::root::durability::money_tails::new_latch();
+        let writer = MoneyWriter::open(core, node_id, Arc::clone(&latch))
+            .await
+            .expect("a fresh money node");
+        let node = Node::new();
+        node.tails.bind(writer, latch).expect("bound once");
+        (faults, Arc::new(node))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dead_money_flusher_trips_the_latch_at_the_gate_with_nobody_running() {
+        let (_faults, node) = money_node(9301).await;
+        assert!(node.money_gate().is_ok(), "nothing unsaved: admitted");
+        node.tails.hand(widget_tail());
+        // No flusher, no tick, no timer: only the clock moves.
+        tokio::time::sleep(stall_limit() - Duration::from_millis(100)).await;
+        assert!(
+            node.money_gate().is_ok(),
+            "unsaved for less than the limit: admitted"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let refused = node
+            .money_gate()
+            .expect_err("unsaved past the limit with no flusher running: refused at the gate");
+        assert_eq!(refused.status, 503, "{refused:?}");
+        assert_eq!(
+            &*refused.text, "money has not been committed within the stall limit",
+            "the money latch's own reason"
+        );
+        // A flusher that runs again commits the tail; the latch clears by itself.
+        assert!(matches!(node.tails.commit().await, Pass::Applied));
+        assert!(!node.tails.holds(), "the tail committed");
+        assert!(
+            node.money_gate().is_ok(),
+            "the applied batch clears the latch"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_stall_clock_runs_from_the_oldest_unsaved_tail_not_from_the_first_failed_tick() {
+        let (faults, node) = money_node(9302).await;
+        faults.refusing.store(true, Ordering::SeqCst);
+        node.tails.hand(widget_tail());
+        tokio::time::sleep(stall_limit() + Duration::from_millis(100)).await;
+        // The first tick runs only now, and fails: it does not restart the clock.
+        assert!(!matches!(node.tails.commit().await, Pass::Applied));
+        let refused = node.money_gate().expect_err(
+            "no batch committed for longer than the limit while the tail was unsaved: refused",
+        );
+        assert_eq!(refused.status, 503, "{refused:?}");
+        assert!(node.tails.holds(), "the tail is still unsaved");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_refusal_of_a_stalled_money_latch_is_counted_by_the_latch_and_the_node() {
+        let (_faults, node) = money_node(9303).await;
+        let latch = Arc::clone(node.tails.latch().expect("bound"));
+        node.tails.hand(widget_tail());
+        tokio::time::sleep(stall_limit() + Duration::from_millis(100)).await;
+        let (node_before, latch_before) = (node.money_refusals(), latch.refused());
+        for _ in 0..3 {
+            node.money_gate()
+                .expect_err("stalled: billable work is refused");
+        }
+        assert_eq!(
+            node.money_refusals() - node_before,
+            3,
+            "counted by the node"
+        );
+        assert_eq!(
+            latch.refused() - latch_before,
+            3,
+            "the latch counts every refusal it causes, stalled as well as full"
+        );
+    }
+}
