@@ -206,6 +206,23 @@ pub(crate) fn fingerprints_on_this_thread() -> u64 {
     FINGERPRINTS.with(std::cell::Cell::get)
 }
 
+#[cfg(test)]
+thread_local! {
+    static BOOK_EVENT_CLONES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// XRAY2-8: selected recovery events deep-cloned (payload included) out of the recovery book on
+/// this thread, by a whole-book snapshot or a by-key read.
+#[cfg(test)]
+pub(crate) fn book_event_clones_on_this_thread() -> u64 {
+    BOOK_EVENT_CLONES.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn note_book_event_clones(count: usize) {
+    BOOK_EVENT_CLONES.with(|clones| clones.set(clones.get().wrapping_add(count as u64)));
+}
+
 impl RecoveryEvent {
     pub fn fingerprint(&self) -> Result<[u8; 32], RecoveryError> {
         #[cfg(test)]
@@ -393,11 +410,15 @@ impl RecoveryBook {
     }
 
     fn selected(&self, operation_id: [u8; 16]) -> Option<RecoveryEvent> {
-        self.entries
+        let selected = self
+            .entries
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get(&operation_id)
-            .and_then(|entry| entry.selected.clone())
+            .and_then(|entry| entry.selected.clone());
+        #[cfg(test)]
+        note_book_event_clones(usize::from(selected.is_some()));
+        selected
     }
 
     pub(crate) async fn replay(
