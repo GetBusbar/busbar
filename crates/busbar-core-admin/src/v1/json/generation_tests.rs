@@ -438,3 +438,58 @@ fn an_applied_operation_result_is_its_generation_and_a_rejected_one_has_none() {
     assert_eq!(refused["state"], "rejected");
     assert!(refused["result"].is_null(), "{refused:?}");
 }
+
+/// SW-1: the served document states the rule `GET /operations/{key}` enforces. Only the principal
+/// that sent an operation reads it, at every scope: the description never offers another
+/// principal's operation to the `full` scope, the operation lists the 403 it answers for a
+/// `principal` naming anyone else, and that answer's reason is in the closed reason table as a
+/// `forbidden` 403.
+#[cfg(feature = "openapi-schema")]
+#[test]
+fn the_operation_read_documents_the_foreign_principal_refusal_it_answers() {
+    let document = served_document();
+    let operation = document
+        .get("paths")
+        .and_then(|paths| paths.get("/api/v1/admin/operations/{key}"))
+        .and_then(|item| item.get("get"))
+        .expect("the served document has GET /operations/{key}");
+    let description = operation
+        .get("description")
+        .and_then(|value| value.as_str())
+        .expect("the operation is described");
+    assert!(
+        !description.contains("reads another principal's operation"),
+        "the document offers another principal's operation, which no scope reads: {description}"
+    );
+    assert!(
+        description.contains("`foreign_principal`"),
+        "the description states the refusal: {description}"
+    );
+    let refused = operation
+        .get("responses")
+        .and_then(|responses| responses.get("403"))
+        .and_then(|response| response.get("description"))
+        .and_then(|value| value.as_str())
+        .expect("the operation lists the 403 it answers");
+    assert!(
+        refused.contains("`foreign_principal`") && refused.contains("`full`"),
+        "the 403 names its reason and that a `full` credential is refused too: {refused}"
+    );
+    let reason = document
+        .get("components")
+        .and_then(|components| components.get("x-busbar-reasons"))
+        .and_then(|reasons| reasons.get("foreign_principal"))
+        .expect("foreign_principal is in the closed reason table");
+    assert_eq!(
+        reason.get("code").and_then(|value| value.as_str()),
+        Some("forbidden")
+    );
+    assert_eq!(
+        reason.get("http").and_then(|value| value.as_u64()),
+        Some(403)
+    );
+    assert_eq!(
+        reason.get("retryable").and_then(|value| value.as_bool()),
+        Some(false)
+    );
+}
