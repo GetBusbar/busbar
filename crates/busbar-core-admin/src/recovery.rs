@@ -11,6 +11,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use busbar_kernel::governance::recovery::{
     RecoveryError, RecoveryItem, RecoveryKind, RecoveryResolution, RecoveryState, RecoveryVerdict,
+    NOT_LANDED_LEDGER_REFUSAL,
 };
 use busbar_kernel::state::AppHandle;
 use serde::{Deserialize, Serialize};
@@ -131,6 +132,12 @@ fn invalid(message: &str) -> Response {
 
 fn recovery_error(error: RecoveryError) -> Response {
     match error {
+        // The ledger-evidence refusal names its evidence: the operator must read the cells, not
+        // the receipt, before choosing a verdict again.
+        RecoveryError::Conflict(reason) if reason == NOT_LANDED_LEDGER_REFUSAL => err_json_cond(
+            &AdminError::Conflict(NOT_LANDED_LEDGER_REFUSAL.into()),
+            Cond::RecoveryConflict,
+        ),
         RecoveryError::Conflict(_) => err_json_cond(
             &AdminError::Conflict("the operation, recovery version, verdict or resolution authority conflicts with this request".into()),
             Cond::RecoveryConflict,

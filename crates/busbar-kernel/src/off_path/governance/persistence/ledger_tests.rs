@@ -815,3 +815,208 @@ async fn prune_replans_when_a_partition_is_created_after_index_scan() {
     assert!(state.rows.contains_key(&index_address(USAGE, 1).unwrap()));
     assert!(state.rows.contains_key(&index_address(USAGE, 2).unwrap()));
 }
+
+/// RESOLVE-EVIDENCE (i): the not-landed rule takes an empty usage cell as proof that an operation
+/// never applied only in a window `usage_window_is_proof` accepts. The one wired delete of a usage
+/// row, the dated-usage horizon prune (`purge_usage_windows`, `before = now - horizon`), must never
+/// reach such a window, even run by a node whose clock is up to a day minus a second ahead.
+#[tokio::test]
+async fn the_usage_prune_never_deletes_a_row_the_not_landed_rule_takes_as_proof() {
+    use crate::governance::{SECS_PER_DAY, USAGE_WINDOW_HORIZON_SECS};
+    use crate::off_path::governance::raw_recovery::usage_window_is_proof;
+    let backend = Arc::new(Backend::default());
+    let store = attach(backend.clone()).await;
+    let now = crate::store::now();
+    let oldest_proof = now - (USAGE_WINDOW_HORIZON_SECS - SECS_PER_DAY);
+    let proof = [0, oldest_proof, now - SECS_PER_DAY, now];
+    let past = now - USAGE_WINDOW_HORIZON_SECS - SECS_PER_DAY;
+    for (counter, window) in proof.iter().chain([&past]).enumerate() {
+        store
+            .ledger()
+            .add_usage_batch_deduped(
+                OpId::from_parts(31, counter as u64),
+                &[("proof", *window, delta(1))],
+            )
+            .await
+            .unwrap();
+    }
+    for window in proof {
+        assert!(usage_window_is_proof(window, now), "{window}");
+    }
+    assert!(!usage_window_is_proof(oldest_proof - 1, now));
+    assert!(!usage_window_is_proof(past, now));
+    // The production prune's bound, on a pruner a day less a second ahead of this node.
+    let ahead = now + SECS_PER_DAY - 1;
+    let before = ahead.saturating_sub(USAGE_WINDOW_HORIZON_SECS);
+    assert_eq!(store.ledger().prune_usage_before(before).await.unwrap(), 1);
+    for window in proof {
+        assert_eq!(
+            store
+                .ledger()
+                .get_usage("proof", window)
+                .await
+                .unwrap()
+                .requests,
+            1,
+            "the prune deleted window {window}, which the not-landed rule takes as proof"
+        );
+    }
+    assert_eq!(
+        store
+            .ledger()
+            .get_usage("proof", past)
+            .await
+            .unwrap()
+            .requests,
+        0
+    );
+    // Every window the rule accepts lies at or after the prune bound, around the boundary.
+    for offset in 0..(3 * SECS_PER_DAY) {
+        let window = oldest_proof - SECS_PER_DAY + offset;
+        if usage_window_is_proof(window, now) {
+            assert!(window == 0 || window >= before, "{window}");
+        }
+    }
+}
+
+/// Production sources across the workspace: every `.rs` under `crates/*/src`, without test files
+/// (`tests` directories, `tests.rs`, `*_tests.rs`), each line stripped of `//` comments.
+fn production_sources() -> Vec<(String, String)> {
+    fn walk(dir: &std::path::Path, rel: &str, out: &mut Vec<(String, String)>) {
+        let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        paths.sort();
+        for path in paths {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let rel = format!("{rel}/{name}");
+            if path.is_dir() {
+                if name != "tests" && name != "benches" {
+                    walk(&path, &rel, out);
+                }
+            } else if name.ends_with(".rs") && name != "tests.rs" && !name.ends_with("_tests.rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let code = text
+                    .lines()
+                    .map(|line| line.split("//").next().unwrap_or_default())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                out.push((rel, code));
+            }
+        }
+    }
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut names: Vec<String> = std::fs::read_dir(&crates)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let mut out = Vec::new();
+    for name in names {
+        let src = crates.join(&name).join("src");
+        if src.is_dir() {
+            walk(&src, &format!("{name}/src"), &mut out);
+        }
+    }
+    out
+}
+
+/// The places `needle` is called (not defined) in production sources, by file.
+fn production_calls(sources: &[(String, String)], needle: &str) -> Vec<String> {
+    let mut calls = Vec::new();
+    for (path, code) in sources {
+        for (at, _) in code.match_indices(needle) {
+            if !code[..at].trim_end().ends_with("fn") {
+                calls.push(path.clone());
+            }
+        }
+    }
+    calls
+}
+
+const LEDGER: &str = "busbar-kernel/src/off_path/governance/persistence/ledger.rs";
+
+/// RESOLVE-EVIDENCE (i): every delete of a usage or metering ledger row, pinned. The not-landed
+/// rule (raw_recovery.rs `raw_ledger_evidence`) takes an empty cell as proof that an operation
+/// never applied, which holds only while nothing deletes a row it reads:
+///
+/// - the ledger's own writes delete a cell only in the horizon prune (`prune_attempt`): one
+///   `changes.insert(at, None)` in ledger.rs, and no `DeleteRange`;
+/// - the dated-usage horizon prune is wired once, `purge_usage_windows`, at `now - horizon`
+///   (never a window the rule accepts: the test above);
+/// - the metering prune is NOT wired: design MONEY-REMOVAL-TOMBSTONE keeps it unwired until the
+///   Store keeps a tombstone for a removed operation, because the rule treats every metering cell
+///   as proof. Wiring `prune_metering_before` fails here: the rule must first exclude pruned
+///   metering buckets;
+/// - corrections, window rolls and unit removal write cells (corrections and rolls) or delete only
+///   receipts and recovery heads (removal, `terminal_receipts`): none deletes a cell;
+/// - outside the ledger, only `unit_checkpoint.rs` (reads a cell namespace's pending state) and
+///   `persistence/observations.rs` (its own rows in the unpartitioned usage family, Put only) name
+///   the ledger's namespaces.
+#[test]
+fn nothing_deletes_a_ledger_row_the_not_landed_rule_reads() {
+    let sources = production_sources();
+    let ledger = &sources
+        .iter()
+        .find(|(path, _)| path == LEDGER)
+        .expect("the ledger source")
+        .1;
+    assert_eq!(
+        ledger.matches(".insert(at, None)").count(),
+        1,
+        "the horizon prune is the ledger's one cell delete"
+    );
+    let prune = ledger
+        .find("async fn prune_attempt(")
+        .expect("the prune attempt");
+    assert!(ledger[prune..].contains(".insert(at, None)"));
+    assert!(!ledger[..prune].contains(".insert(at, None)"));
+    assert_eq!(ledger.matches("Mutation::Delete").count(), 1);
+    assert!(!ledger.contains("DeleteRange"));
+
+    assert_eq!(
+        production_calls(&sources, "prune_metering_before("),
+        Vec::<String>::new(),
+        "MONEY-REMOVAL-TOMBSTONE: the metering prune stays unwired until the Store keeps a \
+         tombstone; the not-landed rule takes every empty metering cell as proof"
+    );
+    let usage_prunes = production_calls(&sources, "prune_usage_before(");
+    assert_eq!(usage_prunes, ["busbar-kernel/src/governance/mod.rs"]);
+    let caller = &sources
+        .iter()
+        .find(|(path, _)| path == "busbar-kernel/src/governance/mod.rs")
+        .unwrap()
+        .1;
+    assert!(caller.contains("let before = now.saturating_sub(USAGE_WINDOW_HORIZON_SECS);"));
+    assert!(caller.contains("prune_usage_before(before)"));
+
+    let mut named = Vec::new();
+    for (path, code) in &sources {
+        if path != LEDGER
+            && (code.contains("ledger::USAGE")
+                || code.contains("ledger::METERING")
+                || code.contains("busbar.usage.v1")
+                || code.contains("busbar.meter.v1"))
+        {
+            named.push(path.as_str());
+        }
+    }
+    assert_eq!(
+        named,
+        [
+            "busbar-kernel/src/off_path/governance/unit_checkpoint.rs",
+            "busbar-kernel/src/persistence/observations.rs",
+        ],
+        "a new reader or writer of the ledger's namespaces must be judged against the rule"
+    );
+    let observations = &sources
+        .iter()
+        .find(|(path, _)| path == "busbar-kernel/src/persistence/observations.rs")
+        .unwrap()
+        .1;
+    assert!(
+        !observations.contains("Mutation::Delete") && !observations.contains("DeleteRange"),
+        "observations only put rows in the usage family"
+    );
+}

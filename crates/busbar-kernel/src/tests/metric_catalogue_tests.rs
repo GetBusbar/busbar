@@ -98,6 +98,8 @@ busbar_plugin_request_headers_truncated_total counter [] - -\n\
 busbar_plugin_response_headers_rejected_total counter [] - -\n\
 busbar_plugin_text_cut_total counter [field,plugin] - -\n\
 busbar_rate_card_history_alarms_total counter [] - -\n\
+busbar_recovery_adoption_held_operations gauge [] count -\n\
+busbar_recovery_adoption_held_total counter [] - -\n\
 busbar_request_duration_seconds histogram [ingress_protocol,pool] seconds -\n\
 busbar_request_phase_client_errors_total counter [ingress_protocol,phase,plane,pool,process_boot_nonce] - -\n\
 busbar_request_phase_duration_bin_total counter [ingress_protocol,phase,plane,pool,process_boot_nonce,upper_bound_ms] - -\n\
