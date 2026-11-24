@@ -47,11 +47,12 @@ fn bound_jwt() -> String {
     ))
 }
 
-/// A JWT the audience pre-filter refuses is judged by one walk of the head. Its decodes stay as
-/// before (3: the owner's sender-constraint reading, the bound-carrier scan asking the owner's
-/// `bound`, the audience pre-filter): the designer refused skipping the bound decode on the
-/// constraint's `Unbound` answer (2026-11-24), and the seam returns no per-line verdict. Before
-/// CRED-ONCE: 3 walks and 3 decodes.
+/// A JWT the audience pre-filter refuses is judged by one walk of the head and two decodes: the
+/// owner's one reading of each line (`issuer::seam::constraint`, which answers the head's sender
+/// constraint AND each line's bound verdict, consumed by the bound-carrier scan), and core's own
+/// audience pre-filter. The bound-carrier scan no longer asks the owner again (designer ruling on
+/// CRED-ONCE, 2026-11-24: the owner is asked once per line and returns its verdict per line).
+/// Before CRED-ONCE: 3 walks and 3 decodes.
 #[tokio::test(flavor = "current_thread")]
 async fn a_jwt_request_walks_its_head_once_and_decodes_its_token_once_per_reader() {
     crate::issuer::issuer_seam_tests::owner();
@@ -62,8 +63,8 @@ async fn a_jwt_request_walks_its_head_once_and_decodes_its_token_once_per_reader
     assert_eq!(judged, Err(DataRefused::Credential));
     assert_eq!(walks, 1, "one walk of the credential head");
     assert_eq!(
-        decodes, 3,
-        "the owner's constraint reading, the bound scan and the audience pre-filter each decode"
+        decodes, 2,
+        "the owner's one reading of each line and the audience pre-filter each decode once"
     );
     assert_eq!(port.calls.load(Ordering::SeqCst), 0);
 }
