@@ -831,8 +831,8 @@ fn a_failed_re_read_keeps_the_old_secret_and_reports_8028_degraded_once_a_window
 
 /// The revocation rule on the poll: a source that answers not-found keeps the value once (8028 unresolvable,
 /// and the driver is asked for a confirming read), then, at least CONFIRM_AFTER later, the same answer drops it:
-/// the next resolve reads the source and is refused NotFound, the dropped value stays masked, and 8028 says
-/// revoked. A source that answers again before the confirming read clears the pending revocation.
+/// the next resolve reads the source and is refused NotFound, the dropped value stays masked, and 8027 says
+/// revoked-at-source. A source that answers again before the confirming read clears the pending revocation.
 #[test]
 fn a_secret_its_source_answers_not_found_twice_a_second_apart_is_dropped() {
     let fx = Fixture::new();
@@ -864,7 +864,9 @@ fn a_secret_its_source_answers_not_found_twice_a_second_apart_is_dropped() {
         "alpha-7Q2x-gone"
     );
 
-    // Gone for good: kept at the first answer, dropped at the confirming one.
+    // Gone for good: kept at the first answer, dropped at the confirming one. A new report window, so the
+    // first answer of this revocation is the instance's WARN line and audit row of the window.
+    fx.advance(REPORT_WINDOW.as_secs());
     file.values.lock().expect("values").clear();
     let report = Rotations::default();
     assert!(rotate(&report));
@@ -911,15 +913,25 @@ fn a_secret_its_source_answers_not_found_twice_a_second_apart_is_dropped() {
             (8027, String::from("revoked-at-source"))
         ]
     );
-    // The first unconfirmed answer writes no audit row; the confirmed drop writes exactly one security row,
-    // naming the source reference (its module), never the value.
+    // The first unconfirmed answer keeps its rotation row (degraded); the confirmed drop then writes one
+    // security row naming the instance and the source module exactly, never a setting or the value.
     let audits = report.audits.lock().expect("audits").clone();
-    assert_eq!(audits.len(), 1, "one audit row, at the drop: {audits:?}");
-    let (action, resource, outcome) = &audits[0];
-    assert_eq!(action, "plugin.credential.revoke");
-    assert_eq!(*outcome, crate::audit_ring::OUTCOME_REJECTED);
-    assert!(resource.contains("file"), "names the source: {resource}");
-    assert!(!resource.contains("alpha-7Q2x"), "never the value");
+    assert_eq!(
+        audits,
+        [
+            (
+                String::from("plugin.credential.rotate"),
+                String::from("plane:fixture"),
+                crate::audit_ring::OUTCOME_DEGRADED
+            ),
+            (
+                String::from("plugin.credential.revoke"),
+                String::from("plane:fixture/secret:file"),
+                crate::audit_ring::OUTCOME_REJECTED
+            ),
+        ],
+        "rotate/degraded at the first answer, then revoke/rejected at the drop"
+    );
 
     // A failure that is not a definitive answer never drops anything.
     file.set("db", "bravo-9K4m-back");
@@ -939,6 +951,97 @@ fn a_secret_its_source_answers_not_found_twice_a_second_apart_is_dropped() {
     assert_eq!(
         value(&fx.resolve(&who, 1).expect("B kept")),
         "bravo-9K4m-back"
+    );
+}
+
+/// RULE REVOKED-SECRET-8027, every drop accounted: access to a whole source removed revokes every handle of the
+/// instance in the same poll. Each dropped value is one 8027 line (naming its handle) and one revoke/rejected
+/// audit row; the first unconfirmed answer stays the instance's one 8028 line and rotate/degraded row.
+#[test]
+fn two_secrets_revoked_in_one_poll_write_two_audit_rows_and_two_8027_lines() {
+    let fx = Fixture::new();
+    let file = Vault::new(&[("db", "alpha-7Q2x-one"), ("api", "bravo-9K4m-two")], None);
+    fx.source("file", 50, Arc::clone(&file));
+    let scrub = fx.instance(1);
+    fx.bind(1, 1, source("file", "db"));
+    fx.bind(1, 2, source("file", "api"));
+    let who = caller(1);
+    assert_eq!(value(&fx.resolve(&who, 1).expect("one")), "alpha-7Q2x-one");
+    assert_eq!(value(&fx.resolve(&who, 2).expect("two")), "bravo-9K4m-two");
+
+    file.values.lock().expect("values").clear();
+    let report = Rotations::default();
+    assert!(fx
+        .custody
+        .rotate(ROTATION_POLL, &report)
+        .now_or_never()
+        .expect("ready"));
+    fx.advance(CONFIRM_AFTER.as_secs());
+    assert!(!fx
+        .custody
+        .rotate(ROTATION_POLL, &report)
+        .now_or_never()
+        .expect("ready"));
+
+    for handle in [1, 2] {
+        assert_eq!(
+            fx.resolve(&who, handle).err(),
+            Some(CustodyDenied::NotFound)
+        );
+        assert_eq!(fx.custody.held(1, handle), None, "nothing is published");
+    }
+    assert!(masked(&scrub, "alpha-7Q2x-one") && masked(&scrub, "bravo-9K4m-two"));
+
+    let diags = report.diags.lock().expect("diags").clone();
+    for (_, _, fields) in &diags {
+        assert!(
+            fields
+                .iter()
+                .all(|(_, text)| !text.contains("alpha-7Q2x") && !text.contains("bravo-9K4m")),
+            "no log field carries a value"
+        );
+    }
+    assert_eq!(
+        diags.iter().filter(|(code, _, _)| *code == 8028).count(),
+        1,
+        "the first unconfirmed answer is the instance's one 8028 line"
+    );
+    let mut revoked: Vec<String> = diags
+        .iter()
+        .filter(|(code, _, _)| *code == 8027)
+        .map(|(_, level, fields)| {
+            assert_eq!(*level, tracing::Level::ERROR);
+            assert!(fields
+                .iter()
+                .any(|(key, value)| *key == "cause" && value == "revoked-at-source"));
+            fields
+                .iter()
+                .find(|(key, _)| *key == "handle")
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+    revoked.sort();
+    assert_eq!(revoked, ["1", "2"], "one 8027 line per dropped handle");
+
+    let audits = report.audits.lock().expect("audits").clone();
+    let revoke = (
+        String::from("plugin.credential.revoke"),
+        String::from("plane:fixture/secret:file"),
+        crate::audit_ring::OUTCOME_REJECTED,
+    );
+    assert_eq!(
+        audits,
+        [
+            (
+                String::from("plugin.credential.rotate"),
+                String::from("plane:fixture"),
+                crate::audit_ring::OUTCOME_DEGRADED
+            ),
+            revoke.clone(),
+            revoke,
+        ],
+        "one rotate/degraded row at the first answer, then one revoke/rejected row per dropped value"
     );
 }
 
