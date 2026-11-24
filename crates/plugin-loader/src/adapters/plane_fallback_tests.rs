@@ -21,6 +21,13 @@ fn declared() -> PlaneDescribe {
         )
         .unwrap();
     wire::write_attempt_class(&mut reply, "tokens.in").unwrap();
+    // The token-unit class is added by a declared sum (the pin guard refuses an image without one).
+    reply
+        .put(
+            t::D_UNIT_SUM,
+            &busbar_plugin_abi::unit_sum::body("tokens", &["tokens.in"]).unwrap(),
+        )
+        .unwrap();
     decode_describe(
         Records::new(reply.as_bytes()),
         p::M_UPSTREAM,

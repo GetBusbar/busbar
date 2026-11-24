@@ -816,6 +816,7 @@ pub fn decode_describe(
     }
     route_charges(&mut d, &charges)?;
     unit_sums(&mut d, &sums)?;
+    token_classes_summed(&d)?;
     d.attempt_classes = attempt_classes.into();
     Declaration::new(facts, &d.usage_classes, &d.attempt_classes)
         .map_err(|_| DescribeInvalid("describe.attempt_class"))?;
@@ -869,6 +870,33 @@ fn unit_sums(d: &mut PlaneDescribe, bodies: &[&[u8]]) -> Result<(), DescribeInva
         });
     }
     Ok(())
+}
+
+/// GENERIC-UNITS, THE PIN GUARD (fail closed): core derives no sum of its own, so a cap on a sum
+/// counts a plane's lanes only through a D_UNIT_SUM that plane declared. A usage class in the unit
+/// kind `UNIT_TOKENS` (the one kind core used to sum by itself) that no declared sum adds marks an
+/// image built before sums existed: a cap written for the old built-in sum can no longer reach its
+/// counts, so its lanes would run uncapped. The image is refused at load instead, naming the class.
+fn token_classes_summed(d: &PlaneDescribe) -> Result<(), DescribeInvalid> {
+    let unsummed = d.usage_classes.iter().find(|class| {
+        class.unit == p::UNIT_TOKENS
+            && !d
+                .unit_sums
+                .iter()
+                .any(|sum| sum.classes.iter().any(|member| *member == class.class))
+    });
+    match unsummed {
+        None => Ok(()),
+        Some(class) => {
+            tracing::error!(
+                class = %class.class,
+                "a plane image ledgers a token-unit class that no unit sum it declares (D_UNIT_SUM) \
+                 adds: it was built before unit sums, and a cap could not count it; the image is \
+                 refused, upgrade the plugin"
+            );
+            Err(DescribeInvalid("describe.unit_sum_missing"))
+        }
+    }
 }
 
 /// DESIGN-REFINE MONEY-DECLARED-UNITS: each D_ROUTE_CHARGES item names a declared route whose
@@ -3572,6 +3600,12 @@ mod tests {
         };
         r.put_pod_tail(t::D_USAGE_CLASS, &class, b"tokens.in")
             .unwrap();
+        // A token-unit class is added by a declared sum (the pin guard refuses an image without one).
+        r.put(
+            t::D_UNIT_SUM,
+            &busbar_plugin_abi::unit_sum::body("tokens", &["tokens.in"]).unwrap(),
+        )
+        .unwrap();
         r.put_pod(t::D_TICK_S, &U64Rec { value: 30 }).unwrap();
         r.put_metric(1, 1, 1.0, &[]).unwrap();
         let d = describe(&r, p::ALL, 0).unwrap();

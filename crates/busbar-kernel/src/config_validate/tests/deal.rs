@@ -351,7 +351,7 @@ fn red_a_value_plainly_not_its_knob_names_an_entry() {
         ("affinity", "{mode: session, header_name: x}"),
         ("work", "{max_live: 2, retain_s: 3}"),
         ("fees", "{per_request: 1}"),
-        ("rate_card", "{lane: {input_utok: 1}}"),
+        ("rate_card", "{lane: {units: {widgets: 1}}}"),
         ("timeout", "10s"),
         ("hooks", "a"),
         ("work", "5"),

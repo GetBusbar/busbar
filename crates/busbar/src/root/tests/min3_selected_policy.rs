@@ -51,6 +51,8 @@ fn registration_capture_uses_actual_walk_members_and_optional_labels() {
 
 #[test]
 fn captured_targets_compile_with_the_late_cost_generation_and_actual_capability() {
+    // `tokens` names the fixture plane's sum; a plane image declares it in production.
+    busbar_kernel::governance::units::install_fixture_plane_units();
     let groups: BTreeMap<String, GroupCfg> = busbar_contract::yaml::from_str(
         "g:\n  limits:\n    - {id: tpm, upstream_resource: seat/shared, tokens: 3, per: minute, per_key: true, enforcement: process}",
     )
@@ -86,6 +88,14 @@ fn token_support_requires_declared_physical_classes_with_attempt_accounting() {
                     expected_units: f64::NAN,
                 },
                 b"custom.physical",
+            )
+            .unwrap();
+        // The class is added by a declared sum: the loader's pin guard refuses a token-unit class
+        // no sum adds, and this test is about attempt accounting, not that guard.
+        frame
+            .put(
+                p::tag::D_UNIT_SUM,
+                &busbar_plugin_abi::unit_sum::body("physical", &["custom.physical"]).unwrap(),
             )
             .unwrap();
         if attempt {
