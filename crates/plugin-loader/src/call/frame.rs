@@ -39,6 +39,9 @@ pub struct Frame<'a, H: IntoBytes + Immutable, const T: usize, const B: usize> {
     head: H,
     texts: [Str<'a>; T],
     blobs: [Bytes<'a>; B],
+    /// The pair list lent at each blob position that is one ([`Frame::pairs_at`]): the call marks exactly
+    /// these (FFI-ARGS-PAIRS-UNSOUND), so the plugin reads no other blob as pairs.
+    lists: [Option<&'a [Pair<'a>]>; B],
     /// How many leading positions the image knows (`since`); the rest are not sent.
     texts_known: usize,
     blobs_known: usize,
@@ -52,6 +55,7 @@ impl<'a, H: IntoBytes + Immutable, const T: usize, const B: usize> Frame<'a, H, 
             head,
             texts: texts.map(Str::new),
             blobs: blobs.map(Bytes::new),
+            lists: [None; B],
             texts_known: T,
             blobs_known: B,
             head_known: size_of::<H>(),
@@ -64,10 +68,23 @@ impl<'a, H: IntoBytes + Immutable, const T: usize, const B: usize> Frame<'a, H, 
             head,
             texts,
             blobs,
+            lists: [None; B],
             texts_known: T,
             blobs_known: B,
             head_known: size_of::<H>(),
         }
+    }
+
+    /// Blob `at` is the pair list `list` (request headers, upstream parameters): lent as it stands in the
+    /// caller's memory, nothing rebuilt or copied, and marked a pair list in the call. Decided here, where
+    /// the call is built, from the method's layout; a position past `B` changes nothing.
+    #[must_use]
+    pub fn pairs_at(mut self, at: usize, list: &'a [Pair<'a>]) -> Self {
+        if let (Some(blob), Some(slot)) = (self.blobs.get_mut(at), self.lists.get_mut(at)) {
+            *blob = ffi::lend_pairs(list);
+            *slot = Some(list);
+        }
+        self
     }
 
     /// Cut the frame to what an older image knows: `head` bytes, `texts` and `blobs` positions. Values
@@ -84,19 +101,19 @@ impl<'a, H: IntoBytes + Immutable, const T: usize, const B: usize> Frame<'a, H, 
     /// chain handles set it when the call is made on them.
     pub fn call(&self, at: Mono) -> Call<'_> {
         let head = self.head.as_bytes();
-        ffi::call(
+        let mut call = ffi::call(
             at.0,
             head.get(..self.head_known).unwrap_or(head),
             self.texts.get(..self.texts_known).unwrap_or(&self.texts),
             self.blobs.get(..self.blobs_known).unwrap_or(&self.blobs),
-        )
+        );
+        for (pos, list) in self.lists.iter().enumerate() {
+            if let Some(list) = *list {
+                call = ffi::mark_pairs(&call, pos, list);
+            }
+        }
+        call
     }
-}
-
-/// A borrowed list of name and value pairs (request headers, upstream parameters) as one blob position.
-/// The list is lent as it stands in the caller's memory: nothing is rebuilt and nothing is copied.
-pub fn pairs<'a>(list: &'a [Pair<'a>]) -> Bytes<'a> {
-    ffi::lend_pairs(list)
 }
 
 /// The count of a pair list as a head field.
@@ -161,6 +178,35 @@ mod tests {
         let frame = Frame::new((), [], []);
         let call = frame.call(Mono::NONE);
         assert!(call.head().is_empty() && call.texts().is_empty() && call.blobs().is_empty());
+    }
+
+    /// FFI-ARGS-PAIRS-UNSOUND: the frame marks exactly the position it lent a pair list at; a byte
+    /// blob is never marked, and a position cut for an older image is not marked either.
+    #[test]
+    fn a_frame_marks_only_its_pair_list() {
+        let list = [Pair {
+            name: Str::new("accept"),
+            value: Bytes::new(b"*/*"),
+        }];
+        let frame = Frame::new((), [], [b"".as_slice(), b"body".as_slice()]).pairs_at(0, &list);
+        let call = frame.call(Mono::NONE);
+        assert_eq!(call.pair_mask(), 0b01);
+        assert!(core::ptr::eq(
+            call.blobs()[0].get().as_ptr(),
+            list.as_ptr().cast::<u8>()
+        ));
+        assert_eq!(
+            Frame::new((), [], [b"x".as_slice()])
+                .call(Mono::NONE)
+                .pair_mask(),
+            0
+        );
+        let cut = Frame::new((), [], [b"x".as_slice(), b"".as_slice()])
+            .pairs_at(1, &list)
+            .known(0, 0, 1);
+        assert_eq!(cut.call(Mono::NONE).pair_mask(), 0);
+        let past = Frame::new((), [], [b"x".as_slice()]).pairs_at(3, &list);
+        assert_eq!(past.call(Mono::NONE).pair_mask(), 0);
     }
 
     #[test]

@@ -16,7 +16,6 @@ use busbar_plugin_abi::records::RecErr;
 use busbar_plugin_abi::types::{Bytes, Str};
 use zerocopy::{Immutable, IntoBytes};
 
-use crate::call::frame::pairs;
 use crate::call::{self, Eager, Frame, Judge, Mono, Sess};
 
 pub const REQUEST: u8 = 0;
@@ -109,10 +108,14 @@ fn request_texts<'a>(req: &PlaneReq<'a>) -> [Str<'a>; 4] {
     [req.method, req.path, req.query, req.work]
 }
 
-/// blobs: headers (a pair list), identity, ticket_record, then the method's own bytes.
+/// The blob position of the request's headers (a pair list) in every request-shaped call.
+const HEADERS_AT: usize = 0;
+
+/// blobs: headers (a pair list, lent and marked by the frame: `Frame::pairs_at(HEADERS_AT, ..)`),
+/// identity, ticket_record, then the method's own bytes.
 fn request_blobs<'a>(req: &PlaneReq<'a>, last: &'a [u8]) -> [Bytes<'a>; 4] {
     [
-        pairs(req.headers.get()),
+        Bytes::EMPTY,
         req.identity,
         req.ticket_record,
         Bytes::new(last),
@@ -134,8 +137,9 @@ pub(crate) fn target_frame<'a>(target: &Target<'a>) -> Frame<'a, TargetHead, 5, 
             target.upstream,
             target.provider,
         ],
-        [pairs(target.params.get()), target.admission],
+        [Bytes::EMPTY, target.admission],
     )
+    .pairs_at(0, target.params.get())
 }
 
 /// `request`'s call. `blobs[3]` = `body`.
@@ -148,6 +152,7 @@ pub(crate) fn request_frame<'a>(
         request_texts(req),
         request_blobs(req, body),
     )
+    .pairs_at(HEADERS_AT, req.headers.get())
 }
 
 /// `render`'s call. `blobs[3]` = `arg`. The head is sent to the table's 36 bytes.
@@ -165,6 +170,7 @@ pub(crate) fn render_frame<'a>(
         request_texts(req),
         request_blobs(req, arg),
     )
+    .pairs_at(HEADERS_AT, req.headers.get())
     .known(RENDER_HEAD_LEN, 4, 4)
 }
 
@@ -188,6 +194,7 @@ pub(crate) fn select_frame<'a>(
         request_texts(req),
         request_blobs(req, body),
     )
+    .pairs_at(HEADERS_AT, req.headers.get())
 }
 
 super::proxy!(Plane);
