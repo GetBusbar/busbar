@@ -238,7 +238,7 @@ impl Output {
         if let Some(held) = &self.bytes {
             next.extend(held.as_slice()).map_err(|_| StorageDenied)?;
         }
-        let old_bytes = std::mem::replace(&mut self.bytes, Some(next));
+        let old_bytes = self.bytes.replace(next);
         let old_credit = std::mem::replace(&mut self.credit, credit);
         drop(old_bytes);
         drop(old_credit);

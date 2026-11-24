@@ -307,7 +307,7 @@ impl NativeConnection {
             Step::Connecting | Step::Handshaking | Step::Open if self.dialling.wraps() => {
                 let mut inner = SecureVec::new();
                 self.dialling
-                    .from_socket(bytes, &mut self.out, &mut inner)
+                    .read_socket(bytes, &mut self.out, &mut inner)
                     .map_err(proxy_failure)?;
                 Ok(Some(inner))
             }

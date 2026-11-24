@@ -484,6 +484,7 @@ impl Issuer {
         crate::consent::as_browser(browser, self.handle(request)).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn granted_scope<'r>(
         &self,
         client_id: &str,

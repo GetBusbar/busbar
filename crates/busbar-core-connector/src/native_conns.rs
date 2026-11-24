@@ -172,33 +172,6 @@ fn credential_in_clear_audited(
     );
 }
 
-/// What [`credential_in_clear_audited`] wrote, as the tests read it back (the admin audit lands only in the
-/// store-backed log, which a connector test has none of).
-#[cfg(test)]
-pub(crate) mod audited {
-    use std::sync::Mutex;
-
-    static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
-    pub(crate) fn record(resource: &str) {
-        RECORDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(resource.to_owned());
-    }
-
-    /// The records written so far whose resource names `addr`.
-    pub(crate) fn naming(addr: &str) -> Vec<String> {
-        RECORDS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .filter(|resource| resource.contains(addr))
-            .cloned()
-            .collect()
-    }
-}
-
 /// THE DIAL'S ONE BOUND (`PendingDial::open_timeout`, from the open's one clock reading): the judgement's wait, the
 /// connect and the TLS handshake are all spent from it. A judgement that pends is not given a fresh bound when it
 /// answers: the dial gets only what is left, and past it the open is answered `Timeout` (stage DEADLINE) with
@@ -1682,5 +1655,32 @@ impl super::Connector {
             Err(Some(conn)) => conn.close(),
             Err(None) => {}
         }
+    }
+}
+
+/// What [`credential_in_clear_audited`] wrote, as the tests read it back (the admin audit lands only in the
+/// store-backed log, which a connector test has none of).
+#[cfg(test)]
+pub(crate) mod audited {
+    use std::sync::Mutex;
+
+    static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    pub(crate) fn record(resource: &str) {
+        RECORDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(resource.to_owned());
+    }
+
+    /// The records written so far whose resource names `addr`.
+    pub(crate) fn naming(addr: &str) -> Vec<String> {
+        RECORDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|resource| resource.contains(addr))
+            .cloned()
+            .collect()
     }
 }

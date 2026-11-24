@@ -575,7 +575,7 @@ mod driven {
                     arg: END_NO_BODY,
                 });
             }
-            Call::Ingest(bytes) if bytes.is_empty() => sink(TransportOut::StreamEnd(1)),
+            Call::Ingest([]) => sink(TransportOut::StreamEnd(1)),
             Call::Ingest(bytes) => sink(TransportOut::StreamBody {
                 stream: 1,
                 flags: 0,

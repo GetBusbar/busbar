@@ -3112,7 +3112,6 @@ fn emit_cost(body: &[u8], pieces: usize, rounds: usize) -> EmitCost {
     }
     let wipes = busbar_contract::secure::wipe_counts().1 - wipes_before;
     times.sort();
-    drop(response);
     EmitCost {
         records: 1 + pieces,
         allocations_min: allocations.iter().copied().min().unwrap_or(0),

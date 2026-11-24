@@ -628,7 +628,7 @@ impl Dialling {
     ///
     /// # Errors
     /// The proxy session's refusal.
-    pub(crate) fn from_socket(
+    pub(crate) fn read_socket(
         &mut self,
         wire: &[u8],
         out: &mut SecureVec,

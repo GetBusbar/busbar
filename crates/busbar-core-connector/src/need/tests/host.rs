@@ -19,7 +19,6 @@ use busbar_kernel::config::Destinations;
 use busbar_kernel::custody::{CustodyDenied, HeldView, Leased, RoundValues};
 use busbar_kernel::plugin_config::Binder;
 use busbar_plugin_abi::host_side::caller::{Accept, CallStack, InstanceLimits};
-use busbar_plugin_abi::host_side::needs::Needs as _;
 use busbar_plugin_abi::need::egress::{
     DEFAULT, LOOPBACK_ALLOWED, OPEN_WEB, OPERATOR_INFRASTRUCTURE as OPERATOR, PROVIDER,
 };

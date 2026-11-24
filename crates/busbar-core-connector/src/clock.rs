@@ -33,6 +33,13 @@ pub(crate) fn memo(now: &mut Option<Instant>) -> Instant {
     })
 }
 
+/// The host's monotonic instant `ns` names: the exact inverse of [`now_ns`], so one reading names
+/// one instant.
+#[must_use]
+pub fn instant_of(ns: u64) -> Instant {
+    crate::off_path::framing::epoch() + std::time::Duration::from_nanos(ns.saturating_sub(1))
+}
+
 /// How often [`memo`] read the clock on this thread (tests only).
 #[cfg(test)]
 pub(crate) mod reads {
@@ -51,11 +58,4 @@ pub(crate) mod reads {
     pub(crate) fn take() -> u64 {
         READS.with(|n| n.replace(0))
     }
-}
-
-/// The host's monotonic instant `ns` names: the exact inverse of [`now_ns`], so one reading names
-/// one instant.
-#[must_use]
-pub fn instant_of(ns: u64) -> Instant {
-    crate::off_path::framing::epoch() + std::time::Duration::from_nanos(ns.saturating_sub(1))
 }

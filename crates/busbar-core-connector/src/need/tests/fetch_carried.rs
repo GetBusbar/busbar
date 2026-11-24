@@ -150,7 +150,7 @@ fn framer(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
                 arg: END_NO_BODY,
             });
         }
-        Call::Ingest(bytes) if bytes.is_empty() => sink(TransportOut::StreamEnd(1)),
+        Call::Ingest([]) => sink(TransportOut::StreamEnd(1)),
         Call::Ingest(bytes) => {
             let mut head = [0_u8; 256];
             let len = {

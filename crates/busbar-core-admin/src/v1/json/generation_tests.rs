@@ -3,7 +3,9 @@
 
 use super::*;
 use axum::http::HeaderMap;
-use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+#[cfg(feature = "openapi-schema")]
+use busbar_contract::json::JsonContainerTrait as _;
+use busbar_contract::json::JsonValueTrait as _;
 
 #[cfg(feature = "openapi-schema")]
 #[test]
