@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::super::fold_adjustments;
-use busbar_contract::records::{MeteringRow, UNIT_INPUT};
+use busbar_contract::records::MeteringRow;
+use busbar_contract::test_units::UNIT_INPUT;
 use busbar_kernel::cost::{CostModel, History};
 use busbar_kernel::governance::UsageAdjustment;
 use std::collections::BTreeMap;
@@ -16,10 +17,10 @@ fn zero_cost() -> CostModel {
     let rates = BTreeMap::from([(
         LANE.into(),
         busbar_kernel::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 0),
-            (busbar_contract::records::UNIT_OUTPUT, 0),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+            (busbar_contract::test_units::UNIT_INPUT, 0),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
         ]),
     )]);
     CostModel::resolve_parts(Some(&rates), 0, &BTreeMap::new())

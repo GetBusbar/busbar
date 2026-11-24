@@ -3,7 +3,8 @@
 
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
-use busbar_contract::records::{MeteringDelta, VirtualKey, UNIT_INPUT};
+use busbar_contract::records::{MeteringDelta, VirtualKey};
+use busbar_contract::test_units::UNIT_INPUT;
 use busbar_kernel::cost::CostModel;
 use busbar_kernel::governance::{Adjustment, GovState};
 use std::collections::BTreeMap;
@@ -26,10 +27,10 @@ fn zero_cost() -> CostModel {
     let rates = BTreeMap::from([(
         lane(),
         busbar_kernel::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 0),
-            (busbar_contract::records::UNIT_OUTPUT, 0),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+            (busbar_contract::test_units::UNIT_INPUT, 0),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
         ]),
     )]);
     CostModel::resolve_parts(Some(&rates), 0, &BTreeMap::new())

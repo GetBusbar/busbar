@@ -5,6 +5,9 @@
 
 use super::*;
 use crate::json::JsonValueTrait as _;
+use crate::test_units::{
+    RESERVED_UNITS, UNIT_CACHE_READ, UNIT_CACHE_WRITE, UNIT_INPUT, UNIT_OUTPUT,
+};
 
 /// A name-keyed reserved-four unit map (test helper) — the M1b replacement for the old
 fn units<T: Copy + Default + PartialEq>(

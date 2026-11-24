@@ -549,15 +549,6 @@ impl std::fmt::Debug for CredentialSecret {
     }
 }
 
-/// THE CANONICAL RESERVED UNIT NAMES (1.6.0 M1b). The reserved four pricing tiers are no longer a
-pub const UNIT_INPUT: &str = "input";
-pub const UNIT_OUTPUT: &str = "output";
-pub const UNIT_CACHE_READ: &str = "cache_read";
-pub const UNIT_CACHE_WRITE: &str = "cache_write";
-
-/// The reserved four, in canonical order.
-pub const RESERVED_UNITS: [&str; 4] = [UNIT_INPUT, UNIT_OUTPUT, UNIT_CACHE_READ, UNIT_CACHE_WRITE];
-
 /// One model's accumulated billable-unit counts inside a [`UsageLedger`]. RAW counts, never money:
 /// every dollar figure is DERIVED at read time as `units x current rate card` (units are the ledger;
 /// dollars are always derived, never stored as truth).

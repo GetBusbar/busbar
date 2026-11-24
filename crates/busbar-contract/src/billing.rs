@@ -51,12 +51,12 @@ pub struct TokenUsage {
 #[cfg(any(test, feature = "test-support"))]
 impl TokenUsage {
     /// The four legacy integer fields, each with the class it projects, in
-    /// [`crate::records::RESERVED_UNITS`] order (an absent cache field reads 0): the one place a
+    /// [`crate::test_units::RESERVED_UNITS`] order (an absent cache field reads 0): the one place a
     /// count kept in these fields is given its class name, for a row that carries counts only by
     /// class.
     #[must_use]
     pub fn legacy_class_counts(&self) -> [(&'static str, u64); 4] {
-        let [input, output, cache_read, cache_write] = crate::records::RESERVED_UNITS;
+        let [input, output, cache_read, cache_write] = crate::test_units::RESERVED_UNITS;
         [
             (input, self.input),
             (output, self.output),

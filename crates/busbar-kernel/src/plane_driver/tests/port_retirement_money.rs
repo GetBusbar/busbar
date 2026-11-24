@@ -170,9 +170,9 @@ fn key() -> Arc<VirtualKey> {
 fn rate(input_nanos: u64) -> crate::config::RateEntryCfg {
     crate::config::RateEntryCfg::of([
         (INPUT, input_nanos),
-        (busbar_contract::records::UNIT_OUTPUT, 1_000),
-        (busbar_contract::records::UNIT_CACHE_READ, 0),
-        (busbar_contract::records::UNIT_CACHE_WRITE, input_nanos),
+        (busbar_contract::test_units::UNIT_OUTPUT, 1_000),
+        (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+        (busbar_contract::test_units::UNIT_CACHE_WRITE, input_nanos),
     ])
 }
 

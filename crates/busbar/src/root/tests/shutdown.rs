@@ -11,7 +11,8 @@ use busbar_contract::persistence::{
     BackendInfo, Call, ClockObservation, DatasetId, Decision, Failure, Mutation, Page,
     PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
 };
-use busbar_contract::records::{VirtualKey, UNIT_INPUT};
+use busbar_contract::records::VirtualKey;
+use busbar_contract::test_units::UNIT_INPUT;
 use busbar_kernel::cost::CostModel;
 use busbar_kernel::persistence::{
     boot_identity::BootIdentity,

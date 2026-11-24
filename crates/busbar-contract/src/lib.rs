@@ -166,6 +166,10 @@ pub mod records;
 pub mod secret;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod secure;
+/// The fixture class names tests meter by. Test-only: it rides `test-support`.
+#[cfg(any(test, feature = "test-support"))]
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
+pub mod test_units;
 
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod secret_ref;

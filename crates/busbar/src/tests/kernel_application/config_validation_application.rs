@@ -3367,7 +3367,7 @@ fn test_validate_all_zero_rate_card_warns_but_does_not_fail() {
     );
     let unit = llm_priced_classes()
         .into_iter()
-        .find(|class| !busbar_contract::records::RESERVED_UNITS.contains(class))
+        .find(|class| !busbar_contract::test_units::RESERVED_UNITS.contains(class))
         .expect("the actual plane declares a non-token billable unit");
     let paid_units = WarnCapture::default();
     let subscriber = tracing_subscriber::registry().with(paid_units.clone());

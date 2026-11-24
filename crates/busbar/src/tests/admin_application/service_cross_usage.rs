@@ -31,12 +31,12 @@ fn card(micro_per_token: f64) -> RateCard {
             LANE,
             [
                 (
-                    busbar_contract::records::UNIT_INPUT,
+                    busbar_contract::test_units::UNIT_INPUT,
                     Some(nanos(micro_per_token)),
                 ),
-                (busbar_contract::records::UNIT_OUTPUT, Some(0)),
-                (busbar_contract::records::UNIT_CACHE_READ, Some(0)),
-                (busbar_contract::records::UNIT_CACHE_WRITE, Some(0)),
+                (busbar_contract::test_units::UNIT_OUTPUT, Some(0)),
+                (busbar_contract::test_units::UNIT_CACHE_READ, Some(0)),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, Some(0)),
             ],
         )]),
         0,
@@ -89,7 +89,7 @@ fn one_function_slice(bucket: u64, edit_ms: u64) -> Vec<LedgerEntry> {
         .into_iter()
         .map(|arrived_ms| {
             LedgerEntry::new(LANE, arrived_ms)
-                .with_whole(busbar_contract::records::UNIT_INPUT, TOKENS)
+                .with_whole(busbar_contract::test_units::UNIT_INPUT, TOKENS)
         })
         .collect()
 }
@@ -252,7 +252,7 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
     // above are: since ROOT-TERM-CUT the node's card prices the lane on the LLM plane's own card,
     // and a bare lane resolves to the absent root card, which prices every class at zero.
     let lane = super::admin_usage_history::llm_lane(LANE);
-    let units = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), TOKENS)]);
+    let units = BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.into(), TOKENS)]);
     for _ in 0..2 {
         // The actual Store enforces caps across the fleet: as the serving path does, the node
         // tops up its lease on the key's capped buckets before the synchronous admission.

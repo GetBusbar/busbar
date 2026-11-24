@@ -523,10 +523,10 @@ async fn rig() -> Rig {
     let money = Arc::new(PlaneMoney::new(Arc::clone(&gov), Arc::new(Posted)));
     let rate = || {
         crate::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 1000),
-            (busbar_contract::records::UNIT_OUTPUT, 1000),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 1000),
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 1000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
         ])
     };
     let card = BTreeMap::from([("m".to_string(), rate())]);
