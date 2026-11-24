@@ -765,11 +765,16 @@ impl NodeCorrectionCells {
         for (cell, delta) in &rows.corrections {
             let mut total = own_corrections.get(cell).copied().unwrap_or(0);
             add(&mut total, *delta)?;
-            mutations.push(node_cells::family_put(NODE_USAGE, cell, self.node, total)?);
+            mutations.push(node_cells::family_put(
+                NODE_CORRECTION,
+                cell,
+                self.node,
+                total,
+            )?);
             windows.insert(cell.window);
         }
         for window in windows {
-            mutations.push(node_cells::family_index_put(NODE_USAGE, window)?);
+            mutations.push(node_cells::family_index_put(NODE_CORRECTION, window)?);
         }
         let mut days = std::collections::BTreeSet::new();
         for (cell, delta) in &rows.adjustments {
