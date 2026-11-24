@@ -464,9 +464,12 @@ impl StorePushQueue {
         let shared = self.ttl_now().await?;
         let mut round = Round::default();
         let mut handled = 0;
-        // Held pushes the DATA path took in memory join the durable queue first, in batched writes.
-        let table = self.held_table(who);
-        self.drain_held(who, &table).await?;
+        // Held pushes the DATA path took in memory join the durable queue first, in batched writes. Only an
+        // instance whose plane declares held push has a table (made at assembly); any other drains nothing.
+        let table = self.held_existing(who);
+        if let Some(table) = &table {
+            self.drain_held(who, table).await?;
+        }
         for row in self.rows(who).await? {
             // A held row is counted on its table when it leaves, never one audit row or plane outcome per delivery.
             let held = held::is_held(&row.recs);
@@ -477,7 +480,7 @@ impl StorePushQueue {
                 handled += 1;
                 if self.remove(&records, &row).await? {
                     if held {
-                        self.held_ended(&table, PUSH_EXPIRED);
+                        self.held_ended(table.as_deref(), PUSH_EXPIRED);
                     } else {
                         round.dropped.push(Dropped::Expired);
                         round.finish(&row, PUSH_EXPIRED);
@@ -489,18 +492,21 @@ impl StorePushQueue {
                 continue;
             }
             handled += 1;
-            let attempted = if held {
-                self.deliver_held(who, &table, sink, &row.recs).await
-            } else {
-                sink.deliver_pinned(who, &row.recs, row.pinned.as_ref())
-                    .await
+            let attempted = match (held, table.as_deref()) {
+                (true, Some(table)) => self.deliver_held(who, table, sink, &row.recs).await,
+                // A held row of an instance that holds no targets now: its target is gone.
+                (true, None) => Err(held::gone()),
+                (false, _) => {
+                    sink.deliver_pinned(who, &row.recs, row.pinned.as_ref())
+                        .await
+                }
             };
             match attempted {
                 Ok(()) => {
                     if self.remove(&records, &row).await? {
                         round.delivered += 1;
                         if held {
-                            self.held_ended(&table, PUSH_DELIVERED);
+                            self.held_ended(table.as_deref(), PUSH_DELIVERED);
                         } else {
                             round.finish(&row, PUSH_DELIVERED);
                         }
@@ -517,7 +523,7 @@ impl StorePushQueue {
                                     (Dropped::Refused, PUSH_REFUSED)
                                 };
                                 if held {
-                                    self.held_ended(&table, outcome);
+                                    self.held_ended(table.as_deref(), outcome);
                                 } else {
                                     round.dropped.push(dropped);
                                     round.finish(&row, outcome);

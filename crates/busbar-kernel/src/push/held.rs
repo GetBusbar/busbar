@@ -4,11 +4,14 @@
 //! Held push targets (DATA-PUSH-HELD-TARGET; design note and its REVIEW of 24 Nov 13:08).
 //!
 //! A verified caller's session states PUSH_TARGET: the address a delivery goes to, the task it is for and the
-//! headers every delivery presents (the caller's credential among them). Core judges the address (here: `https`
-//! only, no userinfo; the caller ran the destination guard and hands its verdict in), seals the headers and the
+//! headers every delivery presents (the caller's credential among them). Core judges the address (`https`
+//! only, no userinfo, then the instance's destination judge, asked only once the setter stands), seals the headers and the
 //! address's query under a key derived for (instance, reference) from the node's signing secret, binds the target
 //! to the verified subject (and the governed key it was admitted as), the instance and the task, keeps one row of
 //! it in the instance's host-private scope (`TARGETS`) and answers its reference: 128 bits from core's generator.
+//! The stored row is authenticated whole: one HMAC over every clear field (expiry, task, subject, key, method,
+//! base address, roots) and the sealed blob, so a row rewritten in the store does not open: it is counted,
+//! reported and never loaded or delivered.
 //!
 //! A DATA unit (the anonymous callback among them) states only the held PUSH: PUSH_REF = `<reference>.<task>`
 //! and a body. [`HeldTable::admit`] resolves it in memory (a per-instance table, loaded and kept current from
@@ -89,7 +92,7 @@ const HEADER_BYTES_MAX: usize = 8 * 1024;
 /// The longest address.
 const URL_MAX: usize = 2048;
 
-const ROW_VERSION: u8 = 1;
+const ROW_VERSION: u8 = 2;
 const SEAL_INFO: &[u8] = b"busbar.plane-push-target.v1";
 const IV: usize = 16;
 const MAC: usize = 32;
@@ -105,6 +108,20 @@ pub struct Setter<'a> {
     pub key_id: &'a str,
 }
 
+/// The destination judge a SET's address is judged by (the instance's JUDGE: resolved, private reach refused).
+/// It is asked only after the setter is known to stand and the address is one core delivers to (designer 2A
+/// B3: a caller who cannot SET costs no resolution). A fixed verdict judges as itself (tests).
+pub trait Judge: Send + Sync {
+    /// The verdict (`DEST_*`) on `url`.
+    fn judge<'a>(&'a self, url: &'a str) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, u32>;
+}
+
+impl Judge for u32 {
+    fn judge<'a>(&'a self, _url: &'a str) -> busbar_plugin_abi::host_side::caller::BoxFut<'a, u32> {
+        Box::pin(std::future::ready(*self))
+    }
+}
+
 /// Why core refused a SET, a DELETE or a held push. Each has its published code (`diag`) and a generic
 /// REFUSED status the plane renders ([`Refusal::status`]); none carries a value of the request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,9 +133,10 @@ pub enum Refusal {
     NotStanding,
     /// Over a bound: a cap of live targets, a reference's rate, a body's size, a target's waiting bodies.
     OverCap,
-    /// An unknown, expired, malformed or other instance's reference.
+    /// An unknown, expired, malformed or other instance's reference; at SET, a task another subject's
+    /// target holds (answered as unknown, so a SET cannot learn that the task exists).
     Unknown,
-    /// The task is not the target's (or another subject's target holds the task).
+    /// The task is not the target's.
     Mismatch,
     /// Malformed records or a zero ttl.
     Invalid,
@@ -186,6 +204,9 @@ enum Ended {
     Failed,
     Refused,
     Expired,
+    /// A stored row that does not open (its MAC fails: rewritten in the store, or sealed by another secret):
+    /// never loaded, never delivered.
+    Unopened,
 }
 
 /// The process's held-target custody: every instance's table, the key material, the standing re-check.
@@ -268,22 +289,35 @@ impl Target {
         Ok(())
     }
 
-    fn drain(&self) -> Vec<Box<[u8]>> {
+    /// A copy of the waiting bodies, oldest first; they stay held until [`Self::forget`] (durable, then
+    /// forgotten: designer 2A B2).
+    fn peek(&self) -> Vec<Box<[u8]>> {
         self.pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .drain(..)
+            .iter()
+            .cloned()
             .collect()
     }
 
-    /// The address as the delivery dials it.
-    fn url(&self, seal: &busbar_contract::caps::Grant<busbar_contract::caps::Sign>) -> String {
+    /// The oldest `n` waiting bodies are forgotten: a committed write carried them. New bodies are only ever
+    /// appended behind them, and one worker drains a table.
+    fn forget(&self, n: usize) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let n = n.min(pending.len());
+        pending.drain(..n);
+    }
+
+    /// The address as the delivery dials it, in a wiping buffer (its query rides the credential's custody).
+    fn url(&self, seal: &busbar_contract::caps::Grant<busbar_contract::caps::Sign>) -> SecureVec {
         let query = self.query.expose(seal);
-        let mut url = String::with_capacity(self.base.len() + 1 + query.len());
-        url.push_str(&self.base);
+        let base = self.base.as_bytes();
+        let len = base.len() + usize::from(!query.is_empty()) + query.len();
+        let mut url = SecureVec::zeroed(len);
+        url[..base.len()].copy_from_slice(base);
         if !query.is_empty() {
-            url.push('?');
-            url.push_str(&String::from_utf8_lossy(query));
+            url[base.len()] = b'?';
+            url[base.len() + 1..].copy_from_slice(query);
         }
         url
     }
@@ -291,8 +325,8 @@ impl Target {
 
 /// Per-kind counts and the last report time, all atomics.
 struct Reports {
-    counts: [AtomicU64; 11],
-    last: [AtomicU64; 11],
+    counts: [AtomicU64; 12],
+    last: [AtomicU64; 12],
 }
 
 impl Reports {
@@ -435,7 +469,8 @@ impl HeldTable {
         );
     }
 
-    /// A held delivery left the queue: a delivery is counted; a failure is reported as a refusal is.
+    /// A held delivery left the queue (or a stored target did not open): a delivery is counted; a failure is
+    /// reported as a refusal is.
     fn ended(&self, ended: Ended, now: u64) {
         let (i, action) = match ended {
             Ended::Delivered => {
@@ -445,6 +480,7 @@ impl HeldTable {
             Ended::Failed => (Refusal::ALL.len(), "plane_push_failed"),
             Ended::Refused => (Refusal::ALL.len() + 1, "plane_push_refused"),
             Ended::Expired => (Refusal::ALL.len() + 2, "plane_push_expired"),
+            Ended::Unopened => (Refusal::ALL.len() + 3, "plane_push_target_unopened"),
         };
         let Some(repeats) = self.reports.count(i, now) else {
             return;
@@ -453,7 +489,7 @@ impl HeldTable {
             instance = %self.name,
             action,
             repeats,
-            "held pushes left the queue undelivered (reported once a minute, with their count)"
+            "held pushes or targets ended unused (reported once a minute, with their count)"
         );
         self.row(action, "", "failure", "", format!("x{repeats}"));
     }
@@ -505,15 +541,6 @@ fn parse_ref(text: &str) -> Option<[u8; 16]> {
     Some(out)
 }
 
-/// The address of a SET's records (its PUSH_URL), for the destination guard.
-#[must_use]
-pub fn address_of(recs: &[u8]) -> Option<&str> {
-    Records::new(recs)
-        .map_while(Result::ok)
-        .find(|rec| rec.tag == plane::PUSH_URL)
-        .and_then(|rec| rec.text().ok())
-}
-
 /// `https://authority/path` and the query of an address core delivers to; the fragment is dropped. Anything
 /// but `https`, an empty authority, userinfo, whitespace or a control byte is refused.
 fn split_url(url: &str) -> Result<(String, &str), Refusal> {
@@ -537,9 +564,11 @@ fn split_url(url: &str) -> Result<(String, &str), Refusal> {
 
 /// The origin of a base address (what an audit row names).
 fn origin(base: &str) -> &str {
-    let rest = &base[8..];
+    let Some(rest) = base.get(8..) else {
+        return "";
+    };
     let end = rest.find('/').unwrap_or(rest.len());
-    &base[..8 + end]
+    base.get(..8 + end).unwrap_or_default()
 }
 
 /// A SET's records (after its PUSH_TRUST was resolved): method, address, task, headers.
@@ -624,8 +653,23 @@ fn keys(master: &SecureVec, binding: &[u8]) -> Option<Keys> {
     Some(Keys { enc, mac })
 }
 
-/// `iv ‖ AES-256-CTR(query-len ‖ query ‖ headers) ‖ HMAC-SHA256(binding ‖ iv ‖ ciphertext)`.
-fn seal(keys: &Keys, binding: &[u8], query: &[u8], headers: &[u8]) -> Option<Vec<u8>> {
+/// The MAC of a row (designer 2A B1: the whole row is authenticated): `HMAC-SHA256(binding ‖ u32 BE
+/// prefix-len ‖ prefix ‖ iv ‖ ciphertext)`, where `prefix` is every clear field of the row (version, expiry,
+/// task, subject, key id, method, base, roots) as stored, each length-delimited. A row whose host, subject,
+/// expiry, task, method, key or roots was rewritten in the store does not open.
+fn row_mac(keys: &Keys, binding: &[u8], prefix: &[u8], body: &[u8]) -> Option<[u8; MAC]> {
+    let len = u32::try_from(prefix.len()).ok()?.to_be_bytes();
+    crypto::hmac_sha256_parts(keys.mac.as_slice(), &[binding, &len, prefix, body]).ok()
+}
+
+/// `iv ‖ AES-256-CTR(query-len ‖ query ‖ headers) ‖ row MAC` ([`row_mac`] over the row's clear `prefix`).
+fn seal(
+    keys: &Keys,
+    binding: &[u8],
+    prefix: &[u8],
+    query: &[u8],
+    headers: &[u8],
+) -> Option<Vec<u8>> {
     let mut plain = SecureVec::zeroed(4 + query.len() + headers.len());
     plain[..4].copy_from_slice(&u32::try_from(query.len()).ok()?.to_be_bytes());
     plain[4..4 + query.len()].copy_from_slice(query);
@@ -635,31 +679,35 @@ fn seal(keys: &Keys, binding: &[u8], query: &[u8], headers: &[u8]) -> Option<Vec
     out.extend_from_slice(&iv);
     out.resize(IV + plain.len(), 0);
     crypto::aes_ctr::apply(keys.enc.as_slice(), &iv, plain.as_slice(), &mut out[IV..]).ok()?;
-    let tag = crypto::hmac_sha256_parts(keys.mac.as_slice(), &[binding, &out]).ok()?;
+    let tag = row_mac(keys, binding, prefix, &out)?;
     out.extend_from_slice(&tag);
     Some(out)
 }
 
-/// The opened (query, headers) of a sealed blob.
-fn open(keys: &Keys, binding: &[u8], sealed: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+/// The opened (query, headers) of a sealed blob, its MAC verified over the row's clear `prefix` first.
+fn open(keys: &Keys, binding: &[u8], prefix: &[u8], sealed: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     if sealed.len() < IV + MAC + 4 {
         return None;
     }
     let (body, tag) = sealed.split_at(sealed.len() - MAC);
-    crypto::hmac_sha256_parts_verify(keys.mac.as_slice(), &[binding, body], tag).ok()?;
+    let len = u32::try_from(prefix.len()).ok()?.to_be_bytes();
+    crypto::hmac_sha256_parts_verify(keys.mac.as_slice(), &[binding, &len, prefix, body], tag)
+        .ok()?;
     let iv: [u8; IV] = body[..IV].try_into().ok()?;
     let mut plain = SecureVec::zeroed(body.len() - IV);
     crypto::aes_ctr::apply(keys.enc.as_slice(), &iv, &body[IV..], &mut plain[..]).ok()?;
     let plain = plain.as_slice();
-    let len = usize::try_from(u32::from_be_bytes(plain[..4].try_into().ok()?)).ok()?;
+    let len = usize::try_from(u32::from_be_bytes(plain.get(..4)?.try_into().ok()?)).ok()?;
     let query = plain.get(4..4 + len)?.to_vec();
     let headers = plain.get(4 + len..)?.to_vec();
     Some((query, headers))
 }
 
-fn put_text(out: &mut Vec<u8>, text: &str) {
-    out.extend_from_slice(&u16::try_from(text.len()).unwrap_or(u16::MAX).to_be_bytes());
+/// `u16 BE length ‖ UTF-8`; a text longer than a u16 is refused (never truncated, which would break the framing).
+fn put_text(out: &mut Vec<u8>, text: &str) -> Option<()> {
+    out.extend_from_slice(&u16::try_from(text.len()).ok()?.to_be_bytes());
     out.extend_from_slice(text.as_bytes());
+    Some(())
 }
 
 fn take_text<'b>(rest: &mut &'b [u8]) -> Option<&'b str> {
@@ -667,10 +715,13 @@ fn take_text<'b>(rest: &mut &'b [u8]) -> Option<&'b str> {
     std::str::from_utf8(super::take(rest, usize::from(len))?).ok()
 }
 
-/// The stored row: `1 ‖ expires_at (u64 BE, UNIX ms) ‖ task ‖ subject ‖ key id ‖ method ‖ base ‖ roots ‖
-/// sealed`, each text `u16 BE length ‖ UTF-8`, `roots` as a queued push's.
+/// The stored row: `prefix ‖ sealed`, where `prefix` = `1 ‖ expires_at (u64 BE, UNIX ms) ‖ task ‖ subject ‖
+/// key id ‖ method ‖ base ‖ roots` (each text `u16 BE length ‖ UTF-8`, `roots` as a queued push's) and
+/// `sealed` = [`seal`], whose MAC covers the prefix too. `None`: a field does not fit, or the seal failed.
 #[allow(clippy::too_many_arguments)]
 fn encode_row(
+    keys: &Keys,
+    binding: &[u8],
     expires_at: u64,
     task: &str,
     subject: &str,
@@ -678,20 +729,23 @@ fn encode_row(
     method: &str,
     base: &str,
     pinned: Option<&TrustAnchor>,
-    sealed: &[u8],
-) -> Secret<Vec<u8>> {
-    let mut out = Vec::with_capacity(64 + base.len() + sealed.len());
+    query: &[u8],
+    headers: &[u8],
+) -> Option<Secret<Vec<u8>>> {
+    let mut out = Vec::with_capacity(96 + base.len() + query.len() + headers.len());
     out.push(ROW_VERSION);
     out.extend_from_slice(&expires_at.to_be_bytes());
     for text in [task, subject, key_id, method, base] {
-        put_text(&mut out, text);
+        put_text(&mut out, text)?;
     }
     super::put_roots(&mut out, pinned);
-    out.extend_from_slice(sealed);
-    Secret::new(out)
+    let sealed = seal(keys, binding, &out, query, headers)?;
+    out.extend_from_slice(&sealed);
+    Some(Secret::new(out))
 }
 
-/// A stored row, opened with `master` for (`label`, `reference`).
+/// A stored row, opened with `master` for (`label`, `reference`): `None` when it does not parse or its MAC
+/// (over the whole row) fails. Nothing of it is used before the MAC is verified.
 fn decode_row(master: &SecureVec, label: &str, reference: [u8; 16], raw: &[u8]) -> Option<Target> {
     let (&version, mut rest) = raw.split_first()?;
     if version != ROW_VERSION {
@@ -703,9 +757,10 @@ fn decode_row(master: &SecureVec, label: &str, reference: [u8; 16], raw: &[u8]) 
     let key_id = take_text(&mut rest)?;
     let method = take_text(&mut rest)?;
     let base = take_text(&mut rest)?;
-    let pinned = super::roots(&mut rest)?.map(Arc::new);
+    let pinned = super::roots(&mut rest)?;
+    let prefix = raw.get(..raw.len() - rest.len())?;
     let binding = binding(label, &reference);
-    let (query, headers) = open(&keys(master, &binding)?, &binding, rest)?;
+    let (query, headers) = open(&keys(master, &binding)?, &binding, prefix, rest)?;
     Some(Target {
         reference,
         task: task.into(),
@@ -715,7 +770,7 @@ fn decode_row(master: &SecureVec, label: &str, reference: [u8; 16], raw: &[u8]) 
         base: base.into(),
         query: Secret::new(query),
         headers: Secret::new(headers),
-        pinned,
+        pinned: pinned.map(Arc::new),
         expires_at,
         window: AtomicU64::new(0),
         pending: Mutex::new(VecDeque::new()),
@@ -742,7 +797,8 @@ pub(super) fn is_held(recs: &[u8]) -> bool {
         .is_some_and(|rec| rec.tag == plane::PUSH_REF)
 }
 
-fn gone() -> PortError {
+/// The refusal of a held row whose target is gone (or whose instance holds no targets).
+pub(super) fn gone() -> PortError {
     PortError::Refused {
         code: R_NOT_FOUND,
         text: "the held push target is gone".into(),
@@ -773,6 +829,18 @@ impl StorePushQueue {
     #[cfg(test)]
     pub(crate) fn store(&self) -> &Arc<crate::persistence::facade::CoreStore> {
         &self.store
+    }
+
+    /// `who`'s held targets if its instance holds any: a table is made only at assembly, for an instance whose
+    /// plane declares held push (`KernelIntents::with_held_push`), or by that instance's SET or refresh. None:
+    /// the instance has no held push (designer 2A B4: unconfigured = absent); its worker drains nothing.
+    pub(super) fn held_existing(&self, who: &Caller<'_>) -> Option<Arc<HeldTable>> {
+        self.held
+            .tables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&label(who))
+            .cloned()
     }
 
     /// `who`'s held targets: made on first ask (assembly time, the cold path), the same one after.
@@ -835,8 +903,9 @@ impl StorePushQueue {
         standing(&asked, crate::store::now()).is_some_and(|key| key.id == key_id)
     }
 
-    /// PUSH_TARGET SET, as `setter` (None: no verified caller), with the destination guard's `verdict` on the
-    /// address. Answers the target's reference.
+    /// PUSH_TARGET SET, as `setter` (None: no verified caller), the address judged by `judge` (the instance's
+    /// destination judge), asked only once the setter stands and the address is one core delivers to (designer
+    /// 2A B3: no resolution for a caller who cannot SET). Answers the target's reference.
     ///
     /// # Errors
     /// The [`Refusal`] the plane is answered with; it is counted and reported on the instance's table.
@@ -846,10 +915,10 @@ impl StorePushQueue {
         setter: Option<&Setter<'_>>,
         ttl_s: u64,
         recs: &[u8],
-        verdict: u32,
+        judge: impl Judge,
     ) -> Result<Box<str>, Refusal> {
         let table = self.held_table(who);
-        let set = self.set_in(who, &table, setter, ttl_s, recs, verdict).await;
+        let set = self.set_in(who, &table, setter, ttl_s, recs, &judge).await;
         if let Err(refusal) = set {
             table.refused(refusal, (self.clock)());
         }
@@ -863,8 +932,9 @@ impl StorePushQueue {
         setter: Option<&Setter<'_>>,
         ttl_s: u64,
         recs: &[u8],
-        verdict: u32,
+        judge: &dyn Judge,
     ) -> Result<Box<str>, Refusal> {
+        // Standing first: a caller who cannot SET costs no parse, no seal and no resolution.
         let setter = setter
             .filter(|s| !s.subject.is_empty() && !s.key_id.is_empty())
             .ok_or(Refusal::NotStanding)?;
@@ -888,7 +958,8 @@ impl StorePushQueue {
         };
         let set = parse_set(recs)?;
         let (base, query) = split_url(set.url)?;
-        if verdict != DEST_ALLOWED {
+        // The address is resolved only now: the setter stands and the address is one core delivers to.
+        if judge.judge(set.url).await != DEST_ALLOWED {
             return Err(Refusal::Address);
         }
         let _write = table.write.lock().await;
@@ -899,7 +970,8 @@ impl StorePushQueue {
             .as_ref()
             .is_some_and(|old| *old.subject != *setter.subject)
         {
-            return Err(Refusal::Mismatch);
+            // Answered as an unknown target is: a SET does not learn that another subject holds the task.
+            return Err(Refusal::Unknown);
         }
         let replaced = usize::from(old.as_ref().is_some_and(|old| old.live(now)));
         let live = held.values().filter(|t| t.live(now));
@@ -913,11 +985,11 @@ impl StorePushQueue {
         let reference: [u8; 16] = crypto::random::<16>().map_err(|_| Refusal::Unavailable)?;
         let label = label(who);
         let binding = binding(&label, &reference);
-        let sealed = keys(master, &binding)
-            .and_then(|keys| seal(&keys, &binding, query.as_bytes(), set.headers.as_bytes()))
-            .ok_or(Refusal::Unavailable)?;
+        let keys = keys(master, &binding).ok_or(Refusal::Unavailable)?;
         let expires_at = now.saturating_add(ttl_s.min(TTL_MAX_S).saturating_mul(1000));
         let row = encode_row(
+            &keys,
+            &binding,
             expires_at,
             set.task,
             setter.subject,
@@ -925,8 +997,10 @@ impl StorePushQueue {
             set.method,
             &base,
             pinned.as_deref(),
-            &sealed,
-        );
+            query.as_bytes(),
+            set.headers.as_bytes(),
+        )
+        .ok_or(Refusal::Invalid)?;
         let mut mutations = vec![Mutation::Put {
             schema: TARGETS.into(),
             key: reference.to_vec(),
@@ -1109,8 +1183,11 @@ impl StorePushQueue {
                         next.insert(reference, Arc::new(target));
                     }
                     Some(_) => expired.push(key),
-                    // A row this node cannot open (another signing secret): left for the node that can.
-                    None => {}
+                    // Designer 2A B1: a row that does not open (its MAC over the whole row fails: rewritten in
+                    // the store, or sealed under another signing secret) is refused: counted and reported
+                    // (rate-limited, with its count), never loaded, never delivered. It is not deleted here,
+                    // so a node with a mismatched secret cannot wipe the targets of the nodes that open them.
+                    None => table.ended(Ended::Unopened, now),
                 }
             }
             match page.next {
@@ -1152,7 +1229,10 @@ impl StorePushQueue {
     }
 
     /// The worker's half: every target's waiting bodies into the durable queue, one store request per [`BATCH`]
-    /// rows. A batch the store did not take goes back to its target (the next round tries again).
+    /// rows. Durable, then forgotten (designer 2A B2): the bodies are copied out, each batch is written, and only
+    /// what a committed write carried is taken from memory. Any error (the scope, the clock, an id, the store)
+    /// leaves every body not yet committed held on its target: the next round writes it. A write the store may
+    /// have applied but did not confirm is kept too (delivery is at-least-once, never lost).
     pub(super) async fn drain_held(
         &self,
         who: &Caller<'_>,
@@ -1162,7 +1242,7 @@ impl StorePushQueue {
         for target in table.by_ref.load().values() {
             drained.extend(
                 target
-                    .drain()
+                    .peek()
                     .into_iter()
                     .map(|body| (Arc::clone(target), body)),
             );
@@ -1176,8 +1256,12 @@ impl StorePushQueue {
         let expires_at = crate::plugin_records::store::expiry(self.ttl_now().await?, HELD_TTL_S);
         for chunk in drained.chunks(BATCH) {
             let mut mutations = Vec::with_capacity(chunk.len());
+            let mut unwritable = 0;
             for (target, body) in chunk {
+                // Not expressible as a held row (cannot happen within the caps): forgotten with the batch,
+                // counted as a failed delivery, so it never blocks the bodies behind it.
                 let Some(recs) = held_row(target, body) else {
+                    unwritable += 1;
                     continue;
                 };
                 let key = self
@@ -1191,22 +1275,23 @@ impl StorePushQueue {
                     value: super::envelope(expires_at, now, 0, None, recs.as_bytes()),
                 });
             }
-            let request = Request {
-                op: operation(&self.store).await?,
-                predicates: Vec::new(),
-                mutations,
-            };
-            let first = records.conditional_native(&request).await;
-            if !self
-                .in_doubt
-                .decided(&records, first)
-                .await
-                .unwrap_or(false)
-            {
-                for (target, body) in chunk {
-                    let _ = target.hold(body);
+            if !mutations.is_empty() {
+                let request = Request {
+                    op: operation(&self.store).await?,
+                    predicates: Vec::new(),
+                    mutations,
+                };
+                let first = records.conditional_native(&request).await;
+                if !self.in_doubt.decided(&records, first).await? {
+                    return Err(RecordsDenied::Unavailable);
                 }
-                return Err(RecordsDenied::Unavailable);
+            }
+            // Committed: what this batch carried leaves memory, oldest first on each target.
+            for (target, _) in chunk {
+                target.forget(1);
+            }
+            for _ in 0..unwritable {
+                table.ended(Ended::Failed, now);
             }
         }
         Ok(())
@@ -1247,7 +1332,9 @@ impl StorePushQueue {
             let seal = crate::seal::lend();
             (|| {
                 attempt.put_text(g::H_METHOD, &target.method).ok()?;
-                attempt.put_text(plane::PUSH_URL, &target.url(&seal)).ok()?;
+                attempt
+                    .put(plane::PUSH_URL, target.url(&seal).as_slice())
+                    .ok()?;
                 for rec in Records::new(target.headers.expose(&seal)) {
                     let rec = rec.ok()?;
                     attempt.put(rec.tag, rec.body).ok()?;
@@ -1282,7 +1369,10 @@ impl StorePushQueue {
     }
 
     /// A held row left the queue (`outcome` = PUSH_*): counted on its table, never one audit row per delivery.
-    pub(super) fn held_ended(&self, table: &HeldTable, outcome: u32) {
+    pub(super) fn held_ended(&self, table: Option<&HeldTable>, outcome: u32) {
+        let Some(table) = table else {
+            return;
+        };
         let ended = match outcome {
             busbar_plugin_abi::plane::PUSH_DELIVERED => Ended::Delivered,
             busbar_plugin_abi::plane::PUSH_FAILED => Ended::Failed,
