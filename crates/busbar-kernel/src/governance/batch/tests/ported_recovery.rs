@@ -28,7 +28,7 @@
 use std::collections::BTreeMap;
 
 use super::ported_support::*;
-use crate::governance::batch::{fold, MoneyTail, OutboxItem, Segment};
+use crate::governance::batch::{decode_range, fold, CellKey, MoneyTail, OutboxItem, Segment};
 use crate::off_path::governance::persistence::node_cells::{usage_ledger, Counter, UsageCell};
 
 fn widgets(era: Option<String>) -> Segment {
@@ -194,54 +194,221 @@ async fn an_unknown_outcome_re_drives_the_same_rows_and_never_duplicates_the_com
     assert_eq!(stored(&store, BUCKET).await, expected(&units(5)));
 }
 
-#[tokio::test]
-async fn a_day_old_carried_batch_resends_and_applies_once() {
-    let store = crate::real_store::core().await;
-    let mut node = Node::fresh(&store, 14);
-    let yesterday = units(2);
-    node.down = true;
-    assert_eq!(node.flush(&yesterday).await.unwrap(), Flushed::Down);
-    assert_eq!(
-        stored(&store, BUCKET).await,
-        BTreeMap::new(),
-        "nothing sent"
-    );
-
-    // A day later the store is back: the carried batch goes first, with the day's new units.
-    node.down = false;
-    let today: Vec<MoneyTail> = (0..2)
+/// Yesterday's money: `n` units on the window before [`WINDOW`].
+fn yesterday(n: usize) -> Vec<MoneyTail> {
+    (0..n)
         .map(|_| {
-            let mut tail = MoneyTail::new();
-            tail.add_cell(
-                crate::governance::batch::CellKey {
-                    bucket: BUCKET.into(),
-                    window: WINDOW + 86_400,
-                    segment: Segment::Requests,
-                },
-                1,
-            )
-            .unwrap();
-            tail
+            let at = |segment| CellKey {
+                bucket: BUCKET.into(),
+                window: WINDOW - 86_400,
+                segment,
+            };
+            tail_of(&[
+                (at(Segment::Requests), 1),
+                (at(widgets(era_a())), micros("1.000001")),
+            ])
         })
-        .collect();
-    assert_eq!(node.flush(&today).await.unwrap(), Flushed::Applied);
-    assert_eq!(
-        stored(&store, BUCKET).await,
-        expected(&yesterday),
-        "the day-old units, once"
+        .collect()
+}
+
+/// ordinary_flush_unknown:73 and metering_flush_custody:443/:472 (eight unknown outcomes, a
+/// day-old body): a batch carrying yesterday's money whose first send applied with its answer
+/// lost, then seven sends answered unknown, is resent as the IDENTICAL attempt each time and
+/// applies once; the units that arrived meanwhile follow, once. The store's clock is the wall
+/// clock here, so the attempt's own age is not backdated: what is a day old is the money (its
+/// window); the age of the retained attempt is re-pointed at the switch (the real money commit).
+#[tokio::test]
+async fn a_day_old_batch_after_eight_unknown_outcomes_resends_the_identical_attempt_and_applies_once(
+) {
+    let (store, faults) = fault_store().await;
+    let mut node = Node::fresh(&store, 14);
+    faults.script([Reply::Lost]);
+    faults.script(std::iter::repeat(Reply::Unknown).take(7));
+    assert_eq!(node.flush(&yesterday(2)).await.unwrap(), Flushed::Unknown);
+    for _ in 0..7 {
+        assert_eq!(
+            node.flush(&units(1)).await.unwrap(),
+            Flushed::Unknown,
+            "an unknown outcome is resent, never replanned"
+        );
+    }
+    let decided = node.flush(&[]).await.unwrap();
+    assert!(
+        matches!(decided, Flushed::Applied | Flushed::AppliedByHeadRead),
+        "the ninth send replays the applied attempt: {decided:?}"
     );
-    let next_day = stored_at(&store, BUCKET, WINDOW + 86_400).await;
-    let requests: i128 = next_day
+    let sends = faults.sends.lock().unwrap().clone();
+    assert_eq!(sends.len(), 9, "the first send and eight resends");
+    assert!(
+        sends.iter().all(|send| *send == sends[0]),
+        "every resend is the identical attempt: {sends:?}"
+    );
+    assert_eq!(
+        stored_at(&store, BUCKET, WINDOW - 86_400).await,
+        expected(&yesterday(2)),
+        "yesterday's units, once"
+    );
+    assert_eq!(node.carried(), 7, "today's arrivals waited");
+    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(stored(&store, BUCKET).await, expected(&units(7)));
+    assert_eq!(
+        stored_at(&store, BUCKET, WINDOW - 86_400).await,
+        expected(&yesterday(2)),
+        "nothing more on yesterday"
+    );
+}
+
+fn requests(cells: &BTreeMap<UsageCell, i128>) -> i128 {
+    cells
         .iter()
         .filter(|(cell, _)| cell.counter == Counter::Requests)
         .map(|(_, n)| *n)
-        .sum();
-    assert_eq!(requests, 2, "today's units, once");
-    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
-    assert_eq!(stored(&store, BUCKET).await, expected(&yesterday));
+        .sum()
 }
 
-/// RED until node rows are SIGNED.
+fn requests_tail(n: i128) -> MoneyTail {
+    tail_of(&[(cell(BUCKET, Segment::Requests), n)])
+}
+
+/// recovery_tests:526: a refund arriving while its charge's outcome is unknown nets once,
+/// whether the charge had landed (answer lost) or not (nothing applied).
+#[tokio::test]
+async fn a_refund_arriving_while_its_charge_is_unknown_nets_once_whether_the_charge_landed_or_not()
+{
+    for first in [Reply::Lost, Reply::Unknown] {
+        let (store, faults) = fault_store().await;
+        let mut node = Node::fresh(&store, 31);
+        faults.script([first]);
+        assert_eq!(
+            node.flush(&[requests_tail(7)]).await.unwrap(),
+            Flushed::Unknown
+        );
+        let resent = node.flush(&[requests_tail(-3)]).await.unwrap();
+        assert!(
+            matches!(resent, Flushed::Applied | Flushed::AppliedByHeadRead),
+            "{first:?}: the identical charge decides first: {resent:?}"
+        );
+        assert_eq!(
+            requests(&stored(&store, BUCKET).await),
+            7,
+            "{first:?}: the charge, once; the refund waited behind it"
+        );
+        assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+        assert_eq!(
+            requests(&stored(&store, BUCKET).await),
+            4,
+            "{first:?}: charged once, refunded once"
+        );
+    }
+}
+
+/// recovery_tests:678: two charges of unknown outcome and one refund of both end at zero, and no
+/// read ever sees the bucket below zero.
+#[tokio::test]
+async fn two_unknown_charges_then_one_refund_end_at_zero() {
+    let (store, faults) = fault_store().await;
+    let mut node = Node::fresh(&store, 32);
+    faults.script([Reply::Lost, Reply::Unknown]);
+    assert_eq!(
+        node.flush(&[requests_tail(7)]).await.unwrap(),
+        Flushed::Unknown
+    );
+    assert_eq!(
+        node.flush(&[requests_tail(11)]).await.unwrap(),
+        Flushed::Unknown
+    );
+    let resent = node.flush(&[requests_tail(-18)]).await.unwrap();
+    assert!(matches!(
+        resent,
+        Flushed::Applied | Flushed::AppliedByHeadRead
+    ));
+    assert_eq!(requests(&stored(&store, BUCKET).await), 7);
+    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(
+        requests(&stored(&store, BUCKET).await),
+        0,
+        "7 + 11 - 18, each once"
+    );
+    assert_eq!(node.carried(), 0);
+}
+
+/// root unit_checkpoint_tests:1322, restated under AUDIT-FINAL (CORRECT-NOW-MONEY 4.1-4.2): with
+/// audit off a unit's money rides alone (a tail-only item; there is no line) and is charged once.
+#[tokio::test]
+async fn with_audit_off_each_unit_s_money_rides_alone_and_is_charged_once() {
+    let money = units(3);
+    let items: Vec<OutboxItem<Vec<u8>>> = money
+        .iter()
+        .enumerate()
+        .map(|(mono, tail)| {
+            OutboxItem::tail_only(mono as u64, tail)
+                .expect("carried")
+                .expect("it moves money")
+        })
+        .collect();
+    let pulled = decode_range(&items, 0..0).expect("no line: the range covers every item");
+    assert_eq!(pulled, money, "every unit, once, in order");
+    let store = crate::real_store::core().await;
+    let mut node = Node::fresh(&store, 33);
+    assert_eq!(node.flush(&pulled).await.unwrap(), Flushed::Applied);
+    assert_eq!(stored(&store, BUCKET).await, expected(&money));
+}
+
+/// root unit_checkpoint_tests:1322: an unsigned (or refused) audit line changes nothing in the
+/// bill: the money is the tail, never the line.
+#[test]
+fn an_unsigned_line_carries_its_unit_s_money_exactly_as_a_signed_one() {
+    let money = units(3);
+    let range = |line: &dyn Fn(usize) -> Vec<u8>| -> Vec<MoneyTail> {
+        let items: Vec<OutboxItem<Vec<u8>>> = money
+            .iter()
+            .enumerate()
+            .map(|(n, tail)| OutboxItem::line_with(line(n), tail).expect("carried"))
+            .collect();
+        decode_range(&items, 0..3).expect("decodes")
+    };
+    let signed = range(&|n| format!("signed line {n}").into_bytes());
+    let unsigned = range(&|n| {
+        if n == 1 {
+            b"unsigned".to_vec()
+        } else {
+            format!("signed line {n}").into_bytes()
+        }
+    });
+    assert_eq!(signed, money);
+    assert_eq!(unsigned, signed, "the line's signature never moves money");
+}
+
+/// root unit_checkpoint_tests:1391: units piled up before a restart are charged once after it:
+/// what was committed (including a batch whose answer was lost) exactly once, what never left
+/// the process not at all (the published contract), and no later process adds anything.
+#[tokio::test]
+async fn units_piled_up_before_a_restart_are_charged_once_after_it() {
+    let store = crate::real_store::core().await;
+    let pile = units(300);
+    let mut first = Node::fresh(&store, 34);
+    assert_eq!(first.flush(&pile[..100]).await.unwrap(), Flushed::Applied);
+    first.lose_next_ack = true;
+    assert_eq!(
+        first.flush(&pile[100..200]).await.unwrap(),
+        Flushed::AckLost
+    );
+    drop(first); // dies before the re-drive; pile[200..] never left the process
+    let committed = expected(&pile[..200]);
+    for node in [35, 36] {
+        let mut restarted = Node::fresh(&store, node);
+        for _ in 0..3 {
+            assert_eq!(restarted.flush(&[]).await.unwrap(), Flushed::Applied);
+            assert_eq!(
+                stored(&store, BUCKET).await,
+                committed,
+                "node {node}: the committed pile, once"
+            );
+        }
+    }
+}
+
+/// Red on dev (unsigned node rows); green on money/join3 (signed node rows) and after.
 #[tokio::test]
 async fn a_negative_delta_on_a_node_that_holds_less_nets_the_fleet_total_once() {
     let store = crate::real_store::core().await;
