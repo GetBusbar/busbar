@@ -320,7 +320,7 @@ fn a_late_refusal_leaves_no_side_effect_of_the_earlier_items() {
                 scale: 0,
                 source: p::SRC_REPORTED,
             },
-            b"input_tokens",
+            b"request_units",
         )
         .unwrap();
         r.put_pod_tail(

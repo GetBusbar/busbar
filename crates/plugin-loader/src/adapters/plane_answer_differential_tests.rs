@@ -252,7 +252,7 @@ fn record(rng: &mut Rng, r: &mut Reply) {
                     scale: rng.pick(&[0, 3, 12]),
                     source: p::SRC_REPORTED,
                 },
-                rng.pick(&[&b"input_tokens"[..], b"Bad Class", b""]),
+                rng.pick(&[&b"request_units"[..], b"Bad Class", b""]),
             )
             .unwrap(),
         12 => r
@@ -439,7 +439,7 @@ fn corpus() -> Vec<Input> {
                     scale: 0,
                     source: p::SRC_REPORTED,
                 },
-                b"input_tokens",
+                b"request_units",
             )
             .unwrap();
             served(r, 35);
