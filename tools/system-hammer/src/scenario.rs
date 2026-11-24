@@ -306,7 +306,7 @@ pub fn load_suites(dir: &Path) -> Result<Suites, String> {
     yaml(&text).map_err(|e| format!("{}: {e}", p.display()))
 }
 
-/// All paths written by the scenario stay below the tool-created work directory.
+/// All paths written by the scenario stay below the work directory the harness creates.
 pub fn validate_work_paths(s: &Scenario) -> Result<(), String> {
     let mut name = Path::new(&s.name).components();
     if !matches!(name.next(), Some(std::path::Component::Normal(_))) || name.next().is_some() {

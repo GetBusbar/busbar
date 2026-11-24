@@ -129,7 +129,7 @@ impl<'s> ServedLanes<'s> {
                             lane.provider,
                         ))
                         .or_default()
-                        .fold(lane.ready, reported.pool, &lane);
+                        .fold(lane.ready, reported.member_set, &lane);
                 }
                 let held = served.lanes.entry((lane.lane, lane.provider)).or_default();
                 held.breaker
