@@ -69,9 +69,6 @@ fn kernel(
             app.role_bindings.clone(),
         ),
         judge: dest,
-        credentials: Arc::new(crate::root::credentials::AppCredentials::new(
-            app.governance.clone(),
-        )),
     })
     .with_mono_clock(Arc::new(busbar_kernel::store::monotonic_ns))
 }
