@@ -60,6 +60,8 @@ pub struct ConnectorDatagramCarrier {
     audit: Arc<dyn DatagramAudit>,
     /// [`RENDEZVOUS_WAIT`] (shorter in tests).
     wait: Duration,
+    /// [`MAX_DATAGRAM_SESSIONS`](super::MAX_DATAGRAM_SESSIONS) (smaller in tests).
+    max_sessions: usize,
 }
 
 impl ConnectorDatagramCarrier {
@@ -111,6 +113,7 @@ impl ConnectorDatagramCarrier {
             listeners,
             audit,
             wait: RENDEZVOUS_WAIT,
+            max_sessions: super::MAX_DATAGRAM_SESSIONS,
         }
     }
 
