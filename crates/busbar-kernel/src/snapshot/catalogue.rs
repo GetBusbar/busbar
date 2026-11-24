@@ -437,6 +437,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Finished governed units whose spend awaits settlement in the store (the admission gate's terminal backlog, capped at 20,000) (scrape-time)",
     ),
     row(
+        UNIT_CHECKPOINTS_TERMINAL_OLDEST_AGE_SECONDS,
+        Gauge,
+        &[],
+        Some(Unit::Seconds),
+        "Seconds since the oldest finished governed unit still awaiting settlement arrived, as of the last settlement pass (0 when none waits) (scrape-time)",
+    ),
+    row(
         GOVERNED_ADMISSIONS_LIVE,
         Gauge,
         &[],
