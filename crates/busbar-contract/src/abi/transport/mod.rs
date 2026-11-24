@@ -7,7 +7,7 @@
 //! TRANSPORT IS ONE KIND, BIDIRECTIONAL. A transport plays one of two ROLES, stated in its tail
 //! ([`TransportTail::role`]):
 //!
-//! * a **CARRIER** listens, accepts, dials, reads and writes a byte stream (kind ops `0..=7`);
+//! * a **CARRIER** listens, accepts, reads and writes a byte stream (kind ops `0..=7`, with two retired slots);
 //! * a **FRAMER** is a sans-IO state machine over a carrier's bytes (kind ops `8..=17`): no socket,
 //!   no waker and no clock of its own (the host hands it the clock in every call). It reaches its
 //!   bound auth only at its auth points, only through the host's auth service
@@ -19,7 +19,7 @@
 //! that names claims composes over them. A carrier composes over nothing, always: it is the bottom
 //! of its stack.
 //!
-//! Direction is a usage mode, never a kind: the same carrier accepts and dials, the same framer
+//! Direction is a usage mode, never a kind: the same carrier serves accepted and outbound connections, the same framer
 //! runs on either side ([`BeginIn::side`]). A plugin of ANY kind declares what it needs
 //! as `(transport, auth)` per direction ([`crate::abi::host::conn::connector::Need`]); the kernel's
 //! connector builds every connection as carrier → \[connection security\] → framer. Connection
@@ -36,9 +36,9 @@
 //! `max_inflight`. Only `wake` is shared.
 //!
 //! TWO TICKETS PER CONNECTION. A connection is full-duplex, so the host holds TWO tickets for
-//! it: a READ side (`read`, `accept` on a listener) and a WRITE side (`write`, `flush`, `shut`), each
+//! it: a READ side (`read`, `accept` on a listener) and a WRITE side (`write`, `flush`), each
 //! with at most one op in flight. A PENDING op resumes, and a `cancel` addresses, exactly one side's
-//! ticket; the other side is untouched. `dial` and `listen` run on the ticket of the op that asked.
+//! ticket; the other side is untouched. `listen` runs on the ticket of the op that asked.
 //!
 //! FRAMER OUTPUT goes into HOST buffers ([`FramerSink`]): bytes owed to the far side into `wire`,
 //! frame bytes into `frame`, frame pieces (offsets into `frame`) into `pieces`. A framer that fills a
@@ -117,8 +117,8 @@
 //!
 //! The tokens an `out` carries (`listener`, `conn`, `framing`) are names, not results.
 //!
-//! A CARRIER MOVES BYTES OVER THE HOST'S HANDLES. It opens, binds, accepts, reads, writes, shuts
-//! and spawns through the host's I/O table (`abi::host::io`, `io.*`): it never holds a descriptor,
+//! A CARRIER MOVES BYTES OVER THE HOST'S HANDLES. It uses host operations to open, bind, accept, read, write, shut
+//! and spawn through the host's I/O table (`abi::host::io`, `io.*`): it never holds a descriptor,
 //! and the host opens only what it admitted for the dial that asked. Its frames: a carrier carried
 //! as ITSELF (a need over its own claim, no framer above it) delimits them with
 //! [`READ_END_OF_FRAME`] on reads and [`WriteIn::flags`] on writes. Under a framer, its bytes
@@ -213,7 +213,7 @@ pub mod slot {
     pub const LISTEN: u32 = LIFECYCLE_SLOTS;
     /// Carrier: accept one connection.
     pub const ACCEPT: u32 = LIFECYCLE_SLOTS + 1;
-    /// Carrier: dial a destination.
+    /// Retired carrier dial slot retained for layout compatibility.
     pub const DIAL: u32 = LIFECYCLE_SLOTS + 2;
     /// Carrier: read bytes.
     pub const READ: u32 = LIFECYCLE_SLOTS + 3;
@@ -221,7 +221,7 @@ pub mod slot {
     pub const WRITE: u32 = LIFECYCLE_SLOTS + 4;
     /// Carrier: flush.
     pub const FLUSH: u32 = LIFECYCLE_SLOTS + 5;
-    /// Carrier: shut a connection down.
+    /// Retired carrier shutdown slot retained for layout compatibility.
     pub const SHUT: u32 = LIFECYCLE_SLOTS + 6;
     /// Carrier: the far end and local port of an accepted connection.
     pub const ARRIVAL: u32 = LIFECYCLE_SLOTS + 7;

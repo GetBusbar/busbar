@@ -79,7 +79,7 @@ fn consumer_graph(host: bool, all_features: bool) {
         String::new()
     };
     let manifest = format!(
-        "[package]\nname = \"artifact-graph-witness\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n\n[dependencies]\nbusbar-artifact-verifier = {{ path = {}, default-features = false }}\n{host_dependency}\n[features]\nverifier-test-support = [\"busbar-artifact-verifier/test-support\"]\n\n[patch.{}]\nbusbar-crypto-backend = {{ path = {} }}\n\n[patch.crates-io]\n{patches}\n",
+        "[package]\nname = \"artifact-graph-witness\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n\n[dependencies]\nbusbar-artifact-verifier = {{ path = {}, default-features = false }}\n{host_dependency}\n\n[patch.{}]\nbusbar-crypto-backend = {{ path = {} }}\n\n[patch.crates-io]\n{patches}\n",
         quoted(owner.to_str().unwrap()), quoted(url), quoted(root.join("crates/busbar-crypto-backend").to_str().unwrap())
     );
     let manifest_path = scratch.0.join("Cargo.toml");
@@ -101,16 +101,34 @@ fn consumer_graph(host: bool, all_features: bool) {
             "--manifest-path",
         ])
         .arg(&manifest_path);
+    let resolve = |cargo: &mut std::process::Command| {
+        let output = cargo.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        json::parse_value(&output.stdout).unwrap()
+    };
+    let mut metadata = resolve(&mut cargo);
     if all_features {
-        cargo.arg("--all-features");
+        let verifier = metadata["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"].as_str() == Some("busbar-artifact-verifier"))
+            .unwrap();
+        let features = verifier["features"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, _)| format!("busbar-artifact-verifier/{name}"))
+            .collect::<Vec<_>>();
+        if !features.is_empty() {
+            cargo.arg("--features").arg(features.join(","));
+            metadata = resolve(&mut cargo);
+        }
     }
-    let output = cargo.output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let metadata = json::parse_value(&output.stdout).unwrap();
     let packages = metadata["packages"].as_array().unwrap();
     for forbidden in [
         "busbar-contract",
@@ -148,6 +166,19 @@ fn consumer_graph(host: bool, all_features: bool) {
     for node in metadata["resolve"]["nodes"].as_array().unwrap() {
         let id = node["id"].as_str().unwrap();
         match package_names[id] {
+            "busbar-artifact-verifier" if all_features => {
+                let declared = packages
+                    .iter()
+                    .find(|p| p["id"].as_str() == Some(id))
+                    .unwrap();
+                let enabled = node["features"].as_array().unwrap();
+                for (feature, _) in declared["features"].as_object().unwrap().iter() {
+                    assert!(
+                        enabled.iter().any(|value| value.as_str() == Some(feature)),
+                        "all-features consumer omitted verifier feature {feature}"
+                    );
+                }
+            }
             "busbar-crypto" | "busbar-crypto-backend" => assert!(
                 !node["features"]
                     .as_array()

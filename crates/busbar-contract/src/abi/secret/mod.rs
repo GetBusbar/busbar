@@ -90,7 +90,7 @@ pub const ERROR_KIND_UNSET: u32 = 0;
 pub const ERROR_KIND_NOT_FOUND: u32 = 1;
 /// [`ResolveOut::error_kind`]: the caller is not entitled to it.
 pub const ERROR_KIND_DENIED: u32 = 3;
-/// [`ResolveOut::error_kind`]: the settings blob itself is malformed, or the value is not a
+/// [`ResolveOut::error_kind`]: the settings blob is malformed or the value has an invalid representation.
 pub const ERROR_KIND_INVALID: u32 = 4;
 /// [`ResolveOut::error_kind`]: an internal fault in the plugin, not classified above.
 pub const ERROR_KIND_INTERNAL: u32 = 5;

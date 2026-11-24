@@ -26,7 +26,7 @@ use busbar_kernel_wal::{BodyReader, BodyWriter, Entry, JournalRecord, Record, Re
 use futures::future::join_all;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
@@ -85,6 +85,17 @@ pub trait UnitCheckpointAudit: Send + Sync {
         snapshot: &UnitCheckpoint,
         hint: Option<Carried>,
     ) -> RecordStoreResult<()>;
+    /// Only the composing audit adapter knows how to read the signed admission facts.
+    fn recovery_identity(&self, _snapshot: &UnitCheckpoint) -> Option<(u64, u64)> {
+        None
+    }
+    async fn recover_in_batch(
+        &self,
+        snapshot: &UnitCheckpoint,
+        _lookup: &mut AuditLookup,
+    ) -> RecordStoreResult<()> {
+        self.recover(snapshot).await
+    }
     async fn recover(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()>;
 }
 
@@ -93,6 +104,100 @@ struct AuditPending {
     audit: AuditRecord,
     run: Arc<StagedRun>,
 }
+/// Boot-local index of the checkpoint identities selected for this recovery pass.
+pub struct AuditLookup {
+    wanted: HashSet<(u64, u64)>,
+    verified: Option<(VerifiedHead, u64)>,
+    // None denotes multiple originals for an identity.
+    found: HashMap<(u64, u64), Option<Carried>>,
+}
+
+impl AuditLookup {
+    fn observe(
+        wanted: &HashSet<(u64, u64)>,
+        found: &mut HashMap<(u64, u64), Option<Carried>>,
+        original: &Record,
+    ) -> Result<(), crate::persistence::journal::Error> {
+        use crate::persistence::journal::Error;
+        let row = JournalRecord::decode(&original.body).map_err(|_| Error::Corrupt)?;
+        if row.class == RecordClass::Transaction {
+            if let Some(audit) =
+                busbar_kernel_audit::from_journal_body(&row.body, &crate::Registration::meter_class)
+                    .map_err(|_| Error::Corrupt)?
+            {
+                let id = (audit.what.unit_key.get(), audit.what.incarnation);
+                if wanted.contains(&id) {
+                    found
+                        .entry(id)
+                        .and_modify(|value| *value = None)
+                        .or_insert(Some(Carried {
+                            seq: row.node_seq,
+                            hash: row.hash,
+                        }));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn refresh(&mut self, journal: &RuntimeJournal) -> RecordStoreResult<()> {
+        journal.flush().await.map_err(error)?;
+        let history = journal.history().map_err(error)?;
+        let base = journal.base_count();
+        'extend: {
+            if let Some((prior, previous_base)) = &self.verified {
+                if base == *previous_base {
+                    let mut replay = history.replay_after(prior).await.map_err(error)?;
+                    let mut additions = HashMap::new();
+                    loop {
+                        match replay.next().await {
+                            Ok(Some(original)) => {
+                                Self::observe(&self.wanted, &mut additions, &original)
+                                    .map_err(error)?
+                            }
+                            Ok(None) => break,
+                            Err(crate::persistence::journal::Error::Rebased) => break 'extend,
+                            Err(cause) => return Err(error(cause)),
+                        }
+                    }
+                    let proof = replay.finish().map_err(error)?;
+                    journal
+                        .confirm_live_owned(Some(&proof))
+                        .await
+                        .map_err(error)?;
+                    if journal.base_count() == base {
+                        for (id, line) in additions {
+                            self.found
+                                .entry(id)
+                                .and_modify(|value| *value = None)
+                                .or_insert(line);
+                        }
+                        self.verified = Some((proof, base));
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        let (found, proof) = history
+            .walk(HashMap::new, |found, row, kept| {
+                if !kept {
+                    Self::observe(&self.wanted, found, row)?;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(error)?;
+        journal
+            .confirm_live_owned(Some(&proof))
+            .await
+            .map_err(error)?;
+        // If the cut advanced during replay, the next lookup must rebuild from the new base.
+        self.verified = Some((proof, base));
+        self.found = found;
+        Ok(())
+    }
+}
+
 /// Scoped native evidence access for the root's unchanged audit composition.
 pub struct UnitCheckpointEvidence {
     store: Arc<CoreStore>,
@@ -146,6 +251,23 @@ impl UnitCheckpointEvidence {
         )
         .await
     }
+    pub async fn lookup_audit(
+        &self,
+        unit: u64,
+        incarnation: u64,
+        lookup: Option<&mut AuditLookup>,
+    ) -> RecordStoreResult<Option<(u64, AuditRecord)>> {
+        let id = (unit, incarnation);
+        let Some(lookup) = lookup.filter(|index| index.wanted.contains(&id)) else {
+            return self.find_audit(unit, incarnation).await;
+        };
+        lookup.refresh(&self.journal).await?;
+        match lookup.found.get(&id).copied() {
+            None => Ok(None),
+            Some(None) => Err(refusal("duplicate original audit for recovered unit")),
+            Some(Some(line)) => Ok(Some((line.seq, self.find_audit_at(line).await?))),
+        }
+    }
     /// A terminal unit's live audit line, read by the evidence this process carried from its
     /// append (SHUTDOWN-HANG F1a).
     /// One original read at the line's computed ordinal, checked against the carried chain hash
@@ -174,6 +296,13 @@ impl UnitCheckpointEvidence {
     /// the record that carries it (SEALING-FIX §3.5 r16), including when the identical line was
     /// already confirmed in the journal by an earlier attempt.
     pub async fn append_audit(&self, audit: AuditRecord) -> RecordStoreResult<u64> {
+        self.append_audit_in_batch(audit, None).await
+    }
+    pub async fn append_audit_in_batch(
+        &self,
+        audit: AuditRecord,
+        lookup: Option<&mut AuditLookup>,
+    ) -> RecordStoreResult<u64> {
         let _driving = self.audit_driving.lock().await;
         let existing = self
             .audit_pending
@@ -187,7 +316,7 @@ impl UnitCheckpointEvidence {
             pending
         } else {
             if let Some((node_seq, selected)) = self
-                .find_audit(audit.what.unit_key.get(), audit.what.incarnation)
+                .lookup_audit(audit.what.unit_key.get(), audit.what.incarnation, lookup)
                 .await?
             {
                 return if selected == audit {
@@ -1253,6 +1382,28 @@ impl StoreUnitCheckpoints {
             .map_err(error)?;
         self.no_foreign_pending()?;
         Ok(crate::off_path::governance::runtime::unit_checkpoint_store_replayed(out))
+    }
+    pub(super) fn audit_lookup(&self, snapshots: &[UnitCheckpoint]) -> AuditLookup {
+        AuditLookup {
+            wanted: snapshots
+                .iter()
+                .filter(|snapshot| snapshot.measurement.is_none())
+                .filter_map(|snapshot| self.audit.recovery_identity(snapshot))
+                .collect(),
+            verified: None,
+            found: HashMap::new(),
+        }
+    }
+    pub(super) async fn recover_with_lookup(
+        &self,
+        snapshot: &UnitCheckpoint,
+        lookup: &mut AuditLookup,
+    ) -> RecordStoreResult<()> {
+        if snapshot.measurement.is_some() {
+            snapshot.validate()
+        } else {
+            self.audit.recover_in_batch(snapshot, lookup).await
+        }
     }
     pub async fn recover_audit(&self, snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
         if snapshot.measurement.is_some() {

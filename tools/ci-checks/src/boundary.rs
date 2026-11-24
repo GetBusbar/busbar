@@ -1356,27 +1356,14 @@ fn package_name(manifest: &str) -> Option<String> {
 /// Whether a `Cargo.toml` declares the filesystem need: `needs = [.. "filesystem" ..]` under
 /// `[package.metadata.busbar]`.
 pub(crate) fn declares_fs_need(manifest: &str) -> bool {
-    let mut inside = false;
-    for line in manifest.lines().map(str::trim) {
-        if line.starts_with('[') {
-            inside = line == "[package.metadata.busbar]";
-            continue;
-        }
-        if inside {
-            if let Some(rest) = line.strip_prefix("needs") {
-                if let Some(value) = rest.trim_start().strip_prefix('=') {
-                    let value = value.split('#').next().unwrap_or("");
-                    return value
-                        .trim()
-                        .trim_start_matches('[')
-                        .trim_end_matches(']')
-                        .split(',')
-                        .any(|need| quoted(need) == FS_NEED);
-                }
-            }
-        }
-    }
-    false
+    let Ok(doc) = toml_edit::ImDocument::parse(manifest) else {
+        return false;
+    };
+    ["package", "metadata", "busbar", "needs"]
+        .into_iter()
+        .try_fold(doc.as_item(), |item, key| item.get(key))
+        .and_then(toml_edit::Item::as_array)
+        .is_some_and(|needs| needs.iter().any(|need| need.as_str() == Some(FS_NEED)))
 }
 
 /// S7 over one plane source file: the fixed authn words, and each issuer entry's protected-resource paths.

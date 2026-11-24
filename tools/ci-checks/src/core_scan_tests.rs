@@ -433,6 +433,9 @@ fn core_scan_s10_grants_file_access_by_the_declared_need_not_the_repo_name() {
     assert!(declares_fs_need(
         "[package.metadata.busbar]\nneeds = [\"egress\", \"filesystem\"] # the db file\n"
     ));
+    assert!(declares_fs_need(
+        "[package.metadata.busbar]\nneeds = [\n 'egress', # comment\n 'filesystem',\n]\n"
+    ));
     assert!(!declares_fs_need(
         "[package.metadata.other]\nneeds = [\"filesystem\"]\n"
     ));

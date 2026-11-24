@@ -530,8 +530,8 @@ receive more than it declared.
 Every first-party plugin is published as `busbar` and SEALED: one release manifest lists every
 plugin artefact of the release (name, version, target, SHA-256 of its canonical manifest), the
 release signer signs it once, and each tarball carries it with the keys document that names that
-signer, signed by one of the ROOT keys the busbar binary compiles in (`busbar-plugins-root`, Cloud KMS
-HSM, and `busbar-plugins-2026a`, a YubiKey PIV slot). A release packs every plugin unsigned;
+signer. The [verification guide](verify.md) identifies the embedded public roots used to verify
+that document. A release packs every plugin unsigned;
 `busbar-plugin-pack release-manifest`, `envelope` and `seal` build the seal, and `seal` refuses any
 tarball that does not verify through the chain against the compiled-in roots. The design, formats
 and refusals are in [design/release-trust.md](design/release-trust.md).

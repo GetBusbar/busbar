@@ -174,13 +174,12 @@ pub fn fetch_plugins(
         let unchanged = std::fs::read(&target)
             .is_ok_and(|installed| sha256_hex(&installed) == sha256_hex(&bytes));
         if !unchanged {
-            if let Err(refusal) = fresh(&manifest) {
+            if let Err((code, reason)) = fresh(&manifest) {
                 record_problem(
                     &mut errors,
                     &mut outcomes,
                     format!(
-                        "release seal refused ({}): {refusal} (not written; a NEW download is judged at install time, and any installed copy is kept)",
-                        refusal.code()
+                        "release seal refused ({code}): {reason} (not written; a NEW download is judged at install time, and any installed copy is kept)"
                     ),
                 );
                 continue;
@@ -202,23 +201,26 @@ pub fn fetch_plugins(
     }
 }
 
-fn fresh(manifest: &crate::sign::Manifest) -> Result<(), crate::release_trust::SealRefusal> {
+fn fresh(manifest: &crate::sign::Manifest) -> Result<(), (&'static str, String)> {
     if manifest.publisher != crate::sign::FIRST_PARTY_PUBLISHER {
         return Ok(());
     }
+    let diagnostic =
+        |refusal: crate::release_trust::SealRefusal| (refusal.code(), refusal.to_string());
     match crate::release_trust::wire::read_seal(&manifest.signature) {
         None => Ok(()),
-        Some(Err(why)) => Err(crate::release_trust::SealRefusal::Malformed {
+        Some(Err(why)) => Err(diagnostic(crate::release_trust::SealRefusal::Malformed {
             doc: "release seal",
             why,
-        }),
+        })),
         Some(Ok((keys, targets))) => crate::release_trust::check_fresh(
             crate::release_trust::Seal {
                 keys: &keys,
                 targets: &targets,
             },
-            crate::release_trust::now(),
-        ),
+            crate::release_trust::try_now().map_err(|why| ("invalid-clock", why.to_owned()))?,
+        )
+        .map_err(diagnostic),
     }
 }
 

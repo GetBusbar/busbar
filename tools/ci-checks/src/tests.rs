@@ -155,7 +155,10 @@ const TREE: &str = "0app v1.0.0 (/r/app)\n1reqwest v0.12.28\n2rustls v0.23.46\n3
 fn seam_only_crypto_built_outside_the_seam_is_named_with_its_path() {
     assert_eq!(
         seam_only_reached(TREE),
-        ["ring v0.17.14 is built outside busbar-crypto*: app -> reqwest -> rustls -> ring"]
+        [
+            "ring v0.17.14 is built outside busbar-crypto*: app -> reqwest -> rustls -> ring",
+            "ring v0.17.14 is built outside busbar-crypto*: app -> tokio -> ring"
+        ]
     );
 }
 
@@ -238,7 +241,7 @@ fn an_unrecorded_crate_fails_and_a_recorded_one_passes_and_is_listed() {
                            2postgres-protocol v0.6.12\n\
                            3hmac v0.12.1\n3sha2 v0.10.9\n\
                            1busbar-transport-example v0.1.0\n2aes v0.8.4\n\
-                           1other-plugin v0.1.0\n2hmac v0.12.1\n2ring v0.17.14\n";
+                           1other-plugin v0.1.0\n2hmac v0.12.1 (*)\n2ring v0.17.14\n";
     let recorded = recorded_exceptions(RECORDED_DENY);
     let (failures, tracked) = reached(SHIPPED, &SEAM_ONLY, "outside busbar-crypto*", &recorded);
     assert_eq!(
