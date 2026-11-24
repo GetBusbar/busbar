@@ -123,7 +123,7 @@ hooks.*.on_error: any
 hooks.*.on_empty: one of weighted | reject | first
 hooks.*.prompt: one of no | ro | rw
 hooks.*.signals: list
-hooks.*.signals[]: one of requested_model | request_total_chars | request_message_count | request_tool_count | request_system_chars | candidate_breaker_state | candidate_error_rate | candidate_latency_p95_ms | routing_policy | response_tokens_out | candidate_route_cost | request_text_complete
+hooks.*.signals[]: string
 hooks.*.user: one of no | ro
 hooks.*.priority: integer
 hooks.*.insecure_transport: any
@@ -252,8 +252,8 @@ security.allow_all_metadata: bool
 limits: struct, closed
 limits.upstream_request_timeout_secs: integer
 limits.request_body_max_bytes: integer
-limits.pool_max_idle_per_host: integer
-limits.pool_idle_timeout_secs: integer
+limits.idle_conns_per_host: integer
+limits.idle_conn_timeout_secs: integer
 limits.max_inbound_concurrent: integer
 limits.max_keys_per_principal: integer
 limits.max_auto_provisioned_groups: integer

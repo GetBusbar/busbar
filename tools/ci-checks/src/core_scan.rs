@@ -47,7 +47,7 @@ fn scanned(name: &str) -> bool {
 
 struct Scan<'w> {
     words: &'w BTreeSet<String>,
-    consts: BTreeMap<String, String>,
+    consts: Vec<BTreeMap<String, Option<String>>>,
     hits: Vec<(usize, String)>,
 }
 
@@ -189,11 +189,15 @@ impl Scan<'_> {
             return Some(value);
         }
         match expr {
-            Expr::Path(p) => p
-                .path
-                .get_ident()
-                .and_then(|id| self.consts.get(&id.to_string()))
-                .cloned(),
+            Expr::Path(p) => p.path.get_ident().and_then(|id| {
+                let name = id.to_string();
+                self.consts
+                    .iter()
+                    .rev()
+                    .find_map(|scope| scope.get(&name))
+                    .cloned()
+                    .flatten()
+            }),
             Expr::Reference(r) => self.resolve(&r.expr),
             Expr::Paren(p) => self.resolve(&p.expr),
             _ => None,
@@ -222,6 +226,39 @@ impl<'ast> Visit<'ast> for Scan<'_> {
         if !is_test(super::item_attrs(item)) {
             visit::visit_item(self, item);
         }
+    }
+
+    fn visit_item_mod(&mut self, module: &'ast syn::ItemMod) {
+        if let Some((_, items)) = &module.content {
+            let mut constants = BTreeMap::new();
+            if let Some(parent) = self.consts.first() {
+                for item in items {
+                    if let Item::Use(import) = item {
+                        if !is_test(&import.attrs) {
+                            if let syn::UseTree::Path(path) = &import.tree {
+                                if path.ident == "super" {
+                                    import_constants(&path.tree, parent, &mut constants);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            constants.extend(local_constants(items));
+            let outer = std::mem::replace(&mut self.consts, vec![constants]);
+            visit::visit_item_mod(self, module);
+            self.consts = outer;
+        }
+    }
+
+    fn visit_block(&mut self, block: &'ast syn::Block) {
+        let items = block.stmts.iter().filter_map(|stmt| match stmt {
+            syn::Stmt::Item(item) => Some(item),
+            _ => None,
+        });
+        self.consts.push(local_constants(items));
+        visit::visit_block(self, block);
+        let _ = self.consts.pop();
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
@@ -356,19 +393,48 @@ impl<'ast> Visit<'ast> for Scan<'_> {
     }
 }
 
-struct Consts(BTreeMap<String, String>);
+/// Bring unqualified constants explicitly imported from the parent module into this scope.
+fn import_constants(
+    tree: &syn::UseTree,
+    parent: &BTreeMap<String, Option<String>>,
+    local: &mut BTreeMap<String, Option<String>>,
+) {
+    let (source, binding) = match tree {
+        syn::UseTree::Glob(_) => {
+            local.extend(parent.clone());
+            return;
+        }
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                import_constants(item, parent, local);
+            }
+            return;
+        }
+        syn::UseTree::Name(name) => (&name.ident, &name.ident),
+        syn::UseTree::Rename(name) => (&name.ident, &name.rename),
+        syn::UseTree::Path(_) => return,
+    };
+    if let Some(value) = parent.get(&source.to_string()) {
+        local.insert(binding.to_string(), value.clone());
+    }
+}
 
-impl<'ast> Visit<'ast> for Consts {
-    fn visit_item_const(&mut self, node: &'ast syn::ItemConst) {
-        if let Some(value) = lit_str(&node.expr) {
-            self.0.insert(node.ident.to_string(), value);
-        }
-    }
-    fn visit_item_static(&mut self, node: &'ast syn::ItemStatic) {
-        if let Some(value) = lit_str(&node.expr) {
-            self.0.insert(node.ident.to_string(), value);
-        }
-    }
+/// Local item declarations are in scope throughout their owning module or block.
+fn local_constants<'a>(
+    items: impl IntoIterator<Item = &'a Item>,
+) -> BTreeMap<String, Option<String>> {
+    items
+        .into_iter()
+        .filter(|item| !is_test(super::item_attrs(item)))
+        .filter_map(|item| {
+            let (name, expr) = match item {
+                Item::Const(node) => (&node.ident, &node.expr),
+                Item::Static(node) => (&node.ident, &node.expr),
+                _ => return None,
+            };
+            Some((name.to_string(), lit_str(expr)))
+        })
+        .collect()
 }
 
 /// The identity-site hits of one source file: (line, note).
@@ -380,11 +446,9 @@ pub(crate) fn identity_hits(
     if is_test(&file.attrs) {
         return Ok(Vec::new());
     }
-    let mut consts = Consts(BTreeMap::new());
-    consts.visit_file(&file);
     let mut scan = Scan {
         words,
-        consts: consts.0,
+        consts: vec![local_constants(&file.items)],
         hits: Vec::new(),
     };
     scan.visit_file(&file);

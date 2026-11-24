@@ -29,7 +29,7 @@ fn prepared() -> PreparedCandidate {
             dataset: DatasetId([1; 16]),
             writer_epoch: 1,
             writer: [2; 16],
-            execution_epoch: 1,
+            execution_epoch: 7,
             operation: [3; 16],
         },
         codec: CANDIDATE_VERSION,
@@ -90,6 +90,7 @@ fn a_candidate_encodes_to_the_records_the_store_decodes() {
     assert_eq!(got.head.id.writer, [2; 16]);
     assert_eq!(got.head.id.operation, [3; 16]);
     assert_eq!(got.head.id.writer_epoch, 1);
+    assert_eq!(got.head.id.execution_epoch, 7);
     assert_eq!(got.head.codec, wire::CODEC_VERSION);
     assert_eq!(got.head.guard.flags, wire::TIME_NOT_BEFORE);
     assert_eq!(got.head.guard.not_before, 10);
@@ -192,6 +193,25 @@ fn a_scan_request_carries_after_only_with_its_flag() {
     assert_eq!(head.generation, 8);
     assert_eq!(recs[2].tag, wire::tag::SCAN_AFTER);
     assert_eq!(recs[2].body, b"cur");
+    for (after, generation, allow_change, flags) in [
+        (Some(b"cur".to_vec()), None, false, wire::SCAN_FLAG_AFTER),
+        (None, Some(8), false, wire::SCAN_FLAG_GENERATION),
+        (None, None, true, wire::SCAN_FLAG_ALLOW_CHANGE),
+    ] {
+        let mut w = Reply::new();
+        encode_scan(&mut w, &scan(after.clone(), generation, allow_change)).unwrap();
+        let recs: Vec<_> = Records::new(w.as_bytes()).map(Result::unwrap).collect();
+        let head = recs[0].pod::<wire::ScanHead>().unwrap();
+        assert_eq!(head.flags, flags);
+        assert_eq!(head.generation, generation.unwrap_or(0));
+        assert_eq!(recs[1].tag, wire::tag::SCAN_PREFIX);
+        assert_eq!(recs[1].body, b"pre");
+        assert_eq!(recs.len(), 2 + usize::from(after.is_some()));
+        if let Some(after) = after {
+            assert_eq!(recs[2].tag, wire::tag::SCAN_AFTER);
+            assert_eq!(recs[2].body, after);
+        }
+    }
 }
 
 #[test]
@@ -240,7 +260,7 @@ fn a_read_answer_keeps_absent_distinct_from_empty() {
         values[2].as_ref().map(|v| v == &Secret::new(Vec::new())),
         Some(true)
     );
-    assert!(values[0].is_some());
+    assert_eq!(values[0].as_ref(), Some(&Secret::new(b"one".to_vec())));
 }
 
 #[test]
@@ -299,7 +319,9 @@ fn a_scan_page_is_ordered_rows_and_a_continuation_that_names_the_last_key() {
     row(&mut w, b"a", b"1");
     row(&mut w, b"b", b"");
     w.put(wire::tag::NEXT, b"b").unwrap();
-    let ScanOutcome::Page(page) = scan_outcome(Records::new(w.as_bytes()), [8; 16]).unwrap() else {
+    let ScanOutcome::Page(page) =
+        scan_outcome(Records::new(w.as_bytes()), &scan_request()).unwrap()
+    else {
         panic!("page expected");
     };
     assert_eq!(page.generation, 12);
@@ -310,7 +332,9 @@ fn a_scan_page_is_ordered_rows_and_a_continuation_that_names_the_last_key() {
 
     let mut w = scan_done(wire::SCAN_PAGE, wire::SCAN_EXHAUSTED, 3);
     row(&mut w, b"z", b"v");
-    let ScanOutcome::Page(page) = scan_outcome(Records::new(w.as_bytes()), [8; 16]).unwrap() else {
+    let ScanOutcome::Page(page) =
+        scan_outcome(Records::new(w.as_bytes()), &scan_request()).unwrap()
+    else {
         panic!("page expected");
     };
     assert!(page.next.is_none());
@@ -321,7 +345,7 @@ fn a_malformed_scan_page_is_refused() {
     let bad = |build: &dyn Fn(&mut Reply)| {
         let mut w = scan_done(wire::SCAN_PAGE, wire::SCAN_CONTINUE, 1);
         build(&mut w);
-        scan_outcome(Records::new(w.as_bytes()), [8; 16]).is_err()
+        scan_outcome(Records::new(w.as_bytes()), &scan_request()).is_err()
     };
     assert!(bad(&|_| {}));
     assert!(bad(&|w| {
@@ -341,21 +365,21 @@ fn a_malformed_scan_page_is_refused() {
     let mut w = scan_done(wire::SCAN_PAGE, wire::SCAN_EXHAUSTED, 1);
     row(&mut w, b"a", b"");
     w.put(wire::tag::NEXT, b"a").unwrap();
-    assert!(scan_outcome(Records::new(w.as_bytes()), [8; 16]).is_err());
+    assert!(scan_outcome(Records::new(w.as_bytes()), &scan_request()).is_err());
     let w = scan_done(9, wire::SCAN_EXHAUSTED, 1);
-    assert!(scan_outcome(Records::new(w.as_bytes()), [8; 16]).is_err());
+    assert!(scan_outcome(Records::new(w.as_bytes()), &scan_request()).is_err());
 }
 
 #[test]
 fn a_stale_continued_scan_is_an_outcome_with_no_rows() {
     let w = scan_done(wire::SCAN_STALE, wire::SCAN_EXHAUSTED, 4);
     assert!(matches!(
-        scan_outcome(Records::new(w.as_bytes()), [8; 16]),
+        scan_outcome(Records::new(w.as_bytes()), &scan_request()),
         Ok(ScanOutcome::Stale)
     ));
     let mut w = scan_done(wire::SCAN_STALE, wire::SCAN_EXHAUSTED, 4);
     row(&mut w, b"a", b"");
-    assert!(scan_outcome(Records::new(w.as_bytes()), [8; 16]).is_err());
+    assert!(scan_outcome(Records::new(w.as_bytes()), &scan_request()).is_err());
 }
 
 fn committed(code: u32) -> Reply {
@@ -491,4 +515,105 @@ fn info_maps_field_for_field_and_refuses_an_unknown_durability() {
     };
     two.put_pod(wire::tag::INFO, &again).unwrap();
     assert!(info(Records::new(two.as_bytes())).is_err());
+}
+
+fn scan_request() -> Scan {
+    Scan {
+        dataset: DatasetId([1; 16]),
+        namespace: NamespaceId([8; 16]),
+        prefix: Vec::new(),
+        after: None,
+        generation: None,
+        allow_change: false,
+        max_items: usize::MAX,
+        max_bytes: usize::MAX,
+    }
+}
+
+#[test]
+fn scan_pages_obey_the_requested_range_generation_and_payload_limits() {
+    let mut w = scan_done(wire::SCAN_PAGE, wire::SCAN_EXHAUSTED, 12);
+    row(&mut w, b"ab", b"one");
+    row(&mut w, b"ac", b"two");
+    let mut request = scan_request();
+    request.prefix = b"a".to_vec();
+    request.after = Some(b"aa".to_vec());
+    request.generation = Some(12);
+    request.max_items = 2;
+    request.max_bytes = 10;
+    assert!(scan_outcome(Records::new(w.as_bytes()), &request).is_ok());
+    request.prefix = b"b".to_vec();
+    assert!(scan_outcome(Records::new(w.as_bytes()), &request).is_err());
+    request.prefix = b"a".to_vec();
+    request.after = Some(b"ab".to_vec());
+    assert!(scan_outcome(Records::new(w.as_bytes()), &request).is_err());
+    request.after = Some(b"aa".to_vec());
+    request.generation = Some(11);
+    assert!(scan_outcome(Records::new(w.as_bytes()), &request).is_err());
+    request.allow_change = true;
+    assert!(scan_outcome(Records::new(w.as_bytes()), &request).is_ok());
+    request.max_items = 1;
+    assert!(scan_outcome(Records::new(w.as_bytes()), &request).is_err());
+    request.max_items = usize::MAX;
+    request.max_bytes = 9;
+    assert!(scan_outcome(Records::new(w.as_bytes()), &request).is_err());
+    request.max_bytes = usize::MAX;
+    assert!(scan_outcome(Records::new(w.as_bytes()), &request).is_ok());
+    request.max_items = 0;
+    assert!(scan_outcome(Records::new(w.as_bytes()), &request).is_err());
+    request.max_items = usize::MAX;
+    request.max_bytes = 0;
+    assert!(scan_outcome(Records::new(w.as_bytes()), &request).is_err());
+}
+
+#[test]
+fn a_read_with_fewer_values_than_requested_is_truncated() {
+    let mut w = read_done(wire::READ_VALUES, 77, [4; 16]);
+    value(&mut w, 1, b"one");
+    assert!(matches!(
+        read_values(Records::new(w.as_bytes()), 3),
+        Err(RecErr::Truncated)
+    ));
+}
+
+#[test]
+fn keyed_records_match_the_joined_wire_layout_and_rollback_on_full() {
+    use busbar_plugin_abi::records::Fixed;
+    let head = wire::RowRec { key_len: 3, _r: 0 };
+    for value in [&b""[..], &b"value"[..]] {
+        let mut expected = Reply::new();
+        expected
+            .put_pod_tail(wire::tag::ROW, &head, &[&b"key"[..], value].concat())
+            .unwrap();
+        let mut actual = Reply::new();
+        keyed(&mut actual, wire::tag::ROW, &head, b"key", value).unwrap();
+        assert_eq!(actual.as_bytes(), expected.as_bytes());
+    }
+    let mut bytes = [0u8; 32];
+    let mut fixed = Fixed::new(&mut bytes);
+    fixed.put_text(tag::TEXT, "kept").unwrap();
+    let before = fixed.as_bytes().to_vec();
+    assert!(keyed(&mut fixed, wire::tag::ROW, &head, b"key", b"value").is_err());
+    assert_eq!(fixed.as_bytes(), before);
+}
+
+#[test]
+fn a_continuation_reuses_the_bounded_final_row_key() {
+    let mut request = scan_request();
+    request.max_items = 1;
+    request.max_bytes = 2;
+    for cursor in [&b"a"[..], &b"other"[..]] {
+        let mut w = scan_done(wire::SCAN_PAGE, wire::SCAN_CONTINUE, 1);
+        row(&mut w, b"a", b"v");
+        w.put(wire::tag::NEXT, cursor).unwrap();
+        let result = scan_outcome(Records::new(w.as_bytes()), &request);
+        if cursor == b"a" {
+            let ScanOutcome::Page(page) = result.unwrap() else {
+                panic!("page expected")
+            };
+            assert_eq!(page.next.as_deref(), Some(&b"a"[..]));
+        } else {
+            assert!(matches!(result, Err(RecErr::Size)));
+        }
+    }
 }

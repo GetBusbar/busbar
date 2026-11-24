@@ -9,8 +9,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// `result` is the kind-specific answer; `metrics` and `diagnostics` are universal and carry what
 /// the plugin OBSERVED while producing it. Both are `#[serde(default)]` + skipped when empty, so the
-/// common case (a plugin with nothing to report) costs exactly the two bytes of the `result` key's
-/// object wrapper and nothing else.
+/// a response with neither contains only the `result` field.
 ///
 /// # Wire form
 ///

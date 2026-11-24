@@ -224,6 +224,59 @@ fn the_window_rolls_while_count_and_sum_never_reset() {
     );
 }
 
+#[test]
+fn out_of_order_histogram_observations_fill_a_missing_live_bucket() {
+    let width = Duration::from_secs(10);
+    let start = Instant::now();
+    let mut rolling = Rolling::default();
+    for (offset, value) in [(0, 1.0), (20, 2.0), (12, 3.0), (8, 4.0)] {
+        rolling.add(value, start + Duration::from_secs(offset), width, 3);
+    }
+    let window = rolling.window(start + Duration::from_secs(22), width, 3);
+    assert_eq!(window.count(), 4);
+    assert_eq!((rolling.count, rolling.sum), (4, 10.0));
+}
+
+#[test]
+fn host_metrics_keep_their_family_and_component_wire_names() {
+    let family = |name: &str, kind, samples: &[&str]| Family {
+        name: name.into(),
+        help: None,
+        unit: None,
+        kind,
+        samples: samples
+            .iter()
+            .map(|&sample| Sample {
+                name: sample.into(),
+                labels: vec![],
+                value: "1".into(),
+            })
+            .collect(),
+    };
+    let mut host = vec![
+        family("requests", SCRAPE_KIND_COUNTER, &["requests"]),
+        family(
+            "latency",
+            SCRAPE_KIND_SUMMARY,
+            &["latency", "latency_sum", "latency_count", "latency_sum"],
+        ),
+    ];
+    let plugins = vec![
+        family("requests_total", SCRAPE_KIND_GAUGE, &["requests_total"]),
+        family("other", SCRAPE_KIND_GAUGE, &["other"]),
+        family(
+            "latency_sum_total",
+            SCRAPE_KIND_COUNTER,
+            &["latency_sum_total"],
+        ),
+    ];
+    append_plugin_families(&mut host, plugins, &mut None).unwrap();
+    assert_eq!(
+        host.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+        ["requests", "latency", "other"]
+    );
+}
+
 fn identity_source() -> &'static Source {
     Box::leak(Box::new(Source::isolated(
         crate::snapshot::GAUGE_IDLE_TIMEOUT,
@@ -241,6 +294,52 @@ fn identity_values(families: &[Family], sample_name: &str) -> Vec<String> {
         .collect();
     values.sort();
     values
+}
+
+#[test]
+fn fallback_queue_depth_returns_after_idle_eviction() {
+    // The installed recorder and the fallback-plane registry are process-wide.
+    const CHILD: &str = "BUSBAR_TEST_QUEUE_GAUGE_IDLE_EVICTION";
+    if std::env::var_os(CHILD).is_none() {
+        let full = concat!(
+            module_path!(),
+            "::fallback_queue_depth_returns_after_idle_eviction"
+        );
+        let (_, name) = full.split_once("::").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    crate::snapshot::init_for_test(Duration::from_secs(3600));
+    assert!(crate::snapshot::recorder_installed());
+    let source: &'static Source = Box::leak(Box::new(Source::isolated(
+        Duration::from_secs(3600),
+        crate::snapshot::SUMMARY_BUCKETS,
+        Duration::ZERO,
+    )));
+    let plane = crate::plane_driver::dispatch::fallback_key();
+    let gauge = crate::snapshot::MEMBER_SET_QUEUED;
+    metrics::with_local_recorder(&source, || {
+        crate::telemetry::member_set_queued_on(plane, "idle-queue", 3);
+        assert_eq!(identity_values(&source.snapshot().unwrap(), gauge), ["3"]);
+
+        // Only elapsed idle time matters; this source evicts after any positive duration.
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(identity_values(&source.snapshot().unwrap(), gauge).is_empty());
+
+        crate::telemetry::member_set_queued_on(plane, "idle-queue", 7);
+        assert_eq!(identity_values(&source.snapshot().unwrap(), gauge), ["7"]);
+    });
 }
 
 #[test]

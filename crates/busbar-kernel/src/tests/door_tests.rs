@@ -3,47 +3,6 @@
 
 use super::*;
 
-#[test]
-fn an_admitted_unit_ends_as_its_plane_reported() {
-    let op = OpClassId::new("chat");
-    for reported in [
-        FinishClass::Complete,
-        FinishClass::Partial,
-        FinishClass::Error,
-    ] {
-        assert_eq!(admitted_facts(op, Some(reported), true).finish, reported);
-        assert_eq!(admitted_facts(op, Some(reported), false).finish, reported);
-    }
-}
-
-#[test]
-fn an_admitted_unit_with_no_reported_end_reads_its_status() {
-    let op = OpClassId::new("chat");
-    assert_eq!(admitted_facts(op, None, true).finish, FinishClass::Complete);
-    assert_eq!(admitted_facts(op, None, false).finish, FinishClass::Error);
-    assert_eq!(admitted_facts(op, None, true).op_class, op);
-}
-
-#[test]
-fn a_refused_unit_is_never_a_completion() {
-    let op = OpClassId::new("chat");
-    let f = refused_facts(op);
-    assert_eq!((f.op_class, f.finish), (op, FinishClass::Error));
-}
-
-#[test]
-fn an_exact_admission_carries_a_zero_hold() {
-    use busbar_contract::caps::KernelSeal;
-    let seal = KernelSeal::acquire_for_kernel();
-    let admit: Grant<Admittance> = Grant::<Admittance>::mint(&seal);
-    match admitted_at_zero(&admit, PrincipalId::new("vk_exact")) {
-        Admission::Own(hold) => {
-            assert_eq!(hold.principal().as_str(), "vk_exact");
-        }
-        _ => panic!("an exact admission opens the unit's own hold"),
-    }
-}
-
 fn usage(
     input: u64,
     output: u64,

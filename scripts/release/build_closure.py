@@ -7,9 +7,11 @@ No source paths, Cargo credentials or compiler diagnostics enter public evidence
 """
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 from pathlib import Path, PurePosixPath
 import stat
+import struct
 import sys
 import tarfile
 import tomllib
@@ -21,6 +23,7 @@ import native_provenance as p
 SCHEMA = "busbar.build-closure/1"
 MAX_FILE = 2 * 1024 * 1024 * 1024
 MAX_FILES = 100000
+MAX_ZIP_DIRECTORY = 64 * 1024 * 1024
 
 
 def member_name(value):
@@ -52,6 +55,40 @@ def stream_digest(stream, size):
     return digest.hexdigest()
 
 
+@contextmanager
+def bounded_zip(path):
+    # ZipFile reads the entire central directory and constructs every ZipInfo in its
+    # constructor. Check the end record and count actual fixed headers before that step.
+    with open(path, "rb") as source:
+        end = zipfile._EndRecData(source)  # stdlib's bounded ZIP/ZIP64 footer reader
+        p.require(end is not None, "invalid ZIP footer")
+        size = end[zipfile._ECD_SIZE]
+        count = end[zipfile._ECD_ENTRIES_TOTAL]
+        p.require(count <= MAX_FILES and size <= MAX_ZIP_DIRECTORY, "ZIP directory exceeds limit")
+        stop = end[zipfile._ECD_LOCATION]
+        if end[zipfile._ECD_SIGNATURE] == zipfile.stringEndArchive64:
+            # Older Python leaves LOCATION at the ordinary EOCD after reading ZIP64.
+            source.seek(stop)
+            if source.read(4) == zipfile.stringEndArchive:
+                stop -= zipfile.sizeEndCentDir64 + zipfile.sizeEndCentDir64Locator
+        p.require(size <= stop, "invalid ZIP directory offset")
+        source.seek(stop - size)
+        seen = 0
+        while source.tell() < stop:
+            header = source.read(zipfile.sizeCentralDir)
+            p.require(
+                len(header) == zipfile.sizeCentralDir and header.startswith(zipfile.stringCentralDir),
+                "invalid ZIP directory entry",
+            )
+            name, extra, comment = struct.unpack_from("<HHH", header, 28)
+            source.seek(name + extra + comment, 1)
+            seen += 1
+            p.require(seen <= count and source.tell() <= stop, "invalid ZIP directory bounds")
+        p.require(seen == count, "ZIP directory entry count differs")
+        with zipfile.ZipFile(source) as archive:
+            yield archive
+
+
 def archive_members(path):
     """Inventory regular files, never extract; reject ambiguous paths and all links."""
     files, seen = {}, set()
@@ -69,7 +106,7 @@ def archive_members(path):
         return result
 
     if zipfile.is_zipfile(path):
-        with zipfile.ZipFile(path) as archive:
+        with bounded_zip(path) as archive:
             for entry in archive.infolist():
                 key = name(entry.filename)
                 mode = entry.external_attr >> 16

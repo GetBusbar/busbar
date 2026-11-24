@@ -423,10 +423,40 @@ pub fn merge_list(
     after: Option<&[u8]>,
     limit: usize,
 ) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut rows: BTreeMap<Vec<u8>, Vec<u8>> = stored.into_iter().collect();
-    rows.extend(queued);
+    if limit == 0 {
+        return Vec::new();
+    }
+    let ordered = |rows: &[(Vec<u8>, Vec<u8>)]| rows.windows(2).all(|pair| pair[0].0 < pair[1].0);
+    if ordered(&stored) && ordered(&queued) {
+        let after_cursor = |rows: Vec<(Vec<u8>, Vec<u8>)>| {
+            let start = after.map_or(0, |cursor| {
+                rows.partition_point(|(key, _)| key.as_slice() <= cursor)
+            });
+            rows.into_iter().skip(start).peekable()
+        };
+        let mut stored = after_cursor(stored);
+        let mut queued = after_cursor(queued);
+        return std::iter::from_fn(|| match (stored.peek(), queued.peek()) {
+            (Some((left, _)), Some((right, _))) if left < right => stored.next(),
+            (Some((left, _)), Some((right, _))) if left == right => {
+                let _ = stored.next();
+                queued.next()
+            }
+            (_, Some(_)) => queued.next(),
+            _ => stored.next(),
+        })
+        .filter(|(_, value)| !value.is_empty())
+        .take(limit)
+        .collect();
+    }
+    let mut rows = BTreeMap::new();
+    for (key, value) in stored.into_iter().chain(queued) {
+        if after.is_none_or(|cursor| key.as_slice() > cursor) {
+            rows.insert(key, value);
+        }
+    }
     rows.into_iter()
-        .filter(|(k, v)| !v.is_empty() && after.is_none_or(|a| k.as_slice() > a))
+        .filter(|(_, value)| !value.is_empty())
         .take(limit)
         .collect()
 }
@@ -440,7 +470,13 @@ pub fn chain_key(scope: &[u8], seq: u64) -> Vec<u8> {
     let mut key = Vec::with_capacity(scope.len() + 1 + CHAIN_SEQ_DIGITS);
     key.extend_from_slice(scope);
     key.push(b'/');
-    key.extend_from_slice(format!("{seq:020}").as_bytes());
+    let mut digits = [b'0'; CHAIN_SEQ_DIGITS];
+    let mut remaining = seq;
+    for digit in digits.iter_mut().rev() {
+        *digit += (remaining % 10) as u8;
+        remaining /= 10;
+    }
+    key.extend_from_slice(&digits);
     key
 }
 

@@ -34,11 +34,10 @@ impl AuditRing {
     }
 
     /// Keeps the newest `AUDIT_RING` of `sealed` (the resume path).
-    pub(crate) fn from_sealed(mut sealed: Vec<AuditRecord>) -> Self {
-        let keep = sealed.len().saturating_sub(AUDIT_RING);
-        let mut ring = Self::new();
-        ring.buf.extend(sealed.drain(keep..));
-        ring
+    pub(crate) fn restore(&mut self, sealed: impl DoubleEndedIterator<Item = AuditRecord>) {
+        self.buf.clear();
+        self.buf.extend(sealed.rev().take(AUDIT_RING));
+        self.buf.reverse();
     }
 
     pub(crate) fn push(&mut self, record: AuditRecord) {

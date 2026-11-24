@@ -246,6 +246,7 @@ const CONTENT_FAILED: &str = "the content sink reported a failure";
 /// The export port over one instance's proxy.
 pub struct ExportAdapter<N: Needs> {
     proxy: Proxy,
+    metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
     needs: Arc<N>,
     errors: &'static ErrorBook,
     undeclared_warned: AtomicBool,
@@ -271,6 +272,7 @@ impl<N: Needs> ExportAdapter<N> {
             decode_ceiling(opened).map_err(|e| CallError::Fault(FaultReason::BadRecords(e)))?;
         Ok(Self {
             proxy,
+            metrics: None,
             needs,
             errors,
             undeclared_warned: AtomicBool::new(false),
@@ -280,6 +282,13 @@ impl<N: Needs> ExportAdapter<N> {
         })
     }
 
+    pub(crate) fn recording(
+        mut self,
+        metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
+    ) -> Self {
+        self.metrics = metrics;
+        self
+    }
     pub fn proxy(&self) -> &Proxy {
         &self.proxy
     }
@@ -377,7 +386,9 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
             }
             let (accepted, append, custody) =
                 decode_delivered(&a, self.described.confirm).map_err(bad_records)?;
-            delivered_from(accepted, append, custody, self.dest_count).map_err(bad_records)
+            let result =
+                delivered_from(accepted, append, custody, self.dest_count).map_err(bad_records)?;
+            super::accepted(&a, self.metrics.as_deref(), result)
         })
     }
 
@@ -417,10 +428,14 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
                 return Err(self.failed(&answer, true));
             }
             let custody = decode_confirmed(&answer).map_err(bad_records)?;
-            Ok(Custody {
-                level: custody.level,
-                recheck_s: custody.recheck_s,
-            })
+            super::accepted(
+                &answer,
+                self.metrics.as_deref(),
+                Custody {
+                    level: custody.level,
+                    recheck_s: custody.recheck_s,
+                },
+            )
         })
     }
 
@@ -441,6 +456,7 @@ impl<N: Needs> ExportPort for ExportAdapter<N> {
                 return Err(self.failed(&a, false));
             }
             let (content_type, body) = rendered(a.records()).map_err(bad_records)?;
+            super::accepted(&a, self.metrics.as_deref(), ())?;
             sink(content_type, body);
             Ok(())
         })

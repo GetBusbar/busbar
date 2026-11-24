@@ -74,10 +74,10 @@ mod tests {
     #[test]
     fn bounded_prefix_has_explicit_overflow_and_remains_writable_after_drain() {
         let observations = Observations::default();
-        for _ in 0..CAPACITY + 3 {
+        for owner in 0..CAPACITY as u64 + 3 {
             observations.record(
                 "https://user:password@secret.example/path?token=value",
-                Some(7),
+                Some(owner),
                 Some(2),
                 Outcome::Tls,
             );
@@ -85,10 +85,21 @@ mod tests {
         let batch = observations.drain();
         assert_eq!(batch.facts.len(), CAPACITY);
         assert_eq!(batch.overflow, 3);
-        assert!(batch.facts.iter().all(|fact| fact.host == "secret.example"));
+        for (owner, fact) in batch.facts.iter().enumerate() {
+            assert_eq!(fact.host, "secret.example");
+            assert_eq!(fact.owner, Some(owner as u64), "retained order at {owner}");
+        }
         observations.record("late.example", Some(7), Some(2), Outcome::Delegated);
         let late = observations.drain();
-        assert_eq!(late.facts.len(), 1);
+        assert_eq!(
+            late.facts,
+            vec![Fact {
+                host: "late.example".to_owned(),
+                owner: Some(7),
+                class: Some(2),
+                outcome: Outcome::Delegated,
+            }]
+        );
         assert_eq!(late.overflow, 0);
     }
 }

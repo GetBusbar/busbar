@@ -64,6 +64,9 @@ pub(crate) fn http_date(text: &str, now: u64) -> Option<u64> {
     if parts.next().is_some() {
         return None;
     }
+    if !matches!(year_text.len(), 2 | 4) || !year_text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
     let mut year: i64 = year_text.parse().ok()?;
     if year_text.len() == 2 {
         let this_year = 1970 + i64::try_from(now / 31_556_952).ok()?;
@@ -72,8 +75,18 @@ pub(crate) fn http_date(text: &str, now: u64) -> Option<u64> {
             year -= 100;
         }
     }
-    if !(1..=31).contains(&day) || hour > 23 || minute > 59 || seconds > 60 || year < 1970 {
+    let last_day = match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if !(1..=last_day).contains(&day) || hour > 23 || minute > 59 || seconds > 60 {
         return None;
+    }
+    // Both a pre-epoch instant and the epoch have elapsed for every caller wall reading.
+    if year < 1970 {
+        return Some(0);
     }
     let days = u64::try_from(days_from_civil(year, month, day)).ok()?;
     Some(days * 86_400 + hour * 3_600 + minute * 60 + seconds)
@@ -139,6 +152,23 @@ mod tests {
         let now = 1_795_041_000;
         assert_eq!(http_date("Sunday, 06-Nov-94 08:49:37 GMT", now), Some(THEN));
         assert!(http_date("Wednesday, 06-Nov-30 08:49:37 GMT", now).is_some_and(|at| at > now));
+    }
+
+    #[test]
+    fn elapsed_dates_before_1970_have_no_remaining_delay() {
+        assert_eq!(seconds("Wed, 31 Dec 1969 23:59:59 GMT", THEN), Some(0));
+    }
+
+    #[test]
+    fn dates_outside_the_named_month_are_rejected() {
+        for date in [
+            "Mon, 31 Apr 2023 00:00:00 GMT",
+            "Thu, 29 Feb 1900 00:00:00 GMT",
+            "Wed, 29 Feb 2023 00:00:00 GMT",
+        ] {
+            assert_eq!(seconds(date, THEN), None, "{date}");
+        }
+        assert!(seconds("Tue, 29 Feb 2000 00:00:00 GMT", THEN).is_some());
     }
 
     #[test]

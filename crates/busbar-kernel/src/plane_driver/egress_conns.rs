@@ -52,10 +52,20 @@ pub type OpenOwnedFn = Box<
 pub type WriteFn =
     Box<dyn Fn(InstanceId, ConnId, &[u8], bool, bool) -> Result<usize, ConnError> + Send + Sync>;
 
+/// Offer a complete empty message without closing the write side.
+pub type EmptyMessageFn =
+    Box<dyn Fn(InstanceId, ConnId, bool) -> Result<usize, ConnError> + Send + Sync>;
+
 /// The next piece of a connection, its bytes into the buffer, waking the context's waker when
-/// nothing is ready: `(caller, conn, cx, buf)`.
-pub type PollReadFn = Box<
-    dyn Fn(InstanceId, ConnId, &mut Context<'_>, &mut [u8]) -> Poll<Result<Piece, ConnError>>
+/// nothing is ready. Oversized field blocks move into the separate fields buffer.
+pub type PollReadFieldsFn = Box<
+    dyn Fn(
+            InstanceId,
+            ConnId,
+            &mut Context<'_>,
+            &mut [u8],
+            &mut busbar_contract::secure::SecureVec,
+        ) -> Poll<Result<Piece, ConnError>>
         + Send
         + Sync,
 >;
@@ -72,11 +82,14 @@ pub struct EgressConns {
     pub open_owned: OpenOwnedFn,
     /// The connector's `write`.
     pub write: WriteFn,
-    /// The connector's `poll_read`.
-    pub poll_read: PollReadFn,
+    pub write_empty_message: EmptyMessageFn,
+    /// The connector's `poll_read_fields`.
+    pub poll_read_fields: PollReadFieldsFn,
     /// Why a failed connection failed (the connector's `failure_cause`): the host's own outbound
     /// framer fault is told from a far end that failed by it. `None` reads as the far end's.
     pub failure_cause: ConnFactFn<Option<ConnCause>>,
+    /// Every wire attempt sent zero bytes and the last attempt is terminal.
+    pub failed_before_send: ConnFactFn<bool>,
     /// The kind of the message the body piece last read belongs to (the connector's
     /// `message_text`): `Some(true)` text, `Some(false)` binary, `None` not stated.
     pub message_text: ConnFactFn<Option<bool>>,
@@ -120,14 +133,24 @@ impl EgressConns {
         (self.write)(caller, conn, bytes, end, text)
     }
 
-    pub fn poll_read(
+    pub fn write_empty_message(
+        &self,
+        caller: InstanceId,
+        conn: ConnId,
+        text: bool,
+    ) -> Result<usize, ConnError> {
+        (self.write_empty_message)(caller, conn, text)
+    }
+
+    pub fn poll_read_fields(
         &self,
         caller: InstanceId,
         conn: ConnId,
         cx: &mut Context<'_>,
         buf: &mut [u8],
+        fields: &mut busbar_contract::secure::SecureVec,
     ) -> Poll<Result<Piece, ConnError>> {
-        (self.poll_read)(caller, conn, cx, buf)
+        (self.poll_read_fields)(caller, conn, cx, buf, fields)
     }
 
     #[must_use]

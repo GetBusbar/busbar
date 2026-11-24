@@ -83,16 +83,16 @@ const POOL: &str = "duo";
 const EAST: Member = Member {
     model: "m-east",
     provider: "p-east",
-    input_utok: 2000,
-    output_utok: 8000,
+    input_rate: 2000,
+    output_rate: 8000,
     prompt_tokens: 7,
     completion_tokens: 3,
 };
 const WEST: Member = Member {
     model: "m-west",
     provider: "p-west",
-    input_utok: 3000,
-    output_utok: 5000,
+    input_rate: 3000,
+    output_rate: 5000,
     prompt_tokens: 11,
     completion_tokens: 5,
 };
@@ -107,8 +107,8 @@ const THROUGH_POOL: usize = 4;
 struct Member {
     model: &'static str,
     provider: &'static str,
-    input_utok: u128,
-    output_utok: u128,
+    input_rate: u128,
+    output_rate: u128,
     prompt_tokens: u64,
     completion_tokens: u64,
 }
@@ -116,8 +116,8 @@ struct Member {
 impl Member {
     /// One call's exact price on this member's lane (no flat fee: `per_request: 0`).
     fn per_call(&self) -> u128 {
-        u128::from(self.prompt_tokens) * self.input_utok
-            + u128::from(self.completion_tokens) * self.output_utok
+        u128::from(self.prompt_tokens) * self.input_rate
+            + u128::from(self.completion_tokens) * self.output_rate
     }
 }
 
@@ -144,12 +144,12 @@ fn expected(member: &Member, calls: usize) -> Expected {
             (
                 "input",
                 u128::from(member.prompt_tokens) * calls,
-                u128::from(member.prompt_tokens) * calls * member.input_utok,
+                u128::from(member.prompt_tokens) * calls * member.input_rate,
             ),
             (
                 "output",
                 u128::from(member.completion_tokens) * calls,
-                u128::from(member.completion_tokens) * calls * member.output_utok,
+                u128::from(member.completion_tokens) * calls * member.output_rate,
             ),
         ],
     }
@@ -169,8 +169,8 @@ fn priced_duo(tag: &str, east: &Scripted, west: &Scripted) -> Deployment {
             "pools:\n  models:\n    {e}:\n      provider: {ep}\n    {w}:\n      provider: {wp}\n  \
              {POOL}:\n    members:\n      - {{ model: {e} }}\n      - {{ model: {w} }}\n\
              {LLM_PLAINTEXT}  rate_card:\n{}{}  fees: {{ per_request: 0 }}\n",
-            common::llm_card::lane(EAST.model, EAST.input_utok, EAST.output_utok),
-            common::llm_card::lane(WEST.model, WEST.input_utok, WEST.output_utok),
+            common::llm_card::lane(EAST.model, EAST.input_rate, EAST.output_rate),
+            common::llm_card::lane(WEST.model, WEST.input_rate, WEST.output_rate),
             e = EAST.model,
             ep = EAST.provider,
             w = WEST.model,

@@ -579,10 +579,10 @@ pub(crate) fn config_dir(config: &Path) -> PathBuf {
 }
 
 /// What the migration needs from the gateway's installed state (§3 1, kind-level only; no plane
-/// or plugin is named): the open classes (neither a fee unit nor a reserved token class) of the
-/// plane an unqualified 1.5.5 lane belongs to, as its admitted image DECLARED them at describe (the
-/// units a 1.5.5 `rate_card` lane priced at nothing), and every key the 1.6.0 providers catalog
-/// reads (the catalog grammar's and the installed planes' declared keys).
+/// or plugin is named): the open classes (neither a fee unit nor a class it declares a 1.5.5 name
+/// for) of the plane an unqualified 1.5.5 lane belongs to, as its admitted image DECLARED them at
+/// describe (the units a 1.5.5 `rate_card` lane priced at nothing), and every key the 1.6.0
+/// providers catalog reads (the catalog grammar's and the installed planes' declared keys).
 ///
 /// The images are the ones the start stage admitted ([`admitted`]): the plane that served the 1.5.5
 /// lanes may be linked or dropped into `plugins/`, and its unqualified lanes belong to whichever
@@ -593,9 +593,17 @@ pub(crate) fn config_dir(config: &Path) -> PathBuf {
 /// never dropped by default).
 fn facts() -> Result<busbar_migrate::Facts, String> {
     let (units, moves) = admitted()?;
+    // A class the plane declares a 1.5.5 name for was priced by that 1.5.5 field (converted by
+    // the price-table move); every other class it bills was one 1.5.5 priced at nothing.
+    let named = |class: &str| {
+        moves
+            .legacy
+            .as_ref()
+            .is_some_and(|plane| plane.classes.iter().any(|(_, named)| named == class))
+    };
     let mut open_units: Vec<String> = Vec::new();
     for plane in units.iter().filter(|plane| plane.legacy) {
-        for class in plane.open_classes() {
+        for class in plane.priced_classes().filter(|class| !named(class)) {
             if !open_units.iter().any(|unit| unit == class) {
                 open_units.push(class.to_owned());
             }
@@ -1015,7 +1023,7 @@ fn strict_catalog(catalog: Option<&str>) -> Result<(), String> {
             };
             busbar_kernel::config::providers::catalog_from_str(catalog, grammar)
                 .map(drop)
-                .map_err(|error| format!("{}: {error}", busbar_migrate::CATALOG_FILE))
+                .map_err(|error| format!("planned providers catalog: {error}"))
         }
         None => Ok(()),
     }

@@ -236,6 +236,12 @@ async fn a_release_waiting_for_a_commit_ends_at_its_deadline_unpublished() {
     let intent = plan
         .freeze(ResponseDisposition::End { status: Some(200) })
         .unwrap();
-    assert!(finalizer.finalize(intent).await.is_err());
+    let result = tokio::time::timeout(Duration::from_secs(2), finalizer.finalize(intent))
+        .await
+        .expect("finalization observes the response deadline");
+    assert_eq!(
+        result,
+        Err(super::response_intent::FinalIntentError::Deadline)
+    );
     assert!(finalizer.watch().snapshot().terminal.is_none());
 }

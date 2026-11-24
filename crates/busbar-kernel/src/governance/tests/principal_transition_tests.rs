@@ -130,6 +130,8 @@ impl Fixture {
         });
         let store = crate::real_store::core_over(backend.clone()).await;
         let overlay = OverlayStore::from_core(store.clone()).unwrap();
+        // The `pool:` scope key is the llm plane's declared scope kind: bind that plane first.
+        crate::tests::bind_llm_plane();
         let groups=busbar_contract::yaml::from_str::<BTreeMap<String,GroupCfg>>("user:historic-subject:\n  parent: shared\n  limits:\n    - { requests: 9, per: total }\n    - { tokens: 10, per: hour }\n    - { budget: 100, per: day }\n    - { requests: 20, per: month, pool: opaque/a }\nshared:\n  limits:\n    - { requests: 100, per: total }\n").unwrap();
         let witness = RecordBytes::new(b"test owns this newly opened namespace".to_vec()).unwrap();
         TestRows(store.clone())
@@ -941,7 +943,12 @@ async fn cold_principal_transition_enumerates_exact_scoped_windows_and_eras() {
     let error = prepare(f.spec(), f.store.clone(), unsupported, None)
         .await
         .unwrap_err();
-    assert!(error.contains("lossless"));
+    // The overlay wire writes the limit's own scope kind as its key; a kind no bound plane
+    // declares cannot be read back, so the plan refuses before any head is written.
+    assert!(
+        error.contains("cannot round-trip through existing overlay grammar"),
+        "{error}"
+    );
     assert!(read_head(&TestRows(f.store.clone()))
         .await
         .unwrap()
@@ -1288,6 +1295,19 @@ fn principal_domain_metadata_is_strict_non_secret_and_only_tracks_identity_field
     unresolved["issuer"] =
         json!({"nested":[{"module":"fixture-source","settings":{"slot":"ISSUER"}}]});
     assert!(fingerprint(&unresolved).is_err());
+    // The selected field is a slot, not a settings object: a `{literal: ..}` wrapper at its root
+    // (or inside it) is host escape syntax, not identity metadata, and is refused like a reference.
+    unresolved["issuer"] = json!({"literal": "exact issuer"});
+    assert!(
+        fingerprint(&unresolved).is_err(),
+        "a root literal wrapper is refused"
+    );
+    unresolved["issuer"] =
+        json!({"nested":{"literal":{"module":"fixture-source","settings":{"slot":"ISSUER"}}}});
+    assert!(
+        fingerprint(&unresolved).is_err(),
+        "a nested literal wrapper is refused"
+    );
 }
 
 #[test]

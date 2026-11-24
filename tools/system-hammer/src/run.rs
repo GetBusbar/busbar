@@ -142,7 +142,7 @@ pub struct CaseResult {
     pub hammer_cpu_us_per_req: Option<f64>,
     pub rss: Rss,
     /// (mean rps of the last third of the windows - first third) / first third, percent.
-    pub drift_pct: f64,
+    pub drift_pct: Option<f64>,
     pub windows_rps: Vec<u64>,
     pub boot_ms: f64,
     pub threads: u64,
@@ -183,7 +183,17 @@ struct Containers(Vec<String>);
 impl Drop for Containers {
     fn drop(&mut self) {
         for id in &self.0 {
-            let _ = Command::new("docker").args(["rm", "-f", id]).output();
+            match gateway::bounded_output(
+                Command::new("docker").args(["rm", "-f", id]),
+                Duration::from_secs(15),
+            ) {
+                Ok(out) if out.status.success() => {}
+                Ok(out) => eprintln!(
+                    "docker cleanup {id}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                ),
+                Err(e) => eprintln!("docker cleanup {id}: {e}"),
+            }
         }
     }
 }
@@ -191,15 +201,22 @@ impl Drop for Containers {
 fn start_docker(s: &Scenario, vars: &mut BTreeMap<String, String>) -> Result<Containers, String> {
     let mut started = Containers(Vec::new());
     for svc in &s.docker {
-        let mut cmd = Command::new("docker");
-        cmd.args(["run", "-d", "--rm", "-p"]);
-        cmd.arg(format!("127.0.0.1::{}", svc.port));
+        // Register a unique name before launch, so a timed-out client cannot orphan its container.
+        let mut nonce = [0u8; 16];
+        aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut nonce)
+            .map_err(|_| "container name: system RNG failed".to_string())?;
+        let id = format!("hammer-{}-{}", std::process::id(), hex(&nonce));
+        // Docker options must precede the image and its arguments.
+        let mut launch = Command::new("docker");
+        launch.args(["run", "-d", "--name", &id, "-p"]);
+        launch.arg(format!("127.0.0.1::{}", svc.port));
         for (k, v) in &svc.env {
-            cmd.args(["-e", &format!("{k}={v}")]);
+            launch.args(["-e", &format!("{k}={v}")]);
         }
-        cmd.arg(&svc.image);
-        cmd.args(&svc.args);
-        let out = cmd.output().map_err(|e| format!("docker: {e}"))?;
+        launch.arg(&svc.image).args(&svc.args);
+        started.0.push(id.clone());
+        let out = gateway::bounded_output(&mut launch, Duration::from_secs(90))
+            .map_err(|e| format!("docker: {e}"))?;
         if !out.status.success() {
             return Err(format!(
                 "docker run {}: {}",
@@ -207,12 +224,17 @@ fn start_docker(s: &Scenario, vars: &mut BTreeMap<String, String>) -> Result<Con
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        started.0.push(id.clone());
-        let port_out = Command::new("docker")
-            .args(["port", &id, &svc.port.to_string()])
-            .output()
-            .map_err(|e| e.to_string())?;
+        let port_out = gateway::bounded_output(
+            Command::new("docker").args(["port", &id, &svc.port.to_string()]),
+            Duration::from_secs(10),
+        )
+        .map_err(|e| e.to_string())?;
+        if !port_out.status.success() {
+            return Err(format!(
+                "docker port {id}: {}",
+                String::from_utf8_lossy(&port_out.stderr)
+            ));
+        }
         let text = String::from_utf8_lossy(&port_out.stdout);
         let port = text
             .lines()
@@ -225,11 +247,22 @@ fn start_docker(s: &Scenario, vars: &mut BTreeMap<String, String>) -> Result<Con
         loop {
             let ready = match &svc.ready_log {
                 Some(needle) => log_ready(
-                    Command::new("docker").args(["logs", &id]).output(),
+                    gateway::bounded_output(
+                        Command::new("docker").args(["logs", "--tail", "200", &id]),
+                        deadline
+                            .saturating_duration_since(Instant::now())
+                            .min(Duration::from_secs(5)),
+                    ),
                     needle,
                     svc.ready_count,
                 )?,
-                None => std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(),
+                None => std::net::TcpStream::connect_timeout(
+                    &SocketAddr::from(([127, 0, 0, 1], port)),
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_secs(1)),
+                )
+                .is_ok(),
             };
             if ready {
                 break;
@@ -279,8 +312,8 @@ fn stage_plugins(s: &Scenario, env: &Env, work: &Path) -> Result<(), String> {
     std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
     let entries: Vec<_> = std::fs::read_dir(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
-        .flatten()
-        .collect();
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
     for want in &s.plugins {
         let hit = entries.iter().find(|e| {
             let n = e.file_name().to_string_lossy().into_owned();
@@ -595,18 +628,18 @@ fn plan(
     }
 }
 
-fn drift(windows: &[u64]) -> f64 {
+fn drift(windows: &[u64]) -> Option<f64> {
     if windows.len() < 3 {
-        return 0.0;
+        return None;
     }
     let third = windows.len() / 3;
-    let mean = |w: &[u64]| w.iter().sum::<u64>() as f64 / w.len().max(1) as f64;
+    let mean = |w: &[u64]| w.iter().map(|&n| n as f64).sum::<f64>() / w.len().max(1) as f64;
     let first = mean(&windows[..third]);
     let last = mean(&windows[windows.len() - third..]);
     if first <= 0.0 {
-        return 0.0;
+        return None;
     }
-    (last - first) / first * 100.0
+    Some((last - first) / first * 100.0)
 }
 
 fn median(mut v: Vec<u64>) -> u64 {
@@ -617,8 +650,26 @@ fn median(mut v: Vec<u64>) -> u64 {
     v[v.len() / 2]
 }
 
+/// Own only the fresh directory this invocation created, including setup-error paths.
+struct ScenarioWork {
+    path: PathBuf,
+    keep: bool,
+}
+impl Drop for ScenarioWork {
+    fn drop(&mut self) {
+        if !self.keep {
+            if let Err(e) = std::fs::remove_dir_all(&self.path) {
+                eprintln!("scenario work retained at {}: {e}", self.path.display());
+            }
+        }
+    }
+}
+
 /// Run one scenario; one result per case (or one skipped/failed row).
 pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<CaseResult> {
+    if let Err(e) = scenario::validate_work_paths(s) {
+        return vec![failed(s, "-", e)];
+    }
     let v16 = env.version >= (1, 6, 0);
     let min = s
         .min_version
@@ -660,18 +711,27 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
         }
     }
 
+    if cases.is_empty() {
+        return vec![failed(s, "-", "scenario defines no cases".into())];
+    }
+    if !s.plugins.is_empty() && env.plugins_dir.is_none() {
+        return vec![skipped(s, "needs --plugins-dir for dynamic plugins".into())];
+    }
     let work = env.work_root.join(&s.name);
-    let _ = std::fs::remove_dir_all(&work);
-    if let Err(e) = std::fs::create_dir_all(&work) {
+    if let Err(e) = std::fs::create_dir(&work) {
         return vec![failed(s, "-", e.to_string())];
     }
+    let _work = ScenarioWork {
+        path: work.clone(),
+        keep: env.keep_work,
+    };
     if let Err(e) = stage_plugins(s, env, &work) {
-        return vec![skipped(s, e)];
+        return vec![failed(s, "-", e)];
     }
     let mut vars: BTreeMap<String, String> = BTreeMap::new();
     let _containers = match start_docker(s, &mut vars) {
         Ok(c) => c,
-        Err(e) => return vec![skipped(s, format!("docker: {e}"))],
+        Err(e) => return vec![failed(s, "-", format!("docker: {e}"))],
     };
     let mock = match Mock::start(s.mock.clone(), env.mock_threads) {
         Ok(m) => m,
@@ -787,9 +847,6 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
     }
     drop(sampler);
     gw.stop();
-    if !env.keep_work {
-        let _ = std::fs::remove_dir_all(&work);
-    }
     results
 }
 
@@ -861,13 +918,15 @@ fn run_case(
     };
     let (m_start, m_end) = (main.measure_start(), main.end());
     let pid = gw.pid;
-    let cpu = std::thread::spawn(move || {
-        std::thread::sleep(m_start.saturating_duration_since(Instant::now()));
-        let a = (procstat::read(pid), procstat::self_cpu_ns());
-        std::thread::sleep(m_end.saturating_duration_since(Instant::now()));
-        let b = (procstat::read(pid), procstat::self_cpu_ns());
-        (a, b)
-    });
+    let cpu = std::thread::Builder::new()
+        .name("hammer-cpu".into())
+        .spawn(move || {
+            std::thread::sleep(m_start.saturating_duration_since(Instant::now()));
+            let a = (procstat::read(pid), procstat::self_cpu_ns());
+            std::thread::sleep(m_end.saturating_duration_since(Instant::now()));
+            let b = (procstat::read(pid), procstat::self_cpu_ns());
+            (a, b)
+        });
     let ((out, first_error), bg_out) = env.rt.block_on(async move {
         let bgf = async move {
             match bg {
@@ -878,11 +937,20 @@ fn run_case(
         tokio::join!(driver::run(main), bgf)
     });
     // A sampler thread that failed means CPU was not measured, not that it was zero.
-    let (cpu_a, cpu_b) = cpu.join().map_or((None, None), |(a, b)| (Some(a), Some(b)));
+    let (cpu_a, cpu_b) = match cpu {
+        Ok(cpu) => cpu.join().map_or((None, None), |(a, b)| (Some(a), Some(b))),
+        Err(e) => {
+            eprintln!("CPU sampling unavailable: {e}");
+            (None, None)
+        }
+    };
     let load_from = m_start.saturating_duration_since(origin);
     let load_to = m_end.saturating_duration_since(origin);
     let mid = load_from + (load_to - load_from) / 2;
     let steady = median(sampler.between(mid, load_to));
+    std::thread::sleep(
+        (m_end + Duration::from_millis(200)).saturating_duration_since(Instant::now()),
+    );
     let peak = sampler
         .between(case_from, load_to + Duration::from_millis(200))
         .into_iter()
@@ -1129,8 +1197,10 @@ mod tests {
 
     #[test]
     fn drift_compares_the_last_third_to_the_first() {
-        assert_eq!(drift(&[100, 100, 100, 50, 50, 50]), -50.0);
-        assert_eq!(drift(&[10, 10]), 0.0);
+        assert_eq!(drift(&[100, 100, 100, 50, 50, 50]), Some(-50.0));
+        assert_eq!(drift(&[10, 10]), None);
+        assert_eq!(drift(&[0, 0, 0, 10, 10, 10]), None);
+        assert_eq!(drift(&[10, 10, 10]), Some(0.0));
     }
 
     #[test]

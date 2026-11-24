@@ -86,6 +86,8 @@ fn a_fallback_cycle_ends_the_walk_without_a_refusal() {
 
 #[test]
 fn an_unconfigured_unpriced_name_has_no_rate_and_the_acl_is_asked_first() {
+    // The refusal names the member in the fallback plane's words: the llm plane's `model`.
+    crate::tests::bind_llm_plane();
     let v = View {
         key: true,
         allowed: vec!["m"],

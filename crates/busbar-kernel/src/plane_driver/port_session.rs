@@ -593,6 +593,10 @@ impl AttemptUsageItem {
 /// Effects the plane's answer has outside the client, applied at once, in sink order. `Sync`: a session's effects
 /// are borrowed across the awaits of its task.
 pub trait Effects: Sync {
+    /// Funds a render argument larger than a plugin Reply.
+    fn render_request(&self) -> Option<&crate::limits::process_admission::RequestLease> {
+        None
+    }
     fn admission_owner(&self) -> Option<&Arc<super::port_admission::Pending>> {
         None
     }
@@ -728,6 +732,9 @@ impl Effects for Buffered<'_> {
     }
     fn admission(&self) -> Option<&super::port_admission::Pending> {
         self.inner.admission()
+    }
+    fn render_request(&self) -> Option<&crate::limits::process_admission::RequestLease> {
+        self.inner.render_request()
     }
     fn issued_member(&self) -> Option<&str> {
         self.inner.issued_member()
@@ -1331,6 +1338,27 @@ impl Once {
 }
 
 impl Answer {
+    fn audit_session_rounding(&mut self, unit: u64) {
+        let mut after = None;
+        while let Some(class) = next_class(
+            self.usage
+                .iter()
+                .filter(|usage| {
+                    super::usage::scaled(usage.amount, usage.scale)
+                        .is_some_and(|(_, rounded)| rounded)
+                })
+                .map(|usage| &*usage.class),
+            after,
+        ) {
+            after = Some(class);
+            self.audits.push(AuditRow {
+                verdict: AUDIT_DEGRADED,
+                action: super::port_money::ACTION_ROUNDED.into(),
+                resource: crate::cold::plane_driver::rounded_class_resource(unit, class),
+            });
+        }
+    }
+
     /// An answer to a `piece` that named `exchange`: a body-only answer belongs to it.
     pub(crate) fn for_exchange(exchange: u32) -> Self {
         Self {
@@ -3067,31 +3095,12 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         }
         let session_rounded = self.selected_session_usage(&usage)?;
         if session_rounded {
-            let mut after = None;
-            while let Some(class) = next_class(
-                usage
-                    .last()
-                    .iter()
-                    .filter(|usage| {
-                        super::usage::scaled(usage.amount, usage.scale)
-                            .is_some_and(|(_, rounded)| rounded)
-                    })
-                    .map(|usage| &*usage.class),
-                after,
-            ) {
-                after = Some(class);
-                answer.audits.push(AuditRow {
-                    verdict: AUDIT_DEGRADED,
-                    action: super::port_money::ACTION_ROUNDED.into(),
-                    resource: crate::cold::plane_driver::rounded_class_resource(
-                        self.invocation
-                            .as_ref()
-                            .expect("selected task has invocation")
-                            .unit(),
-                        class,
-                    ),
-                });
-            }
+            answer.audit_session_rounding(
+                self.invocation
+                    .as_ref()
+                    .expect("selected task has invocation")
+                    .unit(),
+            );
         }
         self.usage = usage;
         self.session_class_refused = session_class_refused;

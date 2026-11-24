@@ -343,7 +343,7 @@ async fn test_admin_v1_config_settings_put_refuses_locked_store_mutation() {
 
     let put = admin(client.put(format!("http://{addr}/api/v1/admin/config/settings")))
         .header("content-type", "application/json")
-        .body(json::json!({ "listen": "127.0.0.1:0" }).to_string())
+        .body(json::json!({ "store": { "module": "memory" } }).to_string())
         .send()
         .await
         .unwrap();

@@ -188,7 +188,103 @@ pub fn write_json(
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let text = json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+    atomic_report(path, |file| {
+        use std::io::Write;
+        file.write_all(text.as_bytes())
+    })
+    .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The prior report stays intact until a fully written, fsynced sibling replaces it.
+fn atomic_report(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "report needs a file name")
+    })?;
+    let (temporary, mut file) = loop {
+        let mut temporary = name.to_os_string();
+        temporary.push(format!(
+            ".partial.{}.{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let temporary = parent.join(temporary);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&temporary) {
+            Ok(file) => break (temporary, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let result = (|| {
+        write(&mut file)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, path)?;
+        #[cfg(unix)]
+        std::fs::File::open(parent)?.sync_all().map_err(|e| {
+            std::io::Error::new(
+                e.kind(),
+                format!("report replaced, but directory sync failed; durability unconfirmed: {e}"),
+            )
+        })?;
+        Ok(())
+    })();
+    if let Err(e) = &result {
+        if temporary.exists() {
+            if let Err(cleanup) = std::fs::remove_file(&temporary) {
+                eprintln!(
+                    "report staging retained at {} after {e}: {cleanup}",
+                    temporary.display()
+                );
+            }
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn failed_staging_keeps_the_complete_previous_report() {
+        let root = std::env::temp_dir().join(format!("plugin-bench-report-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("report.json");
+        std::fs::write(&path, "previous complete report").unwrap();
+        let result = atomic_report(&path, |file| {
+            file.write_all(b"incomplete")?;
+            Err(std::io::Error::other("fixture write failure"))
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "previous complete report"
+        );
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        atomic_report(&path, |file| file.write_all(b"next complete report")).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "next complete report"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 fn alloc_scope(counting: bool, target: &Target) -> &'static str {

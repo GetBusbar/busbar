@@ -12,13 +12,35 @@ const COMMITTED: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/opena
 
 #[test]
 fn the_build_embeds_and_installs_the_committed_document() {
+    const CHILD: &str = "BUSBAR_OPENAPI_INSTALL_TEST_CHILD";
+    if std::env::var(CHILD).ok().as_deref() != Some("1") {
+        let module = module_path!()
+            .split_once("::")
+            .expect("mounted product module")
+            .1;
+        let name = format!("{module}::the_build_embeds_and_installs_the_committed_document");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name.as_str(), "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .output()
+            .expect("isolated OpenAPI install fixture");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("running 1 test"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     let gz = crate::ADMIN_OPENAPI_GZ
         .expect("the default distribution embeds its admin API document (build.rs)");
-    crate::install_admin_openapi();
-    assert!(
-        busbar_core_admin::install_openapi_document(gz),
-        "the embedded document is the installed one, and installing it again changes nothing"
+    assert!(!gz.is_empty());
+    assert_ne!(
+        busbar_core_admin::v1::json::openapi_document(),
+        COMMITTED,
+        "the isolated process must not already have the distribution document installed"
     );
+    crate::install_admin_openapi();
     let served = busbar_core_admin::v1::json::openapi_document();
     assert!(
         served == COMMITTED,
@@ -26,6 +48,10 @@ fn the_build_embeds_and_installs_the_committed_document() {
          ({} bytes served, {} committed)",
         served.len(),
         COMMITTED.len()
+    );
+    assert!(
+        busbar_core_admin::install_openapi_document(gz),
+        "after observing the wrapper's installation, repeated installation is idempotent"
     );
 }
 
@@ -96,4 +122,41 @@ fn amend_rate_history_request_requires_the_window_end_the_handler_requires() {
         Some("integer"),
         "a required end is a non-null integer: the handler refuses null"
     );
+}
+
+#[test]
+fn every_instance_route_declares_each_required_path_argument() {
+    let doc = committed();
+    for (path, names) in [
+        ("/api/v1/admin/kinds/{kind}/instances", vec!["kind"]),
+        (
+            "/api/v1/admin/kinds/{kind}/instances/{id}",
+            vec!["kind", "id"],
+        ),
+        (
+            "/api/v1/admin/kinds/{kind}/instances/{id}/views/{view}",
+            vec!["kind", "id", "view"],
+        ),
+    ] {
+        let parameters = doc["paths"][path]["get"]["parameters"]
+            .as_array()
+            .expect("operation parameters");
+        let declared: Vec<_> = parameters
+            .iter()
+            .filter(|p| p["in"].as_str() == Some("path"))
+            .collect();
+        assert_eq!(declared.len(), names.len(), "{path}");
+        for name in names {
+            let parameter = declared
+                .iter()
+                .find(|p| p["name"].as_str() == Some(name))
+                .expect("declared path argument");
+            assert_eq!(
+                parameter["required"].as_bool(),
+                Some(true),
+                "{path}: {name}"
+            );
+            assert_eq!(parameter["schema"]["type"].as_str(), Some("string"));
+        }
+    }
 }

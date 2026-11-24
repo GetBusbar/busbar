@@ -81,7 +81,6 @@ fn rates(limits: &[String]) -> CostBasis {
                 UnitRate::from_whole_micros(1).expect("a rate"),
             ),
         ]),
-        ..Default::default()
     };
     let prices = BTreeMap::from([(lane(PLANE), rate()), (lane(OTHER_PLANE), rate())]);
     CostBasis::resolve_parts(Some(&prices), 0, &groups)
@@ -315,4 +314,27 @@ async fn each_bucket_states_each_unit_once_with_its_tightest_budget() {
         states[first_unit..].iter().all(|s| s.unit.is_some()),
         "the unit states follow every money row: {states:?}"
     );
+}
+
+#[tokio::test]
+async fn zero_observation_refreshes_prune_only_their_own_window() {
+    use crate::persistence::observations::BudgetTotal;
+
+    let state = gov().await;
+    let reserved = BudgetTotal {
+        reserved_nanos: 5000,
+        ..BudgetTotal::default()
+    };
+    state.cache_observation_total("group", 1, reserved.clone());
+    state.cache_observation_total("group", 2, reserved.clone());
+    for window in 2..100 {
+        state.cache_observation_total("group", window, BudgetTotal::default());
+    }
+    {
+        let view = state.observation_view.read().unwrap();
+        assert_eq!(view["group"].len(), 1);
+        assert_eq!(view["group"][&1], reserved);
+    }
+    state.cache_observation_total("group", 1, BudgetTotal::default());
+    assert!(state.observation_view.read().unwrap().is_empty());
 }

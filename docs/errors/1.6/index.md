@@ -37,7 +37,7 @@ The thousands digit is the area.
 | [BUSBAR-2041](/docs/1.6/errors/BUSBAR-2041/) | Per-task provenance chain failed hash-chain verification on restore (tamper) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-2042](/docs/1.6/errors/BUSBAR-2042/) | Plane per-call records failed hash-chain verification on restore (tamper evidence) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-2043](/docs/1.6/errors/BUSBAR-2043/) | Admin audit records failed hash-chain verification on restore (tamper evidence) | 1.6.0 |
-| [BUSBAR-2044](/docs/1.6/errors/BUSBAR-2044/) | Admin audit record could not be written through the durable journal seam (evidence lost) | 1.6.0 |
+| [BUSBAR-2044](/docs/1.6/errors/BUSBAR-2044/) | Admin audit record could not be written through the durable journal seam (evidence lost) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-2045](/docs/1.6/errors/BUSBAR-2045/) | Persisted plane per-call record could not be decoded on restore (skipped, not dropped) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-2046](/docs/1.6/errors/BUSBAR-2046/) | Persisted journal record could not be reframed on restore (skipped, not dropped) | 1.6.0 |
 | [BUSBAR-2047](/docs/1.6/errors/BUSBAR-2047/) | Persisted admin audit record could not be decoded on restore (skipped, not dropped) | 1.6.0 |
@@ -65,7 +65,7 @@ The thousands digit is the area.
 | [BUSBAR-3007](/docs/1.6/errors/BUSBAR-3007/) | Config overlay patch does not parse (entry not applied) | 1.6.0 |
 | [BUSBAR-3008](/docs/1.6/errors/BUSBAR-3008/) | plugins.min_versions floor is not valid semver (anti-downgrade disarmed) | 1.6.0 |
 | [BUSBAR-3009](/docs/1.6/errors/BUSBAR-3009/) | plugins.first_party_floors floor is not valid semver (plugin refused unconditionally) | 1.6.0 |
-| [BUSBAR-3010](/docs/1.6/errors/BUSBAR-3010/) | Heterogeneous pool (cross-protocol failover may not preserve all features) | 1.6.0 |
+| [BUSBAR-3010](/docs/1.6/errors/BUSBAR-3010/) | Heterogeneous member set (cross-protocol failover may not preserve all features) | 1.6.0 |
 | [BUSBAR-3011](/docs/1.6/errors/BUSBAR-3011/) | auth.chain entry grants max_admin_scope: full | 1.6.0 |
 | [BUSBAR-3012](/docs/1.6/errors/BUSBAR-3012/) | auth.chain names `keys` with an empty admin_auth (refused: no admin credential can mint a key) | 1.6.0 |
 | [BUSBAR-3013](/docs/1.6/errors/BUSBAR-3013/) | passthrough provider has a non-empty api_key that is never forwarded (inert config) | 1.6.0 |
@@ -75,7 +75,7 @@ The thousands digit is the area.
 | [BUSBAR-3017](/docs/1.6/errors/BUSBAR-3017/) | Config-settings read found the overlay unreadable/corrupt (reported no root overrides) | 1.6.0 |
 | [BUSBAR-3018](/docs/1.6/errors/BUSBAR-3018/) | Config-settings read found a newer-busbar overlay (reported no root overrides) | 1.6.0 |
 | [BUSBAR-3019](/docs/1.6/errors/BUSBAR-3019/) | Config-settings overlay read task failed to join (500 rather than a fabricated 200) — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-3020](/docs/1.6/errors/BUSBAR-3020/) | rate_card entry prices a model at ALL ZERO (metered as free, uncapped) | 1.6.0 |
+| [BUSBAR-3020](/docs/1.6/errors/BUSBAR-3020/) | All configured usage rates for this lane are zero | 1.6.0 |
 | [BUSBAR-3021](/docs/1.6/errors/BUSBAR-3021/) | A deprecated environment variable is set and still honored — RETIRED *(retired)* | 1.5.0 |
 | [BUSBAR-3023](/docs/1.6/errors/BUSBAR-3023/) | Config overlay rejected at read (the reason, naming the key and the file) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3024](/docs/1.6/errors/BUSBAR-3024/) | A metadata host-list entry names no host (it matches nothing and is dropped) — RETIRED *(retired)* | 1.6.0 |
@@ -87,15 +87,15 @@ The thousands digit is the area.
 | [BUSBAR-3030](/docs/1.6/errors/BUSBAR-3030/) | An auth plugin states the operator credential but is not first-party (ignored) | 1.6.0 |
 | [BUSBAR-3101](/docs/1.6/errors/BUSBAR-3101/) | A registration is named with a reserved word | 1.6.0 |
 | [BUSBAR-3102](/docs/1.6/errors/BUSBAR-3102/) | A model definition is invalid — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-3103](/docs/1.6/errors/BUSBAR-3103/) | A model, pool or provider is named after a reserved route prefix | 1.6.0 |
-| [BUSBAR-3104](/docs/1.6/errors/BUSBAR-3104/) | A pool shares its name with a provider or a model | 1.6.0 |
-| [BUSBAR-3105](/docs/1.6/errors/BUSBAR-3105/) | A pool's member list is invalid | 1.6.0 |
-| [BUSBAR-3106](/docs/1.6/errors/BUSBAR-3106/) | A pool's failover block is invalid | 1.6.0 |
-| [BUSBAR-3107](/docs/1.6/errors/BUSBAR-3107/) | A pool's on_exhausted block is invalid | 1.6.0 |
-| [BUSBAR-3108](/docs/1.6/errors/BUSBAR-3108/) | A pool's affinity header name is invalid | 1.6.0 |
-| [BUSBAR-3109](/docs/1.6/errors/BUSBAR-3109/) | Pools' on_exhausted fallbacks form a cycle | 1.6.0 |
-| [BUSBAR-3110](/docs/1.6/errors/BUSBAR-3110/) | A pool's circuit-breaker settings are invalid | 1.6.0 |
-| [BUSBAR-3111](/docs/1.6/errors/BUSBAR-3111/) | A pool's hook list is invalid | 1.6.0 |
+| [BUSBAR-3103](/docs/1.6/errors/BUSBAR-3103/) | A member, member set or provider is named after a reserved route prefix | 1.6.0 |
+| [BUSBAR-3104](/docs/1.6/errors/BUSBAR-3104/) | A member set shares its name with a provider or a member | 1.6.0 |
+| [BUSBAR-3105](/docs/1.6/errors/BUSBAR-3105/) | A member set's member list is invalid | 1.6.0 |
+| [BUSBAR-3106](/docs/1.6/errors/BUSBAR-3106/) | A member set's failover block is invalid | 1.6.0 |
+| [BUSBAR-3107](/docs/1.6/errors/BUSBAR-3107/) | A member set's on_exhausted block is invalid | 1.6.0 |
+| [BUSBAR-3108](/docs/1.6/errors/BUSBAR-3108/) | A member set's affinity header name is invalid | 1.6.0 |
+| [BUSBAR-3109](/docs/1.6/errors/BUSBAR-3109/) | Member sets' on_exhausted fallbacks form a cycle | 1.6.0 |
+| [BUSBAR-3110](/docs/1.6/errors/BUSBAR-3110/) | A member set's circuit-breaker settings are invalid | 1.6.0 |
+| [BUSBAR-3111](/docs/1.6/errors/BUSBAR-3111/) | A member set's hook list is invalid | 1.6.0 |
 | [BUSBAR-3112](/docs/1.6/errors/BUSBAR-3112/) | A hook definition is invalid | 1.6.0 |
 | [BUSBAR-3113](/docs/1.6/errors/BUSBAR-3113/) | An auth policy or key lifetime setting is invalid | 1.6.0 |
 | [BUSBAR-3114](/docs/1.6/errors/BUSBAR-3114/) | A role binding is invalid | 1.6.0 |
@@ -111,7 +111,7 @@ The thousands digit is the area.
 | [BUSBAR-3124](/docs/1.6/errors/BUSBAR-3124/) | A provider URL targets a blocked cloud-metadata host | 1.6.0 |
 | [BUSBAR-3125](/docs/1.6/errors/BUSBAR-3125/) | A provider's credential cannot be used as configured | 1.6.0 |
 | [BUSBAR-3126](/docs/1.6/errors/BUSBAR-3126/) | A provider names a protocol this build does not speak | 1.6.0 |
-| [BUSBAR-3127](/docs/1.6/errors/BUSBAR-3127/) | A plane section's failover pool is invalid | 1.6.0 |
+| [BUSBAR-3127](/docs/1.6/errors/BUSBAR-3127/) | A plane section's member set is invalid | 1.6.0 |
 | [BUSBAR-3128](/docs/1.6/errors/BUSBAR-3128/) | A reference names a provider that is not defined or speaks the wrong protocol | 1.6.0 |
 | [BUSBAR-3129](/docs/1.6/errors/BUSBAR-3129/) | A configuration section is not valid for this build | 1.6.0 |
 | [BUSBAR-3130](/docs/1.6/errors/BUSBAR-3130/) | The admin listener is network-exposed without mTLS | 1.6.0 |
@@ -178,12 +178,12 @@ The thousands digit is the area.
 | [BUSBAR-4020](/docs/1.6/errors/BUSBAR-4020/) | Clean trust observation held (recovery backoff not yet elapsed) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4021](/docs/1.6/errors/BUSBAR-4021/) | Anomaly breaker suspended a trust registration — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4022](/docs/1.6/errors/BUSBAR-4022/) | Scheduled trust sweep panicked (job continues) — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-4023](/docs/1.6/errors/BUSBAR-4023/) | oauth_as expired-record sweep failed (retrying next tick) | 1.6.0 |
+| [BUSBAR-4023](/docs/1.6/errors/BUSBAR-4023/) | Token issuer expired-record sweep failed (retrying next tick) | 1.6.0 |
 | [BUSBAR-4024](/docs/1.6/errors/BUSBAR-4024/) | Request-signing HMAC-SHA256 init failed — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-4025](/docs/1.6/errors/BUSBAR-4025/) | oauth_as generated an ephemeral ES256 signing key (tokens die on restart) | 1.6.0 |
+| [BUSBAR-4025](/docs/1.6/errors/BUSBAR-4025/) | The token issuer generated an ephemeral ES256 signing key (tokens die on restart) | 1.6.0 |
 | [BUSBAR-4026](/docs/1.6/errors/BUSBAR-4026/) | admin_auth chain is EMPTY (it identifies no one; 1.6.0 has no open admin posture) | 1.6.0 |
 | [BUSBAR-4027](/docs/1.6/errors/BUSBAR-4027/) | create_key request body failed to parse (client 400) | 1.6.0 |
-| [BUSBAR-4028](/docs/1.6/errors/BUSBAR-4028/) | create_key allowed_pools names an unconfigured pool (key still created) — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-4028](/docs/1.6/errors/BUSBAR-4028/) | create_key allowed_<root term> names an unconfigured member set (key still created) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4029](/docs/1.6/errors/BUSBAR-4029/) | update_key request body failed to parse (client 400) | 1.6.0 |
 | [BUSBAR-4032](/docs/1.6/errors/BUSBAR-4032/) | Sender-constrained credential refused | 1.6.0 |
 | [BUSBAR-4033](/docs/1.6/errors/BUSBAR-4033/) | Credential sign-in throttled: the client's source spent its budget | 1.6.0 |

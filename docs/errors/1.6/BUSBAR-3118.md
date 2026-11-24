@@ -14,23 +14,23 @@ BUSBAR-3118: <detail>. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3118
 
 ## What it means
 
-A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a card entry for a model that is not defined, or a negative per-request fee.
+A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a rate card entry for a lane that is not defined, or a negative per-request fee.
 
 ## How to fix it
 
-Fix the named entry: price only the units and classes the plane declares, keep rates finite and non-negative, and name only defined models.
+Fix the named entry: price only the units and classes the plane declares, keep rates finite and non-negative, and name only defined lanes.
 
 ## Example
 
 ```text
 rate_card:
-  gpt-5: { input_utok: 1.25 }   # no model gpt-5
+  undefined-lane: { units: { <unit>: "1.25" } }   # no such member
 ```
 
 Busbar reports:
 
 ```text
-BUSBAR-3118: rate_card names model 'gpt-5', which is not defined under models:. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3118
+BUSBAR-3118: rate_card names <member noun> 'undefined-lane', which is not defined under <members key>:. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3118
 ```
 
 ---

@@ -199,6 +199,8 @@ fn rows_purged_below_an_unread_position_expire_the_cursor() {
         at_ms,
         chain: chain.into(),
         seq,
+        fork_hash: None,
+        fleet_resume: None,
     };
     assert_eq!(
         purged_past(&placed, &at("node_a", 1, 500), None),
@@ -228,6 +230,123 @@ fn rows_purged_below_an_unread_position_expire_the_cursor() {
         None,
         "node B's chain is whole from seq 1"
     );
+}
+
+#[test]
+fn unequal_forks_keep_store_order_and_scoped_cursor_order() {
+    let log = PlaneAuditLog::new();
+    let fork = |hash: &str, at_ms, action: &str| {
+        let mut entry = row("node_a", 1, at_ms, action);
+        entry.hash = hash.into();
+        entry
+    };
+    let middle = fork("m", 1000, "a.middle");
+    let second = fork("z", 1000, "a.second");
+    let successor = row("node_a", 2, 1500, "a.next");
+    let unrelated = row("node_b", 1, 2000, "b.first");
+    for entry in [&middle, &second, &successor, &unrelated] {
+        push(&log, entry.clone());
+    }
+
+    let initial = AuditQuery {
+        limit: 1,
+        ..Default::default()
+    };
+    let fleet_cursor = log.list_after(&initial).unwrap().last_position.unwrap();
+    let chain_cursor = log
+        .list_after(&AuditQuery {
+            chain: Some("node_a"),
+            ..initial
+        })
+        .unwrap()
+        .last_position
+        .unwrap();
+    assert_eq!(fleet_cursor.fork_hash.as_deref(), Some("m"));
+    assert_eq!(chain_cursor.fork_hash.as_deref(), Some("m"));
+
+    let earlier = fork("a", 5000, "a.earlier");
+    let later = fork("zz", 9000, "a.later");
+    log.push_entry(earlier.clone(), "node_a", Vec::new(), true);
+    log.push_entry(later.clone(), "node_a", Vec::new(), true);
+
+    let rows = [earlier, middle, second, later, successor, unrelated];
+    let query = AuditQuery {
+        limit: 10,
+        ..Default::default()
+    };
+    let store = page_of(place(&rows), &query);
+    let ring = log.list_after(&query).unwrap();
+    assert_eq!(ring.positions, store.positions);
+    assert_eq!(
+        actions(&ring),
+        [
+            "b.first",
+            "a.earlier",
+            "a.middle",
+            "a.second",
+            "a.later",
+            "a.next"
+        ]
+    );
+    assert_eq!(
+        ring.positions.iter().map(|p| p.at_ms).collect::<Vec<_>>(),
+        [2000, 5000, 5000, 5000, 9000, 9000]
+    );
+
+    let fleet = log
+        .list_after(&AuditQuery {
+            after: Some(fleet_cursor),
+            ..query
+        })
+        .unwrap();
+    // The fleet cursor is at-least-once and never skips: the re-placed cursor row may repeat, and
+    // b.first, placed between the cursor's instant and the re-placed rows, is not passed over.
+    assert_eq!(
+        actions(&fleet),
+        [
+            "b.first",
+            "a.earlier",
+            "a.middle",
+            "a.second",
+            "a.later",
+            "a.next"
+        ],
+        "fleet time moved: every row placed after the cursor's instant is served"
+    );
+    let scoped = log
+        .list_after(&AuditQuery {
+            chain: Some("node_a"),
+            after: Some(chain_cursor),
+            ..query
+        })
+        .unwrap();
+    assert_eq!(actions(&scoped), ["a.second", "a.later", "a.next"]);
+}
+
+#[test]
+fn stored_page_uses_the_scoped_position_from_a_ring_restart() {
+    let rows = vec![
+        row("node_a", 3, 3000, "a.3"),
+        row("node_a", 4, 4000, "a.4"),
+        row("node_b", 1, 9000, "b.1"),
+    ];
+    let placed = place(&rows);
+    let mut restart = placed[0].position().before();
+    restart.fleet_resume = Some(Box::new(placed[2].position()));
+    let resumed = AuditPosition::parse(&restart.key()).unwrap();
+    assert_eq!(resumed, restart);
+    assert_eq!(purged_past(&placed, &resumed, Some("node_a")), None);
+    let page = page_of(
+        placed,
+        &AuditQuery {
+            after: Some(resumed),
+            chain: Some("node_a"),
+            limit: 10,
+            ..Default::default()
+        },
+    );
+    assert_eq!(actions(&page), ["a.3", "a.4"]);
+    assert!(page.last_position.unwrap().fleet_resume.is_none());
 }
 
 #[test]
@@ -265,5 +384,58 @@ fn a_position_key_refuses_anything_else() {
             None,
             "{bad:?}"
         );
+    }
+}
+
+#[test]
+fn tied_positions_page_in_both_directions_and_legacy_cursors_skip_the_sequence() {
+    let mut rows = vec![
+        row("node.a", 1, 1200, "fork.a"),
+        row("node.a", 1, 1200, "fork.b"),
+        row("node.a", 2, 1201, "next"),
+    ];
+    rows[0].hash = "first".into();
+    rows[1].hash = "second".into();
+    for chain in [Some("node.a"), None] {
+        for descending in [false, true] {
+            let mut cursor = None;
+            let mut seen = Vec::new();
+            loop {
+                let page = page_of(
+                    place(&rows),
+                    &AuditQuery {
+                        after: cursor,
+                        chain,
+                        descending,
+                        limit: 1,
+                        ..Default::default()
+                    },
+                );
+                if page.items.is_empty() {
+                    break;
+                }
+                seen.push(page.items[0].action.clone());
+                let next = page.last_position.unwrap();
+                cursor = AuditPosition::parse(&next.key());
+                assert_eq!(cursor.as_ref(), Some(&next));
+                assert!(seen.len() <= rows.len());
+            }
+            let mut expected = vec!["fork.a", "fork.b", "next"];
+            if descending {
+                expected.reverse();
+            }
+            assert_eq!(seen, expected);
+        }
+        let old = AuditPosition::parse("00000000000000001200.node.a.00000000000000000001").unwrap();
+        let page = page_of(
+            place(&rows),
+            &AuditQuery {
+                after: Some(old),
+                chain,
+                limit: 10,
+                ..Default::default()
+            },
+        );
+        assert_eq!(actions(&page), ["next"]);
     }
 }

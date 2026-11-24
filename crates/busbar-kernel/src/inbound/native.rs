@@ -545,6 +545,7 @@ impl PhysicalConnection {
                 stream,
                 state,
                 flows: self.flows.clone(),
+                transport: Mutex::default(),
             },
         ))
     }
@@ -625,11 +626,19 @@ impl StreamState {
 /// Actual task/response custody. Retain it until terminal response/upgrade retirement;
 /// request-body EOS is not a reason to drop it.
 pub struct StreamOwner {
+    transport: Mutex<axum::http::Extensions>,
     stream: u64,
     state: Arc<StreamState>,
     flows: Flows,
 }
 impl StreamOwner {
+    /// Listener transport state whose lifetime and identity are those of this stream.
+    pub fn transport_extensions(&self) -> std::sync::MutexGuard<'_, axum::http::Extensions> {
+        self.transport
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn retire(&self) -> bool {
         let removed = {
             let mut flows = self.flows.lock().unwrap_or_else(PoisonError::into_inner);
@@ -975,8 +984,7 @@ impl PhysicalRequest {
         };
         let binding = self.binding();
         binding.check_live()?;
-        if body.credit.len() != body.bytes.len()
-            || body.bytes.capacity() > body.credit.len()
+        if body.credit.len() != body.bytes.capacity()
             || !binding.request.same_request(body.credit.request())
         {
             return Err(ArrivalRefusal::ForeignInput);

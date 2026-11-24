@@ -763,7 +763,7 @@ impl CarrierSession {
                     busbar_plugin_abi::fail::refused::R_BUDGET,
                 ));
             }
-            if let (false, Some(detach)) = (registered, ran.detach.clone()) {
+            if let (false, Some(detach)) = (registered, ran.detach.as_ref()) {
                 registered = true;
                 let ttl = Duration::from_secs(detach.ttl_s);
                 let at = started + ttl.min(HELD_MAX);
@@ -775,7 +775,7 @@ impl CarrierSession {
                         MediaEnd::HeldMax
                     };
                 }
-                signals = Some(self.register(&detach, resolver.subject())?);
+                signals = Some(self.register(detach, resolver.subject())?);
             }
             if task.held.is_empty() && ran.wake_at.is_none() && signals.is_none() {
                 return Ok(None);

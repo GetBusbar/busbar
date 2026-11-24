@@ -66,6 +66,10 @@ mod tests {
             stream: 0,
             unit: UnitRef { id: 7, mac: 93 },
         };
+        assert_eq!(
+            format!("{session:?}"),
+            "AdoptedSession { stream: 0, unit: UnitRef { id: 7, .. } }"
+        );
         let blob =
             crate::abi::mechanism::extensions::encode(&[(EXT_ADOPTED_SESSION, &session.encode())]);
         let decoded = AdoptedSession::decode(

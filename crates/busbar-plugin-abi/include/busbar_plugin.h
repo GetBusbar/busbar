@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0
  * Copyright (C) 2026 Busbar Inc and contributors */
-/* busbar_plugin.h: plugin surface for C (core contract 3.0, secret kind 3.0). Little-endian, LP64/LLP64-safe
+/* busbar_plugin.h: plugin surface for C (core contract 2.0, secret kind 2.0). Little-endian, LP64/LLP64-safe
  * (every field is fixed-width or a pointer/size_t, as the Rust #[repr(C)] side). Frozen: ABI-MIN3-INTERFACE §7.8.
  * Hand-written (§16.103); C-HEADER (§14, tests/c_header) asserts every size, offset and constant below against
  * the Rust items, so a change on either side fails CI until both move in one MR (owner W1-A13). */
@@ -19,7 +19,7 @@
 #define BB_SECRET_MINOR 0u
 #define BB_KIND_SECRET 2u
 #define BB_CORE_FP   0x4e5578754a73faf0ull /* versions::CORE_CONTRACT.wire; C-HEADER asserts == CORE_FP */
-#define BB_SECRET_FP 0x6c2ea702d531c449ull /* C-HEADER asserts == secret::FP */
+#define BB_SECRET_FP 0x1fe7008b620522c8ull /* C-HEADER asserts == secret::FP */
 
 /* §2 */
 typedef struct { const uint8_t *ptr; size_t len; } bb_bytes;  /* ptr may be NULL only when len == 0; {NULL,0} is empty everywhere (round 17, C-NULL-EMPTY) */
@@ -109,7 +109,7 @@ enum { BB_LOG_ERROR = 1, BB_LOG_WARN = 2, BB_LOG_INFO = 3, BB_LOG_DEBUG = 4, BB_
 #define BB_TAG_D_REGISTRATION_DEFAULT_PROTOCOL 0x01BBu
 
 typedef struct { bb_str name; bb_bytes value; } bb_pair;
-/* Core 3.0: there are no per-kind view structs and no per-kind table types. A kind's table is an array of
+/* Core 2.0: there are no per-kind view structs and no per-kind table types. A kind's table is an array of
  * bb_entry in the kind's method order, and each method's head / texts / blobs layout is the kind contract's
  * (the interface revision's LAYOUT table). The plane's table has 11 entries: request, upstream, piece, end,
  * rewrite, render, admin, probe, demux, select_resources, channel. */

@@ -659,7 +659,7 @@ fn test_validate_accepts_https_base_url() {
     assert!(validate(&cfg).is_ok(), "an https base_url must validate");
 }
 
-// `max_concurrent: 0` (BUSBAR-3102) is the llm plane's refusal of its own block since ROOT-TERM-CUT:
+// `max_concurrent: 0` (BUSBAR-busbar-plane-models-3102) is the llm plane's refusal of its own block since ROOT-TERM-CUT:
 // plane-llm `pools_block::the_plane_refuses_what_core_refused` ("model 'claude' has max_concurrent: 0").
 
 /// GAP (no plane-llm case yet, NEEDS 925): the plane's refusal of an oversized `max_concurrent`,
@@ -706,10 +706,10 @@ fn test_validate_accepts_omitted_max_concurrent() {
 
 // `limits.reasoning_effort_budgets` (zero or non-ascending rungs) and `limits.default_max_tokens: 0`
 // (BUSBAR-3117) are the llm plane's refusals of its own `pools.limits` (ROOT-TERM-CUT, KR-I7):
-// plane-llm `pools_block::the_plane_refuses_what_core_refused`, with core's number and text.
+// plane-llm `pools_block::the_plane_refuses_what_core_refused`, under its own `BUSBAR-busbar-plane-models-NNNN` codes.
 
 /// A member's `attempt_timeout_ms: 0` is core's group grammar (BUSBAR-3105). A model's own
-/// `attempt_timeout_ms: 0` (BUSBAR-3102) is the llm plane's refusal of its block: plane-llm
+/// `attempt_timeout_ms: 0` (BUSBAR-busbar-plane-models-3102) is the llm plane's refusal of its block: plane-llm
 /// `pools_block::the_plane_refuses_what_core_refused` ("model 'claude' has attempt_timeout_ms: 0").
 #[test]
 fn test_validate_rejects_zero_attempt_timeout_ms() {
@@ -3292,7 +3292,7 @@ fn test_validate_rate_card_rejects_nan_and_negative_rates() {
 }
 
 #[test]
-fn test_rate_card_open_class_grammar_is_exact_and_refuses_a_class_priced_twice() {
+fn test_rate_card_open_class_grammar_is_exact_and_refuses_a_retired_rate_field() {
     let parse = |y: &str| {
         busbar_contract::yaml::from_str::<std::collections::BTreeMap<String, config::RateEntryCfg>>(
             y,
@@ -3322,18 +3322,21 @@ fn test_rate_card_open_class_grammar_is_exact_and_refuses_a_class_priced_twice()
         "deny_unknown_fields stays"
     );
 
-    // One class, one price: a lane writing a token class both as its 1.5.5 field and under
-    // `units` prices it twice, and is refused rather than one figure silently winning.
+    // One class, one price: a lane writing a 1.5.5 rate field beside `units` is refused, naming the
+    // field and the upgrade that converts a 1.5.5 card, rather than one figure silently winning.
+    // BREAKING-RELEASE: the field is no key of a 1.6.0 entry, so the parse refuses it (the retired
+    // "priced twice" validation text named the class instead).
     let mut entry = lane(serde_json::json!({ "output": 5 }));
     entry["input_utok"] = serde_json::json!(1);
     entry["units"]["input"] = serde_json::json!(2);
     let joined = cost_doc(&["m"])
         .block("rate_card", serde_json::json!({ "m": entry }))
         .refusals()
-        .expect_err("a class priced twice must fail")
+        .expect_err("a retired rate field must fail")
         .join("\n");
     assert!(
-        joined.contains("pools.rate_card['m']") && joined.contains("input"),
+        joined.contains("unknown field `input_utok`: a rate card entry")
+            && joined.contains("upgrade the first 1.6.0 boot runs"),
         "{joined}"
     );
 }
@@ -3374,7 +3377,7 @@ fn test_validate_all_zero_rate_card_warns_but_does_not_fail() {
     );
     let unit = llm_priced_classes()
         .into_iter()
-        .find(|class| !busbar_contract::records::RESERVED_UNITS.contains(class))
+        .find(|class| !busbar_contract::test_units::RESERVED_UNITS.contains(class))
         .expect("the actual plane declares a non-token billable unit");
     let paid_units = WarnCapture::default();
     let subscriber = tracing_subscriber::registry().with(paid_units.clone());

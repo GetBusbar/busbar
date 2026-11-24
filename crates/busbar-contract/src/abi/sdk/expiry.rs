@@ -16,11 +16,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeBounds;
 
 /// An ordered map or set whose every visited entry is counted under `visit-count`.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Counted<M> {
     inner: M,
     #[cfg(any(test, feature = "visit-count"))]
     visits: std::sync::atomic::AtomicU64,
+}
+
+impl<M> std::fmt::Debug for Counted<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Counted").finish_non_exhaustive()
+    }
 }
 
 impl<M> Counted<M> {
@@ -180,5 +186,17 @@ impl<T: Ord> Counted<BTreeSet<T>> {
         T: Borrow<Q>,
     {
         self.counting(self.inner.range(range))
+    }
+}
+
+#[cfg(test)]
+mod debug_tests {
+    use super::{BTreeSet, Counted};
+
+    #[test]
+    fn formatting_does_not_inspect_entries() {
+        let values = Counted::new(BTreeSet::from([1, 2]));
+        assert_eq!(format!("{values:?}"), "Counted { .. }");
+        assert_eq!(values.visits(), 0);
     }
 }

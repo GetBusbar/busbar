@@ -121,7 +121,7 @@ impl std::error::Error for FinishError {}
 /// Run every generic store conformance case over caller-supplied per-case names/configs.
 /// The callback receives stable case ids: check, info, 8.1, 8.2, 8.2b, 8.2c, 8.3, 8.4, c13, c20.
 /// Each must select an empty dataset. Live endpoints must authorize every returned instance name.
-/// No cases can be selected away; a callback error/panic or finish failure fails the suite.
+/// No cases can be selected away; a callback panic or finish failure fails the suite.
 pub fn run_suite(host: &StoreHarness, case: impl FnMut(&str) -> StoreCase) {
     crate::suites::store::run_parameterized(host, case);
 }

@@ -273,10 +273,16 @@ mod tests {
     /// Guards the upstream form table (C-STYLE-VOCAB's two auth-oauth styles included).
     #[test]
     fn every_upstream_form_maps_to_its_core_style_word() {
-        assert_eq!(upstream_style(UpstreamForm::Bearer), BEARER);
-        assert_eq!(upstream_style(UpstreamForm::ApiKey), API_KEY);
-        assert_eq!(upstream_style(UpstreamForm::TokenExchange), TOKEN_EXCHANGE);
-        assert_eq!(upstream_style(UpstreamForm::Connection), CONNECTION);
+        assert_eq!(upstream_style(UpstreamForm::Bearer), "bearer");
+        assert_eq!(upstream_style(UpstreamForm::ApiKey), "api-key");
+        assert_eq!(
+            upstream_style(UpstreamForm::TokenExchange),
+            "token-exchange"
+        );
+        assert_eq!(
+            upstream_style(UpstreamForm::Connection),
+            "caller-connection"
+        );
     }
 
     /// Guards escaping of core-written text (a header name or label can never break the settings document).

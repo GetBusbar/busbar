@@ -303,7 +303,14 @@ pub(crate) struct AttemptNote {
 }
 
 /// The attempts of one walk, shared with each attempt's timing while it runs.
-pub(crate) type AttemptLog = Arc<Mutex<Vec<AttemptNote>>>;
+pub(crate) type AttemptLog = Arc<Mutex<WalkNotes>>;
+
+#[derive(Default)]
+pub(crate) struct WalkNotes {
+    attempts: Vec<AttemptNote>,
+    pub(super) route_policy: Option<Arc<str>>,
+    pub(super) walk_detail: Option<&'static str>,
+}
 
 /// One send of the walk: its span, its boundaries, how it ended, and its summary note.
 pub(super) struct AttemptTiming {
@@ -455,6 +462,7 @@ impl AttemptTiming {
             note.elapsed_us = at.unwrap_or(0);
             log.lock()
                 .unwrap_or_else(PoisonError::into_inner)
+                .attempts
                 .push(note);
         }
     }
@@ -674,6 +682,11 @@ impl UnitSummary {
     }
 
     fn note_streamed(&self, items: &[ToClient]) {
+        // Both facts are monotonic. Once observed, body batches and repeated backpressure polls
+        // have nothing left to add to the summary.
+        if self.streamed.load(Ordering::Relaxed) && self.status.load(Ordering::Relaxed) != 0 {
+            return;
+        }
         for item in items {
             match item {
                 ToClient::Head { status, .. } => {
@@ -699,7 +712,7 @@ impl UnitSummary {
     pub(super) fn finish(&self, end: &UnitEnd<'_>) {
         let latency_us = micros(traced_now().saturating_duration_since(self.started));
         let notes = self.log.lock().unwrap_or_else(PoisonError::into_inner);
-        let last = notes.last();
+        let last = notes.attempts.last();
         let status = match self.status.load(Ordering::Relaxed) {
             0 => end.status,
             streamed => Some(streamed),
@@ -713,10 +726,11 @@ impl UnitSummary {
         };
         let message = tracing::field::display("request finished");
         let plane: &str = &self.plane;
+        let route_policy = notes.route_policy.as_deref();
         let lane = last.map(|a| &*a.lane);
         let provider = last.map(|a| &*a.provider);
-        let attempts = notes.len();
-        let tried = tracing::field::display(Tried(&notes));
+        let attempts = notes.attempts.len();
+        let tried = tracing::field::display(Tried(&notes.attempts));
         let step = end.reason.and_then(Reason::step);
         let reason = end.reason.map(tracing::field::display);
         let streamed = self.streamed.load(Ordering::Relaxed);
@@ -736,11 +750,13 @@ impl UnitSummary {
             v(&end.key_id),
             v(&end.governance),
             v(&end.downgraded_to),
+            v(&route_policy),
             v(&lane),
             v(&provider),
             v(&attempts),
             v(&tried),
             v(&end.walk),
+            v(&notes.walk_detail),
             v(&end.outcome),
             v(&step),
             v(&reason),
@@ -757,15 +773,17 @@ impl UnitSummary {
 /// The summary's fields before the member set's, in order.
 const SUMMARY_HEAD: [&str; 5] = ["message", REQUEST_ID_FIELD, "unit_id", "plane", "requested"];
 /// The summary's fields after the member set's, in order.
-const SUMMARY_TAIL: [&str; 16] = [
+const SUMMARY_TAIL: [&str; 18] = [
     "key_id",
     "governance",
     "downgraded_to",
+    "route_policy",
     "lane",
     "provider",
     "attempts",
     "tried",
     "walk",
+    "walk_detail",
     "outcome",
     "step",
     "reason",

@@ -169,10 +169,14 @@ async fn t13_a_signal_after_the_handoff_leaves_the_exit_to_the_listener() {
             let _ = left.send(code);
         },
     );
-    handoff
-        .send(())
-        .expect("the early handler is still listening");
-    let _ = signal.send(());
+    let (observed, action) = tokio::sync::oneshot::channel();
+    signal.send(()).unwrap();
+    assert!(handoff
+        .send(Box::new(move || {
+            let _ = observed.send(());
+        }))
+        .is_ok());
+    action.await.unwrap();
     // The early handler ends on the handoff and drops its exit path unused.
     assert!(code.await.is_err(), "no exit after the handoff");
     assert_eq!(
@@ -208,7 +212,7 @@ fn operations_doc_exit_statuses_match_the_exit_constants() {
         (0, "Clean: the writer retired"),
         (
             EXIT_SPEND_SAVED_STREAMS_CUT,
-            "Spend saved; open streams were cut; the writer was not retired",
+            "Completed spend is durable, but the writer did not retire",
         ),
         (
             EXIT_SPEND_UNSAVED,

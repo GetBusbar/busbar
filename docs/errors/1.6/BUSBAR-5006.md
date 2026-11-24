@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-5006
 
 ## What it means
 
-A routing hook (a decision gate or the pool's routing policy) did not answer within its configured timeout, so busbar went on to its configured fallback hooks and then its `on_error` fallback. A slow hook adds latency to every request in the pool. Warned once per fault window (until the hook answers again); continued timeouts log at debug.
+A routing hook (a decision gate or the member set's routing policy) did not answer within its configured timeout, so busbar went on to its configured fallback hooks and then its `on_error` fallback. A slow hook adds latency to every request in the set. Warned once per fault window (until the hook answers again); continued timeouts log at debug.
 
 ## How to fix it
 

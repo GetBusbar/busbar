@@ -21,6 +21,25 @@ use super::*;
 
 const BUDGET: Duration = Duration::from_secs(5);
 
+/// Assert the fixed echo even when the stream returns it over several reads.
+async fn assert_hello_echo(io: &ConnectorIo, conn: &mut Stream) {
+    let expected = b"hello";
+    let deadline = std::time::Instant::now() + BUDGET;
+    let mut buf = [0u8; 16];
+    let mut read = 0;
+    while read < expected.len() {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        assert!(!remaining.is_zero(), "the echo exceeded its read budget");
+        let n = io
+            .read(conn, &mut buf[read..], remaining)
+            .await
+            .expect("read the echo within its budget");
+        assert_ne!(n, 0, "the peer closed before sending the whole echo");
+        read += n;
+    }
+    assert_eq!(&buf[..read], expected);
+}
+
 async fn listener() -> (TcpListener, SocketAddr) {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -111,9 +130,7 @@ async fn a_plain_dial_writes_and_reads_what_a_loopback_peer_echoes() {
     assert_eq!(&*d.alpn, "");
     assert!(!d.resumed);
     assert_eq!(io.write(&mut d.conn, b"hello", BUDGET).await, Ok(5));
-    let mut buf = [0u8; 16];
-    let n = io.read(&mut d.conn, &mut buf, BUDGET).await.unwrap();
-    assert_eq!(&buf[..n], b"hello");
+    assert_hello_echo(&io, &mut d.conn).await;
 }
 
 #[tokio::test]
@@ -245,9 +262,7 @@ async fn a_tls_dial_trusts_the_anchor_the_need_binds_and_negotiates_its_alpn() {
         .unwrap();
     assert_eq!(&*d.alpn, "h2");
     assert_eq!(io.write(&mut d.conn, b"hello", BUDGET).await, Ok(5));
-    let mut buf = [0u8; 16];
-    let n = io.read(&mut d.conn, &mut buf, BUDGET).await.unwrap();
-    assert_eq!(&buf[..n], b"hello");
+    assert_hello_echo(&io, &mut d.conn).await;
 }
 
 #[tokio::test]
@@ -398,9 +413,7 @@ async fn starttls_upgrades_the_plain_conn_in_place() {
         .unwrap();
     assert_eq!(&*up.alpn, "h2");
     assert_eq!(io.write(&mut up.conn, b"hello", BUDGET).await, Ok(5));
-    let mut buf = [0u8; 16];
-    let n = io.read(&mut up.conn, &mut buf, BUDGET).await.unwrap();
-    assert_eq!(&buf[..n], b"hello");
+    assert_hello_echo(&io, &mut up.conn).await;
 }
 
 #[tokio::test]
@@ -1053,9 +1066,7 @@ async fn a_need_dials_localhost_through_the_system_resolver() {
         .await
         .expect("an admitted localhost address is dialled");
     assert_eq!(io.write(&mut d.conn, b"hello", BUDGET).await, Ok(5));
-    let mut buf = [0u8; 16];
-    let n = io.read(&mut d.conn, &mut buf, BUDGET).await.unwrap();
-    assert_eq!(&buf[..n], b"hello");
+    assert_hello_echo(&io, &mut d.conn).await;
 }
 
 /// A unix-socket path of this process's own, unique per call, under the system's temporary
@@ -1133,9 +1144,7 @@ async fn an_operator_infrastructure_need_reaches_a_unix_domain_far_end() {
         "plaintext: no channel binding"
     );
     assert_eq!(io.write(&mut d.conn, b"hello", BUDGET).await, Ok(5));
-    let mut buf = [0u8; 16];
-    let n = io.read(&mut d.conn, &mut buf, BUDGET).await.unwrap();
-    assert_eq!(&buf[..n], b"hello");
+    assert_hello_echo(&io, &mut d.conn).await;
     assert_eq!(
         &far.await.unwrap(),
         b"hello",

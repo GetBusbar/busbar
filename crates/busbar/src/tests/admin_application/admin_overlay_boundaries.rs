@@ -413,8 +413,13 @@ async fn test_admin_v1_overlay_reset_empty_section_is_idempotent_noop() {
     )
     .unwrap();
     assert_eq!(
-        v_before["config_version"], v_after["config_version"],
-        "an idempotent no-op reset does not bump the version"
+        v_before["config_generation"]
+            .as_u64()
+            .expect("generation before reset"),
+        v_after["config_generation"]
+            .as_u64()
+            .expect("generation after reset"),
+        "an idempotent no-op reset does not advance the durable config_generation"
     );
 
     handle.abort();
@@ -821,23 +826,24 @@ async fn test_admin_v1_config_settings_reset_reverts_to_base() {
         "the reset discarded the root override"
     );
 
+    use busbar_kernel::config::overlay::OverlayReadState;
+    match busbar_kernel::config::overlay::read_state_async(&overlay).await {
+        OverlayReadState::Absent => {}
+        OverlayReadState::Loaded(doc) => {
+            assert!(doc.root.is_none(), "the overlay root section is cleared");
+        }
+        _ => panic!("the overlay could not be read after reset"),
+    }
+    let response = admin(client.get(format!("http://{addr}/api/v1/admin/config/settings")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let after = json::parse_value(&response.bytes().await.unwrap()).unwrap();
     assert!(
-        busbar_kernel::config::overlay::read_async(&overlay)
-            .await
-            .and_then(|d| d.root)
-            .is_none(),
-        "the overlay root section is cleared"
+        after["settings"].is_object(),
+        "the settings document is present"
     );
-    let after = json::parse_value(
-        &admin(client.get(format!("http://{addr}/api/v1/admin/config/settings")))
-            .send()
-            .await
-            .unwrap()
-            .bytes()
-            .await
-            .unwrap(),
-    )
-    .unwrap();
     assert!(
         after["settings"]["routing"].is_null(),
         "no root override after reset (base config.yaml stands)"

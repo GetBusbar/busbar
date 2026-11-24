@@ -588,7 +588,7 @@ fn test_allow_override_matches_obfuscated_spellings() {
 #[test]
 fn test_removed_member_keys_rejected_at_parse() {
     let legacy_cost =
-        "members:\n  - model: m\n    cost_per_mtok: { input_utok: 1.0, output_utok: 2.0 }\n";
+        "members:\n  - model: m\n    cost_per_mtok: { units: { widgets: 1, gadgets: 2 } }\n";
     let err = crate::tests::read_pool(legacy_cost)
         .expect_err("the removed cost_per_mtok member key must fail to parse");
     assert!(
@@ -596,12 +596,15 @@ fn test_removed_member_keys_rejected_at_parse() {
         "expected an unknown-field error for cost_per_mtok; got: {err}"
     );
 
+    // A member mapping that writes neither `name` nor the plane's member word names no entry and is
+    // refused before any of its keys is read (BUSBAR-3105, `member_sets::names_entry`).
     let legacy_target = "members:\n  - target: m\n";
     let err = crate::tests::read_pool(legacy_target)
         .expect_err("the retired target: member key must fail to parse");
     assert!(
-        err.to_string().contains("unknown field"),
-        "expected an unknown-field error for target; got: {err}"
+        err.to_string()
+            .contains("a model names no entry: write `name` or `model`"),
+        "expected the names-no-entry refusal for target; got: {err}"
     );
 
     let ok = crate::tests::read_pool("members:\n  - model: m\n").unwrap();
@@ -1688,8 +1691,8 @@ fn plane_card(
 #[test]
 fn a_card_missing_a_declared_class_warns_without_refusing_startup() {
     let mut cfg = make_root_cfg(HashMap::new());
-    // The 1.5.5 lane `{ input_utok: 3 }` as the upgrade writes it: the tiers it omitted at the
-    // figures 1.5.5 billed them (0, and cache writes at the input rate).
+    // A 1.5.5 lane that priced only its input, at 3, as the upgrade writes it: the tiers it omitted
+    // at the figures 1.5.5 billed them (0, and cache writes at the input rate).
     cfg.rate_card = Some(models_card(
         "m: { units: { input: 3, output: 0, cache_read: 0, cache_write: 3 } }\n",
     ));
@@ -1886,8 +1889,8 @@ fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
 fn a_named_lane_without_token_rates_is_accepted_as_in_1_5_5() {
     let mut cfg = make_root_cfg(HashMap::new());
     // 1.5.5 accepted this card (rc=0): token fields default to 0; only an UNNAMED model refuses.
-    // The 1.5.5 card `a: { output_utok: 1 }`, `b: { input_utok: 1, output_utok: 1 }` as the
-    // upgrade writes it (omitted tiers at 0, cache writes at the input rate).
+    // The 1.5.5 card whose `a` priced only output at 1 and whose `b` priced input and output at 1,
+    // as the upgrade writes it (omitted tiers at 0, cache writes at the input rate).
     cfg.rate_card = Some(models_card(
         "a: { units: { input: 0, output: 1, cache_read: 0, cache_write: 0 } }\n\
          b: { units: { input: 1, output: 1, cache_read: 0, cache_write: 1 } }",
@@ -2070,10 +2073,7 @@ fn a_door_planes_fee_unit_is_no_class_its_card_must_price() {
         capture_rate_warnings(|| validate_cost_metadata(&cfg, &[], declarations));
     assert!(result.is_ok(), "{result:?}");
     assert!(warnings.contains("billable class(es) bytes"), "{warnings}");
-    assert!(
-        !warnings.contains("billable class(es) per_request"),
-        "{warnings}"
-    );
+    assert!(!warnings.contains("per_request"), "{warnings}");
 
     cfg.rate_card = Some(plane_card(
         "door-fee-plane",

@@ -114,12 +114,6 @@ default-features = false
 repos = ["busbar-plane-llm"]
 reason = "the llm plane's selective reader (JSON-STACK r8 J1, J2, J4; DEP-3, AGREED 223): named only in busbar-plane-llm's `plane-llm/src/codec/json.rs`, the plane's one JSON door, which reads the few facts a request or answer needs without building a tree. Adopted only by J0, the `bench-json` CI bench (JSON-STACK r8 §3.8: jiter's median lower on every row on both size-l and size-arm); if J0 keeps sonic-rs, S2-JSON-LLM's core MR deletes this row. `python` and `num-bigint` off (229(3)); its optional `ahash` comes only with `python`, so it adds no randomness crate. Its graph meets busbar's lock only at num-traits 0.2 and smallvec 1, the lines busbar holds, so lock parity needs no [parity-lines] row. Core, dist/default and tools name no jiter; another plugin joins `repos` only with its own CI bench (DEP-2, DEP-3)."
 
-[plugin-deps.httparse]
-version = "1"
-default-features = false
-repos = ["busbar-transport-ws"]
-reason = "the HTTP/1 chunked transfer-coding decoder (parse_chunk_size) a refused WebSocket upgrade's body is read with; already in the closure through tungstenite, no socket of its own (Q128 transport-ws r162)."
-
 [plugin-deps.siphasher]
 version = "1"
 default-features = false
@@ -139,7 +133,7 @@ reason = "the ONE wire-compatible hasher (PLANE-LLM-SYNTH-ID, drop-in): SipHashe
 # OWNER 2026-10-25). This row declares the already-pinned WS fork; it adds no new dependency.
 [git-sources.tungstenite]
 git = "https://github.com/MattJackson/tungstenite-rs"
-rev = "1c190f7dda55dc7df4781b7ecea9faa671fc76fd"
+rev = "357a1896b7bb87f4c446262d0cb48272de8c0c46"
 repos = ["busbar-transport-ws"]
 reason = "Existing core-approved tungstenite patch, matching core Cargo.lock and the WS workspace patch at the same full revision."
 

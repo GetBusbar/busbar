@@ -250,8 +250,8 @@ fn admin_auth_empty_refuses_boot_with_remedy() {
         "CONFIG: auth.admin_auth: [] (the open admin posture) is removed in 1.6.0; the admin API \
          always needs a credential. Delete the auth.admin_auth line to use the default chain \
          [<operator>, keys], where <operator> is the name of your identity-providers entry for \
-         the first-party operator credential plugin (module: admin-tokens). Give that entry \
-         `settings: {{sha256: \"<digest>\"}}`, where <digest> is the SHA-256 of your operator token \
+         the first-party operator credential plugin (module: busbar-auth-admin-tokens). Give \
+         that entry `settings: {{sha256: \"<digest>\"}}`, where <digest> is the SHA-256 of your operator token \
          as 64 lower-case hex characters. To mint a token and its digest: `token=$(openssl rand \
          -base64 32); printf %s \"$token\" | openssl dgst -sha256 -r | cut -d' ' -f1`. Keep the \
          token as a secret and send it as `Authorization: Bearer` followed by the token. Or list \
@@ -479,4 +479,23 @@ fn a_plane_with_a_manifest_alias_parses_under_the_alias_at_start_and_at_reload()
         "its archive is gone, so using it is refused with the cause"
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn startup_judges_the_published_capture_even_if_the_directory_changes() {
+    let (config, dir) = deployment("captured-judgement", "");
+    let plugins = super::PluginsCfg {
+        enabled: true,
+        dir: dir.display().to_string(),
+        ..Default::default()
+    };
+    let captured = super::scanned_registry(&plugins).unwrap();
+    // A fresh scan now encounters a regular file where the directory was.
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::write(&dir, "replaced").unwrap();
+    assert!(super::scanned_registry(&plugins).is_err());
+    let (scan, refusal) = super::judge_start(Some(plugins), Ok(captured));
+    assert!(refusal.is_none());
+    assert!(scan.scanned.unwrap().is_some());
+    std::fs::remove_dir_all(config.parent().unwrap()).unwrap();
 }

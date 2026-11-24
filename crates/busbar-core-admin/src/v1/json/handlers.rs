@@ -4,6 +4,9 @@
 use super::*;
 use crate::admin_state::AppAdmin as _;
 use crate::v1::service::manifest_schema;
+use axum::body::Bytes;
+use busbar_kernel::plane_driver::port::PortSeat;
+use std::sync::{Mutex, Weak};
 
 use busbar_kernel::diagnostics::{
     diag_error, PLUGIN_ROLLBACK_PIN_PERSIST_FAILED, PLUGIN_ROLLBACK_REVERT_FAILED,
@@ -78,8 +81,8 @@ pub(crate) async fn list_hooks(
     let version = current.config_version;
     let service = AdminService::new(current.clone());
     let mut listed = cursor::paged(service.list_hooks().await, &w, "hooks", |h| h.name.clone());
+    let status = include.contains(&"status");
     if let Ok(page) = listed.as_mut() {
-        let status = include.contains(&"status");
         let health = include.contains(&"health");
         let families = if status {
             busbar_kernel::export::hook_families(&current)
@@ -103,7 +106,12 @@ pub(crate) async fn list_hooks(
             }
         }
     }
-    with_config_etag(respond_exact(StatusCode::OK, listed), version)
+    let response = respond_exact(StatusCode::OK, listed);
+    if status {
+        response
+    } else {
+        with_config_etag(response, version)
+    }
 }
 
 /// A `GET /hooks/{name}/status` body as the `status` member of a `GET /hooks?include=status` row:
@@ -145,7 +153,8 @@ pub(crate) async fn list_groups(
     let mut listed = cursor::paged(service.list_groups().await, &w, "groups", |g| {
         g.name.clone()
     });
-    if let (Ok(page), true) = (listed.as_mut(), include.contains(&"usage")) {
+    let usage = include.contains(&"usage");
+    if let (Ok(page), true) = (listed.as_mut(), usage) {
         for row in &mut page.items {
             row.usage = match service.get_group_usage(&row.name).await {
                 Ok(view) => Some(view),
@@ -153,7 +162,12 @@ pub(crate) async fn list_groups(
             };
         }
     }
-    with_config_etag(respond(StatusCode::OK, listed), version)
+    let response = respond(StatusCode::OK, listed);
+    if usage {
+        response
+    } else {
+        with_config_etag(response, version)
+    }
 }
 
 pub(crate) async fn get_group(
@@ -1912,7 +1926,14 @@ fn record_group_version(installed: &Arc<busbar_kernel::state::App>, actor: &str,
 pub(crate) async fn get_audit(
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    use busbar_kernel::audit::auditlog::{AuditQuery, AUDIT_LOG};
+    get_audit_on(q, &busbar_kernel::audit::auditlog::AUDIT_LOG).await
+}
+
+pub(super) async fn get_audit_on(
+    q: std::collections::HashMap<String, String>,
+    log: &busbar_kernel::audit::auditlog::PlaneAuditLog,
+) -> Response {
+    use busbar_kernel::audit::auditlog::{AuditQuery, AuditReadError};
     use busbar_kernel::audit_ring::AuditPosition;
     let filter = cursor::filter_digest(
         &q,
@@ -1991,11 +2012,16 @@ pub(crate) async fn get_audit(
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
     let page = loop {
         // Armed before the read, so an append between the read and the await still wakes it.
-        let notified = AUDIT_LOG.notified();
+        let notified = log.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
-        match AUDIT_LOG.list_after_store(&read).await {
-            Err(restart) => {
+        match log.list_after_store(&read).await {
+            Err(AuditReadError::Unavailable) => {
+                return err_json(&AdminError::Unavailable(
+                    "the audit Store is unavailable".into(),
+                ))
+            }
+            Err(AuditReadError::Expired(restart)) => {
                 return cursor::expired(cursor::encode("audit", &filter, &restart.key()))
             }
             Ok(page) if !page.items.is_empty() || descending || wait == 0 => break page,
@@ -2041,7 +2067,7 @@ pub(crate) async fn list_config_versions(
         "",
         crate::v1::contract::VERSIONS_LIMIT_DEFAULT
     ));
-    let versions = handle.load().versions().list(0, usize::MAX);
+    let versions = handle.load().versions().list_metadata();
     let page = cursor::keyset(
         versions,
         &w,
@@ -3434,7 +3460,7 @@ pub(crate) async fn put_config_settings(
                     |msg| super::config_document::restart_unreachable("config.settings", &own, msg),
                 )?;
             }
-            next.config_pending_restart.extend(pending);
+            next.include_typed_restart_names(&pending);
             next.config_pending_restart.sort();
             next.config_pending_restart.dedup();
             let installed = Arc::new(next);
@@ -3753,14 +3779,8 @@ pub(crate) async fn plugin_schema(
         let restart_required_default = kind.as_deref().map(|k| kind_restart_default(&current, k));
         let mut selection = hook_schema_selection(
             &name,
-            (
-                loadable.as_ref().and_then(|p| p.settings_schema.as_deref()),
-                if loadable.as_ref().is_some_and(|p| p.linked) {
-                    "statement"
-                } else {
-                    "manifest"
-                },
-            ),
+            loadable.as_ref().and_then(|p| p.settings_schema.as_deref()),
+            loadable.as_ref().is_some_and(|p| p.linked),
             trust,
             kind.as_deref(),
             restart_required_default,
@@ -3813,13 +3833,15 @@ fn loaded_plugin_configuration(
 
 fn hook_schema_selection(
     name: &str,
-    (settings_schema, fallback_source): (Option<&str>, &str),
+    settings_schema: Option<&str>,
+    linked: bool,
     trust: &str,
     kind: Option<&str>,
     restart_required_default: Option<bool>,
 ) -> serde_json::Value {
     let (schema, schema_error) = manifest_schema(settings_schema);
-    json!({ "name": name, "schema": schema, "schema_error": schema_error, "trust": crate::v1::contract::PluginTrustView::from_verification(false, if trust == "trusted" {"trusted"} else if trust == "rejected" {"rejected"} else {"unverified"}, &Default::default()), "source": fallback_source, "kind": kind, "restart_required_default": restart_required_default })
+    let source = if linked { "statement" } else { "manifest" };
+    json!({ "name": name, "schema": schema, "schema_error": schema_error, "trust": crate::v1::contract::PluginTrustView::from_verification(false, if trust == "trusted" {"trusted"} else if trust == "rejected" {"rejected"} else {"unverified"}, &Default::default()), "source": source, "kind": kind, "restart_required_default": restart_required_default })
 }
 
 #[cfg(test)]
@@ -4132,7 +4154,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
         ap("/plugins/{file}/schema"),
         json!({
             "get": {
-                "summary": "The plugin settings JSON Schema for every kind. source=installed_archive reads the named disk artifact, optionally fenced by expected_archive_sha256; it never substitutes a loaded generation. source=linked_statement reads a linked plane/transport declaration cached during startup. Without source, resolve the loaded module by name or alias, then the linked declaration cache. Canonical Statement first, legacy manifest field only when the Statement carries no schema. Dropped plugins are read from the signed manifest without opening the library; linked plugins publish their Statement. `hook` plugins keep the live describe-proxy behavior when describe answers (source: describe); a loaded hook whose describe answers null falls back server-side to the manifest baseline (source: manifest)",
+                "summary": "Read the settings JSON Schema for a module or configured hook from the current registry. An installed_archive lookup reads the named disk artifact and accepts an optional expected_archive_sha256 fence. The linked_statement selector returns 404.",
                 "security": [{"bearerAuth": []}],
                 "parameters": [{
                     "name": "file", "in": "path", "required": true,
@@ -4140,14 +4162,14 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                 }, {
                     "name": "source", "in": "query", "required": false,
                     "schema": {"type": "string", "enum": ["installed_archive", "linked_statement"]},
-                    "description": "Read a named disk archive, or a linked plane/transport declaration cached during startup. Without source, resolve the current registry then the linked declaration cache."
+                    "description": "Use installed_archive to read a named disk archive. Omit source for a current-registry lookup. The linked_statement selector returns 404."
                 }, {
                     "name": "expected_archive_sha256", "in": "query", "required": false,
                     "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-                    "description": "Optional complete archive digest fence; requires source=installed_archive. Changed or missing archive returns409; never falls back to an old loaded schema."
+                    "description": "Optional complete archive digest fence. Requires source=installed_archive. Changed or missing guarded archives return 409."
                 }],
                 RESPONSES_KEY: {
-                    "200": {"description": "`{name, schema, schema_error, trust, source}`: `schema` null (with `schema_error` null) when the manifest carries none; a manifest that SET `settings_schema` but failed to parse instead reports `schema_error` (never collapsed into the same null as \"no schema\"). `trust` is `trusted|unverified|rejected` (the catalog vocabulary). `source` is `describe` (a loaded hook answered live) or `statement` (linked plugin) or `manifest` (signed Statement or legacy manifest field)"},
+                    "200": {"description": "Plugin settings schema and source metadata. trust is a PluginTrustView object. schema and schema_error are null when no schema is declared. Malformed legacy schema text sets schema_error."},
                 }
             }
         }),
@@ -4334,14 +4356,14 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
         ap("/hooks/{name}/schema"),
         json!({
             "get": {
-                "summary": "The hook's self-described settings JSON Schema (describe proxy)",
+                "summary": "Settings JSON Schema from the configured hook's plugin registry entry",
                 "security": [{"bearerAuth": []}],
                 "parameters": [{
                     "name": "name", "in": "path", "required": true,
                     "schema": {"type": "string"}
                 }],
                 RESPONSES_KEY: {
-                    "200": {"description": "`{name, schema}` (`schema` null when the hook doesn't answer describe)"},
+                    "200": {"description": "`{name, schema}` with a null schema when the registry has no usable declaration."},
                 }
             }
         }),
@@ -4350,14 +4372,14 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
         ap("/hooks/{name}/status"),
         json!({
             "get": {
-                "summary": "The hook's OBSERVED state, live-queried: running settings + version (vs busbar's desired copy, with a drift verdict) and self-reported metrics. reported=null when the hook doesn't answer (fail-open)",
+                "summary": "The hook's desired settings metadata and recorded metrics. Running settings and drift are unavailable.",
                 "security": [{"bearerAuth": []}],
                 "parameters": [{
                     "name": "name", "in": "path", "required": true,
                     "schema": {"type": "string"}
                 }],
                 RESPONSES_KEY: {
-                    "200": {"description": "`{name, desired, reported, drift, metrics, as_of, source}`"},
+                    "200": {"description": "`{name, desired, reported, drift, drift_keys, metrics, as_of, source, note}`. reported and drift are null. drift_keys is empty."},
                 }
             }
         }),
@@ -4550,7 +4572,7 @@ pub(crate) fn openapi_doc() -> serde_json::Value {
                 "security": [{"bearerAuth": []}],
                 "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
                 RESPONSES_KEY: {
-                    "200": {"description": "Budget-window counters + `rate_headroom` (fraction of the tightest RPM/TPM cap left; null = uncapped)"},
+                    "200": {"description": "Budget-window counters + `rate_headroom` (fraction of the tightest rate cap left; null = uncapped)"},
                 }
             }
         }),
@@ -5894,11 +5916,47 @@ fn merge_plane_fragment(doc: &mut serde_json::Value, plane: &str, fragment: &str
     }
 }
 
+struct OpenapiCacheEntry {
+    seats: Weak<[PortSeat]>,
+    installed: bool,
+    body: Bytes,
+}
+
+static OPENAPI_RESPONSE_CACHE: Mutex<Option<OpenapiCacheEntry>> = Mutex::new(None);
+
+fn cached_openapi(cache: &Mutex<Option<OpenapiCacheEntry>>, seats: &Arc<[PortSeat]>) -> Bytes {
+    let mut entry = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let installed = openapi_installed();
+    if let Some(kept) = entry.as_ref() {
+        if kept.installed == installed
+            && kept
+                .seats
+                .upgrade()
+                .is_some_and(|previous| Arc::ptr_eq(&previous, seats))
+        {
+            return kept.body.clone();
+        }
+    }
+
+    // The driver's route declarations are immutable within this seat snapshot. Keep only one
+    // response body and no strong reference to the seats. Installation can change only once:
+    // a render racing that change is keyed on its earlier observation and will be rebuilt.
+    let body = Bytes::from(openapi_json_for(seats));
+    *entry = Some(OpenapiCacheEntry {
+        seats: Arc::downgrade(seats),
+        installed,
+        body: body.clone(),
+    });
+    body
+}
+
 /// `GET /openapi.json`: the one generated document, unfiltered (ADMIN-API-1.6 r5, #304), with the
 /// seated planes' admin routes ([`openapi_json_for`]). It is built off the async worker.
 pub(crate) async fn openapi(State(handle): State<Arc<AppHandle>>) -> Response {
     let app = handle.load();
-    render_openapi_with(move || openapi_json_for(&app.port_seats)).await
+    render_openapi_with(move || cached_openapi(&OPENAPI_RESPONSE_CACHE, &app.port_seats)).await
 }
 
 /// The core document alone (no seat), built the way the handler builds its document.
@@ -5907,7 +5965,10 @@ pub(super) async fn render_openapi() -> Response {
     render_openapi_with(openapi_json).await
 }
 
-async fn render_openapi_with(build: impl FnOnce() -> String + Send + 'static) -> Response {
+async fn render_openapi_with<B>(build: impl FnOnce() -> B + Send + 'static) -> Response
+where
+    B: Into<Bytes> + Send + 'static,
+{
     match tokio::task::spawn_blocking(build).await {
         Ok(body) => openapi_document_response(body),
         Err(join_err) => {
@@ -5922,11 +5983,11 @@ async fn render_openapi_with(build: impl FnOnce() -> String + Send + 'static) ->
     }
 }
 
-pub(super) fn openapi_document_response(body: String) -> Response {
+pub(super) fn openapi_document_response(body: impl Into<Bytes>) -> Response {
     (
         StatusCode::OK,
         [(CONTENT_TYPE, busbar_contract::protocol::APPLICATION_JSON)],
-        body,
+        body.into(),
     )
         .into_response()
 }
@@ -6138,4 +6199,21 @@ pub(super) fn fallback_words() -> busbar_contract::member_set::MemberSetWords {
     fallback_plane().map_or(busbar_contract::member_set::MemberSetWords::CORE, |decl| {
         decl.words
     })
+}
+
+#[cfg(test)]
+#[test]
+fn openapi_cache_reuses_only_the_same_seat_snapshot() {
+    let cache = Mutex::new(None);
+    let seats: Arc<[PortSeat]> = Arc::from([]);
+    let first = cached_openapi(&cache, &seats);
+    let same = cached_openapi(&cache, &Arc::clone(&seats));
+    assert_eq!(first.as_ptr(), same.as_ptr());
+    assert_eq!(Arc::strong_count(&seats), 1);
+
+    let replacement: Arc<[PortSeat]> = Arc::from([]);
+    let next = cached_openapi(&cache, &replacement);
+    assert_eq!(first, next);
+    assert_ne!(first.as_ptr(), next.as_ptr());
+    assert_eq!(Arc::strong_count(&replacement), 1);
 }

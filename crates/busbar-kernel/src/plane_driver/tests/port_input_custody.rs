@@ -19,7 +19,10 @@ use super::{HttpHead, HttpIn, PortDriver, ServeIn};
 use crate::host_services::KernelServices;
 use crate::limits::process_admission::{AdmissionClass, ProcessAdmission};
 use crate::plane_driver::port_auth::{Credentials, Principal};
+use crate::plane_driver::port_egress::{PortUpstream, SessionFacts};
 use crate::plane_driver::port_intents::{IntentHost, Looked};
+use crate::plane_driver::port_serve::{Ran, SessionRun};
+use crate::plane_driver::port_session::SessionError;
 use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
 use crate::refusal::CoreRefusals;
 
@@ -288,6 +291,55 @@ async fn a_dropped_serve_future_releases_its_input_at_once() {
         port.entered.lock().unwrap().is_none(),
         "the plane was never entered"
     );
+}
+
+/// Hold the upstream walk's result until the gate opens. The normal session has crossed
+/// REQUEST, but the driver is still awaiting its walk and owns the original input.
+struct GatedWalk {
+    entered: tokio::sync::Semaphore,
+    release: tokio::sync::Semaphore,
+}
+
+impl PortUpstream for GatedWalk {
+    fn walk<'a>(
+        &'a self,
+        _: SessionFacts,
+        run: SessionRun<'a>,
+    ) -> BoxFut<'a, Result<Ran, SessionError>> {
+        Box::pin(async move {
+            let result = run.alone().await;
+            self.entered.add_permits(1);
+            let _permit = self.release.acquire().await.unwrap();
+            result
+        })
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_suspended_walk_releases_the_original_input() {
+    let (budget, port, driver, mut input) = custody(b"payload");
+    let walk = Arc::new(GatedWalk {
+        entered: tokio::sync::Semaphore::new(0),
+        release: tokio::sync::Semaphore::new(0),
+    });
+    input.upstream = Some(walk.clone());
+    let mut serving = Box::pin(driver.serve(input));
+    assert_eq!(budget.used(), (7, 7));
+    assert!(budget.try_enter(AdmissionClass::Data).is_err());
+    assert!(port.entered.lock().unwrap().is_none());
+
+    assert!(futures::poll!(serving.as_mut()).is_pending());
+    assert_eq!(walk.entered.available_permits(), 1);
+    assert_eq!(
+        *port.entered.lock().unwrap(),
+        Some((b"payload".to_vec(), (7, 7), true))
+    );
+    assert_eq!(budget.used(), (7, 7));
+    assert!(budget.try_enter(AdmissionClass::Data).is_err());
+
+    drop(serving);
+    assert_eq!(budget.used(), (0, 0));
+    assert!(budget.try_enter(AdmissionClass::Data).is_ok());
 }
 
 #[test]

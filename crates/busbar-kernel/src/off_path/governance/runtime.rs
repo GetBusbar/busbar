@@ -540,6 +540,7 @@ pub(crate) fn unit_checkpoint_selected_events<T>(
     Ok(events)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// `GovState::record_metering`: a legacy usage report's four integer fields as class counts
 /// (`TokenUsage::legacy_class_counts`), a zero count left off. The test and embedder entry only.
 pub(crate) fn legacy_usage_counts(
@@ -553,6 +554,7 @@ pub(crate) fn legacy_usage_counts(
         .collect()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// `door::metering_row`: the same legacy fields as whole stored counts (scale 0), a zero count left
 /// off.
 pub(crate) fn legacy_usage_whole(
@@ -968,6 +970,9 @@ pub(crate) fn group_provision_build(
     groups.insert(name.to_string(), cfg);
     let mut errors = Vec::new();
     crate::config::groups::validate_groups(&groups, &|p| member_set_known(current, p), &mut errors);
+    // A scoped unit limit or budget must be able to count on its scope's plane, here as at
+    // validation: a group change made through the admin surface is no way around the rule.
+    crate::config_validate::scoped_units::judge_groups(&groups, &current.grammar, &mut errors);
     if !errors.is_empty() {
         return Err(TxnError::Validation(format!(
             "invalid group `{name}`: {}",
@@ -1270,6 +1275,15 @@ pub(crate) async fn native_runtime_observation_totals(
         .map(|(bucket, window)| crate::plane_driver::observation_budget_id(bucket, *window))
         .collect();
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    // Hold every participating cell through the batched read and publication.
+    // Overlapping batches acquire each distinct claim once in a common order.
+    let mut ordered = ids.clone();
+    ordered.sort_unstable();
+    ordered.dedup();
+    let mut claims = Vec::with_capacity(ordered.len());
+    for id in ordered {
+        claims.push(state.observation_claims.claim_async(id.to_owned()).await);
+    }
     let totals = store
         .budgets(&ids)
         .await

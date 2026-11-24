@@ -260,15 +260,18 @@ const NUMBER_TOKEN_KEY: &str = "$serde_json::private::Number";
 /// Replace every exact-number token object in `value` by the number its lexeme reads as.
 fn lexeme_numbers(value: &mut crate::json::Value) -> Result<(), String> {
     use crate::json::{JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _};
-    let lexeme = value
+    let token = value
         .as_object()
         .filter(|members| members.len() == 1)
-        .and_then(|members| members.get(&NUMBER_TOKEN_KEY))
-        .and_then(|member| member.as_str())
-        .map(str::to_owned);
-    if let Some(lexeme) = lexeme {
-        *value = crate::json::parse_str::<crate::json::Value>(&lexeme)
-            .map_err(|_| "a settings number token holds no number".to_owned())?;
+        .and_then(|members| members.get(&NUMBER_TOKEN_KEY));
+    if let Some(token) = token {
+        let invalid = || "a settings number token holds no number".to_owned();
+        let lexeme = token.as_str().ok_or_else(invalid)?;
+        let number = crate::json::parse_str::<crate::json::Value>(lexeme).map_err(|_| invalid())?;
+        if !number.is_number() {
+            return Err(invalid());
+        }
+        *value = number;
     } else if let Some(items) = value.as_array_mut() {
         items.iter_mut().try_for_each(lexeme_numbers)?;
     } else if let Some(members) = value.as_object_mut() {
@@ -357,9 +360,8 @@ pub trait ExportAxis: Send + Sync {
         Vec::new()
     }
 
-    /// The `module:` words of the export rows this build LINKS, in the order the composition root
-    /// Judged under `read` (as [`Self::probe`]): every admitted export image of that generation, linked
-    /// or dropped in.
+    /// Module names of all export images admitted in the generation selected by `read`,
+    /// including linked and installed images.
     fn installed_modules(&self, read: Option<&(dyn core::any::Any + Send + Sync)>) -> Vec<String> {
         let _ = read;
         Vec::new()

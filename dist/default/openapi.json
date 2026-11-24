@@ -2247,7 +2247,7 @@
         "type": "object",
         "x-busbar-runtime-validation": [
           "parent existence and acyclic tree",
-          "pool and downgrade references",
+          "member set and downgrade references",
           "canonical configuration validation and current policy"
         ]
       },
@@ -2872,7 +2872,7 @@
           }
         ],
         "x-busbar-runtime-validation": [
-          "pool references must exist",
+          "member set references must exist",
           "downgrade_to must differ from pool",
           "enforcement bucket identities must be unambiguous"
         ]
@@ -3763,7 +3763,7 @@
       },
       "CreateKeyReq": {
         "additionalProperties": false,
-        "description": "`POST /keys` body (1.5.0 signed-token keys): PURE AUTH + a signed expiring token. A minted\nkey is a busbar-signed `{sub, exp, kid}` token, returned ONCE. No rpm/tpm/budget on a key - all\nenforcement flows through the bound `group`. `#[serde(deny_unknown_fields)]` so the removed\n1.4.x fields (max_budget_cents/rpm_limit/tpm_limit/budget_period) fail loudly.",
+        "description": "`POST /keys` body (1.5.0 signed-token keys): PURE AUTH + a signed expiring token. A minted\nkey is a busbar-signed `{sub, exp, kid}` token, returned ONCE. No rate/budget cap on a key: all\nenforcement flows through the bound `group`. `#[serde(deny_unknown_fields)]` so the removed\n1.4.x fields (per-key budget, rate caps, budget_period) fail loudly.",
         "patternProperties": {
           "^allowed_[a-z][a-z0-9_]*$": {
             "description": "A plane grant, `allowed_<root term>` of a loaded plane (the root term as the plane declares it, never pluralised; `/kinds` names it as a plane row's `grant_field`): the items of that plane's kinds this key reaches. `[\"*\"]` is every item, `[]` or absent none. A spelling no loaded plane declares is refused on mint.",
@@ -4483,6 +4483,35 @@
                       },
                       "subject_noun": {
                         "type": "string"
+                      },
+                      "unit_sums": {
+                        "description": "The sums it declared over its own classes, in declared order: each a unit named by `name`, counting its member `classes` together",
+                        "items": {
+                          "properties": {
+                            "classes": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "classes"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "units": {
+                        "description": "Every name a rate card, a limit and a budget accept for it: its classes that are not fee units, then its sums",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
                       }
                     },
                     "type": "object"
@@ -4946,33 +4975,19 @@
               "representation": "json-integer-token"
             }
           },
-          "tokens": {
-            "description": "Total tokens ledgered this window (all tiers).",
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
+          "unit_caps": {
+            "description": "Every count cap the bucket enforces, by its unit's name (empty when it caps none).",
+            "items": {
+              "$ref": "#/components/schemas/UnitCapView"
+            },
+            "type": "array"
           },
-          "tokens_cap": {
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-busbar-exact-number": {
-              "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
-              "integer_format": "uint64",
-              "representation": "json-integer-token"
-            }
+          "units": {
+            "description": "The bucket's count this window of each sum a plane declares, in the unit list's order,\nunder the name the plane declares it.",
+            "items": {
+              "$ref": "#/components/schemas/UnitCountView"
+            },
+            "type": "array"
           },
           "window": {
             "description": "The accounting window: `minute` | `hour` | `day` | `month` | `total`.",
@@ -4982,8 +4997,9 @@
         "required": [
           "window",
           "requests",
-          "tokens",
-          "spend_cents"
+          "units",
+          "spend_cents",
+          "unit_caps"
         ],
         "type": "object"
       },
@@ -5204,7 +5220,7 @@
         "type": "string"
       },
       "HookReportedStatus": {
-        "description": "The REPORTED settings side of `hooks/{name}/status`: what the hook says it is actually running\n(present only when the hook answered `status`).\n\nKEY NAMES only, and for a sharper reason than the desired side: the reported bag is the hook's\nECHO of the SECRET-RESOLVED settings busbar pushed it, i.e. the PLAINTEXT of every `SecretRef`,\nand this read is reachable at READ-ONLY admin scope. `null` when the hook answered `status` but\nreported no settings.",
+        "description": "The reported settings shape is retained in the schema. Native hooks do not echo running\nsettings, so this response field is null.",
         "properties": {
           "settings_keys": {
             "description": "Sorted KEY NAMES of the observed settings bag, never its values.",
@@ -5237,13 +5253,13 @@
         "type": "object"
       },
       "HookSchemaView": {
-        "description": "`GET /hooks/{name}/schema`: the hook's self-described settings JSON Schema (proxied over the\n`describe` wire message), or `null` when the hook/transport does not answer.",
+        "description": "`GET /hooks/{name}/schema` returns the settings JSON Schema from the configured hook's plugin\nregistry entry. The schema is null when no usable declaration is available.",
         "properties": {
           "name": {
             "type": "string"
           },
           "schema": {
-            "description": "The hook's settings JSON Schema verbatim (an arbitrary JSON object), or `null`."
+            "description": "The settings JSON Schema as stored in the registry, or null."
           }
         },
         "required": [
@@ -5253,7 +5269,7 @@
         "type": "object"
       },
       "HookStatusView": {
-        "description": "`GET /hooks/{name}/status`, the hook's OBSERVED state: desired vs reported settings with a\n`drift` verdict, plus the hook's self-reported metrics. `reported`/`drift` are `null` and `note`\nis present when the hook did not answer (fail-open); `metrics` is invariantly an array.",
+        "description": "`GET /hooks/{name}/status` returns the hook's desired settings metadata and recorded metrics.\nNative hooks do not echo running settings. `reported` and `drift` are null, `drift_keys` is\nempty, and `note` explains the unavailable settings.",
         "properties": {
           "as_of": {
             "format": "uint64",
@@ -5276,7 +5292,7 @@
             ]
           },
           "drift_keys": {
-            "description": "The DESIRED settings KEY NAMES the hook is not actually running: the actionable half of\n`drift`, carrying names this body already serves and no value from either bag. Invariantly an\narray (empty on the no-answer branch, where no drift is known).",
+            "description": "Always empty because running settings are unavailable.",
             "items": {
               "type": "string"
             },
@@ -5291,7 +5307,7 @@
             "type": "string"
           },
           "note": {
-            "description": "A short human note present only on the fail-open (no-answer) branch.",
+            "description": "A note explaining that native hooks do not echo running settings.",
             "type": [
               "string",
               "null"
@@ -5308,7 +5324,7 @@
             ]
           },
           "source": {
-            "description": "Always `\"live\"` (the read is a live transport query).",
+            "description": "Always `\"live\"`. The response uses current core configuration and recorded metrics.",
             "type": "string"
           }
         },
@@ -5981,7 +5997,7 @@
         "type": "object"
       },
       "KeyMeteringView": {
-        "description": "`GET /keys/{id}/usage`: the key's all-time attribution counters (a 1.5.0 key bucket accrues in\nthe `total` window; limits live on the bound group's own windows) plus the fraction of the\ntightest `requests`/`tokens` limit across the group chain remaining (`null` = no such limit).",
+        "description": "`GET /keys/{id}/usage`: the key's all-time attribution counters (a 1.5.0 key bucket accrues in\nthe `total` window; limits live on the bound group's own windows) plus the fraction of the\ntightest `requests` or unit limit across the group chain remaining (`null` = no such limit).",
         "properties": {
           "as_of": {
             "format": "uint64",
@@ -6035,20 +6051,12 @@
               "representation": "json-integer-token"
             }
           },
-          "tokens": {
-            "description": "Exact scale-6 decimal quantity, serialized as a JSON number.",
-            "type": "number",
-            "x-busbar-count-scale": 6,
-            "x-busbar-exact-number": {
-              "mantissa_bits": 128,
-              "maximum": "170141183460469231731687303715884.105727",
-              "minimum": "-170141183460469231731687303715884.105728",
-              "quantum": "0.000001",
-              "representation": "json-number-token",
-              "scale": 6,
-              "signed": true,
-              "unit": "field-defined usage units"
-            }
+          "units": {
+            "description": "The key's count of each sum a plane declares, in the unit list's order, under the name the\nplane declares it.",
+            "items": {
+              "$ref": "#/components/schemas/UnitCountView"
+            },
+            "type": "array"
           },
           "window_start": {
             "description": "Always `0` (the all-time window start).",
@@ -6070,7 +6078,7 @@
           "as_of",
           "group",
           "spend_cents",
-          "tokens",
+          "units",
           "requests",
           "rate_headroom"
         ],
@@ -8377,7 +8385,7 @@
         "type": "object"
       },
       "PluginSchemaView": {
-        "description": "`GET /plugins/{name}/schema`: the generalized, all-kinds sibling of [`HookSchemaView`].\nCarries `trust`/`source`/`schema_error` on top of\n`{name, schema}` so busbar-ui never has to infer trust state or the describe/manifest\nprecedence rule from context; the server always picks exactly one source and reports which.",
+        "description": "`GET /plugins/{file}/schema` returns a settings schema from the current registry or a named\ninstalled archive. It also reports schema errors, trust, and the source of the response.",
         "properties": {
           "archive_sha256": {
             "description": "Digest of the same complete archive bytes inspected for this schema.",
@@ -8440,7 +8448,7 @@
             ]
           },
           "source": {
-            "description": "`\"describe\"` when a currently-loaded `kind: hook` answered its live `describe` wire\nmessage; `\"statement\"` for a linked plugin; `\"manifest\"` for a dropped-in plugin\n(its signed Statement schema, or the legacy manifest fallback); \"installed_archive\" for\nan explicit archive lookup bound to the returned archive_sha256. source=linked_statement\nrequests read the startup cache and return \"statement\" here. Lets\nbusbar-ui explain \"why does this form look different from what I expected\" without\nimplementing the describe/manifest precedence rule itself.",
+            "description": "`\"statement\"` for a linked registry entry, `\"manifest\"` for a dropped-in registry entry\nor manifest inspection, and `\"installed_archive\"` for an explicit archive lookup\nbound to the returned archive_sha256. A configured hook uses its module’s registry entry.",
             "type": "string"
           },
           "trust": {
@@ -8579,7 +8587,7 @@
             ]
           },
           "schema_url": {
-            "description": "Relative schema URL under the admin origin. Artifact URLs include source=installed_archive\nand expected_archive_sha256 to inspect the exact disk bytes, not an older loaded generation.\nA malformed legacy schema keeps a URL and reports schema_error. Absent when no schema\nis published, or the archive cannot be read within the admission cap (an unavailable error).\nLinked rows use their registered name and do not need a backing file. Cached linked\nplane/transport URLs specify source=linked_statement to avoid archive/name shadowing.",
+            "description": "Relative schema URL under the admin origin. Artifact URLs include source=installed_archive\nand expected_archive_sha256 to inspect the exact disk bytes, not an older loaded generation.\nA malformed legacy schema keeps a URL and reports schema_error. Absent when no schema\nis published, or the archive cannot be read within the admission cap (an unavailable error).\nLinked rows use their registered name in the current registry and need no backing file.",
             "type": [
               "string",
               "null"
@@ -8931,7 +8939,7 @@
             "type": "string"
           },
           "rates": {
-            "description": "Each lane's rates, including any inherited legacy cache-write rate. An omitted class is\nunpriced.",
+            "description": "Every class the lane prices, under its name. A class the lane does not list is unpriced.",
             "items": {
               "$ref": "#/components/schemas/RateHistoryRate"
             },
@@ -9086,7 +9094,7 @@
             "type": "string"
           },
           "micro_per_unit": {
-            "description": "The stored or inherited rate, in micro-units of the cost unit per unit of the class, as\nexact decimal text.",
+            "description": "The rate as stored, in micro-units of the cost unit per unit of the class, as exact\ndecimal text: it reads back to the stored figure exactly.",
             "type": "string"
           },
           "nanos_per_unit": {
@@ -9945,6 +9953,60 @@
         ],
         "type": "object"
       },
+      "UnitCapView": {
+        "description": "One count cap of a bucket in a usage view: the unit it caps and the cap per window.",
+        "properties": {
+          "cap": {
+            "description": "The cap per window, in whole units.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer",
+            "x-busbar-exact-number": {
+              "client": "lossless-number-token-v1; preserve raw token before binary64 conversion",
+              "integer_format": "uint64",
+              "representation": "json-integer-token"
+            }
+          },
+          "unit": {
+            "description": "The capped unit's name, as the limit names it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "unit",
+          "cap"
+        ],
+        "type": "object"
+      },
+      "UnitCountView": {
+        "description": "One unit's count in a usage view: the unit's name as its plane declares it and its exact\ncount.",
+        "properties": {
+          "count": {
+            "description": "The unit's count, an exact scale-6 decimal quantity.",
+            "type": "number",
+            "x-busbar-count-scale": 6,
+            "x-busbar-exact-number": {
+              "mantissa_bits": 128,
+              "maximum": "170141183460469231731687303715884.105727",
+              "minimum": "-170141183460469231731687303715884.105728",
+              "quantum": "0.000001",
+              "representation": "json-number-token",
+              "scale": 6,
+              "signed": true,
+              "unit": "field-defined usage units"
+            }
+          },
+          "unit": {
+            "description": "The unit's name, as the plane that ledgers it declares it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "unit",
+          "count"
+        ],
+        "type": "object"
+      },
       "UnitDelegate": {
         "description": "The delegated token a unit was admitted on, as its record sealed it: the token is never kept,\nonly its claims. Its scopes are bound by `scope_digest`, the `sc_digest` of the token's\n`credential.delegate` mint row.",
         "properties": {
@@ -10458,7 +10520,7 @@
       },
       "UpdateKeyReq": {
         "additionalProperties": false,
-        "description": "Partial update to an existing key. Keys are PURE AUTH (1.5.0), so the mutable surface is\nauth-shaped only. Every field is optional; only the present ones change. The credential and name are\nimmutable here (rotate/recreate for those); grants, labels and expiry are replaced in place.\n\n`group` is THREE-STATE via serde double-option (`Option<Option<String>>`):\n- absent (`#[serde(default)]` -> outer `None`): leave the binding unchanged.\n- JSON `null` (`Some(None)`): UNBIND to no group (authed + unlimited).\n- a value (`Some(Some(name))`): REBIND to that group (must exist; mint-parity check).\n\nA single `Option<T>` could not tell absent from present-null, so a binding could never be\ncleared once set. `enabled` is a plain `Option<bool>` (a bool has no clear state). The 1.4.x\ncap fields (`rpm_limit`/`tpm_limit`/`max_budget_cents`) are GONE: limits live on the group.",
+        "description": "Partial update to an existing key. Keys are PURE AUTH (1.5.0), so the mutable surface is\nauth-shaped only. Every field is optional; only the present ones change. The credential and name are\nimmutable here (rotate/recreate for those); grants, labels and expiry are replaced in place.\n\n`group` is THREE-STATE via serde double-option (`Option<Option<String>>`):\n- absent (`#[serde(default)]` -> outer `None`): leave the binding unchanged.\n- JSON `null` (`Some(None)`): UNBIND to no group (authed + unlimited).\n- a value (`Some(Some(name))`): REBIND to that group (must exist; mint-parity check).\n\nA single `Option<T>` could not tell absent from present-null, so a binding could never be\ncleared once set. `enabled` is a plain `Option<bool>` (a bool has no clear state). The 1.4.x\nper-key budget and rate cap fields are GONE: limits live on the group.",
         "properties": {
           "allowed_pools": {
             "default": null,
@@ -11036,6 +11098,13 @@
           "type": "object"
         },
         "noun": "amend_rate_history"
+      },
+      "audit.backpressure": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "audit"
       },
       "auth.admin_chain_put": {
         "data_schema": {
@@ -29628,7 +29697,7 @@
                 }
               }
             },
-            "description": "`{name, schema}` (`schema` null when the hook doesn't answer describe)",
+            "description": "`{name, schema}` with a null schema when the registry has no usable declaration.",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -29996,7 +30065,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "The hook's self-described settings JSON Schema (describe proxy)",
+        "summary": "Settings JSON Schema from the configured hook's plugin registry entry",
         "x-busbar-required-scope": "read-only",
         "x-busbar-verb": "get_hooks_name_schema"
       }
@@ -30594,7 +30663,7 @@
                 }
               }
             },
-            "description": "`{name, desired, reported, drift, metrics, as_of, source}`",
+            "description": "`{name, desired, reported, drift, drift_keys, metrics, as_of, source, note}`. reported and drift are null. drift_keys is empty.",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -30962,7 +31031,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "The hook's OBSERVED state, live-queried: running settings + version (vs busbar's desired copy, with a drift verdict) and self-reported metrics. reported=null when the hook doesn't answer (fail-open)",
+        "summary": "The hook's desired settings metadata and recorded metrics. Running settings and drift are unavailable.",
         "x-busbar-required-scope": "read-only",
         "x-busbar-verb": "get_hooks_name_status"
       }
@@ -34525,7 +34594,7 @@
                 }
               }
             },
-            "description": "Budget-window counters + `rate_headroom` (fraction of the tightest RPM/TPM cap left; null = uncapped)",
+            "description": "Budget-window counters + `rate_headroom` (fraction of the tightest rate cap left; null = uncapped)",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -35248,6 +35317,14 @@
         "operationId": "GetKindsKindInstances",
         "parameters": [
           {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "Opaque continuation cursor from `next_cursor`.",
             "in": "query",
             "name": "cursor",
@@ -35571,6 +35648,24 @@
       "get": {
         "description": "Exactly the list-row members and `config` (under the secret rule: a secret position is `{set, secret_ref}`), `config_schema` (the image's schema, with `x-sensitive` beside `x-busbar-secret`), `state` and `state_schema` (the instance's own answer; core writes nothing into them), `runtime` (what core holds about a plugin instance; null for a core instance), `health`, `links`, `views` and `actions`. A plane instance also carries `provider_protocols`: the words a provider entry's `protocol` names that plane by, as its image states them. When that image declares a schema for its keys in a provider entry, the instance serves it in `provider_schema`.",
         "operationId": "GetKindsKindInstancesId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -35833,9 +35928,33 @@
     },
     "/api/v1/admin/kinds/{kind}/instances/{id}/views/{view}": {
       "get": {
-        "description": "`{fields, rows, next_cursor, as_of}`: each row a positional array in `fields` order, each cell in its type's one wire encoding. `filter=<field>:<value>` (repeatable) is an exact match on a dimension or id field. Times are in milliseconds, steps in seconds.",
+        "description": "`{fields, rows, next_cursor, as_of}`: each row a positional array in `fields` order, each cell in its type's one wire encoding. `filter=<field>:<value>` (repeatable) is an exact match on a dimension or id field. Times are in milliseconds, steps in seconds. The cursor is valid while the ordered filtered rows and fields are unchanged. On 410, restart without a cursor.",
         "operationId": "GetKindsKindInstancesIdViewsView",
         "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "view",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "description": "Window start, Unix milliseconds.",
             "in": "query",
@@ -36036,6 +36155,52 @@
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              },
+              "X-Client-Request-Id": {
+                "description": "The client's own X-Request-Id, echoed when it was 1 to 128 of [A-Za-z0-9._:-] (kept on the request's audit rows as client_request_id); absent otherwise.",
+                "schema": {
+                  "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+                  "type": "string"
+                }
+              },
+              "X-Request-Id": {
+                "description": "The request id the engine minted for this request; equals request_id in an error body and on the request's audit rows. A client X-Request-Id never replaces it.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "traceparent": {
+                "description": "W3C Trace Context: present when the request carried a valid traceparent; the same trace id and flags, naming the admin span.",
+                "schema": {
+                  "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`cursor_expired`: the view snapshot changed or the cursor uses the former format; restart the view.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Administrative responses, including credential issuance and replay, must not be stored.",
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "description": "Delay in seconds when supplied by the listener's rate/backpressure refusal; absence makes no retry promise.",
+                "schema": {
+                  "minimum": 0,
+                  "type": "integer"
                 }
               },
               "X-Client-Request-Id": {
@@ -42770,7 +42935,7 @@
             }
           },
           {
-            "description": "Read a named disk archive, or a linked plane/transport declaration cached during startup. Without source, resolve the current registry then the linked declaration cache.",
+            "description": "Use installed_archive to read a named disk archive. Omit source for a current-registry lookup. The linked_statement selector returns 404.",
             "in": "query",
             "name": "source",
             "required": false,
@@ -42783,7 +42948,7 @@
             }
           },
           {
-            "description": "Optional complete archive digest fence; requires source=installed_archive. Changed or missing archive returns409; never falls back to an old loaded schema.",
+            "description": "Optional complete archive digest fence. Requires source=installed_archive. Changed or missing guarded archives return 409.",
             "in": "query",
             "name": "expected_archive_sha256",
             "required": false,
@@ -42802,7 +42967,7 @@
                 }
               }
             },
-            "description": "`{name, schema, schema_error, trust, source}`: `schema` null (with `schema_error` null) when the manifest carries none; a manifest that SET `settings_schema` but failed to parse instead reports `schema_error` (never collapsed into the same null as \"no schema\"). `trust` is `trusted|unverified|rejected` (the catalog vocabulary). `source` is `describe` (a loaded hook answered live) or `statement` (linked plugin) or `manifest` (signed Statement or legacy manifest field)",
+            "description": "Plugin settings schema and source metadata. trust is a PluginTrustView object. schema and schema_error are null when no schema is declared. Malformed legacy schema text sets schema_error.",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -43209,7 +43374,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "The plugin settings JSON Schema for every kind. source=installed_archive reads the named disk artifact, optionally fenced by expected_archive_sha256; it never substitutes a loaded generation. source=linked_statement reads a linked plane/transport declaration cached during startup. Without source, resolve the loaded module by name or alias, then the linked declaration cache. Canonical Statement first, legacy manifest field only when the Statement carries no schema. Dropped plugins are read from the signed manifest without opening the library; linked plugins publish their Statement. `hook` plugins keep the live describe-proxy behavior when describe answers (source: describe); a loaded hook whose describe answers null falls back server-side to the manifest baseline (source: manifest)",
+        "summary": "Read the settings JSON Schema for a module or configured hook from the current registry. An installed_archive lookup reads the named disk artifact and accepts an optional expected_archive_sha256 fence. The linked_statement selector returns 404.",
         "x-busbar-required-scope": "read-only",
         "x-busbar-verb": "get_plugins_file_schema"
       }
@@ -50288,7 +50453,7 @@
           "type": "object",
           "x-busbar-runtime-validation": [
             "parent existence and acyclic tree",
-            "pool and downgrade references",
+            "member set and downgrade references",
             "canonical configuration validation and current policy"
           ]
         },
@@ -51019,7 +51184,7 @@
             }
           ],
           "x-busbar-runtime-validation": [
-            "pool references must exist",
+            "member set references must exist",
             "downgrade_to must differ from pool",
             "enforcement bucket identities must be unambiguous"
           ]

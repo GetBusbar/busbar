@@ -343,7 +343,7 @@ pub(crate) type Handles<V> = std::sync::LazyLock<RwLock<LabelMap<V>>>;
 // keep the recorder handle each label set registered: a hit borrows the caller's labels and
 // allocates nothing; the first sight of a label set registers it once, in the cold module. Only
 // counters are kept: the recorder never deletes a counter, so a kept handle stays live (an idle
-// gauge is deleted, so the member set-depth gauge keeps its interned label value instead).
+// gauge is deleted, so the member set-depth gauge keeps its retained recorder key instead).
 
 /// `busbar_breaker_trips_total`: member set → lane → handle.
 pub(crate) static UNBANKED_BREAKER_TRIPS: Handles<LabelMap<metrics::Counter>> =
@@ -363,8 +363,8 @@ pub(crate) static UNBANKED_TRANSLATIONS: Handles<LabelMap<metrics::Counter>> =
 /// `busbar_unit_refusals_total`: instance -> reason -> handle.
 pub(crate) static UNBANKED_UNIT_REFUSALS: Handles<LabelMap<metrics::Counter>> =
     std::sync::LazyLock::new(RwLock::default);
-/// The member-set queue-depth gauge (`crate::snapshot::MEMBER_SET_QUEUED`): member set -> handle.
-pub(crate) static UNBANKED_MEMBER_SET_QUEUED: Handles<metrics::Gauge> =
+/// Member set -> recorder key. The recorder may evict the gauge associated with this key.
+pub(crate) static UNBANKED_MEMBER_SET_QUEUED: Handles<metrics::Key> =
     std::sync::LazyLock::new(RwLock::default);
 
 /// Whether `plane`'s unbanked series are kept in the handle caches below. The caches key a series
@@ -412,16 +412,19 @@ pub fn failover_on(plane: &str, member_set_label: &str, reason: &'static str) {
 }
 
 pub fn member_set_queued_on(plane: &str, member_set_label: &str, depth: i64) {
-    if keeps(plane) {
-        let held = UNBANKED_MEMBER_SET_QUEUED
+    let cached = if keeps(plane) {
+        UNBANKED_MEMBER_SET_QUEUED
             .read()
-            .unwrap_or_else(|p| p.into_inner());
-        if let Some(gauge) = held.get(member_set_label) {
-            gauge.set(depth as f64);
-            return;
-        }
-    }
-    crate::cold::host::telemetry_member_set_queued_first(plane, member_set_label, depth);
+            .unwrap_or_else(|p| p.into_inner())
+            .get(member_set_label)
+            .cloned()
+    } else {
+        None
+    };
+    let key = cached.unwrap_or_else(|| {
+        crate::cold::host::telemetry_member_set_queued_key(plane, member_set_label)
+    });
+    crate::cold::host::set_member_set_queued(&key, depth);
 }
 
 pub fn translation(from: &str, to: &str) {

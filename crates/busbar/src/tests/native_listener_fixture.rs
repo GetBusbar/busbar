@@ -81,8 +81,6 @@ impl Deployment {
 /// [`NativeFixture::spawn`] serves the same listener on a fresh local socket.
 pub(crate) struct NativeFixture {
     native: Arc<root::listener_native::NativeListener>,
-    alpn: Vec<Box<str>>,
-    resolver: Arc<busbar_kernel::config::secret::SecretResolver>,
     /// The node the listener posts every unit to, bound to [`NativeFixture::book`].
     pub(crate) node: Arc<root::plane_node::Node>,
     /// The money book the application Store bound before activation: its durability (journal,
@@ -97,6 +95,8 @@ pub(crate) struct NativeFixture {
     pub(crate) rate_card: Option<std::collections::BTreeMap<String, config::RateEntryCfg>>,
     /// The llm plane's resolved per-request fee: exactly the test's [`RateCard::per_request_fee`].
     pub(crate) per_request_fee: i64,
+    /// The boot's one request admission (`limits.max_inbound_concurrent`): its places and bytes.
+    pub(crate) admission: Arc<ProcessAdmission>,
 }
 
 impl NativeFixture {
@@ -112,9 +112,7 @@ impl NativeFixture {
             listener,
             Arc::clone(&self.native),
             Arc::clone(&self.node),
-            self.alpn.clone(),
             None,
-            Arc::clone(&self.resolver),
             "test".into(),
             shutdown,
             None,
@@ -583,7 +581,6 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
             .expect("the build assigns the data listener a transport")
             .port,
     );
-    let resolver = Arc::clone(&app.secret_resolver);
     let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(app)));
     let native_listener = Arc::new(
         root::listener_native::NativeListener::new(
@@ -591,7 +588,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
             "listen".into(),
             Arc::clone(&port),
             root::listener_native::NativeAdmission {
-                budget,
+                budget: Arc::clone(&budget),
                 class: AdmissionClass::Data,
             },
             Arc::new(root::serve::native_slot),
@@ -645,10 +642,6 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     served.spawn_ticks();
     exercise(NativeFixture {
         native: native_listener,
-        alpn: port
-            .alpn(busbar_plugin_abi::transport::ROLE_SERVER)
-            .to_vec(),
-        resolver,
         node,
         book,
         app: handle,
@@ -658,6 +651,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
             .plane_fees
             .get(LLM_INSTANCE)
             .map_or(0, |fees| fees.per_request),
+        admission: budget,
     })
     .await;
     tracing::info!("native listener fixture: the exercise returned; tearing the deployment down");
@@ -892,7 +886,7 @@ pub(crate) fn the_rest_free(
     let entry = units
         .as_object_mut()
         .expect("a card entry's units are a mapping");
-    for class in llm.open_classes() {
+    for class in llm.priced_classes() {
         if !entry.contains_key(&class) {
             entry.insert(&class, busbar_contract::json::json!(0));
         }
@@ -1154,7 +1148,11 @@ pub(crate) async fn charged(
         )
         .await
         .expect("the key's bucket reads");
-    (usage.requests, usage.tokens, usage.spend_cents)
+    (
+        usage.requests,
+        usage.unit_count("tokens"),
+        usage.spend_cents,
+    )
 }
 
 /// The chat answer the scripted upstream gives every call.

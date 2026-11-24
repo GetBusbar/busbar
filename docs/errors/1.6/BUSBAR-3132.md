@@ -30,7 +30,7 @@ providers:
 Busbar reports:
 
 ```text
-BUSBAR-3132: provider 'remote' base_url must use a secure connection for a public host; plaintext is permitted only for a private/loopback local-model upstream. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3132
+BUSBAR-3132: provider 'remote' base_url must use a secure connection for a public host; plaintext is permitted only for a private/loopback local upstream. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3132
 ```
 
 ---

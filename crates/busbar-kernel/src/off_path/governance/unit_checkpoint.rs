@@ -32,6 +32,7 @@ impl GovState {
             .iter()
             .map(|snapshot| (snapshot.id, snapshot.revision))
             .collect();
+        let mut lookup = sink.audit_lookup(&recovered);
         for snapshot in &mut recovered {
             snapshot.validate()?;
             if let Some(partitions) = &mut snapshot.partitions {
@@ -53,7 +54,7 @@ impl GovState {
                 snapshot.validate()?;
             }
             self.validate_selected_terminal(snapshot)?;
-            sink.recover_audit(snapshot).await?;
+            sink.recover_with_lookup(snapshot, &mut lookup).await?;
         }
         Ok((recovered, persisted_versions))
     }
@@ -130,7 +131,13 @@ impl GovState {
         if !intents.is_empty() {
             let events: Vec<RecoveryEvent> =
                 intents.iter().map(|(_, event)| event.clone()).collect();
-            let results = self.keep_recovery_events(&events).await;
+            // K4A: only a terminal this process sealed was first sent here; one replayed from the
+            // Store keeps its unknown landing.
+            let sent_here: Vec<bool> = intents
+                .iter()
+                .map(|(at, _)| items[*at].sealed_here)
+                .collect();
+            let results = self.keep_recovery_events(&events, &sent_here).await;
             for ((at, _), result) in intents.iter().zip(results) {
                 if let Err(why) = result {
                     items[*at].failed.get_or_insert(why);

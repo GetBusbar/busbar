@@ -137,13 +137,6 @@ fn selected_matches(
         .selected_identity
         .as_ref()
         .ok_or_else(|| error("selected checkpoint lacks original audit identity"))?;
-    let labels: Vec<_> = audit
-        .unit
-        .records
-        .labels
-        .iter()
-        .map(|(key, value)| (key.to_string(), value.clone()))
-        .collect();
     if audit.node != identity.node
         || audit.unit.boot_nonce != identity.boot_nonce
         || audit.what.unit_key.get() != snapshot.unit
@@ -151,7 +144,16 @@ fn selected_matches(
         || audit.wall != facts.wall
         || audit.mono != facts.mono
         || audit.unit.records.user != identity.user
-        || labels != identity.labels
+        || !audit
+            .unit
+            .records
+            .labels
+            .iter()
+            .map(|(key, value)| (key.as_ref(), value.as_str()))
+            .eq(identity
+                .labels
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())))
         || audit.unit.billing.as_ref() != Some(&expected)
         || !audit.usage.lines.is_empty()
         || audit.usage.fee_count != expected.fee_count()
@@ -212,6 +214,7 @@ pub(super) async fn recover(
     book: &Arc<Mutex<Durability>>,
     evidence: &UnitCheckpointEvidence,
     snapshot: &UnitCheckpoint,
+    mut lookup: Option<&mut busbar_kernel::governance::unit_checkpoint_store::AuditLookup>,
 ) -> RecordStoreResult<()> {
     let Some(encoded) = &snapshot.audit else {
         return Err(error(
@@ -225,7 +228,7 @@ pub(super) async fn recover(
         ));
     }
     if let Some((_node_seq, audit)) = evidence
-        .find_audit(snapshot.unit, facts.incarnation)
+        .lookup_audit(snapshot.unit, facts.incarnation, lookup.as_deref_mut())
         .await?
     {
         selected_matches(snapshot, &facts, &audit)?;
@@ -245,7 +248,9 @@ pub(super) async fn recover(
         {
             return Err(error("pending recovered audit identity differs"));
         }
-        let node_seq = evidence.append_audit(pending.clone()).await?;
+        let node_seq = evidence
+            .append_audit_in_batch(pending.clone(), lookup)
+            .await?;
         publish(book, pending, node_seq);
         return Ok(());
     }
@@ -418,7 +423,9 @@ pub(super) async fn recover(
         book.record.advance(&linked);
         linked.into_record()
     };
-    let node_seq = evidence.append_audit(record.clone()).await?;
+    let node_seq = evidence
+        .append_audit_in_batch(record.clone(), lookup)
+        .await?;
     publish(book, record, node_seq);
     Ok(())
 }

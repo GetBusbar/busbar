@@ -306,6 +306,26 @@ pub fn load_suites(dir: &Path) -> Result<Suites, String> {
     yaml(&text).map_err(|e| format!("{}: {e}", p.display()))
 }
 
+/// All paths written by the scenario stay below the tool-created work directory.
+pub fn validate_work_paths(s: &Scenario) -> Result<(), String> {
+    let mut name = Path::new(&s.name).components();
+    if !matches!(name.next(), Some(std::path::Component::Normal(_))) || name.next().is_some() {
+        return Err("scenario name must be one ordinary directory name".into());
+    }
+    for rel in s.files.keys() {
+        if rel.is_empty()
+            || !Path::new(rel)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(format!(
+                "scenario file must be relative and stay inside its work directory: {rel:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn load(dir: &Path, name: &str) -> Result<Scenario, String> {
     let p = if name.ends_with(".yaml") {
         PathBuf::from(name)
@@ -314,6 +334,7 @@ pub fn load(dir: &Path, name: &str) -> Result<Scenario, String> {
     };
     let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     let s: Scenario = yaml(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    validate_work_paths(&s).map_err(|e| format!("{}: {e}", p.display()))?;
     // Every request path is checked here, before anything boots (placeholders survive the check;
     // `to_req` checks the filled path again).
     for c in &s.cases {
@@ -329,18 +350,21 @@ pub fn load(dir: &Path, name: &str) -> Result<Scenario, String> {
     Ok(s)
 }
 
-pub fn all_names(dir: &Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let n = e.file_name().to_string_lossy().into_owned();
-            (n.ends_with(".yaml") && n != "suites.yaml").then(|| n.trim_end_matches(".yaml").into())
-        })
-        .collect();
-    v.sort();
-    v
+pub fn all_names(dir: &Path) -> Result<Vec<String>, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| format!("{}: non-Unicode scenario file name", dir.display()))?;
+        if name.ends_with(".yaml") && name != "suites.yaml" {
+            names.push(name.trim_end_matches(".yaml").into());
+        }
+    }
+    names.sort();
+    Ok(names)
 }
 
 /// Replace every `{K}` for the keys of `vars`.
@@ -496,7 +520,7 @@ mod tests {
     #[test]
     fn every_scenario_file_parses_and_every_suite_names_real_scenarios() {
         let dir = scenarios_dir();
-        let names = all_names(&dir);
+        let names = all_names(&dir).unwrap();
         assert!(!names.is_empty());
         for n in &names {
             let s = load(&dir, n).unwrap_or_else(|e| panic!("{e}"));
@@ -690,7 +714,7 @@ mod tests {
     #[test]
     fn every_configured_model_is_exercised_when_a_scenario_drives_models() {
         let dir = scenarios_dir();
-        for n in &all_names(&dir) {
+        for n in &all_names(&dir).unwrap() {
             let s = load(&dir, n).unwrap_or_else(|e| panic!("{e}"));
             if !s.matrix.is_empty() {
                 continue;
@@ -754,7 +778,7 @@ mod tests {
     #[test]
     fn every_admin_noun_a_scenario_description_names_is_driven() {
         let dir = scenarios_dir();
-        for n in &all_names(&dir) {
+        for n in &all_names(&dir).unwrap() {
             let s = load(&dir, n).unwrap_or_else(|e| panic!("{e}"));
             if s.group != "admin" {
                 continue;
@@ -787,7 +811,7 @@ mod tests {
             ("keys", Listener::Admin, "GET", "/api/v1/admin/keys", false),
             ("stats", Listener::Data, "GET", "/stats", true),
         ];
-        for n in &all_names(&dir) {
+        for n in &all_names(&dir).unwrap() {
             let s = load(&dir, n).unwrap_or_else(|e| panic!("{e}"));
             if s.group != "admin" {
                 continue;
@@ -845,5 +869,23 @@ mod tests {
         let cases = expand_matrix(&m).unwrap();
         assert_eq!(cases.len(), 8);
         assert!(cases.iter().any(|c| c.name == "gemini>bedrock stream c=32"));
+    }
+    #[test]
+    fn work_paths_are_checked_without_touching_the_filesystem() {
+        let mut scenario: Scenario = yaml("name: ordinary\ngroup: fixture\nconfig: ''\n").unwrap();
+        scenario
+            .files
+            .insert("nested/config.json".into(), "{}".into());
+        assert!(validate_work_paths(&scenario).is_ok());
+        for name in ["", ".", "..", "../ordinary", "/ordinary", "nested/ordinary"] {
+            scenario.name = name.into();
+            assert!(validate_work_paths(&scenario).is_err(), "{name:?}");
+        }
+        scenario.name = "ordinary".into();
+        for file in ["", "../config", "/config", "nested/../../config"] {
+            scenario.files.clear();
+            scenario.files.insert(file.into(), "{}".into());
+            assert!(validate_work_paths(&scenario).is_err(), "{file:?}");
+        }
     }
 }

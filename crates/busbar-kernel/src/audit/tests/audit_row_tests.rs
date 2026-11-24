@@ -209,6 +209,12 @@ fn entry_serializes_new_fields_and_reads_old_json() {
     assert!(text.contains(r#""sections_changed":["models"]"#), "{text}");
     assert!(text.contains(r#""severity":"warning""#), "{text}");
     assert!(text.contains(r#""data":{"a":1,"b":2}"#), "{text}");
+    let decoded: AuditEntry = sonic_rs::from_str(&text).unwrap();
+    assert_eq!(decoded.config_generation, entry.config_generation);
+    assert_eq!(decoded.sections_changed, entry.sections_changed);
+    assert_eq!(decoded.severity, entry.severity);
+    assert_eq!(decoded.data, entry.data);
+
     let old = r#"{"seq":1,"ts":2,"action":"a.b","resource":"r","outcome":"applied","principal":"p","prev_hash":"","hash":"h"}"#;
     let read: AuditEntry = sonic_rs::from_str(old).unwrap();
     assert_eq!(read.severity, "info");
@@ -438,6 +444,13 @@ async fn audit_sees_other_node_change_and_asc_restart_safe() {
     let store = crate::real_store::core().await;
     let a = native_over(store.clone()).await;
     let b = native_over(store.clone()).await;
+    assert!(
+        matches!(
+            b.log.list_after_store(&AuditQuery::default()).await,
+            Err(AuditReadError::Unavailable)
+        ),
+        "an attached history still restoring cannot establish retention"
+    );
     a.restore().await.unwrap();
     b.restore().await.unwrap();
     a.emit(ADMIN_LOG, row_suffix(100, &full_row())).await;
@@ -516,6 +529,8 @@ const fn within(file: &'static str, at: &'static str, take: Take) -> Emitter {
 const EMITTERS: &[Emitter] = &[
     every("record_by(", Take::Arg(0)),
     every("emit_admin_hostless_now(", Take::Arg(0)),
+    every("emit_unit_row_now(", Take::Arg(0)),
+    every("UnitAuditRow::new(", Take::Arg(0)),
     every("try_emit_admin_hostless_now(", Take::Arg(0)),
     every("emit_admin_hostless(", Take::Arg(1)),
     every("emit_admin_hostless_from(", Take::Arg(1)),
@@ -632,11 +647,6 @@ const DYNAMIC: &[Dynamic] = &[
         feeds: &[
             within(
                 "busbar-kernel/src/plane_driver/port_money.rs",
-                "self.audit.record(",
-                Take::Arg(0),
-            ),
-            within(
-                "busbar-kernel/src/plane_driver/port_money.rs",
                 "sink.record(",
                 Take::Arg(0),
             ),
@@ -652,13 +662,9 @@ const DYNAMIC: &[Dynamic] = &[
     Dynamic {
         file: "busbar-kernel/src/plane_driver/money.rs",
         expr: "action",
-        feeds: &[within(
-            "busbar-kernel/src/plane_driver/money.rs",
-            "post.audit(",
-            Take::Arg(0),
-        )],
+        feeds: &[],
         listed: &[],
-        why: "EndPost::audit, a unit's audit row through the root's post",
+        why: "EndPost::audit, a unit's audit row through the root's post (its unit rows go through UnitAuditRow::new)",
     },
     Dynamic {
         file: "busbar-kernel/src/plane_driver/port_money.rs",

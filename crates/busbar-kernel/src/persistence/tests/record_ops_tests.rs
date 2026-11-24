@@ -481,3 +481,27 @@ async fn r11_the_class_d_label_keeps_derived_receipts_out_of_every_generation() 
         .any(|at| at.namespace == receipts_namespace(gen8).0));
     assert!(state.rows.contains_key(&receipt_address(&derived)));
 }
+
+#[tokio::test]
+async fn cancelled_initial_and_retry_sweeps_keep_the_same_generation() {
+    let backend = Arc::new(test_backend::Backend::default());
+    let core = test_backend::attach(backend.clone()).await;
+    let old = core.record_generations().0.unwrap();
+    core.seed_record_ops(GEN_OPS);
+    core.maintain_record_ops().await.unwrap();
+    let _new = core.record_op().await.unwrap();
+    assert_ne!(core.record_generations().0, Some(old));
+    backend.hang.store(true, Ordering::SeqCst);
+    assert!(core.maintain_record_ops().now_or_never().is_none());
+    let original = backend.state.lock().unwrap().sent.last().unwrap().clone();
+    assert!(core.maintain_record_ops().now_or_never().is_none());
+    backend.hang.store(false, Ordering::SeqCst);
+    let pass = core.maintain_record_ops().await.unwrap();
+    assert_eq!(pass.swept, 1);
+    let state = backend.state.lock().unwrap();
+    assert!(!state.rows.contains_key(&owner_address(old).unwrap()));
+    assert_eq!(
+        state.sent.last().unwrap().fingerprint(),
+        original.fingerprint()
+    );
+}

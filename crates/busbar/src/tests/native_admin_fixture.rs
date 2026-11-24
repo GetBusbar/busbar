@@ -874,6 +874,11 @@ pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App
     } else {
         (None, Some(limits))
     };
+    busbar_kernel::config::readback::ConfiguredView::capture_documents(
+        &mut app,
+        &resolution.deploy,
+        &resolution.defs,
+    );
     for edit in edits {
         edit(&mut app);
     }
@@ -1115,7 +1120,6 @@ impl Prepared {
             Arc::clone(&services),
         )
         .expect("retain the native generation's owners on the App");
-        let resolver = Arc::clone(&app.secret_resolver);
         let (admin_trust_decide, admin_trust_read) = crate::root::serve::admin_trust(&services);
         let handle = Arc::new(
             busbar_kernel::state::AppHandle::new(Arc::new(app)).with_trust(admin_trust_read),
@@ -1265,12 +1269,7 @@ impl Prepared {
                 listener,
                 listener_native,
                 Arc::clone(&node),
-                supplier
-                    .port
-                    .alpn(busbar_plugin_abi::transport::ROLE_SERVER)
-                    .to_vec(),
                 None,
-                Arc::clone(&resolver),
                 addr.to_string(),
                 crate::recv_shutdown(shutdown.subscribe()),
                 None,

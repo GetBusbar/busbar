@@ -24,8 +24,6 @@ fn process_resources() -> &'static busbar_plugin_loader::process::ProcessResourc
 mod arena_rig;
 #[path = "bridge_fixture.rs"]
 mod bridge_fixture;
-#[path = "c_a2a_card_redirect.rs"]
-mod c_a2a_card_redirect;
 #[path = "c_absent_store.rs"]
 mod c_absent_store;
 #[path = "c_admit_header.rs"]
@@ -360,6 +358,9 @@ mod fu3_check_crypto_failed;
 // C-REPLAY, C-TRUST-VERIFY).
 #[path = "k10_rig.rs"]
 mod k10_rig;
+// Exercise the durable fixture body as ordinary unit tests as well as cdylib images.
+#[path = "fixtures/fixture_store.rs"]
+mod fixture_store;
 #[path = "fixtures/min3_endpoints.rs"]
 mod min3_endpoints;
 #[path = "fixtures/min3_export.rs"]

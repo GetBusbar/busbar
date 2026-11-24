@@ -42,7 +42,6 @@ fn cost(rate: u64) -> Arc<CostBasis> {
                     busbar_kernel_ledger::cost::UnitRate::from_whole_micros(rate).unwrap(),
                 ),
             ]),
-            ..Default::default()
         },
     )]);
     let groups = BTreeMap::from([(
@@ -90,13 +89,16 @@ fn policy() -> ObservationPolicy {
 }
 
 struct Fixture {
+    gov: Arc<GovState>,
+    backend: Arc<Backend>,
     custody: ObsCustody,
     money: Arc<PlaneMoney>,
     registration: Registration,
 }
 
 async fn fixture() -> Fixture {
-    let core = Arc::new(attach(Arc::new(Backend::default())).await);
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
     let gov = Arc::new(GovState::new_with_core(core, None, None).await.unwrap());
     let money = Arc::new(PlaneMoney::new(gov.clone(), Arc::new(Post)));
     let key = Arc::new(VirtualKey {
@@ -135,6 +137,8 @@ async fn fixture() -> Fixture {
         )
         .unwrap();
     Fixture {
+        gov,
+        backend,
         custody,
         money,
         registration,
@@ -541,6 +545,8 @@ async fn ending_the_request_releases_the_unit_and_a_policy_naming_another_instan
     let who = who();
     let owner = subject_identity("owner");
     let Fixture {
+        gov: _,
+        backend: _,
         custody,
         money,
         registration,
@@ -566,4 +572,200 @@ async fn ending_the_request_releases_the_unit_and_a_policy_naming_another_instan
             },
         )
         .is_err());
+}
+
+#[tokio::test]
+async fn definitive_scope_refusal_releases_the_create_claim() {
+    let f = fixture().await;
+    let mut excessive = policy();
+    excessive.reserve_nanos = 10_000_001;
+    assert!(f
+        .money
+        .issue_observation_scope(UnitKey::new(1), &excessive)
+        .await
+        .is_err());
+    assert!(f
+        .money
+        .issue_observation_scope(UnitKey::new(1), &policy())
+        .await
+        .is_ok());
+}
+
+#[tokio::test]
+async fn committed_scope_survives_a_failed_attachment_read() {
+    use std::sync::atomic::Ordering;
+    let f = fixture().await;
+    f.backend
+        .fail_read_after_apply
+        .store(true, Ordering::SeqCst);
+    let who = who();
+    let owner = subject_identity("owner");
+    assert_eq!(
+        f.custody
+            .scope(&who.caller(), &owner, OBS_CREATE, None, &[])
+            .await,
+        (OBS_PENDING, None)
+    );
+    let writes = f.backend.state.lock().unwrap().sent.len();
+    let mut wrong_destination = policy();
+    wrong_destination.destination = "other".into();
+    assert!(matches!(
+        f.money
+            .issue_observation_scope(UnitKey::new(1), &wrong_destination)
+            .await,
+        Err(crate::plane_driver::ObservationRuntimeError::Store(
+            crate::persistence::observations::Error::Unauthorized
+        ))
+    ));
+    let (status, scope) = f
+        .custody
+        .scope(&who.caller(), &owner, OBS_CREATE, None, &[])
+        .await;
+    assert_eq!(status, OBS_READY);
+    let scope = scope.unwrap();
+    assert_eq!(f.money.observation_scope(UnitKey::new(1)), Some(scope));
+    assert_eq!(
+        f.backend.state.lock().unwrap().sent.len(),
+        writes,
+        "recover the committed scope without making a second reservation"
+    );
+}
+
+#[tokio::test]
+async fn definitely_unapplied_scope_retry_releases_its_original_claim() {
+    use std::sync::atomic::Ordering;
+    let f = fixture().await;
+    f.backend.never_applies.store(true, Ordering::SeqCst);
+    let who = who();
+    let owner = subject_identity("owner");
+    assert_eq!(
+        f.custody
+            .scope(&who.caller(), &owner, OBS_CREATE, None, &[])
+            .await,
+        (OBS_PENDING, None)
+    );
+    assert_eq!(
+        f.custody
+            .scope(&who.caller(), &owner, OBS_CREATE, None, &[])
+            .await,
+        (OBS_REFUSED, None)
+    );
+    assert_eq!(
+        f.custody
+            .scope(&who.caller(), &owner, OBS_CREATE, None, &[])
+            .await
+            .0,
+        OBS_READY
+    );
+}
+
+#[tokio::test]
+async fn concurrent_scope_creates_share_the_committed_scope() {
+    use futures::poll;
+    let f = fixture().await;
+    let (release, paused) = tokio::sync::oneshot::channel();
+    f.backend.state.lock().unwrap().pause_next_read = Some(paused);
+    let policy = policy();
+    let first = f.money.issue_observation_scope(UnitKey::new(1), &policy);
+    let second = f.money.issue_observation_scope(UnitKey::new(1), &policy);
+    tokio::pin!(first, second);
+    assert!(poll!(&mut first).is_pending());
+    assert!(poll!(&mut second).is_pending());
+    release.send(()).unwrap();
+    let first = first.await.unwrap();
+    assert_eq!(second.await.unwrap(), first);
+}
+
+#[tokio::test]
+async fn a_new_scope_counts_settled_observations_only_once() {
+    let f = fixture().await;
+    let who = who();
+    let owner = subject_identity("owner");
+    let (_, scope) = f
+        .custody
+        .scope(&who.caller(), &owner, OBS_CREATE, None, &[])
+        .await;
+    let scope = scope.unwrap();
+    let counts = [("work_units", 6000, 0)];
+    assert_eq!(
+        f.custody
+            .observe(
+                &who.caller(),
+                &owner,
+                &observation(scope, OBS_FINAL, &counts)
+            )
+            .await
+            .0,
+        OBS_ACCEPTED
+    );
+    f.money
+        .close_observation_scope(UnitKey::new(1))
+        .await
+        .unwrap();
+
+    let key = Arc::new(VirtualKey {
+        id: "owner".into(),
+        enabled: true,
+        group: Some("group".into()),
+        ..Default::default()
+    });
+    let cost = cost(1);
+    let grant = Arc::new(f.gov.try_admit(&cost, &key, "", 100).unwrap());
+    f.money.open_admitted(
+        UnitKey::new(2),
+        UnitMoney {
+            key,
+            cost,
+            member_set: String::new(),
+            lane: "serving".into(),
+            classes: Arc::from(vec!["work_units".into(), "other_units".into()]),
+            arrived: 100,
+            fee: FeeRefund::CallerStatus,
+            charge: grant.charge().clone(),
+        },
+        grant,
+    );
+    let mut next = policy();
+    next.reserve_nanos = 3_000_000;
+    assert!(
+        f.money
+            .issue_observation_scope(UnitKey::new(2), &next)
+            .await
+            .is_ok(),
+        "six million spent plus three million reserved fits the ten million cap"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_submissions_preserve_the_first_pending_operation() {
+    use futures::poll;
+    use std::sync::atomic::Ordering;
+    let f = fixture().await;
+    let who = who();
+    let owner = subject_identity("owner");
+    let (_, scope) = f
+        .custody
+        .scope(&who.caller(), &owner, OBS_CREATE, None, &[])
+        .await;
+    let scope = scope.unwrap();
+    let counts = [("work_units", 1, 0)];
+    let first_input = observation(scope, OBS_FINAL, &counts);
+    let mut second_input = observation(scope, OBS_FINAL, &counts);
+    second_input.component = b"second";
+    let (release, paused) = tokio::sync::oneshot::channel();
+    f.backend.state.lock().unwrap().pause_next_read = Some(paused);
+    f.backend.lose_reply.store(true, Ordering::SeqCst);
+    let caller = who.caller();
+    let first = f.custody.observe(&caller, &owner, &first_input);
+    let second = f.custody.observe(&caller, &owner, &second_input);
+    tokio::pin!(first, second);
+    assert!(poll!(&mut first).is_pending());
+    assert!(poll!(&mut second).is_pending());
+    release.send(()).unwrap();
+    assert_eq!(first.await.0, OBS_PENDING);
+    assert_eq!(second.await.0, OBS_ACCEPTED);
+    let duplicate = f.custody.observe(&caller, &owner, &first_input).await;
+    assert_eq!(duplicate.0, OBS_ACCEPTED);
+    let receipt: Receipt = busbar_contract::json::parse(&duplicate.1).unwrap();
+    assert!(receipt.duplicate);
 }

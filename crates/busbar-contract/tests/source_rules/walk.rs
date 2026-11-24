@@ -69,10 +69,10 @@ fn is_cfg_test_reads_the_test_ident_not_a_substring() {
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
+    let entries =
+        std::fs::read_dir(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
         let p = entry.path();
         if p.is_dir() {
             if p.file_name().is_some_and(|n| n == "target") {

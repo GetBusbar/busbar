@@ -22,6 +22,7 @@ use busbar_contract::storage::{StorageCredit, StorageSource};
 use busbar_contract::UnitKey;
 use busbar_kernel::limits::process_admission::AdmissionClass;
 
+use super::retire_queue::{Item, RetireQueue};
 use super::RetainedUnit;
 
 #[cfg(test)]
@@ -231,7 +232,40 @@ impl Partition {
                 self.close_up();
             }
         }
+        self.trim_backing();
         Some(unit)
+    }
+
+    /// A quarter-full partition can release its high-water allocation while leaving headroom.
+    /// If the replacement cannot be charged alongside the prior backing, keep custody in place.
+    fn trim_backing(&mut self) {
+        let held = self.held();
+        if self.entries.capacity() < 16
+            || held > self.entries.capacity() / 4
+            || !held.is_power_of_two()
+        {
+            return;
+        }
+        let capacity = held * 2;
+        let Ok(layout) = Layout::array::<Entry>(capacity) else {
+            return;
+        };
+        let Ok(credit) = self.source.try_reserve(layout.size()) else {
+            return;
+        };
+        let mut smaller = VecDeque::new();
+        if smaller.try_reserve_exact(capacity).is_err() {
+            return;
+        }
+        assert_eq!(
+            smaller.capacity(),
+            capacity,
+            "pinned allocation cohort changed"
+        );
+        smaller.extend(self.entries.drain(..).filter(|entry| entry.unit.is_some()));
+        self.entries = smaller;
+        self.removed = 0;
+        self.credit = Some(credit);
     }
 
     fn next(&self, after: Option<u64>, upper: u64) -> Option<UnitKey> {
@@ -272,14 +306,24 @@ pub(super) struct TerminalBook {
     /// The native units held across both classes, kept on insert and remove so the drain and the
     /// records pulse read it without walking the table.
     native: usize,
+    /// THE RETIREMENT PIPELINE (PERF-1 A): the held units a join is due for, in the order it
+    /// comes to them; the upkeep and the notary read it instead of scanning the table.
+    queue: RetireQueue,
+    /// Test-only (PERF-1 A, T-A1): retained entries the notary's funding and delivery slices
+    /// examined.
+    #[cfg(test)]
+    pub(super) examined: u64,
 }
 
 impl TerminalBook {
     pub(super) fn new(data: StorageSource, operator: StorageSource) -> Self {
         Self {
+            queue: RetireQueue::new(data.clone(), operator.clone()),
             data: Partition::new(data),
             operator: Partition::new(operator),
             native: 0,
+            #[cfg(test)]
+            examined: 0,
         }
     }
 
@@ -317,9 +361,35 @@ impl TerminalBook {
             return Err(unit);
         }
         let native = unit.is_native();
+        // A unit the pipeline can hold has its room there made first (PERF-1 A): no later push
+        // allocates, and a refusal here returns the custody untouched.
+        let queues = unit.queues();
+        if queues && !self.queue.reserve(class) {
+            return Err(unit);
+        }
+        let call = unit.call;
+        let staged = unit.staged_seq();
         match self.partition_mut(class).take_in(key, unit) {
             None => {
                 self.native += usize::from(native);
+                if queues {
+                    self.queue.hold(class);
+                }
+                // A unit installed with its line already staged (the notary's fixtures) joins the
+                // chain order at once; a native unit joins it when its line stages.
+                if let Some(seq) = staged {
+                    if let Some((entry, queue)) = self.get_mut_queued(class, key) {
+                        queue.stage(
+                            &mut entry.queued,
+                            Item {
+                                class,
+                                key,
+                                call,
+                                seq,
+                            },
+                        );
+                    }
+                }
                 Ok(())
             }
             Some(refused) => Err(refused),
@@ -342,6 +412,12 @@ impl TerminalBook {
     pub(super) fn remove(&mut self, class: AdmissionClass, key: UnitKey) -> Option<RetainedUnit> {
         let unit = self.partition_mut(class).remove(key)?;
         self.native -= usize::from(unit.is_native());
+        // Its item leaves the pipeline with it (a pass that retired it took it out already).
+        if unit.queues() {
+            self.queue
+                .purge(unit.queued, class, key, unit.staged_seq().unwrap_or(0));
+            self.queue.release(class);
+        }
         Some(unit)
     }
 
@@ -356,6 +432,27 @@ impl TerminalBook {
 
     pub(super) fn max_key(&self) -> u64 {
         self.data.max_key().max(self.operator.max_key())
+    }
+
+    /// The unit at `key` with the pipeline beside it, for a step that moves the unit's item.
+    pub(super) fn get_mut_queued(
+        &mut self,
+        class: AdmissionClass,
+        key: UnitKey,
+    ) -> Option<(&mut RetainedUnit, &mut RetireQueue)> {
+        let unit = match class {
+            AdmissionClass::Data => self.data.get_mut(key),
+            AdmissionClass::Operator => self.operator.get_mut(key),
+        }?;
+        Some((unit, &mut self.queue))
+    }
+
+    pub(super) fn queue(&self) -> &RetireQueue {
+        &self.queue
+    }
+
+    pub(super) fn queue_mut(&mut self) -> &mut RetireQueue {
+        &mut self.queue
     }
 
     pub(super) fn next(&self, last: Option<u64>, upper: u64) -> Option<(AdmissionClass, UnitKey)> {

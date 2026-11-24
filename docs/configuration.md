@@ -368,11 +368,11 @@ states `api_key`, `allow_private` or `insecure_transport` is refused, naming the
 
 - `allow_private: true` lets the entry's own origin be a private or loopback address, which the destination guard
   refuses otherwise. Cloud metadata stays refused.
-- `insecure_transport: { accept: plaintext, reason: "..." }` on an entry accepts plaintext for the entry's own
-  token endpoint (`token_url`), and only when that endpoint is on loopback. A plaintext dial to the entry's
-  upstream is accepted by the block of the plane that dials it (`pools.insecure_transport` for the model plane),
-  which covers every entry of that plane. The credential crosses in clear to loopback alone, whatever an entry
-  says ([the plaintext rule](#advancedtls)).
+- An entry's `insecure_transport: { accept: plaintext, reason: "..." }` covers that provider's data dials.
+  A provider without its own acceptance inherits its plane's (for example, `pools.insecure_transport`).
+  The provider's outbound auth binding uses the provider's own acceptance only for a loopback `token_url`.
+  When `auth` names an identity-provider instance, write the acceptance on that instance. A credential
+  crosses in clear to loopback alone ([the plaintext rule](#advancedtls)).
 
 A local server over plain HTTP, accepted:
 
@@ -894,7 +894,7 @@ Lets a principal delegate a strict subset of its own authority as a Busbar-signe
 
 A reload is validated by the same rules. A reload that turns `enabled` off stops new mints at once and leaves live delegated tokens valid until they expire (`exp`) or are revoked.
 
-A delegated token stands on its root key. It never carries admin authority: it is refused on every admin route and at `/auth/token`. A streamed answer or a WebSocket session opened on a delegate ends at the token's expiry (`exp`), or at the root key's expiry when that is earlier, and ends at once when the root key is revoked, disabled, rotated or deleted.
+A delegated token stands on its root key. It never carries admin authority: it is refused on every admin route and at `/auth/token`. A streamed answer or a WebSocket session opened on a delegate ends at the token's expiry (`exp`), or at the root key's expiry when that is earlier, and ends when its node observes that the root key was revoked, disabled, rotated or deleted. The writing node observes the change immediately. Peers apply it on their next successful credential refresh and keep the last confirmed state if a refresh fails.
 
 ##### Rotating the signing key with delegated credentials
 
@@ -1134,7 +1134,7 @@ other limit's.
 
 ### `rate_card` and `per_request_fee`
 
-Each plane declares its billable units and records a count per unit; core prices `count x rate_card[plane][unit]` from the card under the plane's root block (`<term>.rate_card`, `<term>.fees.per_request`), see [per-plane rate cards](#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card). The model plane's per-model card and its legacy `*_utok` spelling are documented in [models plane configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#rate_card-and-per_request_fee).
+Each plane declares its billable units and records a count per unit; core prices `count x rate_card[plane][unit]` from the card under the plane's root block (`<term>.rate_card`, `<term>.fees.per_request`), see [per-plane rate cards](#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card). The model plane's per-model card (`pools.rate_card`, one `units:` map per model) is documented in [models plane configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#rate_card-and-per_request_fee).
 
 <!-- docs-truth: `plugin_rate_cards` is not a configuration key: the config file and `PUT /config/settings` refuse it as an unknown field (`DeployCfg` and `RootSettings` deny unknown fields and have no such member). Plugin measurement rates are set only by a rate-history amendment submitted by an authenticated administrator with full scope for a measurement lane (`POST /ledger/amend-rate-history`), and the stored card keeps what it set. -->
 
@@ -1142,9 +1142,8 @@ Each plane declares its billable units and records a count per unit; core prices
 
 The reserved `rate_card` key is also accepted, core-owned, under every non-models plane's own section —
 `tools:`, `agents:`, `streams:`, `decisions:` — one card per plane, resolved independently of the
-`pools.rate_card` card and of every other plane's card (there is no root `rate_card:` in 1.6.0). Each entry is the same `{ *_utok fields,
-units: {...} }` shape (a non-models plane's classes are all OPEN, so only `units:` is meaningful for
-it); the field-by-field grammar for each is documented in
+`pools.rate_card` card and of every other plane's card (there is no root `rate_card:` in 1.6.0). Each entry is the same `{ units: {...} }` shape on every
+plane: each unit the plane declares, priced under its own name (`units` is the entry's only key); the field-by-field grammar for each is documented in
 [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) (`tools.rate_card`, keyed by tool name — prices `tool_calls` and `bytes`),
 [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) (`agents.rate_card`, keyed `agent:<id>` — prices `bytes`, the request + response
 body bytes an A2A hop relayed both ways), and
@@ -1161,11 +1160,12 @@ a warning does not authorize treating an unknown cost as zero. `GET /usage`, `/g
 rate card in force names no price for class \`<class>\` of \`<lane>\`"}}`) instead of a bare `500
 internal`; no figure moves, only the status and code the caller sees change.
 
-> **Upgrading from 1.5.5.** A 1.5.5 `rate_card:` that names every configured model still boots, but
-> each class its plane declares and the card does not price is left unpriced, with a warning naming
-> the lane and classes. To keep 1.5.5's billing, add a `units:` map (every LLM open class
-> at `0`) to any one entry of `pools.rate_card` (the upgrade moves a root `rate_card:` there), and
-> price the ones you bill. The declared classes per plane are: `pools` (LLM) = `input`, `output`,
+> **Upgrading from 1.5.5.** The first 1.6.0 boot converts a 1.5.5 `rate_card:` once, into
+> `pools.rate_card` entries of `units` at the figures 1.5.5 billed: each 1.5.5 rate becomes the unit
+> it priced, an absent or `0` cache-write rate becomes the input rate, the cache-write TTL units
+> take that write rate, and every other unit the plane declares is written at `0` (see
+> [the 1.6 migration guide](migration-1.6.md#usage-and-rate-cards)). Review the converted card and
+> price the units you bill. The declared classes per plane are: `pools` (LLM) = `input`, `output`,
 > `cache_read`, `cache_write` and the plane's open classes (40 in 1.6.0: `search_units`,
 > `classifications`, `web_fetch_requests`, the Bedrock `guardrail_*` units, the cache-write TTL,
 > Responses tool and Interactions tier classes, and others), listed in
@@ -1199,9 +1199,9 @@ store:
 
 **Fleet semantics (honest):** with a cluster-shared store behind N Busbar nodes,
 virtual keys, accumulated usage, the audit log, and the revocation denylist are genuinely shared.
-The limit hard caps (`requests`, `tokens`, `budget`) hold across the fleet: each node admits only
-against credit it reserved from the shared store by an atomic conditional write that never lets the
-fleet's reserved total pass the cap (see [operations.md](operations.md)). Over `store: memory` each
+Each node admits against credit it reserved from the shared store by an atomic conditional write.
+Fleet reservations cannot exceed the configured cap. Tokens and spend settle after the response,
+so requests already in flight can take actual token use or spend over its cap (see [operations.md](operations.md)). Over `store: memory` each
 node enforces its caps alone.
 
 **Metering retention (all backends):** `usage_metering` rows are one per (key,
@@ -1396,7 +1396,8 @@ with a pool's own value differently, by TYPE:
 The per-member `tier` and `tags` fields documented in [Members and weights](#members-and-weights)
 feed the ordering strategies and gate candidates. The deciding policy and the answering member
 are on the unit record (`GET /api/v1/admin/records`) and in the request log's `route_policy` field;
-no response header names them.
+by default Busbar adds no routing headers. With `advanced.response_headers.route_policy: true`, a request
+that reaches routing gets the route ID in `x-busbar-route-policy` and, if a member answered, its name in `x-busbar-route-target`.
 
 ---
 
@@ -1437,7 +1438,7 @@ pools:
 |---|---|---|---|---|
 | `trip.mode` | string | `error_rate` | Must be `error_rate` or `consecutive` | **`error_rate`**: trips when `errors/total ≥ threshold` over `window_secs` seconds, with at least `min_requests` outcomes in the window. **`consecutive`**: trips after `consecutive_n` consecutive failures regardless of window. |
 | `trip.window_secs` | integer | `30` | Must be ≥ 1 | Sliding outcome window for `error_rate` mode. Outcomes older than `window_secs` are evicted. (`window_secs` is the ONLY spelling; `window_s` fails boot.) |
-| `trip.threshold` | float | `0.5` | Must be in `(0.0, 1.0]` | Error fraction threshold for `error_rate` mode. `0.5` means more than half of outcomes in the window must be errors to trip. |
+| `trip.threshold` | float | `0.5` | Must be in `(0.0, 1.0]` | Error fraction threshold for `error_rate` mode. `0.5` means at least half of outcomes in the window must be errors to trip. |
 | `trip.min_requests` | integer | `5` | Must be ≥ 1 | `error_rate` mode: minimum outcomes required in the window before the threshold is evaluated. Prevents tripping on a single failure with no baseline. |
 | `trip.consecutive_n` | integer | `3` | Must be ≥ 1 | `consecutive` mode: number of consecutive failures that trip the breaker. (`consecutive_n` is the ONLY spelling; `n` fails boot.) |
 | `base_cooldown_secs` | integer | `15` | Must be ≥ 1 | Initial cooldown duration after a trip. Subsequent trips without a successful recovery double the cooldown (exponential backoff). |
@@ -1505,7 +1506,7 @@ pools:
     members:
       - model: claude-sonnet-4-5
       - model: gpt-4o
-    on_exhausted: { fallback_pool: overflow }
+    on_exhausted: { fallback_set: overflow }
 
   overflow:
     members:
@@ -1520,10 +1521,10 @@ A keyword stays bare; a reference is structured (the `on_X` convention):
 |---|---|
 | `reject` | Return `503 Service Unavailable` with a `Retry-After` header ([how it is computed](failover.md#pool-exhaustion)). This is the default when `on_exhausted` is omitted. No alias spellings. |
 | `least_bad` | Route to the member whose cooldown expires soonest **that still has a free concurrency permit**, even though it is Open. A soonest member that is itself at capacity is skipped in favour of a servable sibling (rather than a hard 503); only when no admissible member has a free permit does it fall through to `reject`. The request is likely to fail, but degraded service is preferred over a hard 503. This is logged as a degraded dispatch. No alias spellings. |
-| `{ fallback_pool: <name> }` | Route the request to another named pool and run its full selection logic. Cycles (`primary` to `overflow` back to `primary`) and self-references are detected at startup and are errors. |
+| `{ fallback_set: <name> }` | Route the request to another named pool (the key is `fallback_set` on every plane; 1.5.5's `fallback_pool` is moved to it by the migrator) and run its full selection logic. Cycles (`primary` to `overflow` back to `primary`) and self-references are detected at startup and are errors. |
 | `{ queue: { max_ms: <ms> } }` | Wait up to `max_ms` (never past the failover budget) for a permit on an at-capacity member, then dispatch; otherwise fall through to `reject`. It only helps saturation, never a dead or tripped pool. The waiting rules are in [pool exhaustion](failover.md#pool-exhaustion). `max_ms` is a required inner key. No alias spellings. Live park depth: `busbar_pool_queued{pool}`. |
 
-`reject` and `least_bad` are matched as exact bare strings with no alias spellings (a typo or any other spelling is an unknown-keyword boot error). `fallback_pool` and `queue` are structured mappings with no alias spellings either, and take exactly one of `fallback_pool` / `queue` (both present is an error). **Unknown keywords or a malformed structure are a fatal startup error** (not a runtime 503).
+`reject` and `least_bad` are matched as exact bare strings with no alias spellings (a typo or any other spelling is an unknown-keyword boot error). `fallback_set` and `queue` are structured mappings with no alias spellings either, and take exactly one of `fallback_set` / `queue` (both present is an error). **Unknown keywords or a malformed structure are a fatal startup error** (not a runtime 503).
 
 `queue.max_ms` is validated at `--validate`/boot: it must be `> 0` (a `0` wait never queues: that is just `reject` with extra machinery) and `<=` the resolved failover budget (`failover.timeout_secs × 1000`, else the global default `120000` ms). A `max_ms` larger than the whole failover budget is clamped to it at runtime and would never reach its ceiling, so it is rejected at boot with an actionable message rather than shipped as a silent dead-letter. Exactly `max_ms == budget` is accepted (only a value strictly greater is rejected).
 
@@ -1831,7 +1832,7 @@ for them. A plane that declares no member-set path has no member sets.
 | Name | What it is for |
 |---|---|
 | `breaker` | A pool's circuit-breaker ladder (`base_cooldown_secs`, `max_cooldown_secs`, `trip`). See [`breaker`](#breaker). |
-| `on_exhausted` | What a pool does when every member is unavailable (`fallback_pool`, `queue`, or `reject`). See [`on_exhausted`](#on_exhausted). |
+| `on_exhausted` | What a pool does when every member is unavailable (`fallback_set`, `queue`, or `reject`). See [`on_exhausted`](#on_exhausted). |
 | `affinity` | A pool's session affinity (`mode`, `header_name`). See [`affinity`](#affinity). |
 | `gates` | The ordered list of gating hooks on a pool. See [Pool `hooks`](#pool-hooks-ordering-and-gates). |
 | `tier` | A pool member's tier, written in a member object (`{name, tier}`). |
@@ -1845,7 +1846,7 @@ for them. A plane that declares no member-set path has no member sets.
 
 ## Minimal working example
 
-The smallest config that parses and resolves. `store` and `auth` are required; a model plane needs its `providers` and `pools.models`.
+This example enables anonymous access. A model plane needs its `providers` and `pools.models`. Only features that keep durable records, such as minted keys, require a `store`.
 
 **`config.yaml`:**
 
@@ -1853,7 +1854,6 @@ The smallest config that parses and resolves. `store` and `auth` are required; a
 ```yaml
 config_version: 1
 listen: "127.0.0.1:8080"          # loopback: serves this host in the clear, with one boot warning
-store: { module: memory }
 
 auth:
   chain: [anonymous]              # an explicit open relay (development only)
@@ -1878,7 +1878,7 @@ pools:
 - `POST /claude/v1/messages`: Anthropic ingress, directly to the `claude` model.
 - `GET /healthz`, readiness check.
 
-No `/metrics`: Prometheus is opt-in through an `export:` instance (see [`export`](#export)).
+The admin listener serves `GET /metrics` under admin authentication. Without a Prometheus [`export`](#export) instance, core renders the application metric families.
 
 `listen` defaults to `0.0.0.0:8080`, which needs `tls:` or a `listen_insecure_transport` acceptance (see [Listeners without TLS](#listeners-without-tls)). Callers present no credential and reach only the `claude` model. No pools.
 
@@ -1920,7 +1920,7 @@ groups:
       - { concurrent: 64 }
 
 # ---------------------------------------------------------------------------
-# Store: keys/usage/audit/denylist (a plugin; REQUIRED in 1.6.0, no default; `module: memory`
+# Store: keys/usage/audit/denylist (a plugin; required by features that keep durable records, no default; `module: memory`
 # is the ephemeral RAM store, and the first 1.6.0 boot of a 1.5.5 config inserts it).
 # ---------------------------------------------------------------------------
 store:
@@ -1971,15 +1971,16 @@ pools:
       provider: openai
       max_concurrent: 30        # high capacity overflow lane
 
-  # Pricing: the ONE cost source (abstract micro-units per token, per model). An
-  # open class the card does not price is left unpriced, with one warning naming it;
-  # `units:` prices open classes (0 = free). Full class list: models plane configuration.
+  # Pricing: the ONE cost source (abstract micro-units per unit, per model). Every unit
+  # the plane ledgers is priced under `units:` by its name (a decimal as a string; 0 = free);
+  # a unit an entry leaves out is unpriced. Full unit list (`...` below): models plane
+  # configuration, or the stub `--validate` prints.
   rate_card:
-    claude-sonnet: { input_utok: 3.0, output_utok: 15.0, cache_read_utok: 0.3, cache_write_utok: 3.75,
-                     units: { search_units: 0, web_fetch_requests: 0, unitemized_tokens: 0 } }
-    gpt-4o:         { input_utok: 2.5, output_utok: 10.0 }
-    gpt-4o-mini:    { input_utok: 0.15, output_utok: 0.6 }
-    gemini-1.5-pro: { input_utok: 1.25, output_utok: 5.0 }
+    claude-sonnet:  { units: { input: 3, output: 15, cache_read: "0.3", cache_write: "3.75",
+                              search_units: 0, web_fetch_requests: 0, unitemized_tokens: 0, ... } }
+    gpt-4o:         { units: { input: "2.5", output: 10, cache_read: 0, cache_write: "2.5", ... } }
+    gpt-4o-mini:    { units: { input: "0.15", output: "0.6", cache_read: 0, cache_write: "0.15", ... } }
+    gemini-1.5-pro: { units: { input: "1.25", output: 5, cache_read: 0, cache_write: "1.25", ... } }
   fees: { per_request: 1 }
   # Primary pool, weighted SWRR with session affinity and a tight breaker.
   smart:
@@ -2009,7 +2010,7 @@ pools:
       timeout_secs: 30        # total wall-clock budget across all hops
       max_hops: 3             # at most 3 failover attempts
 
-    on_exhausted: { fallback_pool: overflow }
+    on_exhausted: { fallback_set: overflow }
 
   # Overflow pool, used when every smart member is tripped.
   overflow:
@@ -2057,7 +2058,7 @@ Then mint a key for each caller (shown once; bind it to a group and grant its po
 
 ```bash
 curl -s -X POST http://127.0.0.1:8081/api/v1/admin/keys \
-  -H "authorization: Bearer $BUSBAR_ADMIN_TOKEN" -H 'content-type: application/json' \
+  -H "authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
   -d '{"name":"team-growth","group":"growth","allowed_pools":["smart"],"expires_in":"30d"}'
 ```
 
@@ -2078,8 +2079,8 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 | `error_map` value unknown | A value in `error_map` is not one of the nine canonical disposition classes |
 | `auth` value unknown | `auth` names a style no admitted `kind: auth` plugin implements (and is not a `module:` instance name) |
 | `affinity.mode` value unknown | `affinity.mode` not `session` (the only supported value) |
-| 1.x config detected | A 1.x structural marker is present (a `governance:` block, `auth.group_map:`, `auth.mode:`, a top-level `hooks:` **REGISTRY** block (one with `socket:`/`webhook:` entries, or any entry lacking `module:`; the 1.5.3 `hooks:` DEFINITION map is valid and passes straight through), `api_key_env`, `target:` in a pool member): an unstamped 1.x config is migrated by the first boot, and a stamped config holding one is refused by the strict parse (`unknown field`) |
-| Retired key present | A retired grammar key is present (`global_hooks:`, `observability:`, a top-level `metrics:` block, `admin_insecure:`, `auth.upstream_credentials:`, `auth.methods:`, `otlp_url`/`otlp_endpoint`): the first boot of an unstamped config migrates it; a stamped config holding one is refused by the strict parse (`unknown field`) |
+| 1.x config detected | A 1.x structural marker is present (a `governance:` block, `auth.group_map:`, `auth.mode:`, a top-level `hooks:` **REGISTRY** block (one with `socket:`/`webhook:` entries, or any entry lacking `module:`; the 1.5.3 `hooks:` DEFINITION map is valid and passes straight through), `api_key_env`, `target:` in a pool member): for an unstamped config with one of these markers, follow the [upgrade to 1.5.5](upgrade-to-1.5.5.md) and run 1.5.5 once before starting 1.6.0, and a stamped config holding one is refused by the strict parse (`unknown field`) |
+| Retired key present | A retired grammar key is present (`global_hooks:`, `observability:`, a top-level `metrics:` block, `admin_insecure:`, `auth.upstream_credentials:`, `auth.methods:`, `otlp_url`/`otlp_endpoint`): first upgrade an unstamped config with a retired marker to 1.5.5 as described above; a stamped config holding one is refused by the strict parse (`unknown field`) |
 | Provider `api_key` unresolvable | A provider's `api_key` reference does not resolve (unset variable, missing or empty file, unknown module, secret-plugin error). `BUSBAR-8020` names the provider and the reference (`env:VAR`, `file:/path`), never the value. Declare `api_key: none` for an upstream that takes no credential |
 | `api_key: none` where a credential is required | `none` on any secret other than a provider `api_key`, or on a provider using `auth: jwt-bearer` / `auth: oauth-client-credentials` (both mint their token FROM the credential) |
 | `path` malformed | `path` does not begin with `/` |
@@ -2101,10 +2102,10 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 | `failover.timeout_secs: 0` | Zero failover deadline |
 | `failover.timeout_secs` too large | Greater than the maximum of `86400` s (24 h); a per-request failover budget over a day is a fat-finger typo |
 | `failover.exclusions` dangling | An exclusion names a model not in the pool |
-| Fallback pool cycle | `on_exhausted: fallback_pool:<X>` where following the chain creates a cycle |
-| Fallback pool self-reference | `on_exhausted: fallback_pool:<self>` |
-| Fallback pool unknown | `on_exhausted: fallback_pool:<name>` where `name` is not a configured pool |
-| `on_exhausted` malformed | Not `reject`, `least_bad`, `{ fallback_pool: <pool> }`, or `{ queue: { max_ms: <ms> } }` (or a mapping naming both `fallback_pool` and `queue`) |
+| Fallback pool cycle | `on_exhausted: fallback_set:<X>` where following the chain creates a cycle |
+| Fallback pool self-reference | `on_exhausted: fallback_set:<self>` |
+| Fallback pool unknown | `on_exhausted: fallback_set:<name>` where `name` is not a configured pool |
+| `on_exhausted` malformed | Not `reject`, `least_bad`, `{ fallback_set: <pool> }`, or `{ queue: { max_ms: <ms> } }` (or a mapping naming both `fallback_set` and `queue`) |
 | `on_exhausted.queue.max_ms: 0` | A `0` wait never queues (it is just `reject` with extra machinery) |
 | `on_exhausted.queue.max_ms` too large | Greater than the resolved failover budget (`failover.timeout_secs × 1000` ms); a queue longer than the whole budget never reaches its ceiling |
 | `affinity.mode` unknown | Any value other than `session` |
@@ -2219,10 +2220,10 @@ The shutdown drain budget (20 s, starting when listener draining begins) and the
 awaiting settlement (20,000) are fixed engine constants, not configuration. A quarter of the drain
 is a reserve: requests are cut at three quarters, then spend is settled, the audit tail sealed, the
 journal flushed and the writer retired inside the reserve. A second signal ends the drain at once.
-The exit is `0` when the writer retired, `75` when every completed request's spend is durable but
-running requests were cut (each listed on stderr as `open_at_exit`), and `70` when some completed
-spend is not durable (listed on stderr as evidence). At the pending cap, a new governed request is
-refused with `503 durability_unavailable` and `Retry-After: 1` until the backlog falls
+The exit is `0` when the writer retired, `75` when the writer did not retire but every completed
+request's spend is durable, and `70` when some completed spend is not durable (listed on stderr as
+evidence). Any requests still running at exit are listed on stderr as `open_at_exit`. At the
+pending cap, a new governed request is refused with `503 durability_unavailable` and `Retry-After: 1` until the backlog falls
 (`busbar_unit_checkpoints_terminal`); running requests never count.
 
 `shutdown.deregister_delay` is the readiness propagation allowance before that drain: when the
@@ -2518,8 +2519,8 @@ The **outbound TLS trust store** (`advanced.tls` before 1.6.0; the old key is ca
 one warning line): one place that decides which certificate authorities, key pins and client
 identity every outbound TLS connection busbar makes uses (providers, token endpoints, export sinks,
 plugin needs, plane members, stores that upgrade to TLS). Plugins no longer carry their own CA
-settings. There is no setting that disables certificate or host-name verification, and none is
-reserved for one. When to change it: a private certificate authority or a pinned partner. Cost:
+settings. TLS verifies the certificate and host name by default. An instance can explicitly accept
+`unverified_tls` in its own `insecure_transport` block with a reason. When to change it: a private certificate authority or a pinned partner. Cost:
 `roots: none` refuses every TLS dial no anchor covers.
 
 ```yaml
@@ -2623,12 +2624,12 @@ log: info,busbar::request=debug
 
 ## Fixed engine resource budgets
 
-These limits are engine constants, not configuration keys. All framed listeners
-share a **256 MiB** budget for admitted request-body payload. Each incoming body
+These limits are engine constants, not configuration keys. Admitted request-body payload and covered output buffers
+share a **256 MiB** process budget. Of that total, **32 MiB** is reserved for the dedicated operator listener. Each incoming body
 piece is charged before it is queued; the charge remains until the request ends,
 including while its body is assembled and dispatched. Exhaustion refuses the
 stream with **503**; the configured per-request body limit still uses **413**.
-The budget measures payload bytes, not total process memory or allocator overhead.
+The budget counts charged buffer bytes and excludes allocator overhead.
 
 Datagram claim doors share a process-wide maximum of **1,024 associations** and
 allow at most **64 associations per claim door**. Capacity is reserved before an
@@ -2645,8 +2646,11 @@ translation-body byte cap divided by 1 KiB/s. The inter-piece timeout still
 applies. Periodic small pieces cannot reset the total deadline or bypass the
 throughput floor; a violation refuses the request as deadline exceeded.
 
-The Hyper HTTP listener requires the first complete request headers within
-**30 seconds** of plaintext IO becoming available, after any TLS handshake.
+The native listener requires the first complete request headers within
+`limits.request_body_read_timeout_secs` (default **30 seconds**) of opening the connection.
+For plaintext this window starts at TCP accept and includes worker handoff.
+For TLS the handshake timeout starts at TCP accept, and the first-header window starts
+when the handshake completes.
 Silent sockets, partial protocol prefaces, HTTP/2 control frames and incomplete
 headers do not extend that deadline. The first HTTP/1 request shares this one
 window with protocol detection; subsequent HTTP/1 header-read behavior is unchanged.

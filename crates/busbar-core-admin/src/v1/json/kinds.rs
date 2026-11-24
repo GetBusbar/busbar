@@ -979,6 +979,46 @@ pub(crate) fn plane_facts(decl: &busbar_kernel::plane_driver::registry::PlaneDec
                 .collect::<Vec<_>>(),
         ),
     );
+    // The sums this plane instance declared over its own classes (D_UNIT_SUM), in declared order:
+    // each `{name, classes}`. A sum belongs to the row of the instance that declared it.
+    let sums = busbar_kernel::governance::units::declared_sums()
+        .iter()
+        .filter(|sum| *sum.plane == *decl.key);
+    facts.insert(
+        "unit_sums",
+        Value::from(
+            sums.clone()
+                .map(|sum| {
+                    let mut row = Map::new();
+                    row.insert("name", Value::from(&*sum.name));
+                    row.insert(
+                        "classes",
+                        Value::from(
+                            sum.classes
+                                .iter()
+                                .map(|class| Value::from(&**class))
+                                .collect::<Vec<_>>(),
+                        ),
+                    );
+                    Value::from(row)
+                })
+                .collect::<Vec<_>>(),
+        ),
+    );
+    // Every name the rate card, a limit and a budget accept for this plane, in one list: its
+    // classes that are not fee units, then its sums.
+    facts.insert(
+        "units",
+        Value::from(
+            decl.billable_classes
+                .iter()
+                .map(|c| c.class)
+                .filter(|class| !decl.fee_units.contains(class))
+                .chain(sums.map(|sum| &*sum.name))
+                .map(Value::from)
+                .collect::<Vec<_>>(),
+        ),
+    );
     facts.insert("fee_units", words(decl.fee_units));
     facts.insert(
         "metric_families",
@@ -1338,6 +1378,14 @@ pub(crate) async fn list(
         Err(response) => return *response,
     };
     let app = super::response_snapshot(handle.load()).await;
+    let revision = quoted(&kinds_revision(&app));
+    if not_modified(&headers, &revision) {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        if let Ok(value) = HeaderValue::from_str(&revision) {
+            response.headers_mut().insert(header::ETAG, value);
+        }
+        return response;
+    }
     let instances = inventory(&app);
     let rows: Vec<Value> = kinds_of(&instances)
         .into_iter()
@@ -1357,14 +1405,6 @@ pub(crate) async fn list(
         },
         false,
     );
-    let revision = quoted(&kinds_revision(&app));
-    if not_modified(&headers, &revision) {
-        let mut response = StatusCode::NOT_MODIFIED.into_response();
-        if let Ok(value) = HeaderValue::from_str(&revision) {
-            response.headers_mut().insert(header::ETAG, value);
-        }
-        return response;
-    }
     send(&page(paged.items, paged.next_cursor), Some(&revision))
 }
 
@@ -1595,36 +1635,23 @@ pub(crate) async fn view(
             )));
         }
     };
-    let rows: Vec<(String, Value)> = items
+    let rows = items
         .iter()
         .map(|item| views::row(&descriptor, item))
         .filter(|row| views::matches(row, &filters))
-        .enumerate()
-        .map(|(at, row)| {
-            (
-                super::cursor::numeric_key(u64::try_from(at).unwrap_or(u64::MAX)),
-                row,
-            )
-        })
         .collect();
-    let paged = super::cursor::keyset(rows, &w, &op, &filter, |(key, _)| key.clone(), false);
     let fields = descriptor
         .served
         .get("fields")
         .cloned()
         .unwrap_or_else(|| Value::from(Vec::<Value>::new()));
+    let paged = match view_page(&fields, rows, &w, &op, &filter) {
+        Ok(page) => page,
+        Err(response) => return *response,
+    };
     let mut body = Map::new();
     body.insert("fields", fields);
-    body.insert(
-        "rows",
-        Value::from(
-            paged
-                .items
-                .into_iter()
-                .map(|(_, row)| row)
-                .collect::<Vec<_>>(),
-        ),
-    );
+    body.insert("rows", Value::from(paged.items));
     body.insert(
         "next_cursor",
         paged
@@ -1633,6 +1660,54 @@ pub(crate) async fn view(
     );
     body.insert("as_of", Value::from(now_secs().saturating_mul(1000)));
     send(&Value::from(body), None)
+}
+
+/// Page the ordered wire rows of one view. A descriptor's `id` fields are filterable,
+/// but it does not promise a unique, stable key for each row.
+fn view_page(
+    fields: &Value,
+    rows: Vec<Value>,
+    window: &super::cursor::Window,
+    op: &str,
+    filter: &str,
+) -> Result<crate::v1::contract::Page<Value>, Box<Response>> {
+    use crate::v1::contract::Page;
+
+    if window.after.is_none() && rows.len() <= window.limit {
+        return Ok(Page::single(rows));
+    }
+
+    let bytes = busbar_contract::json::to_vec(&(fields, &rows))
+        .map_err(|_| Box::new(err_json(&AdminError::Internal)))?;
+    let snapshot = busbar_contract::redacted::sha256_hex(&bytes);
+    let encode = |offset| super::cursor::encode(op, filter, &format!("s1:{snapshot}:{offset}"));
+    let offset = match &window.after {
+        None => 0,
+        Some(key) => {
+            let offset = key
+                .strip_prefix("s1:")
+                .and_then(|key| key.split_once(':'))
+                .filter(|(digest, _)| *digest == snapshot.as_str())
+                .and_then(|(_, offset)| offset.parse::<usize>().ok())
+                .filter(|offset| *offset <= rows.len());
+            let Some(offset) = offset else {
+                return Err(Box::new(busbar_kernel::admin::gate::admin_error_envelope_with(
+                    410,
+                    "invalid_request",
+                    Some("cursor_expired"),
+                    "the view changed or this cursor predates snapshot pagination; restart the view",
+                    &busbar_contract::json::json!({ "oldest_available": encode(0) }),
+                )));
+            };
+            offset
+        }
+    };
+    let end = offset.saturating_add(window.limit);
+    let next_cursor = (end < rows.len()).then(|| encode(end));
+    Ok(Page {
+        items: rows.into_iter().skip(offset).take(window.limit).collect(),
+        next_cursor,
+    })
 }
 
 /// The documented shapes of the four discovery reads (the generated OpenAPI document).
@@ -1849,6 +1924,11 @@ pub(crate) mod doc {
                     "type": "object", "required": ["class", "family"],
                     "properties": {"class": {"type": "string"}, "family": {"type": "string"}}
                 }},
+                "unit_sums": {"type": "array", "description": "The sums it declared over its own classes, in declared order: each a unit named by `name`, counting its member `classes` together", "items": {
+                    "type": "object", "required": ["name", "classes"],
+                    "properties": {"name": {"type": "string"}, "classes": words.clone()}
+                }},
+                "units": {"type": "array", "items": {"type": "string"}, "description": "Every name a rate card, a limit and a budget accept for it: its classes that are not fee units, then its sums"},
                 "fee_units": words.clone(),
                 "metric_families": {"type": "array", "items": {
                     "type": "object", "required": ["name", "kind", "label_keys"],

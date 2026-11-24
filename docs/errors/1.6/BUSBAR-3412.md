@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-3412
 
 ## What it means
 
-Two admitted planes declare the same upstream dialect word (the protocol a `providers:` entry speaks), so the entry could not be given to one of them. The message names the word and both planes. It is refused at startup, on `--validate` and on a configuration reload, even when no entry or registration uses the word.
+Two admitted planes declare the same upstream protocol word (the protocol a `providers:` entry speaks), so the entry could not be given to one of them. The message names the word and both planes. It is refused at startup, on `--validate` and on a configuration reload, even when no entry or registration uses the word.
 
 ## How to fix it
 

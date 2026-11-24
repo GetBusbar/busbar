@@ -12,6 +12,8 @@ use busbar_contract::caps::{
 use busbar_contract::kept::Text;
 use busbar_contract::{LaneId, UnitKey};
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+#[path = "plane_node/retire_queue.rs"]
+mod retire_queue;
 #[path = "plane_node/terminal_book.rs"]
 mod terminal_book;
 use busbar_kernel::teller::{Ended, UnitCtx};
@@ -30,6 +32,12 @@ impl RetainedBook {
     fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Option<TerminalBook>>> {
         self.0.lock()
     }
+
+    fn try_lock(
+        &self,
+    ) -> std::sync::TryLockResult<std::sync::MutexGuard<'_, Option<TerminalBook>>> {
+        self.0.try_lock()
+    }
 }
 
 #[path = "plane_node/money_gate.rs"]
@@ -38,6 +46,8 @@ mod money_gate;
 mod native;
 #[cfg(test)]
 pub(crate) use native::retained_fixture;
+#[cfg(test)]
+pub(crate) use native::RETAINED_UNIT_BYTES;
 pub(crate) use native::{
     deliver_original_page, fee_debt_owner, fund_original_page, NativeNodeHandle,
 };
@@ -115,6 +125,15 @@ pub(crate) struct Node {
 
     #[cfg(test)]
     lanes: Arc<Mutex<Registration>>,
+    /// Test-only (PERF-1b): fee transfers the retirement sweep resolved for an entry the notary had
+    /// not yet receipted, work the entry could not retire on.
+    #[cfg(test)]
+    pub(crate) fees_resolved_unreceipted: AtomicU64,
+    /// Test-only (PERF-1 A, T-A2): book lock rounds and awaits the retirement passes took.
+    #[cfg(test)]
+    pub(crate) retire_locks: AtomicU64,
+    #[cfg(test)]
+    pub(crate) retire_awaits: AtomicU64,
 
     next_key: Arc<busbar_kernel::door::UnitKeyMint>,
 
@@ -188,6 +207,12 @@ impl Node {
             door: crate::root::kernel::AdmissionDoor,
             #[cfg(test)]
             lanes: Arc::new(Mutex::new(crate::root::kernel::new_registration())),
+            #[cfg(test)]
+            fees_resolved_unreceipted: AtomicU64::new(0),
+            #[cfg(test)]
+            retire_locks: AtomicU64::new(0),
+            #[cfg(test)]
+            retire_awaits: AtomicU64::new(0),
             next_key: Arc::default(),
             lost: Arc::new(RetainedBook(Mutex::new(Self::fixture_terminal_book()))),
             mono: AtomicU64::new(0),
@@ -295,6 +320,7 @@ impl Node {
                         receipt: None,
                         credit: None,
                     },
+                    queued: retire_queue::Queued::Out,
                 },
             )
             .ok()?;
@@ -739,6 +765,8 @@ pub(crate) struct Report {
 pub(super) struct RetainedUnit {
     call: CallId,
     state: RetainedState,
+    /// Which retirement deque holds this unit's item (PERF-1 A), if any.
+    queued: retire_queue::Queued,
 }
 
 /// A reserved terminal-book entry: dropping it removes the entry it reserved.
@@ -782,6 +810,27 @@ impl RetainedUnit {
     /// Whether this entry holds a live native unit (the terminal book counts these).
     fn is_native(&self) -> bool {
         matches!(self.state, RetainedState::Native(_))
+    }
+
+    /// Whether the retirement pipeline can hold this entry: a native unit, or a notary fixture
+    /// installed with its line staged. Fixed for the entry's life (its room is reserved for it).
+    fn queues(&self) -> bool {
+        match &self.state {
+            RetainedState::Native(_) => true,
+            #[cfg(test)]
+            RetainedState::Original { staged, .. } => staged.is_some(),
+        }
+    }
+
+    /// The chain seq of the entry's staged line, where it has one.
+    fn staged_seq(&self) -> Option<u64> {
+        match &self.state {
+            RetainedState::Native(native) => native.staged_seq(),
+            #[cfg(test)]
+            RetainedState::Original { staged, .. } => {
+                staged.as_ref().map(|staged| staged.line().chain_seq)
+            }
+        }
     }
 }
 
@@ -950,7 +999,9 @@ impl NodeEndPost {
             .get_mut(&record.unit)
             .map(|open| {
                 open.sealing.ran.dialled.clone_from(&record.lane);
-                open.sealing.ran.dial(record.lane.clone());
+                open.sealing
+                    .ran
+                    .dial(record.lane.clone(), Some((record.leg, record.attempt)));
             })
             .is_some()
     }
@@ -958,7 +1009,7 @@ impl NodeEndPost {
     /// A journaled dial that never produced an answer: its attempt is taken back off the record.
     pub(crate) fn dial_abandoned(&self, record: &busbar_kernel_egress::ports::Dispatched) {
         if let Some(open) = self.lock(record.unit).get_mut(&record.unit) {
-            open.sealing.ran.cancel_latest();
+            open.sealing.ran.cancel((record.leg, record.attempt));
         }
     }
 }
@@ -1099,7 +1150,43 @@ impl serde::Serialize for HookFacts<'_> {
     }
 }
 
+impl NodeEndPost {
+    /// A row about unit `unit`: kept in the unit's own custody (PERF-1-AUDIT C.2), else held by
+    /// the admin audit queue. Never dropped, never waited for.
+    fn keep_unit_row(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
+        let row = match self.node() {
+            Some(node) => match node.hold_unit_row(unit, row) {
+                Ok(()) => return,
+                Err(row) => row,
+            },
+            None => row,
+        };
+        row.hold();
+    }
+}
+
+/// The plane driver's audit sink of this Node's units: a unit's rows stay in its custody.
+impl busbar_kernel::plane_driver::AuditSink for NodeEndPost {
+    fn record(&self, action: &str, resource: &str, outcome: &'static str, principal: &str) {
+        busbar_kernel::plane_driver::AuditSink::record(
+            &busbar_kernel::plane_driver::CoreAudit,
+            action,
+            resource,
+            outcome,
+            principal,
+        );
+    }
+
+    fn record_unit(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
+        self.keep_unit_row(unit, row);
+    }
+}
+
 impl busbar_kernel::plane_driver::EndPost for NodeEndPost {
+    fn audit_unit(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
+        self.keep_unit_row(unit, row);
+    }
+
     fn checkpoint_decoded(&self, key: UnitKey, class: OpClassId) {
         if let Some(open) = self.lock(key).get_mut(&key) {
             open.checkpoint_class = Some(class);
@@ -1265,15 +1352,17 @@ impl Measured {
 /// One dial of an egress walk, as the journal port saw it: the member's shared lane key, no copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Walked {
+    dial: Option<(u8, u32)>,
     lane: Option<Text>,
     cancelled: bool,
 }
 
 impl Ran {
     /// A dial is about to be made: the first [`ATTEMPT_SLOTS`] are kept, the rest only counted.
-    fn dial(&mut self, lane: Option<Text>) {
+    fn dial(&mut self, lane: Option<Text>, dial: Option<(u8, u32)>) {
         if let Some(slot) = self.walked.get_mut(self.walked_total as usize) {
             *slot = Some(Walked {
+                dial,
                 lane,
                 cancelled: false,
             });
@@ -1286,14 +1375,18 @@ impl Ran {
     /// never counted twice.
     fn walked_unseen(&mut self, dials: u32) {
         while self.walked_total < dials {
-            self.dial(None);
+            self.dial(None, None);
         }
     }
 
-    /// The latest dial never produced an answer.
-    fn cancel_latest(&mut self) {
-        let latest = (self.walked_total as usize).checked_sub(1);
-        if let Some(Some(walked)) = latest.and_then(|i| self.walked.get_mut(i)) {
+    /// Cancellation may reach the journal after a later dispatch.
+    fn cancel(&mut self, dial: (u8, u32)) {
+        if let Some(walked) = self
+            .walked
+            .iter_mut()
+            .flatten()
+            .find(|walked| walked.dial == Some(dial))
+        {
             walked.cancelled = true;
         }
     }
@@ -1654,8 +1747,8 @@ fn attempts_recorded_on_failover() {
     let b = LaneId::new("group\u{1f}b");
 
     let mut ran = Ran::default();
-    ran.dial(Some(Text::fixed(a.as_str())));
-    ran.dial(Some(Text::fixed(b.as_str())));
+    ran.dial(Some(Text::fixed(a.as_str())), Some((0, 1)));
+    ran.dial(Some(Text::fixed(b.as_str())), Some((0, 2)));
     let (attempts, total) = ran.attempts(Outcome::Completed);
     assert_eq!(total, 2);
     let kinds: Vec<_> = attempts
@@ -1679,16 +1772,17 @@ fn attempts_recorded_on_failover() {
         Some((AttemptOutcome::Failed, ReasonCode::PlanePanic.as_str()))
     );
 
-    ran.cancel_latest();
+    ran.cancel((0, 1));
     let (attempts, _) = ran.attempts(Outcome::Completed);
     assert_eq!(
-        attempts[1].as_ref().map(|t| t.outcome),
+        attempts[0].as_ref().map(|t| t.outcome),
         Some(AttemptOutcome::Cancelled)
     );
 
+    assert_eq!(attempts[1].as_ref().unwrap().outcome, AttemptOutcome::Ok);
     let mut many = Ran::default();
     for _ in 0..6 {
-        many.dial(Some(Text::fixed(a.as_str())));
+        many.dial(Some(Text::fixed(a.as_str())), None);
     }
     let (attempts, total) = many.attempts(Outcome::Completed);
     assert_eq!(total, 6, "dials beyond the slots are counted");

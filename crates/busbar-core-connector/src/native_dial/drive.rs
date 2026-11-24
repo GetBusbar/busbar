@@ -1,41 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE NATIVE DIAL ON THE OUTBOUND PARTS: the four places where [`NativeConnection`] meets
-//! [`crate::outbound`]. Each function here replaces a named block of `native_dial.rs`; the dial
-//! keeps its socket, its TLS session to the target and its socket queue, and decides nothing
-//! itself about delivery, sealing, credit, the proxy or which address is tried.
-//!
-//! DECLARED by `native_dial.rs`, which is switched to these functions. What the one compile will
-//! ask of other lines is the last paragraph of this comment (the session adapter's `Act` and
-//! `TransportConn::consumed`).
-//!
-//! Fields `NativeConnection` gains (all made by `dial`, none before it):
-//!
-//! ```text
-//! dialling: Dialling,                 // tunnel::Dialling::direct(..) or ::through(..)
-//! wire: Wire,                         // Wire::new(Role::Attempt)
-//! race: Race,                         // connect::Race::new(&[addr, also..], 0, open_timeout)
-//! first_live: bool,                   // the first lane's socket (`sock`) is in flight
-//! second: Option<(Registered<TcpStream>, SocketAddr)>,   // the other family's socket
-//! race_timer: Option<Pin<Box<tokio::time::Sleep>>>,      // the race's next wake
-//! started: Instant,                   // the race's time zero
-//! last_connect_error: Option<io::Error>,
-//! tunnelled: SecureVec,               // bytes the proxy sent past its answer's head
-//! handed_back: Option<Slots>,         // sealed values a STREAM_BUSY returned
-//! ```
-//!
-//! `NativeDial` gains `tunnel: Option<Tunnel>`; `NativeHead` gains `sealed_in_clear: bool` (the
-//! destination's own plaintext acceptance, `Connector::sealed_in_clear`), passed to
-//! `seal_and_encode` as `destination_accepts`; `Act` gains the transport 1.0 variants `out_of`
-//! reads (`Session`, `Busy`, `NoNewLanes`, `WireSealed`, and `WireEnd { stream, how, arg }`,
-//! `Reset { stream, code, flags }`, `WirePart { class: u32, .. }`), which the session adapter makes
-//! with `crate::outbound::records::decode`; `TransportConn` gains
-//! `consumed(stream, count, now)` = `emit(stream, E_CONSUMED)` with the count in `credit`.
-//!
-//! Fields it loses: `fallback` (the race holds the addresses), `agreed`'s use in `multiplexes()`
-//! (the session states it), `paused` (transport 1.0 has no PAUSE/RESUME), and the two constants
-//! `WRITE_HELD_MAX` / `INBOX_HELD_MAX` as bounds of a multiplexed session (the windows are).
+//! Drives [`NativeConnection`] through address selection, socket connection, proxy tunneling
+//! and TLS. Once connected, it applies the outbound session’s delivery, sealing, credit and
+//! reuse state to the connection’s socket and transport session.
 
 use std::io;
 use std::net::SocketAddr;
@@ -187,6 +155,12 @@ impl NativeConnection {
             return Ok(());
         }
         let now = self.race_now();
+        // Check each lane's share before polling. Readiness and the race's timer can wake
+        // the same drive, and an expired attempt must not displace an eligible one.
+        self.first_live &= self.race.can_win(Lane::First, now);
+        if !self.race.can_win(Lane::Second, now) {
+            self.second = None;
+        }
         let mut won = None;
         if self.first_live {
             match crate::socket::poll_connected(&self.sock, cx) {

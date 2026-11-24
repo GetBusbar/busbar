@@ -33,18 +33,16 @@ async fn test_admin_v1_overlay_reset_hooks_reverts_to_base() {
                 .spawn()
                 .expect("start the isolated actual-root case"),
         );
+        let mut stdout = child.0.stdout.take().unwrap();
+        let output = std::thread::spawn(move || {
+            use std::io::Read as _;
+            let mut output = String::new();
+            stdout.read_to_string(&mut output).map(|_| output)
+        });
         let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
         loop {
             if let Some(status) = child.0.try_wait().unwrap() {
-                use std::io::Read;
-                let mut output = String::new();
-                child
-                    .0
-                    .stdout
-                    .take()
-                    .unwrap()
-                    .read_to_string(&mut output)
-                    .unwrap();
+                let output = output.join().unwrap().unwrap();
                 assert!(
                     status.success(),
                     "the actual-root child failed: {status}: {output}"

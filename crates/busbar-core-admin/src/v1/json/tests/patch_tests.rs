@@ -241,14 +241,17 @@ fn a_budget_of_a_unit_round_trips_through_the_admin_write_and_read_paths() {
         );
         let (_, name) = full.split_once("::").unwrap();
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
             .env(CHILD, "1")
             .output()
             .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            output.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
+            output.status.success()
+                && stdout
+                    .lines()
+                    .any(|line| line.starts_with("test result: ok. 1 passed;")),
+            "{name} did not pass in the child:\n{stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
         return;

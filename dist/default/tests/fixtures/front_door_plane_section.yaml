@@ -1,4 +1,6 @@
 tools:
+  format: 2
   canonical_uri: "http://127.0.0.1:{data_port}/mcp"
-  authorization_servers:
-    - "http://127.0.0.1:{admin_port}"
+  resource:
+    authorization_servers:
+      - "http://127.0.0.1:{admin_port}"

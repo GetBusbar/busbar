@@ -22,7 +22,9 @@ mod test_support;
 pub struct RequestCtx {
     /// The walk's deadline in whole seconds since the epoch, computed once at the start.
     deadline_secs: u64,
-    /// The same deadline in milliseconds, for the one wait that needs sub-second precision.
+    /// Monotonic deadline, used for walk picks and waits.
+    deadline: Deadline,
+    /// Monotonic milliseconds used to calculate the remaining send budget.
     deadline_millis: u128,
     /// Every member this request has already dispatched to, across every hop and every member set.
     excluded: HashSet<DestinationId>,
@@ -53,14 +55,28 @@ impl RequestCtx {
     /// Start a request whose walk may take `timeout_secs` from `now`.
     #[must_use]
     pub fn new(timeout_secs: u64, now_secs: u64, now_millis: u128) -> Self {
+        let deadline_millis = now_millis.saturating_add(u128::from(timeout_secs) * 1000);
         Self {
+            deadline: Deadline::at(
+                u64::try_from(deadline_millis.saturating_mul(1_000_000)).unwrap_or(u64::MAX),
+            ),
             deadline_secs: now_secs.saturating_add(timeout_secs),
-            deadline_millis: now_millis.saturating_add(u128::from(timeout_secs) * 1000),
+            deadline_millis,
             excluded: HashSet::default(),
             excluded_reasons: Vec::new(),
             visited_sets: HashSet::default(),
             scratch: PickScratch::default(),
         }
+    }
+
+    pub(crate) fn from_reading(timeout_secs: u64, at: busbar_contract::clock::Reading) -> Self {
+        let mut ctx = Self::new(
+            timeout_secs,
+            at.wall_ns / 1_000_000_000,
+            u128::from(at.mono_ns / 1_000_000),
+        );
+        ctx.deadline = Deadline::after(at, std::time::Duration::from_secs(timeout_secs));
+        ctx
     }
 
     /// Whether the walk's deadline has passed.
@@ -69,12 +85,16 @@ impl RequestCtx {
         now_secs >= self.deadline_secs
     }
 
+    /// Whether the request budget has elapsed on the host's monotonic clock.
+    #[must_use]
+    pub fn elapsed(&self, at: busbar_contract::clock::Reading) -> bool {
+        self.deadline().passed(at)
+    }
+
     /// The walk's deadline on the host's monotonic clock, from the same reading `new` was given.
     #[must_use]
     pub fn deadline(&self) -> Deadline {
-        Deadline::at(
-            u64::try_from(self.deadline_millis.saturating_mul(1_000_000)).unwrap_or(u64::MAX),
-        )
+        self.deadline
     }
 
     /// How many milliseconds are left of the walk's deadline.
@@ -95,12 +115,19 @@ impl RequestCtx {
         self.excluded.contains(&destination)
     }
 
-    /// A completed exchange may continue on its admitted destination. Keep the original
-    /// deadline and all other exclusions; this does not reopen a failed-over destination.
-    pub(crate) fn continuing(&self, destination: DestinationId) -> Self {
-        let mut next = self.clone();
-        next.excluded.remove(&destination);
-        next
+    /// Clock bounds for a fresh pick whose caller offers only its previously admitted member.
+    pub(crate) fn single_member_continuation(&self) -> Self {
+        // The caller offers only its previous destination. Preserve the walk's clocks
+        // and start this one selection with empty exclusions and scratch storage.
+        Self {
+            deadline_secs: self.deadline_secs,
+            deadline: self.deadline,
+            deadline_millis: self.deadline_millis,
+            excluded: HashSet::default(),
+            excluded_reasons: Vec::new(),
+            visited_sets: HashSet::default(),
+            scratch: PickScratch::default(),
+        }
     }
 
     /// Why each member was passed over on the last pick.
@@ -258,7 +285,7 @@ pub struct Picked<'a> {
 impl Picked<'_> {
     /// Hand this pick's probe, where it won one, to the dispatch that is about to run and will
     pub fn take_probe_epoch(&mut self) -> Option<u64> {
-        self.probe.as_mut().map(ProbeGuard::take_epoch)
+        self.probe.take().map(|mut guard| guard.take_epoch())
     }
 }
 
@@ -287,6 +314,17 @@ pub struct PickInput<'a, 't> {
 
 /// Pick one member of the set for this hop, or find that there is nowhere to send it.
 pub fn pick_among<'a>(input: &PickInput<'a, '_>, ctx: &mut RequestCtx) -> Option<Picked<'a>> {
+    if ctx.expired(input.now) {
+        ctx.excluded_reasons.clear();
+        return None;
+    }
+    pick_unexpired(input, ctx)
+}
+
+pub(crate) fn pick_unexpired<'a>(
+    input: &PickInput<'a, '_>,
+    ctx: &mut RequestCtx,
+) -> Option<Picked<'a>> {
     let mut scratch = std::mem::take(&mut ctx.scratch);
     scratch.local_excluded.clear();
     let mut order = Order::new(input, ctx, &mut scratch);
@@ -309,7 +347,7 @@ pub fn pick_among<'a>(input: &PickInput<'a, '_>, ctx: &mut RequestCtx) -> Option
     };
     ctx.scratch = scratch;
 
-    if picked.is_none() && passed_over.is_empty() && !ctx.expired(input.now) {
+    if picked.is_none() && passed_over.is_empty() {
         for member in input.members {
             if member.weight == 0 || ctx.is_excluded(member.destination) {
                 continue;
@@ -405,10 +443,6 @@ impl<'a, 'b, 't, 's> Order<'a, 'b, 't, 's> {
                 self.sticky_grace = true;
                 return Some(position);
             }
-        }
-
-        if ctx.expired(self.input.now) {
-            return None;
         }
 
         let PickScratch {

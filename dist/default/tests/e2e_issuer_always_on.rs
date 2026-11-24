@@ -9,7 +9,7 @@
 //! The deployment protects two resources, one per plane instance: the llm plane's chat route bound
 //! to audience A (`pools.routes.2.audience`) and the MCP plane's `/mcp` route bound to audience B
 //! (`tools.routes.2.audience`). The issuer's scopes reach Approve through
-//! `auth.role_bindings.oauth_as`, the reserved provider name (R22), bound here to the group
+//! `auth.role_bindings.issuer`, the reserved provider name (R22), bound here to the group
 //! `issued`.
 //!
 //! 1. With the block granting the scope: the RFC 8414 metadata names `public_url` as the issuer; a
@@ -208,7 +208,7 @@ auth:
   signing_key: {{ file: "{signing}" }}
   admin_auth: [admin-tokens]
   role_bindings:
-    oauth_as:
+    issuer:
       {SCOPE}: {{ allowed_pools: [e2e], group: {GROUP} }}
 groups:
   {GROUP}:
@@ -228,6 +228,7 @@ pools:
   routes:
     "{CHAT_ROUTE}": {{ audience: "http://127.0.0.1:{data}/llm" }}
 tools:
+  format: 2
   canonical_uri: "http://127.0.0.1:{data}/mcp"
   routes:
     "{MCP_ROUTE}": {{ audience: "http://127.0.0.1:{data}/mcp" }}

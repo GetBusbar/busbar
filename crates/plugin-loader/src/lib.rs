@@ -157,8 +157,9 @@ pub use sign::EgressPolicy;
 pub use fetch::{fetch_plugins, FetchOutcome, FetchSpec};
 pub use highwater::{HighWaterMarks, HIGH_WATER_FILE};
 pub use registry::{
-    inventory as inventory_tarballs, scan_and_validate, supported_abi, InventoryEntry,
-    LoadablePlugin, PluginRegistry, SkippedPlugin,
+    inventory as inventory_tarballs, scan_and_validate, supported_abi,
+    try_inventory as try_inventory_tarballs, InventoryEntry, LoadablePlugin, PluginRegistry,
+    SkippedPlugin,
 };
 pub use stage::{install_native_load_guard, sweep_dead_staging, NativeLoadGuard};
 

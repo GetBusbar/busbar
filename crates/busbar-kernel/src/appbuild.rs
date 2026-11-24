@@ -41,7 +41,7 @@ pub fn inert_durable_keys_banner(
     if store_is_durable && key_count > 0 && !keys_in_chain {
         Some(format!(
             "durable governance store contains {key_count} key(s) but auth.chain does not name the \
-             `keys` verifier — those keys are INERT and NOT enforced (per-key budget / RPM / TPM / \
+             `keys` verifier — those keys are INERT and NOT enforced (per-key budget / rate limits / \
              member-set allowlists are bypassed; no data-plane request resolves them). Add `keys` to \
              auth.chain to enforce them."
         ))
@@ -578,21 +578,6 @@ pub fn read_config_documents<'a>(
         busbar_contract::yaml::from_str::<busbar_contract::yaml::Value>(&interpolated_config)
     {
         use busbar_contract::yaml::{MappingExt as _, ValueExt as _};
-        // Startup unfolds a literal 1.5.5 `cache_write_utok: 0` before this reader; one that still
-        // arrives (a runtime edit, or an env-interpolated value) is refused rather than made free.
-        // Admin-API zeros live in the overlay patch, applied below, and are not touched.
-        if let Some(member) = doc
-            .as_mapping()
-            .and_then(|root| config::zero_cache_write_lanes(root).into_iter().next())
-        {
-            return Err(format!(
-                "config.yaml: rate_card.{member}.cache_write_utok: 0 is refused. In a root \
-                 rate_card it is the 1.5.5 spelling of 'no separate write tariff' and would make \
-                 cache writes free. Remove the key (writes price at input_utok) or set free writes \
-                 through the admin API."
-            ));
-        }
-
         let keys: Vec<&str> = doc
             .as_mapping()
             .into_iter()
@@ -1713,6 +1698,15 @@ fn plugins_fetch_refusal<S: AsRef<str>>(errors: &[S]) -> String {
     out
 }
 
+fn warn_plugin_fetch_reload_miss(url: &str, error: &str) {
+    diag_warn!(
+        PLUGINS_FETCH_RELOAD_MISS,
+        url,
+        error,
+        "plugins.fetch: miss on reload"
+    );
+}
+
 fn fetch_config_plugins(
     plugins: &config::PluginsCfg,
     cfg: &config::RootCfg,
@@ -1723,7 +1717,7 @@ fn fetch_config_plugins(
 
 /// A reload-class read's phase 1 fetch (SECRET-SHORTHAND-BOOT §3.14): `plugins.fetch` downloaded
 /// into `plugins.dir` before the read scans it, so a reload can use a newly fetched module's word.
-/// A miss keeps the current artifact (warned), as the build's own reload fetch does. The caller runs
+/// A fetch miss is a warning, as in the build's own reload fetch. The caller runs
 /// the authority pre-check first, and runs this outside the plugin scan gate.
 pub fn fetch_for_read(
     plugins: &config::PluginsCfg,
@@ -1761,12 +1755,9 @@ fn fetch_plugins(
             crate::preflight::Fetched::Fetched { filename } => {
                 tracing::info!(filename, "plugins.fetch: downloaded + verified")
             }
-            crate::preflight::Fetched::Warned { url, error } => diag_warn!(
-                PLUGINS_FETCH_RELOAD_MISS,
-                url,
-                error,
-                "plugins.fetch: miss on reload; keeping current artifact"
-            ),
+            crate::preflight::Fetched::Warned { url, error } => {
+                warn_plugin_fetch_reload_miss(&url, &error);
+            }
         }
     }
     Ok(())
@@ -2080,12 +2071,7 @@ async fn build_app_native(
                     tracing::info!(filename, "plugins.fetch: downloaded + verified")
                 }
                 crate::preflight::Fetched::Warned { url, error } => {
-                    diag_warn!(
-                        PLUGINS_FETCH_RELOAD_MISS,
-                        url,
-                        error,
-                        "plugins.fetch: miss on reload; keeping current artifact"
-                    )
+                    warn_plugin_fetch_reload_miss(url, error);
                 }
             }
         }
@@ -2172,7 +2158,7 @@ async fn build_app_native(
         .rate_card
         .iter()
         .flatten()
-        .map(|(lane, e)| (lane.clone(), e.class_rates()))
+        .map(|(lane, e)| (lane.clone(), e.class_rates_on(lane)))
         .collect();
     let resolved_rates = config::rate_card::RateCardRates {
         lanes,
@@ -2836,8 +2822,7 @@ async fn build_app_native(
     app.boot_restart_root = prior.and_then(|app| app.boot_restart_root.clone());
     app.boot_restart_source = prior.and_then(|app| app.boot_restart_source.clone());
     if let Some(boot) = &app.boot_restart_root {
-        app.config_pending_restart
-            .extend(restart_candidate.changed(boot));
+        restart_candidate.update_pending(boot, &mut app.config_pending_restart);
     } else {
         app.boot_restart_root = Some(Arc::new(restart_candidate));
     }

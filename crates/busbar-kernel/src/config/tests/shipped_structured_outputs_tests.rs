@@ -30,12 +30,7 @@ fn glob(pattern: &str, text: &str) -> bool {
     true
 }
 
-fn native_structured_output(model: &str) -> bool {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../providers.yaml");
-    let text = std::fs::read_to_string(&path).expect("the shipped catalog is readable");
-    let catalog: busbar_contract::json::Value =
-        busbar_contract::yaml::from_str(&text).expect("the catalog is YAML");
-    let entry = &catalog["anthropic"];
+fn native_structured_output(entry: &busbar_contract::json::Value, model: &str) -> bool {
     let rule = entry["model_capabilities"]
         .as_array()
         .expect("the anthropic entry lists model capabilities")
@@ -52,6 +47,11 @@ fn native_structured_output(model: &str) -> bool {
 
 #[test]
 fn every_model_anthropic_lists_for_structured_outputs_is_native_in_the_shipped_catalog() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../providers.yaml");
+    let text = std::fs::read_to_string(&path).expect("the shipped catalog is readable");
+    let catalog: busbar_contract::json::Value =
+        busbar_contract::yaml::from_str(&text).expect("the catalog is YAML");
+    let entry = &catalog["anthropic"];
     for model in [
         "claude-fable-5-2",
         "claude-fable-5-1",
@@ -74,7 +74,7 @@ fn every_model_anthropic_lists_for_structured_outputs_is_native_in_the_shipped_c
         "claude-sonnet-4-5",
         "claude-sonnet-4-5-20250929",
     ] {
-        assert!(native_structured_output(model), "{model}");
+        assert!(native_structured_output(entry, model), "{model}");
     }
     for model in [
         "claude-opus-4-1",
@@ -82,7 +82,7 @@ fn every_model_anthropic_lists_for_structured_outputs_is_native_in_the_shipped_c
         "claude-3-7-sonnet-latest",
     ] {
         assert!(
-            !native_structured_output(model),
+            !native_structured_output(entry, model),
             "{model} is not on Anthropic's list"
         );
     }

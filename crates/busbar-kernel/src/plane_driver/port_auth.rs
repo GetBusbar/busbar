@@ -296,6 +296,7 @@ pub struct Credentials<'a> {
 /// An admitted request: the class it ran under and what the plane is handed.
 pub struct Admitted {
     pub auth: u32,
+    pub(super) delegated: bool,
     /// `None`: the plane is handed no identity.
     pub identity: Option<Identity>,
     ticket_record: Option<SecureVec>,
@@ -324,6 +325,7 @@ impl Admitted {
             identity: Some(identity),
             ticket_record: None,
             issued_for: None,
+            delegated: false,
         }
     }
 
@@ -337,6 +339,7 @@ impl Admitted {
             identity: Some(identity),
             ticket_record: (!record.is_empty()).then(|| SecureVec::from(record)),
             issued_for: None,
+            delegated: false,
         }
     }
 
@@ -420,6 +423,7 @@ pub async fn admit(
         identity,
         ticket_record: None,
         issued_for: None,
+        delegated: false,
     };
     match class {
         PRINCIPAL => match &creds.principal {
@@ -451,6 +455,7 @@ pub async fn admit(
                     Err(refusals.for_core(route, R_BAD_CREDENTIAL))
                 }
                 Ok(t) => Ok(Admitted {
+                    delegated: false,
                     auth: class,
                     // Its member is not known yet on a walk route: the session binds the walk to it.
                     issued_for: sealed_resource(&t.identity).map(Box::from),
@@ -540,15 +545,32 @@ fn rendered<K: Calls + ?Sized>(
 ) -> Option<Vec<ToClient>> {
     let mut arg = Reply::new();
     encode_refusal(&mut arg, refusal.status, refusal.code, &refusal.text).ok()?;
-    if !body.is_empty() {
-        busbar_plugin_abi::records::Writer::put(
-            &mut arg,
+    use busbar_plugin_abi::records::{record_size, Fixed, Writer};
+    let encoded;
+    let input = if body.is_empty()
+        || Writer::put(&mut arg, busbar_plugin_abi::plane::tag::BODY, body).is_ok()
+    {
+        arg.as_bytes()
+    } else if let Some(request) = effects.render_request() {
+        // Reply caps plugin-owned output. A render argument is host input and may span the
+        // admitted body. Fund the complete contiguous record sequence before allocating it.
+        let prefix = arg.as_bytes().len();
+        let size = prefix.checked_add(record_size(body.len())?)?;
+        let mut storage = crate::limits::output::OutputBuffer::with_capacity(request, size).ok()?;
+        let bytes = storage.read_loan().ok()?;
+        bytes[..prefix].copy_from_slice(arg.as_bytes());
+        Writer::put(
+            &mut Fixed::new(&mut bytes[prefix..]),
             busbar_plugin_abi::plane::tag::BODY,
             body,
         )
         .ok()?;
-    }
-    match render(calls, req, RENDER_REFUSAL, arg.as_bytes(), effects) {
+        encoded = storage;
+        encoded.as_ref()
+    } else {
+        return None;
+    };
+    match render(calls, req, RENDER_REFUSAL, input, effects) {
         Ok(items) if !items.is_empty() => Some(items),
         Ok(_) => None,
         Err(error) => {

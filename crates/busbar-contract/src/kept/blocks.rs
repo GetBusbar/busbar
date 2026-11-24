@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The marked half of [`super`]: nothing here allocates except a slot's first fill.
+//! The marked half of [`super`]: records reuse their retained storage. Filling beyond a buffer's
+//! capacity or growing an index can allocate.
 
 use std::borrow::Borrow;
 use std::cmp::Ordering;

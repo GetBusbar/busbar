@@ -45,7 +45,7 @@ pub fn decode_listener_slots<'a>(
 /// 1.6 growth (E01, DESIGN-REFINE R9): decode and judge the D_SCHEME, D_UPGRADE_WORD, D_MESSAGES,
 /// D_OWNED_HEAD and D_IDLE items. Refused (DescribeInvalid at the caller): a port of 0, a scheme outside
 /// `[a-z][a-z0-9+.-]{0,31}` or stated twice, unknown SCH_* flags, more than 8 schemes, more than 4 upgrade
-/// words, a word stated twice or not an HTTP token, more than one D_MESSAGES or one with a body, more than 16
+/// words, a word stated twice or not a 1..=64-byte HTTP token, more than one D_MESSAGES or one with a body, more than 16
 /// owned fields, a field stated twice or not lowercase `[a-z0-9-]{1,128}`, more than one D_IDLE or one with
 /// a body.
 pub fn decode_declares<'a>(

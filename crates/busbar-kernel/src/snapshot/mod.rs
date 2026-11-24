@@ -10,6 +10,7 @@ mod money;
 
 pub mod catalogue;
 mod source;
+pub(crate) use source::output::series_labels;
 
 pub(crate) use source::request_store;
 
@@ -282,6 +283,10 @@ pub const FILE_LOGS_DROPPED_TOTAL: &str = "busbar_file_logs_dropped_total";
 
 /// Terminal audit originals refused before native confirmation (no labels).
 pub const AUDIT_STAGE_FAILURES_TOTAL: &str = "busbar_audit_stage_failures_total";
+
+/// Rows the admin audit queue refused, by class (`operator`: a mutation refused before it acted;
+/// `unit`, `engine`, `background`: a row its owner now holds). Never a loss (PERF-1-AUDIT C.4).
+pub const AUDIT_QUEUE_REFUSALS_TOTAL: &str = "busbar_audit_queue_refusals_total";
 pub const EXPORT_DROPPED_TOTAL: &str = "busbar_export_dropped_total";
 pub const EXPORT_CAPTURE_REFUSALS_TOTAL: &str = "busbar_export_capture_refusals_total";
 pub const EXPORT_INTEGRITY_FAILURES_TOTAL: &str = "busbar_export_audit_integrity_failures_total";
@@ -456,9 +461,9 @@ pub const TELEMETRY_OVERFLOW_REPLAYS_TOTAL: &str = "busbar_telemetry_overflow_re
 
 pub const KEY_SPEND_CENTS: &str = "busbar_key_spend_cents";
 
-pub const KEY_TOKENS_TOTAL: &str = "busbar_key_tokens_total";
+pub const KEY_UNITS_TOTAL: &str = "busbar_key_units_total";
 
-pub const BUCKET_TOKENS: &str = "busbar_bucket_tokens";
+pub const BUCKET_UNITS: &str = "busbar_bucket_units";
 
 pub const BUCKET_SPEND_CENTS: &str = "busbar_bucket_spend_cents";
 
@@ -503,7 +508,7 @@ fn install(source: &'static source::Source, bucket: Duration) -> Option<&'static
 
             metrics::counter!(BILLING_TRUNCATED_TOTAL).absolute(0);
 
-            spawn_maintenance(bucket);
+            spawn_maintenance(source, bucket);
             Some(source)
         }
         Err(e) => {
@@ -549,7 +554,7 @@ pub fn drain_pending() {
     source.drain();
 }
 
-fn spawn_maintenance(interval: Duration) {
+fn spawn_maintenance(source: &source::Source, interval: Duration) {
     let spawned = std::thread::Builder::new()
         .name("busbar-metrics-drain".into())
         .spawn(move || loop {
@@ -557,11 +562,12 @@ fn spawn_maintenance(interval: Duration) {
             drain_pending();
         });
     if let Err(e) = spawned {
+        source.enable_histogram_fallback();
         diag_warn!(
             METRICS_MAINTENANCE_THREAD_SPAWN_FAILED,
             error = %e,
-            "could not spawn the metrics maintenance thread; buffered observations now drain only \
-             on a /metrics scrape"
+            "could not spawn the metrics maintenance thread; recorder histograms now aggregate on \
+             insertion, and other buffered observations drain on a /metrics scrape"
         );
     }
 }

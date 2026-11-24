@@ -65,7 +65,7 @@ pub(crate) fn no_serde_json(root: &Path) -> Outcome {
         let lines = if file.extension().is_some_and(|ext| ext == "rs") {
             rust_uses(&text)
         } else {
-            manifest_uses(&text)
+            manifest_uses(&text).map_err(|error| format!("{path}: {error}"))?
         };
         if lines.is_empty() {
             continue;
@@ -170,23 +170,47 @@ fn idents(tokens: TokenStream, lines: &mut Vec<usize>) {
     }
 }
 
-/// The lines of a manifest that declare a `serde_json` dependency (`serde_json = ...`,
-/// `serde_json.workspace = true`, or a `[dependencies.serde_json]` table).
-pub(crate) fn manifest_uses(text: &str) -> Vec<usize> {
-    text.lines()
-        .enumerate()
-        .filter(|(_, line)| {
-            let line = line.trim_start();
-            let key = line
-                .strip_prefix('[')
-                .map_or(line, |table| table.rsplit('.').next().unwrap_or(table));
-            key.strip_prefix(CRATE).is_some_and(|rest| {
-                let rest = rest.trim_start();
-                rest.starts_with('=') || rest.starts_with('.') || rest.starts_with(']')
-            })
-        })
-        .map(|(index, _)| index + 1)
-        .collect()
+/// Source lines of Cargo dependencies on the restricted package, including aliases.
+pub(crate) fn manifest_uses(text: &str) -> Result<Vec<usize>, toml_edit::TomlError> {
+    let doc = toml_edit::ImDocument::parse(text)?;
+    let mut lines = Vec::new();
+    let mut check_group = |group: &toml_edit::Item| {
+        for kind in ["dependencies", "build-dependencies", "dev-dependencies"] {
+            let Some(dependencies) = group.get(kind).and_then(toml_edit::Item::as_table_like)
+            else {
+                continue;
+            };
+            for (name, spec) in dependencies.iter() {
+                if name == CRATE
+                    || spec.get("package").and_then(toml_edit::Item::as_str) == Some(CRATE)
+                {
+                    if let Some(span) = dependencies
+                        .get_key_value(name)
+                        .and_then(|(key, _)| key.span())
+                    {
+                        lines.push(
+                            1 + text.as_bytes()[..span.start]
+                                .iter()
+                                .filter(|&&byte| byte == b'\n')
+                                .count(),
+                        );
+                    }
+                }
+            }
+        }
+    };
+    check_group(doc.as_item());
+    if let Some(workspace) = doc.get("workspace") {
+        check_group(workspace);
+    }
+    if let Some(targets) = doc.get("target").and_then(toml_edit::Item::as_table_like) {
+        for (_, target) in targets.iter() {
+            check_group(target);
+        }
+    }
+    lines.sort_unstable();
+    lines.dedup();
+    Ok(lines)
 }
 
 #[cfg(test)]

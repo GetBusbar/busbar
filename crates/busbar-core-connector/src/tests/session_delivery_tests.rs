@@ -23,6 +23,8 @@ use tokio::io::{AsyncReadExt, DuplexStream};
 
 type Carrier = crate::raw_progress::RawCarrier<DuplexStream>;
 
+const WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+
 const HEAD: &[u8] = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
 
 fn key(stream: u64) -> ResponseKey {
@@ -115,7 +117,7 @@ impl<S: AsyncWrite + Unpin> Rig<S> {
 
     async fn apply(&mut self, mut acts: Actions) -> Flow {
         self.task
-            .apply(&mut acts, &mut self.io, Duration::from_secs(1), &mut None)
+            .apply(&mut acts, &mut self.io, WRITE_TIMEOUT, &mut None)
             .await
     }
 
@@ -722,7 +724,10 @@ async fn l7_nothing_follows_an_end_that_closes() {
     // The shutdown succeeded: an answer that ends by closing is whole only now.
     assert_eq!(one.watch.record(), Some(record("whole", None, 4)));
     let mut got = Vec::new();
-    rig.peer.read_to_end(&mut got).await.unwrap();
+    tokio::time::timeout(WRITE_TIMEOUT, rig.peer.read_to_end(&mut got))
+        .await
+        .expect("END_SHUTDOWN must produce EOF while the writer is still held")
+        .expect("the peer can read through EOF");
     assert_eq!(got, b"body", "the write side was shut after the last byte");
     let mut acts = rig.acts();
     acts.part(0, WIRE_CONTROL, b"more").unwrap();

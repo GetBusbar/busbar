@@ -11,7 +11,6 @@ use busbar_contract::persistence::{
     Scan,
 };
 use busbar_contract::plugin::KernelSeal;
-use busbar_contract::secure::SecureVec;
 use busbar_contract::Secret;
 use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::host_side::out_bufs::HostOut;
@@ -44,8 +43,7 @@ fn len32(bytes: &[u8]) -> Result<u32, Full> {
     u32::try_from(bytes.len()).map_err(|_| Full)
 }
 
-/// A record whose body is `head`, `key`, then `value`. A value is copied only to join it to its key, into a
-/// wiping buffer, because `Writer` takes one tail.
+/// Write head, key and value directly into one atomic record.
 fn keyed(
     w: &mut impl Writer,
     record: u16,
@@ -53,13 +51,7 @@ fn keyed(
     key: &[u8],
     value: &[u8],
 ) -> Result<(), Full> {
-    if value.is_empty() {
-        return w.put_pod_tail(record, head, key);
-    }
-    let mut joined = SecureVec::with_capacity(key.len() + value.len()).map_err(|_| Full)?;
-    joined.extend(key).map_err(|_| Full)?;
-    joined.extend(value).map_err(|_| Full)?;
-    w.put_pod_tail(record, head, joined.as_slice())
+    w.put_parts(record, &[head.as_bytes(), key, value])
 }
 
 pub fn encode_read(w: &mut impl Writer, r: &Read) -> Result<(), Full> {
@@ -224,8 +216,8 @@ pub enum ScanOutcome {
 
 /// Rows carry no namespace on the wire: the L3 adapter passes the request's namespace, and SCAN_STALE (the
 /// continued scan's generation changed) is an outcome, not a malformed answer.
-pub fn decode_scan(a: &Answer<'_>, namespace: [u8; 16]) -> Result<ScanOutcome, RecErr> {
-    scan_outcome(a.records(), namespace)
+pub fn decode_scan(a: &Answer<'_>, request: &Scan) -> Result<ScanOutcome, RecErr> {
+    scan_outcome(a.records(), request)
 }
 
 /// A COMMITTED answer: a decision about the candidate, or the store's capacity refusal.
@@ -314,7 +306,7 @@ fn read_values(mut recs: Records<'_>, n: usize) -> Result<ReadResult, RecErr> {
     let observed_at = observed(done.authority, done.observed_at)?;
     match done.code {
         wire::READ_VALUES => {
-            let mut values = Vec::with_capacity(n);
+            let mut values = Vec::new();
             for _ in 0..n {
                 let rec = one(&mut recs, wire::tag::VALUE)?;
                 let (head, tail) = rec.pod_tail::<wire::ValueRec>()?;
@@ -339,7 +331,7 @@ fn read_values(mut recs: Records<'_>, n: usize) -> Result<ReadResult, RecErr> {
     }
 }
 
-fn scan_outcome(mut recs: Records<'_>, namespace: [u8; 16]) -> Result<ScanOutcome, RecErr> {
+fn scan_outcome(mut recs: Records<'_>, request: &Scan) -> Result<ScanOutcome, RecErr> {
     let done = one(&mut recs, wire::tag::SCAN_DONE)?.pod::<wire::ScanDone>()?;
     match done.code {
         wire::SCAN_STALE => {
@@ -352,6 +344,12 @@ fn scan_outcome(mut recs: Records<'_>, namespace: [u8; 16]) -> Result<ScanOutcom
     if done.continuation != wire::SCAN_EXHAUSTED && done.continuation != wire::SCAN_CONTINUE {
         return Err(RecErr::Size);
     }
+    if !request.allow_change && request.generation.is_some_and(|n| n != done.generation) {
+        return Err(RecErr::Size);
+    }
+    // Match the limit actually sent on the wire, including saturation for unlimited callers.
+    let max_rows = request.max_items.min(u32::MAX as usize);
+    let mut payload_bytes = 0usize;
     let mut rows: Vec<(Address, Secret<Vec<u8>>)> = Vec::new();
     let mut next_key = None;
     while let Some(rec) = next(&mut recs)? {
@@ -361,6 +359,14 @@ fn scan_outcome(mut recs: Records<'_>, namespace: [u8; 16]) -> Result<ScanOutcom
                 reserved(head._r)?;
                 let key_len = usize::try_from(head.key_len).map_err(|_| RecErr::Size)?;
                 let (key, value) = tail.split_at_checked(key_len).ok_or(RecErr::Size)?;
+                payload_bytes = payload_bytes.checked_add(tail.len()).ok_or(RecErr::Size)?;
+                if rows.len() >= max_rows
+                    || payload_bytes > request.max_bytes
+                    || !key.starts_with(&request.prefix)
+                    || request.after.as_deref().is_some_and(|after| key <= after)
+                {
+                    return Err(RecErr::Size);
+                }
                 if rows
                     .last()
                     .is_some_and(|(last, _)| last.key.as_slice() >= key)
@@ -369,14 +375,14 @@ fn scan_outcome(mut recs: Records<'_>, namespace: [u8; 16]) -> Result<ScanOutcom
                 }
                 rows.push((
                     Address {
-                        namespace,
+                        namespace: request.namespace.0,
                         key: key.to_vec(),
                     },
                     Secret::new(value.to_vec()),
                 ));
             }
             wire::tag::NEXT => {
-                next_key = Some(rec.body.to_vec());
+                next_key = Some(rec.body);
                 end(&mut recs)?;
                 break;
             }
@@ -385,10 +391,12 @@ fn scan_outcome(mut recs: Records<'_>, namespace: [u8; 16]) -> Result<ScanOutcom
     }
     let following = if done.continuation == wire::SCAN_CONTINUE {
         let named = next_key.ok_or(RecErr::Truncated)?;
-        if rows.last().is_none_or(|(last, _)| last.key != named) {
-            return Err(RecErr::Size);
-        }
-        Some(named)
+        let (last, _) = rows
+            .last()
+            .filter(|(last, _)| last.key.as_slice() == named)
+            .ok_or(RecErr::Size)?;
+        // Only copy the already bounded row key after validating the borrowed cursor.
+        Some(last.key.clone())
     } else if next_key.is_some() {
         return Err(RecErr::Size);
     } else {

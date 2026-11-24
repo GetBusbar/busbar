@@ -409,11 +409,21 @@ impl std::fmt::Debug for Signers {
     }
 }
 
+// Release the busy flag on a signer unwind as well as before a successful reply.
+struct Signing<'a>(&'a AtomicBool);
+
+impl Drop for Signing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 fn live_thread(notary: Notary, rx: Receiver<LiveJob>, busy: Arc<AtomicBool>) {
     while let Ok(LiveJob { stamp, reply }) = rx.recv() {
+        let signing = Signing(&busy);
         let answer = notary.sign_stamp(stamp).map_err(failure_of_stamp);
         // Clear first: a task woken by the reply never sees a stale `busy`.
-        busy.store(false, Ordering::Release);
+        drop(signing);
         let _ = reply.send(answer);
     }
 }

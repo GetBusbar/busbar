@@ -49,11 +49,12 @@ pub(crate) fn selected_billing(
                 preparation,
                 dispatch,
             } => {
-                let attempt = source
+                // Validated checkpoints have strictly increasing preparation numbers.
+                let index = source
                     .attempts
-                    .iter()
-                    .find(|a| a.preparation == preparation)
-                    .ok_or("projected preparation has no source")?;
+                    .binary_search_by_key(&preparation, |attempt| attempt.preparation)
+                    .map_err(|_| "projected preparation has no source")?;
+                let attempt = &source.attempts[index];
                 if attempt.dispatch != dispatch {
                     return Err("projected dispatch changed identity".into());
                 }

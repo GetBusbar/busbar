@@ -59,6 +59,25 @@ class ScannerMetadata(unittest.TestCase):
             self.assertEqual(assess.cmd_judge(args), 3)
         self.assertFalse((self.root / "assertions.json").exists())
 
+    def test_aggregate_binds_host_and_variant_and_returns_any_failure(self):
+        args = {"version": "subject", "image-digest": "sha256:fixture", "host": "localhost:443",
+                "variant": "rsa", "out": str(self.root), "testssl": str(self.scan), "scan-log": str(self.log)}
+        partner = {"version": "subject", "image_digest": "sha256:fixture", "host": "localhost:443",
+                   "date": "2026-01-01T00:00:00Z", "variant": "ecdsa",
+                   "assertions": [{"name": "example", "result": "fail", "detail": "fixture failure"}],
+                   **assess.scanner_identity(self.scan, self.log)}
+        path = self.root / "assertions-ecdsa.json"
+        with mock.patch.object(assess, "judge", return_value=[{"name": "example", "result": "pass", "detail": "ok"}]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            path.write_text(json.dumps(partner))
+            self.assertEqual(assess.cmd_judge(args), 1)
+            report = json.loads((self.root / "assertions.json").read_text())
+            self.assertEqual([row["name"] for row in report["assertions"]], ["ecdsa/example", "rsa/example"])
+            for changed in ({"host": "other:443"}, {"variant": "rsa"}):
+                path.write_text(json.dumps({**partner, **changed}))
+                self.assertEqual(assess.cmd_judge(args), 3)
+                self.assertFalse((self.root / "assertions.json").exists())
+
     def test_run_records_measured_version_without_passing_empty_scan(self):
         tool = self.root / "scanner"
         tool.touch()

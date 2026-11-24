@@ -904,12 +904,25 @@ def _image_ref(ctx) -> str:
             "run. A row that cannot run is RED, never skipped: these are the rows that would have "
             "caught the release whose image did not boot at all."
         )
+    if not re.fullmatch(r"[^\s@]+@sha256:[0-9a-f]{64}", ctx.image):
+        raise RowFailure("the image reference must name a complete sha256 digest, never a tag: %r" % ctx.image)
     return ctx.image
 
 
+def _remove_candidate(name: str) -> None:
+    removed = run(["docker", "rm", "-f", name], timeout=20)
+    if removed.returncode != 0 and "No such container" not in (removed.stderr or ""):
+        raise RowFailure("could not remove candidate container %s: %s" % (name, removed.stderr))
+
+
 def _docker(ctx, args: list, timeout: int = 120):
-    cmd = ["docker", "run", "--rm", "--platform", ctx.spec["platform"]] + args
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    name = "busbar-verify-%s" % uuid.uuid4().hex
+    cmd = ["docker", "run", "--name", name, "--platform", ctx.spec["platform"]] + args
+    try:
+        return run(cmd, timeout=timeout)
+    finally:
+        # A timed-out CLI may already have created a still-running container.
+        _remove_candidate(name)
 
 
 def _image_boot_log(ctx, args: list) -> str:
@@ -982,7 +995,8 @@ def row_image_runs_as_nonroot(ctx) -> str:
     user = (out.stdout or "").strip()
     if out.returncode != 0:
         raise AssertionError("could not inspect the image config: %s" % (out.stderr or "").strip()[:300])
-    if user in ("", "root", "0", "0:0"):
+    uid = user.partition(":")[0]
+    if not uid or uid == "root" or re.fullmatch(r"[+-]?0+", uid):
         raise AssertionError(
             "the image runs as %r. It ships a non-root UID deliberately, and restoring boot by "
             "running as root would look identical in CI while removing that property."
@@ -997,24 +1011,24 @@ def _binary_out_of_image(ctx, ref: str, dest_name: str) -> str:
     Shared by the two image rows that must read the BYTES rather than ask the running program: a
     program that is asked the wrong question answers agreeably.
     """
-    out = run(["docker", "create", "--platform", ctx.spec["platform"], ref])
-    if out.returncode != 0:
-        raise AssertionError("could not create a container to read the image: %s"
-                             % (out.stderr or "").strip()[:300])
-    cid = (out.stdout or "").strip()
+    name = "busbar-verify-%s" % uuid.uuid4().hex
     try:
+        out = run(["docker", "create", "--name", name, "--platform", ctx.spec["platform"], ref], timeout=90)
+        if out.returncode != 0:
+            raise AssertionError("could not create a container to read the image: %s"
+                                 % (out.stderr or "").strip()[:300])
         dest = os.path.join(ctx.work, dest_name)
         os.makedirs(dest, exist_ok=True)
-        cp = run(["docker", "cp", "%s:/%s" % (cid, ctx.spec["exe"]), dest])
+        cp = run(["docker", "cp", "%s:/%s" % (name, ctx.spec["exe"]), dest], timeout=30)
         if cp.returncode != 0:
-            cp = run(["docker", "cp", "%s:/usr/local/bin/%s" % (cid, ctx.spec["exe"]), dest])
+            cp = run(["docker", "cp", "%s:/usr/local/bin/%s" % (name, ctx.spec["exe"]), dest], timeout=30)
         if cp.returncode != 0:
             raise AssertionError(
                 "could not read %s out of the image: %s" % (ctx.spec["exe"], (cp.stderr or "").strip()[:300])
             )
         return os.path.join(dest, ctx.spec["exe"])
     finally:
-        run(["docker", "rm", "-f", cid])
+        _remove_candidate(name)
 
 
 def row_image_release_pubkey(ctx) -> str:
@@ -1073,12 +1087,12 @@ def row_image_version_anchored(ctx) -> str:
     """Read the version from the RUNNING image, anchored, so 1.5.4 is not satisfied by 1.5.40."""
     ref = _image_ref(ctx)
     out = _docker(ctx, ["-e", "BUSBAR_ADMIN_TOKEN=verify-artifact-probe", ref, "--version"])
-    text = ((out.stdout or "") + (out.stderr or "")).strip()
-    if not re.search(r"(?<![0-9.])%s(?![0-9.])" % re.escape(ctx.version), text):
+    text = (out.stdout or "").strip()
+    reported = re.search(r"(?m)^busbar ([^\s]+)(?:[ \t].*)?$", text)
+    if out.returncode != 0 or not reported or reported.group(1) != ctx.version:
         raise AssertionError(
-            "the image reports %r, which does not contain the anchored version %r. Anchored so a "
-            "1.5.4 release cannot be satisfied by a 1.5.40 binary."
-            % (text[:200], ctx.version)
+            "the image --version exited %s and reported %r; expected a successful `busbar %s` line"
+            % (out.returncode, text[:200], ctx.version)
         )
     return "reports %s" % ctx.version
 
@@ -1588,10 +1602,17 @@ def selftest(contract_path: str = DEFAULT_CONTRACT, targets_path: str = DEFAULT_
           and judge_probe_row(ready_probe, refusal_row) is not None,
           "the `ready` state is still judged, both ways, for the day a 1.6.0 plugin is published")
     real_probe = json.load(open(targets_path, encoding="utf-8"))["plugin_probe"]
+    real_ready = "%s.tar.gz %s %s store %s %s ready" % (
+        real_probe["repo"], real_probe["repo"], real_probe.get("alias", "probe"),
+        real_probe["tag"], real_probe.get("expect_signature", "first-party"))
+    if real_probe.get("expect_status") == "ready":
+        real_ok, real_bad = real_ready, refusal_row
+    else:
+        real_ok, real_bad = refusal_row, real_ready
     check("the real probe's state is judged",
-          judge_probe_row(real_probe, refusal_row) is None
-          and judge_probe_row(real_probe, loaded_row) is not None,
-          "release-targets.json's plugin_probe expects the named refusal of its 1.5.x plugin")
+          judge_probe_row(real_probe, real_ok) is None
+          and judge_probe_row(real_probe, real_bad) is not None,
+          "release-targets.json's supported probe state is judged in both directions")
 
     # ── A TYPE THAT DRIFTED IS REFUSED, NOT QUIETLY NON-MATCHED ──────────────────────────────────
     # The undeclared-FIELD case above is the loud half; this is the silent half. `published: true`

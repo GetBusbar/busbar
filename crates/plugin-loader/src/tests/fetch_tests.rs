@@ -93,7 +93,16 @@ fn boot_miss_fatal_reload_miss_warns() {
         matches!(out.as_slice(), [FetchOutcome::Warned { .. }]),
         "reload miss must warn: {out:?}"
     );
-    assert!(!dir.join("p.tar.gz").exists());
+    let artifact = dir.join("p.tar.gz");
+    assert!(!artifact.exists());
+
+    std::fs::write(&artifact, b"existing bytes").unwrap();
+    let out = fetch_plugins(&dir, &s, false, &dead).unwrap();
+    assert!(
+        matches!(out.as_slice(), [FetchOutcome::Warned { .. }]),
+        "reload miss with an existing file must warn: {out:?}"
+    );
+    assert_eq!(std::fs::read(&artifact).unwrap(), b"existing bytes");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

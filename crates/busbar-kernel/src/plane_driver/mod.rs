@@ -109,6 +109,16 @@ pub const fn class_status(class: RefusalClass) -> u32 {
 
 pub trait AuditSink: Send + Sync {
     fn record(&self, action: &str, resource: &str, outcome: &'static str, principal: &str);
+    /// One row about unit `unit` (PERF-1-AUDIT C.2): a root that keeps units holds it in the
+    /// unit's custody until the unit's retirement hands it to the queue. By default it is
+    /// written as [`Self::record`] writes it.
+    fn record_unit(
+        &self,
+        _unit: busbar_contract::UnitKey,
+        row: crate::audit::auditlog::UnitAuditRow,
+    ) {
+        self.record(row.action(), row.resource(), row.outcome(), row.principal());
+    }
 }
 
 /// THE KERNEL'S OWN AUDIT CHAIN (`audit::journal`, read by `GET /audit`): the sink a unit's audit
@@ -119,7 +129,8 @@ pub struct CoreAudit;
 
 impl AuditSink for CoreAudit {
     fn record(&self, action: &str, resource: &str, outcome: &'static str, principal: &str) {
-        crate::audit::auditlog::emit_admin_hostless_now(action, resource, outcome, principal);
+        // A unit row: queued or HELD in order, never dropped (PERF-1-AUDIT C.2).
+        crate::audit::auditlog::emit_unit_row_now(action, resource, outcome, principal);
     }
 }
 

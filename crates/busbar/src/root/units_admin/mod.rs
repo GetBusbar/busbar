@@ -446,6 +446,11 @@ pub(crate) async fn priced_keys(
 
 #[async_trait::async_trait]
 pub(crate) trait AuditView: Send + Sync {
+    /// An authoritative audit-position floor when the journal publishes its cut.
+    fn retained_from(&self) -> Option<u64> {
+        None
+    }
+
     fn read(&self, take: &mut dyn FnMut(&AuditChain, Option<&[AuditRecord]>));
 
     async fn read_window(
@@ -515,6 +520,15 @@ impl NodeAudit {
 
 #[async_trait::async_trait]
 impl AuditView for NodeAudit {
+    fn retained_from(&self) -> Option<u64> {
+        Some(
+            self.lock()
+                .runtime_journal()
+                .base_tail()
+                .map_or(1, |base| base.chain_seq.saturating_add(1)),
+        )
+    }
+
     fn read(&self, take: &mut dyn FnMut(&AuditChain, Option<&[AuditRecord]>)) {
         let durability = self.lock();
         take(&durability.record, Some(durability.audit_records()));
@@ -1206,7 +1220,13 @@ fn json_answer(body: Vec<u8>) -> AdminAnswer {
     }
 }
 
+/// Whether `correction` is already in `view`: an amendment entry of its author over its window
+/// holds its fee and prices every cell it names, judged by the rule the amendment applies (a sum
+/// it names is its members, through the members that entry's base recorded, else the installed
+/// sums: [`crate::root::kernel::RootHistory::applied_members`]), so a retry naming a sum is
+/// recognised as one naming a class is.
 fn already_applied(
+    history: &crate::root::kernel::RootHistory,
     view: busbar_kernel_ledger::cost::HistoryView<'_>,
     correction: &crate::root::kernel::Correction,
 ) -> bool {
@@ -1223,7 +1243,12 @@ fn already_applied(
                     None => entry.rate_card().fee() == fee,
                     Some(plane) => entry.rate_card().plane_fee_rate_card(plane).fee() == fee,
                 })
-            && correction.cells.iter().all(|(cell, nanos)| {
+            && crate::root::kernel::class_cells(
+                &correction.cells,
+                &history.applied_members(entry.key(), &correction.cells),
+            )
+            .iter()
+            .all(|(cell, nanos)| {
                 entry
                     .rate_card()
                     .lane_rates(&cell.lane)
@@ -1404,7 +1429,7 @@ async fn amend_rate_history_outcome(
         .amend_by(&correction, &attribution.principal, |rate_card, base| {
             if history
                 .pin()
-                .is_some_and(|pinned| already_applied(pinned.view(), &correction))
+                .is_some_and(|pinned| already_applied(history, pinned.view(), &correction))
             {
                 return Err(GovernanceError::Conflict);
             }
@@ -1425,7 +1450,23 @@ async fn amend_rate_history_outcome(
                         let nanos = rate_card
                             .lane_rates(&lane)
                             .filter(|rates| rates.class_priced(&class))
-                            .map(|rates| rates.nanos_per_unit(&class));
+                            .map(|rates| rates.nanos_per_unit(&class))
+                            .or_else(|| {
+                                // A sum the lane's plane declares is priced through its member
+                                // classes, never under its own name: the record states the rate
+                                // the correction set it to (`None` stays a rate it cannot hold).
+                                let sum = busbar_kernel::governance::units::declared_sums()
+                                    .iter()
+                                    .any(|sum| *sum.name == *class && sum.owns(&lane));
+                                correction
+                                    .cells
+                                    .iter()
+                                    .rev()
+                                    .find(|(cell, _)| {
+                                        sum && cell.lane == lane && cell.class == class
+                                    })
+                                    .map(|(_, nanos)| *nanos)
+                            });
                         (lane, class, nanos)
                     })
                     .collect(),
@@ -1474,6 +1515,15 @@ async fn amend_rate_history_outcome(
                 tracing::warn!(
                     boundary,
                     "amend_rate_history refused: both ends of a correction must be UTC day boundaries"
+                );
+                GovernanceError::Validation
+            }
+            crate::root::kernel::AmendRefused::UnknownUnit { lane, class } => {
+                tracing::warn!(
+                    lane = ?lane,
+                    class = ?class,
+                    "amend_rate_history refused: the unit is no class the rate card over the \
+                     window names on the lane, nor a class or sum the lane's plane declares"
                 );
                 GovernanceError::Validation
             }

@@ -38,7 +38,7 @@
 //! rather than "some unrelated field moved".
 //!
 //! ADDING A CORPUS MEMBER. Drop a `*.yaml` in `tests/backcompat-corpus/`; the test discovers it.
-//! Bless its golden with `BLESS_BACKCOMPAT_CORPUS=1 cargo test -p busbar-core config_backcompat`.
+//! Bless its golden with `BLESS_BACKCOMPAT_CORPUS=1 cargo test -p busbar-kernel config_backcompat`.
 //! Bless ONLY when the change to the resolved output is intended and reviewed — an unexplained
 //! re-bless is the exact regression this gate is here to stop.
 
@@ -54,7 +54,11 @@ fn corpus_dir() -> PathBuf {
 fn corpus_configs() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(corpus_dir())
         .expect("read the back-compat corpus directory")
-        .filter_map(|e| e.ok().map(|e| e.path()))
+        .map(|entry| {
+            entry
+                .expect("read a back-compat corpus directory entry")
+                .path()
+        })
         .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
         .collect();
     v.sort();
@@ -248,6 +252,9 @@ fn render_limit(l: &super::LimitCfg) -> String {
 }
 
 fn snapshot_for(config_path: &Path) -> String {
+    // A 1.5.5 limit's `pool:` scope key is the llm plane's declared scope kind: bind that plane, as
+    // a boot that admits plane-llm does, before any limit is read.
+    crate::tests::bind_llm_plane();
     let yaml = std::fs::read_to_string(config_path)
         .unwrap_or_else(|e| panic!("read corpus config {}: {e}", config_path.display()));
     let grammar = crate::tests::with_pools_plane(
@@ -302,7 +309,7 @@ fn resolved_billing_and_limits_config_is_byte_stable() {
         configs.len()
     );
 
-    let bless = std::env::var_os("BLESS_BACKCOMPAT_CORPUS").is_some();
+    let bless = std::env::var("BLESS_BACKCOMPAT_CORPUS").as_deref() == Ok("1");
     let mut failures: Vec<String> = Vec::new();
 
     for config in &configs {
@@ -322,7 +329,7 @@ fn resolved_billing_and_limits_config_is_byte_stable() {
 
         let want = match std::fs::read_to_string(&golden) {
             Ok(w) => w,
-            Err(_) => {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 failures.push(format!(
                     "[{name}] NO GOLDEN at {}. Bless it with \
                      BLESS_BACKCOMPAT_CORPUS=1 after confirming the resolved output is correct.\n\
@@ -331,6 +338,7 @@ fn resolved_billing_and_limits_config_is_byte_stable() {
                 ));
                 continue;
             }
+            Err(error) => panic!("read golden {}: {error}", golden.display()),
         };
 
         if got != want {

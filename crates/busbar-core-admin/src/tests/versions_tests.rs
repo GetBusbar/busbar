@@ -41,3 +41,20 @@ fn record_list_get_and_bound() {
     assert_eq!(all.len(), MAX_VERSIONS);
     assert!(log.get(1).is_none(), "oldest pruned");
 }
+
+#[test]
+fn listing_metadata_preserves_the_version_list_wire_shape() {
+    let log = VersionLog::default();
+    log.record(
+        1,
+        "admin",
+        "hook.register hook:a",
+        reg(&["a"]),
+        &["a".into()],
+    );
+    log.record(2, "other", "hook.register hook:b", reg(&["a", "b"]), &[]);
+    assert_eq!(
+        serde_json::to_value(log.list_metadata()).unwrap(),
+        serde_json::to_value(log.list(0, usize::MAX)).unwrap(),
+    );
+}

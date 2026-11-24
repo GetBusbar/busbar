@@ -27,7 +27,7 @@ The split matters for operator decisions:
 | Breaker FSM (Open/Closed/HalfOpen) | Per (pool, lane) | A lane tripped by transient failures in pool A remains eligible in pool B. A hard-down (auth/billing) trips every cell of the lane. |
 | SWRR weight tracking | Per pool | Each pool does its own smooth weighted round-robin. |
 
-Direct routes (`POST /<model>/v1/messages`) and the ad-hoc route (`POST /<provider>/<model>/v1/messages`) use a special lane-default breaker cell (pool name `""`), shared only among direct callers and `/stats`. An active health probe that succeeds clears the breaker in **all** cells for that lane simultaneously.
+Direct routes (`POST /<model>/v1/messages`) and the ad-hoc route (`POST /<provider>/<model>/v1/messages`) use a special lane-default breaker cell (pool name `""`), shared only among direct callers and `/stats`. An active health probe that succeeds recovers each of the lane’s cells whose suppression predates dispatch.
 
 A named pool's first cell inherits the lane-default state, deadline and failure streak, including a direct route's transient cooldown. A readiness read before creation projects that same state. If the default cell already has a probe in flight, the new cell starts Open and can win its own probe when the deadline permits.
 
@@ -245,7 +245,7 @@ The operator is asserting only *"these names are the same deployment"*, and that
 
 When the breaker is Open the request never left busbar, so sending it to an equivalent deployment duplicates nothing. That is the case an agent never learns about, and it is on by default.
 
-Once a call **has** gone out, moving it is a genuine repeat of work an upstream may already have done — and two deployments of the same image makes that worse, not better, because both are wired to the same downstream. `send_email` is not retried. `charge_card` is not retried. In 1.6.0 nothing is: a section pool takes no `repeatable:` key (writing one refuses boot with BUSBAR-3127), and there is no switch that turns the rule off.
+Once a call **has** gone out, moving it is a genuine repeat of work an upstream may already have done — and two deployments of the same image makes that worse, not better, because both are wired to the same downstream. `send_email` is not retried. `charge_card` is not retried. A section pool accepts a `repeatable:` list. Listing an operation there does not by itself authorize core to replay a dispatched call.
 
 The two rules compose, and the composition is the whole safety story: **move a call only when the pins match AND nothing has been sent.**
 
@@ -253,7 +253,7 @@ The two rules compose, and the composition is the whole safety story: **move a c
 
 For a single registration with no pool, unchanged: **failing fast instead of failing slowly**, and an operator-visible reason why.
 
-Both planes use the same breaker admission as the models plane: the MCP dispatch path walks a `tools.pools` pool's members before every leg, and the A2A ingress walks an `agents.pools` pool at submission admission. A pool is validated at boot and consulted at dispatch. Boot refuses (BUSBAR-3127, naming the reason) a pool with fewer than **two** members (it has nowhere to fail over to), more members than the breaker's lane table holds, a duplicated member, or a name that collides with a registration.
+Both planes use the same breaker admission as the models plane: the MCP dispatch path walks a `tools.pools` pool's members before every leg, and the A2A ingress walks an `agents.pools` pool at submission admission. A pool is validated at boot and consulted at dispatch. A single-member pool is valid and has nowhere to fail over to. An empty member list is refused. Boot also refuses a pool whose name collides with a registration in its plane or whose member names no registration in that plane (BUSBAR-3127).
 
 ### What a tripped target returns: MCP
 
@@ -291,7 +291,7 @@ The field reference (`mode`, `interval_secs`, `timeout_secs`, their defaults and
 
 Probe behavior:
 
-- A 2xx probe recovers a tripped lane to Closed and clears all per-pool breaker cells for that lane. It bumps the lane's `ok` stat counter exactly once.
+- A 2xx probe contributes one success sample to each lane and pool cell. It recovers a cell to Closed if the suppression predates dispatch. The lane’s lifetime `ok` counter counts served requests only.
 - A failed probe records a failure against the per-pool breaker configuration (using the same disposition pipeline as organic traffic). This can trip a healthy-but-sick lane in `active` mode.
 - A lane with no configured key is skipped (probing it would only produce 401s and thrash the breaker).
 - Each probing lane gets one background task, and its first tick is skipped, so no probe goes out before traffic has established health.

@@ -26,8 +26,21 @@ async fn unary_materialises_status_headers_and_body_byte_for_byte() {
 
 #[tokio::test]
 async fn live_is_handed_through_untouched() {
-    let mut live = axum::response::Response::new(axum::body::Body::from("stream"));
+    let chunks = futures::stream::iter([
+        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"str")),
+        Ok(axum::body::Bytes::from_static(b"eam")),
+    ]);
+    let mut live = axum::response::Response::new(axum::body::Body::from_stream(chunks));
     *live.status_mut() = axum::http::StatusCode::CREATED;
+    live.headers_mut()
+        .insert("x-busbar-plane", "live".parse().unwrap());
+    let headers = live.headers().clone();
+
     let resp = PlaneAnswer::Live(live).into_response();
     assert_eq!(resp.status(), axum::http::StatusCode::CREATED);
+    assert_eq!(resp.headers(), &headers);
+    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .expect("stream body drains");
+    assert_eq!(body, axum::body::Bytes::from_static(b"stream"));
 }

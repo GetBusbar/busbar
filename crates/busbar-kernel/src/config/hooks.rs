@@ -425,6 +425,8 @@ impl HookCfg {
             #[serde(rename = "module")]
             plugin: &'a String,
             timeout_ms: &'a u64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            output_window_bytes: &'a Option<u64>,
             on_error: &'a str,
             prompt: &'a PromptAccess,
             user: &'a UserAccess,
@@ -448,6 +450,7 @@ impl HookCfg {
             kind: &self.kind,
             plugin: &self.plugin,
             timeout_ms: &self.timeout_ms,
+            output_window_bytes: &self.output_window_bytes,
             on_error: self.on_error(),
             prompt: &self.prompt,
             user: &self.user,

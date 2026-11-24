@@ -7,8 +7,11 @@
 //!
 //! - A 1.5.5 deployment whose root `rate_card:` priced tokens only boots migrated: the first boot
 //!   plans the open units of the plane its unqualified lanes belong to (the cache-write TTL units
-//!   at the entry's write rate, the rest at 0), so a partitioned Chat cache write is billed at the
-//!   card's exact price after the upgrade, never left unpriced.
+//!   at the rate 1.5.5 billed the write at on the lane's protocol, the rest at 0), so a partitioned
+//!   Chat cache write bills what 1.5.5 billed after the upgrade, never left unpriced. On `openai`
+//!   (Chat) 1.5.5 billed a cache write inside the input, so the write and its TTL units take the
+//!   lane's `input_utok` and a stated `cache_write_utok` is not applied (docs/migration-1.6.md,
+//!   "Usage and rate cards").
 //! - A present card silent on a class that plane declares is refused at boot, naming the class
 //!   and the card entry (fail closed, #42): a session whose usage cannot be priced is never served.
 
@@ -178,17 +181,19 @@ fn e2e_native_units_priced_a_1_5_5_card_boots_migrated_and_bills_the_ttl_write_a
     }
 
     // Input is the prompt less the cache read and the cache write; the partitioned write is
-    // billed by TTL at the entry's write rate (1.5.5 billed cache writes inside input, never at 0).
+    // billed by TTL at the input rate: 1.5.5 billed Chat cache writes inside the input (never at 0
+    // and never at the stated `cache_write_utok`), and the upgrade keeps that bill
+    // (docs/migration-1.6.md, "Usage and rate cards").
     let input = PROMPT - CACHED - WRITTEN;
     let want = input * INPUT_UTOK
         + CACHED * CACHE_READ_UTOK
-        + (TTL_30M + TTL_12H) * CACHE_WRITE_UTOK
+        + (TTL_30M + TTL_12H) * INPUT_UTOK
         + COMPLETION * OUTPUT_UTOK;
-    assert_eq!(want, 415, "the fixture's own arithmetic");
+    assert_eq!(want, 375, "the fixture's own arithmetic");
     assert_eq!(
         gateway.one_chat_spend_micros(),
         want,
-        "the partitioned cache write is priced at the card's exact rate; log:\n{}",
+        "the partitioned cache write is priced at the rate 1.5.5 billed it at; log:\n{}",
         gateway.log()
     );
     drop(gateway);
