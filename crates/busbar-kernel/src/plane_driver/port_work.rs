@@ -126,7 +126,8 @@ impl StoreWork {
         mut self,
         bounds: impl IntoIterator<Item = (Arc<str>, WorkBounds)>,
     ) -> Self {
-        self.instance_bounds = bounds.into_iter().collect();
+        self.instance_bounds.clear();
+        self.instance_bounds.extend(bounds);
         self
     }
 
@@ -186,8 +187,10 @@ impl StoreWork {
     ) -> Result<(), u32> {
         use crate::persistence::scoped::Error;
         use busbar_contract::persistence::Failure;
-        use busbar_plugin_abi::records::record_size;
-        use busbar_plugin_abi::store::{AddressRec, ReadDone, ReadHead, ValueRec};
+        use busbar_plugin_abi::{
+            records::record_size,
+            store::{AddressRec, ReadDone, ReadHead, ValueRec},
+        };
         use std::mem::size_of;
 
         let published = self.book.published_at_bound(instance, max_live);
@@ -211,12 +214,12 @@ impl StoreWork {
                 .ok_or(R_UNSUPPORTED)?;
         // One original row remains readable on a Store that supports it individually.
         let mut window = limits.scan_items.min(addresses).min(values).max(1);
+        // The window's read keys, one buffer reused across the windows.
+        let mut keys = Vec::new();
         while !remaining.is_empty() {
             let (batch, rest) = remaining.split_at(window.min(remaining.len()));
-            let keys: Vec<_> = batch
-                .iter()
-                .map(|(key, _)| (schema, key.as_slice()))
-                .collect();
+            keys.clear();
+            keys.extend(batch.iter().map(|(key, _)| (schema, key.as_slice())));
             let observations = match rows.read(&keys).await {
                 Ok(values) => values,
                 Err(Error::Backend(Failure::Refused | Failure::Overloaded)) if batch.len() > 1 => {

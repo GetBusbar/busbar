@@ -277,6 +277,10 @@ impl std::fmt::Debug for GateHold {
 impl AdmissionGate {
     /// The closed bit first (a closing instance says "retry elsewhere"), then the cap, then the
     /// count, which a `close` between the two checks still refuses.
+    #[expect(
+        clippy::result_large_err,
+        reason = "LimitBlocked is a public enum matched repo-wide; boxing it is a pt2 row"
+    )]
     pub(crate) fn enter(self: &Arc<Self>) -> Result<GateHold, LimitBlocked> {
         if self.word.load(Ordering::Acquire) & CLOSED != 0 {
             return Err(LimitBlocked::Draining);

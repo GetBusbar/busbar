@@ -30,7 +30,7 @@
 use super::{budget_window, whole_count, BudgetCell, GovState};
 use crate::persistence::fleet_caps::{Ask, Caps, Claimed, Figures, FleetCapStore, UnitFigures};
 use busbar_kernel_ledger::cost::{Money, MICROS_PER_CENT};
-use std::collections::HashMap;
+use foldhash::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -262,12 +262,6 @@ impl GovState {
         let cells = self.budget.read(bucket.bucket_id);
         self.fleet
             .session_room_micros(bucket, cells.get(bucket.bucket_id), window, cost)
-    }
-
-    /// Whether this book enforces caps across the fleet.
-    #[must_use]
-    pub fn fleet_caps_enabled(&self) -> bool {
-        self.fleet.enabled()
     }
 
     /// TOP UP before admission: for every capped bucket on `key`'s chain, make sure this node's

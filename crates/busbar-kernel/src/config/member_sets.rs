@@ -187,9 +187,9 @@ pub struct SchemaKeys {
 }
 
 /// The schema annotation that marks one member property as the member's far-end name.
-pub const SCHEMA_ROLE_KEY: &str = "x-busbar-role";
+const SCHEMA_ROLE_KEY: &str = "x-busbar-role";
 
-/// The [`SCHEMA_ROLE_KEY`] value of the property naming a member's far-end name.
+/// The `SCHEMA_ROLE_KEY` value of the property naming a member's far-end name.
 pub const UPSTREAM_NAME_ROLE: &str = "upstream-name";
 
 /// How deep the schema walk follows `$ref` and combinators before it stops (a cycle ends here).
@@ -462,15 +462,65 @@ fn split_hooks(
     Ok((policy.unwrap_or_default(), gates, base_named))
 }
 
+/// Whether `member`, one entry of a set's `members:` list, names the registration it is: a bare
+/// name does; a mapping does when it writes `name` or the declaring plane's own word for one member
+/// (`noun.member`), and by nothing else (a key another plane names its members by, `{model: x}` on
+/// a plane whose member is no model, names nothing here).
+#[must_use]
+pub fn names_entry(member: &Value, words: MemberSetWords) -> bool {
+    member.as_str().is_some()
+        || member.as_mapping().is_some_and(|pairs| {
+            pairs.iter().any(|(key, _)| {
+                key.as_str()
+                    .is_some_and(|key| key == MEMBER_NAME_KEY || key == words.member)
+            })
+        })
+}
+
+/// THE REFUSAL OF A MEMBER THAT NAMES NO ENTRY ([`names_entry`]), in the declaring plane's words
+/// and naming the keys a member names its entry by: core's member-set members rule (BUSBAR-3105).
+#[must_use]
+pub fn unnamed_member(words: MemberSetWords) -> String {
+    let noun = words.member;
+    if noun == MEMBER_NAME_KEY {
+        format!("a {noun} names no entry: write `{MEMBER_NAME_KEY}`")
+    } else {
+        format!("a {noun} names no entry: write `{MEMBER_NAME_KEY}` or `{noun}`")
+    }
+}
+
+/// One refusal of a member set as read: its text, and whether it is a member that names no entry,
+/// which the reader codes itself (BUSBAR-3105, [`unnamed_member`]).
+struct Refused {
+    why: String,
+    unnamed: bool,
+}
+
+impl From<String> for Refused {
+    fn from(why: String) -> Self {
+        Refused {
+            why,
+            unnamed: false,
+        }
+    }
+}
+
 /// One member of a set's `members:` list: a bare name, or a mapping of the kind-level member words,
-/// declared want keys (capacities) and keys the plane `owns` (attrs).
+/// declared want keys (capacities) and keys the plane `owns` (attrs). A mapping that names no entry
+/// ([`names_entry`]) is refused before any of its keys is read.
 fn read_member(
     member: &Value,
     decl: &MemberSetDecl,
     owns: &dyn Fn(&str) -> bool,
-) -> Result<MemberRef, String> {
+) -> Result<MemberRef, Refused> {
     if let Some(name) = member.as_str() {
         return Ok(MemberRef::named(name));
+    }
+    if member.as_mapping().is_some() && !names_entry(member, decl.words) {
+        return Err(Refused {
+            why: unnamed_member(decl.words),
+            unnamed: true,
+        });
     }
     let pairs = member
         .as_mapping()
@@ -488,7 +538,7 @@ fn read_member(
                     .as_str()
                     .ok_or_else(|| format!("`{k}` is no {noun} name"))?;
                 if name.replace(written.to_owned()).is_some() {
-                    return Err(format!("duplicate field `{k}`"));
+                    return Err(format!("duplicate field `{k}`").into());
                 }
             }
             MEMBER_WEIGHT_KEY => {
@@ -505,7 +555,8 @@ fn read_member(
                     (None, None) => {
                         return Err(format!(
                             "`{MEMBER_TIER_KEY}` is neither a word nor an unsigned integer"
-                        ))
+                        )
+                        .into())
                     }
                 });
             }
@@ -540,11 +591,14 @@ fn read_member(
                     MEMBER_TAGS_KEY,
                 ]);
                 expected.extend(decl.want_keys.iter().copied());
-                return Err(unknown_key(k, &expected));
+                return Err(unknown_key(k, &expected).into());
             }
         }
     }
-    out.name = name.ok_or_else(|| format!("missing field `{MEMBER_NAME_KEY}`"))?;
+    out.name = name.ok_or_else(|| Refused {
+        why: unnamed_member(decl.words),
+        unnamed: true,
+    })?;
     Ok(out)
 }
 
@@ -554,7 +608,7 @@ fn read_set(
     entry: &Value,
     decl: &MemberSetDecl,
     owns: &dyn Fn(&str) -> bool,
-) -> Result<MemberSetCfg, String> {
+) -> Result<MemberSetCfg, Refused> {
     let raw: RawSet =
         busbar_contract::yaml::from_value(entry.clone()).map_err(|why| why.to_string())?;
     let (policy, gates, base_named) = split_hooks(raw.hooks, decl.words.set)?;
@@ -567,8 +621,10 @@ fn read_set(
             .iter()
             .enumerate()
             .map(|(at, member)| {
-                read_member(member, decl, owns)
-                    .map_err(|why| format!("`{SET_MEMBERS_KEY}` {at}: {why}"))
+                read_member(member, decl, owns).map_err(|refused| Refused {
+                    why: format!("`{SET_MEMBERS_KEY}` {at}: {}", refused.why),
+                    unnamed: refused.unnamed,
+                })
             })
             .collect::<Result<Vec<_>, _>>()?,
     };
@@ -624,8 +680,8 @@ fn read_member_cfg(entry: &Value, owns: &dyn Fn(&str) -> bool) -> Result<MemberC
 
 /// EVERY MEMBER SET of plane `decl` in its `block`, by name: each entry the generic walker locates
 /// at the plane's set paths, read. `owns` says which member keys the plane's own member schema
-/// owns (kept as `attrs`); any other unknown key is refused. A plane that states no set path is
-/// read where the walker's fallback reads it.
+/// owns (kept as `attrs`); any other unknown key is refused. A plane that states no set path has no
+/// member set. A member that names no entry is refused under its own code (BUSBAR-3105).
 ///
 /// # Errors
 /// Every refusal, each naming where it is written under the plane's root term.
@@ -644,7 +700,14 @@ pub fn read_sets(
             Ok(set) => {
                 sets.insert(name, set);
             }
-            Err(why) => errors.push(format!("{root}{at}: {why}")),
+            Err(Refused {
+                why,
+                unnamed: false,
+            }) => errors.push(format!("{root}{at}: {why}")),
+            Err(Refused { why, unnamed: true }) => errors.push(
+                crate::diagnostics::coded::member_set_members_invalid(format!("{root}{at}: {why}"))
+                    .to_string(),
+            ),
         }
     }
     if errors.is_empty() {
@@ -780,7 +843,36 @@ mod tests {
             &nothing,
         )
         .expect_err("a member naming no entry is refused");
-        assert!(refused[0].ends_with("missing field `name`"), "{refused:?}");
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(
+            refused[0].starts_with("BUSBAR-3105: fleet/convoys/north: `members` 0: ")
+                && refused[0].contains("a truck names no entry: write `name` or `truck`"),
+            "refused under the member-set members code, naming the plane's own member key: \
+             {refused:?}"
+        );
+    }
+
+    /// A member written by a key that is neither `name` nor the plane's own member noun names no
+    /// entry, even when another plane names its members by that key: a convoy's truck is never
+    /// a `{model: ..}`.
+    #[test]
+    fn a_member_named_by_another_plane_s_noun_is_refused_naming_this_plane_s() {
+        let refused = read_sets(
+            &block("convoys:\n  north:\n    members:\n      - t1\n      - { model: t2 }\n"),
+            &CONVOYS,
+            &|key: &str| key == "model",
+        )
+        .expect_err("a member keyed by another plane's noun is refused");
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(
+            refused[0].starts_with("BUSBAR-3105: fleet/convoys/north: `members` 1: ")
+                && refused[0].contains("a truck names no entry: write `name` or `truck`"),
+            "{refused:?}"
+        );
+        assert!(names_entry(&block("{ truck: t2 }"), CONVOYS.words));
+        assert!(names_entry(&block("{ name: t2 }"), CONVOYS.words));
+        assert!(names_entry(&block("t2"), CONVOYS.words));
+        assert!(!names_entry(&block("{ model: t2 }"), CONVOYS.words));
     }
 
     #[test]

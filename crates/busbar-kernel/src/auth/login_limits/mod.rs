@@ -625,7 +625,7 @@ async fn judge_inner(cx: Context<'_>, attempt: CredentialAttempt) -> CredentialV
                 let mut breakers = lock(&guard.breakers);
                 match breakers.get_mut(method) {
                     Some(breaker) => breaker.outage(now),
-                    None => crate::cold::auth::login::first_outage(&mut *breakers, method, now),
+                    None => crate::cold::auth::login::first_outage(&mut breakers, method, now),
                 }
             };
             if opened {

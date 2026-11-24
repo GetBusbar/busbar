@@ -4140,7 +4140,7 @@ fn failed_dispositions() -> Vec<String> {
 
 async fn read_last_as(script: Script, fault: u8) -> (Vec<(DestinationId, Outcome)>, Vec<String>) {
     crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let mut r = rig(&[("a.test", script)], OnExhausted::Status503, None);
+    let r = rig(&[("a.test", script)], OnExhausted::Status503, None);
     let t = token();
     let far = r.egress.unit(UnitRoute {
         once: true,

@@ -1326,16 +1326,15 @@ impl Effects for Metered {
     }
 }
 
+type SentExchange = (u32, String, Vec<u8>, usize);
+
 /// The held-reply session of [`a_held_reply_stays_open_while_a_further_exchange_is_sent_and_answered`] under
 /// `effects`, its plane cutting the unit (`effects.cut`) once handed `cut_at` pieces: what it came to, and the
 /// further exchanges the walk's carrier was asked to send.
 fn held_session(
     effects: &Metered,
     cut_at: Option<usize>,
-) -> (
-    Result<Ran, SessionError>,
-    Vec<(u32, String, Vec<u8>, usize)>,
-) {
+) -> (Result<Ran, SessionError>, Vec<SentExchange>) {
     let rig = rig(
         FakeChannels {
             preload: Mutex::new(vec![

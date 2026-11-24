@@ -131,7 +131,12 @@ pub(crate) fn count_lane_series_dropped(n: u64) {
 /// `busbar_unit_refusals_total{reason,instance}`: `reason` is a closed unit reason, equal to the
 /// unit record's `reason.code`.
 pub fn unit_refusal_on(instance: &str, reason: &'static str) {
-    if !bump_kept(&UNBANKED_UNIT_REFUSALS, instance, reason) {
+    if !bump_kept(
+        crate::plane_driver::dispatch::fallback_key(),
+        &UNBANKED_UNIT_REFUSALS,
+        instance,
+        reason,
+    ) {
         crate::cold::host::telemetry_unit_refusal_first(instance, reason);
     }
 }
@@ -224,6 +229,7 @@ fn request_finished_in(
     }
 }
 
+#[cfg(test)]
 fn fallback_request_finished_in(
     slots: &AppSlots,
     ingress_protocol: &str,
@@ -256,18 +262,7 @@ fn fallback_request_finished_in(
     outcome
 }
 
-pub fn upstream_attempt(app: &App, member_set_label: &str, lane_idx: usize) {
-    upstream_attempt_in(&app.tslots, member_set_label, lane_idx, || {
-        upstream_attempt_on(
-            member_set_label,
-            app.engine_tables_view()
-                .lane_view(lane_idx)
-                .map(|lane| lane.member)
-                .unwrap_or(""),
-        )
-    });
-}
-
+#[cfg(test)]
 fn upstream_attempt_in(
     slots: &AppSlots,
     member_set_label: &str,
@@ -280,24 +275,7 @@ fn upstream_attempt_in(
     }
 }
 
-pub fn upstream_failure(
-    app: &App,
-    member_set_label: &str,
-    lane_idx: usize,
-    disposition: &'static str,
-) {
-    upstream_failure_in(&app.tslots, member_set_label, lane_idx, disposition, || {
-        upstream_failure_on(
-            member_set_label,
-            app.engine_tables_view()
-                .lane_view(lane_idx)
-                .map(|lane| lane.member)
-                .unwrap_or(""),
-            disposition,
-        )
-    });
-}
-
+#[cfg(test)]
 fn upstream_failure_in(
     slots: &AppSlots,
     member_set_label: &str,
@@ -316,6 +294,7 @@ fn upstream_failure_in(
 pub fn breaker_trip(app: &App, member_set_label: &str, lane_idx: usize) {
     breaker_trip_in(&app.tslots, member_set_label, lane_idx, || {
         breaker_trip_on(
+            crate::plane_driver::dispatch::fallback_key(),
             member_set_label,
             app.engine_tables_view()
                 .lane_view(lane_idx)
@@ -346,7 +325,11 @@ fn failover_in(slots: &AppSlots, member_set_label: &str, reason: &'static str) {
     let ri = REASONS.iter().position(|r| *r == reason);
     match (slots, ri) {
         (Some(slots), Some(ri)) if slots[ri].is_valid() => slots[ri].incr(),
-        _ => failover_on(member_set_label, reason),
+        _ => failover_on(
+            crate::plane_driver::dispatch::fallback_key(),
+            member_set_label,
+            reason,
+        ),
     }
 }
 
@@ -384,8 +367,20 @@ pub(crate) static UNBANKED_UNIT_REFUSALS: Handles<LabelMap<metrics::Counter>> =
 pub(crate) static UNBANKED_MEMBER_SET_QUEUED: Handles<metrics::Gauge> =
     std::sync::LazyLock::new(RwLock::default);
 
-/// Bump the kept handle for `(a, b)`; false when that label set has none yet.
-fn bump_kept(cache: &Handles<LabelMap<metrics::Counter>>, a: &str, b: &str) -> bool {
+/// Whether `plane`'s unbanked series are kept in the handle caches below. The caches key a series
+/// by its label VALUES alone, so they serve the fallback plane (the plane whose member sets are
+/// configured here); a series another plane serves carries that plane's own label KEYS and is
+/// emitted through the recorder on every call instead of being kept.
+pub(crate) fn keeps(plane: &str) -> bool {
+    plane == crate::plane_driver::dispatch::fallback_key()
+}
+
+/// Bump the kept handle for `(a, b)` of `plane`; false when that label set has none yet (or the
+/// plane's series are not kept).
+fn bump_kept(plane: &str, cache: &Handles<LabelMap<metrics::Counter>>, a: &str, b: &str) -> bool {
+    if !keeps(plane) {
+        return false;
+    }
     let held = cache.read().unwrap_or_else(|p| p.into_inner());
     match held.get(a).and_then(|inner| inner.get(b)) {
         Some(counter) => {
@@ -396,14 +391,14 @@ fn bump_kept(cache: &Handles<LabelMap<metrics::Counter>>, a: &str, b: &str) -> b
     }
 }
 
-pub fn breaker_trip_on(member_set_label: &str, lane_label: &str) {
-    if !bump_kept(&UNBANKED_BREAKER_TRIPS, member_set_label, lane_label) {
-        crate::cold::host::telemetry_breaker_trip_first(member_set_label, lane_label);
+pub fn breaker_trip_on(plane: &str, member_set_label: &str, lane_label: &str) {
+    if !bump_kept(plane, &UNBANKED_BREAKER_TRIPS, member_set_label, lane_label) {
+        crate::cold::host::telemetry_breaker_trip_first(plane, member_set_label, lane_label);
     }
 }
 
-pub fn failover_on(member_set_label: &str, reason: &'static str) {
-    {
+pub fn failover_on(plane: &str, member_set_label: &str, reason: &'static str) {
+    if keeps(plane) {
         let held = UNBANKED_FAILOVERS.read().unwrap_or_else(|p| p.into_inner());
         if let Some(counter) = held
             .get(member_set_label)
@@ -413,11 +408,11 @@ pub fn failover_on(member_set_label: &str, reason: &'static str) {
             return;
         }
     }
-    crate::cold::host::telemetry_failover_first(member_set_label, reason);
+    crate::cold::host::telemetry_failover_first(plane, member_set_label, reason);
 }
 
-pub fn member_set_queued_on(member_set_label: &str, depth: i64) {
-    {
+pub fn member_set_queued_on(plane: &str, member_set_label: &str, depth: i64) {
+    if keeps(plane) {
         let held = UNBANKED_MEMBER_SET_QUEUED
             .read()
             .unwrap_or_else(|p| p.into_inner());
@@ -426,7 +421,7 @@ pub fn member_set_queued_on(member_set_label: &str, depth: i64) {
             return;
         }
     }
-    crate::cold::host::telemetry_member_set_queued_first(member_set_label, depth);
+    crate::cold::host::telemetry_member_set_queued_first(plane, member_set_label, depth);
 }
 
 pub fn translation(from: &str, to: &str) {
@@ -438,7 +433,12 @@ pub fn translation(from: &str, to: &str) {
     {
         Some((_, _, slot)) => slot.incr(),
         None => {
-            if !bump_kept(&UNBANKED_TRANSLATIONS, from, to) {
+            if !bump_kept(
+                crate::plane_driver::dispatch::fallback_key(),
+                &UNBANKED_TRANSLATIONS,
+                from,
+                to,
+            ) {
                 crate::cold::host::telemetry_translation_first(from, to);
             }
         }
@@ -580,9 +580,9 @@ pub const UPSTREAM_ATTEMPTS_TOTAL: &str = "busbar_upstream_attempts_total";
 
 pub const UPSTREAM_FAILURES_TOTAL: &str = "busbar_upstream_failures_total";
 
-pub fn upstream_attempt_on(member_set_label: &str, lane_label: &str) {
-    if !bump_kept(&UNBANKED_ATTEMPTS, member_set_label, lane_label) {
-        crate::cold::host::telemetry_upstream_attempt_first(member_set_label, lane_label);
+pub fn upstream_attempt_on(plane: &str, member_set_label: &str, lane_label: &str) {
+    if !bump_kept(plane, &UNBANKED_ATTEMPTS, member_set_label, lane_label) {
+        crate::cold::host::telemetry_upstream_attempt_first(plane, member_set_label, lane_label);
     }
 }
 
@@ -590,8 +590,13 @@ pub fn plugin_label_refused() {
     metrics::counter!(crate::snapshot::PLUGIN_LABEL_REFUSED_TOTAL).increment(1);
 }
 
-pub fn upstream_failure_on(member_set_label: &str, lane_label: &str, disposition: &'static str) {
-    {
+pub fn upstream_failure_on(
+    plane: &str,
+    member_set_label: &str,
+    lane_label: &str,
+    disposition: &'static str,
+) {
+    if keeps(plane) {
         let held = UNBANKED_FAILURES.read().unwrap_or_else(|p| p.into_inner());
         if let Some(counter) = held
             .get(member_set_label)
@@ -602,7 +607,12 @@ pub fn upstream_failure_on(member_set_label: &str, lane_label: &str, disposition
             return;
         }
     }
-    crate::cold::host::telemetry_upstream_failure_first(member_set_label, lane_label, disposition);
+    crate::cold::host::telemetry_upstream_failure_first(
+        plane,
+        member_set_label,
+        lane_label,
+        disposition,
+    );
 }
 
 pub fn outcome_of(status: u16) -> &'static str {

@@ -80,7 +80,7 @@ fn tag_of(hex: &[u8]) -> Option<[u8; 32]> {
         _ => None,
     };
     let mut tag = [0u8; 32];
-    for (byte, pair) in tag.iter_mut().zip(hex.chunks_exact(2)) {
+    for (byte, pair) in tag.iter_mut().zip(hex.as_chunks::<2>().0) {
         *byte = (digit(pair[0])? << 4) | digit(pair[1])?;
     }
     Some(tag)

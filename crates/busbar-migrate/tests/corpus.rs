@@ -1189,12 +1189,14 @@ fn against_golden(case: &Case, produced: &BTreeMap<String, Vec<u8>>) -> Result<(
 }
 
 fn run_case(case: &Case) -> Result<(), String> {
-    *CASE_ENV
+    CASE_ENV
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = case.facts.env.clone();
-    *OPERATOR_MODULES
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone_from(&case.facts.env);
+    OPERATOR_MODULES
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = case.facts.operator_modules.clone();
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone_from(&case.facts.operator_modules);
     let scratch = fresh(case);
     let output = upgrade(case, &scratch)?;
     drop(scratch);

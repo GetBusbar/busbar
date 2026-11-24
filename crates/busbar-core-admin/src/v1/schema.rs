@@ -16,7 +16,11 @@ use crate::v1::contract::HookView;
 pub struct KeyView {
     pub id: String,
     pub name: String,
-    pub allowed_pools: Option<Vec<String>>,
+    /// The key's grants, one member per grant field a loaded plane names (`allowed_<root term>`, a
+    /// plane's member sets among the kinds it grants): a list = those items, `["*"]` = every item,
+    /// `[]` = none, `null` on a key that states no grant list at all.
+    #[serde(flatten)]
+    pub grants: std::collections::BTreeMap<String, Option<Vec<String>>>,
     pub group: Option<String>,
     pub enabled: bool,
     pub created_at: u64,
@@ -131,7 +135,11 @@ fn issued_credentials_schema(_: &mut schemars::SchemaGenerator) -> schemars::Sch
 pub struct CreatedKeyView {
     pub id: String,
     pub name: String,
-    pub allowed_pools: Option<Vec<String>>,
+    /// The key's grants, one member per grant field a loaded plane names (`allowed_<root term>`, a
+    /// plane's member sets among the kinds it grants): a list = those items, `["*"]` = every item,
+    /// `[]` = none, `null` on a key that states no grant list at all.
+    #[serde(flatten)]
+    pub grants: std::collections::BTreeMap<String, Option<Vec<String>>>,
     pub group: Option<String>,
     pub enabled: bool,
     pub created_at: u64,
@@ -184,7 +192,11 @@ pub struct CreatedKeyView {
 pub struct RotatedKeyView {
     pub id: String,
     pub name: String,
-    pub allowed_pools: Option<Vec<String>>,
+    /// The key's grants, one member per grant field a loaded plane names (`allowed_<root term>`, a
+    /// plane's member sets among the kinds it grants): a list = those items, `["*"]` = every item,
+    /// `[]` = none, `null` on a key that states no grant list at all.
+    #[serde(flatten)]
+    pub grants: std::collections::BTreeMap<String, Option<Vec<String>>>,
     pub group: Option<String>,
     pub enabled: bool,
     pub created_at: u64,

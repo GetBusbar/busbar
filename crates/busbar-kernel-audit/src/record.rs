@@ -492,7 +492,15 @@ impl UnitFacts {
 /// Join `group`, `member_group` and `provider` into the one sealed attribution text.
 #[must_use]
 pub fn attribution(group: &str, member_group: &str, provider: &str) -> String {
-    format!("{group}{ATTRIBUTION_SEP}{member_group}{ATTRIBUTION_SEP}{provider}")
+    let mut text = String::with_capacity(
+        group.len() + member_group.len() + provider.len() + 2 * ATTRIBUTION_SEP.len_utf8(),
+    );
+    text.push_str(group);
+    text.push(ATTRIBUTION_SEP);
+    text.push_str(member_group);
+    text.push(ATTRIBUTION_SEP);
+    text.push_str(provider);
+    text
 }
 
 /// THE NODE-QUALIFIED UNIT ID (ADMIN-API-1.6 §3.4, C5): `node_<16 hex>.<32 hex>.<unit key>`.

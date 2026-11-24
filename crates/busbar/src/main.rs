@@ -2125,7 +2125,7 @@ fn serve_thread_per_core(
     let mut handles = Vec::with_capacity(cores.len());
     for (i, core_id) in cores.into_iter().enumerate() {
         let count = Arc::clone(&count);
-        let watch = Arc::clone(&watch);
+        let watch = Arc::clone(watch);
         let native = Arc::clone(&native);
         let alpn = alpn.clone();
         let tls = tls_cfg.clone();

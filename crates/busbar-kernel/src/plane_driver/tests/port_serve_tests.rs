@@ -1919,7 +1919,7 @@ async fn a_native_gate_holds_emits_and_tells_response_taps_why_it_refused() {
             books: &books,
             carrier: None,
         };
-        let result = super::run_session(&plane, &req(), b"{}", drive).await;
+        let result = Box::pin(super::run_session(&plane, &req(), b"{}", drive)).await;
         match result {
             Err(SessionError::HookRefused(refusal)) => {
                 assert_eq!(refusal.status, 409);
@@ -2272,7 +2272,8 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
             principal: Some(Arc::new(busbar_contract::records::VirtualKey {
                 id: "over-budget".into(),
                 enabled: true,
-                allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::set(
+                allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::of(
+                    "pool",
                     crate::plane_grants::grant::ALL_ITEMS,
                 )]),
                 ..Default::default()

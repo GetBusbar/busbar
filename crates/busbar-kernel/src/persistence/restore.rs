@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use busbar_contract::Secret;
 
 /// The environment variable naming this node's restore witness file.
-pub const WITNESS_ENV: &str = "BUSBAR_RESTORE_WITNESS";
+const WITNESS_ENV: &str = "BUSBAR_RESTORE_WITNESS";
 /// The restore rows' schema in the boot instance.
 pub const RESTORE_SCHEMA: &str = "busbar.restore.v1";
 const BAND_KEY: &[u8] = b"band";
@@ -37,7 +37,7 @@ const WITNESS_MAGIC: &[u8; 8] = b"BBRWIT01";
 const WITNESS_LEN: usize = 8 + 16 + 16 + 8 + 8;
 /// A restore epoch moves the config generation to at least `epoch << GENERATION_BAND_SHIFT`
 /// (DES-331 §B3.4: `max(max(stored, request) + 1, restore_epoch << 40)`).
-pub const GENERATION_BAND_SHIFT: u32 = 40;
+const GENERATION_BAND_SHIFT: u32 = 40;
 
 /// The dataset's restore epoch and the store second the restore was detected at. `epoch == 0`: the
 /// dataset was never seen restored.

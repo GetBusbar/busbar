@@ -8,14 +8,13 @@
 //! name into config.yaml `hooks:` as a 1.6.0 definition (the overlay wins, as `merge_into` did).
 //!
 //! The overlay's own keys `global_hooks`, `global`, `default`, `at` and `plugin` are read here
-//! and never written: the global attachment becomes `<GROUPS>.hooks:` (base order first, then the
+//! and never written: the global attachment becomes `<root>.hooks:` (base order first, then the
 //! overlay's list, then any `global: true` hook not yet in it, no duplicates); the tombstones
-//! (`deleted`, applied last) remove a name from `hooks:`, `<GROUPS>.hooks:` and every group's
+//! (`deleted`, applied last) remove a name from `hooks:`, `<root>.hooks:` and every group's
 //! `hooks:`; a group name left undefined is removed the same way (1.5.5 skipped it, 1.6.0 refuses
 //! it); `default: true` has no 1.6.0 form and refuses only where it ordered a group in 1.5.5.
 
 use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
-use busbar_contract::section::RESERVED_POOLS_KEY as GROUPS;
 use busbar_contract::signal::{retired_warning, Signal};
 use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 
@@ -50,7 +49,7 @@ const STAGES: [&str; 4] = ["request", "candidate", "routing", "response"];
 const TERMINALS: [&str; 4] = ["nothing", "weighted", "reject", "first"];
 /// The native ordering strategies a group `hooks:` list names bare.
 const STRATEGIES: [&str; 5] = ["weighted", "cheapest", "fastest", "least_busy", "usage"];
-/// `GROUPS` keys that are section knobs, not groups.
+/// Keys of the legacy plane's root block that are section knobs, not groups.
 const GROUP_SECTION_KNOBS: [&str; 2] = ["hooks", "upstream_credentials"];
 /// v1.5.5's `DEFAULT_POLICY_TIMEOUT_MS`.
 const DEFAULT_TIMEOUT_MS: u64 = 1;
@@ -301,14 +300,14 @@ fn names(value: Option<&json::Value>, field: &str, o: &str) -> Result<Vec<String
     Ok(out)
 }
 
-/// config.yaml's `<GROUPS>.hooks:` (1.5.5's global list).
-fn base_global(pairs: &Pairs) -> Result<Vec<String>, Refusal> {
+/// config.yaml's `<root>.hooks:` (1.5.5's global list).
+fn base_global(pairs: &Pairs, root: &str) -> Result<Vec<String>, Refusal> {
     let refused = || {
         Refusal::Config(format!(
-            "config.yaml `{GROUPS}.hooks` is not a list of hook names; 1.5.5 did not boot it either"
-                ))
+            "config.yaml `{root}.hooks` is not a list of hook names; 1.5.5 did not boot it either"
+        ))
     };
-    let Some(Value::Map(groups)) = pairs.get_key(GROUPS) else {
+    let Some(Value::Map(groups)) = pairs.get_key(root) else {
         return Ok(Vec::new());
     };
     match groups.get_key("hooks") {
@@ -324,9 +323,9 @@ fn base_global(pairs: &Pairs) -> Result<Vec<String>, Refusal> {
     }
 }
 
-/// Write `{GROUPS}.hooks:` (removed when empty).
-fn set_global(pairs: &mut Pairs, attached: Vec<String>) {
-    let groups = pairs.entry_or_insert_with(GROUPS, || Value::Map(Vec::new()));
+/// Write `{root}.hooks:` (removed when empty).
+fn set_global(pairs: &mut Pairs, root: &str, attached: Vec<String>) {
+    let groups = pairs.entry_or_insert_with(root, || Value::Map(Vec::new()));
     if groups.is_null() {
         *groups = Value::Map(Vec::new());
     }
@@ -342,8 +341,8 @@ fn set_global(pairs: &mut Pairs, attached: Vec<String>) {
 }
 
 /// Run `each` over every group's own `hooks:` list.
-fn each_group_list(pairs: &mut Pairs, mut each: impl FnMut(&str, &mut Vec<Value>)) {
-    let Some(Value::Map(groups)) = pairs.get_key_mut(GROUPS) else {
+fn each_group_list(pairs: &mut Pairs, root: &str, mut each: impl FnMut(&str, &mut Vec<Value>)) {
+    let Some(Value::Map(groups)) = pairs.get_key_mut(root) else {
         return;
     };
     for (name, group) in groups.iter_mut() {
@@ -364,9 +363,9 @@ fn each_group_list(pairs: &mut Pairs, mut each: impl FnMut(&str, &mut Vec<Value>
 }
 
 /// The groups whose `hooks:` names no ordering strategy (they inherited a `default: true` hook).
-fn inheriting_groups(pairs: &Pairs) -> Vec<String> {
+fn inheriting_groups(pairs: &Pairs, root: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let Some(Value::Map(groups)) = pairs.get_key(GROUPS) else {
+    let Some(Value::Map(groups)) = pairs.get_key(root) else {
         return out;
     };
     for (name, group) in groups {
@@ -400,9 +399,16 @@ fn inheriting_groups(pairs: &Pairs) -> Vec<String> {
 pub(crate) fn fold(
     pairs: &mut Pairs,
     doc: &json::Map,
+    root_term: Option<&str>,
     o: &str,
     report: &mut Vec<String>,
 ) -> Result<(), Refusal> {
+    // The root block that held 1.5.5's global hook list and its groups' lists is the one the plane
+    // declaring the 1.5.5 names owns (`Moves::legacy_term`). With no such plane there is no block to
+    // attach a global hook to or to sweep: the hook definitions and tombstones still fold, the
+    // attachment does not (reported below).
+    let converts = root_term.is_some();
+    let root = root_term.unwrap_or_default();
     let mut hooks = Vec::new();
     if let Some(value) = doc.get(&"hooks") {
         let entries = value
@@ -418,6 +424,12 @@ pub(crate) fn fold(
         return Ok(());
     }
 
+    if !converts && (!global.is_empty() || hooks.iter().any(|hook| hook.global)) {
+        report.push(format!(
+            "overlay `{o}`: the global hook attachment (`global_hooks`, `global: true`) is dropped: no \
+             installed plane declares the 1.5.5 names, so no block holds a global hook list"
+        ));
+    }
     let had_defs = pairs.contains_key("hooks");
     let mut defs: Pairs = match pairs.get_key("hooks") {
         None | Some(Value::Null) => Vec::new(),
@@ -436,16 +448,16 @@ pub(crate) fn fold(
         ));
     }
 
-    let base = base_global(pairs)?;
+    let base = base_global(pairs, root)?;
     let mut attached = base.clone();
-    for name in &global {
+    for name in global.iter().filter(|_| converts) {
         text(name, "global_hooks", o)?;
         if !attached.contains(name) {
             attached.push(name.clone());
         }
     }
     for hook in &hooks {
-        if hook.global && !attached.contains(&hook.name) {
+        if converts && hook.global && !attached.contains(&hook.name) {
             attached.push(hook.name.clone());
         }
     }
@@ -453,12 +465,12 @@ pub(crate) fn fold(
     for name in &deleted {
         defs.retain(|(key, _)| key.as_str() != Some(name.as_str()));
         attached.retain(|item| item != name);
-        each_group_list(pairs, |_, list| {
+        each_group_list(pairs, root, |_, list| {
             list.retain(|item| item.as_str() != Some(name.as_str()));
         });
         report.push(format!(
             "overlay `{o}`: hook `{name}` is deleted (an admin-API deletion): removed from \
-             `hooks`, `{GROUPS}.hooks` and every group's `hooks`"
+             `hooks`, `{root}.hooks` and every group's `hooks`"
         ));
     }
 
@@ -469,18 +481,18 @@ pub(crate) fn fold(
         let keep = defined(name.as_str());
         if !keep {
             report.push(format!(
-                "overlay `{o}`: `{name}` is removed from `{GROUPS}.hooks`: no hook of that name is \
+                "overlay `{o}`: `{name}` is removed from `{root}.hooks`: no hook of that name is \
                  defined after the fold (1.5.5 skipped it)"
             ));
         }
         keep
     });
-    each_group_list(pairs, |group, list| {
+    each_group_list(pairs, root, |group, list| {
         list.retain(|item| {
             let keep = item.as_str().is_none_or(defined);
             if !keep {
                 report.push(format!(
-                    "overlay `{o}`: `{}` is removed from `{GROUPS}.{group}.hooks`: no hook of that \
+                    "overlay `{o}`: `{}` is removed from `{root}.{group}.hooks`: no hook of that \
                      name is defined after the fold (1.5.5 skipped it)",
                     item.as_str().unwrap_or_default()
                 ));
@@ -494,7 +506,7 @@ pub(crate) fn fold(
             continue;
         }
         if hook.kind == "gate" && hook.prompt != "rw" {
-            let groups = inheriting_groups(pairs);
+            let groups = inheriting_groups(pairs, root);
             if !groups.is_empty() {
                 return Err(Refusal::Config(format!(
                     "the 1.5.5 overlay {o} marks hook `{}` `default: true`, which made it the \
@@ -517,7 +529,7 @@ pub(crate) fn fold(
         pairs.insert_key("hooks", Value::Map(defs));
     }
     if attached != base {
-        set_global(pairs, attached);
+        set_global(pairs, root, attached);
     }
     Ok(())
 }

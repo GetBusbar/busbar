@@ -271,28 +271,7 @@ impl GovState {
         )
     }
 
-    pub(super) fn accrue_count_targets<T: CountTarget>(
-        &self,
-        targets: &[T],
-        lane: &str,
-        era: BudgetEra,
-        units: &std::collections::BTreeMap<String, Count>,
-        now: u64,
-        durable: bool,
-        before_commit: impl FnOnce() -> Result<(), CountError>,
-    ) -> Result<(), CountError> {
-        self.accrue_lanes_targets(
-            targets,
-            &[(lane, units)],
-            era,
-            now,
-            durable,
-            before_commit,
-            || {},
-        )
-    }
-
-    /// [`Self::accrue_count_targets`], then `after_publish` once every cell is published, while
+    /// Accrues the targets like [`Self::accrue_lanes_targets`] for one lane, then `after_publish` once every cell is published, while
     /// every target's shard guard is still held: a settled unit of work gives back its hold there
     /// (`unit_window`'s lock rule). Not run when the accrual is refused: nothing was posted.
     pub(super) fn accrue_count_targets_then<T: CountTarget>(

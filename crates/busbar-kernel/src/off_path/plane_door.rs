@@ -188,8 +188,11 @@ impl DoorSection {
     }
 
     /// The ledger lanes a price must cover for this section: none when the plane bills only fees;
-    /// else one lane per member at the plane's declared member paths (`D_UPSTREAM_PATH`) when it
-    /// declares any, else one per registration, scoped by its first scope kind.
+    /// else one lane per member at the plane's declared member paths (`D_UPSTREAM_PATH`), the one
+    /// lane shape `<instance><SEP><member>`, when it declares any. A plane that declares no member
+    /// path keeps the registration lane shape it had, `<instance><SEP><scope kind>:<registration>`,
+    /// one per registration, scoped by its first scope kind; a member-set key the plane declared
+    /// (`D_GROUP_PATH`) names no registration.
     pub(crate) fn ledger_lanes_for(&self, decl: &PlaneDeclaration) -> Vec<String> {
         if !decl
             .billable_classes
@@ -213,8 +216,14 @@ impl DoorSection {
         let Some(kind) = decl.scope_kinds.first() else {
             return Vec::new();
         };
+        let set_keys: Vec<&str> = decl
+            .member_set_paths
+            .iter()
+            .copied()
+            .filter_map(busbar_contract::section::declared_path_key)
+            .collect();
         self.registrations()
-            .filter(|(_, entry)| entry.is_mapping())
+            .filter(|(name, entry)| entry.is_mapping() && !set_keys.contains(name))
             .map(|(name, _)| format!("{}{sep}{kind}:{name}", decl.key))
             .collect()
     }

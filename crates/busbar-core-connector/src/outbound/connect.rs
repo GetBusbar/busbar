@@ -177,6 +177,7 @@ impl Race {
     }
 
     /// Sockets in flight.
+    #[cfg(test)]
     pub(crate) fn in_flight(&self) -> usize {
         usize::from(self.first.is_some()) + usize::from(self.second.is_some())
     }
