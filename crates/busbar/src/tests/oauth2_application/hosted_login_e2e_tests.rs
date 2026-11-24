@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Hosted login through a native `kind: auth` image, end to end on the real application: the
-//! browser's `/auth/token` pages driven over HTTP against the two reference login images of the
+//! Hosted login through a native `kind: auth` image, end to end on the deployment booted as the
+//! binary boots it (`rig::native_admin`: the composition root opens every identity provider and
+//! binds its hosted-login door before the generation serves), each case in a process of its own:
+//! the browser's `/auth/token` pages driven over HTTP against the two reference login images of the
 //! SDK test kit (`crates/busbar-plugin-test/tests/fixtures/ref_login.rs`, built by
 //! `scripts/test-libs.sh`: `BUSBAR_TEST_REF_LOGIN_REDIRECT_CDYLIB` and
 //! `BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB`). Each image writes one line per judging call under
@@ -21,7 +23,9 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use reqwest::header;
 
-use super::{application_with_auth_plugin, stamp_peer};
+use busbar_contract::json;
+
+use crate::distribution::rig::native_admin;
 use crate::root::test_plugins as plugins;
 
 /// The deployment's public origin: the identity provider is told `<PUBLIC_URL>/auth/token`.
@@ -40,20 +44,8 @@ const CREDENTIAL_CALLS: &str = "credential.calls";
 const FX: &str = "fx";
 const STRANGER: &str = "fx-stranger";
 const CRED: &str = "fxcred";
-
-/// The separately built image `variable` names; this test never skips.
-fn image(variable: &str) -> PathBuf {
-    crate::root::exit::needs_dropped_in_plugins(variable);
-    let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
-        panic!("{variable} is unset: it names a reference login image (. scripts/test-libs.sh && test_libs); this test never skips")
-    }));
-    assert!(
-        path.is_absolute() && path.is_file(),
-        "{variable} must name an existing image file, got {}",
-        path.display()
-    );
-    path
-}
+/// The operator credential every natively booted deployment binds (1.6.0 always needs one).
+const OPERATOR_SECRET: &str = "hosted-login-e2e-operator";
 
 /// A fresh scratch directory under `parent`.
 fn dir(parent: &Path, name: &str) -> PathBuf {
@@ -67,66 +59,61 @@ fn calls(dir: &Path, file: &str) -> usize {
     std::fs::read_to_string(dir.join(file)).map_or(0, |text| text.lines().count())
 }
 
-/// The deployment: `providers` (name, settings) over the image `library`, each with the
-/// `browser_login` button; a signing key (the login cookie, the sealed STATE and the limiter are
-/// keyed from it); and role bindings granting the `eng` role of every provider a self-serve key in
-/// group `team`.
-fn deployment(
-    library: &Path,
-    scratch: &Path,
+/// The deployment, booted as the binary boots it (`rig::native_admin`: `min3_boot` opens every
+/// identity provider and binds its hosted-login door before the generation serves; a kernel-only
+/// build binds nothing and every begin would answer 404). The image `variable` names is staged
+/// beside the actual Store and the operator credential; `providers` (name, settings) are each a
+/// provider over it with the `browser_login` button; a signing key keys the login cookie, the
+/// sealed STATE and the limiter; and role bindings grant the `eng` role of every provider a
+/// self-serve key in group `team`. `edit` amends the document before it boots. Requests reach the
+/// data listener's own native listener, which records each request's socket peer (the limiter's
+/// source).
+async fn serve(
+    tag: &str,
+    variable: &str,
     providers: &[(&str, serde_json::Value)],
-) -> serde_json::Value {
-    let module = plugins::native_image(library).name;
-    let signing_key = scratch.join("signing-key");
+    edit: impl FnOnce(&mut json::Value),
+) -> (String, native_admin::ServedAdmin) {
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (store_module, directory, store_settings) = crate::distribution::rig::actual_store(tag);
+    // Staged before the start stage runs (`bind_operator`), so the image answers its module word.
+    let module = plugins::stage_dropped_in(&directory, "auth", variable);
+    let trusted = || plugins::trusted_config(&directory);
+    let operator = native_admin::bind_operator(&trusted());
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&operator_token, OPERATOR_SECRET).expect("write the operator input");
+    let signing_key = directory.join("signing-key");
     std::fs::write(&signing_key, hex::encode([0x46u8; 32])).expect("write the signing input");
-    let mut definitions = serde_json::Map::new();
-    let mut bindings = serde_json::Map::new();
-    for (name, settings) in providers {
-        definitions.insert(
-            (*name).into(),
-            serde_json::json!({ "module": module, "settings": settings, "browser_login": {} }),
-        );
-        bindings.insert(
-            (*name).into(),
-            serde_json::json!({ "eng": { "group": "team" } }),
-        );
-    }
-    serde_json::json!({
+    let mut document = json::json!({
         "providers": {},
         "public_url": PUBLIC_URL,
-        "identity-providers": definitions,
+        "store": { "module": store_module, "settings": store_settings },
+        "identity-providers": {},
         "auth": {
             "chain": [],
+            "admin_auth": [operator],
             "signing_key": { "file": signing_key },
-            "role_bindings": bindings,
+            "role_bindings": {},
         },
         "groups": { "team": { "child_default": { "limits": [{ "budget": 500, "per": "month" }] } } },
         "advanced": {},
-    })
-}
-
-/// Build the real application over `library` and serve its data router as the binary does (each
-/// request stamped with its socket peer, which the login limiter keys a source on).
-async fn serve(
-    library: &Path,
-    document: serde_json::Value,
-) -> (String, tokio::task::JoinHandle<()>) {
-    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let app = application_with_auth_plugin(document, library).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind the data listener");
-    let address = listener.local_addr().expect("the data address");
-    let router = busbar_kernel::build_router(app).layer(axum::middleware::from_fn(stamp_peer));
-    let handle = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-        )
-        .await
-        .expect("serve the data listener");
     });
-    (format!("http://{address}"), handle)
+    for (name, settings) in providers {
+        document["identity-providers"][*name] =
+            json::json!({ "module": module, "settings": settings, "browser_login": {} });
+        document["auth"]["role_bindings"][*name] = json::json!({ "eng": { "group": "team" } });
+    }
+    document["identity-providers"][operator] = json::json!({
+        "module": operator,
+        "settings": { "sha256": plugins::operator_sha256_of(&operator_token) },
+    });
+    edit(&mut document);
+    let served = Box::pin(native_admin::serve(native_admin::AdminServing::new(
+        document,
+        trusted(),
+    )))
+    .await;
+    (format!("http://{}", served.data_addr), served)
 }
 
 /// The browser: no redirect followed (each hop is asserted); the login cookie is carried by hand,
@@ -262,13 +249,17 @@ fn assert_key_page(status: u16, page: &str, what: &str) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn redirect_login_signs_in_once_and_refuses_replay_foreign_state_and_wrong_nonce() {
-    let library = image("BUSBAR_TEST_REF_LOGIN_REDIRECT_CDYLIB");
+    const CHILD: &str = "BUSBAR_HOSTED_LOGIN_E2E_REDIRECT_CHILD_5B19";
+    const WITNESS: &str = "actual root case \
+                           redirect_login_signs_in_once_and_refuses_replay_foreign_state_and_wrong_nonce \
+                           completed";
+    isolated!(CHILD, WITNESS);
     let scratch = plugins::scratch("hosted-login-e2e-redirect");
     let fx_calls = dir(&scratch, "fx");
     let stranger_calls = dir(&scratch, "stranger");
-    let document = deployment(
-        &library,
-        &scratch,
+    let (base, served) = serve(
+        "hosted-login-e2e-redirect",
+        "BUSBAR_TEST_REF_LOGIN_REDIRECT_CDYLIB",
         &[
             (
                 FX,
@@ -279,8 +270,9 @@ async fn redirect_login_signs_in_once_and_refuses_replay_foreign_state_and_wrong
                 serde_json::json!({ "subject": "bob", "capture_to": stranger_calls }),
             ),
         ],
-    );
-    let (base, handle) = serve(&library, document).await;
+        |_| {},
+    )
+    .await;
     let client = browser();
 
     // (1) BEGIN: 302 to the identity provider with core's state and nonce, and the login cookie.
@@ -385,7 +377,8 @@ async fn redirect_login_signs_in_once_and_refuses_replay_foreign_state_and_wrong
             );
         }
     }
-    handle.abort();
+    served.stop().await;
+    println!("{WITNESS}");
 }
 
 /// One credential login begun at [`CRED`]: the cookie and the form's state field.
@@ -444,15 +437,20 @@ async fn submit(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn credential_login_signs_in_declines_and_throttles_without_a_plugin_call() {
-    let library = image("BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB");
+    const CHILD: &str = "BUSBAR_HOSTED_LOGIN_E2E_CREDENTIAL_CHILD_7E02";
+    const WITNESS: &str = "actual root case \
+                           credential_login_signs_in_declines_and_throttles_without_a_plugin_call \
+                           completed";
+    isolated!(CHILD, WITNESS);
     let scratch = plugins::scratch("hosted-login-e2e-credential");
     let cred_calls = dir(&scratch, "cred");
-    let document = deployment(
-        &library,
-        &scratch,
+    let (base, served) = serve(
+        "hosted-login-e2e-credential",
+        "BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB",
         &[(CRED, serde_json::json!({ "capture_to": cred_calls }))],
-    );
-    let (base, handle) = serve(&library, document).await;
+        |_| {},
+    )
+    .await;
     let client = browser();
 
     // (7) Core's form: a username and a password; the right pair is alice's key.
@@ -518,5 +516,6 @@ async fn credential_login_signs_in_declines_and_throttles_without_a_plugin_call(
             "no login audit row carries a password: {text}"
         );
     }
-    handle.abort();
+    served.stop().await;
+    println!("{WITNESS}");
 }
