@@ -692,7 +692,13 @@ pub(crate) fn resolve_advised(
         }
         if owners.is_empty() {
             // Inert: no admitted plane speaks it, and no member reaches it (a reference is refused above).
-            if !referenced && !protocol.is_empty() {
+            // A plane with no provider schema (a registration plane) declaring the word owns it.
+            let declared = deploy.grammar.prepared().is_some_and(|read| {
+                read.declared_protocols()
+                    .iter()
+                    .any(|word| word == protocol)
+            });
+            if !referenced && !protocol.is_empty() && !declared {
                 let line = format!(
                     "providers.{name} speaks protocol `{protocol}`, which no admitted plane declares; it is \
                      inert until a plane speaking it is installed"

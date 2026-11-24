@@ -432,9 +432,26 @@ impl FileImages {
         input: &PhaseOneIn<'_>,
     ) -> Result<busbar_kernel::config::grammar::PreparedConfigRead, GrammarRefusal> {
         let planes = crate::root::min3_provider_plan::descriptors(self).map_err(GrammarRefusal)?;
+        // A plane with no provider schema (a registration plane) still declares its words.
+        let mut declared: Vec<String> = Vec::new();
+        for (identity, _) in &self.aliases {
+            let Some(described) = self
+                .images
+                .described(identity)
+                .filter(|d| d.kind == busbar_plugin_abi::types::KindCode::Plane)
+            else {
+                continue;
+            };
+            for word in described.paths(busbar_plugin_abi::plane::tag::D_PROVIDER_PROTOCOL) {
+                if !declared.iter().any(|w| w == word) {
+                    declared.push(word.to_owned());
+                }
+            }
+        }
         Ok(
             busbar_kernel::config::grammar::PreparedConfigRead::new(self.grammar.clone())
                 .with_provider_planes(planes)
+                .with_declared_protocols(declared)
                 .with_context(Arc::new(self.clone()))
                 .for_input(input),
         )
