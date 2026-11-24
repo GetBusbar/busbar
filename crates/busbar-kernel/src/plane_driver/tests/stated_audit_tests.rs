@@ -697,6 +697,111 @@ fn an_anonymous_flood_never_suppresses_a_verified_principals_first_rejected_row(
     );
 }
 
+static CLOCK_OPEN_CHAIN: AtomicU64 = AtomicU64::new(T0);
+
+fn clock_open_chain() -> u64 {
+    CLOCK_OPEN_CHAIN.load(Ordering::Relaxed)
+}
+
+/// RED (features doctor, fix round 5): an open chain admits a caller that presents no credential as the
+/// anonymous principal (`native_chain::ANONYMOUS`), and `drive_session` hands its subject to the books as
+/// `Some("anonymous")`. Such a caller is anonymous all the same: its flood spends the anonymous budget, never the
+/// verified one, so a verified principal's first rejected row in the flooded minute is still written with its own
+/// fields. A row stated with no principal and one stated under the anonymous subject share the one anonymous gate,
+/// and the rows the flood wrote still name the anonymous principal.
+#[test]
+fn an_open_chain_anonymous_flood_never_suppresses_a_verified_principals_first_rejected_row() {
+    CLOCK_OPEN_CHAIN.store(T0, Ordering::Relaxed);
+    let rows = Arc::new(Rows::default());
+    let limiter = StatedAudits::with_clock(Arc::from(INSTANCE), sink_of(&rows), clock_open_chain);
+    let open_chain = Some(crate::auth::native_chain::ANONYMOUS);
+    let open_chain_unbilled = AuditOnly {
+        sink: &*rows,
+        principal: open_chain,
+    };
+    let open_chain_books = Stated {
+        books: &open_chain_unbilled,
+        limiter: &limiter,
+        sink: &*rows,
+        principal: open_chain,
+    };
+    for i in 0..60 {
+        refuse(
+            &Refusing::rejected("call", &format!("agent-{i}")),
+            &open_chain_books,
+            &[],
+            b"",
+        );
+    }
+    let flood = rows.take();
+    assert_eq!(flood.len(), 60, "60 distinct open-chain rows are written");
+    assert!(
+        flood
+            .iter()
+            .all(|(_, _, _, principal)| *principal == anonymous()),
+        "the open-chain caller's rows still name the anonymous principal: {flood:?}"
+    );
+
+    let unbilled = AuditOnly {
+        sink: &*rows,
+        principal: None,
+    };
+    let no_principal_books = Stated {
+        books: &unbilled,
+        limiter: &limiter,
+        sink: &*rows,
+        principal: None,
+    };
+    refuse(
+        &Refusing::rejected("call", "agent-60"),
+        &no_principal_books,
+        &[],
+        b"",
+    );
+    assert!(
+        rows.take().is_empty(),
+        "a row stated with no principal shares the anonymous gate the open-chain flood spent"
+    );
+
+    let alice_books = AuditOnly {
+        sink: &*rows,
+        principal: Some("alice"),
+    };
+    let alice = Stated {
+        books: &alice_books,
+        limiter: &limiter,
+        sink: &*rows,
+        principal: Some("alice"),
+    };
+    refuse(&Refusing::rejected("call", "agent-a"), &alice, &[], b"");
+    assert_eq!(
+        rows.take(),
+        vec![row("call", "agent-a", OUTCOME_REJECTED, "alice")],
+        "the verified principal's first rejected row in the open-chain flooded minute is written with its own fields"
+    );
+
+    CLOCK_OPEN_CHAIN.store(T0 + STATED_WINDOW_SECS, Ordering::Relaxed);
+    refuse(
+        &Refusing::rejected("call", "agent-0"),
+        &open_chain_books,
+        &[],
+        b"",
+    );
+    assert_eq!(
+        rows.take(),
+        vec![
+            row(
+                ACTION_STATED_SUPPRESSED,
+                "1",
+                OUTCOME_REJECTED,
+                &anonymous_limiter()
+            ),
+            row("call", "agent-0", OUTCOME_REJECTED, &anonymous()),
+        ],
+        "the anonymous gate counts the suppressed row under its own budget"
+    );
+}
+
 static CLOCK_STOP: AtomicU64 = AtomicU64::new(T0);
 
 fn clock_stop() -> u64 {
