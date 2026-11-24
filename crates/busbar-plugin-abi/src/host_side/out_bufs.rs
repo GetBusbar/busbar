@@ -387,7 +387,7 @@ impl Default for BufQueueCaps {
 /// 1,344 KiB a thread), already zeroed by the release, and moves blocks to and from the shared queues one
 /// [`BATCH`] at a time, so a crossing that starts and ends on one worker does no CAS on a shared line in steady
 /// state; every [`TRIM_EVERY`] takes and releases a thread frees what it held unused, and one idle block of
-/// the shared queue with it, so the pool shrinks after a load goes away. Buffers above 16 MiB are never queued.
+/// the shared queue with it, so the store shrinks after a load goes away. Buffers above 16 MiB are never queued.
 pub struct BufQueues {
     queues: [ArrayQueue<OutBuf>; 4],
     misses: AtomicU64,
@@ -452,7 +452,7 @@ impl BufQueues {
     pub fn global() -> &'static BufQueues {
         GLOBAL.get_or_init(|| {
             // HOT-3 B: busbar-ffi's `grow` takes and returns its blocks here (installed once, with the queues).
-            busbar_ffi::host::pool_blocks(busbar_ffi::host::BlockPool {
+            busbar_ffi::host::recycle_blocks(busbar_ffi::host::BlockRecycler {
                 take: grow_take,
                 give: grow_give,
             });
@@ -782,7 +782,7 @@ std::thread_local! {
 }
 
 /// After a sync call, on return and on unwind: zero what the call wrote and empty the buffer; a buffer that grew
-/// past class 0 for a large answer is released to the pool (zeroed first: its class's magazine on this thread,
+/// past class 0 for a large answer is released to the buffer store (zeroed first: its class's magazine on this thread,
 /// bounded by `LOCAL_CAP` and trimmed when unused), so the thread holds no large block in its sync buffers, the
 /// next large answer on it grows into a pooled block with no allocation, and the next call takes a class-0 block.
 fn settle(buf: &mut HostOut) {
@@ -837,7 +837,7 @@ pub fn sync_out<R>(max_out: usize, f: impl FnOnce(&mut HostOut) -> R) -> R {
 /// Sync calls: each thread keeps two HostOuts in a thread-local for its sync entries (a sync call never
 /// crosses a thread, I5): `args` for a records argument core encodes (hook view, render arg, transport event)
 /// and `out` for the answer. Taken from `BufQueues::global()` once; no queue op per sync call. A thread-local buffer
-/// that grew past class 0 for a large answer is zeroed and released to the pool after the call (`settle`), so no
+/// that grew past class 0 for a large answer is zeroed and released to the store after the call (`settle`), so no
 /// sync buffer keeps a large block; the next call takes a class-0 block from the queues.
 /// **Per-call zeroing (round 6, I11):** when `f` returns (so every `Answer` borrowing `out` is gone, which the
 /// borrow checker enforces), both buffers are `reset()`: zero `[0, min(max(len, high_water), own_cap))` and `len = 0`, where

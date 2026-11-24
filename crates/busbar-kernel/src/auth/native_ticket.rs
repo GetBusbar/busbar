@@ -173,7 +173,7 @@ pub fn issued_for_route(resource: &str, scope: &Scope, root_term: Option<&str>) 
 /// The member a request admitted by a credential issued for `resource` (`<kind>:<value>`) must
 /// walk on a route whose scope is `scope`: the value, where the kind is the route's walk kind, or,
 /// on a scope-none route, the plane's root term `root_term` (the one kind such a route admits an
-/// issued credential of, [`issued_for_route`]: the realtime ticket on the SDP door).
+/// issued credential of, [`issued_for_route`]: a plane's session ticket on its offer door).
 /// The session refuses a FORWARD whose walk names any other member, or none, before any upstream
 /// byte (`plane_driver::port_serve::issued_walk`): a credential issued for member A of a kind
 /// never serves member B of that kind. `None`: the credential binds no member of the walk (a

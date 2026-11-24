@@ -1193,7 +1193,7 @@ const _: () = assert!(
 
 /// The host's caps on what one answer projects: ONE document in total (a CONVERSATION or a CONTENT, never
 /// both, each at most once; a CONVERSATION's size is held only by the whole-answer limit, the request body
-/// limit: a whole chat history may pass 4 MiB), a CONTENT of at most 4 MiB, each projection fact id at most
+/// limit: a whole conversation may pass 4 MiB), a CONTENT of at most 4 MiB, each projection fact id at most
 /// once (the PROJECT_FIELD keys are held once each by [`project_field`]). Past one it is a plane fault
 /// ([`over_cap`]). The projection facts are `request` answer vocabulary (RQ_PROJECT); the documents only
 /// stand there (placement).
