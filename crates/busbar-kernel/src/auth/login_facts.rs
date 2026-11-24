@@ -6,10 +6,7 @@
 //! status and the delay; the plugin states facts only.
 
 use busbar_contract::auth::{LoginKind, LoginOutcome};
-use busbar_plugin_abi::auth::{
-    FB_LOGIN_CREDENTIAL, FB_LOGIN_REDIRECT, LOGIN_BEGIN, LOGIN_COMPLETE, LOGIN_CREDENTIAL,
-    SECURITY_CHECK,
-};
+use busbar_plugin_abi::auth::{FB_LOGIN_CREDENTIAL, FB_LOGIN_REDIRECT, SECURITY_CHECK};
 use busbar_ports::PortError;
 
 /// Why a describe's login facts are refused (DescribeInvalid). Core text, never plugin text.
@@ -56,16 +53,6 @@ pub fn login_kind(
         (true, false, false) => Err(LoginFactsInvalid::NoKind),
         (true, true, false) => Ok(Some(LoginKind::Redirect)),
         (true, false, true) => Ok(Some(LoginKind::Credential)),
-    }
-}
-
-/// Whether a login of `kind` offers `step` (LOGIN_BEGIN, LOGIN_COMPLETE, LOGIN_CREDENTIAL). A step the declared
-/// kind does not offer is never sent: core refuses the request R_UNSUPPORTED itself.
-#[must_use]
-pub fn offers(kind: LoginKind, step: u32) -> bool {
-    match kind {
-        LoginKind::Redirect => step == LOGIN_BEGIN || step == LOGIN_COMPLETE,
-        LoginKind::Credential => step == LOGIN_CREDENTIAL,
     }
 }
 
