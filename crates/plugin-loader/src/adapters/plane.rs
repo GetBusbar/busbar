@@ -4876,6 +4876,15 @@ mod fallback_tests;
 #[path = "plane_answer_walk_tests.rs"]
 mod answer_walk_tests;
 
+/// PERF-ANSWER-ONE-WALK condition 1: the old three-walk judge, kept as the differential reference.
+#[cfg(test)]
+#[path = "plane_old_judge.rs"]
+mod old_judge;
+
+#[cfg(test)]
+#[path = "plane_answer_differential_tests.rs"]
+mod answer_differential_tests;
+
 /// The per-route describe items: the admission is required and judged by the contract's load rules and kept as
 /// written; the retired route challenge is refused.
 #[cfg(test)]

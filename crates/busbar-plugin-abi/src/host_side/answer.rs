@@ -516,6 +516,26 @@ mod tests {
         );
     }
 
+    /// PERF-ANSWER-ONE-WALK, condition 1: `top_level` (the per-record rule the one walk applies) is, for every
+    /// one of the 65536 tags, the rule `layout_ok` applied before it was factored out (origin/dev 0e1670de4a,
+    /// copied below verbatim: the arms after the opener's leading TOKEN). The old three-walk judge kept in the
+    /// plugin-loader test build (`adapters/plane_old_judge.rs`) judges its envelope with `Answer::parse`, so this
+    /// pins that reference to the old envelope too.
+    #[test]
+    fn top_level_is_the_old_per_record_rule_for_every_tag() {
+        fn old(t: u16) -> Result<(), FaultReason> {
+            match t {
+                tag::METRIC => Ok(()),
+                0x0100..=0x4FFF => Ok(()),
+                t if t < 0x0100 && !tag::RETIRED.contains(&t) && ok_generic(t) => Ok(()),
+                t => Err(FaultReason::UnknownTag(t)),
+            }
+        }
+        for t in 0..=u16::MAX {
+            assert_eq!(top_level(t), old(t), "{t:#06x}");
+        }
+    }
+
     /// PERF-ANSWER-ONE-WALK, condition 5: a deferred OK answer is an `Unwalked`, not an `Answer`; its records
     /// (a session opener's leading TOKEN kept out) are reached only by its one walk, which answers the envelope's
     /// refusal of the whole answer before the decoder's own; any other status is judged whole up front.
