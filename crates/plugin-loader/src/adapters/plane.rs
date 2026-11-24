@@ -22,7 +22,9 @@ use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
 use busbar_plugin_abi::fail::refused::R_INVALID;
 use busbar_plugin_abi::fail::{failed, CallError, FaultReason};
 use busbar_plugin_abi::fallback_usage::{self as attempt_wire, SelectedResource};
-use busbar_plugin_abi::host_side::answer::{top_level, Answer, DeferredAnswer, Refusal, Unwalked};
+use busbar_plugin_abi::host_side::answer::{
+    top_level, Answer, DeferredAnswer, MetricObsIn, Refusal, Unwalked,
+};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::needs::Needs;
@@ -1169,14 +1171,14 @@ pub fn decode_answer(
         exchange,
         recs,
         sink,
-        None,
+        &mut |_| {},
     )
 }
 
 /// One item of an answer's walk, in answer order: one for the sink, or a METRIC observation for the recorder.
 enum Held<'o> {
     Out(PlaneOut<'o>),
-    Metric(busbar_plugin_abi::host_side::answer::MetricObsIn<'o>),
+    Metric(MetricObsIn<'o>),
 }
 
 /// The items an answer may hold back on the stack while its one walk judges it (PERF-ANSWER-ONE-WALK). A longer
@@ -1195,7 +1197,7 @@ fn decode_recording(
     exchange: Option<u32>,
     recs: Records<'_>,
     sink: &mut dyn FnMut(PlaneOut<'_>),
-    metrics: Option<&busbar_ports::metric::InstanceMetrics>,
+    record: &mut dyn FnMut(MetricObsIn<'_>),
 ) -> Result<(), FaultReason> {
     let mut held: [Option<Held<'_>>; HELD] = [const { None }; HELD];
     let mut items = 0usize;
@@ -1216,11 +1218,7 @@ fn decode_recording(
     }
     let mut hand = |item: Held<'_>| match item {
         Held::Out(out) => sink(out),
-        Held::Metric(observation) => {
-            if let Some(metrics) = metrics {
-                metrics.record_wire(observation);
-            }
-        }
+        Held::Metric(observation) => record(observation),
     };
     if items <= HELD {
         held.iter_mut().filter_map(Option::take).for_each(&mut hand);
@@ -1276,7 +1274,7 @@ fn one_walk(
     selected: Option<SelectedResource<'_>>,
     exchange: Option<u32>,
     sink: &mut dyn FnMut(PlaneOut<'_>),
-    metrics: Option<&busbar_ports::metric::InstanceMetrics>,
+    record: &mut dyn FnMut(MetricObsIn<'_>),
 ) -> Result<(), Judged> {
     answer
         .walk(|recs| {
@@ -1288,7 +1286,7 @@ fn one_walk(
                 exchange,
                 recs,
                 sink,
-                metrics,
+                record,
             )
         })
         .map_err(Judged::from)
@@ -1308,6 +1306,31 @@ pub(crate) fn judge(
     declaration: Declaration<'_>,
     exchange: Option<u32>,
     sink: &mut dyn FnMut(PlaneOut<'_>),
+) -> Result<(), Judged> {
+    judge_recorded(
+        status,
+        bytes,
+        opener,
+        call,
+        declaration,
+        exchange,
+        sink,
+        &mut |_| {},
+    )
+}
+
+/// `judge`, with the metric recorder's hook: what `PlaneAdapter::finish_deferred` hands `InstanceMetrics`.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn judge_recorded(
+    status: Status,
+    bytes: &[u8],
+    opener: bool,
+    call: Call,
+    declaration: Declaration<'_>,
+    exchange: Option<u32>,
+    sink: &mut dyn FnMut(PlaneOut<'_>),
+    record: &mut dyn FnMut(MetricObsIn<'_>),
 ) -> Result<(), Judged> {
     let answer = if opener {
         Answer::deferred_opener(status, bytes)
@@ -1330,13 +1353,22 @@ pub(crate) fn judge(
                 exchange,
                 answer.records(),
                 sink,
-                None,
+                record,
             )
             .map_err(Judged::Decode)
         }
         DeferredAnswer::Unwalked(answer) => {
             tally_answer(false);
-            one_walk(call, answer, false, declaration, None, exchange, sink, None)
+            one_walk(
+                call,
+                answer,
+                false,
+                declaration,
+                None,
+                exchange,
+                sink,
+                record,
+            )
         }
     }
 }
@@ -2583,7 +2615,7 @@ impl<N: Needs> PlaneAdapter<N> {
             exchange,
             answer.records(),
             sink,
-            self.metrics.as_deref(),
+            &mut |observation| self.record_metric(observation),
         )
         .map_err(|r| PortError::Call(CallError::Fault(r)))
     }
@@ -2624,12 +2656,20 @@ impl<N: Needs> PlaneAdapter<N> {
             selected,
             exchange,
             sink,
-            self.metrics.as_deref(),
+            &mut |observation| self.record_metric(observation),
         )
         .map_err(|judged| match judged {
             Judged::Envelope(envelope) => self.charged(envelope),
             Judged::Decode(reason) => PortError::Call(CallError::Fault(reason)),
         })
+    }
+
+    /// One METRIC of a whole answer, into the instance's recorder (if it records). The only way a plane
+    /// answer's METRIC reaches the recorder: `decode_recording` calls it once the whole answer passed.
+    fn record_metric(&self, observation: MetricObsIn<'_>) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_wire(observation);
+        }
     }
 
     /// An envelope refusal of a deferred answer, charged to the instance exactly as the call layer charges the
@@ -4103,7 +4143,7 @@ mod tests {
             None,
             Records::new(reply.as_bytes()),
             &mut |_| {},
-            Some(&sink),
+            &mut |m| sink.record_wire(m),
         )
         .unwrap();
         assert_eq!(
@@ -4119,7 +4159,7 @@ mod tests {
             None,
             Records::new(reply.as_bytes()),
             &mut |_| panic!("partial delivery"),
-            Some(&sink)
+            &mut |m| sink.record_wire(m)
         )
         .is_err());
         assert_eq!(
