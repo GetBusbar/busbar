@@ -61,6 +61,17 @@ Per-lane fields:
 
 `/stats` is the first tool to reach for when diagnosing a degraded pool. Check `cooldown_remaining_s` (non-zero means a cell is Open and the value shows when it will try to recover), `streak` (growing streak suggests repeated probe failures), `dead` (a permanently dead lane, cleared by a restart) and `dead_reason` (`"upstream hard-down"` for a served lane). Check the operator diagnostics to determine whether to fix the provider credential or fund the account. The next successful probe recovers the lane.
 
+`/stats` also carries `plugins`: one record per plugin instance whose breaker has moved since the instance opened, beside the lanes. A caller holding a key sees an empty list (plugin instances are the deployment's topology); a caller with no key sees every one.
+
+| Field | Meaning |
+|---|---|
+| `kind`, `instance` | The plugin kind and the configured instance name. |
+| `state` | `closed`, `probing` (one call may enter as the recovery probe), `open` (calls are refused until it recovers by itself) or `stopped` (integrity evidence; only a restart or a reload that opens the instance again clears it). |
+| `since` | Unix second of the last state change. |
+| `cooldown_until` | Unix second the cooldown ends (0 when none is armed). |
+| `ok`, `err` | Recoveries and faults the instance's breaker counted (a healthy call records nothing). |
+| `last_reason` | Why it last opened or stopped: `fault`, `hung` or `integrity` (empty when it never did). |
+
 ## /metrics
 
 ```

@@ -766,7 +766,7 @@ pub(crate) fn process() -> Result<Arc<ProcessResources>, String> {
         .clone()
 }
 
-/// PLUGIN-FAULT-POLICY v3 N8: the plugin instance breakers as `/metrics` reads them at a scrape.
+/// PLUGIN-FAULT-POLICY v3 N8: the plugin instance breakers as `/metrics` reads them at a scrape and `/stats` shows them.
 fn plugin_breaker_readings() -> Vec<busbar_kernel::breaker_readout::PluginBreakerReading> {
     busbar_plugin_loader::instance::breaker_views()
         .into_iter()
@@ -776,6 +776,11 @@ fn plugin_breaker_readings() -> Vec<busbar_kernel::breaker_readout::PluginBreake
                 instance: view.instance.to_string(),
                 state: view.gauge(),
                 trips: view.trips,
+                since: view.since,
+                cooldown_until: view.cooldown_until,
+                ok: view.ok,
+                err: view.err,
+                last_reason: view.last_reason,
             },
         )
         .collect()

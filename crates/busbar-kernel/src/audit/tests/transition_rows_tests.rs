@@ -142,6 +142,11 @@ async fn every_transition_writes_one_audit_row_and_moves_the_gauge() {
             instance: "n8-transitions".into(),
             state: value as u8,
             trips: 1,
+            since: 0,
+            cooldown_until: 0,
+            ok: 0,
+            err: 0,
+            last_reason: "",
         };
         metrics::with_local_recorder(&recorder, || {
             crate::snapshot::emit_plugin_breakers(std::slice::from_ref(&reading));

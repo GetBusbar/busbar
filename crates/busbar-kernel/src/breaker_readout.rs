@@ -37,7 +37,7 @@ pub trait BreakerReadout: Send + Sync {
     fn lane(&self, member: &str) -> Option<LaneReading>;
 }
 
-/// PLUGIN-FAULT-POLICY v3 N8: one plugin instance's breaker as `/metrics` reads it at a scrape. The cells are
+/// PLUGIN-FAULT-POLICY v3 N8: one plugin instance's breaker as `/metrics` reads it at a scrape and `/stats` shows it. The cells are
 /// the plugin host's, one per instance; the kernel holds none of them and reads them through the root's
 /// installed source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,10 +50,33 @@ pub struct PluginBreakerReading {
     pub state: u8,
     /// Times the instance opened from closed since its lease began.
     pub trips: u64,
+    /// Unix second of the last transition (0 = none).
+    pub since: u64,
+    /// Unix second the cooldown ends (0 = none armed).
+    pub cooldown_until: u64,
+    /// Recoveries the cell counted (a healthy call records nothing).
+    pub ok: u64,
+    /// Faults the cell counted.
+    pub err: u64,
+    /// Why the instance last opened or stopped (`""` = never), a closed core word.
+    pub last_reason: &'static str,
+}
+
+impl PluginBreakerReading {
+    /// The state as `/stats` names it (the gauge's order).
+    #[must_use]
+    pub fn state_word(&self) -> &'static str {
+        match self.state {
+            0 => "closed",
+            1 => "probing",
+            3 => "stopped",
+            _ => "open",
+        }
+    }
 }
 
 /// Where the plugin instances' breakers are read (installed by the root once; a second installation is
-/// ignored). Read at scrape time only.
+/// ignored). Read at scrape time and when `/stats` is served, never on a request path.
 static PLUGIN_BREAKERS: std::sync::OnceLock<fn() -> Vec<PluginBreakerReading>> =
     std::sync::OnceLock::new();
 
