@@ -302,6 +302,7 @@ The thousands digit is the area.
 | [BUSBAR-7112](/docs/1.6/errors/BUSBAR-7112/) | Not ready: a configured plane is not open | 1.6.0 |
 | [BUSBAR-7113](/docs/1.6/errors/BUSBAR-7113/) | A plane nested into a route another plane instance claims (the nest is refused) | 1.6.0 |
 | [BUSBAR-7115](/docs/1.6/errors/BUSBAR-7115/) | A plane stated a word the plugin interface retired (its answer is refused) | 1.6.0 |
+| [BUSBAR-7116](/docs/1.6/errors/BUSBAR-7116/) | A plane opened work without a valid run lifetime (its answer is refused) | 1.6.0 |
 
 ## 8xxx: Governance & cost
 

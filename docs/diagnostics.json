@@ -3120,6 +3120,18 @@
     "retired": false
   },
   {
+    "code": "BUSBAR-7116",
+    "number": 7116,
+    "class": "plane",
+    "slug": "plane-run-lifetime-invalid",
+    "title": "A plane opened work without a valid run lifetime (its answer is refused)",
+    "severity": "actionable",
+    "summary": "A plane's WORK_OPEN stated no run lifetime, a lifetime of 0, or one past core's maximum of 30 days (2,592,000 seconds). Every run a plane opens states how long the provider keeps it, because the run's billing ceiling follows it; core never borrows a number of its own. The answer is refused as a plane fault and nothing in it takes effect: no work is opened and nothing is dispatched. busbar logs this code with the instance name on the first refusal and on each power of two after it, with the running count.",
+    "action": "Rebuild the plane against this release's plugin interface: its WORK_OPEN states the provider's retention of the run in whole seconds, from 1 second to 30 days.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
     "code": "BUSBAR-8001",
     "number": 8001,
     "class": "governance",

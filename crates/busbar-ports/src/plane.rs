@@ -193,25 +193,11 @@ pub enum PlaneOut<'o> {
         action: &'o str,
         resource: &'o str,
     },
-    /// OBS_SCOPE: scope is the 32-byte id for ATTACH/CLOSE; require = the OBS_REQUIRE class texts (nested TEXT).
-    ObsScope {
-        check: u32,
-        op: u32,
-        scope: Option<[u8; 32]>,
-        require: Records<'o>,
-    },
-    /// OBSERVE: counts = the OBS_COUNT records (UsageRec + class), validated by the adapter.
-    Observe {
-        check: u32,
-        state: u32,
-        rated_subject: u32,
-        revision_order: u64,
-        scope: [u8; 32],
-        event: &'o [u8],
-        component: &'o [u8],
-        revision: Option<&'o [u8]>,
-        counts: Records<'o>,
-        evidence: Option<&'o [u8]>,
+    /// RUN_USAGE (INTERFACE-MOVE row 2): the USAGE rows of this answer are the final usage of run `run` (its
+    /// WK_REF), with the 32-byte digest of the snapshot the plane read; billed once to the run's creator.
+    RunUsage {
+        run: &'o str,
+        evidence: [u8; 32],
     },
     Lookup {
         flags: u32,
@@ -337,12 +323,14 @@ pub enum PlaneOut<'o> {
         carrier: u64,
         bytes: &'o [u8],
     },
-    /// Round 10: WORK (§12.24). OPEN carries `target` (WK_TARGET); FIND and SETTLE carry `reference` (WK_REF).
+    /// Round 10: WORK (§12.24). OPEN carries `target` (WK_TARGET) and `lifetime_s` (WK_LIFETIME, the run's
+    /// lifetime, 1..=RUN_LIFETIME_MAX_S); FIND and SETTLE carry `reference` (WK_REF).
     Work {
         check: u32,
         op: u32,
         target: Option<&'o str>,
         reference: Option<&'o str>,
+        lifetime_s: Option<u32>,
     },
 }
 
@@ -442,20 +430,6 @@ pub struct UsageClass {
     pub class: Box<str>,
     pub unit: u32,
     pub expected_units: Option<f64>,
-}
-
-/// One answer core encodes for P_OBSERVED (§8.8 `encode_observed`), in intent order.
-pub enum ObservedAnswer<'a> {
-    Scope {
-        check: u32,
-        status: u32,
-        scope: Option<[u8; 32]>,
-    },
-    Receipt {
-        check: u32,
-        status: u32,
-        receipt: &'a [u8],
-    },
 }
 
 /// Round 10: one answer core encodes for P_WORK (§8.8 `encode_work_answers`), in intent order. `reference` is

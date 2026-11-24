@@ -2880,6 +2880,17 @@ A plane answer stated a record number or a value the plugin interface retired in
 
 **What to do:** Rebuild the plane against this release's plugin interface. A plane that signed with the host key, kept usage-observation custody or stated estimated or floor usage now states usage it read (reported), marks usage it could not read with the usage-unread record, and states a long run's final usage once with the run-usage record.
 
+<a id="plane-run-lifetime-invalid"></a>
+### BUSBAR-7116 — A plane opened work without a valid run lifetime (its answer is refused)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `plane-run-lifetime-invalid`
+
+A plane's WORK_OPEN stated no run lifetime, a lifetime of 0, or one past core's maximum of 30 days (2,592,000 seconds). Every run a plane opens states how long the provider keeps it, because the run's billing ceiling follows it; core never borrows a number of its own. The answer is refused as a plane fault and nothing in it takes effect: no work is opened and nothing is dispatched. busbar logs this code with the instance name on the first refusal and on each power of two after it, with the running count.
+
+**What to do:** Rebuild the plane against this release's plugin interface: its WORK_OPEN states the provider's retention of the run in whole seconds, from 1 second to 30 days.
+
 ## 8xxx — Governance & cost
 
 <a id="revocation-resync-outstanding"></a>

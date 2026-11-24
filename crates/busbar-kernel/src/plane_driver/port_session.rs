@@ -549,6 +549,9 @@ pub struct Answer {
     /// (the BUSBAR-5046 mark, `busbar_plane_usage_unread_total{reason}` and `busbar_billing_truncated_total`)
     /// is the money doctor's step (money/MET), keyed by these UR_* words.
     pub usage_unread: Option<u8>,
+    /// INTERFACE-MOVE row 2: RUN_USAGE, the run (its run id) and evidence digest this answer's USAGE rows are
+    /// the final usage of. Those rows are stated for the run, never billed to this request.
+    pub run_usage: Option<(Box<str>, [u8; 32])>,
     pub expects: Vec<ExpectItem>,
     /// The outcome of the current attempt, or ATT_DECLINE from `upstream`.
     pub attempt: Option<AttemptItem>,
@@ -1584,6 +1587,7 @@ impl Answer {
             }
             PlaneOut::OutputUnread => self.unread = true,
             PlaneOut::UsageUnread { reason } => self.usage_unread = Some(reason),
+            PlaneOut::RunUsage { run, evidence } => self.run_usage = Some((run.into(), evidence)),
             PlaneOut::Emit { carrier, bytes } => {
                 self.emitted = true;
                 effects.emit(carrier, bytes);
@@ -1780,61 +1784,6 @@ impl Answer {
                 flags,
                 description: self.lent.put(description.as_bytes()),
             }),
-            PlaneOut::ObsScope {
-                check,
-                op,
-                scope,
-                require,
-            } => {
-                for rec in require {
-                    let rec = rec.map_err(|_| Violation::BadRecords)?;
-                    rec.text().map_err(|_| Violation::BadRecords)?;
-                }
-                self.intents.push(Intent::ObsScope {
-                    check,
-                    op,
-                    scope,
-                    require: self.lent.put(require.rest()),
-                });
-            }
-            PlaneOut::Observe {
-                check,
-                state,
-                rated_subject,
-                revision_order,
-                scope,
-                event,
-                component,
-                revision,
-                counts,
-                evidence,
-            } => {
-                for rec in counts {
-                    let rec = rec.map_err(|_| Violation::BadRecords)?;
-                    let (_, class) = rec
-                        .pod_tail::<UsageRec>()
-                        .map_err(|_| Violation::BadRecords)?;
-                    std::str::from_utf8(class).map_err(|_| Violation::BadRecords)?;
-                }
-                let lent = &mut self.lent;
-                let event = lent.put(event);
-                let component = lent.put(component);
-                let revision = revision.map(|r| lent.put(r));
-                let counts = lent.put(counts.rest());
-                let evidence = evidence.map(|e| lent.put(e));
-                self.intents.push(Intent::Observe {
-                    check,
-                    state,
-                    rated_subject,
-                    revision_order,
-                    scope,
-                    event,
-                    component,
-                    revision,
-                    counts,
-                    evidence,
-                });
-            }
             PlaneOut::Sight {
                 party,
                 catalog,
@@ -1961,6 +1910,9 @@ impl Answer {
                 op,
                 target,
                 reference,
+                // INTERFACE-MOVE row 2: the run's lifetime (decoded and bounded by the loader) is the money
+                // doctor's run ceiling (RUN-ONCE-BILLING D, step IX-*); nothing here reads it yet.
+                lifetime_s: _,
             } => {
                 let target = target.map(|t| self.lent.put(t.as_bytes()));
                 let reference = reference.map(|r| self.lent.put(r.as_bytes()));
@@ -3016,22 +2968,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 .validate_session_class(class)
                 .is_err()
         };
-        let mut session_class_refused =
+        let session_class_refused =
             self.session_class_refused || answer.usage.iter().any(|usage| validate(&usage.class));
-        for intent in &answer.intents {
-            match intent {
-                Intent::Observe { counts, .. } => {
-                    session_class_refused |=
-                        super::port_intents::observed_counts(&answer.lent, *counts)
-                            .any(|(class, _, _)| validate(class));
-                }
-                Intent::ObsScope { require, .. } => {
-                    session_class_refused |=
-                        super::port_intents::required_classes(&answer.lent, *require).any(validate);
-                }
-                _ => {}
-            }
-        }
         if self.once.forwarded && session_class_refused {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));
@@ -3129,6 +3067,14 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 }
                 return Err(SessionError::Violation(Violation::Usage(why)));
             }
+        }
+        if answer.run_usage.is_some() {
+            // INTERFACE-MOVE row 2: the rows are the final usage of a run, validated as any USAGE and stated,
+            // not yet billed: never to this request. TODO(INTERACTIONS-BILLING, RUN-ONCE-BILLING IX-*): the
+            // money doctor's cold-path step appends the run tail to the run binding's cells under the receipt
+            // (run id, digest of the rows); until it lands a run's final usage is not billed.
+            tracing::debug!("run usage stated, not yet billed");
+            return Ok(self.usage.clone());
         }
         Ok(usage)
     }
