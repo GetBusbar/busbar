@@ -9,8 +9,9 @@
 //! The data request is an unrouted one on the served data listener: the data chain judges the
 //! caller through the same `governed_key` a routed request is admitted by (the role-binding key for
 //! an identity or the anonymous principal, the key as it stands now for a core-signed token), and
-//! answers 404 to a caller it admits, the one 401 to one it does not verify, 403 to a key the
-//! operator disabled.
+//! answers 404 to a caller it admits and the one 401 to one it does not verify. A core-signed token
+//! whose key the operator disabled does not verify (its key no longer stands: 1.5.5's `keys` arm
+//! answered it the one 401, and `GovState::verify_token_authority_for` still does).
 //!
 //! The verbs, by what they change (the closed list is `busbar_core_admin::verb::KernelVerb`):
 //! - role bindings (`POST config/apply`; reload, rollback, `PUT config/settings` and an overlay
@@ -144,9 +145,11 @@ impl Served {
     }
 }
 
-/// The anonymous principal's binding, granting it a key (no grant list: it is only verified).
+/// The anonymous principal's binding, granting it a key. A binding for `anonymous` must name what
+/// it may reach (INB-009, BUSBAR-3114: one naming no scope would grant a caller with no credential
+/// everything), so it names the grant field the sibling admin fixtures name.
 fn anonymous_bound() -> json::Value {
-    json::json!({ "anonymous": { "*": {} } })
+    json::json!({ "anonymous": { "*": { "allowed_pools": ["*"] } } })
 }
 
 /// Role binding edit: the anonymous principal is admitted while `role_bindings.anonymous` binds
@@ -283,8 +286,9 @@ async fn a_key_deleted_through_the_admin_api_is_refused_on_the_next_request() {
     println!("{WITNESS}");
 }
 
-/// `PATCH keys/{id}` `enabled: false`: the very next request is refused as disabled (403), and
-/// re-enabling admits the next one again.
+/// `PATCH keys/{id}` `enabled: false`: the very next request with the key's token is the one 401
+/// (a disabled key's token no longer verifies, as in 1.5.5), and re-enabling admits the next one
+/// again.
 #[tokio::test]
 async fn a_key_disabled_through_the_admin_api_is_refused_on_the_next_request() {
     const CHILD: &str = "BUSBAR_ADMIN_AUTHORITY_DISABLE_CHILD";
@@ -296,8 +300,8 @@ async fn a_key_disabled_through_the_admin_api_is_refused_on_the_next_request() {
     for (enabled, expected, what) in [
         (
             false,
-            403,
-            "the next request with a disabled key is refused as disabled",
+            401,
+            "the next request with a disabled key is the one 401",
         ),
         (true, 404, "the next request after re-enabling is admitted"),
     ] {
