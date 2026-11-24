@@ -242,19 +242,20 @@ fn call_record(node: &Node, key: &Key) -> Option<Value> {
     node.records_of(key).into_iter().find(|record| {
         record["usage"]["classes"]
             .as_object()
-            .is_some_and(|classes| classes.iter().any(|(class, _)| class == "session"))
+            .is_some_and(|classes| classes.iter().any(|(class, _)| class == "per_session"))
     })
 }
 
 /// SESSION-BUDGET-CUT on the SDP door: a placed call is a session busbar holds (its media bridges,
 /// the carrier's hold), so the checkpoint that dries a hard budget cuts it, as it cuts an upgraded
-/// socket's. The call's own fee (`session`, 10,000 micros) dries its key's one-cent budget: the
-/// held call is cut at once and its unit sealed at the cut, billed the fee and nothing beyond, where
-/// an unbudgeted call on the same node is held on.
+/// socket's. The call's own fee (`per_session`, core's fee unit, 10,000 micros under `fees`; its
+/// duration class `session_ms` is priced 0) dries its key's one-cent budget: the held call is cut
+/// at once and its unit sealed at the cut, billed the fee and nothing beyond, where an unbudgeted
+/// call on the same node is held on.
 #[test]
 fn a_placed_call_on_a_dried_hard_budget_is_cut_and_sealed_at_the_cut() {
     let provider = provider();
-    let rates = "  rate_card:\n    test-model:\n      units: { text_tokens_in: 0, text_tokens_out: 0, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, session: 10000 }\n";
+    let rates = "  rate_card:\n    test-model:\n      units: { text_tokens_in: 0, text_tokens_out: 0, audio_tokens_in: 0, audio_tokens_out: 0, audio_seconds_in: 0, image_tokens_in: 0, video_tokens_in: 0, tool_calls: 0, session_ms: 0 }\n  fees: { per_request: 0, per_session: 10000 }\n";
     let node = calls_deployment(Deployment::new("ticket-budget-cut"), &provider, rates)
         .section("groups:\n  capped:\n    limits:\n      - { budget: 1, per: total }\n")
         .boot();
@@ -320,9 +321,12 @@ fn a_placed_call_on_a_dried_hard_budget_is_cut_and_sealed_at_the_cut() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_eq!(
-        record["usage"]["classes"]["session"]
+        record["usage"]["classes"]["per_session"]
             .as_u64()
-            .or_else(|| record["usage"]["classes"]["session"].as_str()?.parse().ok()),
+            .or_else(|| record["usage"]["classes"]["per_session"]
+                .as_str()?
+                .parse()
+                .ok()),
         Some(1),
         "the cut call is billed its fee once: {record}"
     );
@@ -347,7 +351,7 @@ fn a_placed_call_on_a_dried_hard_budget_is_cut_and_sealed_at_the_cut() {
             .iter()
             .filter(|record| record["usage"]["classes"]
                 .as_object()
-                .is_some_and(|classes| classes.iter().any(|(class, _)| class == "session")))
+                .is_some_and(|classes| classes.iter().any(|(class, _)| class == "per_session")))
             .count(),
         1,
         "the cut call sealed once"
