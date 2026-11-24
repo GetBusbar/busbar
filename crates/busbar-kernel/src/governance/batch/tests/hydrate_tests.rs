@@ -1104,3 +1104,148 @@ async fn a_frozen_base_of_two_and_node_rows_summing_to_minus_three_read_zero_wit
     // The report text names BUSBAR-8033.
     assert!(node_cells::negative_total_report(1).starts_with("BUSBAR-8033: "));
 }
+
+/// A backend that, armed, moves 3 widgets of `bucket` from its shared base into node 1's row
+/// during the FIRST scan after arming: between the facade's base read and its node-row scan.
+struct MovesDuringScan {
+    actual: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    core: std::sync::OnceLock<std::sync::Weak<CoreStore>>,
+    armed: std::sync::atomic::AtomicBool,
+    bucket: String,
+    window: u64,
+}
+impl busbar_contract::persistence::PersistenceBackend for MovesDuringScan {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.actual.info()
+    }
+    fn read(
+        &self,
+        request: Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        self.actual.read(request)
+    }
+    fn scan(
+        &self,
+        request: Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        Box::pin(async move {
+            if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                if let Some(core) = self.core.get().and_then(std::sync::Weak::upgrade) {
+                    core.ledger()
+                        .put_usage(
+                            &self.bucket,
+                            self.window,
+                            &ledger(0, 0, vec![lane(LANE, &[("widgets", 7_000_000)])]),
+                        )
+                        .await
+                        .expect("the base moves");
+                    let widgets = unit_row(&self.bucket, self.window, LANE, "widgets", None);
+                    submit(&core, vec![raw_row(&widgets, 1, 7_000_000)]).await;
+                }
+            }
+            self.actual.scan(request).await
+        })
+    }
+    fn commit(
+        &self,
+        candidate: PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, Decision> {
+        self.actual.commit(candidate, key)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.actual.clock(dataset)
+    }
+}
+
+/// Designer 1 CHANGE (2): the facade's base read and its node-row scan are two reads; a commit
+/// between them that moves usage from the base into node rows (before 10 + 4, after 7 + 7) must
+/// never read as 10 + 7. The base is proven unchanged across the scan, else read again.
+#[tokio::test]
+async fn usage_moved_from_the_base_into_node_rows_during_a_read_is_never_counted_twice() {
+    let window = budget_window("day", NOW);
+    let bucket = "widgets-moving";
+    let backend = Arc::new(MovesDuringScan {
+        actual: crate::real_store::native_backend().await,
+        core: std::sync::OnceLock::new(),
+        armed: std::sync::atomic::AtomicBool::new(false),
+        bucket: bucket.into(),
+        window,
+    });
+    let core = crate::real_store::core_over(backend.clone()).await;
+    assert!(backend.core.set(Arc::downgrade(&core)).is_ok());
+    core.ledger()
+        .put_usage(
+            bucket,
+            window,
+            &ledger(0, 0, vec![lane(LANE, &[("widgets", 10_000_000)])]),
+        )
+        .await
+        .unwrap();
+    let widgets = unit_row(bucket, window, LANE, "widgets", None);
+    submit(&core, vec![raw_row(&widgets, 1, 4_000_000)]).await;
+    let before = bucket_totals(&core, bucket, window).await.unwrap();
+    assert_eq!(
+        before.plain.lanes,
+        vec![lane(LANE, &[("widgets", 14_000_000)])]
+    );
+
+    backend
+        .armed
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let during = bucket_totals(&core, bucket, window).await.unwrap();
+    assert!(
+        !backend.armed.load(std::sync::atomic::Ordering::SeqCst),
+        "the move landed during the read"
+    );
+    assert_eq!(
+        during.plain.lanes,
+        vec![lane(LANE, &[("widgets", 14_000_000)])],
+        "one generation: 7 + 7, never the base before and the rows after (10 + 7)"
+    );
+}
+
+/// Designer 1 CHANGE (3): the cold read subtracts this node's own rows FIRST and clamps ONCE, per
+/// segment of the cell: a dated fee era another node added (+3) beside this node's undated
+/// correction (-6) over a base fee of 2 reads others + own = total with every total segment at
+/// least zero (the undated fee at 0, deficit 4), never a negative segment the merge refuses on
+/// every tick.
+#[tokio::test]
+async fn the_cold_read_clamps_once_per_segment_and_own_plus_others_is_the_total() {
+    let core = crate::real_store::core().await;
+    let window = budget_window("day", NOW);
+    let day = day_era();
+    let bucket = "widgets-fee-split";
+    core.ledger()
+        .put_usage(bucket, window, &ledger(0, 2, Vec::new()))
+        .await
+        .unwrap();
+    let dated_fee = fee_row(bucket, window, Some(day));
+    let undated_fee = fee_row(bucket, window, None);
+    submit(
+        &core,
+        vec![raw_row(&dated_fee, 1, 3), raw_row(&undated_fee, 2, -6)],
+    )
+    .await;
+    let (others, total, deficits) = others_of(&core, bucket, window, 2)
+        .await
+        .expect("a below-zero segment reads as zero, never an error");
+    let (dated, undated) = (
+        segment_of(&dated_fee).unwrap(),
+        segment_of(&undated_fee).unwrap(),
+    );
+    assert!(total.values().all(|count| *count >= 0), "{total:?}");
+    assert_eq!(total.get(&dated).copied().unwrap_or(0), 3);
+    assert_eq!(total.get(&undated).copied().unwrap_or(0), 0);
+    assert_eq!(others.get(&dated).copied().unwrap_or(0), 3);
+    assert_eq!(
+        others.get(&undated).copied().unwrap_or(0) - 6,
+        0,
+        "others + own = total"
+    );
+    assert_eq!(deficits, Deficits::from([(DeficitAt::Segment(undated), 4)]));
+}
