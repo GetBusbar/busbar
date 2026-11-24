@@ -199,11 +199,7 @@ async fn bucket_rows(
     bucket: &str,
     window: u64,
 ) -> RecordStoreResult<Vec<StoredRow<UsageCell>>> {
-    Ok(node_cells::family_rows::<UsageCell>(store, family, window)
-        .await?
-        .into_iter()
-        .filter(|row| row.cell.bucket == bucket)
-        .collect())
+    node_cells::family_bucket_rows(store, family, bucket, window).await
 }
 
 /// THE ONE READER of a bucket-window (base + node usage rows + node correction rows), read as one
@@ -263,6 +259,25 @@ impl LedgerCell {
     /// Every node's usage and correction rows, summed per cell (signed: one addend of each total).
     pub(crate) fn node_sums(&self) -> RecordStoreResult<BTreeMap<UsageCell, i128>> {
         summed(self.usage.iter().chain(&self.corrections))
+    }
+
+    /// `node`'s own usage and correction rows, summed per cell (its own committed counts: what a
+    /// cold read takes out of the total to leave the others').
+    pub(crate) fn own(&self, node: u64) -> RecordStoreResult<BTreeMap<UsageCell, i128>> {
+        summed(
+            self.usage
+                .iter()
+                .chain(&self.corrections)
+                .filter(|row| row.node == node),
+        )
+    }
+
+    /// Whether `node` holds any row of the bucket-window (usage or correction).
+    pub(crate) fn holds_rows_of(&self, node: u64) -> bool {
+        self.usage
+            .iter()
+            .chain(&self.corrections)
+            .any(|row| row.node == node)
     }
 
     /// This node's own correction rows, as read.

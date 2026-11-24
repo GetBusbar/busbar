@@ -841,6 +841,40 @@ pub async fn family_rows<K: NodeCell>(
     Ok(rows)
 }
 
+/// Every node's row of one bucket-window of a usage-layout `family` (the per-node usage rows, the
+/// correction rows of step C2), in ONE generation-pinned prefix scan of
+/// `N | family | bucket | window_be8`, in key order (cell, then node ascending).
+pub async fn family_bucket_rows(
+    store: &CoreStore,
+    family: NamespaceId,
+    bucket: &str,
+    window: u64,
+) -> RecordStoreResult<Vec<StoredRow<UsageCell>>> {
+    let namespace = time_namespace(family, window);
+    let prefix = keys::framed(ROW, &[&family.0, bucket.as_bytes(), &window.to_be_bytes()])
+        .map_err(|_| corrupt())?;
+    let mut rows = Vec::new();
+    for (address, value) in scan_rows(store, namespace, prefix).await? {
+        let (cell, node) =
+            parse_family_key::<UsageCell>(family, &address.key).ok_or_else(corrupt)?;
+        if address.namespace != namespace.0 || cell.bucket != bucket || cell.window != window {
+            return Err(corrupt());
+        }
+        let total = {
+            let seal = crate::seal::lend();
+            decode_total(cell.counter(), value.expose(&seal))?
+        };
+        rows.push(StoredRow {
+            address,
+            value,
+            cell,
+            node,
+            total,
+        });
+    }
+    Ok(rows)
+}
+
 /// The Put of `node`'s row of `cell` in `family` at the signed `total` (this module's value bytes).
 pub fn family_put<K: NodeCell>(
     family: NamespaceId,

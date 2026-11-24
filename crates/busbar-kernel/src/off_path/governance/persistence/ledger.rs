@@ -166,15 +166,13 @@ fn receipt_address(op: OpId) -> Result<Address> {
     )
 }
 // M10 step C2 (`off_path::governance::correction_rows`): the shared rows' formats, for the one
-// three-source reader and the correction rows' candidate. Additive; test-only until the SWITCH.
+// three-source reader and the correction rows' candidate. Additive; the usage row helpers serve the reader (dark), the rest is test-only until the SWITCH.
 
 /// The shared usage row's address (the frozen base after the switch).
-#[cfg(test)]
 pub(crate) fn usage_row_address(bucket: &str, window: u64) -> RecordStoreResult<Address> {
     usage_address(bucket, window).map_err(Into::into)
 }
 /// A shared usage row decoded as `Ledger::get_usage` reads it (scale 6).
-#[cfg(test)]
 pub(crate) fn decode_usage_row(bytes: &Secret<Vec<u8>>) -> RecordStoreResult<UsageLedger> {
     let read = || -> Result<UsageLedger> {
         let mut row: UsageLedger = decode(bytes)?;
