@@ -9,10 +9,9 @@
 pub mod custody_leftover;
 pub mod identity;
 pub mod ledger;
-// M10 cold path (PN), wired at SW: test-only until then, as the dead-code escape ratchet
-// (tests/arch/escapes.json) admits no new `expect(dead_code)` (the C1 form).
-#[cfg(test)]
-pub(crate) mod node_cells;
+// M10 cold path (PN), wired at SW. Public (dark: no production caller until the switch), so
+// the dead-code escape ratchet needs no new `expect(dead_code)`: hydrate.rs (B4) names it.
+pub mod node_cells;
 pub mod prices;
 pub mod recovery;
 mod shape;
