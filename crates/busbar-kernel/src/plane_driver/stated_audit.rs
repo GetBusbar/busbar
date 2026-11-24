@@ -11,7 +11,8 @@
 //! principal) in its window is written, outcome rejected, within the instance's budget of rows per minute;
 //! every other is suppressed and counted, and the count is written as one [`ACTION_STATED_SUPPRESSED`] row
 //! (`<instance> <count>`, under [`LIMITER_PRINCIPAL`]) once its minute has passed, ahead of the instance's
-//! next stated rejected row. Nothing goes silent: the rows written and the counts add up to the rows stated.
+//! next stated rejected row, or when the instance closes (its driver is dropped), whichever comes
+//! first. Nothing goes silent: the rows written and the counts add up to the rows stated.
 //!
 //! Kind-level: [`Stated`] wraps the books of every session the driver drives (`drive_session`), whatever the
 //! plane, and only the rows the plane stated in its answers reach it ([`Books::stated`]). Applied and degraded
@@ -42,6 +43,8 @@ pub const LIMITER_PRINCIPAL: &str = "plane-audit-limiter";
 pub struct StatedAudits {
     /// The instance's configured name: what the count row names.
     instance: Arc<str>,
+    /// The instance's audit chain: where the count rows go.
+    sink: Arc<dyn AuditSink>,
     gate: Mutex<AuditGate>,
     /// The node's clock in whole seconds.
     clock: fn() -> u64,
@@ -61,17 +64,18 @@ fn monotonic_secs() -> u64 {
 }
 
 impl StatedAudits {
-    /// The limiter of instance `instance`, on the node's monotonic clock.
+    /// The limiter of instance `instance`, writing its counts to `sink`, on the node's monotonic clock.
     #[must_use]
-    pub fn new(instance: Arc<str>) -> Self {
-        Self::with_clock(instance, monotonic_secs)
+    pub fn new(instance: Arc<str>, sink: Arc<dyn AuditSink>) -> Self {
+        Self::with_clock(instance, sink, monotonic_secs)
     }
 
-    /// The limiter of instance `instance` on `clock` (whole seconds; tests step it).
+    /// [`Self::new`] on `clock` (whole seconds; tests step it).
     #[must_use]
-    pub fn with_clock(instance: Arc<str>, clock: fn() -> u64) -> Self {
+    pub fn with_clock(instance: Arc<str>, sink: Arc<dyn AuditSink>, clock: fn() -> u64) -> Self {
         Self {
             instance,
+            sink,
             gate: Mutex::new(AuditGate::default()),
             clock,
         }
@@ -101,10 +105,26 @@ impl StatedAudits {
             .unwrap_or_else(PoisonError::into_inner)
             .admit(&row.action, &subject, STATED_WINDOW_SECS, now);
         if let Some(count) = decision.summary {
-            crate::cold::plane_driver::stated_audit_suppressed(sink, &self.instance, count);
+            crate::cold::plane_driver::stated_audit_suppressed(&*self.sink, &self.instance, count);
         }
         if decision.record {
             write(books, sink, row, principal);
+        }
+    }
+}
+
+/// THE CLOSE: the instance's limiter goes with its driver (a reload that retires the instance, the node's
+/// stop); the repeats it still holds are written then as one count row, so a burst followed by silence leaves
+/// no count unwritten.
+impl Drop for StatedAudits {
+    fn drop(&mut self) {
+        let count = self
+            .gate
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_suppressed();
+        if count > 0 {
+            crate::cold::plane_driver::stated_audit_suppressed(&*self.sink, &self.instance, count);
         }
     }
 }
@@ -121,7 +141,7 @@ fn write(books: &dyn Books, sink: &dyn AuditSink, row: &AuditRow, principal: Opt
 }
 
 /// The books a driven session runs on: `books`, with every row the plane states passed through its instance's
-/// `limiter` (count rows to `sink`, the instance's audit chain). `principal` is the session's verified
+/// `limiter`; a row the books hold no unit for goes to `sink`, the instance's audit chain. `principal` is the session's verified
 /// principal (`None` = anonymous): rows of distinct principals are distinct.
 pub struct Stated<'a> {
     pub books: &'a dyn Books,
