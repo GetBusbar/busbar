@@ -784,9 +784,9 @@ Static token allowlists do not exist: every caller carries either a minted signe
 credential a chain provider verifies.
 
 Developers can present an IdP bearer token to `POST /auth/token` to self-serve a budgeted key.
-The exchange uses the verifier in `auth.chain`. Omit `browser_login` from native auth provider
-definitions. This build refuses to start or reload a native provider with that block, even when its
-plugin declares `M_LOGIN`. See [Token exchange (self-serve keys)](token-exchange.md).
+The exchange uses the verifier in `auth.chain`. A provider whose native auth plugin declares login
+can also serve hosted sign-in on the `GET /auth/token` page: give it a `browser_login` block (see
+the `identity-providers:` table below). See [Token exchange (self-serve keys)](token-exchange.md).
 
 The examples with `keys` require a Store, a signing key, and an admin mint credential.
 Set `ADMIN_TOKEN_SHA256` to the SHA-256 digest of the admin token in 64 lowercase hex digits.
@@ -834,7 +834,7 @@ auth:
 | `settings` | map | no | `{}` | The module's own opaque config, pushed verbatim (SecretRef-typed values resolve first). |
 | `max_admin_scope` | string | no | `read-only` | This provider's ADMIN ceiling, regardless of what `role_bindings` grants. The accepted tokens are exactly `read-only` \| `full`; any other value (including `none`) is an unknown scope token and fails `--validate`/boot. OMIT the key to get the MOST RESTRICTIVE default (`read-only`). There is no lower ceiling to write. The built-in `admin-tokens` operator credential is exempt (full by definition). `full` from an external IdP is always an explicit opt-in. To give a provider NO admin authority at all, leave this omitted and grant no `admin_scope` under its `role_bindings`. |
 | `token` | n/a | no | n/a | The 1.5 operator credential. Refused in 1.6.0: the operator credential is the `admin-tokens` provider's `settings: { sha256: ... }` (the first-boot upgrade converts it). |
-| `browser_login` | map | no | none | Omit for native auth plugins. A configured block, including `{}`, requests hosted login and is refused at boot and reload. The schema retains `max_failures` (1..=100) and `failure_window` (1m..=24h) for the hosted credential flow. The 1.5.5 upgrade moves legacy `client_id` and `client_secret` into the provider's `settings`. |
+| `browser_login` | map | no | none | Serves hosted sign-in for this provider at `/auth/token`. A configured block, including `{}`, adds a button to the `GET /auth/token` page: a redirect sign-in for a plugin that declares one (GitHub, OIDC), whose identity provider returns the browser to `<public_url>/auth/token`, or a username and password form for a credential plugin (LDAP). It needs top-level `public_url` set to an absolute `https` URL with no user info (`http` only for a loopback host: 127.0.0.0/8, `::1`, `localhost`) and `auth.signing_key`. Boot and reload are refused when `public_url` breaks that rule, or when the provider's native auth plugin declares no login; the message names `identity-providers.<name>.browser_login`. Omit the block for a verifier-only provider. `max_failures` (1..=100) and `failure_window` (1m..=24h) override `auth.login_limits.per_account` for this provider's credential form. The 1.5.5 upgrade moves legacy `client_id` and `client_secret` into the provider's `settings`. |
 
 **Where did `auth.upstream_credentials` go?** To `pools.upstream_credentials`: whose credential reaches the provider is a ROUTING property, not an inbound-auth one. See [`pools`](#pools).
 
@@ -951,8 +951,9 @@ the same trust and loader path as store and secret plugins (see
 [plugins.md](plugins.md#auth-plugins-kind-auth)). Install it like any other plugin: set
 `plugins.enabled: true`, drop the signed tarball in the plugins directory, define the provider under
 `identity-providers:`, then name that provider in `auth.chain:` / `auth.admin_auth:`. Its `settings:`
-map is passed to the plugin as its config. Choose a plugin that declares inbound verification
-(`M_VERIFY`) and omit `browser_login`.
+map is passed to the plugin as its config. A plugin that declares inbound verification (`M_VERIFY`)
+verifies callers in the chain. A plugin that declares login (`M_LOGIN`) also serves hosted sign-in
+when the provider has a `browser_login` block.
 
 Role policy is nested under the **provider NAME you chose** in `identity-providers:`, the definition
 key, not the plugin's own runtime `name()`. That is what lets the same plugin back two providers with
@@ -2178,8 +2179,8 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 The admin API limits refused admin credentials by source. Tune it with
 `auth.login_limits.admin.max_failures` and `auth.login_limits.admin.window` (1m..=24h).
 
-The other `auth.login_limits` settings describe the hosted credential form, which this build
-does not serve for native auth plugins. They do not apply to bearer-token exchange.
+The other `auth.login_limits` settings apply to the hosted credential form a credential plugin
+(LDAP) serves at `/auth/token`. They do not apply to bearer-token exchange.
 `per_account` and `per_source` take `max_failures` and `window` (1m..=24h),
 `per_source` also `max_submissions_per_minute`, and `global` takes `max_failures_per_minute`;
 `per_source.enabled: false` and `global.enabled: false` turn those two off (logged at every boot).

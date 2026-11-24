@@ -313,7 +313,7 @@ plugins:
     service: none
     release_gate: optional
     gate: suite
-    description: "The OIDC auth plugin verifies bearer tokens. Define a provider with module oidc and its verification settings under identity-providers, then add the provider's name to auth.chain."
+    description: "The OIDC auth plugin verifies bearer tokens. Define a provider with module oidc and its verification settings under identity-providers, then add the provider's name to auth.chain. With a browser_login block and an https public_url it also serves hosted redirect sign-in at /auth/token."
     busbar_checkout: true
     macos_test: "cargo test --workspace --locked --lib --test conformance"
     former_names: [busbar-auth-oidc-plugin]
@@ -328,7 +328,7 @@ plugins:
     service: none
     release_gate: optional
     gate: suite
-    description: "The GitHub OAuth login plugin implements the auth ABI's login capability. Busbar 1.6.0 has no native hosted sign-in flow for this plugin."
+    description: "The GitHub OAuth login plugin implements the auth ABI's login capability. With a browser_login block and an https public_url, Busbar serves hosted redirect sign-in through it at /auth/token."
     ci_service: "wiremock"
     busbar_checkout: true
     macos_test: "cargo test --workspace --locked --lib --test conformance"
@@ -342,7 +342,7 @@ plugins:
     service: none
     release_gate: optional
     gate: suite
-    description: "The AD/LDAP auth plugin implements the auth ABI's credential-login capability. Busbar 1.6.0 has no native hosted credential form for this plugin."
+    description: "The AD/LDAP auth plugin implements the auth ABI's credential-login capability. With a browser_login block and an https public_url, Busbar serves its hosted username and password form at /auth/token."
     ci_service: "openldap"
     busbar_checkout: true
     # The macOS fixture starts an isolated OpenLDAP directory for its governed conformance scope.
