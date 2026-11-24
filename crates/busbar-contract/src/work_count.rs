@@ -96,6 +96,10 @@ pub struct Tally {
     pub clock_reads: u64,
     /// Takes of process-wide (cross-core) locks and pops and pushes of shared queues.
     pub shared_locks: u64,
+    /// Digest calls (hashes and MACs, `busbar_crypto::work`).
+    pub digest_calls: u64,
+    /// Bytes fed to digests and MACs.
+    pub digest_bytes: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -109,6 +113,8 @@ impl Tally {
             store_round_trips: STORE_ROUND_TRIPS.load(Ordering::Relaxed),
             clock_reads: CLOCK_READS.load(Ordering::Relaxed),
             shared_locks: SHARED_LOCKS.load(Ordering::Relaxed),
+            digest_calls: busbar_crypto::work::read().0,
+            digest_bytes: busbar_crypto::work::read().1,
         }
     }
 
@@ -125,6 +131,8 @@ impl Tally {
                 .wrapping_sub(earlier.store_round_trips),
             clock_reads: self.clock_reads.wrapping_sub(earlier.clock_reads),
             shared_locks: self.shared_locks.wrapping_sub(earlier.shared_locks),
+            digest_calls: self.digest_calls.wrapping_sub(earlier.digest_calls),
+            digest_bytes: self.digest_bytes.wrapping_sub(earlier.digest_bytes),
         }
     }
 }
