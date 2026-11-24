@@ -362,7 +362,7 @@ fn test_synth_key_pool_union_and_all_pools_dominates() {
     let key = synthesize_table_key(&p, &table).expect("bound roles must synthesize a key");
     assert_eq!(
         key.allowed_scopes,
-        Some(vec![ScopeRef::pool("p1"), ScopeRef::pool("p2")])
+        Some(vec![ScopeRef::set("p1"), ScopeRef::set("p2")])
     );
 
     let table = role_table(&[

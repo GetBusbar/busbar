@@ -810,7 +810,7 @@ fn an_anonymous_binding_reaches_only_what_it_names() {
     let scopes = binding.scope_grant().expect("an explicit grant, never all");
     assert_eq!(
         scopes,
-        vec![busbar_contract::records::ScopeRef::pool(
+        vec![busbar_contract::records::ScopeRef::set(
             "conformance".to_string()
         )]
     );

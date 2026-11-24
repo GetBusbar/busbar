@@ -214,13 +214,13 @@ async fn a_card_edit_mid_window_prices_every_budget_read_and_the_gate_at_the_car
         .get_usage(&team.bucket_id, window)
         .await
         .unwrap();
-    assert_eq!(row.models.len(), 1, "{row:?}");
+    assert_eq!(row.lanes.len(), 1, "{row:?}");
     assert_eq!(
-        row.models[0].scale,
+        row.lanes[0].scale,
         busbar_contract::count::SCALE_MICRO_UNITS
     );
     assert_eq!(
-        row.models[0].usage_units.get("input"),
+        row.lanes[0].usage_units.get("input"),
         Some(&busbar_contract::Count::from(1_200_000u64).micros())
     );
 }
@@ -298,9 +298,9 @@ fn row(tokens: u64) -> busbar_contract::records::UsageLedger {
     busbar_contract::records::UsageLedger {
         requests: 1,
         billable_requests: 1,
-        models: vec![LaneTokens {
+        lanes: vec![LaneTokens {
             scale: 0,
-            model: "m".to_string(),
+            lane: "m".to_string(),
             usage_units: BTreeMap::from([("input".to_string(), i128::from(tokens))]),
         }],
     }
@@ -557,7 +557,7 @@ async fn metered(store: &persistence::facade::CoreStore, key_id: &str, at: u64, 
             scale: 0,
             key_id: key_id.to_string(),
             bucket: busbar_kernel::governance::metering_bucket(at),
-            model: "m".to_string(),
+            lane: "m".to_string(),
             provider: String::new(),
             tokens_input: i128::from(n),
             tokens_output: 0,
@@ -770,7 +770,7 @@ async fn a_correction_whose_window_no_longer_holds_its_segment_is_refused_and_mo
         .await
         .unwrap();
     assert!(
-        gone.models.is_empty(),
+        gone.lanes.is_empty(),
         "yesterday's window gained nothing: {gone:?}"
     );
     for day in [yesterday, today] {

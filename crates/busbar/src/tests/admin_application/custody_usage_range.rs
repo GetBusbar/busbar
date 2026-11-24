@@ -120,7 +120,7 @@ impl Fixture {
                 scale: 0,
                 key_id: KEY.into(),
                 bucket: day,
-                model: lane(),
+                lane: lane(),
                 provider: PROVIDER.into(),
                 tokens_input: 0,
                 tokens_output: 0,

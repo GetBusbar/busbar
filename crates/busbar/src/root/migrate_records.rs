@@ -381,13 +381,13 @@ fn ledger_of(cell: &records::UsageCell) -> UsageLedger {
     UsageLedger {
         requests: cell.head.requests,
         billable_requests: cell.head.billable_requests,
-        models: cell
+        lanes: cell
             .lanes
             .iter()
             .zip(cell.classes.iter().map(Some).chain(std::iter::repeat(None)))
             .map(|((member, units), classes)| LaneTokens {
                 scale: busbar_contract::COUNT_SCALE,
-                model: member.clone(),
+                lane: member.clone(),
                 usage_units: with_classes(tokens(units), classes.map(Vec::as_slice)),
             })
             .collect(),
@@ -415,7 +415,7 @@ fn metering_of(row: &records::Metering) -> MeteringRow {
         pricing: None,
         scale: busbar_contract::COUNT_SCALE,
         key_id: row.key_id.clone(),
-        model: row.lane.clone(),
+        lane: row.lane.clone(),
         provider: row.provider.clone(),
         tokens_input,
         tokens_output,

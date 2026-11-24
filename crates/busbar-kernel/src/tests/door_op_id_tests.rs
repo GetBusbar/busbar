@@ -15,7 +15,7 @@ fn cells() -> [(&'static str, u64, UsageDelta); 1] {
         UsageDelta {
             requests: 1,
             billable_requests: 1,
-            models: Vec::new(),
+            lanes: Vec::new(),
         },
     )]
 }
