@@ -258,6 +258,7 @@ fn judge_with_plugins(
     }
 
     errors.extend(instance_ids::instance_id_collisions(cfg));
+    errors.extend(media_hooks::media_routes_with_hooks(cfg));
 
     for provider_name in cfg.providers.keys() {
         if reserved_legacy_admin_name(provider_name) {
@@ -1965,6 +1966,7 @@ pub mod deal;
 mod declared_units;
 mod destinations;
 pub mod instance_ids;
+mod media_hooks;
 mod member_sets;
 pub use member_sets::judge_member_set;
 pub mod schemes;

@@ -1392,6 +1392,18 @@
     "retired": false
   },
   {
+    "code": "BUSBAR-3174",
+    "number": 3174,
+    "class": "config",
+    "slug": "config-media-route-hooked",
+    "title": "A route that takes media sessions has hooks bound to it",
+    "severity": "fatal",
+    "summary": "A plane route has a media listen address (`<plane>.routes.<id>.media.listen`), so it can accept media sessions, and hooks reach that plane instance's walks: a global hook, the plane's section `hooks`, or a member set it walks that names gates or an ordering strategy or inherits the `default: true` hook. A media session answers its caller first and walks to its member after that answer, and there is no stage at which a walk after the answer can be shown to hooks, so such a session could never be walked. The configuration is refused at load and by `--validate` rather than ending every such session when it is placed.",
+    "action": "Serve media sessions on a plane instance no hook reaches: remove the route's `media.listen`, or remove the hooks that reach that plane instance (its section `hooks`, the global hooks, and the gates and ordering strategy of the member sets it walks).",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
     "code": "BUSBAR-3401",
     "number": 3401,
     "class": "config",
