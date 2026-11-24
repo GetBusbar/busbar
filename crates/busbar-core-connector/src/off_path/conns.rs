@@ -26,7 +26,7 @@ pub mod test_support;
 pub mod test_support_far_ends;
 
 // A registration is held as it is sealed, at declaration: off the request path (callers:
-// `seal_anchors` and `seal_private_reach` below).
+// `seal_anchors` below).
 impl<V> crate::conns::ByMember<V> {
     /// Hold `value` for `member`: a member already held keeps its name and takes the new value (the
     /// old one is answered); a new member's name is kept once, as it is first sealed.
@@ -51,9 +51,8 @@ fn seal_registration<V>(members: &mut BTreeMap<String, V>, member: &str, sealed:
 }
 
 // A need is declared and its registrations sealed once per configuration (callers:
-// `DeclaredConns::declare` and `declare_pinned`, `PollConns::anchor` and
-// `seal_reach`, which the root calls as it loads an instance or seats a plane's members): off the
-// request path.
+// `DeclaredConns::declare` and `declare_pinned`, and `PollConns::anchor`, which the root calls as it
+// loads an instance or seats a plane's members): off the request path.
 impl crate::Connector {
     /// [`DeclaredConns::declare`](busbar_contract::conn::DeclaredConns::declare): the need recorded
     /// over the entry serving its scheme, its target judged, or the refusal and its reason kept.
@@ -314,43 +313,6 @@ impl crate::Connector {
                 sealed,
             );
         }
-        Ok(())
-    }
-
-    /// [`PollConns::seal_reach`](busbar_contract::conn::PollConns::seal_reach): the registration's
-    /// own target's authority, read by the need's entry as a dial reads it, holds private reach
-    /// (or, with `reach` off, no longer does).
-    pub(crate) fn seal_private_reach(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        member: &str,
-        target: &str,
-        reach: bool,
-    ) -> Result<(), ConnError> {
-        if !reach {
-            self.reaching
-                .lock()
-                .expect("reach")
-                .remove(owner, need, member);
-            return Ok(());
-        }
-        let (located, _) = self
-            .place_of(owner, need, target)
-            .flatten()
-            .ok_or(ConnError::Refused)?;
-        if member.is_empty() {
-            return Err(ConnError::Refused);
-        }
-        // The registration's own copy, held as long as it is sealed (off the request path).
-        let mut authority = located.authority.as_str().to_owned();
-        authority.make_ascii_lowercase();
-        self.reaching.lock().expect("reach").insert(
-            owner,
-            need,
-            member,
-            (authority, located.secure),
-        );
         Ok(())
     }
 }
