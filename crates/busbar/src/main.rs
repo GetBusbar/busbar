@@ -1145,6 +1145,14 @@ async fn run(
     let (launch, fallback) = root::retired_env::worker_counts(|n| std::env::var_os(n));
     let data_workers =
         config::sections::data_workers_for(launch, deploy.advanced.worker_threads, fallback);
+    if let Some((source, stated)) =
+        config::sections::worker_count_held(launch, deploy.advanced.worker_threads, fallback)
+    {
+        tracing::warn!(
+            "{}",
+            root::retired_env::worker_count_held_line(source, stated)
+        );
+    }
     busbar_kernel::topology::set_data_workers(data_workers);
 
     let deregister_delay = deploy.shutdown.delay();
