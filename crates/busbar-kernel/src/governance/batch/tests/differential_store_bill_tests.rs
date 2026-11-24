@@ -453,39 +453,6 @@ struct Run {
     admitted: u64,
     group: (String, u64),
     era: RawRateEra,
-    buckets: BTreeSet<(String, u64)>,
-}
-
-/// THE OLD PATH (before THE SWITCH only): the shared budget cells and metering rows written by the
-/// budget and metering flushes, the restart hydrated by `hydrate_budgets_async`. No capture is
-/// open: the seam builds nothing.
-async fn old_run(cost: &CostBasis, key: &VirtualKey) -> Run {
-    let backend = crate::real_store::native_backend().await;
-    let first = crate::real_store::started_over(Arc::clone(&backend)).await;
-    admin(&first, key).await;
-    let gov = gov_over(&first).await;
-    let charged = first_process(&gov, cost, key);
-    gov.flush_budgets().await;
-    gov.flush_metering().await;
-    drop(gov);
-    let mut buckets = charged.buckets.clone();
-    buckets.extend(correct(&first, cost, key).await);
-    let second = restart(&backend, &first).await;
-    let gov = gov_over(&second).await;
-    gov.hydrate_budgets_async(cost, NOW)
-        .await
-        .expect("the restarted process hydrates");
-    let admitted = second_process(&gov, cost, key);
-    gov.flush_budgets().await;
-    gov.flush_metering().await;
-    drop(gov);
-    Run {
-        bill: bill(&second, &buckets).await,
-        admitted,
-        group: charged.group,
-        era: charged.era,
-        buckets,
-    }
 }
 
 /// THE COLD PATH: every applier's tail (the seam's capture, the kernel test's stand-in for the
@@ -516,7 +483,6 @@ async fn cold_run(cost: &CostBasis, key: &VirtualKey) -> Run {
         admitted,
         group: charged.group,
         era: charged.era,
-        buckets,
     }
 }
 
@@ -581,70 +547,9 @@ fn assert_pinned(run: &Run) {
     );
 }
 
-/// THE CONDITION OF THE SWITCH (designer 1A point 6), BEFORE THE FLIP: the old pipeline and the
-/// cold path bill the same, per cell and per metering row, each through a real Store and read back
-/// through the one reader; and both bill the pinned bill. Needs both paths: it runs only while the
-/// old shared-cell writer exists (the flip makes `flush_budgets` / `flush_metering` no-ops, one-way,
-/// and removes this test with `old_run`; the cold-path test below carries the pinned bill across).
-#[tokio::test]
-async fn differential_the_old_flush_and_the_cold_path_bill_the_same_through_a_real_store() {
-    let (cost, key) = (cost(), key());
-    let old = old_run(&cost, &key).await;
-    let cold = cold_run(&cost, &key).await;
-    assert_eq!(cold.group, old.group, "the same group bucket-window");
-    assert_eq!(cold.era, old.era, "the same admission era");
-    assert_eq!(cold.buckets, old.buckets, "the same bucket-windows billed");
-    assert_eq!(
-        cold.admitted, old.admitted,
-        "the limit refuses at the same admission on both paths"
-    );
-    let cells: BTreeSet<&CellAt> = old
-        .bill
-        .cells
-        .keys()
-        .chain(cold.bill.cells.keys())
-        .collect();
-    let cell_diff: Vec<_> = cells
-        .into_iter()
-        .filter_map(|at| {
-            let (o, c) = (
-                old.bill.cells.get(at).copied().unwrap_or(0),
-                cold.bill.cells.get(at).copied().unwrap_or(0),
-            );
-            (o != c).then(|| (at.clone(), o, c))
-        })
-        .collect();
-    assert!(
-        cell_diff.is_empty(),
-        "cells the two paths bill differently (cell, old, cold): {cell_diff:?}"
-    );
-    let meters: BTreeSet<&MeterAt> = old
-        .bill
-        .meters
-        .keys()
-        .chain(cold.bill.meters.keys())
-        .collect();
-    let meter_diff: Vec<_> = meters
-        .into_iter()
-        .filter_map(|at| {
-            let (o, c) = (
-                old.bill.meters.get(at).copied().unwrap_or(0),
-                cold.bill.meters.get(at).copied().unwrap_or(0),
-            );
-            (o != c).then(|| (at.clone(), o, c))
-        })
-        .collect();
-    assert!(
-        meter_diff.is_empty(),
-        "metering rows the two paths bill differently (row, old, cold): {meter_diff:?}"
-    );
-    assert_eq!(cold.bill, old.bill);
-    assert_pinned(&old);
-}
-
 /// THE SAME CONDITION, BEFORE AND AFTER THE FLIP: the cold path, through a real Store and the one
-/// reader, bills the pinned bill the old pipeline was proven to bill (the test above). Rerun as the
-/// last red-to-green of the flip.
+/// reader, bills the pinned bill the old pipeline was proven to bill before the flip (the two-path test,
+/// removed with the old path at the flip: designer point 6, "it needs both"). The flip's rerun.
 #[tokio::test]
 async fn differential_the_cold_path_bills_the_pinned_bill_through_a_real_store() {
     let run = cold_run(&cost(), &key()).await;
