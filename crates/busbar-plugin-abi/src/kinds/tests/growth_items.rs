@@ -625,3 +625,19 @@ fn the_request_cap_numbers_are_retired_and_never_reused() {
         assert!(plane::RETIRED_VALUES.iter().all(|(_, v)| *v != live));
     }
 }
+
+/// GENERIC-UNITS: unit 2 was `UNIT_TOKENS`, retired and never reused. Every counted class is `UNIT_COUNT`
+/// (or a physical unit); a total of classes is a `D_UNIT_SUM` the plane names.
+#[test]
+fn the_token_unit_is_retired_and_never_reused() {
+    assert!(plane::RETIRED_VALUES.contains(&("UNIT_TOKENS", 2)));
+    for live in [
+        plane::UNIT_COUNT,
+        plane::UNIT_BYTES,
+        plane::UNIT_MILLISECONDS,
+        plane::UNIT_CHARACTERS,
+    ] {
+        assert_ne!(live, 2);
+    }
+    assert!(plane::tag::LIST.contains(&plane::tag::D_UNIT_SUM));
+}

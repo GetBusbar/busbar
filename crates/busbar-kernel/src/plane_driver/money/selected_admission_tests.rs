@@ -16,7 +16,7 @@ impl Declared {
             vec![
                 UsageClass {
                     class: "tokens.custom".into(),
-                    unit: busbar_plugin_abi::plane::UNIT_TOKENS,
+                    unit: busbar_plugin_abi::plane::UNIT_COUNT,
                     expected_units: None,
                 },
                 UsageClass {
