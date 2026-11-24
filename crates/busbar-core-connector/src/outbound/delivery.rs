@@ -20,7 +20,7 @@
 //!
 //! Offsets are positions in the connection's socket queue: the count of bytes ever queued for the
 //! socket. The connection records the parts of a run ([`Ledger::part`], [`Ledger::sealed`],
-//! [`Ledger::end`]), hands the run to the socket queue in one write (one vectored write under TLS,
+//! `Ledger::end`), hands the run to the socket queue in one write (one vectored write under TLS,
 //! so a sealed value never has a record of its own whose size would state its length), then states
 //! where the queue stands ([`Ledger::queued`]) and, as the socket drains, what it has taken
 //! ([`Ledger::accepted`]). Every part of a run starts at the run's start and ends at the run's end:
@@ -401,6 +401,7 @@ impl Ledger {
     ///
     /// # Errors
     /// As [`Self::part`]; the queue position does not move for a part that breaks a rule.
+    #[cfg(test)]
     pub(crate) fn part_at(
         &mut self,
         part: WirePart,
@@ -490,6 +491,7 @@ impl Ledger {
     /// # Errors
     /// L2 for a stream that is not open, L4 for a second end, L5 for a successful end the engine did
     /// not ask for, L6 when the payload is not the body the engine emitted.
+    #[cfg(test)]
     pub(crate) fn end(&mut self, end: WireEnd) -> Result<(), Breach> {
         self.end_in_answer(end)?;
         self.settle();
@@ -501,7 +503,7 @@ impl Ledger {
     /// make a message `whole`; [`Self::queued`] settles once the whole answer passed.
     ///
     /// # Errors
-    /// As [`Self::end`].
+    /// As `end`: L2, L4, L5 or L6.
     pub(crate) fn end_in_answer(&mut self, end: WireEnd) -> Result<(), Breach> {
         if !matches!(end.how, END_FLUSH | END_SHUTDOWN | END_FAILED) {
             return Err(Breach::L1);
@@ -589,6 +591,7 @@ impl Ledger {
     }
 
     /// The verdict of `stream`, once nothing can change it.
+    #[cfg(test)]
     pub(crate) fn verdict(&self, stream: u64) -> Option<Delivery> {
         self.entries
             .iter()
@@ -661,11 +664,13 @@ impl Ledger {
     }
 
     /// Control bytes written on stream 0.
+    #[cfg(test)]
     pub(crate) const fn connection_bytes(&self) -> u64 {
         self.connection_bytes
     }
 
     /// Messages in flight.
+    #[cfg(test)]
     pub(crate) fn open_lanes(&self) -> usize {
         self.entries.len()
     }

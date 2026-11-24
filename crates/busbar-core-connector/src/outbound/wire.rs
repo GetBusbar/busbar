@@ -596,6 +596,7 @@ impl Wire {
     }
 
     /// The session's credit, once `begin` answered.
+    #[cfg(test)]
     pub(crate) const fn credit(&self) -> Option<&Credit> {
         self.credit.as_ref()
     }
