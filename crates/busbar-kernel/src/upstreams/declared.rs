@@ -537,6 +537,14 @@ pub fn declared_with_library(
                     keys.push(key.to_owned());
                 }
                 member.insert(key, Value::from(lent_protocol.as_str()));
+            } else if referrer.is_some() {
+                // A plane that declares no D_REGISTRATION_DEFAULT_PROTOCOL takes no `protocol` key: an inline
+                // registration's authored word was core's to judge above, so core keeps it for the write-back
+                // and the plane's copy never carries it.
+                let key = crate::config::providers::LIBRARY_PROTOCOL_KEY;
+                if let Some(authored) = member.remove(&key) {
+                    core.insert(key, authored);
+                }
             }
             for (key, value) in connection.plane.iter() {
                 if member.get(&key).is_none() {
