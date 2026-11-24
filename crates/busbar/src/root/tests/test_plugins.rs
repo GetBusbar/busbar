@@ -590,7 +590,9 @@ fn libraries() -> Vec<PathBuf> {
 
 /// The loader's `native_schema_bomb` example: a MIN-3 store whose describe answers a recursion-bomb D_SCHEMA.
 pub fn native_schema_bomb_path() -> Option<PathBuf> {
-    busbar_plugin_loader::test_host::needs_dropped_in_plugins("the loader's native_schema_bomb example");
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins(
+        "the loader's native_schema_bomb example",
+    );
     let file = plugin_library_filename("native_schema_bomb");
     libraries()
         .into_iter()
