@@ -11,11 +11,15 @@ use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::cost::CostBasis;
 use crate::governance::exact_debt::ExactUsageDelta;
-use crate::governance::{cohort_lane, VirtualKey};
-use crate::off_path::governance::persistence::node_cells::{node_cell_puts, NODE_USAGE};
+use crate::governance::{cohort_lane, era_bucket, VirtualKey};
+use crate::off_path::governance::correction_rows::time_partition;
+use crate::off_path::governance::persistence::ledger as shared;
+use crate::off_path::governance::persistence::node_cells::{
+    node_cell_puts, NODE_METERING, NODE_USAGE,
+};
 use crate::persistence::commit::SubmitResult;
 use busbar_contract::persistence::{
-    Address, Candidate, Decision, Mutation, PreparedCandidate, CANDIDATE_VERSION,
+    Address, Candidate, Decision, Mutation, NamespaceId, PreparedCandidate, CANDIDATE_VERSION,
 };
 use busbar_contract::Secret;
 use busbar_kernel_ledger::cost::RawRateEra;
@@ -471,7 +475,7 @@ async fn the_facade_is_the_frozen_base_plus_every_node_s_rows() {
 }
 
 #[tokio::test]
-async fn a_negative_own_row_from_a_correction_is_summed_and_only_the_sum_is_checked() {
+async fn a_negative_own_row_from_a_refund_is_summed_and_only_the_sum_is_checked() {
     let core = crate::real_store::core().await;
     let window = budget_window("day", NOW);
     let bucket = "widgets-corrected";
@@ -492,7 +496,8 @@ async fn a_negative_own_row_from_a_correction_is_summed_and_only_the_sum_is_chec
         put_address(&raw_row(&widgets, 3, 1)),
         put_address(&written.mutations[0])
     );
-    // Node 2 corrected 3 widgets of usage it never accrued: its own row is negative.
+    // Node 2 refunded 3 widgets of usage it never accrued here (its own row is negative; a
+    // correction is its own row family, never a usage row).
     submit(&core, vec![raw_row(&widgets, 2, -3_000_000)]).await;
     let totals = bucket_totals(&core, bucket, window).await.unwrap();
     assert_eq!(
@@ -817,7 +822,9 @@ async fn a_journal_node_that_already_owns_rows_is_refused() {
 
 /// Ruling M10-REFUND-AFTER-CORRECTION (designer 1; supersedes JOIN2b's refusal): no reader
 /// refuses a total below zero. It reads as 0, and its deficit is returned for the repair row and
-/// the BUSBAR-8033 report.
+/// the BUSBAR-8037 report (8033 is retired). Each key is ONE SEGMENT of the cell (join3 designer
+/// 1A RULING: the clamp is per segment): `dated: false` the undated segment of a lane (or a whole
+/// counter), `dated: true` the dated era's segment under its stored dated lane name.
 fn usage_at(dated: bool, lane: &str, counter: Counter) -> DeficitAt {
     DeficitAt::Usage {
         dated,
@@ -830,7 +837,7 @@ fn widgets_unit() -> Counter {
 }
 
 /// A store migrated from 1.5.5 with a frozen shared base of `base` on every counter (whole,
-/// fractional, dated; and metering), then corrections whose node rows sum to -3 of each (one
+/// fractional, dated; and metering), then refunds whose signed node rows sum to -3 of each (one
 /// node's rows alone, or a positive and a larger negative). Returns the three buckets.
 async fn frozen_base_then_minus_three(core: &CoreStore, base: u64) -> [String; 3] {
     let window = budget_window("day", NOW);
@@ -871,7 +878,7 @@ async fn frozen_base_then_minus_three(core: &CoreStore, base: u64) -> [String; 3
         vec![raw_row(&unit, 1, 500_000), raw_row(&unit, 2, -3_750_000)],
     )
     .await;
-    // Dated: the base's dated row holds the era's fee base and widgets; node 2 corrects 3 of each
+    // Dated: the base's dated row holds the era's fee base and widgets; node 2 refunds 3 of each
     // in that era.
     core.ledger()
         .put_usage(
@@ -1050,11 +1057,12 @@ async fn a_frozen_base_of_two_and_node_rows_summing_to_minus_three_read_zero_wit
             ]
         )
     );
+    // RULED EXPECTATION CHANGE (join3 designer 1A, 15:07, BLOCKER 1: one clamp, per segment):
+    // only the dated era's segments read below zero (2 - 3); the undated segments are 0, not in
+    // deficit, and the aggregate row is the sum of its clamped segments, never clamped again.
     assert_eq!(
         totals.deficits,
         Deficits::from([
-            (usage_at(false, "", Counter::BillableRequests), 1),
-            (usage_at(false, LANE, widgets_unit()), 1_000_000),
             (
                 usage_at(true, &cohort_tag(day), Counter::Unit(ERA_FEE_UNIT.into())),
                 1_000_000
@@ -1067,9 +1075,16 @@ async fn a_frozen_base_of_two_and_node_rows_summing_to_minus_three_read_zero_wit
     );
 
     let metering_day = crate::governance::metering_bucket(NOW);
+    let counted = metering_below_zero_reads();
     let (rows, deficits) = metering_totals_and_deficits(&core, metering_day)
         .await
         .expect("a metering total below zero reads as zero");
+    // join3 designer 1A ANSWER: a metering total that reads below zero is never silently clamped:
+    // the reader itself counts every deficit it read and reports it coded (BUSBAR-8037).
+    assert!(
+        metering_below_zero_reads() >= counted + 3,
+        "each of the three metering deficits read is counted"
+    );
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].requests, rows[0].billable_requests), (0, 0));
     assert_eq!(
@@ -1101,20 +1116,51 @@ async fn a_frozen_base_of_two_and_node_rows_summing_to_minus_three_read_zero_wit
         rows,
         "the plain facade reads the same zeros"
     );
-    // The report text names BUSBAR-8033.
-    assert!(node_cells::negative_total_report(1).starts_with("BUSBAR-8033: "));
+    // The report text names BUSBAR-8037 (ledger-total-read-below-zero); 8033 is retired on dev
+    // and never reused.
+    assert!(node_cells::negative_total_report(1).starts_with("BUSBAR-8037: "));
 }
 
-/// A backend that, armed, moves 3 widgets of `bucket` from its shared base into node 1's row
-/// during the FIRST scan after arming: between the facade's base read and its node-row scan.
-struct MovesDuringScan {
+/// A backend that, armed, commits `before` (ONE candidate) just before the first row scan of the
+/// `target` partition after arming, and `after` (ONE candidate) just after that scan answered:
+/// a mover landing between a reader's first read and its node-row scan, and another landing
+/// before the reader's re-check. Generation probes (`correction_rows::generation`, a prefix no
+/// row starts with) do not fire it.
+struct CommitsAroundScan {
     actual: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
     core: std::sync::OnceLock<std::sync::Weak<CoreStore>>,
     armed: std::sync::atomic::AtomicBool,
-    bucket: String,
-    window: u64,
+    target: NamespaceId,
+    before: std::sync::Mutex<Vec<Mutation>>,
+    after: std::sync::Mutex<Vec<Mutation>>,
 }
-impl busbar_contract::persistence::PersistenceBackend for MovesDuringScan {
+impl CommitsAroundScan {
+    async fn over(target: NamespaceId) -> (Arc<Self>, Arc<CoreStore>) {
+        let backend = Arc::new(Self {
+            actual: crate::real_store::native_backend().await,
+            core: std::sync::OnceLock::new(),
+            armed: std::sync::atomic::AtomicBool::new(false),
+            target,
+            before: std::sync::Mutex::new(Vec::new()),
+            after: std::sync::Mutex::new(Vec::new()),
+        });
+        let core = crate::real_store::core_over(backend.clone()).await;
+        assert!(backend.core.set(Arc::downgrade(&core)).is_ok());
+        (backend, core)
+    }
+    fn arm(&self, before: Vec<Mutation>, after: Vec<Mutation>) {
+        *self.before.lock().expect("unpoisoned") = before;
+        *self.after.lock().expect("unpoisoned") = after;
+        self.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn fired(&self) -> bool {
+        !self.armed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn take(slot: &std::sync::Mutex<Vec<Mutation>>) -> Vec<Mutation> {
+        std::mem::take(&mut *slot.lock().expect("unpoisoned"))
+    }
+}
+impl busbar_contract::persistence::PersistenceBackend for CommitsAroundScan {
     fn info(&self) -> busbar_contract::persistence::BackendInfo {
         self.actual.info()
     }
@@ -1129,21 +1175,26 @@ impl busbar_contract::persistence::PersistenceBackend for MovesDuringScan {
         request: Arc<busbar_contract::persistence::Scan>,
     ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
         Box::pin(async move {
-            if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                if let Some(core) = self.core.get().and_then(std::sync::Weak::upgrade) {
-                    core.ledger()
-                        .put_usage(
-                            &self.bucket,
-                            self.window,
-                            &ledger(0, 0, vec![lane(LANE, &[("widgets", 7_000_000)])]),
-                        )
-                        .await
-                        .expect("the base moves");
-                    let widgets = unit_row(&self.bucket, self.window, LANE, "widgets", None);
-                    submit(&core, vec![raw_row(&widgets, 1, 7_000_000)]).await;
-                }
+            let rows_of_target =
+                request.namespace == self.target && request.prefix.first() == Some(&b'N');
+            if !(rows_of_target && self.armed.swap(false, std::sync::atomic::Ordering::SeqCst)) {
+                return self.actual.scan(request).await;
             }
-            self.actual.scan(request).await
+            let core = self
+                .core
+                .get()
+                .and_then(std::sync::Weak::upgrade)
+                .expect("the core is attached");
+            let before = Self::take(&self.before);
+            if !before.is_empty() {
+                submit(&core, before).await;
+            }
+            let page = self.actual.scan(request).await;
+            let after = Self::take(&self.after);
+            if !after.is_empty() {
+                submit(&core, after).await;
+            }
+            page
         })
     }
     fn commit(
@@ -1162,46 +1213,45 @@ impl busbar_contract::persistence::PersistenceBackend for MovesDuringScan {
     }
 }
 
+/// A bucket-window's shared base row of `widgets` micro-widgets on the lane.
+fn widgets_base(widgets: i128) -> UsageLedger {
+    ledger(0, 0, vec![lane(LANE, &[("widgets", widgets)])])
+}
+
 /// Designer 1 CHANGE (2): the facade's base read and its node-row scan are two reads; a commit
 /// between them that moves usage from the base into node rows (before 10 + 4, after 7 + 7) must
-/// never read as 10 + 7. The base is proven unchanged across the scan, else read again.
+/// never read as 10 + 7. The base is proven unchanged across the scan, else read again. The
+/// mover writes the base and the node row in ONE candidate (join3 designer 1A BINDING), as every
+/// real mover (compaction) must.
 #[tokio::test]
 async fn usage_moved_from_the_base_into_node_rows_during_a_read_is_never_counted_twice() {
     let window = budget_window("day", NOW);
     let bucket = "widgets-moving";
-    let backend = Arc::new(MovesDuringScan {
-        actual: crate::real_store::native_backend().await,
-        core: std::sync::OnceLock::new(),
-        armed: std::sync::atomic::AtomicBool::new(false),
-        bucket: bucket.into(),
-        window,
-    });
-    let core = crate::real_store::core_over(backend.clone()).await;
-    assert!(backend.core.set(Arc::downgrade(&core)).is_ok());
-    core.ledger()
-        .put_usage(
-            bucket,
-            window,
-            &ledger(0, 0, vec![lane(LANE, &[("widgets", 10_000_000)])]),
-        )
-        .await
-        .unwrap();
+    let (backend, core) = CommitsAroundScan::over(time_partition(NODE_USAGE, window)).await;
     let widgets = unit_row(bucket, window, LANE, "widgets", None);
-    submit(&core, vec![raw_row(&widgets, 1, 4_000_000)]).await;
+    submit(
+        &core,
+        vec![
+            shared::usage_row_put(bucket, window, &widgets_base(10_000_000)).unwrap(),
+            raw_row(&widgets, 1, 4_000_000),
+        ],
+    )
+    .await;
     let before = bucket_totals(&core, bucket, window).await.unwrap();
     assert_eq!(
         before.plain.lanes,
         vec![lane(LANE, &[("widgets", 14_000_000)])]
     );
 
-    backend
-        .armed
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let during = bucket_totals(&core, bucket, window).await.unwrap();
-    assert!(
-        !backend.armed.load(std::sync::atomic::Ordering::SeqCst),
-        "the move landed during the read"
+    backend.arm(
+        vec![
+            shared::usage_row_put(bucket, window, &widgets_base(7_000_000)).unwrap(),
+            raw_row(&widgets, 1, 7_000_000),
+        ],
+        Vec::new(),
     );
+    let during = bucket_totals(&core, bucket, window).await.unwrap();
+    assert!(backend.fired(), "the move landed during the read");
     assert_eq!(
         during.plain.lanes,
         vec![lane(LANE, &[("widgets", 14_000_000)])],
@@ -1209,9 +1259,109 @@ async fn usage_moved_from_the_base_into_node_rows_during_a_read_is_never_counted
     );
 }
 
+/// join3 designer 1A BINDING on the bracket: "after == base" on VALUES alone passes a base
+/// rewritten to the same bytes. Here, during the reader's node-row scan, one mover moves 3
+/// widgets from the base into node 1's row (base 7, node 1 seven) and, after the scan answered,
+/// another puts the base back to the SAME bytes (10) and moves 3 out through node 2 (-3): every
+/// state the store held totals 14. A value-only re-check sees the base bytes it read and node 1's
+/// row as scanned, and reads 10 + 7 = 17, a total the store never held; the base partition's
+/// generation catches the rewrite and the read is taken again.
+#[tokio::test]
+async fn a_base_rewritten_to_equal_bytes_during_a_read_is_caught_by_its_generation() {
+    let window = budget_window("day", NOW);
+    let bucket = "widgets-equal-bytes";
+    let (backend, core) = CommitsAroundScan::over(time_partition(NODE_USAGE, window)).await;
+    let widgets = unit_row(bucket, window, LANE, "widgets", None);
+    submit(
+        &core,
+        vec![
+            shared::usage_row_put(bucket, window, &widgets_base(10_000_000)).unwrap(),
+            raw_row(&widgets, 1, 4_000_000),
+        ],
+    )
+    .await;
+    backend.arm(
+        vec![
+            shared::usage_row_put(bucket, window, &widgets_base(7_000_000)).unwrap(),
+            raw_row(&widgets, 1, 7_000_000),
+        ],
+        vec![
+            shared::usage_row_put(bucket, window, &widgets_base(10_000_000)).unwrap(),
+            raw_row(&widgets, 2, -3_000_000),
+        ],
+    );
+    let during = bucket_totals(&core, bucket, window).await.unwrap();
+    assert!(backend.fired(), "both moves landed during the read");
+    assert_eq!(
+        during.plain.lanes,
+        vec![lane(LANE, &[("widgets", 14_000_000)])],
+        "10 + 7 - 3, never the equal-bytes base with the rows of another generation (10 + 7)"
+    );
+}
+
+/// join3 designer 1A BLOCKER 3: the metering reader is pinned as the bucket reader is. A mover
+/// moving 3 requests from today's shared metering row (10 -> 7) into node 1's metering row (+3),
+/// in ONE candidate, between the shared read and the node-row scan, must never read as 10 + 3:
+/// metering feeds invoices.
+#[tokio::test]
+async fn metering_moved_from_the_shared_row_into_node_rows_during_a_read_is_never_counted_twice() {
+    let day = crate::governance::metering_bucket(NOW);
+    let (backend, core) = CommitsAroundScan::over(time_partition(NODE_METERING, day)).await;
+    core.ledger()
+        .add_metering(&busbar_contract::records::MeteringDelta {
+            pricing: None,
+            scale: COUNT_SCALE,
+            key_id: KEY.into(),
+            bucket: day,
+            lane: LANE.into(),
+            provider: "widget-works".into(),
+            requests: 10,
+            billable_requests: 10,
+            key_group_at_use: GROUP.into(),
+            pricing_version: String::new(),
+            priced_from_ms: 7,
+            usage_units: BTreeMap::new(),
+        })
+        .await
+        .unwrap();
+    let before = metering_totals(&core, day).await.unwrap();
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].requests, 10);
+    let mut moved = before[0].clone();
+    moved.requests = 7;
+    let requests = MeterCell {
+        day,
+        key_id: KEY.into(),
+        lane: LANE.into(),
+        provider: "widget-works".into(),
+        priced_from_ms: 7,
+        key_group_at_use: GROUP.into(),
+        pricing_version: String::new(),
+        counter: Counter::Requests,
+    };
+    backend.arm(
+        vec![
+            shared::metering_row_put(day, &moved).unwrap(),
+            node_cells::family_put(NODE_METERING, &requests, 1, 3).unwrap(),
+            node_cells::family_index_put(NODE_METERING, day).unwrap(),
+        ],
+        Vec::new(),
+    );
+    let during = metering_totals(&core, day)
+        .await
+        .expect("the reader reads again, never mixes");
+    assert!(backend.fired(), "the move landed during the read");
+    assert_eq!(during.len(), 1);
+    assert_eq!(
+        during[0].requests, 10,
+        "one generation: 7 + 3, never the shared row before and the node rows after (10 + 3)"
+    );
+    assert_eq!(during[0].billable_requests, 10);
+}
+
 /// Designer 1 CHANGE (3): the cold read subtracts this node's own rows FIRST and clamps ONCE, per
 /// segment of the cell: a dated fee era another node added (+3) beside this node's undated
-/// correction (-6) over a base fee of 2 reads others + own = total with every total segment at
+/// refund (-6) over a base fee of 2 reads others + own = total with every total segment at
 /// least zero (the undated fee at 0, deficit 4), never a negative segment the merge refuses on
 /// every tick.
 #[tokio::test]
@@ -1247,7 +1397,12 @@ async fn the_cold_read_clamps_once_per_segment_and_own_plus_others_is_the_total(
         0,
         "others + own = total"
     );
-    assert_eq!(deficits, Deficits::from([(DeficitAt::Segment(undated), 4)]));
+    // The undated fee segment, keyed as every reader keys it (one clamp, one key: join3 designer
+    // 1A BLOCKER 1; the cold read no longer has a key of its own).
+    assert_eq!(
+        deficits,
+        Deficits::from([(usage_at(false, "", Counter::BillableRequests), 4)])
+    );
 }
 
 /// Ruling M10-REFUND-AFTER-CORRECTION through boot and the cold tick (C2): node 3 corrects node 1's
@@ -1320,4 +1475,255 @@ async fn the_cold_tick_repairs_a_total_a_correction_and_a_refund_drove_below_zer
         vec![lane(LANE, &[("widgets", 4_000_000)])]
     );
     assert!(totals.deficits.is_empty());
+}
+
+/// One segment mix: the base rows, then each node row (cell, node, signed total) in one candidate;
+/// returns the facade's totals and the cold read's total for node 2, after checking that the
+/// facade's rows read back as a cell equal the cold read's total segment for segment, that both
+/// note the same deficits, and that node 2's own rows plus its others are that total.
+async fn facade_and_cold_read(
+    core: &Arc<CoreStore>,
+    bucket: &str,
+    plain: UsageLedger,
+    dated: UsageLedger,
+    rows: &[(UsageCell, u64, i128)],
+) -> (BucketTotals, BTreeMap<Segment, i128>) {
+    let window = budget_window("day", NOW);
+    core.ledger()
+        .put_usage(bucket, window, &plain)
+        .await
+        .unwrap();
+    if dated != UsageLedger::default() {
+        core.ledger()
+            .put_usage(&era_bucket(bucket), window, &dated)
+            .await
+            .unwrap();
+    }
+    submit(
+        core,
+        rows.iter()
+            .map(|(cell, node, total)| raw_row(cell, *node, *total))
+            .collect(),
+    )
+    .await;
+    let facade = bucket_totals(core, bucket, window)
+        .await
+        .expect("the facade reads");
+    let (others, total, cold) = others_of(core, bucket, window, 2)
+        .await
+        .expect("the cold read reads");
+    let read = durable_cell(bucket, facade.plain.clone(), facade.dated.clone(), window)
+        .expect("the facade's rows make a cell");
+    assert_eq!(
+        segments(&read, false).unwrap(),
+        total,
+        "{bucket}: the facade and the cold tick read ONE total"
+    );
+    assert_eq!(
+        facade.deficits, cold,
+        "{bucket}: one clamp, one set of deficits"
+    );
+    let mut own: BTreeMap<Segment, i128> = BTreeMap::new();
+    for (cell, node, count) in rows {
+        if *node == 2 {
+            *own.entry(segment_of(cell).unwrap()).or_default() += *count;
+        }
+    }
+    for segment in total.keys().chain(others.keys()).chain(own.keys()) {
+        let at = |map: &BTreeMap<Segment, i128>| map.get(segment).copied().unwrap_or(0);
+        assert_eq!(
+            at(&others) + at(&own),
+            at(&total),
+            "{bucket} {segment:?}: own + others = total"
+        );
+    }
+    (facade, total)
+}
+
+/// join3 designer 1A BLOCKER 1, RULING: the clamp is per SEGMENT (the cell key: where rows exist
+/// and are priced), in ONE function every reader calls; a whole counter is the sum of its clamped
+/// segments, never clamped again. The designer's case: base fee 2 + rows [+3 dated, -6 undated]
+/// is the dated era's 3 and the undated 2 - 6 at 0 (deficit 4): 3, where a whole-counter clamp
+/// read 0 and the cold tick 3. Every mix below reads one total through both readers.
+#[tokio::test]
+async fn the_facade_and_the_cold_tick_read_the_same_total_for_every_segment_mix() {
+    let core = crate::real_store::core().await;
+    let window = budget_window("day", NOW);
+    let day = day_era();
+    let none = UsageLedger::default();
+    let billable =
+        |deficit: i128| Deficits::from([(usage_at(false, "", Counter::BillableRequests), deficit)]);
+
+    // The designer's case: base fee 2, +3 dated (node 1), -6 undated (node 2).
+    let b = "widgets-mix-designer";
+    let (facade, total) = facade_and_cold_read(
+        &core,
+        b,
+        ledger(0, 2, Vec::new()),
+        none.clone(),
+        &[
+            (fee_row(b, window, Some(day)), 1, 3),
+            (fee_row(b, window, None), 2, -6),
+        ],
+    )
+    .await;
+    assert_eq!(
+        facade.plain.billable_requests, 3,
+        "the sum of the clamped segments"
+    );
+    assert_eq!(
+        total,
+        BTreeMap::from([(
+            Segment::Fee {
+                era: Some(cohort_tag(day))
+            },
+            3
+        )])
+    );
+    assert_eq!(facade.deficits, billable(4));
+
+    // The same on units: base 2 widgets, +3 dated (node 1), -6 undated (node 2).
+    let b = "widgets-mix-units";
+    let (facade, _) = facade_and_cold_read(
+        &core,
+        b,
+        ledger(0, 0, vec![lane(LANE, &[("widgets", 2_000_000)])]),
+        none.clone(),
+        &[
+            (
+                unit_row(b, window, LANE, "widgets", Some(day)),
+                1,
+                3_000_000,
+            ),
+            (unit_row(b, window, LANE, "widgets", None), 2, -6_000_000),
+        ],
+    )
+    .await;
+    assert_eq!(
+        facade.plain.lanes,
+        vec![lane(LANE, &[("widgets", 3_000_000)])]
+    );
+    assert_eq!(
+        facade.deficits,
+        Deficits::from([(usage_at(false, LANE, widgets_unit()), 4_000_000)])
+    );
+
+    // Nothing below zero: requests 5 + 2 - 1.
+    let b = "widgets-mix-plain";
+    let (facade, _) = facade_and_cold_read(
+        &core,
+        b,
+        ledger(5, 0, Vec::new()),
+        none.clone(),
+        &[
+            (requests_row(b, window), 1, 2),
+            (requests_row(b, window), 2, -1),
+        ],
+    )
+    .await;
+    assert_eq!(facade.plain.requests, 6);
+    assert!(facade.deficits.is_empty());
+
+    // A dated base: fee 4 all in the era; +1 dated (node 1), -1 undated (node 2): 5, deficit 1.
+    let b = "widgets-mix-dated-base";
+    let (facade, _) = facade_and_cold_read(
+        &core,
+        b,
+        ledger(0, 4, Vec::new()),
+        ledger(
+            0,
+            0,
+            vec![lane(&cohort_tag(day), &[(ERA_FEE_UNIT, 4_000_000)])],
+        ),
+        &[
+            (fee_row(b, window, Some(day)), 1, 1),
+            (fee_row(b, window, None), 2, -1),
+        ],
+    )
+    .await;
+    assert_eq!(facade.plain.billable_requests, 5);
+    assert_eq!(facade.deficits, billable(1));
+
+    // The dated era below zero: base fee 2 all dated, -3 dated (node 2), +1 undated (node 1):
+    // the era reads 0 (deficit 1, in the dated fee lane's micro-units), the undated 1.
+    let b = "widgets-mix-dated-short";
+    let (facade, total) = facade_and_cold_read(
+        &core,
+        b,
+        ledger(0, 2, Vec::new()),
+        ledger(
+            0,
+            0,
+            vec![lane(&cohort_tag(day), &[(ERA_FEE_UNIT, 2_000_000)])],
+        ),
+        &[
+            (fee_row(b, window, Some(day)), 2, -3),
+            (fee_row(b, window, None), 1, 1),
+        ],
+    )
+    .await;
+    assert_eq!(facade.plain.billable_requests, 1);
+    assert_eq!(total, BTreeMap::from([(Segment::Fee { era: None }, 1)]));
+    assert_eq!(
+        facade.deficits,
+        Deficits::from([(
+            usage_at(true, &cohort_tag(day), Counter::Unit(ERA_FEE_UNIT.into())),
+            1_000_000
+        )])
+    );
+}
+
+/// join3 designer 1A BLOCKER 2: the repair credits exactly the SEGMENT that read below zero, by
+/// its deficit, so it never raises a total above what the segment clamp already reads: after it
+/// every reader reads the same 3 with no deficit, and a second repair finds nothing.
+#[tokio::test]
+async fn the_repair_credits_the_segment_below_zero_and_never_raises_a_total() {
+    let core = crate::real_store::core().await;
+    let window = budget_window("day", NOW);
+    let day = day_era();
+    let bucket = "widgets-repair-mix";
+    core.ledger()
+        .put_usage(bucket, window, &ledger(0, 2, Vec::new()))
+        .await
+        .unwrap();
+    let undated = fee_row(bucket, window, None);
+    submit(
+        &core,
+        vec![
+            raw_row(&fee_row(bucket, window, Some(day)), 1, 3),
+            raw_row(&undated, 2, -6),
+        ],
+    )
+    .await;
+    let before = bucket_totals(&core, bucket, window).await.unwrap();
+    assert_eq!(before.plain.billable_requests, 3);
+    let repaired = repair_below_zero(&core, 4, bucket, window)
+        .await
+        .expect("the repair lands");
+    assert_eq!(
+        repaired,
+        Deficits::from([(usage_at(false, "", Counter::BillableRequests), 4)]),
+        "the undated fee segment's deficit, all of it"
+    );
+    let after = bucket_totals(&core, bucket, window).await.unwrap();
+    assert_eq!((&after.plain, &after.dated), (&before.plain, &before.dated));
+    assert!(after.deficits.is_empty());
+    let cell = read_ledger_cell(&core, bucket, window).await.unwrap();
+    let rows: Vec<(u64, UsageCell, i128)> = cell
+        .corrections
+        .iter()
+        .map(|row| (row.node, row.cell.clone(), row.total))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![(4, undated, 4)],
+        "one +4 row on the undated fee segment"
+    );
+    assert!(
+        repair_below_zero(&core, 4, bucket, window)
+            .await
+            .unwrap()
+            .is_empty(),
+        "repaired once"
+    );
 }
