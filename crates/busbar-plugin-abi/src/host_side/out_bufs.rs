@@ -471,7 +471,7 @@ impl BufQueues {
     fn take(&self, want: usize, max_out: usize) -> OutBuf {
         let buf = match CLASSES.iter().position(|&size| size >= want) {
             None => OutBuf::zeroed(want.next_multiple_of(8), max_out),
-            Some(class) => match self.queues.get(class).and_then(ArrayQueue::pop) {
+            Some(class) => match self.pop(class) {
                 Some(mut buf) => {
                     buf.max_out = max_out;
                     buf
@@ -500,6 +500,21 @@ impl BufQueues {
                 bytes: &buf.buf,
             });
         }
+        self.push(buf);
+    }
+
+    /// One pop from the shared queue of `class` (a CAS on a line every core shares).
+    fn pop(&self, class: usize) -> Option<OutBuf> {
+        #[cfg(test)]
+        tests::count_shared(true);
+        self.queues.get(class).and_then(ArrayQueue::pop)
+    }
+
+    /// One push of an all-zero block to the shared queue of its class (a CAS on a line every core shares); a
+    /// full queue, or a block of no class, frees it.
+    fn push(&self, buf: OutBuf) {
+        #[cfg(test)]
+        tests::count_shared(false);
         let pushed = match class_of(buf.cap()).and_then(|class| self.queues.get(class)) {
             Some(queue) => queue.push(buf).is_ok(),
             None => false,
@@ -669,6 +684,54 @@ mod tests {
 
     fn all_zero(bytes: &[u8]) -> bool {
         bytes.iter().all(|&b| b == 0)
+    }
+
+    std::thread_local! {
+        /// This thread's pops and pushes on any shared queue, `(pops, pushes)`.
+        static SHARED: core::cell::Cell<(u64, u64)> = const { core::cell::Cell::new((0, 0)) };
+    }
+
+    pub(super) fn count_shared(pop: bool) {
+        let _ = SHARED.try_with(|ops| {
+            let (pops, pushes) = ops.get();
+            ops.set(if pop {
+                (pops + 1, pushes)
+            } else {
+                (pops, pushes + 1)
+            });
+        });
+    }
+
+    fn shared_ops() -> (u64, u64) {
+        SHARED.with(core::cell::Cell::get)
+    }
+
+    /// HOT-1 #9: a chain done on its first poll (`req` and `out[0]` taken, the answer written, both dropped)
+    /// takes and returns its blocks on its own thread: after the thread's first chain, no pop and no push on the
+    /// process-wide queues, whose head and tail lines every core shares. Every block it is handed is still all
+    /// zero (the release zeroed what the last chain wrote).
+    #[test]
+    fn a_chain_done_on_its_first_poll_takes_no_block_from_the_shared_queues() {
+        const CHAINS: u64 = 64;
+        drop(ChainBufs::acquire(1 << 20));
+        let before = shared_ops();
+        for _ in 0..CHAINS {
+            let mut bufs = ChainBufs::acquire(1 << 20);
+            assert!(all_zero(bufs.req.whole()) && all_zero(bufs.out[0].whole()));
+            bufs.req
+                .put(tag::TEXT, b"a request credential")
+                .expect("fits");
+            bufs.out[0]
+                .put(tag::TEXT, b"an answer credential")
+                .expect("fits");
+            drop(bufs);
+        }
+        let after = shared_ops();
+        assert_eq!(
+            (after.0 - before.0, after.1 - before.1),
+            (0, 0),
+            "pops and pushes on the shared queues for {CHAINS} first-poll chains"
+        );
     }
 
     #[test]
