@@ -48,10 +48,19 @@ impl Bound {
     }
 }
 
+/// The principals one generation holds, by hash. `entries` counts every [`Bound`] in every bucket:
+/// the bound is on principals, not on buckets, so principals that share a hash never take the table
+/// past [`CAPACITY`].
+#[derive(Default)]
+struct Table {
+    buckets: foldhash::HashMap<u64, Vec<Bound>>,
+    entries: usize,
+}
+
 #[derive(Default)]
 pub(crate) struct BoundKeys {
     hasher: foldhash::fast::RandomState,
-    table: RwLock<foldhash::HashMap<u64, Vec<Bound>>>,
+    table: RwLock<Table>,
 }
 
 /// A clone is a new generation's table: empty (see the module docs).
@@ -87,7 +96,7 @@ impl BoundKeys {
         let epoch = crate::plane_grants::grant::described_epoch();
         let hit = {
             let table = self.table.read().unwrap_or_else(PoisonError::into_inner);
-            table.get(&hash).and_then(|bucket| {
+            table.buckets.get(&hash).and_then(|bucket| {
                 bucket
                     .iter()
                     .find(|bound| bound.epoch == epoch && bound.is(module, id, roles()))
@@ -101,7 +110,9 @@ impl BoundKeys {
     }
 
     /// First sight of this principal in this generation (or in this epoch of the declared kinds):
-    /// synthesize its key and keep it.
+    /// synthesize its key and keep it, unless the table already holds [`CAPACITY`] principals:
+    /// then the key is this request's alone (synthesized per request, as before the table), never
+    /// refused and never another principal's.
     #[cold]
     #[inline(never)]
     fn bind<'r>(
@@ -121,37 +132,37 @@ impl BoundKeys {
         };
         let key = crate::governance::synthesize_bound_key(module, &principal, role_bindings);
         let mut table = self.table.write().unwrap_or_else(PoisonError::into_inner);
-        let full = table.len() >= CAPACITY;
-        if let Some(bucket) = table.get_mut(&hash) {
+        let table = &mut *table;
+        let full = table.entries >= CAPACITY;
+        let fresh = |principal: crate::auth::Principal| Bound {
+            module: module.into(),
+            id: principal.id,
+            roles: principal.roles,
+            epoch,
+            key: key.clone(),
+        };
+        if let Some(bucket) = table.buckets.get_mut(&hash) {
             let held = bucket
                 .iter()
                 .position(|bound| bound.is(module, id, principal.roles.iter().map(String::as_str)));
             match held {
                 // Keep the newest epoch's key; one computed under an older epoch never replaces it.
-                Some(at) if bucket[at].epoch < epoch => {
-                    bucket[at].epoch = epoch;
-                    bucket[at].key = key.clone();
+                Some(at) => {
+                    if bucket[at].epoch < epoch {
+                        bucket[at].epoch = epoch;
+                        bucket[at].key = key.clone();
+                    }
                 }
-                Some(_) => {}
-                None => bucket.push(Bound {
-                    module: module.into(),
-                    id: principal.id,
-                    roles: principal.roles,
-                    epoch,
-                    key: key.clone(),
-                }),
+                // A new principal while the table is full: this request's key alone.
+                None if full => {}
+                None => {
+                    bucket.push(fresh(principal));
+                    table.entries += 1;
+                }
             }
         } else if !full {
-            table.insert(
-                hash,
-                vec![Bound {
-                    module: module.into(),
-                    id: principal.id,
-                    roles: principal.roles,
-                    epoch,
-                    key: key.clone(),
-                }],
-            );
+            table.buckets.insert(hash, vec![fresh(principal)]);
+            table.entries += 1;
         }
         key
     }
