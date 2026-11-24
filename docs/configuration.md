@@ -2330,10 +2330,12 @@ never sees.
 **Operator opt-out, scope of `block_private_addresses: false`.** The switch also opens private reach in
 egress classes 0, 1 and 3 to hosts a runtime plugin chooses, not only to hosts you wrote. Leave it
 `true` when any dropped-in plugin is enabled; `busbar --validate` prints one warning when it is `false`
-while `plugins.enabled` is `true`. With `proxy_resolution: proxy`, a name that does not resolve on the
-engine host (`ProxyResolution::Proxy`) is handed to the proxy without the engine judging any address:
-that is an operator mode, and the proxy's own egress policy is then the only check on that name. The
-unspecified addresses (`0.0.0.0`, `::`), the limited broadcast `255.255.255.255` and multicast
+while `plugins.enabled` is `true`. With `proxy_resolution: proxy` and a proxy selected for the target, a
+name that does not resolve on the engine host (no answer, or the lookup failed) is handed to the proxy
+as `name:port` without the engine judging an address (`ProxyResolution::Proxy`): that is an operator
+mode, and the proxy's own egress policy is the only check on that origin. Core still judges the name
+itself first (literals, alternate encodings, metadata and localhost names), every address a name does
+resolve to, and the proxy hop itself, in the operator-infrastructure class (2). The unspecified addresses (`0.0.0.0`, `::`), the limited broadcast `255.255.255.255` and multicast
 (`224.0.0.0/4`, `ff00::/8`), also in their IPv4-mapped, -compatible and NAT64 forms, are refused in
 every egress class and under a registration's `allow_private`, whatever this switch says.
 
