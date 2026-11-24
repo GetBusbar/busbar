@@ -270,7 +270,9 @@ fn take_path(v: &mut Value, path: &str) -> Option<Value> {
     };
     match parent {
         Value::Object(m) => m.remove(last),
-        Value::Array(a) => a.get_mut(last.parse::<usize>().ok()?).map(Value::take),
+        Value::Array(a) => a
+            .get_mut(busbar_json::pointer_index(last)?)
+            .map(Value::take),
         _ => None,
     }
 }
@@ -357,7 +359,7 @@ fn named(
 fn at_mut<'v>(v: &'v mut Value, at: &[String]) -> Option<&'v mut Value> {
     at.iter().try_fold(v, |v, k| match v {
         Value::Object(m) => m.get_mut(k),
-        Value::Array(a) => k.parse::<usize>().ok().and_then(|i| a.get_mut(i)),
+        Value::Array(a) => busbar_json::pointer_index(k).and_then(|i| a.get_mut(i)),
         _ => None,
     })
 }
