@@ -20,7 +20,7 @@ impl GovState {
         }
         let mut cell = BudgetCell::default();
         // No counts, no row (#42): accrue_raw creates a lane row only from a non-zero count.
-        cell.accrue_raw(&snapshot.lane, snapshot.era(), &snapshot.units)
+        cell.accrue_cohort(&snapshot.lane, snapshot.budget_era(), &snapshot.units)
             .map_err(crate::governance::store_error)?;
         let plain = ExactUsageDelta::of(&cell, false);
         let dated = ExactUsageDelta::of(&cell, true);
@@ -143,7 +143,7 @@ impl GovState {
         let projection = ValidatedSelectedCheckpoint::try_from(snapshot)?.project()?;
         let mut cell = BudgetCell::default();
         for (lane, counts) in projection.billed_by_lane()? {
-            cell.accrue_raw(&lane, snapshot.era(), &counts)
+            cell.accrue_cohort(&lane, snapshot.budget_era(), &counts)
                 .map_err(crate::governance::store_error)?;
         }
         let plain = ExactUsageDelta::of(&cell, false);
@@ -259,7 +259,7 @@ impl GovState {
         self.accrue_count_targets(
             &snapshot.targets,
             &snapshot.lane,
-            snapshot.era(),
+            snapshot.budget_era(),
             &snapshot.units,
             snapshot.arrived,
             true,
@@ -271,7 +271,7 @@ impl GovState {
         &self,
         targets: &[T],
         lane: &str,
-        era: RawRateEra,
+        era: BudgetEra,
         units: &std::collections::BTreeMap<String, Count>,
         now: u64,
         durable: bool,
@@ -298,7 +298,7 @@ impl GovState {
             self.accrue_lanes_targets(
                 &snapshot.targets,
                 &lanes,
-                snapshot.era(),
+                snapshot.budget_era(),
                 snapshot.arrived,
                 true,
                 || Ok(()),
@@ -308,7 +308,7 @@ impl GovState {
             self.accrue_lanes_targets(
                 &snapshot.targets,
                 &lanes,
-                snapshot.era(),
+                snapshot.budget_era(),
                 snapshot.arrived,
                 false,
                 || {
@@ -330,7 +330,7 @@ impl GovState {
         &self,
         targets: &[T],
         lanes: &[(&str, &std::collections::BTreeMap<String, Count>)],
-        era: RawRateEra,
+        era: BudgetEra,
         now: u64,
         durable: bool,
         before_commit: impl FnOnce() -> Result<G, CountError>,
@@ -391,7 +391,7 @@ impl GovState {
             fn finish(
                 cell: &mut BudgetCell,
                 lane: &str,
-                era: RawRateEra,
+                era: BudgetEra,
                 units: &std::collections::BTreeMap<String, Count>,
                 durable: bool,
             ) -> Result<(), CountError> {
@@ -420,7 +420,7 @@ impl GovState {
                     match cell
                         .models
                         .iter_mut()
-                        .find(|m| m.model.as_ref() == lane && m.era == era)
+                        .find(|m| m.model.as_ref() == lane && m.cohort() == era)
                     {
                         Some(model) => {
                             for (unit, n) in units {
@@ -445,7 +445,7 @@ impl GovState {
                 Ok(())
             }
             for (lane, units) in lanes {
-                cell.accrue_raw(lane, era, units)?;
+                cell.accrue_cohort(lane, era, units)?;
                 finish(&mut cell, lane, era, units, durable)?;
                 if let Some(branch) = cell.correction.as_mut() {
                     finish(&mut branch.accepted, lane, era, units, durable)?;

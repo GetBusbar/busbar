@@ -646,17 +646,15 @@ impl Side {
 
 // ---- #319 r4: record-format migration over the store's own serialization -------------------
 
-/// The kit's synthetic record-format step 0 -> 1 (this kernel writes format 1). No production
-/// step exists in 1.6.0; the cases prove the store serializes the kernel's opening, pages and
-/// final publication exactly as the reference store does.
+/// The kit exercises a 1 -> 2 opening, payload page and final publication on each backend.
 struct KitChain;
 
 impl FormatChain for KitChain {
     fn has_step(&self, from: u32) -> bool {
-        from == 0
+        from == 1
     }
     fn initial_cursor(&self, from: u32) -> Option<Vec<u8>> {
-        (from == 0).then(|| b"kit-cursor@0".to_vec())
+        (from == 1).then(|| b"kit-cursor@0".to_vec())
     }
 }
 
@@ -679,7 +677,7 @@ fn business_row() -> Commit {
 }
 
 /// A dataset whose first start published and whose manifest its own writer then rewrote to the
-/// synthetic older format 0. That writer stays open: a process of the old epoch.
+/// older format 1. That writer stays open: a process of the old epoch.
 async fn older_dataset(fixture: &Fixture, case: &str) -> (Dataset, Arc<CoreStore>) {
     let dataset = fixture.fresh().await;
     let h = fixture.open(&dataset).await;
@@ -690,7 +688,7 @@ async fn older_dataset(fixture: &Fixture, case: &str) -> (Dataset, Arc<CoreStore
         .unwrap_or_else(|| panic!("{case}: the admitted dataset has no manifest"));
     let mut older = current.clone();
     for at in [8, 12, 16, 20] {
-        older[at..at + 4].copy_from_slice(&0u32.to_le_bytes());
+        older[at..at + 4].copy_from_slice(&1u32.to_le_bytes());
     }
     let rewrite = Commit {
         expect: vec![(manifest_address(), Some(SecureVec::from(current)))],
@@ -700,7 +698,7 @@ async fn older_dataset(fixture: &Fixture, case: &str) -> (Dataset, Arc<CoreStore
     assert_eq!(
         Access::new(old.clone()).commit(rewrite).await,
         Ok(Outcome::Applied),
-        "{case}: the old writer could not rewrite the manifest to format 0"
+        "{case}: the old writer could not rewrite the manifest to format 1"
     );
     (dataset, old)
 }
@@ -755,8 +753,8 @@ pub async fn f1_format_opening_fences_the_old_epoch(fixture: &Fixture) {
     let observed = rows(CASE, &h, vec![manifest_address(), cursor_address()]).await;
     let manifest = observed[0].clone().expect("manifest");
     assert_eq!(
-        classify(&manifest, |f| f == 0),
-        Format::Migrating { from: 0, to: 1 },
+        classify(&manifest, |f| f == 1),
+        Format::Migrating { from: 1, to: 2 },
         "{CASE}: the opened manifest"
     );
     assert_eq!(manifest.as_slice(), owner.manifest_bytes());

@@ -270,6 +270,7 @@ async fn attempt_owned_scope_class_refuses_before_paid_observation_create_or_att
             provider: None,
             era_at: open.money.charge.raw_era().effective_from,
             era_entry: open.money.charge.raw_era().entry_id.map(|id| id.0),
+            budget_by_arrival_day: true,
             units: BTreeMap::new(),
             targets: Vec::new(),
             metered: false,
