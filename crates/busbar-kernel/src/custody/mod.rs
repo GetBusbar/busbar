@@ -462,7 +462,9 @@ impl<H: CustodyHost> Custody<H> {
     /// such answer keeps the value (BUSBAR-8028, as any failed re-read); the same answer again, at least
     /// [`CONFIRM_AFTER`] later, drops it: nothing is published for the handle any more, so the instance's next
     /// SECRET Need reads the source and is refused, and an upstream credential minted from it lapses
-    /// (BUSBAR-8027). The dropped value stays masked. Returns true when a first definitive answer awaits its
+    /// (BUSBAR-8027). Every dropped value is reported BUSBAR-8027 and audited [`REVOKE_ACTION`] rejected, one
+    /// line and one row per value, after the first answer's BUSBAR-8028 and [`ROTATE_ACTION`] degraded row.
+    /// The dropped value stays masked. Returns true when a first definitive answer awaits its
     /// confirming read: the driver polls again [`CONFIRM_AFTER`] later instead of a whole [`ROTATION_POLL`].
     pub async fn rotate(&self, timeout: Duration, report: &dyn crate::refresh::Report) -> bool {
         let instances = self.instances.load_full();
@@ -471,8 +473,8 @@ impl<H: CustodyHost> Custody<H> {
             let Some(owner) = handles.owner.get() else {
                 continue;
             };
-            let mut failed: Option<(u32, String, bool)> = None;
-            let mut dropped: Option<(u32, String)> = None;
+            let mut failed: Option<(u32, String)> = None;
+            let mut dropped: Vec<(u32, String)> = Vec::new();
             let mut applied = false;
             let entries = handles.map.load_full();
             for (&handle, entry) in entries.iter() {
@@ -480,32 +482,32 @@ impl<H: CustodyHost> Custody<H> {
                 match self.rotate_one(key, entry, owner, timeout).await {
                     Ok(Rotated::Unchanged) => {}
                     Ok(Rotated::Applied) => applied = true,
-                    Ok(Rotated::Dropped(reference)) => {
-                        dropped.get_or_insert((handle, reference));
-                    }
+                    Ok(Rotated::Dropped(reference)) => dropped.push((handle, reference)),
                     Err((text, revoking)) => {
                         confirm |= revoking;
                         if failed.is_none() {
-                            failed = Some((handle, text, revoking));
+                            failed = Some((handle, text));
                         }
                     }
                 }
             }
-            // A drop is this instance's report for the poll (it is not a recovery); its other handles' outcomes
-            // are reported by the next poll's.
-            match dropped {
-                Some((handle, reference)) => {
-                    Self::report_revoked(owner, handle, &reference, report)
-                }
-                None => self.report_rotation(owner, failed, applied, report),
+            // Every drop is reported, one by one (access to a whole source removed drops every handle of the
+            // instance in one poll). Drops are this instance's report for the poll (they are not a recovery);
+            // its other handles' outcomes are reported by the next poll's.
+            if dropped.is_empty() {
+                self.report_rotation(owner, failed, applied, report);
+            }
+            for (handle, reference) in &dropped {
+                Self::report_revoked(owner, *handle, reference, report);
             }
         }
         confirm
     }
 
     /// A value its source answered not-found or denied twice, [`CONFIRM_AFTER`] apart, was dropped:
-    /// BUSBAR-8027 at ERROR (cause revoked-at-source) and ONE security audit row ([`REVOKE_ACTION`], rejected)
-    /// at the moment the value is dropped, naming the instance and the source reference's module.
+    /// BUSBAR-8027 at ERROR (cause revoked-at-source) and one security audit row ([`REVOKE_ACTION`], rejected)
+    /// for this value at the moment it is dropped, naming the instance and the source reference's module.
+    /// Called once per dropped value.
     fn report_revoked(
         owner: &Owner,
         handle: u32,
@@ -622,7 +624,7 @@ impl<H: CustodyHost> Custody<H> {
     fn report_rotation(
         &self,
         owner: &Owner,
-        failed: Option<(u32, String, bool)>,
+        failed: Option<(u32, String)>,
         applied: bool,
         report: &dyn crate::refresh::Report,
     ) {
@@ -639,7 +641,7 @@ impl<H: CustodyHost> Custody<H> {
                 &[("instance", owner.name.to_string())],
             );
         }
-        let Some((handle, error, revoking)) = failed else {
+        let Some((handle, error)) = failed else {
             return;
         };
         owner.failing.store(true, Ordering::Release);
@@ -661,11 +663,9 @@ impl<H: CustodyHost> Custody<H> {
                     message,
                     &fields,
                 );
-                // A first, unconfirmed not-found/denied answer is a log line only; the audit row is the
-                // confirmed drop's ([`Self::report_revoked`]).
-                if !revoking {
-                    report.audit(ROTATE_ACTION, &resource, OUTCOME_DEGRADED);
-                }
+                // A first, unconfirmed not-found/denied answer is audited degraded like any failed re-read;
+                // a confirmed drop then writes its own revoke row ([`Self::report_revoked`]).
+                report.audit(ROTATE_ACTION, &resource, OUTCOME_DEGRADED);
             }
             None => report.diag(
                 &PLUGIN_CREDENTIAL_ROTATION_FAILED,
