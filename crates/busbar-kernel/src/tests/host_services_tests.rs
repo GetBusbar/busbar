@@ -44,13 +44,16 @@ fn recorder() -> (Arc<Mutex<Option<Stored>>>, Later) {
     )
 }
 
+/// The clock a plane reads is the host table's `now`/`mono` (the plane's `Host::now` and
+/// `Host::mono`, the clock WAKE_AT and the port driver read): it reads wall time and a monotonic
+/// origin.
 #[test]
 fn the_clock_reads_wall_time_and_a_monotonic_origin() {
-    let s = KernelServices::new();
-    let a = s.now();
-    let b = s.now();
-    assert!(a.wall_ns > 1_600_000_000_000_000_000);
-    assert!(b.mono_ns >= a.mono_ns);
+    use busbar_plugin_abi::host_side::host_vt::vt;
+    let (a_wall, a_mono) = (vt::now(), vt::mono());
+    let b_mono = vt::mono();
+    assert!(a_wall > 1_600_000_000_000_000_000);
+    assert!(b_mono >= a_mono);
 }
 
 use std::sync::atomic::AtomicU64;
