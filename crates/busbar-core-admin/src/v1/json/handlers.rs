@@ -3716,7 +3716,8 @@ pub(crate) async fn plugin_schema(
     Query(query): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
     if let Some(source) = query.get("source") {
-        if source == "linked_statement" {
+        // The selector naming a bundled image's statement: the provenance vocabulary's one word for it.
+        if *source == busbar_contract::plugin_rows::Provenance::Bundled.configuration_source() {
             if query.contains_key("expected_archive_sha256") {
                 return err_json_cond(
                     &AdminError::Validation(
@@ -3780,7 +3781,11 @@ pub(crate) async fn plugin_schema(
         let mut selection = hook_schema_selection(
             &name,
             loadable.as_ref().and_then(|p| p.settings_schema.as_deref()),
-            loadable.as_ref().is_some_and(|p| p.linked),
+            loadable
+                .as_ref()
+                .map_or(busbar_contract::plugin_rows::Provenance::Directory, |p| {
+                    p.provenance
+                }),
             trust,
             kind.as_deref(),
             restart_required_default,
@@ -3804,7 +3809,7 @@ pub(crate) async fn plugin_schema(
             "schema": schema,
             "schema_error": schema_error,
             "trust": trust,
-            "source": if loadable.linked { "statement" } else { "manifest" },
+            "source": loadable.provenance.schema_source(),
             "kind": loadable.kind,
             "restart_required_default": kind_restart_default(&current, &loadable.kind),
         }),
@@ -3821,11 +3826,7 @@ fn loaded_plugin_configuration(
     serde_json::to_value(crate::v1::plugin_configuration::configuration(
         &row.kind,
         declaration.as_ref(),
-        if row.linked {
-            "linked_statement"
-        } else {
-            "loaded_manifest"
-        },
+        row.provenance.configuration_source(),
         app.plugin_admission.is_some(),
     ))
     .expect("configuration metadata serializes")
@@ -3834,13 +3835,13 @@ fn loaded_plugin_configuration(
 fn hook_schema_selection(
     name: &str,
     settings_schema: Option<&str>,
-    linked: bool,
+    provenance: busbar_contract::plugin_rows::Provenance,
     trust: &str,
     kind: Option<&str>,
     restart_required_default: Option<bool>,
 ) -> serde_json::Value {
     let (schema, schema_error) = manifest_schema(settings_schema);
-    let source = if linked { "statement" } else { "manifest" };
+    let source = provenance.schema_source();
     json!({ "name": name, "schema": schema, "schema_error": schema_error, "trust": crate::v1::contract::PluginTrustView::from_verification(false, if trust == "trusted" {"trusted"} else if trust == "rejected" {"rejected"} else {"unverified"}, &Default::default()), "source": source, "kind": kind, "restart_required_default": restart_required_default })
 }
 
