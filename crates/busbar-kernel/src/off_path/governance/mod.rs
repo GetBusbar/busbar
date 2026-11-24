@@ -11,6 +11,9 @@ pub(crate) mod correction_candidate;
 // M10 cold path (step C2): corrections as their own signed row kind; test-only until SW.
 #[cfg(test)]
 pub(crate) mod correction_rows;
+// C2: C1's correction cells over the correction rows (test-only until SW, as C1).
+#[cfg(test)]
+pub(crate) mod correction_cells;
 pub(crate) mod drain;
 pub(crate) mod ledger;
 pub(crate) mod ledger_correction;

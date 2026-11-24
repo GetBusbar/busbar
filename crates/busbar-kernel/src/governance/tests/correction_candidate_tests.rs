@@ -860,7 +860,8 @@ async fn a_change_between_read_and_commit_rebuilds_from_a_fresh_read() {
             book: fx.book.clone(),
             node: "b",
         },
-        |_book: &mut Book| {},
+        // Another operator debits 6 on node c between this read and its commit.
+        |book: &mut Book| book.put("c", &at(KEY, 0), LANE, WIDGETS, units(-6)),
     );
     let outcome = correct(
         &racing,
@@ -885,7 +886,8 @@ async fn a_change_between_read_and_commit_rebuilds_from_a_fresh_read() {
             book: fx.book.clone(),
             node: "b",
         },
-        |_book: &mut Book| {},
+        // Another node accrues 5 between this read and its commit.
+        |book: &mut Book| book.put("c", &at(KEY, 0), LANE, WIDGETS, units(5)),
     );
     let outcome = correct(
         &racing,
