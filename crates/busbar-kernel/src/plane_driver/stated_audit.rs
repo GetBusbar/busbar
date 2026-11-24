@@ -25,11 +25,13 @@
 //!
 //! Kind-level: [`Stated`] wraps the books of every session the driver drives (`drive_session`), whatever the
 //! plane, and only the rows the plane stated in its answers reach it ([`Books::stated`]). Applied and degraded
-//! rows, and every row core states itself, are not limited. No row is dropped, stated or core's own: before a
-//! pending admission is granted (its books hold no unit) a row the limiter lets through, and every row core
-//! writes about the session ([`Books::audit`] on [`Stated`]: a media refusal, a walk that failed after the
-//! answer, a media session's end), is written through the audit-only path, as an unbilled request's is: one
-//! path (`write`) for both.
+//! rows are not limited, nor is any row core writes about an admitted session. No row is dropped, stated or
+//! core's own: before a pending admission is granted (its books hold no unit) a row the limiter lets through,
+//! and every row core writes about the session ([`Books::audit`] on [`Stated`]: a media refusal, a walk that
+//! failed after the answer, a media session's end), is written through the audit-only path, as an unbilled
+//! request's is: one path (`write`) for both. A rejected row core writes before the grant (a media refusal)
+//! costs the caller nothing, as a stated one does, so it passes the same limiter (`StatedAudits::stated`);
+//! its lifecycle rows (opened, closed, walk failed: applied) pass through it unlimited.
 
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -243,9 +245,16 @@ impl Books for Stated<'_> {
         self.books.ended(ending, usage);
     }
 
-    /// A row core writes about the session: not limited, never dropped (`write`).
+    /// A row core writes about the session, never dropped: on an admitted session's books, not limited; before
+    /// the grant (no unit, the caller has paid nothing) through the instance's limiter, which bounds a rejected
+    /// row as it bounds a stated one and writes every other row as stated (`write`).
     fn audit(&self, row: &AuditRow) {
-        write(self.books, self.sink, row, self.principal);
+        if self.books.holds_audit() {
+            self.books.audit(row);
+        } else {
+            self.limiter
+                .stated(self.books, self.sink, row, self.principal);
+        }
     }
 
     fn holds_audit(&self) -> bool {
