@@ -2390,3 +2390,164 @@ async fn an_amendment_naming_a_sum_and_one_member_prices_the_member_explicitly_a
         amendsum_written(holder, PLANE, &lane, sealed);
     }
 }
+
+/// Declare `plane`'s sum `widget_points` of `[widgets, gadgets]` alone.
+fn amendsum_declare(plane: &str) {
+    busbar_kernel::governance::units::install_unit_sums(vec![sumsnap_sum(
+        plane,
+        "widget_points",
+        &["widgets", "gadgets"],
+    )])
+    .expect("the plane's sum installs");
+}
+
+/// A card pricing, on `plane`, each `(lane, units)` as written.
+fn amendsum_lanes(
+    plane: &str,
+    lanes: &[(&str, Vec<(&str, u64)>)],
+) -> busbar_kernel::config::card::RateCardFields {
+    busbar_kernel::config::card::RateCardFields {
+        plane_rate_cards: std::collections::BTreeMap::from([(
+            plane.to_string(),
+            lanes
+                .iter()
+                .map(|(lane, units)| {
+                    (
+                        lane.to_string(),
+                        busbar_kernel::config::RateEntryCfg::of(units.iter().copied()),
+                    )
+                })
+                .collect(),
+        )]),
+        ..busbar_kernel::config::card::RateCardFields::default()
+    }
+}
+
+/// An amendment naming a sum its plane declares that the base entry does NOT price prices the
+/// sum: the entry writes the sum key and records the members the installed sums give it now,
+/// exactly as a configured card pricing the sum is recorded (none of its members is priced, so no
+/// class is priced twice). Tried over a card that records another lane's sum and over a card that
+/// records none. Base: over the recording card the cell landed as a plain class no usage is
+/// ledgered under, so widgets and gadgets stayed unpriced in the window (30 instead of 290); over
+/// the card recording none the history priced the sum but the sealed card priced that plain class,
+/// so the card sealed was not the card the history priced.
+#[tokio::test]
+async fn an_amendment_naming_a_declared_sum_the_entry_does_not_price_prices_the_sum() {
+    const PLANE: &str = "amendsum_unpriced";
+    amendsum_declare(PLANE);
+    let m = format!("{PLANE}\u{1f}m");
+    let usage = [("widgets", 10), ("gadgets", 10), ("sprockets", 10)];
+    let cards = [
+        amendsum_lanes(PLANE, &[("m", vec![("sprockets", 3)])]),
+        amendsum_lanes(
+            PLANE,
+            &[
+                ("m", vec![("sprockets", 3)]),
+                ("n", vec![("widget_points", 7)]),
+            ],
+        ),
+    ];
+    for card in cards {
+        let core = crate::root::real_store::core().await;
+        let holder = price_holder(core, &card).await;
+        let sealed = amendsum_amend(holder, &m, &[("widget_points", 13)]).await;
+        let memory = amendsum_memory_holder(&card);
+        amendsum_amend(memory, &m, &[("widget_points", 13)]).await;
+        for holder in [holder, memory] {
+            amendsum_priced(
+                holder,
+                &m,
+                AMENDSUM_INSIDE,
+                &[("widgets", 13), ("gadgets", 13), ("sprockets", 3)],
+            );
+            amendsum_priced(holder, &m, AMENDSUM_OUTSIDE, &[("sprockets", 3)]);
+            assert_eq!(
+                sumsnap_spend_at(holder, &m, AMENDSUM_INSIDE, &usage),
+                10 * 13 + 10 * 13 + 10 * 3,
+                "the sum prices its members in the window"
+            );
+        }
+        let entry = amendsum_entry(holder);
+        let units: Vec<String> = entry.card.plane_rate_cards[PLANE]["m"]
+            .units
+            .keys()
+            .cloned()
+            .collect();
+        assert_eq!(
+            units,
+            ["sprockets", "widget_points"],
+            "the sum key, as written"
+        );
+        assert_eq!(
+            entry
+                .card
+                .sums
+                .as_ref()
+                .and_then(|sums| sums.get(&m))
+                .and_then(|members| members.get("widget_points"))
+                .cloned(),
+            Some(vec!["widgets".to_string(), "gadgets".to_string()]),
+            "the entry records the members it prices the sum by: {:?}",
+            entry.card.sums
+        );
+        assert_eq!(
+            holder
+                .history()
+                .expect("a history")
+                .current()
+                .entry_at(AMENDSUM_INSIDE)
+                .expect("the amended entry")
+                .rate_card()
+                .digest(),
+            sealed,
+            "the history prices the card the amendment sealed"
+        );
+    }
+}
+
+/// An amendment naming a sum the base entry does not price, over an entry that prices one of its
+/// members explicitly. Pricing the sum key beside that member would price the member twice, the
+/// card configuration validation refuses ("price a sum or its member classes, never both"), so
+/// the sum is written through its members. The amendment is the newer statement about the sum, so
+/// every member takes the sum's rate, the explicitly priced one included (as any amended cell
+/// replaces the rate the base entry held); only a member the SAME correction also names keeps its
+/// own rate, the both-named rule. Base: the sum landed as a plain class; gadgets stayed unpriced
+/// and widgets kept 5 (50 instead of 260; 50 instead of 240 with widgets named).
+#[tokio::test]
+async fn an_amendment_of_an_unpriced_sum_over_an_explicit_member_prices_every_member_once() {
+    const PLANE: &str = "amendsum_member_kept";
+    amendsum_declare(PLANE);
+    let m = format!("{PLANE}\u{1f}m");
+    let card = amendsum_lanes(PLANE, &[("m", vec![("widgets", 5)])]);
+    let cases: [(Vec<(&str, u64)>, [(&str, u64); 2]); 3] = [
+        (
+            vec![("widget_points", 13)],
+            [("widgets", 13), ("gadgets", 13)],
+        ),
+        (
+            vec![("widget_points", 13), ("widgets", 11)],
+            [("widgets", 11), ("gadgets", 13)],
+        ),
+        (
+            vec![("widgets", 11), ("widget_points", 13)],
+            [("widgets", 11), ("gadgets", 13)],
+        ),
+    ];
+    for (cells, expected) in cases {
+        let core = crate::root::real_store::core().await;
+        let holder = price_holder(core, &card).await;
+        let sealed = amendsum_amend(holder, &m, &cells).await;
+        let memory = amendsum_memory_holder(&card);
+        amendsum_amend(memory, &m, &cells).await;
+        for holder in [holder, memory] {
+            amendsum_priced(holder, &m, AMENDSUM_INSIDE, &expected);
+            amendsum_priced(holder, &m, AMENDSUM_OUTSIDE, &[("widgets", 5)]);
+            assert_eq!(
+                sumsnap_spend_at(holder, &m, AMENDSUM_INSIDE, &AMENDSUM_USAGE),
+                10 * expected[0].1 + 10 * expected[1].1,
+                "{cells:?}"
+            );
+        }
+        amendsum_written(holder, PLANE, &m, sealed);
+    }
+}

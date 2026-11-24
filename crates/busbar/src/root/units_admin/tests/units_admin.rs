@@ -5326,3 +5326,144 @@ fn the_canonical_amend_payload_signs_the_plane_it_names() {
         "naming the plane adds exactly that line"
     );
 }
+
+// AMENDSUM: the admin verb judges an amendment's cells by the rule the amendment applies (a sum
+// it names expands through the base entry's recorded members, else the installed sums), so a
+// retry is recognised whatever it names, and a name that is no unit of the lane is refused.
+
+/// Declare `plane`'s sum `widget_points` of `[widgets, gadgets]` (once per plane per process).
+fn amendsum_install(plane: &str) {
+    busbar_kernel::governance::units::install_unit_sums(vec![
+        busbar_kernel::governance::units::UnitSum {
+            name: "widget_points".into(),
+            plane: plane.into(),
+            fallback: false,
+            classes: vec![Box::<str>::from("widgets"), Box::<str>::from("gadgets")]
+                .into_boxed_slice(),
+        },
+    ])
+    .expect("the plane's sum installs");
+}
+
+/// A store-kept history whose opening entry prices `plane`'s sum `widget_points` at 7 on lane `m`.
+async fn amendsum_history(plane: &str) -> crate::root::kernel::RootHistory {
+    use busbar_kernel::config::{card::RateCardFields, RateEntryCfg};
+    let core = crate::root::real_store::core().await;
+    let history = crate::root::kernel::RootHistory::default();
+    history.keep_in_store(Arc::clone(&core), 7).unwrap();
+    let card = RateCardFields {
+        plane_rate_cards: std::collections::BTreeMap::from([(
+            plane.to_string(),
+            std::collections::BTreeMap::from([(
+                "m".to_string(),
+                RateEntryCfg::of([("widget_points", 7)]),
+            )]),
+        )]),
+        ..RateCardFields::default()
+    };
+    history.rate_card_applied(&card, "fixture boot");
+    history.boot_in_store(None).await.unwrap();
+    history
+        .rate_card_store()
+        .unwrap()
+        .stop_background()
+        .await
+        .unwrap();
+    history
+}
+
+/// A correction of `[0, 86_400_000)` setting each `(class, micro_per_unit)` on `plane`'s lane `m`.
+fn amendsum_body(plane: &str, rates: &[(&str, f64)]) -> Vec<u8> {
+    let rows: Vec<String> = rates
+        .iter()
+        .map(|(class, micro)| {
+            format!(r#"{{"lane":"{plane}\u001fm","class":"{class}","micro_per_unit":{micro}}}"#)
+        })
+        .collect();
+    format!(
+        r#"{{"effective_from":0,"effective_until":86400000,"rates":[{}],"reason":"vendor corrected the widget price sheet"}}"#,
+        rows.join(",")
+    )
+    .into_bytes()
+}
+
+/// The entries the history's store keeps.
+fn amendsum_stored(history: &crate::root::kernel::RootHistory) -> usize {
+    history
+        .rate_card_store()
+        .expect("the history is kept in the store")
+        .entries()
+        .len()
+}
+
+/// A retried correction naming a sum, one of its members, or both is recognised as applied and
+/// appends nothing. Base: the member shape was recognised (the amended card prices the member by
+/// name), but a correction naming the sum never was: the judgment looked the sum's name up as a
+/// class of the class-priced card, found nothing, and the retry appended a second amendment.
+#[tokio::test]
+async fn a_retried_correction_of_a_sum_or_its_member_is_recognised_and_appends_nothing() {
+    const PLANE: &str = "amendsum_retry";
+    amendsum_install(PLANE);
+    let shapes: [&[(&str, f64)]; 3] = [
+        &[("widget_points", 0.013)],
+        &[("widgets", 0.011)],
+        &[("widget_points", 0.013), ("widgets", 0.011)],
+    ];
+    for rates in shapes {
+        let history = amendsum_history(PLANE).await;
+        let body = amendsum_body(PLANE, rates);
+        amend_rate_history_effect(&history, None, &body, ARRIVED, &an_attribution())
+            .await
+            .unwrap_or_else(|refused| panic!("{rates:?}: the correction applies: {refused:?}"));
+        let applied = amendsum_stored(&history);
+        let retried =
+            amend_rate_history_effect(&history, None, &body, ARRIVED + 1, &an_attribution()).await;
+        assert!(
+            matches!(retried, Err(busbar_core_admin::GovernanceError::Conflict)),
+            "{rates:?}: the retry is recognised as applied: {retried:?}"
+        );
+        assert_eq!(
+            amendsum_stored(&history),
+            applied,
+            "{rates:?}: a retry appends nothing"
+        );
+    }
+}
+
+/// A cell naming a unit that is neither a class the base entry names on the lane, nor a billable
+/// class the lane's plane declares, nor a sum it declares is refused (as a configured rate card
+/// naming an undeclared unit is): it would price a name no usage is ledgered under. Base: no check
+/// existed; the correction applied, writing a price under `sprongs`.
+#[tokio::test]
+async fn a_correction_naming_no_class_or_sum_of_the_lane_is_refused_and_appends_nothing() {
+    const PLANE: &str = "amendsum_unknown";
+    amendsum_install(PLANE);
+    let history = amendsum_history(PLANE).await;
+    let before = amendsum_stored(&history);
+    let refused = amend_rate_history_effect(
+        &history,
+        None,
+        &amendsum_body(PLANE, &[("sprongs", 0.013)]),
+        ARRIVED,
+        &an_attribution(),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(busbar_core_admin::GovernanceError::Validation)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        amendsum_stored(&history),
+        before,
+        "a refusal appends nothing"
+    );
+    amend_rate_history_effect(
+        &history,
+        None,
+        &amendsum_body(PLANE, &[("widgets", 0.011)]),
+        ARRIVED,
+        &an_attribution(),
+    )
+    .await
+    .expect("a class the entry prices through its sum is a unit of the lane");
+}
