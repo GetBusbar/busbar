@@ -890,3 +890,237 @@ async fn a_refresh_removes_the_targets_of_a_subject_that_no_longer_stands_and_ke
         "a standing subject's target stays"
     );
 }
+
+/// A copy of `raw` with the first occurrence of `from` replaced by `to` (same length, so the framing holds).
+fn rewritten(raw: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    assert_eq!(from.len(), to.len());
+    let at = raw
+        .windows(from.len())
+        .position(|w| w == from)
+        .expect("the stored row names the field in clear");
+    let mut out = raw.to_vec();
+    out[at..at + to.len()].copy_from_slice(to);
+    out
+}
+
+/// Designer 2A B1: the stored row is authenticated whole. A writer of the store who rewrites a held row's clear
+/// fields (the host it is delivered to, the subject it runs as, its expiry) has a row no node opens: the
+/// refresh refuses it (counted, audited, never loaded), its reference is unknown, and nothing is dialled.
+#[tokio::test]
+async fn a_held_row_rewritten_in_the_store_does_not_open_and_nothing_is_dialled() {
+    enum Field {
+        Host,
+        Subject,
+        Expiry,
+    }
+    for (name, field) in [
+        ("held-tamper-host", Field::Host),
+        ("held-tamper-subject", Field::Subject),
+        ("held-tamper-expiry", Field::Expiry),
+    ] {
+        let store = crate::real_store::core().await;
+        let revoked = Arc::new(AtomicBool::new(false));
+        let rows = Rows::default();
+        let setter = queue_on(Arc::clone(&store), &revoked, &Rows::default()).await;
+        let other = queue_on(store, &revoked, &rows).await;
+        let who = caller("p", name, 1);
+        let reference = setter
+            .set_target(
+                &who,
+                Some(&alice()),
+                600,
+                &set(HOOK, "task-t"),
+                DEST_ALLOWED,
+            )
+            .await
+            .unwrap();
+        let records = ScopedStore::host_private(
+            Arc::clone(setter.store()),
+            &crate::plugin_records::store::label(&who),
+            [held::TARGETS.to_string()],
+        )
+        .unwrap();
+        let page = records.page(held::TARGETS, &[], None).await.unwrap();
+        assert_eq!(page.rows.len(), 1);
+        let (key, raw) = &page.rows[0];
+        let raw = {
+            let seal = crate::seal::lend();
+            raw.expose(&seal).to_vec()
+        };
+        let tampered = match field {
+            Field::Host => rewritten(&raw, b"hook.example", b"evil.example"),
+            Field::Subject => rewritten(&raw, b"alice", b"bobby"),
+            Field::Expiry => {
+                let mut out = raw.clone();
+                let at = u64::from_be_bytes(out[1..9].try_into().unwrap());
+                out[1..9].copy_from_slice(&(at + 86_400_000).to_be_bytes());
+                out
+            }
+        };
+        records
+            .put(held::TARGETS, key, busbar_contract::Secret::new(tampered))
+            .await
+            .unwrap();
+        assert_eq!(
+            other.refresh_targets(&who).await.unwrap(),
+            0,
+            "{name}: a rewritten row is not loaded"
+        );
+        let table = other.held_table(&who);
+        assert_eq!(
+            table.admit(&held_push(&reference, "task-t", b"{}")),
+            Err(Refusal::Unknown),
+            "{name}: its reference is unknown"
+        );
+        let hook = Hook::answering(200);
+        other.deliver_due(&who, &hook.sink()).await.unwrap();
+        assert_eq!(hook.calls(), 0, "{name}: nothing is dialled");
+        assert!(
+            rows.actions()
+                .iter()
+                .any(|action| action == "plane_push_target_unopened"),
+            "{name}: the refused row is audited: {:?}",
+            rows.actions()
+        );
+    }
+}
+
+/// Designer 2A B2: durable, then forgotten. A store that refuses the batched write while the worker drains the
+/// held pushes loses none of them (every one is still held in memory, the later batches too), and the next
+/// round writes and delivers every one, once.
+#[tokio::test]
+async fn a_store_refusal_while_draining_loses_no_held_push_and_the_next_round_delivers() {
+    use crate::persistence::test_backend::{attach, Backend};
+    let backend = Arc::new(Backend::default());
+    backend.now.store(START, Ordering::SeqCst);
+    let store = Arc::new(attach(Arc::clone(&backend)).await);
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue_on(store, &revoked, &rows).await;
+    let who = caller("p", "held-drain-refused", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-d"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = q.held_table(&who);
+    // More than one batch: the refused first batch and the later one alike stay held.
+    let taken = held::BATCH + 8;
+    for n in 0..taken {
+        assert_eq!(
+            table.admit(&held_push(&reference, "task-d", format!("{n}").as_bytes())),
+            Ok(())
+        );
+    }
+    let hook = Hook::answering(200);
+    backend.refuse_next.store(true, Ordering::SeqCst);
+    assert!(
+        q.deliver_due(&who, &hook.sink()).await.is_err(),
+        "the refused write is the round's error"
+    );
+    assert_eq!(
+        table.pending(),
+        taken,
+        "a store refusal while draining loses no held push"
+    );
+    assert_eq!(hook.calls(), 0);
+    let mut delivered = 0;
+    for _ in 0..4 {
+        delivered += q.deliver_due(&who, &hook.sink()).await.unwrap().delivered;
+    }
+    assert_eq!(
+        delivered as usize, taken,
+        "the next round delivers every one"
+    );
+    assert_eq!(hook.calls() as usize, taken, "each once");
+    assert_eq!(table.pending(), 0);
+}
+
+/// Designer 2A (smaller point): a second subject that names a task another subject's target holds is answered as
+/// an unknown target is, so a SET cannot learn that the task exists; the holder's target is untouched.
+#[tokio::test]
+async fn a_second_subject_naming_a_held_task_is_answered_as_unknown() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-other-subject", 1);
+    let bob = Setter {
+        subject: "bob",
+        key_id: "key-bob",
+    };
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-s"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        q.set_target(
+            &who,
+            Some(&bob),
+            600,
+            &set("https://bob.example/cb", "task-s"),
+            DEST_ALLOWED
+        )
+        .await
+        .map(|_| ())
+        .map_err(Refusal::status),
+        Err(R_NOT_FOUND),
+        "answered as unknown, never as a task mismatch"
+    );
+    let table = q.held_table(&who);
+    assert_eq!(table.live(), 1);
+    assert_eq!(table.admit(&held_push(&reference, "task-s", b"{}")), Ok(()));
+}
+
+/// Designer 2A B4: unconfigured = absent. A seat's delivery worker never reads held push targets on its own: a
+/// target another node set is not loaded by the worker of a seat (the held-target refresh is assembled apart,
+/// only for an instance whose plane declares held push).
+#[tokio::test]
+async fn a_seats_delivery_worker_reads_no_held_targets() {
+    let store = crate::real_store::core().await;
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let setter = queue_on(Arc::clone(&store), &revoked, &rows).await;
+    let seat = Arc::new(queue_on(store, &revoked, &rows).await);
+    let who = caller("p", "held-undeclared", 1);
+    setter
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-u"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let hook = Hook::answering(200);
+    let worker = tokio::spawn(super::worker::run(
+        Arc::clone(&seat),
+        crate::plane_driver::port_intents::Namespace {
+            plugin: Arc::from("p"),
+            name: Arc::from("held-undeclared"),
+            instance: 1,
+            slot: 0,
+        },
+        hook.sink(),
+        Arc::new(Once_),
+        None,
+    ));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    worker.abort();
+    assert_eq!(
+        seat.held_table(&who).live(),
+        0,
+        "the delivery worker read no held target"
+    );
+}
