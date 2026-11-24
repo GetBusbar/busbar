@@ -185,58 +185,6 @@ fn index_time(at: &Address, value: &Secret<Vec<u8>>, family: NamespaceId) -> Res
     }
     Ok(time)
 }
-/// Check that a migration destination belongs to an accounting business cell or
-/// its partition-discovery index. Historical logical receipts are never authorized.
-pub fn migration_authorizes(at: &Address) -> bool {
-    let time = |bytes: &[u8]| bytes.try_into().ok().map(u64::from_be_bytes);
-    match at.key.first().copied() {
-        Some(b'U') => {
-            let Ok(parts) = keys::components(&at.key, b'U') else {
-                return false;
-            };
-            let [family, bucket, window] = parts.as_slice() else {
-                return false;
-            };
-            let Some(window) = time(window) else {
-                return false;
-            };
-            *family == USAGE.0
-                && std::str::from_utf8(bucket).is_ok()
-                && at.namespace == time_namespace(USAGE, window).0
-        }
-        Some(b'M') => {
-            let Ok(parts) = keys::components(&at.key, b'M') else {
-                return false;
-            };
-            if !meter_suffix_valid(&parts) {
-                return false;
-            }
-            let [family, bucket, key, member, provider, priced, group, version] = &parts[..8]
-            else {
-                return false;
-            };
-            let Some(bucket) = time(bucket) else {
-                return false;
-            };
-            *family == METERING.0
-                && time(priced).is_some()
-                && [key, member, provider, group, version]
-                    .iter()
-                    .all(|part| std::str::from_utf8(part).is_ok())
-                && at.namespace == time_namespace(METERING, bucket).0
-        }
-        Some(b'P') => {
-            let Ok(parts) = keys::components(&at.key, b'P') else {
-                return false;
-            };
-            let [partition] = parts.as_slice() else {
-                return false;
-            };
-            time(partition).is_some() && [USAGE.0, METERING.0].contains(&at.namespace)
-        }
-        _ => false,
-    }
-}
 
 /// Encode a complete imported usage cell and its discovery index without submitting it.
 /// The migration coordinator must reject duplicate business addresses; only identical

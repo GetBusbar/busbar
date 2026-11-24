@@ -496,7 +496,6 @@ async fn selected_roles_share_legacy_scan_prefix_without_merging_and_replay_once
             let components = keys::components(&at.key, b'M').unwrap();
             let row: MeteringRow = decode(value).unwrap();
             assert_eq!(components.len(), if row.pricing.is_some() { 12 } else { 8 });
-            assert!(migration_authorizes(at));
             let wire: Record<MeteringRow> =
                 busbar_contract::json::parse(value.expose(&crate::seal::lend())).unwrap();
             assert_eq!(wire.version, if row.pricing.is_some() { 2 } else { 1 });
@@ -526,8 +525,8 @@ fn a_metering_row_with_a_fixed_count_member_is_refused_never_read_short() {
     assert!(decode::<MeteringRow>(&Secret::new(earlier.into_bytes())).is_err());
 }
 
-#[test]
-fn selected_meter_address_refuses_malformed_suffix_and_envelope_downgrade() {
+#[tokio::test]
+async fn selected_meter_address_refuses_malformed_suffix_and_envelope_downgrade() {
     use busbar_contract::records::MeteringPricingV1 as Pricing;
     let mut delta = meter("key", 1);
     delta.requests = 0;
@@ -536,13 +535,83 @@ fn selected_meter_address_refuses_malformed_suffix_and_envelope_downgrade() {
     let mut row = empty_meter(&delta);
     row.checked_add_delta(&delta).unwrap();
     let address = meter_address(1, &row).unwrap();
-    assert!(migration_authorizes(&address));
-    let mut bad = address;
+    let mut bad = address.clone();
     bad.key.push(0);
-    assert!(!migration_authorizes(&bad));
+    // The live partition scan takes the canonical selected cell and refuses one whose suffix
+    // is malformed, rather than reading or pruning it as a metering row.
+    for (at, canonical) in [(address, true), (bad, false)] {
+        let backend = Arc::new(Backend::default());
+        let store = attach(backend.clone()).await;
+        {
+            let mut state = backend.0.lock().unwrap();
+            state.rows.insert(
+                index_address(METERING, 1).unwrap(),
+                Secret::new(index_bytes(1)),
+            );
+            state.rows.insert(at, Secret::new(encode(&row).unwrap()));
+        }
+        let pruned = store.ledger().prune_metering_before(2).await;
+        assert_eq!(pruned.ok(), canonical.then_some(1));
+    }
     let text = String::from_utf8(encode(&row).unwrap()).unwrap();
     let changed = text.replacen("\"version\":2", "\"version\":1", 1);
     assert!(decode::<MeteringRow>(&Secret::new(changed.into_bytes())).is_err());
+}
+
+/// The migrator writes ledger rows only through these encoders, so every row they build must
+/// land where the live owner reads it: the cell reads, the metering list and the partition
+/// prune that discovers dated cells through the index.
+#[tokio::test]
+async fn migration_encoder_rows_land_at_live_read_addresses() {
+    use busbar_contract::records::{LaneTokens, MeteringPricingV1 as Pricing};
+    let backend = Arc::new(Backend::default());
+    let store = attach(backend.clone()).await;
+    let usage = UsageLedger {
+        requests: 7,
+        billable_requests: 5,
+        lanes: vec![LaneTokens {
+            scale: 6,
+            lane: "model".into(),
+            usage_units: BTreeMap::from([("input".into(), 9)]),
+        }],
+    };
+    let legacy_delta = meter("key", 3);
+    let mut legacy = empty_meter(&legacy_delta);
+    legacy.checked_add_delta(&legacy_delta).unwrap();
+    let mut selected_delta = meter("key", 3);
+    selected_delta.requests = 0;
+    selected_delta.billable_requests = 0;
+    selected_delta.pricing = Some(Pricing::SelectedUsage);
+    let mut selected = empty_meter(&selected_delta);
+    selected.checked_add_delta(&selected_delta).unwrap();
+    let mut rows = migration_usage("bucket", 3, &usage).unwrap();
+    rows.extend(migration_metering(3, &legacy).unwrap());
+    rows.extend(migration_metering(3, &selected).unwrap());
+    {
+        let mut state = backend.0.lock().unwrap();
+        let seal = crate::seal::lend();
+        for (at, value) in rows {
+            // Only a shared partition index may repeat, byte for byte, as the migrator requires.
+            if let Some(previous) = state.rows.insert(at.clone(), value.clone()) {
+                assert_eq!(at.key.first(), Some(&b'P'));
+                assert_eq!(previous.expose(&seal), value.expose(&seal));
+            }
+        }
+    }
+    assert_eq!(store.ledger().get_usage("bucket", 3).await.unwrap(), usage);
+    let metering = store.ledger().list_metering(3).await.unwrap();
+    assert_eq!(metering.len(), 2);
+    assert!(metering.contains(&legacy));
+    assert!(metering.contains(&selected));
+    // The prune finds each partition only through its index and refuses any cell whose address
+    // is not the one its owner would build, so a full prune proves both landed canonically.
+    assert_eq!(store.ledger().prune_usage_before(4).await.unwrap(), 1);
+    assert_eq!(store.ledger().prune_metering_before(4).await.unwrap(), 2);
+    assert_eq!(
+        store.ledger().get_usage("bucket", 3).await.unwrap(),
+        UsageLedger::default()
+    );
+    assert!(store.ledger().list_metering(3).await.unwrap().is_empty());
 }
 
 #[tokio::test]

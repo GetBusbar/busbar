@@ -938,3 +938,84 @@ fn a_key_row_with_one_unknown_field_is_refused() {
     assert_ne!(text, unknown, "the row must carry the extra field");
     assert!(key_decode(&unknown.into_bytes().into()).is_err());
 }
+
+/// The migrator writes identity rows only through these encoders, so every row they build must
+/// land where the live owner reads it: a row at any other address would be imported yet unseen.
+#[tokio::test]
+async fn migration_encoder_rows_land_at_live_read_addresses() {
+    let (backend, store) = setup().await;
+    let mut source = key();
+    source.revision = 3;
+    let mut live = credential("live", "public-live");
+    live.meta.revision = 4;
+    let mut retired = credential("retired", "public-retired");
+    retired.meta.slot = 1;
+    retired.meta.revision = 5;
+    retired.meta.revoked_at = Some(9);
+    retired.meta.revoke_reason = Some("rotated".into());
+    let mut rows = migration_key(&source).unwrap();
+    rows.extend(
+        migration_credential_rows(&live.meta, b"v1:aead:opaque:unchanged:envelope", false).unwrap(),
+    );
+    rows.extend(migration_credential_rows(&retired.meta, &[], false).unwrap());
+    rows.push(migration_denied("subject", "leaked", 8).unwrap());
+    rows.push(migration_revision(5).unwrap());
+    {
+        let mut state = backend.state.lock().unwrap();
+        for (at, value) in rows {
+            assert!(
+                state.rows.insert(at, value).is_none(),
+                "one row per address"
+            );
+        }
+    }
+    let identity = store.identity();
+    // K: the key row.
+    let stored = identity.get_key("owner").await.unwrap().unwrap();
+    assert_eq!(stored.migrated_from.as_deref(), Some("1.5.5"));
+    assert_eq!(stored.revision, 3);
+    // R for keys: the revision index the hydration delta follows.
+    let since = identity.list_keys_since(0).await.unwrap();
+    assert_eq!(since, [stored.clone()]);
+    // S: the slot index lists both credentials of the key.
+    let metas = identity.list_credentials("owner").await.unwrap();
+    assert_eq!(metas, [live.meta.clone(), retired.meta.clone()]);
+    // C, CONFIDENTIAL and R for credentials: the delta hydrates the live envelope and the
+    // revoked credential's empty one.
+    let credentials = identity.list_credentials_since(0).await.unwrap();
+    assert_eq!(credentials.len(), 2);
+    assert_eq!(credentials[0].meta, live.meta);
+    assert_eq!(credentials[0].secret, live.secret);
+    assert_eq!(credentials[1].meta, retired.meta);
+    assert!(credentials[1].secret.is_empty());
+    // D: the denial.
+    assert!(identity.is_denied("subject").await.unwrap());
+    let revocations = identity.list_revocations().await.unwrap();
+    assert_eq!(
+        revocations,
+        [Revocation {
+            subject: "subject".into(),
+            reason: "leaked".into(),
+            at: 8,
+        }]
+    );
+    // V and every K/C/D scan: the full snapshot accepts each row the encoders wrote.
+    let snapshot = identity.snapshot().await.unwrap();
+    assert_eq!(snapshot.revision, 5);
+    assert_eq!(snapshot.keys, [stored]);
+    assert_eq!(snapshot.credentials.len(), 2);
+    assert_eq!(snapshot.denied.iter().collect::<Vec<_>>(), ["subject"]);
+    // P: the public handle index still claims the imported live credential, so a new
+    // credential taking the revoked slot cannot take that handle.
+    let mut claimant = credential("claimant", "public-live");
+    claimant.meta.slot = 1;
+    let refused = identity
+        .put_credential(&claimant)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("public identifier is occupied"),
+        "{refused}"
+    );
+}
