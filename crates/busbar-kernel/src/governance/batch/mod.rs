@@ -49,3 +49,8 @@ mod seam_tests;
 #[cfg(test)]
 #[path = "tests/item_tests.rs"]
 mod item_tests;
+
+/// The money assertions ported from the custody suites D1-D5 delete (M10 DEL).
+#[cfg(test)]
+#[path = "tests/mod.rs"]
+mod ported;
