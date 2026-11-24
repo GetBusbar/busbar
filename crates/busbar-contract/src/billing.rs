@@ -13,6 +13,10 @@ use crate::Count;
 /// audio/text/image usage detail (as some transcription-style operations report) — without losing
 /// the chat cache convention. So one `Tokens` variant is lossless for chat (cache) and other
 /// modality-reporting operations alike.
+///
+/// TEST AND TEST-SUPPORT ONLY: no production path builds one (a plane ledgers its counts by the
+/// class names it declares), so production core does not compile it.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TokenUsage {
     /// Complete exact class counts when supplied by a decimal reader. Legacy integer fields are
@@ -44,6 +48,7 @@ pub struct TokenUsage {
     pub residual_units: std::collections::BTreeMap<String, u64>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl TokenUsage {
     /// The four legacy integer fields, each with the class it projects, in
     /// [`crate::records::RESERVED_UNITS`] order (an absent cache field reads 0): the one place a
@@ -62,6 +67,9 @@ impl TokenUsage {
 }
 
 /// The billable item produced for one response. Priced by the 1.3 engine via an exhaustive match.
+///
+/// TEST AND TEST-SUPPORT ONLY, like [`TokenUsage`]: no production path builds one.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Billing {
     /// Token-metered (the common case: chat, embeddings, and most other token-based operations).
