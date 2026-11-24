@@ -21,14 +21,19 @@
 //! with its own traffic (fewer store round trips), an idle node holds little. Once the fleet
 //! answers "exhausted" the lease stays exhausted for its window: admissions wait out the window.
 //!
-//! EVERY NAMED UNIT. A bucket's first named count cap is the ledger's count figure; each further
-//! named cap and each budget of a unit is one more entry of the ledger record ([`Extras`]), leased,
-//! granted, judged and returned by the same rule as the count figure, and refused under its
-//! unit's name. A budget of a unit is judged as the count cap it is (design c3: the hard mode of a
-//! count cap); a unit both capped and budgeted is one entry at the smaller of the two.
+//! EVERY NAMED UNIT. A bucket's first named count cap is the lease's count figure; each further
+//! named cap and each budget of a unit is one more figure ([`Extras`]), leased, granted, judged and
+//! returned by the same rule as the count figure, and refused under its unit's name. In the
+//! ledger record every one of them, the first included, is an entry under its unit's NAME (never
+//! a slot of whichever cap is listed first), so a reordered or replaced cap list mid-window keeps
+//! each unit's granted count. A budget of a unit is judged as the count cap it is (design c3:
+//! the hard mode of a count cap); a unit both capped and budgeted is one entry at the smaller of
+//! the two.
 
 use super::{budget_window, whole_count, BudgetCell, GovState};
-use crate::persistence::fleet_caps::{Ask, Caps, Claimed, Figures, FleetCapStore, UnitFigures};
+use crate::persistence::fleet_caps::{
+    Ask, Capped, Caps, Claimed, Figures, FleetCapStore, UnitFigures,
+};
 use busbar_kernel_ledger::cost::{Money, MICROS_PER_CENT};
 use foldhash::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -390,7 +395,17 @@ impl GovState {
                 base
             };
             let claimed = ledger
-                .claim_units(bucket_id, window, caps, &extras, &ask, &floor)
+                .claim_named(
+                    bucket_id,
+                    window,
+                    Capped {
+                        caps,
+                        count: unit,
+                        units: &extras,
+                    },
+                    &ask,
+                    &floor,
+                )
                 .await;
             let mut leases = self.fleet.leases();
             let Some(lease) = leases
@@ -409,8 +424,7 @@ impl GovState {
                 Ok((Claimed::Exhausted(_), room)) => {
                     lease.exhausted = true;
                     // The ledger refuses at the first metric whose room is under the need, in
-                    // `short_metric`'s order; read here by unit name (the ledger says the count
-                    // figure as "tokens", which a further named unit may also be called).
+                    // `short_metric`'s order, under the unit's name; read here the same way.
                     lease.exhausted_on = short_metric(&caps, unit, &extras, &ask.need, &room);
                     lease.room_spend = Some(room.spend);
                 }
@@ -448,7 +462,7 @@ impl GovState {
             };
             let unused = lease.granted.less(&current.less(&lease.base));
             if let Err(error) = ledger
-                .release_units(&bucket_id, lease.window, &lease.extras, &unused)
+                .release_named(&bucket_id, lease.window, lease.unit, &lease.extras, &unused)
                 .await
             {
                 tracing::warn!(bucket = %bucket_id, %error, "fleet cap: unspent credit not returned; it stays counted until the window rolls");
@@ -628,8 +642,8 @@ fn figures_with(
     let requests = accepted.map_or(cell.requests, |a| cell.requests.max(a.requests));
     // The count figure is the cell's count of the bucket's first named count cap's unit; a bucket
     // with no named count cap has no such unit and its figure is zero. A ledger record opened
-    // then holds zero for it, so the ledger raises the figure to the floor a claim reads once a
-    // count cap appears (`FleetCapStore::claim_units`): the window's count is never forgotten.
+    // then holds no entry for it, so the ledger raises the figure to the floor a claim reads once
+    // a count cap appears (`FleetCapStore::claim_named`): the window's count is never forgotten.
     let count = match caps.tokens_micros {
         None => busbar_contract::count::Count::ZERO,
         Some(_) => count_on(cell, unit),
