@@ -288,7 +288,7 @@ pub fn credential_answer(
     )
 }
 
-/// P_POOL: one POOL_HEALTH_ANS per POOL_HEALTH, in intent order. A refused answer (`status` ≠ 0) carries no count.
+/// P_SET: one MEMBER_SET_HEALTH_ANS per MEMBER_SET_HEALTH, in intent order. A refused answer (`status` ≠ 0) carries no count.
 pub fn encode_set_answers(w: &mut impl Writer, answers: &[MemberSetAnswer]) -> Result<(), Full> {
     for a in answers {
         let answered = a.status == 0;
@@ -758,8 +758,8 @@ mod tests {
             .iter()
             .map(|rec| {
                 assert_eq!(rec.tag, tag::MEMBER_SET_HEALTH_ANS);
-                let (ans, tail) = rec.pod_tail::<plane::MemberSetAns>().expect("PoolAns");
-                assert!(tail.is_empty(), "POOL_HEALTH_ANS has no tail");
+                let (ans, tail) = rec.pod_tail::<plane::MemberSetAns>().expect("MemberSetAns");
+                assert!(tail.is_empty(), "MEMBER_SET_HEALTH_ANS has no tail");
                 assert_eq!(ans._r, 0);
                 (
                     ans.check,

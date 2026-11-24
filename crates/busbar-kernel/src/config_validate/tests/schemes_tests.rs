@@ -4,7 +4,8 @@
 use super::*;
 use busbar_plugin_abi::plane::{CARRIER_DATAGRAM, CARRIER_STDIO};
 use busbar_ports::plane::core_carrier::{
-    FRAMED_MESSAGES as CARRIER_FRAMED_MESSAGES, HTTP as CARRIER_HTTP, FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX,
+    FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX, FRAMED_MESSAGES as CARRIER_FRAMED_MESSAGES,
+    HTTP as CARRIER_HTTP,
 };
 
 fn declared(scheme: &str, secured: bool, default_port: u16) -> DeclaredScheme {
@@ -134,9 +135,15 @@ fn the_explicit_carriers_follow_the_declarations() {
     ])
     .expect("valid");
     let on_stream = table.dial_scheme("x-stream").expect("declared");
-    assert_eq!(on_stream.carrier(CARRIER_FRAMED_MESSAGES), Ok(CARRIER_FRAMED_MESSAGES));
+    assert_eq!(
+        on_stream.carrier(CARRIER_FRAMED_MESSAGES),
+        Ok(CARRIER_FRAMED_MESSAGES)
+    );
     let on_messages = table.dial_scheme("x-msg").expect("declared");
-    assert_eq!(on_messages.carrier(CARRIER_DEFAULT), Ok(CARRIER_FRAMED_DUPLEX));
+    assert_eq!(
+        on_messages.carrier(CARRIER_DEFAULT),
+        Ok(CARRIER_FRAMED_DUPLEX)
+    );
     for (row, refused) in [
         (
             &on_stream,
@@ -180,8 +187,14 @@ fn the_explicit_carriers_follow_the_declarations() {
         table.spelled_for("x-stream://h/p?q", CARRIER_FRAMED_DUPLEX),
         Some("x-msg://h/p?q".to_owned())
     );
-    assert_eq!(table.spelled_for("x-msg://h/p", CARRIER_FRAMED_DUPLEX), None);
-    assert_eq!(table.spelled_for("gopher://h/p", CARRIER_FRAMED_DUPLEX), None);
+    assert_eq!(
+        table.spelled_for("x-msg://h/p", CARRIER_FRAMED_DUPLEX),
+        None
+    );
+    assert_eq!(
+        table.spelled_for("gopher://h/p", CARRIER_FRAMED_DUPLEX),
+        None
+    );
 }
 
 /// A destination takes its scheme from before the first `://`; none is refused naming the accepted schemes.

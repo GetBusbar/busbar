@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! POOL_HEALTH's live reader (IF §8.6): the plane seats' answer is the SERVING generation's lane state, read
+//! MEMBER_SET_HEALTH's live reader (IF §8.6): the plane seats' answer is the SERVING generation's lane state, read
 //! through the process's `AppHandle`, never a generation the seat was built beside.
 
 use std::sync::Arc;

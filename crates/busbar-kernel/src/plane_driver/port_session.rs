@@ -2698,7 +2698,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // messages: the caller's messages become the body's bytes. Anywhere else it is a broken answer.
         if answer.exchanges.iter().any(|exchange| {
             exchange.open
-                && (!messages || exchange.carrier == busbar_ports::plane::core_carrier::FRAMED_DUPLEX)
+                && (!messages
+                    || exchange.carrier == busbar_ports::plane::core_carrier::FRAMED_DUPLEX)
         }) {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));

@@ -16,7 +16,9 @@ use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::{
     ConnError, Conns, DeclaredConns, InstanceId, NeedId, NeedRefusal, OpenDesc, PollConns,
 };
-use busbar_ports::plane::core_carrier::{HTTP as CARRIER_HTTP, FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX};
+use busbar_ports::plane::core_carrier::{
+    FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX, HTTP as CARRIER_HTTP,
+};
 use busbar_ports::transport::{
     ConnIn, EmitParts, TransportEvent, TransportOut, TransportPort, TransportSession,
 };

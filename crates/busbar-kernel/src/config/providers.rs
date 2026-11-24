@@ -1545,7 +1545,7 @@ pub struct LibraryPlane<'a> {
 pub struct Referrer<'a> {
     pub plane: LibraryPlane<'a>,
     pub admitted: &'a [LibraryPlane<'a>],
-    /// The plane's D_REGISTRATION_DEFAULT_DIALECT. Applies only to inline registrations.
+    /// The plane's D_REGISTRATION_DEFAULT_PROTOCOL. Applies only to inline registrations.
     pub registration_default: Option<&'a str>,
 }
 

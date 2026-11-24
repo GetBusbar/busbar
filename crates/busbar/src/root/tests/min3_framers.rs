@@ -76,8 +76,15 @@ fn each_carrier_reads_its_own_supplier() {
         assert_eq!(&**full.get(carrier).expect("assigned"), identity);
     }
     let one = table(&[(core_carrier::FRAMED_DUPLEX, "ws")]).expect("one carrier");
-    assert_eq!(&**one.get(core_carrier::FRAMED_DUPLEX).expect("assigned"), "ws");
-    for carrier in [core_carrier::HTTP, core_carrier::FRAMED_MESSAGES, CARRIER_DATAGRAM] {
+    assert_eq!(
+        &**one.get(core_carrier::FRAMED_DUPLEX).expect("assigned"),
+        "ws"
+    );
+    for carrier in [
+        core_carrier::HTTP,
+        core_carrier::FRAMED_MESSAGES,
+        CARRIER_DATAGRAM,
+    ] {
         assert_eq!(one.get(carrier), Err(CarrierRefused::NoSupplier(carrier)));
     }
 }
@@ -88,9 +95,12 @@ fn a_doubled_carrier_an_image_under_two_carriers_and_a_bad_number_are_refused() 
         .err()
         .expect("a carrier assigned twice");
     assert!(doubled.contains("`http` is assigned twice"), "{doubled}");
-    let two = table(&[(core_carrier::HTTP, "a"), (core_carrier::FRAMED_MESSAGES, "a")])
-        .err()
-        .expect("one image under two carriers");
+    let two = table(&[
+        (core_carrier::HTTP, "a"),
+        (core_carrier::FRAMED_MESSAGES, "a"),
+    ])
+    .err()
+    .expect("one image under two carriers");
     assert!(
         two.contains("`a` is assigned two carriers, `http` and `grpc`"),
         "{two}"
