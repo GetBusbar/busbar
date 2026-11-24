@@ -107,11 +107,16 @@ pub mod metric_words {
 /// A fallback plane that states [`metric_words::FALLBACK`] and nothing else (D298), for a test that
 /// reads core's series with no plane of its own bound.
 pub static METRIC_WORDS_PLANE: crate::plane_driver::registry::PlaneDecl =
+    metric_words_decl("metric-words");
+
+/// [`METRIC_WORDS_PLANE`]'s row under the registry key `key`: a word a plane states is read under
+/// that plane's own key, so a test that names its unit's plane binds the row under that name.
+const fn metric_words_decl(key: &'static str) -> crate::plane_driver::registry::PlaneDecl {
     crate::plane_driver::registry::PlaneDecl {
         declaration: crate::plane_driver::registry::PlaneDeclaration {
-            key: "metric-words",
+            key,
             fallback: true,
-            config_section: "metric-words",
+            config_section: key,
             scope_kinds: &[],
             subject_noun: "member",
             admin_noun: "member",
@@ -158,11 +163,19 @@ pub static METRIC_WORDS_PLANE: crate::plane_driver::registry::PlaneDecl =
         retain_verify_gates: None,
         default_section: None,
         door: None,
-    };
+    }
+}
 
 /// Bind [`METRIC_WORDS_PLANE`] as the process's only registered plane.
 pub fn bind_metric_words_plane() {
     crate::plane_driver::registry::publish_planes(&[&METRIC_WORDS_PLANE]);
+}
+
+/// Bind the [`METRIC_WORDS_PLANE`] row under the key `plane` as the process's only registered plane.
+pub fn bind_metric_words_plane_as(plane: &'static str) {
+    let row: &'static crate::plane_driver::registry::PlaneDecl =
+        Box::leak(Box::new(metric_words_decl(plane)));
+    crate::plane_driver::registry::publish_planes(&[row]);
 }
 
 /// A DESCRIBED PLANE WITH MEMBER SETS, for a test that reads a word core takes from a plane's
