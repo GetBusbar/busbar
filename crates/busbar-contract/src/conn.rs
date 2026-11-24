@@ -20,7 +20,6 @@ pub use crate::abi::host::conn::ConnError;
 /// The frozen bytes an [`OpenDesc`] carries its body in.
 pub use bytes::Bytes;
 
-pub mod admissions;
 /// Typed, declaration-directed inbound listener admission.
 pub mod inbound;
 
@@ -507,11 +506,6 @@ pub trait DeclaredConns: Conns {
         None
     }
 
-    /// THE HOST WRITES THE AUTHORITY of every connection `owner` opens: an open whose head
-    fn hold_authority(&self, owner: InstanceId) {
-        let _ = owner;
-    }
-
     /// THE OWNER'S CORE-HELD `insecure_transport.accept` HOLDS `plaintext` (SEC-2, #297 design A):
     /// the host registers it when it binds `owner`, after the acceptance was logged and audited
     /// (BUSBAR-3162), and every open `owner` makes may then dial without TLS from the first byte.
@@ -533,30 +527,6 @@ pub trait DeclaredConns: Conns {
     ) -> Result<HeadDefaults, ConnError> {
         let _ = (owner, need, target, timeout_ms);
         Ok(HeadDefaults::default())
-    }
-
-    /// Hold `binding` as the auth binding of `owner`'s requests on `need` that name the
-    fn bind_auth(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        member: &str,
-        origin: &str,
-        binding: ConnAuth,
-    ) {
-        let _ = (owner, need, member, origin, binding);
-    }
-
-    /// The binding [`DeclaredConns::bind_auth`] holds for `owner`'s requests on `need` that name
-    fn auth_of(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        member: &str,
-        target: &str,
-    ) -> Option<ConnAuth> {
-        let _ = (owner, need, member, target);
-        None
     }
 
     /// Record that `owner` declared `need` (as [`DeclaredConns::declare`]), its `target_from` the
@@ -590,17 +560,6 @@ pub trait DeclaredConns: Conns {
     }
 }
 
-/// THE ORIGIN of a URL, `scheme://authority`: what a member's route is sealed at and its binding
-#[must_use]
-pub fn origin_of(url: &str) -> &str {
-    let before_query = url.find(['?', '#']).unwrap_or(url.len());
-    let after = url[..before_query].find("://").map_or(0, |at| at + 3);
-    let end = url[after..]
-        .find(['/', '?', '#'])
-        .unwrap_or(url.len() - after);
-    &url[..after + end]
-}
-
 /// THE FRAMER'S OWN HEAD, located at a target ([`PollConns::head_defaults`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HeadDefaults {
@@ -608,7 +567,7 @@ pub struct HeadDefaults {
     pub lines: std::sync::Arc<[(Vec<u8>, Vec<u8>)]>,
     /// Whether its head states the body's length (`LocateOut::states_length`): the framer renders
     /// no length of its own, so the host states `content-length` for a non-empty body, last,
-    /// before the auth signs the head ([`HeadDefaults::completing`]).
+    /// before the auth signs the head ([`HeadDefaults::completing_lines`]).
     pub states_length: bool,
     /// The head lines the carrying transport writes itself on its opening, as it declares them
     /// (`D_OWNED_HEAD`, lowercase): core drops each from the plane's head and from `lines` before an
@@ -839,56 +798,9 @@ impl LocatedTarget {
 pub const CONTENT_LENGTH: &[u8] = b"content-length";
 
 impl HeadDefaults {
-    /// Complete a host-selected framer's head, binding its defaults to this request.
-    /// Call only with the result of the connection table's `request_head`, before auth.
-    pub fn completed_for(
-        &self,
-        caller: InstanceId,
-        need: NeedId,
-        target: &str,
-        carried: impl Fn(&[u8]) -> bool,
-        body_len: usize,
-    ) -> Result<CompletedHead, ConnError> {
-        let defaults = self.completing(carried, body_len);
-        let legal_value = |bytes: &[u8]| {
-            bytes
-                .iter()
-                .all(|&b| (b >= 0x20 && b != 0x7F) || b == b'\t')
-        };
-        for (index, (name, value)) in defaults.iter().enumerate() {
-            if !crate::header::is_header_name_token(name)
-                || !legal_value(value)
-                || name.eq_ignore_ascii_case(b"transfer-encoding")
-                || defaults[..index]
-                    .iter()
-                    .any(|(n, _)| n.eq_ignore_ascii_case(name))
-                || name.eq_ignore_ascii_case(CONTENT_LENGTH)
-                    && (!self.states_length || value != body_len.to_string().as_bytes())
-            {
-                return Err(ConnError::Refused);
-            }
-        }
-        Ok(CompletedHead {
-            caller,
-            need,
-            target: target.to_owned(),
-            body_len,
-            defaults,
-        })
-    }
-
-    /// THE LINES THE HOST ADDS to a request head (THE DESIGN section 6, step 5: nothing is added
-    #[must_use]
-    pub fn completing(
-        &self,
-        carried: impl Fn(&[u8]) -> bool,
-        body_len: usize,
-    ) -> Vec<(Vec<u8>, Vec<u8>)> {
-        Self::completing_lines(&self.lines, self.states_length, carried, body_len)
-    }
-
-    /// [`HeadDefaults::completing`] over lent `lines`: the same lines added, for a holder that
-    /// shares its locate answer and so lends the framer's lines instead of handing them over.
+    /// THE LINES THE HOST ADDS to a request head (THE DESIGN section 6, step 5), over lent `lines`:
+    /// for a holder that shares its locate answer and so lends the framer's lines instead of
+    /// handing them over.
     #[must_use]
     pub fn completing_lines(
         lines: &[(Vec<u8>, Vec<u8>)],
@@ -918,42 +830,6 @@ impl HeadDefaults {
 pub trait LendCredential: Send + Sync {
     /// The credential `unit`'s caller presented, while the unit runs; `None` when it presented
     fn lent(&self, unit: u64) -> Option<crate::redacted::SharedSecret>;
-}
-
-/// ONE MEMBER'S AUTH BINDING, as the connector holds it for a plugin's own requests to that member
-/// ([`DeclaredConns::bind_auth`]): the auth instance serving the member's style and the handle its
-/// `open_outbound` answered, the style's flags and points, whether the member relays its caller's
-/// credential (passthrough), and where that credential is lent from.
-#[derive(Clone)]
-pub struct ConnAuth {
-    /// The auth instance serving the member's style.
-    pub auth: Arc<dyn crate::auth_calls::OutboundAuth>,
-    /// The handle `open_outbound` answered.
-    pub handle: u64,
-    /// `abi::auth::STYLE_NEEDS_HEADERS`.
-    pub style_flags: u32,
-    /// The style's `StyleDecl::points`.
-    pub points: crate::route::AuthPoints,
-    /// The member relays its caller's own verified credential: a request made inside a unit is
-    /// lent that unit's ([`ConnAuth::lender`]); one made inside no unit has no caller, and opens
-    /// nothing.
-    pub passthrough: bool,
-    /// Where a passthrough member's credential is lent from, by unit.
-    pub lender: Option<Arc<dyn LendCredential>>,
-    /// A binding refreshed off the request path ([`crate::auth_calls::PerRequestHandle`]): its
-    /// current handle is asked for each request, in place of [`ConnAuth::handle`]. `None` = the
-    /// handle stands for the generation.
-    pub per_request: Option<Arc<dyn crate::auth_calls::PerRequestHandle>>,
-}
-
-impl std::fmt::Debug for ConnAuth {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ConnAuth")
-            .field("handle", &self.handle)
-            .field("style_flags", &self.style_flags)
-            .field("passthrough", &self.passthrough)
-            .finish_non_exhaustive()
-    }
 }
 
 /// THE OPENER'S SEALED FIELDS (TSEAL): a field of this name in an open's fields is the HOST'S,

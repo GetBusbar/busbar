@@ -339,20 +339,16 @@ pub(crate) const fn verdict_text(v: Verdict) -> &'static str {
     }
 }
 
-/// Caller-owned request fields cannot set framing or override host-held authority.
-fn head_is_refused(desc: &OpenDesc<'_>, authority_held: bool) -> bool {
+/// Caller-owned request fields cannot set framing.
+fn head_is_refused(desc: &OpenDesc<'_>) -> bool {
     const FRAMING: [&str; 2] = ["content-length", "transfer-encoding"];
-    const AUTHORITY: &str = "host";
     let breaks = |b: &[u8]| b.iter().any(|c| matches!(c, b'\r' | b'\n' | b'\0'));
     breaks(desc.target.as_bytes())
         || breaks(desc.method)
         || breaks(desc.head_target)
         || desc.fields.iter().any(|(name, value)| {
             let name_is = |f: &str| name.trim().eq_ignore_ascii_case(f);
-            breaks(name.as_bytes())
-                || breaks(value)
-                || FRAMING.iter().any(|f| name_is(f))
-                || (authority_held && name_is(AUTHORITY))
+            breaks(name.as_bytes()) || breaks(value) || FRAMING.iter().any(|f| name_is(f))
         })
 }
 
@@ -367,14 +363,9 @@ fn opening_fields(fields: &[(&str, &[u8])], owned: Option<OwnedHead>) -> Vec<(St
 }
 
 /// Host defaults remain in the signed wire head, but cannot authorize caller framing fields.
-fn request_head_is_refused(
-    caller: InstanceId,
-    need: NeedId,
-    desc: &OpenDesc<'_>,
-    authority_held: bool,
-) -> bool {
+fn request_head_is_refused(caller: InstanceId, need: NeedId, desc: &OpenDesc<'_>) -> bool {
     let Some(completed) = desc.completed_head else {
-        return head_is_refused(desc, authority_held);
+        return head_is_refused(desc);
     };
     let Some(count) = completed.caller_field_count(caller, need, desc) else {
         return true;
@@ -384,7 +375,7 @@ fn request_head_is_refused(
         completed_head: None,
         ..desc.clone()
     };
-    head_is_refused(&caller_head, authority_held)
+    head_is_refused(&caller_head)
 }
 
 /// A judgement's answer once it came, and the waker of the read or wait that found none.
@@ -479,14 +470,6 @@ impl<V> ByMember<V> {
         self.0.remove(&owner);
     }
 }
-
-/// What a member's auth binding is held under: the need's owner, the need, the registration's
-/// key and origin: by owner, then need, then member, then origin, so a lookup borrows its names and
-/// an owner's bindings go with it in one removal.
-pub(crate) type Auths = HashMap<
-    InstanceId,
-    HashMap<NeedId, HashMap<String, HashMap<String, busbar_contract::conn::ConnAuth>>>,
->;
 
 /// Wakers held once each, in the order they first registered (woken first registered, first
 /// woken): a repeat registration is found by its [`waker_key`] in `held`, never by a scan of those
@@ -771,10 +754,6 @@ pub struct Connector {
     pub(crate) registered: Mutex<HashMap<(InstanceId, NeedId, String), Registered>>,
     /// The core-selected registrations holding private reach, by the need's
     pub(crate) reaching: Mutex<ByMember<(String, bool)>>,
-    /// Each member's auth binding: what a plugin's own request naming that member is authenticated
-    pub(crate) auths: Mutex<Auths>,
-    /// The instances whose connections' authority the host writes
-    pub(crate) authority_held: Mutex<HashSet<InstanceId>>,
     /// The instances whose core-held `insecure_transport.accept` holds `plaintext`
     /// ([`DeclaredConns::accept_plaintext`], #297 option A): every open they make may dial plaintext.
     pub(crate) plaintext_owners: Mutex<HashSet<InstanceId>>,
@@ -825,8 +804,6 @@ impl Default for Connector {
             member_anchored: Mutex::default(),
             registered: Mutex::new(HashMap::new()),
             reaching: Mutex::default(),
-            auths: Mutex::new(HashMap::new()),
-            authority_held: Mutex::new(HashSet::new()),
             plaintext_owners: Mutex::new(HashSet::new()),
             flagged: Mutex::new(HashSet::new()),
             proxy: None,
@@ -1332,13 +1309,6 @@ impl DeclaredConns for Connector {
         )
     }
 
-    fn hold_authority(&self, owner: InstanceId) {
-        self.authority_held
-            .lock()
-            .expect("authority held")
-            .insert(owner);
-    }
-
     fn accept_plaintext(&self, owner: InstanceId) {
         self.plaintext_owners
             .lock()
@@ -1427,39 +1397,6 @@ impl DeclaredConns for Connector {
         declared
             .get(&(owner, need))
             .and_then(|(_, _, why)| why.clone())
-    }
-
-    fn bind_auth(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        member: &str,
-        origin: &str,
-        binding: busbar_contract::conn::ConnAuth,
-    ) {
-        // A member's auth is bound as its plane is seated: off the request path.
-        self.bind_member_auth((owner, need), member, origin, binding);
-    }
-
-    fn auth_of(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        member: &str,
-        target: &str,
-    ) -> Option<busbar_contract::conn::ConnAuth> {
-        if member.is_empty() {
-            return None;
-        }
-        let origin = busbar_contract::conn::origin_of(target);
-        self.auths
-            .lock()
-            .expect("auth bindings")
-            .get(&owner)
-            .and_then(|needs| needs.get(&need))
-            .and_then(|members| members.get(member))
-            .and_then(|origins| origins.get(origin))
-            .cloned()
     }
 
     fn declare_member_programs(
@@ -1567,11 +1504,6 @@ impl Connector {
         } else {
             Duration::from_millis(dial_timeout_ms)
         };
-        let authority_held = self
-            .authority_held
-            .lock()
-            .expect("authority held")
-            .contains(&caller);
         // The head the opener built and moved in, where it did: every check below reads it as the
         // borrowed fields an opener lending it would have passed, and the dial keeps it uncopied.
         let lent = owned.as_ref().map(OwnedHead::view);
@@ -1580,7 +1512,7 @@ impl Connector {
             ..desc.clone()
         });
         let read = viewed.as_ref().unwrap_or(desc);
-        if request_head_is_refused(caller, need, read, authority_held) {
+        if request_head_is_refused(caller, need, read) {
             return Err(ConnError::Refused);
         }
 
