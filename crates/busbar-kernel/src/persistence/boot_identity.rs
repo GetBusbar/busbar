@@ -704,8 +704,28 @@ pub struct BootIdentity {
     restore: std::sync::OnceLock<RestoreCheck>,
     /// The node-local restore witness, when the node was started with one.
     witness: std::sync::OnceLock<Arc<restore::Witness>>,
+    /// The at-rest key (derived from `auth.signing_key`) the deployment keyset row is sealed under
+    /// (SECRETS-AUDIT SA-1). `None` on a node with no `auth.signing_key`.
+    keyset_seal: Option<Arc<crate::governance::at_rest::AtRestKeys>>,
 }
 impl BootIdentity {
+    /// Seal the deployment keyset row under `keys`: it is written sealed, read only by opening it,
+    /// and a plain row left by an earlier build is re-written sealed on its first read.
+    #[must_use]
+    pub fn sealing_keyset_under(
+        mut self,
+        keys: Option<Arc<crate::governance::at_rest::AtRestKeys>>,
+    ) -> Self {
+        self.keyset_seal = keys;
+        self
+    }
+
+    /// [`Self::sealing_keyset_under`] the at-rest key `governance` holds for `auth.signing_key`.
+    #[must_use]
+    pub fn sealing_keyset_with(self, governance: &crate::governance::GovState) -> Self {
+        self.sealing_keyset_under(governance.at_rest_keys())
+    }
+
     pub fn new(core: Arc<CoreStore>) -> Result<Self, String> {
         Ok(Self {
             records: BootRecords::new(
@@ -722,6 +742,7 @@ impl BootIdentity {
             holder: random()?,
             restore: std::sync::OnceLock::new(),
             witness: std::sync::OnceLock::new(),
+            keyset_seal: None,
         })
     }
 
