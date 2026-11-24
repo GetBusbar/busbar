@@ -511,6 +511,51 @@ pub fn bind_caller(
     }
 }
 
+/// The audit action of the row a Caller-source unit writes (BYOK-MODEL rule 8, audit half).
+pub const CALLER_CREDENTIAL_USED: &str = "egress.caller_credential_used";
+
+/// The fingerprint key and the generation of the deployment key it was derived from.
+pub struct FingerprintKey {
+    key: busbar_contract::redacted::Secret<[u8; 32]>,
+    generation: Box<str>,
+}
+
+impl FingerprintKey {
+    #[must_use]
+    pub fn new(key: busbar_contract::redacted::Secret<[u8; 32]>, generation: &str) -> Self {
+        Self {
+            key,
+            generation: generation.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn generation(&self) -> &str {
+        &self.generation
+    }
+
+    #[must_use]
+    pub fn fingerprint(&self, _value: &[u8]) -> Option<Box<str>> {
+        let _ = &self.key;
+        None
+    }
+}
+
+/// The `resource` of the unit row a Caller-source unit writes.
+#[must_use]
+pub fn audit_resource(unit: u64, _key: Option<&FingerprintKey>, _value: &[u8]) -> String {
+    format!("unit:{unit}")
+}
+
+/// Whether this is the first time `unit` asks to be audited.
+fn first_for_unit(_unit: u64) -> bool {
+    true
+}
+
 #[cfg(test)]
 #[path = "caller_source_tests.rs"]
 mod caller_source_tests;
+
+#[cfg(test)]
+#[path = "caller_source_audit_tests.rs"]
+mod caller_source_audit_tests;
