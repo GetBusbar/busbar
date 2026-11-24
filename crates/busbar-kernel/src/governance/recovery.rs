@@ -40,31 +40,54 @@ pub struct RecoveryEvent {
 
 pub use crate::off_path::governance::recovery::RecoverySink;
 
+/// One flush batch's keyed receipt answers, by operation (R0b).
+type KeyedBatch =
+    std::collections::HashMap<[u8; 16], crate::off_path::governance::recovery::KeyedSelection>;
+
 /// R0 (SETTLE-THROUGHPUT, designer ruling 2026-11-24): one flush batch's receipt-restore
-/// snapshot. The full selection replay is taken at most once per batch, lazily, on the first live
-/// terminal operation that needs it, and every later operation of the batch is looked up in it.
+/// snapshot. R0b (loop 40085): it reads the stored selection of the batch's own live terminal
+/// operations only, by key ([`RecoverySink::replay_selections_of`]), lazily, on the first
+/// operation that needs it, and every later operation of the batch is looked up in it. Its cost
+/// is O(batch), whatever the number of heads in the Store; R0's one full replay per batch scanned
+/// and verified every head, so a batch slowed as the backlog grew.
 ///
 /// Binding conditions, and where each is held:
 /// 1. Built by `flush_unit_batch` alone (which runs only under the `flushing` lock), before the
 ///    batch's first keep, and dropped before that keep: it never outlives the batch and is never
 ///    shared across passes or flushers. A crash between the read and the apply loses only RAM.
 /// 2. Only a root Intent (revision 0, no predecessor) is looked up, once per batch; no keep runs
-///    while it lives, so no lookup depends on a keep made earlier in the same batch.
+///    while it lives, so no lookup depends on a keep made earlier in the same batch. An operation
+///    the batch's read did not cover is read alone, by key, before any keep.
 /// 3. It is only a hint. The keep that follows still carries its own head predicate (Absent for a
 ///    new Intent, Exact otherwise); an operation whose keep then fails takes the full
-///    per-operation read. A failed batch replay falls back to the full read per operation.
-/// 4. `replay_selections` adopts retained and foreign operations and confirms this node's proof:
-///    a retained adoption is removed once it lands and a foreign head already ours is skipped, so
-///    running it once instead of once per operation reaches the same state in any order. An
+///    per-operation read. A failed batch read falls back to the full read per operation.
+/// 4. Per operation the keyed read answers exactly as `replay_selections` does: an absent head is
+///    no selection, this node's head is walked and verified by the same calls. An operation
+///    another node owns, or one this node retains an adoption of, is answered `Replay`: the
+///    replay's adoption may move it, so it takes the full per-operation restore (with the
+///    replay's adoption side effects) exactly as before. The keyed read adopts nothing. An
 ///    operation it publishes is restored as selected, never staged as a new Intent, so it is
 ///    never marked sent here.
 /// 5. A recovered (or not sealed here) unit never uses it: its operations take the full restore.
 #[derive(Default)]
 pub(crate) struct UnitReceiptSnapshot {
-    /// `None`: not taken yet. `Some(None)`: the batch replay failed.
-    taken: Option<Option<std::collections::HashMap<[u8; 16], RecoverySelection>>>,
+    /// The batch's live terminal initials, read together on the first lookup.
+    wanted: Vec<RecoveryEvent>,
+    /// `None`: not taken yet. `Some(None)`: the batch read failed.
+    taken: Option<Option<KeyedBatch>>,
     /// Operations already looked up in this snapshot.
     seen: std::collections::HashSet<[u8; 16]>,
+}
+
+impl UnitReceiptSnapshot {
+    /// The snapshot of one flush batch whose live terminal operations (this process sealed them)
+    /// are `initials`: their heads are read together, by key, on the first lookup.
+    pub(crate) fn of_batch(initials: impl IntoIterator<Item = RecoveryEvent>) -> Self {
+        Self {
+            wanted: initials.into_iter().collect(),
+            ..Self::default()
+        }
+    }
 }
 
 /// A summary issued only after the sink has verified the full CURRENT selected
@@ -970,15 +993,19 @@ impl super::GovState {
     }
 
     /// R0 (SETTLE-THROUGHPUT): `restore_unit_terminal_receipt` for a live terminal operation this
-    /// process sealed, read from the flush batch's one selection replay instead of a replay of
-    /// its own. Falls back to the full per-operation read ([`Self::restore_unit_terminal_receipt`])
-    /// when the operation is not a fresh root Intent, when it was already looked up in this
-    /// snapshot (a repeat inside the batch), or when the batch replay failed.
+    /// process sealed, read from the flush batch's snapshot instead of a replay of its own. R0b:
+    /// the snapshot is a keyed read of the batch's own operations' heads, taken once, on the
+    /// first lookup (O(batch), whatever the backlog). Falls back to the full per-operation read
+    /// ([`Self::restore_unit_terminal_receipt`]) when the operation is not a fresh root Intent,
+    /// when it was already looked up in this snapshot (a repeat inside the batch), when the keyed
+    /// read failed, or when only the full replay can answer for it (`KeyedSelection::Replay`: a
+    /// head another node owns, or an adoption this node retains).
     pub(crate) async fn restore_unit_terminal_receipt_from(
         &self,
         initial: &RecoveryEvent,
         receipts: &mut UnitReceiptSnapshot,
     ) -> super::RecordStoreResult<()> {
+        use crate::off_path::governance::recovery::KeyedSelection;
         if self.unit_terminal_receipt_in_custody(initial) {
             return Ok(());
         }
@@ -990,31 +1017,82 @@ impl super::GovState {
             return self.restore_unit_terminal_receipt(initial).await;
         }
         if receipts.taken.is_none() {
-            let taken = match self.replay_unit_terminal_selections().await {
-                Ok(selections) => {
-                    let mut by_operation = std::collections::HashMap::new();
-                    for selection in selections {
-                        // The first selection of an operation, as the per-operation `find` takes.
-                        by_operation
-                            .entry(selection.initial.operation_id)
-                            .or_insert(selection);
-                    }
-                    Some(by_operation)
+            // This operation and every other root initial of the batch not already in custody,
+            // read together, once.
+            let mut operations = vec![initial.operation_id];
+            let mut listed = std::collections::HashSet::from([initial.operation_id]);
+            for wanted in std::mem::take(&mut receipts.wanted) {
+                if wanted.revision == 0
+                    && wanted.previous_event.is_none()
+                    && !self.unit_terminal_receipt_in_custody(&wanted)
+                    && listed.insert(wanted.operation_id)
+                {
+                    operations.push(wanted.operation_id);
                 }
+            }
+            let taken = match self.keyed_unit_terminal_selections(&operations).await {
+                Ok(answers) => Some(operations.into_iter().zip(answers).collect()),
                 Err(why) => {
                     tracing::debug!(error = %why,
-                        "the flush batch's selection replay failed; each operation reads alone");
+                        "the flush batch's keyed receipt read failed; each operation reads alone");
                     None
                 }
             };
             receipts.taken = Some(taken);
         }
-        let selected = match &receipts.taken {
+        let covered = match &receipts.taken {
             Some(Some(by_operation)) => by_operation.get(&initial.operation_id).cloned(),
-            // (3) A failed batch replay fails closed to the full per-operation read.
+            // (3) A failed batch read fails closed to the full per-operation read.
             _ => return self.restore_unit_terminal_receipt(initial).await,
         };
-        self.restore_unit_terminal_selection(initial, selected)
+        let answer = match covered {
+            Some(answer) => answer,
+            // Not in the batch's read: this operation's own keyed read, still before any keep.
+            None => match self
+                .keyed_unit_terminal_selections(&[initial.operation_id])
+                .await
+                .map(|mut answers| answers.pop())
+            {
+                Ok(Some(answer)) => answer,
+                Ok(None) | Err(_) => return self.restore_unit_terminal_receipt(initial).await,
+            },
+        };
+        match answer {
+            KeyedSelection::NoSelection => self.restore_unit_terminal_selection(initial, None),
+            KeyedSelection::Selected(selection) => {
+                self.restore_unit_terminal_selection(initial, Some(selection))
+            }
+            // (4) Only the full replay, with its adoption, can answer for this operation.
+            KeyedSelection::Replay => self.restore_unit_terminal_receipt(initial).await,
+        }
+    }
+
+    /// R0b: the recovery Store's selections for `operations` alone, one answer per operation, in
+    /// order, read by key (`RecoverySink::replay_selections_of`), never a scan of every head.
+    async fn keyed_unit_terminal_selections(
+        &self,
+        operations: &[[u8; 16]],
+    ) -> super::RecordStoreResult<Vec<crate::off_path::governance::recovery::KeyedSelection>> {
+        let sink = self.recovery_book.sink.get().ok_or_else(|| {
+            super::RecordStoreError("unit terminal receipt has no recovery Store".into())
+        })?;
+        #[cfg(any(test, feature = "test-support"))]
+        let diag_keyed = crate::test_hooks::diag_settle::Span::start("T.keyed");
+        let answered = sink
+            .replay_selections_of(operations)
+            .await
+            .and_then(|answers| {
+                if answers.len() == operations.len() {
+                    Ok(answers)
+                } else {
+                    Err(RecoveryError::Invalid(
+                        "keyed recovery read answered another number of operations".into(),
+                    ))
+                }
+            });
+        #[cfg(any(test, feature = "test-support"))]
+        diag_keyed.phase(operations.len(), usize::from(answered.is_err()));
+        answered.map_err(crate::governance::store_error)
     }
 
     /// The operation is already in this process's custody: selected, or freshly staged as this
