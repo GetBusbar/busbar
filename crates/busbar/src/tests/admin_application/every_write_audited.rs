@@ -156,8 +156,10 @@ const PREFIX: &str = "/api/v1/admin";
 
 /// Writes with no handler refusal on a root with a configured Store: `chain_break` takes no input and
 /// applies there (204, as `a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_book`
-/// states). Its case is sent and audited the same way, as applied.
-const APPLIED_ON_A_STORE: &[&str] = &["chain_break"];
+/// states). `post_plugins_reload` reads no body and, on a root not started from files, reloads the
+/// Store's plugins (handlers.rs `reload_plugins` -> `reload_store_plugins`), answering 200. Each case
+/// is sent and audited the same way, as applied.
+const APPLIED_ON_A_STORE: &[&str] = &["chain_break", "post_plugins_reload"];
 
 /// A served root with the operator token `admintok` (full scope) and nothing else configured.
 /// `from_files`: the root was started from `config.json` and `providers.json` on disk, as a
