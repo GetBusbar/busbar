@@ -797,6 +797,27 @@ pub async fn pre_release_fleet_records(store: &CoreStore) -> Result<usize, Error
     }
 }
 
+#[cfg(test)]
+impl FleetCapStore {
+    /// Test seam: store `bytes` as the record of `(bucket, window)` when it has none (a record a
+    /// pre-release build left, say).
+    pub(crate) async fn seed_raw(
+        &self,
+        bucket: &str,
+        window: u64,
+        bytes: &[u8],
+    ) -> Result<bool, Error> {
+        self.put_bytes(address(bucket, window), None, bytes.to_vec())
+            .await
+    }
+}
+
+/// Test seam: where the record of `(bucket, window)` is stored.
+#[cfg(test)]
+pub(crate) fn record_address(bucket: &str, window: u64) -> Address {
+    address(bucket, window)
+}
+
 fn address(bucket: &str, window: u64) -> Address {
     let mut key = Vec::with_capacity(bucket.len() + 16);
     key.extend_from_slice(&(bucket.len() as u64).to_be_bytes());

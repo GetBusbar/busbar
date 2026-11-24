@@ -273,3 +273,38 @@ async fn a_failed_scan_is_an_error_never_a_pass() {
         .store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(leftover_custody(&core).await.is_err());
 }
+
+/// B5 part A at the join (ledger-M10-B5a.md): a fleet cap record a pre-release build wrote holds
+/// a count no unit name is attached to, so it refuses its bucket until its window rolls, and a
+/// lifetime window never rolls. Boot refuses such a store with BUSBAR-9029, naming the fleet cap
+/// namespace; a current (version 3) fleet cap record passes.
+#[tokio::test]
+async fn a_pre_release_fleet_cap_record_refuses_naming_its_namespace() {
+    let (backend, core) = store().await;
+    let window = crate::governance::budget_window("total", 1);
+    seed(
+        &backend,
+        crate::persistence::fleet_caps::record_address("group:bf-current@total", window),
+        br#"{"version":3,"requests":0,"spend":0,"units":[{"unit":"widgets","granted":1}]}"#,
+    );
+    assert_eq!(leftover_custody(&core).await, Ok(None));
+    seed(
+        &backend,
+        crate::persistence::fleet_caps::record_address("group:bf-old@total", window),
+        br#"{"version":2,"requests":0,"count":3,"spend":0,"units":[]}"#,
+    );
+    let found = leftover_custody(&core).await.unwrap().expect("refused");
+    assert_eq!(found.namespace, "busbar.fleetcap1");
+    assert_eq!(found.count, 1);
+    assert!(!found.more);
+    let refusal = found.refusal();
+    assert_eq!(refusal.code(), 9029);
+    let text = refusal.to_string();
+    for part in [
+        "BUSBAR-9029: ",
+        "busbar.fleetcap1",
+        "start from a fresh store",
+    ] {
+        assert!(text.contains(part), "{part:?} missing from {text}");
+    }
+}
