@@ -874,6 +874,13 @@ pub struct Received {
 }
 
 impl Received {
+    /// A discovery fetch of the far end's agent card (the A2A 1.0 and 0.3 well-known paths).
+    fn is_discovery(&self) -> bool {
+        self.method == "GET"
+            && (self.target.ends_with("/.well-known/agent-card.json")
+                || self.target.ends_with("/.well-known/agent.json"))
+    }
+
     fn is_grpc(&self) -> bool {
         self.headers.iter().any(|(name, value)| {
             name == "content-type"
@@ -1300,9 +1307,7 @@ fn serve_http(
     let Some(request) = read_request(&mut conn) else {
         return;
     };
-    let discovery = request.method == "GET"
-        && (request.target.ends_with("/.well-known/agent-card.json")
-            || request.target.ends_with("/.well-known/agent.json"));
+    let discovery = request.is_discovery();
     received
         .lock()
         .expect("the far end's requests")
@@ -3880,7 +3885,16 @@ impl<'t> Matrix<'t> {
         let mut elsewhere = Vec::new();
         let mut dialled = 0;
         for (dialect, far_end) in &self.far_ends {
-            let got = far_end.since(before.get(dialect).copied().unwrap_or(0));
+            let mut got = far_end.since(before.get(dialect).copied().unwrap_or(0));
+            if *dialect == cell.upstream {
+                // A registration with `reverify_ttl: 0s` has its card looked at before every call
+                // (plane docs/a2a.md "Which card"; plane-agents/src/lib.rs `reverify_ns`): the card
+                // fetches ahead of the operation are that documented look, not the operation. Only
+                // those leading ones are set aside; a discovery after the operation began stays a
+                // request the far end received, held to the route by check 2.
+                let leading = got.iter().take_while(|r| r.is_discovery()).count();
+                got.drain(..leading);
+            }
             dialled += got.len();
             if *dialect == cell.upstream {
                 received_here = got;
