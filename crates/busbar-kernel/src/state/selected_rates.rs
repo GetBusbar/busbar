@@ -59,11 +59,7 @@ impl SelectedRateAdmission {
         if let Some(governance) = &self.handle.load().governance {
             governance.refresh_current_credential(now);
         }
-        let _admission = self
-            .handle
-            .admission
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let _admission = self.handle.admission.exclusive();
         let now = crate::store::now();
         let current = self.handle.current.load_full();
         let prepared = reservation.cancel();
@@ -107,11 +103,7 @@ impl SelectedRateAdmission {
         if let Some(governance) = &self.handle.load().governance {
             governance.refresh_current_credential(now);
         }
-        let _admission = self
-            .handle
-            .admission
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let _admission = self.handle.admission.exclusive();
         let now = crate::store::now();
         let current = self.handle.current.load_full();
         let Some(policy) = &current.selected_policy else {
