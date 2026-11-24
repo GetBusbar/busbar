@@ -629,20 +629,8 @@ impl UsageLedger {
             .map(ModelTokens::total)
     }
 
-    /// Total TOKENS across every model — the reserved token classes only (the scalar `tokens`
-    pub fn total_tokens(&self) -> i128 {
-        RESERVED_UNITS
-            .iter()
-            .fold(0i128, |acc, u| acc.saturating_add(self.total_tier(u)))
-    }
-
-    /// Summed count of one reserved tier across every model — the durable counterpart of the
-    fn total_tier(&self, unit: &str) -> i128 {
-        self.total_where(|_, class| class == unit)
-    }
-
     /// Summed count of every (lane, class) entry the caller's predicate counts, across every lane
-    /// row (saturating, like the other totals — counts are upstream-controlled). `counts` receives
+    /// row (saturating: counts are upstream-controlled). `counts` receives
     /// the lane name and the class name and answers "does this entry count toward the total". The
     /// contract crate never decides which classes count: the caller passes the declared rule (the
     /// kernel's `units::counts_toward`), so this reader holds no class names of its own.
@@ -653,11 +641,6 @@ impl UsageLedger {
                 .filter(|(class, _)| counts(m.model.as_str(), class.as_str()))
                 .fold(acc, |acc, (_, v)| acc.saturating_add(*v))
         })
-    }
-
-    /// UNCACHED-INPUT tokens across every model — the durable counterpart of the `tokens_input`
-    pub fn total_input(&self) -> i128 {
-        self.total_tier(UNIT_INPUT)
     }
 }
 
