@@ -201,6 +201,7 @@ fn rows_purged_below_an_unread_position_expire_the_cursor() {
         seq,
         fork_hash: None,
         fleet_resume: None,
+        evidence: None,
     };
     assert_eq!(
         purged_past(&placed, &at("node_a", 1, 500), None),
@@ -320,7 +321,13 @@ fn unequal_forks_keep_store_order_and_scoped_cursor_order() {
             ..query
         })
         .unwrap();
-    assert_eq!(actions(&scoped), ["a.second", "a.later", "a.next"]);
+    // The fork restored at the cursor's seq with a lower hash arrived behind the chain cursor: it is
+    // served first, flagged late, never skipped (M6-audit-late-fork; review point 9 approves this).
+    assert_eq!(
+        actions(&scoped),
+        ["a.earlier", "a.second", "a.later", "a.next"]
+    );
+    assert_eq!(scoped.late_rows, "1");
 }
 
 /// Store paging, as `list_after_store` pages a Store read: rows sorted by (chain, seq, hash), placed,
@@ -513,6 +520,10 @@ fn a_fork_arriving_behind_a_ring_cursor_is_delivered_on_the_next_page() {
             ["a.earlier"],
             "{view}: the late fork is the next page"
         );
+        assert!(
+            next.late && next.late_rows == "1" && !next.overflow,
+            "{view}: the page is flagged late"
+        );
         let after = log
             .list_after(&AuditQuery {
                 after: next.last_position.clone(),
@@ -524,6 +535,7 @@ fn a_fork_arriving_behind_a_ring_cursor_is_delivered_on_the_next_page() {
             "{view}: the late fork is served once: {:?}",
             actions(&after)
         );
+        assert!(!after.late);
     }
 }
 
@@ -547,6 +559,7 @@ fn late_rows_and_a_late_chain_behind_a_fleet_cursor_are_delivered() {
         })
         .unwrap();
     assert_eq!(actions(&next), ["a.3", "c.1", "c.2"]);
+    assert!(next.late && next.late_rows == "3");
     let after = log
         .list_after(&AuditQuery {
             after: next.last_position.clone(),
@@ -587,6 +600,10 @@ fn a_reader_always_finishes_past_many_late_forks() {
             50,
         );
         assert_union_holds(&pages, &forks);
+        assert!(
+            pages.iter().all(|page| page.late) && pages.iter().any(|page| page.overflow),
+            "a chain past the fork bound is re-read complete, flagged overflow"
+        );
     }
 
     // The Store, 1000 forks, both views.
@@ -616,7 +633,122 @@ fn a_reader_always_finishes_past_many_late_forks() {
             50,
         );
         assert_union_holds(&pages, &forks);
+        assert!(
+            pages.iter().all(|page| page.late) && pages.iter().any(|page| page.overflow),
+            "a chain past the fork bound is re-read complete, flagged overflow"
+        );
     }
+}
+
+/// A re-read is resumable and batches arrivals: a fork that arrives below a running re-read's
+/// marker is served by exactly one further pass, never skipped, and the reader still finishes.
+#[test]
+fn a_fork_arriving_below_a_running_reread_is_served_by_one_more_pass() {
+    let log = line_log();
+    let scoped = AuditQuery {
+        chain: Some("node_a"),
+        limit: 1,
+        ..Default::default()
+    };
+    let mut cursor = log
+        .list_after(&AuditQuery {
+            limit: 10,
+            chain: Some("node_a"),
+            ..Default::default()
+        })
+        .unwrap()
+        .last_position;
+    let forks: Vec<AuditEntry> = ["b", "c", "d", "a"]
+        .iter()
+        .map(|hash| fork_of_seq_1(hash, 500, &format!("a.fork.{hash}")))
+        .collect();
+    for fork in &forks[..3] {
+        log.push_entry(fork.clone(), "node_a", Vec::new(), true);
+    }
+    let mut pages = Vec::new();
+    loop {
+        assert!(pages.len() < 20, "the reader did not finish");
+        let page = log
+            .list_after(&AuditQuery {
+                after: cursor.clone(),
+                ..scoped
+            })
+            .unwrap();
+        if page.items.is_empty() {
+            break;
+        }
+        assert!(page.late, "every row here arrived behind the cursor");
+        cursor = page.last_position.clone();
+        // The first fork is served; the fourth arrives below the re-read's marker.
+        if pages.is_empty() {
+            assert_eq!(actions(&page), ["a.fork.b"]);
+            log.push_entry(forks[3].clone(), "node_a", Vec::new(), true);
+        }
+        pages.push(page);
+    }
+    assert_union_holds(&pages, &forks);
+    let served: Vec<&str> = pages.iter().flat_map(|page| actions(page)).collect();
+    assert_eq!(
+        served,
+        ["a.fork.b", "a.fork.c", "a.fork.d", "a.fork.a", "a.fork.b", "a.fork.c", "a.fork.d"],
+        "one pass, then one more over every fork for the fork that arrived below its marker"
+    );
+}
+
+/// A v4 key round-trips its evidence exactly, keys from before v4 still parse (with none), and an
+/// edited v4 key is refused, never interpreted.
+#[test]
+fn a_v4_cursor_round_trips_and_an_edited_one_is_refused() {
+    use crate::audit::cursor::{ChainEvidence, CursorEvidence, ForkPass};
+    let evidence = CursorEvidence {
+        chains: vec![
+            ChainEvidence {
+                chain: "node_a".into(),
+                head: Some(crate::audit::cursor::row_tag("m")),
+                forks: 2,
+                digest: [7; 16],
+                pass: Some(ForkPass {
+                    marker: Some((1, "b".into())),
+                    forks: 1,
+                    digest: [9; 16],
+                    overflow: true,
+                }),
+            },
+            ChainEvidence {
+                chain: "node_b".into(),
+                ..ChainEvidence::default()
+            },
+        ],
+    };
+    let position = AuditPosition {
+        at_ms: 2000,
+        chain: "node_b".into(),
+        seq: 1,
+        fork_hash: Some("h".into()),
+        fleet_resume: None,
+        evidence: Some(Box::new(evidence)),
+    };
+    let key = position.key();
+    assert!(key.starts_with("v4:"), "{key}");
+    assert!(
+        key[3..]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "base64url once: {key}"
+    );
+    assert_eq!(AuditPosition::parse(&key), Some(position.clone()));
+    let plain = AuditPosition {
+        evidence: None,
+        ..position.clone()
+    };
+    assert_eq!(AuditPosition::parse(&plain.key()), Some(plain));
+    let mut edited = key.clone().into_bytes();
+    let last = edited.len() - 5;
+    edited[last] = if edited[last] == b'A' { b'B' } else { b'A' };
+    let edited = String::from_utf8(edited).unwrap();
+    assert_eq!(AuditPosition::parse(&edited), None, "{edited}");
+    assert_eq!(AuditPosition::parse(&format!("{key}A")), None);
+    assert_eq!(AuditPosition::parse("v4:"), None);
 }
 
 #[test]
