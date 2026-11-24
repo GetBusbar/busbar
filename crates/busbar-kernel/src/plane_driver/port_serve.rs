@@ -579,11 +579,24 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         // on that member here; an issued credential still walks only its member (`issued_walk`, which refuses an
         // accept naming another or none); a later FORWARD must restate that same walk or the session refuses it
         // (`Task::checked`). An accept naming no member admits the route's unnamed walk, never a member named later.
-        let wants = answers
+        // The hook stage is shown a FORWARD's walk only (`stage::enforce`), so a hooked route never admits an
+        // answer-first walk: validation refuses a media route that hooks reach (BUSBAR-3174), and one that reaches a
+        // session anyway is refused here, before any hook is heard and before anything is charged.
+        let wants = match answers
             .iter()
             .find_map(|answer| answer.forward.as_ref())
             .map(|forward| Wants::from_facts(&forward.wants))
-            .or_else(|| task.answers_first_walk());
+        {
+            Some(forwarded) => Some(forwarded),
+            None => match task.answers_first_walk() {
+                Some(_) if hooked => {
+                    return Err(at("an answer-first walk on a hooked route")(
+                        SessionError::HookPrerequisite,
+                    ))
+                }
+                accepted => accepted,
+            },
+        };
         // A credential issued for one member walks that member alone: refused before the walk
         // resolves, before any hook is shown the request and before anything is charged.
         if let Some(wants) = &wants {

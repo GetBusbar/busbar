@@ -558,6 +558,10 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
     for answer in answers.iter_mut() {
         projection.absorb(answer);
     }
+    // A FORWARD's walk only: an answer-first walk (wants beside an RV_ACCEPT, INTERFACE-MOVE row 25) never reaches a
+    // hook stage. Validation refuses a media route that hooks reach (BUSBAR-3174) and `run_pending_session` refuses
+    // one that reaches a session anyway (port_serve_money_hooks
+    // `an_answer_first_walk_on_a_hooked_route_is_refused_before_any_hook_or_money`).
     let wants = answers
         .iter()
         .find_map(|answer| answer.forward.as_ref())
