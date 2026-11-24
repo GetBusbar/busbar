@@ -277,8 +277,8 @@ pub const REQUEST_TEXT_COMPLETE: u32 = 1 << 3;
 pub struct RequestView {
     /// The `request_id`.
     pub request_id: u64,
-    /// The `pool`.
-    pub pool: AbiStr,
+    /// The `set`.
+    pub set: AbiStr,
     /// The dialect the request arrived in.
     pub ingress_protocol: AbiStr,
     /// The `message_count`.
@@ -349,8 +349,8 @@ pub struct BudgetBucketState {
     pub bucket_id: AbiStr,
     /// The `budget_group`; NULL = the key's own bucket (not a group).
     pub budget_group: AbiStr,
-    /// The `pool`; NULL = a group-wide bucket (not pool-qualified).
-    pub pool: AbiStr,
+    /// The `set`; NULL = a group-wide bucket (not pool-qualified).
+    pub set: AbiStr,
     /// The `spend_micros_at_current_rate`.
     pub spend_micros_at_current_rate: i64,
     /// The `remaining_micros`, meaningful only when `BUDGET_HAS_REMAINING_MICROS` is set
