@@ -140,6 +140,8 @@ impl PlaneMoney {
             .as_ref()
             .ok_or(NativeAdmissionError::NotLive)?;
         let key = request.unit();
+        // M10 dark seam: what this transfer applies is the unit's tail (off until SW).
+        let tail = crate::governance::batch::seam::unit_end(key.get());
         let mut all = self.shard(key);
         let open = all.get_mut(&key).ok_or(NativeAdmissionError::NotLive)?;
         let grant = open.grant.as_ref().ok_or(NativeAdmissionError::NotLive)?;
@@ -201,6 +203,7 @@ impl PlaneMoney {
             );
         }
         drop(removed);
+        drop(tail);
         Ok(true)
     }
 }

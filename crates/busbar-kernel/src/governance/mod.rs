@@ -1967,17 +1967,24 @@ impl PendingMetering {
     }
 
     fn try_accrue(&self, key: MeterKey, add: MeterCounts) -> Result<(), CountError> {
+        // M10 dark seam: the row as accrued (off until SW).
+        let report =
+            batch::seam::building().then(|| (MeterIdentity::from(key.clone()), add.clone()));
         let mut map = self
             .shard_for(&key.0)
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        accrue_pending_checked(
+        let accrued = accrue_pending_checked(
             &mut map,
             PendingKey::Owned(key.into()),
             add,
             MAX_PENDING_METERING_PER_SHARD,
             &self.coalesced,
-        )
+        );
+        if let (Ok(()), Some((identity, add))) = (&accrued, report) {
+            batch::seam::add(|tail| batch::build::metered(tail, identity, &add));
+        }
+        accrued
     }
 
     /// [`Self::try_accrue`] for an identity borrowed from the request: the lookup key is this
@@ -1987,7 +1994,9 @@ impl PendingMetering {
         key: MeterKeyRef<'_>,
         add: MeterCounts,
     ) -> Result<(), CountError> {
-        self.with_probe(key, |map, probe| {
+        // M10 dark seam: the row as accrued (off until SW).
+        let report = batch::seam::building().then(|| add.clone());
+        let accrued = self.with_probe(key, |map, probe| {
             accrue_pending_checked(
                 map,
                 PendingKey::Probe(probe),
@@ -1995,13 +2004,41 @@ impl PendingMetering {
                 MAX_PENDING_METERING_PER_SHARD,
                 &self.coalesced,
             )
-        })
+        });
+        if let (Ok(()), Some(add)) = (&accrued, report) {
+            batch::seam::add(|tail| {
+                batch::build::metered(tail, batch::build::meter_identity(key), &add)
+            });
+        }
+        accrued
     }
 
     /// [`Self::try_accrue_ref`] for unit counts lent by the caller: a cell that already exists
     /// adds them in place, and only an identity's first accrual makes counts of its own (they
     /// become the cell).
     pub(crate) fn try_accrue_units_ref<'u>(
+        &self,
+        key: MeterKeyRef<'_>,
+        units: impl Iterator<Item = (&'u String, Count)> + Clone,
+    ) -> Result<(), CountError> {
+        // M10 dark seam: the units as accrued (off until SW).
+        let report = batch::seam::building().then(|| {
+            let mut counts = MeterCounts::default();
+            for (class, n) in units.clone() {
+                counts.usage_units.insert(class.clone(), n);
+            }
+            counts
+        });
+        let accrued = self.try_accrue_units_probe(key, units);
+        if let (Ok(()), Some(counts)) = (&accrued, report) {
+            batch::seam::add(|tail| {
+                batch::build::metered(tail, batch::build::meter_identity(key), &counts)
+            });
+        }
+        accrued
+    }
+
+    fn try_accrue_units_probe<'u>(
         &self,
         key: MeterKeyRef<'_>,
         units: impl Iterator<Item = (&'u String, Count)> + Clone,
