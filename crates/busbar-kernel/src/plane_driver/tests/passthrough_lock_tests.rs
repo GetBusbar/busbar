@@ -242,3 +242,166 @@ async fn a_token_an_auth_plugin_verified_is_relayed_but_a_busbar_virtual_key_is_
         Pick::Refused(busbar_contract::caps::ReasonCode::CredentialUnavailable)
     );
 }
+
+/// A recorder counting every counter series it is handed, keyed `name{label=value,..}`.
+#[derive(Default)]
+struct Counted(Mutex<std::collections::BTreeMap<String, Arc<AtomicU64>>>);
+
+impl Counted {
+    fn get(&self, series: &str) -> u64 {
+        self.0
+            .lock()
+            .unwrap()
+            .get(series)
+            .map_or(0, |n| n.load(Ordering::Relaxed))
+    }
+}
+
+impl metrics::Recorder for Counted {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        let labels = key
+            .labels()
+            .map(|l| format!("{}={}", l.key(), l.value()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let cell = Arc::clone(
+            self.0
+                .lock()
+                .unwrap()
+                .entry(format!("{}{{{labels}}}", key.name()))
+                .or_default(),
+        );
+        metrics::Counter::from_arc(cell)
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// The WARN lines written while it is the thread's subscriber.
+#[derive(Clone, Default)]
+struct Lines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Lines {
+    /// How many written lines carry `needle`.
+    fn carrying(&self, needle: &str) -> usize {
+        String::from_utf8_lossy(&self.0.lock().unwrap())
+            .lines()
+            .filter(|line| line.contains(needle))
+            .count()
+    }
+}
+
+/// Give `r`'s routes a provider of their own, so no other test's refusal holds this route's window.
+fn own_route(r: &mut Rig, provider: &str) {
+    for route in r.egress.routes.values_mut() {
+        route.provider = provider.into();
+    }
+}
+
+/// One unit carrying `credential`, refused before anything is dialled.
+async fn refuse(r: &Rig, credential: crate::auth::CallerCredential) {
+    let far = r.egress.unit(carrying(credential));
+    let t = token();
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(!far.send(&t, request()).await, "the attempt is refused");
+    assert_eq!(
+        far.member(&t, 2).await,
+        Pick::Refused(busbar_contract::caps::ReasonCode::CredentialUnavailable)
+    );
+}
+
+/// SEC-01 follow-up (3): every refusal at use (LOCK 1, a plane outside the passthrough predicate;
+/// LOCK 2, a credential not marked foreign) is counted on `busbar_passthrough_refused_total`,
+/// labelled only by which lock refused, every time; and it is audited (one
+/// `egress.passthrough_refused` row, written with its one WARN line) once per route per window, so a
+/// caller retrying a refused route cannot flood the log or the audit chain.
+#[tokio::test]
+async fn every_passthrough_refusal_is_counted_and_audited_once_per_route_per_window() {
+    const AUDITED: &str = "egress.passthrough_refused";
+    let counted = Counted::default();
+    let _recording = metrics::set_default_local_recorder(&counted);
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .finish(),
+    );
+    // LOCK 1: twice on one route, within one window.
+    let mut plane = passthrough_rig(false);
+    own_route(&mut plane, "sec01-counted-plane-lock");
+    refuse(&plane, provider_key()).await;
+    refuse(&plane, provider_key()).await;
+    assert_eq!(
+        counted.get("busbar_passthrough_refused_total{lock=plane}"),
+        2,
+        "every refusal is counted"
+    );
+    assert_eq!(
+        lines.carrying(AUDITED),
+        1,
+        "the route's refusals are audited once in the window"
+    );
+    assert!(plane.table.opened.lock().unwrap().is_empty());
+
+    // LOCK 2 on another route: counted under its own lock, and audited on its own.
+    let mut credential = passthrough_rig(true);
+    own_route(&mut credential, "sec01-counted-credential-lock");
+    refuse(&credential, unmarked(b"bbk_busbar-virtual-key")).await;
+    assert_eq!(
+        counted.get("busbar_passthrough_refused_total{lock=credential}"),
+        1
+    );
+    assert_eq!(
+        counted.get("busbar_passthrough_refused_total{lock=plane}"),
+        2
+    );
+    assert_eq!(
+        lines.carrying(AUDITED),
+        2,
+        "another route is audited in its own window"
+    );
+    assert!(credential.table.opened.lock().unwrap().is_empty());
+}
