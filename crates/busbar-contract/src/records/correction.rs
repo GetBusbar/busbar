@@ -318,7 +318,7 @@ mod exact_count_validation_tests {
             if scale == 0 {
                 assert_eq!(
                     bytes,
-                    include_str!("fixtures/correction-legacy.json")
+                    include_str!("tests/correction-legacy.json")
                         .trim_end()
                         .as_bytes()
                 );
