@@ -2226,11 +2226,16 @@ impl EgressFarEnd<'_> {
         let relays = member_relays
             || matches!(&route.auth, Some(AuthBinding::Configured(binding)) if binding.passthrough);
         if relays && !self.may_relay_caller_credential() {
-            tracing::warn!(
-                provider = %route.provider,
-                plane_admitted = e.passthrough_admitted,
-                "a passthrough attempt was refused: the caller's credential is relayed only on a plane \
-                 admitted for passthrough, and only when it is marked foreign to Busbar"
+            // Counted every time; said and audited once per route per window.
+            crate::cold::far_end::passthrough_refused(
+                if e.passthrough_admitted {
+                    "credential"
+                } else {
+                    "plane"
+                },
+                &self.route.member_set,
+                &route.provider,
+                e.clock.now().mono_ns,
             );
             self.lock().refused = Some(ReasonCode::CredentialUnavailable);
             self.settle_attempt(&record);
