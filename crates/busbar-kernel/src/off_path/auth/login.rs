@@ -4,9 +4,11 @@
 //! Off-path code for `auth::login` and `auth::login_limits`: the hosted-login map's build (boot
 //! and reload), its configuration refusals, and the login limiter's policy and trusted-proxy parsing.
 
+use std::sync::Arc;
+
 use indexmap::IndexMap;
 
-use crate::auth::login::LoginMethods;
+use crate::auth::login::{LoginMethod, LoginMethods, NativeDoor};
 use crate::config::AuthCfg;
 
 fn login_module_refusal(name: &str, module: &str, reason: &str) -> String {
@@ -20,33 +22,126 @@ pub(crate) fn missing_login_axis(name: &str, module: &str) -> String {
     login_module_refusal(name, module, &reason)
 }
 
-/// A provider whose module an admitted native (MIN-3) auth image answers, and which asks for
-/// hosted login with a `browser_login:` block: this build serves no native hosted login.
-pub(crate) fn native_login_unserved(name: &str, module: &str) -> String {
-    format!(
-        "identity-providers.{name}.browser_login: hosted login is not served for the native \
-         `kind: auth` image '{module}'; remove `browser_login` to use '{name}' as a verifier only"
-    )
+/// A refusal of `identity-providers.<name>.browser_login`.
+fn browser_login_refusal(name: &str, reason: &str) -> String {
+    format!("identity-providers.{name}.browser_login: {reason}")
+}
+
+/// Why `public_url` cannot carry a hosted login's redirect, or `None` when it can: it must be an
+/// absolute URL with no user info, `https`, or `http` only for a loopback host (127.0.0.0/8, ::1,
+/// `localhost`). The identity provider sends the browser back to `<public_url>/auth/token` with the
+/// login's code, so an insecure origin would hand the code to the network. The refusal never
+/// echoes the URL (it may carry user info).
+pub(crate) fn public_url_refusal(name: &str, public_url: Option<&str>) -> Option<String> {
+    const RULE: &str =
+        "an absolute `https` URL (`http` only for a loopback host) with no user info";
+    let why = match public_url.map(url::Url::parse) {
+        None => "hosted login needs top-level `public_url:`, which is unset",
+        Some(Err(_)) => "hosted login needs top-level `public_url:` to be an absolute URL",
+        Some(Ok(parsed)) if !parsed.username().is_empty() || parsed.password().is_some() => {
+            "top-level `public_url:` carries user info; hosted login refuses it"
+        }
+        Some(Ok(parsed)) => match (parsed.scheme(), parsed.host()) {
+            ("https", Some(_)) => return None,
+            ("http", Some(url::Host::Ipv4(ip))) if ip.is_loopback() => return None,
+            ("http", Some(url::Host::Ipv6(ip))) if ip.is_loopback() => return None,
+            ("http", Some(url::Host::Domain(host))) if host.eq_ignore_ascii_case("localhost") => {
+                return None
+            }
+            _ => "top-level `public_url:` is not `https` (and not `http` on a loopback host)",
+        },
+    };
+    Some(browser_login_refusal(
+        name,
+        &format!("{why}; set it to {RULE}"),
+    ))
+}
+
+/// [`crate::auth::login::bind_native_logins`]: every method of `methods` is checked against
+/// `public_url` and its opened instance first, and only when all pass is each bound, so a refused
+/// generation binds nothing. A method already bound to the same port stays bound; one bound to
+/// another port refuses.
+pub(crate) fn bind<'a>(
+    methods: &LoginMethods,
+    public_url: Option<&str>,
+    opened: impl Iterator<Item = (&'a str, &'a crate::auth::native_chain::OpenedAuth)>,
+) -> Result<(), String> {
+    use busbar_plugin_abi::auth::M_LOGIN;
+
+    let opened: BTreeMap<&str, &crate::auth::native_chain::OpenedAuth> = opened.collect();
+    let mut doors = Vec::with_capacity(methods.methods.len());
+    for (name, method) in &methods.methods {
+        if let Some(refusal) = public_url_refusal(name, public_url) {
+            return Err(refusal);
+        }
+        let Some(instance) = opened.get(name.as_str()) else {
+            return Err(browser_login_refusal(
+                name,
+                "no auth instance was opened for this identity provider; hosted login has no plugin \
+                 to sign in through",
+            ));
+        };
+        let kind = match crate::auth::login_facts::login_kind(
+            instance.port.facts(),
+            instance.methods & M_LOGIN != 0,
+        ) {
+            Ok(Some(kind)) => kind,
+            Ok(None) => {
+                return Err(browser_login_refusal(
+                    name,
+                    &format!(
+                        "the `kind: auth` image '{}' declares no login (M_LOGIN with \
+                         FB_LOGIN_REDIRECT or FB_LOGIN_CREDENTIAL); remove `browser_login` to use \
+                         '{name}' as a verifier only",
+                        instance.who.plugin
+                    ),
+                ));
+            }
+            Err(invalid) => {
+                return Err(browser_login_refusal(
+                    name,
+                    &format!(
+                        "the `kind: auth` image '{}' cannot serve hosted login: {}",
+                        instance.who.plugin,
+                        invalid.text()
+                    ),
+                ));
+            }
+        };
+        if let Some(bound) = method.door.get() {
+            if !std::ptr::addr_eq(Arc::as_ptr(&bound.port), Arc::as_ptr(&instance.port)) {
+                return Err(browser_login_refusal(
+                    name,
+                    "this generation's hosted login is already bound to another auth instance",
+                ));
+            }
+        }
+        doors.push((method, Arc::clone(&instance.port), kind));
+    }
+    for (method, port, kind) in doors {
+        let _ = method.door.set(NativeDoor { port, kind });
+    }
+    Ok(())
 }
 
 impl LoginMethods {
-    /// The hosted login methods. A provider whose module an admitted native auth image answers and
-    /// which has no `browser_login` block is no hosted-login ask (no button, no `begin`, no
-    /// credential form): its instance is opened by the root's native chain, so it is no method
-    /// here. Any other method is refused: a native image's `browser_login` ask (no native hosted
-    /// login is served), else once its settings resolve (no `kind: auth` plugin answers it). So a
-    /// build with a hosted-login ask refuses and one without has none.
+    /// The hosted login methods. A provider whose module an admitted native auth image answers is
+    /// a method when it has a `browser_login` block (a button whose door the root binds to the
+    /// generation's opened instance: [`bind`]), and no hosted-login ask without one (its instance
+    /// is the root's native chain's). Any other provider is refused once its settings resolve (no
+    /// `kind: auth` plugin answers it).
     pub(crate) fn build_on(
         cfg: &AuthCfg,
         registry: &dyn busbar_contract::plugin_rows::PluginRows,
         secret_resolver: &crate::config::secret::SecretResolver,
     ) -> Result<Self, String> {
-        let ask = cfg.methods.iter().find(|(_, mc)| {
-            mc.browser_login.is_some() || !crate::preflight::native_auth_answers(&mc.module)
-        });
-        if let Some((name, mc)) = ask {
+        let mut methods = IndexMap::new();
+        for (name, mc) in &cfg.methods {
             if crate::preflight::native_auth_answers(&mc.module) {
-                return Err(native_login_unserved(name, &mc.module));
+                if mc.browser_login.is_some() {
+                    methods.insert(name.clone(), LoginMethod::unbound());
+                }
+                continue;
             }
             crate::auth::instances::provider_settings(
                 &mc.module,
@@ -57,9 +152,7 @@ impl LoginMethods {
             )?;
             return Err(missing_login_axis(name, &mc.module));
         }
-        Ok(Self {
-            methods: IndexMap::new(),
-        })
+        Ok(Self { methods })
     }
 }
 
