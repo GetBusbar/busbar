@@ -5,6 +5,12 @@
 
 pub mod shapes;
 
+mod recovery;
+
+/// The opt-in recovery poll record codec, moved out of the old plugin interface folder `abi/`
+/// (its old path `abi::sdk::recovery` is gone: a plugin-facing module never names this one).
+pub use recovery::{poll_record, poll_target};
+
 /// The required pre-state and the transaction decision: plugin interface, defined with the plane's
 /// conditional record codec; named here for the host's record stores.
 pub use crate::abi::sdk::plane::conditional::{Decision, Expected};

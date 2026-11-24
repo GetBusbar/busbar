@@ -754,7 +754,7 @@ fn recovery_work_reopens_only_durable_original_owner_and_settles_normally() {
     let r = rig();
     let key = recovery_principal(&r);
     ready(r.store.identity().put_key(&key)).unwrap();
-    let record = busbar_contract::abi::sdk::recovery::poll_record("/jobs/42").unwrap();
+    let record = busbar_contract::host_records::poll_record("/jobs/42").unwrap();
     let (_, reference) = open(&r, 1, &record);
     let restarted = rig_over(r.store.clone(), WorkBounds::default());
     let gov = ready(crate::governance::GovState::new_with_core(
@@ -806,7 +806,7 @@ fn recovery_work_reopens_only_durable_original_owner_and_settles_normally() {
 fn recovery_work_refuses_missing_standing_and_reissued_or_disabled_identity() {
     let r = rig();
     assert!(!r.s.supports_unit_recovery(&caller("inst"), 1));
-    let record = busbar_contract::abi::sdk::recovery::poll_record("/jobs/42").unwrap();
+    let record = busbar_contract::host_records::poll_record("/jobs/42").unwrap();
     assert_eq!(
         run(|later| r
             .s
@@ -912,7 +912,7 @@ fn a_unit_admitted_on_a_delegated_token_opens_no_recoverable_work() {
         !r.s.supports_unit_recovery(&caller("inst"), 7),
         "a delegated unit is offered recovery"
     );
-    let record = busbar_contract::abi::sdk::recovery::poll_record("/jobs/42").unwrap();
+    let record = busbar_contract::host_records::poll_record("/jobs/42").unwrap();
     let s = run(|l| r.s.work_open(&caller("inst"), Some(7), "job", &record, l));
     assert_eq!(
         (s.outcome, s.error),
@@ -977,7 +977,7 @@ fn recovery_work_scan_keeps_later_items_when_batches_are_bounded() {
         open(
             &r,
             1,
-            &busbar_contract::abi::sdk::recovery::poll_record(&format!("/jobs/{id}")).unwrap(),
+            &busbar_contract::host_records::poll_record(&format!("/jobs/{id}")).unwrap(),
         );
     }
     let first = ready(r.s.recovery_work(&caller("inst"))).unwrap();

@@ -227,7 +227,7 @@ impl Work {
             if binding.principal.is_empty()
                 || binding.generation.is_empty()
                 || owner_of(Some(&binding.principal)) != owner
-                || busbar_contract::abi::sdk::recovery::poll_target(record)
+                || busbar_contract::host_records::poll_target(record)
                     .ok()??
                     .is_empty()
             {

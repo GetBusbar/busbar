@@ -290,7 +290,7 @@ impl DurableWork for StoreWork {
         Box::pin(async move {
             let subject = subject_of(principal).ok_or(R_DENIED)?;
             let record =
-                busbar_contract::abi::sdk::recovery::poll_record(target).map_err(|_| R_INVALID)?;
+                busbar_contract::host_records::poll_record(target).map_err(|_| R_INVALID)?;
             if !self.ready.load(Ordering::Acquire) {
                 return Err(R_UNSUPPORTED);
             }
@@ -364,7 +364,7 @@ impl DurableWork for StoreWork {
             if !work.live {
                 return Ok((WORK_SETTLED, Box::default()));
             }
-            let target = busbar_contract::abi::sdk::recovery::poll_target(&work.record)
+            let target = busbar_contract::host_records::poll_target(&work.record)
                 .ok()
                 .flatten()
                 .unwrap_or_default();
