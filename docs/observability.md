@@ -54,12 +54,12 @@ Per-lane fields:
 | `client_fault` | Lifetime 4xx responses attributed to callers (not counted against breaker). |
 | `usable` | `true` if the lane is Closed or HalfOpen in any cell. |
 | `dead` | `true` if permanently dead (restart to clear). An auth or billing hard-down recovers on a probe, so it never sets this. |
-| `dead_reason` | While the lane is hard-down (not `usable`): the reason the upstream's plane stated for the auth or billing fault. Empty otherwise. |
+| `dead_reason` | A served lane with a reported hard-down shows `"upstream hard-down"` while unusable. Lanes outside the serving breaker use the lane store's reason, which is empty by default. |
 | `cooldown_remaining_s` | Worst-case cooldown remaining across all cells (0 if Closed). |
 | `streak` | Current consecutive failure streak (worst across cells). |
 | `budget` | Remaining `max_requests` lifetime budget (`-1` = unlimited). |
 
-`/stats` is the first tool to reach for when diagnosing a degraded pool. Check `cooldown_remaining_s` (non-zero means a cell is Open and the value shows when it will try to recover), `streak` (growing streak suggests repeated probe failures), `dead` (a permanently dead lane, cleared by a restart) and `dead_reason` (an auth or billing hard-down: fix the credential or fund the account, and the next successful probe recovers it).
+`/stats` is the first tool to reach for when diagnosing a degraded pool. Check `cooldown_remaining_s` (non-zero means a cell is Open and the value shows when it will try to recover), `streak` (growing streak suggests repeated probe failures), `dead` (a permanently dead lane, cleared by a restart) and `dead_reason` (`"upstream hard-down"` for a served lane). Check the operator diagnostics to determine whether to fix the provider credential or fund the account. The next successful probe recovers the lane.
 
 ## /metrics
 
@@ -152,6 +152,7 @@ deliberate, and it is the signal an operator most often has nothing else to see.
 | `busbar_plane_channel_unattributed_total` | counter | none | Plane channel messages the host dropped because no ask was open and the plane stated no fallback to write them to. |
 | `busbar_plane_channel_slot_full_total` | counter | none | Plane channel messages the host dropped because the receiving slot's queue was full. |
 | `busbar_line_break_refused_total` | counter | none | Messages the host refused before writing them because a line break inside would make them more than one framed message: a plane's channel message holding a `\n` or `\r` on a newline-delimited channel or a `\r` on an SSE channel (nothing of it is sent, and the plane session that wrote it gets `P_ERROR` on that channel's exchange), or a line of busbar's own standard output holding one (that line is not written). Each also logs a WARN. Any non-zero value means a plane is writing unescaped line breaks. |
+| `busbar_listener_cap_refusals_total` | counter | none | Connections a listener (`listen`, `admin_listen`, or a plugin's inbound bind) accepted past its connection cap and closed without a byte. The cap is the bind's `max_conns` when its settings state one, else half of what the process open-files limit (`ulimit -n` / `LimitNOFILE`) leaves at boot, shared by all of a bind's per-core listeners. Each refusal also logs a WARN (at most one per accept backoff window). A non-zero rate means the node is at its connection cap: raise the open-files limit or `max_conns`. |
 | `busbar_plugin_text_cut_total` | counter | `plugin`, `field` | Over-cap values received in plugin and hook replies (counted at parse, including values in metrics later refused). The value kept is the first `cap` sanitised characters. `field` is one of `reject_message`, `metric_help`, `metric_label`, `metric_unit`, `metric_label_value`, `diag_message`, `diag_field`; `plugin` is the configured hook instance name for a reject or a hook status read (an admin hook-status `GET` or a `/metrics/hooks` refresh, each of which counts again) and the plugin module name for a reported metric or diagnostic. The first cut per plugin and field logs BUSBAR-6013 once; later ones only count. |
 | `busbar_plugin_inspect_cap_refusals_total` | counter | none | Plugin inspections (`POST /plugins/inspect`, `GET /plugins/{file}/schema`) refused with 503 because this process already opened its cap of 32 distinct images (or 4 GiB of them) for inspection. Each is also an audit row `plugin.inspect` (`refused`, reason `inspect-cap`), and a WARN `plugin.inspect.cap_reached` logs at most once an hour. The cap never evicts; a restart clears it. |
 | `busbar_plugin_inspect_slot_held_seconds` | gauge | none | How long the one plugin inspection slot has been held, in seconds (0 when free), as of the last inspection request. Past 10 s the inspected image's initializer or describe has not returned: every uncached inspection answers 503 and a WARN `plugin.inspect.slot_held` logs once a minute until it returns or busbar restarts. |
@@ -220,6 +221,7 @@ operator-chosen and not listed.
 | `busbar_lane_request_duration_seconds` | histogram | `pool`, `target`, `model`, `instance` | seconds | Request duration in seconds by lane, labelled pool, target, model and instance |
 | `busbar_lane_state` | gauge | `pool`, `lane` | count | Per-(pool,lane) circuit-breaker health: 0=healthy, 1=half-open, 2=tripped (scrape-time) |
 | `busbar_line_break_refused_total` | counter | none | none | Messages refused before they were written because a line break inside would make them more than one framed message |
+| `busbar_listener_cap_refusals_total` | counter | none | none | Connections a listener accepted past its connection cap and closed unanswered |
 | `busbar_login_attempts_total` | counter | `method`, `outcome` | none | Credential submissions, by login method and outcome |
 | `busbar_login_throttled_total` | counter | `method`, `limiter` | none | Throttled credential submissions, by login method and limiter |
 | `busbar_member_set_queued` | gauge | `pool` | count | Per-pool requests currently parked in the on_exhausted queue bounded wait (scrape-time) |

@@ -558,6 +558,7 @@ fn unit(revision: u64) -> UnitCheckpoint {
         provider: Some("race".into()),
         era_at: 42,
         era_entry: None,
+        budget_by_arrival_day: true,
         units: BTreeMap::from([(
             "work".into(),
             Count::parse(if terminal { "0.25" } else { "0.125" }).unwrap(),

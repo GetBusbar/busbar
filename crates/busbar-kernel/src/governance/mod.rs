@@ -8,7 +8,35 @@ use foldhash::{HashMap, HashMapExt};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
 
-type RawFeeEras = busbar_kernel_ledger::usage::FeeEras<RawRateEra>;
+/// The serving card and the UTC day in which the underlying unit arrived.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct BudgetEra {
+    pub(crate) raw: RawRateEra,
+    pub(crate) day: Option<u64>,
+}
+
+impl BudgetEra {
+    pub(crate) fn at(raw: RawRateEra, arrival_secs: u64) -> Self {
+        Self {
+            raw,
+            day: Some(metering_bucket(arrival_secs)),
+        }
+    }
+}
+
+impl From<RawRateEra> for BudgetEra {
+    fn from(raw: RawRateEra) -> Self {
+        Self { raw, day: None }
+    }
+}
+
+impl From<u64> for BudgetEra {
+    fn from(start: u64) -> Self {
+        RawRateEra::legacy(start).into()
+    }
+}
+
+type RawFeeEras = busbar_kernel_ledger::usage::FeeEras<BudgetEra>;
 
 pub mod current_credential;
 pub mod drain;
@@ -90,6 +118,8 @@ pub(crate) struct LaneCell {
     /// Only legacy zero is undated; a known opening entry remains distinct. One cell per
     /// (lane, era), including distinct entries that share a start.
     pub(crate) era: RawRateEra,
+    /// UTC day start in seconds, when the writer recorded it.
+    pub(crate) day: Option<u64>,
     /// (1.6.0 M1b) The name-keyed CURRENT unit counters — the reserved four
     /// (`input`/`output`/`cache_read`/`cache_write`) are ordinary keys beside any open unit, the
     /// sole representation now that `TierTokens` is dissolved. Sparse (a zero unit is absent).
@@ -97,7 +127,7 @@ pub(crate) struct LaneCell {
     /// The last durably-ACKNOWLEDGED (flushed) unit counters — the additive-flush baseline.
     pub(crate) flushed: std::collections::BTreeMap<String, Count>,
     pub(crate) flushed_era: std::collections::BTreeMap<String, Count>,
-    /// Zero-sized and never read: only [`LaneCell::new`] can build one, so only it writes a
+    /// Zero-sized and never read: only the checked constructors can build one or write a
     /// `LaneCell` literal. The leading `_` marks it a marker field, like a `PhantomData`.
     _seal: lane_cell_seal::Seal,
 }
@@ -106,12 +136,12 @@ mod lane_cell_seal {
     use super::Count;
     use std::collections::BTreeMap;
 
-    /// Only `LaneCell::new` can build this, so only it can write a `LaneCell` literal.
+    /// The checked constructors own the `LaneCell` literal.
     #[derive(Clone, Copy)]
     pub(super) struct Seal(());
 
     impl super::LaneCell {
-        /// The only constructor. Refuses the poison shape: an unnamed lane with no count in
+        /// Build a day-unknown row. Refuses the poison shape: an unnamed lane with no count in
         /// `cur`, `flushed` or `flushed_era` (it prices as LaneUnpriced and carries nothing).
         /// A NAMED lane with all-empty maps is allowed (dated-era split on load; correction
         /// baselines). An unnamed lane WITH counts is still built: it must stay visible and fail
@@ -119,6 +149,23 @@ mod lane_cell_seal {
         pub(crate) fn new(
             lane: std::sync::Arc<str>,
             era: super::RawRateEra,
+            cur: BTreeMap<String, Count>,
+            flushed: BTreeMap<String, Count>,
+            flushed_era: BTreeMap<String, Count>,
+        ) -> Option<Self> {
+            Self::in_cohort(model, era.into(), cur, flushed, flushed_era)
+        }
+
+        pub(crate) fn cohort(&self) -> super::BudgetEra {
+            super::BudgetEra {
+                raw: self.era,
+                day: self.day,
+            }
+        }
+
+        pub(crate) fn in_cohort(
+            lane: std::sync::Arc<str>,
+            cohort: super::BudgetEra,
             cur: BTreeMap<String, Count>,
             flushed: BTreeMap<String, Count>,
             flushed_era: BTreeMap<String, Count>,
@@ -131,7 +178,8 @@ mod lane_cell_seal {
             }
             Some(super::LaneCell {
                 lane,
-                era,
+                era: cohort.raw,
+                day: cohort.day,
                 cur,
                 flushed,
                 flushed_era,
@@ -321,91 +369,96 @@ impl BudgetCell {
             .expect("test count accrual");
     }
 
+    #[cfg(test)]
     fn accrue_raw(
         &mut self,
         lane: &str,
         era: RawRateEra,
         units: &std::collections::BTreeMap<String, Count>,
     ) -> Result<(), CountError> {
-        // Every sum is checked against the held counts before any cell changes, so a refused
-        // accrual leaves the cell (and its correction branch) exactly as it was, without copying it.
-        fn check(
-            cell: &BudgetCell,
-            lane: &str,
-            era: RawRateEra,
-            units: &std::collections::BTreeMap<String, Count>,
-        ) -> Result<(), CountError> {
-            let held = cell
-                .lanes
-                .iter()
-                .position(|m| &*m.lane == lane && m.era == era)
-                .map(|i| &cell.lanes[i].cur);
-            for (k, v) in units {
-                if v.is_negative() {
-                    return Err(CountError::Negative);
-                }
-                if !v.is_zero() {
-                    let slot = held.and_then(|cur| cur.get(k)).copied().unwrap_or_default();
-                    slot.checked_add(*v)?;
-                }
-            }
-            Ok(())
-        }
-        fn add(
-            cell: &mut BudgetCell,
-            lane: &str,
-            era: RawRateEra,
-            units: &std::collections::BTreeMap<String, Count>,
-        ) {
-            let at = cell
-                .lanes
-                .iter()
-                .position(|m| &*m.lane == lane && m.era == era);
-            let checked = "sum checked before the cell changed";
-            let Some(i) = at else {
-                // An all-zero accrual leaves the cell alone: a row with no count carries nothing,
-                // and an unnamed one would price as LaneUnpriced for the whole bucket (UPG-H2).
-                let mut cur = std::collections::BTreeMap::new();
-                for (k, v) in units {
-                    if !v.is_zero() {
-                        let first = Count::default().checked_add(*v).expect(checked);
-                        cur.insert(k.clone(), first);
-                    }
-                }
-                if !cur.is_empty() {
-                    cell.lanes.extend(LaneCell::new(
-                        lane.into(),
-                        era,
-                        cur,
-                        Default::default(),
-                        Default::default(),
-                    ));
-                }
-                return;
-            };
-            let cur = &mut cell.lanes[i].cur;
-            for (k, v) in units {
-                if v.is_zero() {
-                    continue;
-                }
-                match cur.get_mut(k) {
-                    Some(slot) => *slot = slot.checked_add(*v).expect(checked),
-                    None => {
-                        let first = Count::default().checked_add(*v).expect(checked);
-                        cur.insert(k.clone(), first);
-                    }
-                }
-            }
-        }
-        check(self, lane, era, units)?;
+        self.accrue_cohort(model, era.into(), units)
+    }
+
+    fn accrue_cohort(
+        &mut self,
+        model: &str,
+        era: BudgetEra,
+        units: &std::collections::BTreeMap<String, Count>,
+    ) -> Result<(), CountError> {
+        self.check_accrual(model, units)?;
         if let Some(branch) = self.correction.as_deref() {
-            check(&branch.accepted, lane, era, units)?;
+            branch.accepted.check_accrual(model, units)?;
         }
-        add(self, lane, era, units);
-        if let Some(branch) = self.correction.as_deref_mut() {
-            add(&mut branch.accepted, lane, era, units);
+        self.mutate(|cell| cell.add_checked_cohort(model, era, units));
+        Ok(())
+    }
+
+    fn check_accrual(
+        &self,
+        model: &str,
+        units: &std::collections::BTreeMap<String, Count>,
+    ) -> Result<(), CountError> {
+        for (k, v) in units {
+            if v.is_negative() {
+                return Err(CountError::Negative);
+            }
+            if !v.is_zero() {
+                // The durable plain row sums every day and era for this lane and class.
+                self.lanes
+                    .iter()
+                    .filter(|m| &*m.lane == model)
+                    .filter_map(|m| m.cur.get(k))
+                    .try_fold(*v, |total, n| total.checked_add(*n))?;
+            }
         }
         Ok(())
+    }
+
+    fn add_checked_cohort(
+        &mut self,
+        model: &str,
+        era: BudgetEra,
+        units: &std::collections::BTreeMap<String, Count>,
+    ) {
+        let at = self
+            .lanes
+            .iter()
+            .position(|m| &*m.lane == model && m.cohort() == era);
+        let checked = "sum checked before the cell changed";
+        let Some(i) = at else {
+            // An all-zero accrual leaves the cell alone: a row with no count carries nothing,
+            // and an unnamed one would price as LaneUnpriced for the whole bucket (UPG-H2).
+            let mut cur = std::collections::BTreeMap::new();
+            for (k, v) in units {
+                if !v.is_zero() {
+                    let first = Count::default().checked_add(*v).expect(checked);
+                    cur.insert(k.clone(), first);
+                }
+            }
+            if !cur.is_empty() {
+                self.lanes.extend(LaneCell::in_cohort(
+                    model.into(),
+                    era,
+                    cur,
+                    Default::default(),
+                    Default::default(),
+                ));
+            }
+            return;
+        };
+        let cur = &mut self.lanes[i].cur;
+        for (k, v) in units {
+            if v.is_zero() {
+                continue;
+            }
+            match cur.get_mut(k) {
+                Some(slot) => *slot = slot.checked_add(*v).expect(checked),
+                None => {
+                    let first = Count::default().checked_add(*v).expect(checked);
+                    cur.insert(k.clone(), first);
+                }
+            }
+        }
     }
 
     fn spend(
@@ -413,13 +466,20 @@ impl BudgetCell {
         cost: &crate::cost::CostBasis,
         include_fee: bool,
     ) -> Result<busbar_kernel_ledger::cost::Money, busbar_kernel_ledger::cost::MoneyError> {
-        use busbar_kernel_ledger::usage::{price_dated_counts_raw, DatedHistory};
+        use busbar_kernel_ledger::usage::{price_dated_cohorts_raw, DatedHistory};
         let history = crate::rate_apply::dated_history();
         let dated = history.as_deref().map(DatedHistory::of);
-        let fees = (self.fee_eras.split(self.billable_requests)).filter(|_| include_fee);
-        let rows = self.lanes.iter().map(|m| (&*m.lane, m.era, &m.cur));
+        let fees = self
+            .fee_eras
+            .split(self.billable_requests)
+            .filter(|_| include_fee)
+            .map(|(cohort, n)| (cohort.raw, cohort.day, n));
+        let rows = self
+            .lanes
+            .iter()
+            .map(|m| (&*m.lane, m.era, m.day, &m.cur));
         let start_ms = self.window_start.saturating_mul(1_000);
-        price_dated_counts_raw(rows, fees, start_ms, cost.rate_card(), dated)
+        price_dated_cohorts_raw(rows, fees, start_ms, cost.rate_card(), dated)
     }
 
     /// The periodic shard sweep's lane prune, on one cell (the sweep itself is off-path).
@@ -432,7 +492,8 @@ impl BudgetCell {
     fn advance_model_baselines(&mut self, acked: &[LaneCell], dated: bool) {
         self.mutate(|cell| {
             for s in acked {
-                let at = (cell.lanes.iter()).position(|m| m.lane == s.lane && m.era == s.era);
+                let at = (cell.lanes.iter())
+                    .position(|m| m.lane == s.lane && m.cohort() == s.cohort());
                 match at {
                     Some(i) => {
                         if dated {
@@ -447,9 +508,9 @@ impl BudgetCell {
                         } else {
                             (s.cur.clone(), Default::default())
                         };
-                        cell.lanes.extend(LaneCell::new(
+                        cell.lanes.extend(LaneCell::in_cohort(
                             s.lane.clone(),
-                            s.era,
+                            s.cohort(),
                             std::collections::BTreeMap::new(),
                             flushed,
                             flushed_era,
@@ -532,8 +593,55 @@ pub(crate) fn parse_era_tag(tag: &str) -> RecordStoreResult<Option<RawRateEra>> 
     Ok(tag.parse::<u64>().ok().map(RawRateEra::legacy))
 }
 
-pub(crate) fn era_lane(era: RawRateEra, lane: &str) -> String {
-    era_text(format_args!("{}{ERA_LANE_SEP}{lane}", EraTag(era)))
+#[cfg(test)]
+pub(crate) fn era_lane(era: RawRateEra, model: &str) -> String {
+    era_text(format_args!("{}{ERA_LANE_SEP}{model}", EraTag(era)))
+}
+
+/// Format 2 writes one disjoint contribution per recorded day and original card.
+const BUDGET_DAY_PREFIX: &str = "busbar.budget-day.v1:";
+
+struct CohortTag(BudgetEra);
+
+impl std::fmt::Display for CohortTag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(day) = self.0.day {
+            write!(f, "{BUDGET_DAY_PREFIX}{day}:")?;
+        }
+        EraTag(self.0.raw).fmt(f)
+    }
+}
+
+pub(crate) fn cohort_tag(cohort: BudgetEra) -> String {
+    era_text(CohortTag(cohort))
+}
+
+pub(crate) fn cohort_model(cohort: BudgetEra, model: &str) -> String {
+    era_text(format_args!("{}{ERA_LANE_SEP}{model}", CohortTag(cohort)))
+}
+
+pub(crate) fn parse_cohort_tag(tag: &str) -> RecordStoreResult<Option<BudgetEra>> {
+    let Some(rest) = tag.strip_prefix(BUDGET_DAY_PREFIX) else {
+        return parse_era_tag(tag).map(|era| era.map(BudgetEra::from));
+    };
+    let invalid = || RecordStoreError("malformed UTC-day budget provenance".into());
+    let (day_text, raw_text) = rest.split_once(':').ok_or_else(invalid)?;
+    let day = day_text.parse::<u64>().map_err(|_| invalid())?;
+    if day != metering_bucket(day)
+        || day_text.is_empty()
+        || !day_text.bytes().all(|c| c.is_ascii_digit())
+        || (day_text.len() > 1 && day_text.starts_with('0'))
+    {
+        return Err(invalid());
+    }
+    let raw = parse_era_tag(raw_text)?.ok_or_else(invalid)?;
+    if raw_text != era_tag(raw) {
+        return Err(invalid());
+    }
+    Ok(Some(BudgetEra {
+        raw,
+        day: Some(day),
+    }))
 }
 
 #[cfg(test)]
@@ -719,7 +827,7 @@ pub enum LimitBlocked {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FeeCharge {
     lane: Option<String>,
-    era: RawRateEra,
+    era: BudgetEra,
     /// Each bucket by the budget map's own key (shared, never copied) and the window it landed on.
     cells: Vec<(Text, u64)>,
     chain: Option<crate::cost::ChainPlan>,
@@ -732,7 +840,7 @@ impl FeeCharge {
     }
 
     pub fn raw_era(&self) -> RawRateEra {
-        self.era
+        self.era.raw
     }
 
     /// The key's budget chain the admission charged through, resolved once and carried to the

@@ -212,15 +212,7 @@ impl Settings {
             .expect("settings object")
             .values_mut()
         {
-            if let Value::Object(object) = value {
-                if object.len() == 1 {
-                    if let Some(inner) = object.get_mut(fields::LITERAL_KEY) {
-                        let inner = std::mem::take(inner);
-                        wipe(value);
-                        *value = inner;
-                    }
-                }
-            }
+            unwrap_literals(value);
         }
         Ok(held)
     }
@@ -268,24 +260,15 @@ impl Settings {
         sources: &crate::secret_ref::Sugars,
     ) -> RedactedSettings {
         fn safe(key: &str, value: &Value, sources: &crate::secret_ref::Sugars) -> bool {
-            let lower = key.to_ascii_lowercase();
-            if [
-                "token",
-                "secret",
-                "password",
-                "credential",
-                "private_key",
-                "api_key",
-            ]
-            .iter()
-            .any(|word| lower.contains(word))
-            {
+            if crate::settings_public::credential_name(key) {
                 return false;
             }
             match value {
                 Value::Object(map) => {
                     !map.contains_key(crate::secret_fields::LITERAL_KEY)
                         && !(map.contains_key("module") && map.contains_key("settings"))
+                        && !((map.contains_key("module") || map.contains_key("template"))
+                            && crate::secret_fields::is_reference(value))
                         && !map.keys().any(|key| sources.get(key).is_some())
                         && map.iter().all(|(key, value)| safe(key, value, sources))
                 }
@@ -353,34 +336,53 @@ impl Settings {
         observed: &Settings,
         sources: &crate::secret_ref::Sugars,
     ) -> Vec<String> {
+        fn agrees(
+            written: &Value,
+            observed: Option<&Value>,
+            sources: &crate::secret_ref::Sugars,
+        ) -> bool {
+            match written {
+                Value::Object(map) => {
+                    if map.len() == 1 {
+                        if let Some(literal) = map.get(crate::secret_fields::LITERAL_KEY) {
+                            return Some(literal) == observed;
+                        }
+                    }
+                    let reference_shape = map.contains_key("module")
+                        || map.contains_key("template")
+                        || (map.len() == 1 && map.keys().any(|key| sources.get(key).is_some()));
+                    if reference_shape
+                        && crate::secret_ref::context::deserialize::<crate::secret_ref::SecretRef, _>(
+                            Tree(written.clone()),
+                            sources,
+                        )
+                        .is_ok()
+                    {
+                        return true;
+                    }
+                    observed.and_then(Value::as_object).is_some_and(|seen| {
+                        seen.keys().all(|k| map.contains_key(k))
+                            && map.iter().all(|(k, v)| agrees(v, seen.get(k), sources))
+                    })
+                }
+                Value::Array(items) => observed.and_then(Value::as_array).is_some_and(|seen| {
+                    items.len() == seen.len()
+                        && items
+                            .iter()
+                            .zip(seen)
+                            .all(|(v, item)| agrees(v, Some(item), sources))
+                }),
+                _ => Some(written) == observed,
+            }
+        }
         let observed = observed.0 .0.as_object().expect("settings object");
         self.0
              .0
             .as_object()
             .expect("settings object")
             .iter()
-            .filter_map(|(key, written)| {
-                let expected = match written {
-                    Value::Object(object)
-                        if object.len() == 1
-                            && object.contains_key(crate::secret_fields::LITERAL_KEY) =>
-                    {
-                        &object[crate::secret_fields::LITERAL_KEY]
-                    }
-                    value
-                        if value.is_object()
-                            && crate::secret_ref::context::deserialize::<
-                                crate::secret_ref::SecretRef,
-                                _,
-                            >(Tree(value.clone()), sources)
-                            .is_ok() =>
-                    {
-                        return None
-                    }
-                    value => value,
-                };
-                (observed.get(key) != Some(expected)).then(|| key.clone())
-            })
+            .filter(|(key, value)| !agrees(value, observed.get(*key), sources))
+            .map(|(key, _)| key.clone())
             .collect()
     }
 }
@@ -526,6 +528,25 @@ impl Zeroize for ResolvedSettings {
     }
 }
 impl ZeroizeOnDrop for ResolvedSettings {}
+
+// Each escape ends interpretation: its payload is already owner data.
+fn unwrap_literals(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            if object.len() == 1 {
+                if let Some(inner) = object.get_mut(crate::secret_fields::LITERAL_KEY) {
+                    let inner = inner.take();
+                    wipe(value);
+                    *value = inner;
+                    return;
+                }
+            }
+            object.values_mut().for_each(unwrap_literals);
+        }
+        Value::Array(items) => items.iter_mut().for_each(unwrap_literals),
+        _ => {}
+    }
+}
 
 /// Rewrite every admitted source shorthand (`{ <sugar>: … }`) in `tree` to its canonical
 /// `{module, settings}` reference, in place, as settings resolution does before it classifies a
@@ -1362,6 +1383,202 @@ mod tests {
         assert!(!refused.contains("inline-canary"));
         assert!(refused.contains("REFERENCE"));
     }
+
+    #[test]
+    fn resolution_removes_nested_escapes_once_and_preserves_the_authored_bag() {
+        let data = serde_json::json!({"module":"owner-data"});
+        let original = serde_json::json!({
+            "groups": [{"entry": {"literal": data}}, {"literal": {"literal": data}}],
+            "other": {"literal": "ordinary member", "enabled": true}
+        });
+        let settings: Settings = serde_json::from_value(original.clone()).unwrap();
+        let resolved = settings
+            .resolve(
+                &Resolution {
+                    owner: "owner",
+                    secrets: &[],
+                    references: &[],
+                    sources: &Default::default(),
+                },
+                &Resolver,
+                &crate::config_time::ConfigScope::config_time(),
+            )
+            .unwrap();
+        let wire: Value = serde_json::from_slice(&resolved.encode().unwrap().0).unwrap();
+        assert_eq!(
+            wire["groups"],
+            serde_json::json!([{"entry": data}, {"literal": data}])
+        );
+        assert_eq!(wire["other"], original["other"]);
+        assert_eq!(serde_json::to_value(settings.writing()).unwrap(), original);
+    }
+
+    #[test]
+    fn paths_crossing_an_escape_never_resolve_or_lend_its_payload() {
+        let data = serde_json::json!({"module":"escaped-owner"});
+        let settings: Settings = serde_json::from_value(serde_json::json!({
+            "groups": [{"literal": {"token":data}}],
+            "actual": {"module":"actual-owner"}
+        }))
+        .unwrap();
+        let sources = crate::secret_ref::Sugars::default();
+        let references = ["groups.*.token".to_owned()];
+        assert!(settings
+            .reference_modules(&references, &sources)
+            .unwrap()
+            .is_empty());
+        for path in ["groups.0.literal.token", "groups.*.*.token"] {
+            let secrets = [path.to_owned(), "actual".to_owned()];
+            let modules = settings.reference_modules(&secrets, &sources).unwrap();
+            assert_eq!(
+                modules,
+                std::collections::BTreeSet::from(["actual-owner".to_owned()])
+            );
+            let resolver = Recorded::default();
+            let resolved = settings
+                .resolve(
+                    &Resolution {
+                        owner: "owner",
+                        secrets: &secrets,
+                        references: &references,
+                        sources: &sources,
+                    },
+                    &resolver,
+                    &crate::config_time::ConfigScope::config_time(),
+                )
+                .unwrap();
+            assert_eq!(resolver.0.lock().unwrap().len(), 1);
+            let (remaining, slots) = resolved.lend_secrets(&secrets);
+            let slots: Vec<_> = slots.iter().filter(|slot| !slot.0.is_empty()).collect();
+            assert_eq!(slots.len(), 1);
+            assert!(slots[0].0.as_slice() == b"MOVED-NEVER-COPIED");
+            let wire = remaining.encode().unwrap();
+            assert!(wire.0.as_slice() == br#"{"groups":[{"token":{"module":"escaped-owner"}}]}"#);
+        }
+    }
+
+    #[test]
+    fn strict_secret_slots_reject_escaped_data_at_the_delivered_position() {
+        let sources = crate::secret_ref::Sugars::default();
+        let resolver = Recorded::default();
+        let scope = crate::config_time::ConfigScope::config_time();
+        for path in ["groups.0.token", "groups.*.token"] {
+            let secrets = [path.to_owned()];
+            let rules = Resolution {
+                owner: "owner",
+                secrets: &secrets,
+                references: &[],
+                sources: &sources,
+            };
+            for data in [
+                serde_json::json!("inline-canary"),
+                serde_json::json!({"module":"private-canary"}),
+            ] {
+                let settings: Settings = serde_json::from_value(serde_json::json!({
+                    "groups": [{"literal": {"token": data}}]
+                }))
+                .unwrap();
+                let error = settings.resolve(&rules, &resolver, &scope).unwrap_err();
+                assert!(error.contains("settings.groups.0.token") && !error.contains("canary"));
+            }
+            let nullable: Settings = serde_json::from_value(serde_json::json!({
+                "groups": [{"literal": {"token":null}}]
+            }))
+            .unwrap();
+            assert!(nullable.resolve(&rules, &resolver, &scope).is_ok());
+
+            let inline: Settings = serde_json::from_value(serde_json::json!({
+                "groups": [{"literal": {"token":"export-inline"}}]
+            }))
+            .unwrap();
+            let allowed = inline
+                .resolve_with_literals(&rules, &resolver, &scope, true)
+                .unwrap();
+            let (remaining, slots) = allowed.lend_secrets(&secrets);
+            assert_eq!(slots.len(), 1);
+            assert!(slots[0].0.as_slice() == b"export-inline");
+            assert!(!remaining
+                .encode()
+                .unwrap()
+                .0
+                .windows(b"export-inline".len())
+                .any(|bytes| bytes == b"export-inline"));
+        }
+        assert!(resolver.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn generation_snapshot_excludes_module_only_and_template_references() {
+        let settings: Settings = serde_json::from_value(serde_json::json!({
+            "direct": {"module": "lookup"},
+            "group": [{"template": {"text":"private-template", "source":{"module":"lookup","setting":"entry"}}}],
+            "visible": {"module":"owner-data","template":"plain text"}
+        })).unwrap();
+        let public = settings.key_names().into_iter().collect();
+        let view = settings.snapshot_view(
+            &crate::caps::KernelSeal::acquire_for_kernel(),
+            &public,
+            &Default::default(),
+        );
+        assert_eq!(
+            serde_json::to_value(view).unwrap(),
+            serde_json::json!({
+                "visible": {"module":"owner-data","template":"plain text"}
+            })
+        );
+    }
+
+    #[test]
+    fn snapshot_withholds_free_form_maps_with_credential_like_member_names() {
+        let visible = serde_json::json!({"apiVersion":1,"keyName":"local","phrase":"ready"});
+        let settings: Settings = serde_json::from_value(serde_json::json!({
+            "first": {"tlsPassphrase":"private"},
+            "second": [{"apiKey":"private"}],
+            "visible": visible
+        }))
+        .unwrap();
+        let view = settings.snapshot_view(
+            &crate::caps::KernelSeal::acquire_for_kernel(),
+            &settings.key_names().into_iter().collect(),
+            &Default::default(),
+        );
+        assert!(serde_json::to_value(view).unwrap() == serde_json::json!({"visible":visible}));
+    }
+
+    #[test]
+    fn drift_compares_ordinary_siblings_and_literal_payloads_beside_nested_references() {
+        let mut sources = crate::secret_ref::Sugars::default();
+        sources
+            .declare(
+                "owner",
+                &[(sugar_words::REWRITE_SUGAR, "lookup".into(), "entry".into())],
+            )
+            .unwrap();
+        let data = serde_json::json!({"module":"literal-content"});
+        let written: Settings = serde_json::from_value(serde_json::json!({
+            "group": [{"from": {"lookup":"entry"}, "count":2}],
+            "data": {"nested": {"literal":data}}
+        }))
+        .unwrap();
+        let echo = serde_json::json!({
+            "group": [{"from": "resolved-value", "count":2}],
+            "data": {"nested":data}
+        });
+        let observed = |value| serde_json::from_value::<Settings>(value).unwrap();
+        assert!(written
+            .drift_keys(&observed(echo.clone()), &sources)
+            .is_empty());
+        let mut changed = echo.clone();
+        changed["group"][0]["count"] = 3.into();
+        assert_eq!(written.drift_keys(&observed(changed), &sources), ["group"]);
+        let mut changed = echo.clone();
+        changed["data"]["nested"]["module"] = "different".into();
+        assert_eq!(written.drift_keys(&observed(changed), &sources), ["data"]);
+        let mut changed = echo;
+        changed["group"] = serde_json::json!([]);
+        assert_eq!(written.drift_keys(&observed(changed), &sources), ["group"]);
+    }
+
     /// A resolver whose config-time text comes from an allocation it records: where the value it
     /// handed out lives.
     #[derive(Default)]

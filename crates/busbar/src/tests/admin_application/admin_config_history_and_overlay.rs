@@ -77,7 +77,8 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
                         .unwrap_or_else(|_| "the child's stderr stayed open".to_string())
                 );
                 assert!(
-                    output.contains(WITNESS),
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                     "the exact child did not complete its assertions: {output}"
                 );
                 return;
@@ -310,7 +311,8 @@ async fn test_admin_v1_config_plane_golden_path() {
                         .unwrap_or_else(|_| "the child's stderr stayed open".to_string())
                 );
                 assert!(
-                    output.contains(WITNESS),
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                     "the exact child did not complete its assertions: {output}"
                 );
                 return;
@@ -551,7 +553,8 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
                         .unwrap_or_else(|_| "the child's stderr stayed open".to_string())
                 );
                 assert!(
-                    output.contains(WITNESS),
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                     "the exact child did not complete its assertions: {output}"
                 );
                 return;

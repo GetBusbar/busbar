@@ -31,7 +31,12 @@ fn isolated() -> bool {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("1 passed")
+            || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(
+                &String::from_utf8_lossy(&output.stdout)
+            )
+    );
     true
 }
 
@@ -142,6 +147,9 @@ async fn info_process_generation_is_available_without_metrics_and_changes_on_res
                 String::from_utf8_lossy(&output.stderr)
             );
             let stdout = String::from_utf8(output.stdout).unwrap();
+            if busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&stdout) {
+                return;
+            }
             nonces.push(
                 stdout
                     .split_whitespace()

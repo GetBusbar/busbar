@@ -1918,6 +1918,84 @@ mod walked_breaker {
         }
     }
 
+    #[tokio::test]
+    async fn a_proxy_fault_releases_the_walks_probe_without_a_verdict() {
+        let t = super::token();
+        let (clock, manual, walk_secs) = walk_clock();
+        let breaker = Walked::new();
+        let proxy = ProbeEgress::proxy_fault();
+        let egress = walked(&proxy, fixed(&breaker), clock);
+        assert!(breaker.observe(POOL, DEST, Outcome::HardDown, walk_secs, &t));
+        let advance = breaker.unit.hard_down_cooldown_secs() + 1;
+        manual.advance(std::time::Duration::from_secs(advance));
+
+        let far = egress.unit(route());
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        let cell = breaker.unit.cell(POOL, DEST);
+        assert!(cell.probe_in_flight());
+        assert!(far.send(&t, request()).await);
+        assert!(far.next(&t).await.expect("proxy failure piece").fail_over);
+        assert_eq!(
+            far.failure(&t),
+            Some(busbar_kernel_egress::ports::net::PROXY)
+        );
+        assert_eq!(breaker.nows("observe"), vec![walk_secs]);
+        assert!(breaker.nows("probed").is_empty());
+        assert_eq!(breaker.nows("release_probe"), vec![walk_secs + advance]);
+        assert!(!cell.probe_in_flight());
+
+        let next = egress.unit(route());
+        assert!(matches!(next.member(&t, 1).await, Pick::Member { .. }));
+        assert!(cell.probe_in_flight());
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_answer_refunds_under_the_published_lower_cap() {
+        use crate::config::transaction::{config_transaction, Outcome as ConfigOutcome, TxnError};
+        use crate::state::AppHandle;
+
+        let t = super::token();
+        let breaker = Walked::new();
+        breaker.unit.set_budget(DEST, 4);
+        let ledger = breaker.unit.budget(DEST).unwrap();
+        let served = ProbeEgress::answering(200);
+        let egress = walked(&served, fixed(&breaker), walk_clock().0);
+        let far = egress.unit(route());
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        assert!(far.send(&t, request()).await);
+        assert!(far.next(&t).await.is_some());
+        assert_eq!(
+            ledger.remaining(),
+            Some(3),
+            "the answer's head spent one unit"
+        );
+
+        let handle = Arc::new(AppHandle::new(crate::inbound::native::tests::app()));
+        let staged = Arc::clone(&ledger);
+        config_transaction(&handle, |txn| {
+            let prior = Arc::clone(txn.app());
+            Ok::<_, TxnError>(ConfigOutcome::asynchronous(async move {
+                let mut next = (*prior).clone();
+                next.publication_generation = crate::config::generation::reserve(Some(&prior))
+                    .await
+                    .map_err(TxnError::Validation)?;
+                next.stage_request_budgets(Arc::new(move || staged.cap_remaining(1)))
+                    .map_err(TxnError::Validation)?;
+                Ok(ConfigOutcome::commit(Arc::new(next), || Ok(()), ()))
+            }))
+        })
+        .await
+        .expect("the lower cap is published");
+        assert_eq!(ledger.remaining(), Some(1));
+
+        drop(far);
+        assert_eq!(
+            ledger.remaining(),
+            Some(1),
+            "the unfinished answer's refund"
+        );
+    }
+
     /// v1.5.5 `budget_refunds_and_probe_releases_keep_their_originating_unit` (cut-root/TESTS.tsv:484): a
     /// unit's walk keeps the breaker of the generation it started under. A request-count budget unit
     /// spent under the first generation and refunded after an apply returns to the first generation; a

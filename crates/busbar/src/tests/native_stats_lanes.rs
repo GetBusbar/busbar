@@ -38,14 +38,14 @@ fn refusing_upstream() -> String {
 }
 
 /// One served chat call whose upstream refuses the credential puts the lane hard-down on the
-/// breaker serving records into, and `/stats` (the operator's view, no key restriction) states
-/// that lane unusable, its breaker open, with the reason the plane's reading of the refusal gave
-/// in `dead_reason`. A hard-down recovers on a probe, so it never sets the permanent `dead` latch
+/// breaker serving records into. A pool-scoped caller sees that lane unusable with an open
+/// breaker and the host's hard-down label in `/stats`. The plane's own reason stays in the
+/// breaker. A hard-down recovers on a probe, so it never sets the permanent `dead` latch
 /// (docs/circuit-breaker.md "Hard-down vs transient", docs/observability.md `/stats`).
 // A multi-thread runtime, as `main` boots on: the serving fixture's `{file:}` signing key is
 // resolved by a synchronous reader that hands the resolve to the boot's runtime and waits.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stats_states_the_hard_down_reason_of_a_lane_its_upstream_refused_without_the_dead_latch() {
+async fn stats_reports_hard_down_with_a_public_label_and_no_dead_latch() {
     let _ = tracing_subscriber::fmt().with_test_writer().try_init();
     let url = refusing_upstream();
     let card = RateCard {
@@ -57,7 +57,8 @@ async fn stats_states_the_hard_down_reason_of_a_lane_its_upstream_refused_withou
         let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
         let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
 
-        let chat = reqwest::Client::new()
+        let client = reqwest::Client::new();
+        let chat = client
             .post(format!("http://{addr}/v1/chat/completions"))
             .bearer_auth(&bearer)
             .json(&busbar_contract::json::json!({
@@ -75,17 +76,36 @@ async fn stats_states_the_hard_down_reason_of_a_lane_its_upstream_refused_withou
         );
         retired(&fixture.node).await;
 
-        let stats = busbar_kernel::endpoints::stats(
-            busbar_kernel::state::CurrentApp(fixture.app.load()),
-            axum::Extension(busbar_kernel::governance::GovCtx::default()),
-        )
-        .await;
-        assert_eq!(stats.status().as_u16(), 200, "/stats answers");
-        let stats = axum::body::to_bytes(stats.into_body(), usize::MAX)
+        let mut operator_reason = None;
+        for upstream in fixture
+            .app
+            .load()
+            .port_seats
+            .iter()
+            .filter_map(|seat| seat.upstream.as_ref())
+        {
+            upstream.lane_breakers(busbar_kernel::store::now(), &mut |lane| {
+                if lane.model == MODEL && lane.pool == SERVING_POOL {
+                    operator_reason = lane.reason;
+                }
+            });
+        }
+        let operator_reason = operator_reason.expect("the breaker keeps the plane's reason");
+
+        let stats = client
+            .get(format!("http://{addr}/stats"))
+            .bearer_auth(&bearer)
+            .send()
             .await
-            .expect("the /stats body reads");
-        let stats =
-            busbar_contract::json::parse_value(&stats[..]).expect("/stats is a JSON document");
+            .expect("the native listener answers /stats");
+        assert_eq!(stats.status().as_u16(), 200, "/stats answers");
+        let stats = stats.text().await.expect("the /stats body reads");
+        assert!(
+            !stats.contains(operator_reason.as_str()),
+            "/stats keeps the plane's diagnostic private"
+        );
+        let stats = busbar_contract::json::parse_value(stats.as_bytes())
+            .expect("/stats is a JSON document");
         let lane = stats["lanes"]
             .as_array()
             .expect("/stats states its lanes")
@@ -98,11 +118,10 @@ async fn stats_states_the_hard_down_reason_of_a_lane_its_upstream_refused_withou
             Some(false),
             "a hard-down recovers on a probe, so it never sets the permanent dead latch: {lane}"
         );
-        assert!(
-            lane["dead_reason"]
-                .as_str()
-                .is_some_and(|why| !why.is_empty()),
-            "the hard-down lane states why: {lane}"
+        assert_eq!(
+            lane["dead_reason"].as_str(),
+            Some("upstream hard-down"),
+            "the hard-down lane uses the host's label: {lane}"
         );
         assert_eq!(
             lane["usable"].as_bool(),

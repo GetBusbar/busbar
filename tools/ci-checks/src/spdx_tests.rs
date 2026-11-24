@@ -6,6 +6,9 @@
 use super::repo_root;
 use super::spdx::{header_finding, in_scope, spdx_headers};
 
+#[path = "../../../crates/busbar-kernel/tests/arch/git_history.rs"]
+mod git_history;
+
 #[test]
 fn a_header_in_the_first_lines_passes() {
     let rust =
@@ -64,6 +67,9 @@ fn scope_is_rust_and_the_migration_corpus() {
 
 #[test]
 fn the_real_tree_is_clean() {
+    if !git_history::present(&repo_root(), "the tracked-file SPDX scan") {
+        return;
+    }
     let findings = spdx_headers(&repo_root()).expect("git checkout");
     assert!(findings.is_empty(), "{findings:#?}");
 }

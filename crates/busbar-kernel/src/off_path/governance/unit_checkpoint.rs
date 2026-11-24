@@ -456,7 +456,7 @@ fn same_checkpoint_cell(a: Option<&BudgetCell>, b: Option<&BudgetCell>) -> bool 
                 && a.lanes.len() == b.lanes.len()
                 && a.lanes.iter().zip(&b.lanes).all(|(a, b)| {
                     a.lane == b.lane
-                        && a.era == b.era
+                        && a.cohort() == b.cohort()
                         && a.cur == b.cur
                         && a.flushed == b.flushed
                         && a.flushed_era == b.flushed_era

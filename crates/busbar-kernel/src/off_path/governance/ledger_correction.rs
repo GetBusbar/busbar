@@ -18,12 +18,12 @@ use crate::governance::recovery::{
 };
 use crate::governance::state::durable_cell;
 use crate::governance::state::ledger_adjust::{
-    adjustment_slot, check_epoch, metered_count, moved, nonzero, on_lane, segment_at,
+    adjustment_slot, check_epoch, correction_segments, metered_count, moved, nonzero, on_lane,
     AdjustRefused, Adjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
 };
 use crate::governance::{
-    budget_window, era_bucket, era_lane, era_tag, BudgetCell, CorrectionBranch, GovState, LaneCell,
-    MeteringRow, RecordStoreError, RecordStoreResult, ERA_FEE_UNIT,
+    budget_window, cohort_model, cohort_tag, era_bucket, BudgetCell, BudgetEra, CorrectionBranch,
+    GovState, LaneCell, MeteringRow, RecordStoreError, RecordStoreResult, ERA_FEE_UNIT,
 };
 use crate::off_path::governance::ledger as ledger_off_path;
 use busbar_contract::count::{Count, COUNT_SCALE};
@@ -1689,49 +1689,65 @@ impl GovState {
                         dated_after.clone(),
                         *window
                     ));
-                    let segment = if metered_era.entry_id.is_some() {
-                        target
-                            .lanes
-                            .iter()
-                            .position(|cell| &*cell.lane == lane && cell.era == metered_era)
-                    } else {
-                        segment_at(&target.lanes, lane, adj.rate_card_epoch_ms)
-                    };
-                    if segment.is_none() {
-                        // The first downward class, in class order, has nowhere to land.
-                        if let Some((class, _)) =
-                            nonzero(adj.delta).find(|(_, count)| *count < Count::ZERO)
-                        {
+                    let (dated_segment, historical) = correction_segments(
+                        &target.lanes,
+                        adj.lane,
+                        metered_era,
+                        adj.rate_card_epoch_ms,
+                        day,
+                    );
+                    for (class, change) in nonzero(adj.delta) {
+                        if change.is_negative() && dated_segment.is_none() && historical.is_none() {
                             return Ok(Err(ledger_cold::ledger_correction_unplaced(
                                 bucket, *window, class,
                             )));
                         }
-                    }
-                    let era = segment.map_or(metered_era, |index| target.lanes[index].era);
-                    for (class, change) in nonzero(adj.delta) {
-                        let held = segment.map_or(Count::ZERO, |index| {
-                            target.lanes[index]
-                                .cur
-                                .get(class)
+                        let held = |segment: Option<&LaneCell>| {
+                            segment
+                                .and_then(|model| model.cur.get(class))
                                 .copied()
                                 .unwrap_or_default()
-                        });
-                        if moved(held, change).is_none() {
+                        };
+                        let dated_count = held(dated_segment);
+                        let capacity = prepare!(dated_count.checked_add(held(historical)));
+                        if moved(capacity, change).is_none() {
                             return Ok(Err(AdjustRefused::Exceeds {
                                 bucket: bucket.clone(),
                                 class: class.into(),
-                                count: held,
+                                count: capacity,
                                 delta: change,
                             }));
                         }
-                        prepare!(move_unit(&mut plain_after, lane, class, change.micros(),));
-                        if era != RawRateEra::legacy(0) {
+                        prepare!(move_unit(
+                            &mut plain_after,
+                            adj.lane,
+                            class,
+                            change.micros()
+                        ));
+                        // A debit consumes the named day's class first. Its remainder retains
+                        // the historical placement rule and debits the original undated row.
+                        // Increments (including a refill after zero) carry the proven epoch day.
+                        let dated_change = change.micros().max(-dated_count.micros());
+                        let cohort = BudgetEra::at(metered_era, day);
+                        if dated_change != 0 {
                             prepare!(move_unit(
                                 &mut dated_after,
-                                &era_lane(era, lane),
+                                &cohort_model(cohort, adj.lane),
                                 class,
-                                change.micros(),
+                                dated_change
                             ));
+                        }
+                        let remainder = change.micros() - dated_change;
+                        if remainder != 0 {
+                            let cohort = historical.expect("historical balance checked").cohort();
+                            if cohort != BudgetEra::from(0) {
+                                prepare!(move_unit(
+                                    &mut dated_after,
+                                    &cohort_model(cohort, adj.lane),
+                                    class,
+                                    remainder
+                                ));
+                            }
                         }
                     }
                     let mut accepted = if before.window_start == *window {
@@ -1998,13 +2014,13 @@ fn capture_target(
                 exact(move_unit(&mut combined, &lane.lane, unit, *change))?;
             }
         }
-        for lane in &local.lanes {
-            if lane.era != RawRateEra::legacy(0) {
+        for model in &local.lanes {
+            if model.cohort() != BudgetEra::from(0) {
                 exact(add_units_difference(
                     &mut combined_dated,
-                    &era_lane(lane.era, &lane.lane),
-                    &lane.cur,
-                    &lane.flushed_era,
+                    &cohort_model(model.cohort(), &model.lane),
+                    &model.cur,
+                    &model.flushed_era,
                 ))?;
             }
         }
@@ -2013,7 +2029,7 @@ fn capture_target(
             let difference = i128::from(fee_count(fees, era)) - i128::from(fee_count(flushed, era));
             exact(move_unit(
                 &mut combined_dated,
-                &era_tag(era),
+                &cohort_tag(era),
                 ERA_FEE_UNIT,
                 difference * 1_000_000,
             ))?;
@@ -2028,7 +2044,7 @@ fn capture_target(
             let base = baseline
                 .lanes
                 .iter()
-                .find(|base| base.lane == lane.lane && base.era == lane.era);
+                .find(|base| base.lane == model.lane && base.cohort() == model.cohort());
             match base {
                 Some(base) => lane.flushed.clone_from(&base.cur),
                 None => lane.flushed.clear(),
@@ -2040,13 +2056,14 @@ fn capture_target(
             if !before
                 .lanes
                 .iter()
-                .any(|lane| lane.lane == base.lane && lane.era == base.era)
+                .any(|model| model.lane == base.lane && model.cohort() == base.cohort())
             {
                 let (flushed, flushed_era) =
                     ledger_off_path::ledger_correction_baselines(&base.cur);
-                before.lanes.extend(LaneCell::new(
+                let cohort = base.cohort();
+                before.lanes.extend(LaneCell::in_cohort(
                     base.lane,
-                    base.era,
+                    cohort,
                     BTreeMap::new(),
                     flushed,
                     flushed_era,
@@ -2076,14 +2093,14 @@ fn checked_move(count: u64, change: i128) -> Result<u64, &'static str> {
 }
 
 /// The eras a fee split names, as recorded.
-fn eras_of(split: &[(RawRateEra, u64)]) -> impl Iterator<Item = RawRateEra> + Clone + '_ {
+fn eras_of(split: &[(BudgetEra, u64)]) -> impl Iterator<Item = BudgetEra> + Clone + '_ {
     split.iter().map(|(era, _)| *era)
 }
 
 /// The count a fee split holds for `era`, zero when it names no such era. A split names a few
 /// eras in the order each was first charged, so it is read where it lies; were an era ever named
 /// twice its later count stands, as it did when the split was folded into a map.
-fn fee_count(split: &[(RawRateEra, u64)], era: RawRateEra) -> u64 {
+fn fee_count(split: &[(BudgetEra, u64)], era: BudgetEra) -> u64 {
     split
         .iter()
         .rev()
@@ -2092,7 +2109,7 @@ fn fee_count(split: &[(RawRateEra, u64)], era: RawRateEra) -> u64 {
 }
 
 /// The requests a fee split's eras hold in all, each era counted once.
-fn fee_total(split: &[(RawRateEra, u64)]) -> i128 {
+fn fee_total(split: &[(BudgetEra, u64)]) -> i128 {
     eras_ascending(eras_of(split), std::iter::empty())
         .map(|era| i128::from(fee_count(split, era)))
         .sum()
@@ -2100,12 +2117,12 @@ fn fee_total(split: &[(RawRateEra, u64)]) -> i128 {
 
 /// Every era `a` or `b` names, ascending and each once. Both name a few eras in no order, so the
 /// next era is the least one after the last given: neither is sorted and neither is copied.
-fn eras_ascending<A, B>(a: A, b: B) -> impl Iterator<Item = RawRateEra>
+fn eras_ascending<A, B>(a: A, b: B) -> impl Iterator<Item = BudgetEra>
 where
-    A: Iterator<Item = RawRateEra> + Clone,
-    B: Iterator<Item = RawRateEra> + Clone,
+    A: Iterator<Item = BudgetEra> + Clone,
+    B: Iterator<Item = BudgetEra> + Clone,
 {
-    let mut last: Option<RawRateEra> = None;
+    let mut last: Option<BudgetEra> = None;
     std::iter::from_fn(move || {
         let next = a
             .clone()

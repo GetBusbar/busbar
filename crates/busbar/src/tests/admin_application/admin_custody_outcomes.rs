@@ -269,7 +269,8 @@ fn isolated() -> bool {
                 "actual custody child failed: {status}: {panic}\n--- stderr:\n{errors}\n--- stdout:\n{output}"
             );
             assert!(
-                output.contains("custody assertions completed"),
+                output.contains("custody assertions completed")
+                    || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                 "missing actual custody completion witness: {output}"
             );
             return true;

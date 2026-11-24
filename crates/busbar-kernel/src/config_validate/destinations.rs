@@ -4,7 +4,7 @@
 //! Pure declaration-owned location and host-owned provider destination policy.
 
 use crate::diagnostics::coded;
-use busbar_contract::net::{host_is_private_or_loopback, target_host, url_authority};
+use busbar_contract::net::{host_is_private_or_loopback, target_host, with_url_authority};
 
 use super::{ssrf_blocked_host, MetadataPosture};
 use crate::config::RootCfg;
@@ -100,9 +100,14 @@ pub fn validate_provider_destinations(
                     .map(|p| ("base_url+path_base", format!("{base}{p}"))),
             );
         for (field, target) in targets {
-            let claim = target.split_once("://").map_or("<missing>", |(s, _)| s);
-            let prefix = format!("provider '{provider}' {field} claim '{claim}'");
-            if url_authority(&target).userinfo.is_some() {
+            let (prefix, has_userinfo) = with_url_authority(&target, |parts| {
+                let claim = parts.scheme.unwrap_or("<missing>");
+                (
+                    format!("provider '{provider}' {field} claim '{claim}'"),
+                    parts.userinfo.is_some(),
+                )
+            });
+            if has_userinfo {
                 errors.push(
                     coded::config_destination_refused(format!(
                         "{prefix}: userinfo is not permitted in an endpoint"

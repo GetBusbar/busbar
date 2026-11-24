@@ -30,6 +30,23 @@ fn error(error: super::Error) -> String {
     format!("price persistence: {error:?}")
 }
 
+#[derive(Debug)]
+pub enum AmendError {
+    StaleBase,
+    Store(String),
+}
+
+impl From<AmendError> for String {
+    fn from(error: AmendError) -> Self {
+        match error {
+            AmendError::StaleBase => {
+                "the price amendment no longer extends the sole rate card for its window".into()
+            }
+            AmendError::Store(message) => message,
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     snapshot: Snapshot,
@@ -50,6 +67,7 @@ struct Flow {
     plan: Option<PricePlan>,
     operation: Option<Operation>,
     boot_progress: BootNativeProgress,
+    stale_amendment: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BootNativeProgress {
@@ -118,6 +136,7 @@ impl Pending {
                 plan: None,
                 operation: None,
                 boot_progress: BootNativeProgress::NoPending,
+                stale_amendment: false,
             }),
         }
     }
@@ -131,6 +150,7 @@ impl Pending {
                 plan: None,
                 operation: None,
                 boot_progress: BootNativeProgress::NoPending,
+                stale_amendment: false,
             }),
         }
     }
@@ -439,7 +459,10 @@ impl PriceTableStore {
         pending: &Pending,
         flow: &mut Flow,
         operation: Operation,
-    ) -> Result<(), String> {
+    ) -> Result<(), AmendError> {
+        if flow.stale_amendment {
+            return Err(AmendError::StaleBase);
+        }
         flow.boot_progress = BootNativeProgress::NoPending;
         let complete = match operation {
             Operation::Prepare => flow.phase.is_some(),
@@ -456,9 +479,9 @@ impl PriceTableStore {
             return Ok(());
         }
         if flow.operation.is_some_and(|held| held != operation) {
-            return Err(
+            return Err(AmendError::Store(
                 "the original price transition must resolve before another transition".into(),
-            );
+            ));
         }
         if flow.plan.is_none() {
             let prices = self.store.prices();
@@ -468,7 +491,9 @@ impl PriceTableStore {
                     prices
                         .authorize_activation(
                             pending.entry.key,
-                            flow.activation.ok_or("missing retained activation")?,
+                            flow.activation.ok_or_else(|| {
+                                AmendError::Store("missing retained activation".into())
+                            })?,
                         )
                         .await
                 }
@@ -477,8 +502,18 @@ impl PriceTableStore {
                     prices.authorize_retirement(pending.entry.key).await
                 }
                 Operation::Retire => prices.retire(pending.entry.key).await,
-            }
-            .map_err(error)?;
+            };
+            let plan = match plan {
+                Ok(plan) => plan,
+                Err(super::Error::StaleAmendment) => {
+                    // Only planning can refuse a stale amendment. An already
+                    // submitted plan must settle on its original receipt first.
+                    flow.stale_amendment = true;
+                    self.lock().pending.remove(&pending.entry.key);
+                    return Err(AmendError::StaleBase);
+                }
+                Err(cause) => return Err(AmendError::Store(error(cause))),
+            };
             flow.plan = Some(plan);
             flow.operation = Some(operation);
         }
@@ -508,7 +543,7 @@ impl PriceTableStore {
                 ) {
                     flow.boot_progress = BootNativeProgress::PendingOriginal;
                 }
-                return Err(error(cause));
+                return Err(AmendError::Store(error(cause)));
             }
         };
         if outcome != Outcome::Applied {
@@ -548,15 +583,15 @@ impl PriceTableStore {
             Outcome::Conflict => {
                 flow.plan = None;
                 flow.operation = None;
-                Err(format!(
+                Err(AmendError::Store(format!(
                     "price guard conflict for {}; immutable entry retained for another guarded attempt",
                     pending.entry.key
-                ))
+                )))
             }
-            outcome => Err(format!(
+            outcome => Err(AmendError::Store(format!(
                 "price transition for {} remains unresolved or refused: {outcome:?}; original native plan retained",
                 pending.entry.key
-            )),
+            ))),
         }
     }
 
@@ -904,8 +939,24 @@ impl PriceTableStore {
         reason_hash: [u8; 32],
         actor: &str,
     ) -> Result<EntryKey, String> {
+        self.amend_from_checked(window, base, rate_card, reason_hash, actor)
+            .await
+            .map_err(String::from)
+    }
+
+    /// Amend a window, preserving a stale base as a distinct refusal.
+    pub async fn amend_from_checked(
+        self: &Arc<Self>,
+        window: (u64, u64),
+        base: Option<EntryKey>,
+        rate_card: RateCardFields,
+        reason_hash: [u8; 32],
+        actor: &str,
+    ) -> Result<EntryKey, AmendError> {
         if !self.is_loaded() {
-            return Err("the rate-card history is not loaded".into());
+            return Err(AmendError::Store(
+                "the rate-card history is not loaded".into(),
+            ));
         }
         let (from, until) = window;
         let author = EntryAuthor::Amend {

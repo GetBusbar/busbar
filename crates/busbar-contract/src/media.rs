@@ -73,10 +73,10 @@ mod tests;
 impl std::fmt::Debug for ImageOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ImageOutput")
-            .field("b64", &self.b64)
+            .field("has_b64", &self.b64.is_some())
             .field("url", &"<redacted>")
             .field("mime_type", &self.mime_type)
-            .field("revised_prompt", &self.revised_prompt)
+            .field("has_revised_prompt", &self.revised_prompt.is_some())
             .field("seed", &self.seed)
             .field("finish_reason", &self.finish_reason)
             .finish()
