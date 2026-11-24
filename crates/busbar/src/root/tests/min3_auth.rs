@@ -1729,3 +1729,374 @@ async fn physical_admin_root_rejects_legacy_open_verdict_without_native_proof() 
     assert_eq!(f.port.calls.load(Ordering::SeqCst), 0);
     assert_eq!(f.owners.0.load(Ordering::SeqCst), 0);
 }
+
+// B7 cause 5: a native config effect queued behind a revocation is re-judged against the serving
+// authority before its effect. One case per revocation kind on the plugin provider `provider-42`
+// (whose bindings and ceiling are real) and an admin key at the `keys` position; the operator
+// token rotation is `admin_effect_authority`'s case. Each refusal writes one `admin.forbidden`
+// row with outcome `rejected`, naming the principal and the reason class, never a credential.
+
+const EFFECT_TARGET: &str = "/api/v1/admin/config/settings";
+
+/// The admin fixture with an admin key position and a definition for `provider-42` (the operator
+/// credential's, so a rotation of its settings is a rotation of that provider's verifier).
+async fn rejudge_fixture() -> (
+    Arc<busbar_kernel::state::AppHandle>,
+    Arc<busbar_kernel::state::App>,
+) {
+    busbar_kernel::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let (_, app, _, _) = admin_fixture().await;
+    let mut app = (*app).clone();
+    app.admin_chain.push("keys".into());
+    let definition = app
+        .identity_providers
+        .values()
+        .next()
+        .expect("the operator credential's definition")
+        .clone();
+    app.identity_providers
+        .insert("provider-42".into(), definition);
+    let app = Arc::new(app);
+    (
+        Arc::new(busbar_kernel::state::AppHandle::new(app.clone())),
+        app,
+    )
+}
+
+/// One `PUT` to the config settings route, admitted on `app` as the admin unit admits it (the
+/// charged snapshot verified natively, the admission completed), and the effect context the unit
+/// carries into its config transaction. `authorization` empty: no credential header.
+async fn queued_effect_context(
+    handle: &Arc<busbar_kernel::state::AppHandle>,
+    app: &Arc<busbar_kernel::state::App>,
+    authorization: &str,
+) -> (busbar_kernel::auth::effect::Context, String) {
+    use busbar_kernel::auth::{admin_call_context, admin_verdict_for, effect, native_admin};
+    use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
+    use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+    let process = ProcessAdmission::new(2);
+    let lease = process.try_enter(AdmissionClass::Operator).unwrap();
+    let request = ChargedRequestSnapshot::capture(
+        SnapshotInput {
+            method: "PUT",
+            path: EFFECT_TARGET,
+            query: "",
+            query_present: false,
+            authority: "",
+            headers: std::iter::once(("authorization", authorization.as_bytes()))
+                .filter(|(_, value)| !value.is_empty()),
+            peer: "",
+            tls_peer_cert: &[],
+            body: b"admin-body",
+            now_s: busbar_kernel::store::now(),
+        },
+        &lease,
+    )
+    .unwrap();
+    let id = busbar_kernel::state::InvocationId::from_request_id(
+        std::num::NonZeroU64::new(app.next_request_id()).unwrap(),
+    );
+    let invocation = native_admin::Invocation {
+        handle: handle.clone(),
+        selected: app.clone(),
+        id,
+        cx: admin_call_context(id),
+        request,
+    };
+    let mut headers = axum::http::HeaderMap::new();
+    if !authorization.is_empty() {
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            authorization.parse().unwrap(),
+        );
+    }
+    let verdict = admin_verdict_for(invocation, &headers).await;
+    assert!(
+        busbar_kernel::auth::admin_door_admits(&verdict.door, "PUT", EFFECT_TARGET),
+        "the write is admitted before any revocation"
+    );
+    let principal = effect::actor(&verdict.door)
+        .expect("an identified principal")
+        .to_owned();
+    let execution = verdict
+        .claim
+        .as_ref()
+        .expect("a native identity carries its pending admission")
+        .complete_admin()
+        .await
+        .expect("the native admission completes on the selected generation");
+    let mut context = effect::Context::new("PUT", EFFECT_TARGET, headers, &verdict.door);
+    context
+        .attach_execution(Arc::new(execution))
+        .expect("the native execution binds to this method, target and principal");
+    (context, principal)
+}
+
+/// A config write under `context`, queued on the config mutation lock while `revoke` runs ahead
+/// of it (as a publication or a Store-only revocation holding that lock runs). Its result, and
+/// whether its persistence ran.
+async fn queued_write(
+    handle: &Arc<busbar_kernel::state::AppHandle>,
+    context: &busbar_kernel::auth::effect::Context,
+    revoke: impl std::future::Future<Output = ()>,
+) -> (
+    Result<(), busbar_kernel::config::transaction::TxnError>,
+    bool,
+) {
+    use busbar_kernel::config::transaction::{config_transaction, effect_lock, Outcome, TxnError};
+    let persisted = Arc::new(AtomicBool::new(false));
+    let flag = persisted.clone();
+    let gate = effect_lock().await;
+    let queued = busbar_kernel::auth::effect::scope(
+        Some(context.clone()),
+        config_transaction(handle, move |txn| {
+            let mut next = (**txn.app()).clone();
+            next.config_version += 1;
+            Ok::<_, TxnError>(Outcome::commit_async(
+                Arc::new(next),
+                async move {
+                    flag.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+                (),
+            ))
+        }),
+    );
+    tokio::pin!(queued);
+    assert!(
+        futures::poll!(&mut queued).is_pending(),
+        "the write queues behind the held config lock"
+    );
+    revoke.await;
+    drop(gate);
+    let result = queued.await;
+    (result, persisted.load(Ordering::SeqCst))
+}
+
+/// Publish `edit` of the serving generation (a fresh App, as a reload publishes one).
+async fn publish(
+    handle: &Arc<busbar_kernel::state::AppHandle>,
+    edit: impl FnOnce(&mut busbar_kernel::state::App),
+) {
+    let mut next = (*handle.load()).clone();
+    next.config_version += 1;
+    edit(&mut next);
+    handle.swap(Arc::new(next)).await;
+}
+
+/// The refusal wrote one `admin.forbidden` row with outcome `rejected` for this principal on this
+/// route, carrying the reason class and no credential.
+async fn assert_refusal_audited(principal: &str, reason: &str, credential: Option<&str>) {
+    busbar_kernel::audit::auditlog::flush_pending()
+        .await
+        .expect("native audit publication");
+    let rows = busbar_kernel::audit::auditlog::AUDIT_LOG.list_filtered(
+        0,
+        busbar_kernel::audit_ring::MAX_AUDIT_ENTRIES,
+        Some("admin.forbidden"),
+        Some(EFFECT_TARGET),
+    );
+    let row = rows
+        .iter()
+        .find(|row| row.principal == principal && row.data.as_str().contains(reason))
+        .unwrap_or_else(|| {
+            panic!("no admin.forbidden row for {principal} with reason {reason}: {rows:?}")
+        });
+    assert_eq!(row.outcome, busbar_kernel::audit_ring::OUTCOME_REJECTED);
+    let written = serde_json::to_string(row).unwrap();
+    assert!(!written.contains("Bearer"), "{written}");
+    if let Some(credential) = credential {
+        assert!(!written.contains(credential), "{written}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_effect_refused_when_its_provider_is_removed() {
+    let (handle, app) = rejudge_fixture().await;
+    let (context, principal) = queued_effect_context(&handle, &app, "").await;
+    let (result, persisted) = queued_write(
+        &handle,
+        &context,
+        publish(&handle, |next| {
+            next.admin_chain.retain(|name| name != "provider-42");
+            next.identity_providers.shift_remove("provider-42");
+        }),
+    )
+    .await;
+    assert_eq!(
+        result,
+        Err(busbar_kernel::config::transaction::TxnError::Forbidden)
+    );
+    assert!(!persisted, "nothing persisted");
+    assert_refusal_audited(&principal, "provider_removed", None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_effect_refused_when_its_provider_credential_is_rotated() {
+    let (handle, app) = rejudge_fixture().await;
+    let (context, principal) = queued_effect_context(&handle, &app, "").await;
+    let (result, persisted) = queued_write(
+        &handle,
+        &context,
+        publish(&handle, |next| {
+            let definition = next.identity_providers.get_mut("provider-42").unwrap();
+            definition.settings = definition
+                .settings
+                .edit(
+                    &serde_json::from_value(serde_json::json!({ "sha256": "0".repeat(64) }))
+                        .unwrap(),
+                    &[],
+                )
+                .unwrap();
+        }),
+    )
+    .await;
+    assert_eq!(
+        result,
+        Err(busbar_kernel::config::transaction::TxnError::Forbidden)
+    );
+    assert!(!persisted, "nothing persisted");
+    assert_refusal_audited(&principal, "credential_rotated", None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_effect_refused_when_its_role_binding_is_lowered() {
+    let (handle, app) = rejudge_fixture().await;
+    let (context, principal) = queued_effect_context(&handle, &app, "").await;
+    let (result, persisted) = queued_write(
+        &handle,
+        &context,
+        publish(&handle, |next| {
+            next.role_bindings
+                .get_mut("provider-42")
+                .unwrap()
+                .get_mut("reader")
+                .unwrap()
+                .admin_scope = Some("read-only".into());
+        }),
+    )
+    .await;
+    assert_eq!(
+        result,
+        Err(busbar_kernel::config::transaction::TxnError::Forbidden)
+    );
+    assert!(!persisted, "nothing persisted");
+    assert_refusal_audited(&principal, "binding_or_ceiling_lowered", None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_effect_refused_when_its_provider_ceiling_is_lowered() {
+    let (handle, app) = rejudge_fixture().await;
+    let (context, principal) = queued_effect_context(&handle, &app, "").await;
+    let (result, persisted) = queued_write(
+        &handle,
+        &context,
+        publish(&handle, |next| {
+            next.auth_scope_caps
+                .insert("provider-42".into(), "read-only".into());
+            next.identity_providers
+                .get_mut("provider-42")
+                .unwrap()
+                .max_admin_scope = Some("read-only".into());
+        }),
+    )
+    .await;
+    assert_eq!(
+        result,
+        Err(busbar_kernel::config::transaction::TxnError::Forbidden)
+    );
+    assert!(!persisted, "nothing persisted");
+    assert_refusal_audited(&principal, "binding_or_ceiling_lowered", None).await;
+}
+
+/// An admin key is revoked in the Store alone: no generation is published, so the queued write is
+/// re-judged on the very generation it was admitted on, and the key must still stand there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_effect_refused_when_its_admin_key_is_revoked() {
+    let (handle, app) = rejudge_fixture().await;
+    let gov = app.governance.clone().expect("the deployment governs keys");
+    let now = busbar_kernel::store::now();
+    let (key, secret) = gov
+        .mint_signed_async(
+            busbar_kernel::governance::NewKeySpec {
+                name: "queued-effect-admin".into(),
+                admin: Some(busbar_contract::records::AdminGrant {
+                    scope: "full".into(),
+                    verbs: Vec::new(),
+                }),
+                ..Default::default()
+            },
+            now + 3600,
+            now,
+        )
+        .await
+        .expect("an admin key mints");
+    let token = secret
+        .expose(&busbar_kernel::seal::lend())
+        .as_str()
+        .to_owned();
+    let (context, principal) =
+        queued_effect_context(&handle, &app, &format!("Bearer {token}")).await;
+    let (result, persisted) = queued_write(&handle, &context, async {
+        gov.revoke_async(&key.id, "queued effect test")
+            .await
+            .expect("the key is revoked");
+    })
+    .await;
+    assert!(Arc::ptr_eq(&app, &handle.load()), "a Store-only revocation");
+    assert_eq!(
+        result,
+        Err(busbar_kernel::config::transaction::TxnError::Forbidden)
+    );
+    assert!(!persisted, "nothing persisted");
+    assert_refusal_audited(&principal, "key_revoked", Some(&token)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn queued_effect_admitted_on_republished_generation_without_authority_change() {
+    let (handle, app) = rejudge_fixture().await;
+    let (context, _) = queued_effect_context(&handle, &app, "").await;
+    let (result, persisted) = queued_write(&handle, &context, publish(&handle, |_| {})).await;
+    assert_eq!(result, Ok(()));
+    assert!(
+        persisted,
+        "the unchanged authority still admits the queued write"
+    );
+}
+
+/// Not queued on the lock: the revocation is published after the request was judged and before
+/// its config transaction starts; the commit is refused all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revocation_published_between_judge_and_commit_refuses_the_write() {
+    use busbar_kernel::config::transaction::{config_transaction, Outcome, TxnError};
+    let (handle, app) = rejudge_fixture().await;
+    let (context, principal) = queued_effect_context(&handle, &app, "").await;
+    publish(&handle, |next| {
+        next.role_bindings
+            .get_mut("provider-42")
+            .unwrap()
+            .get_mut("reader")
+            .unwrap()
+            .admin_scope = Some("read-only".into());
+    })
+    .await;
+    let persisted = Arc::new(AtomicBool::new(false));
+    let flag = persisted.clone();
+    let result: Result<(), TxnError> = busbar_kernel::auth::effect::scope(
+        Some(context),
+        config_transaction(&handle, move |txn| {
+            Ok(Outcome::commit_async(
+                Arc::new((**txn.app()).clone()),
+                async move {
+                    flag.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+                (),
+            ))
+        }),
+    )
+    .await;
+    assert_eq!(result, Err(TxnError::Forbidden));
+    assert!(!persisted.load(Ordering::SeqCst), "nothing persisted");
+    assert_refusal_audited(&principal, "binding_or_ceiling_lowered", None).await;
+}
