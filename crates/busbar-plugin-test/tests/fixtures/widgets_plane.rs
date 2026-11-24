@@ -144,7 +144,7 @@ impl Open for WidgetsPlane {
         let declared = classes.iter().try_for_each(|(class, expected_units)| {
             let rec = p::UsageClassRec {
                 unit: p::UNIT_COUNT,
-                _r: 0,
+                flags: 0,
                 expected_units: *expected_units,
             };
             items.put_pod_tail(t::D_USAGE_CLASS, &rec, class.as_bytes())
