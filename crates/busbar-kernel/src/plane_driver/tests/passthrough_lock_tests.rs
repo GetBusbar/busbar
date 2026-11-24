@@ -160,3 +160,85 @@ async fn a_busbar_credential_is_never_relayed_by_passthrough_but_a_provider_key_
         "the request is refused"
     );
 }
+
+/// SEC-01 follow-up (1), pinned so it cannot change silently: a token an auth plugin verified (an
+/// OIDC, LDAP or trusted-header provider: a credential no Busbar verifier accepted as Busbar's own)
+/// is judged foreign by the gate's rule, so a passthrough member of an admitted plane relays it to
+/// the upstream (1.5.5's meaning of passthrough; `--validate` warns about it). A Busbar virtual key
+/// the `keys` verifier accepted is not judged foreign and is never relayed.
+#[tokio::test]
+async fn a_token_an_auth_plugin_verified_is_relayed_but_a_busbar_virtual_key_is_not() {
+    use crate::auth::ChainVerdict;
+    // The credential as the gate hands it on: marked foreign exactly when no Busbar verifier
+    // accepted it as Busbar's own (auth::auth_middleware_held, the SEC-01 LOCK 2 mark).
+    let judged = |module: &str, engine_key: bool, token: &[u8]| {
+        let verdict = ChainVerdict::Identified {
+            module: module.into(),
+            principal: busbar_contract::auth::Principal::from_id("caller"),
+            resolved: engine_key
+                .then(|| std::sync::Arc::new(crate::governance::VirtualKey::default())),
+            signed_authority: None,
+        };
+        let credential = unmarked(token);
+        if crate::auth::caller_credential::accepted_as_busbar_own(&verdict, false) {
+            credential
+        } else {
+            credential.foreign_to_busbar()
+        }
+    };
+    let r = passthrough_rig(true);
+
+    for (plugin, secret) in [
+        ("corp-oidc", &b"eyJ-oidc-identity-token"[..]),
+        ("corp-ldap", &b"ldap-bind-token"[..]),
+        ("trusted-header", &b"header-identity"[..]),
+    ] {
+        let credential = judged(plugin, false, secret);
+        assert!(
+            credential.is_foreign_to_busbar(),
+            "{plugin}: a token an auth plugin verified is not Busbar's own"
+        );
+        let t = token();
+        let far = r.egress.unit(carrying(credential));
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        assert!(
+            far.send(&t, request()).await,
+            "{plugin}: the identity token is relayed"
+        );
+        let _ = drain(&far, &t).await;
+        drop(far);
+        assert_eq!(
+            r.auth.callers.lock().unwrap().last(),
+            Some(&Some(secret.to_vec())),
+            "{plugin}: the upstream's auth call is lent the caller's identity token"
+        );
+    }
+    let relayed = r.auth.callers.lock().unwrap().len();
+    assert_eq!(relayed, 3);
+    assert_eq!(r.table.opened.lock().unwrap().len(), 3);
+
+    // A Busbar virtual key the keys verifier accepted: never judged foreign, never relayed.
+    let credential = judged(crate::config::KEYS_MODULE, true, b"bbk_busbar-virtual-key");
+    assert!(!credential.is_foreign_to_busbar());
+    let t = token();
+    let far = r.egress.unit(carrying(credential));
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(
+        !far.send(&t, request()).await,
+        "a Busbar virtual key is never sent by passthrough"
+    );
+    assert_eq!(
+        r.auth.callers.lock().unwrap().len(),
+        relayed,
+        "the virtual key was lent to no auth call"
+    );
+    assert_eq!(
+        r.table.opened.lock().unwrap().len(),
+        3,
+        "the virtual key never reached the upstream"
+    );
+    assert_eq!(
+        far.member(&t, 2).await,
+        Pick::Refused(busbar_contract::caps::ReasonCode::CredentialUnavailable)
+    );
+}
