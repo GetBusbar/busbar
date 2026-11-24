@@ -201,6 +201,10 @@ mod platform {
         },
         Storage::FileSystem::CreateDirectoryW,
         System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
+                THREADENTRY32,
+            },
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
                 SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -213,26 +217,6 @@ mod platform {
             },
         },
     };
-
-    // kernel32 thread-snapshot API (tlhelp32.h), declared locally with its exact C layout.
-    const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
-    #[repr(C)]
-    #[derive(Default)]
-    struct ThreadEntry32 {
-        size: u32,
-        _usage: u32,
-        thread_id: u32,
-        owner_process_id: u32,
-        _base_priority: i32,
-        _delta_priority: i32,
-        _flags: u32,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> HANDLE;
-        fn Thread32First(snapshot: HANDLE, entry: *mut ThreadEntry32) -> i32;
-        fn Thread32Next(snapshot: HANDLE, entry: *mut ThreadEntry32) -> i32;
-    }
 
     fn owned(handle: HANDLE) -> Result<OwnedHandle, Error> {
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
@@ -347,13 +331,13 @@ mod platform {
             }
             let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) })
                 .map_err(|_| Error::PrimaryThread)?;
-            let mut entry = ThreadEntry32::default();
-            entry.size = std::mem::size_of::<ThreadEntry32>() as u32;
+            let mut entry = THREADENTRY32::default();
+            entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
             let mut found = None;
             let mut present = unsafe { Thread32First(raw(&snapshot), &mut entry) };
             while present != 0 {
-                if entry.owner_process_id == pid {
-                    if found.replace(entry.thread_id).is_some() {
+                if entry.th32OwnerProcessID == pid {
+                    if found.replace(entry.th32ThreadID).is_some() {
                         return Err(Error::PrimaryThread);
                     }
                 }
