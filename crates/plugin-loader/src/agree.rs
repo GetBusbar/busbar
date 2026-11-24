@@ -17,6 +17,8 @@
 //! | of a released line, with that line's fingerprint | loads; the engine remembers the image's second number and never sends it anything introduced later |
 //! | of a version this engine knows, with another fingerprint | refused: built from an unreleased or altered contract |
 //! | of the unreleased version at the label | loads on a dev-built engine (`Build::Dev`); refused on an engine built for release, which accepts released lines only |
+//! | of an equal kind fingerprint at a kind revision within the kind's floor and this engine's (row 24) | loads; the ADDED items it may receive are assembled once (`revised`) and kept with the image |
+//! | of a kind revision above this engine's, or below the kind's floor | refused (`kind_revision`), both numbers named |
 //!
 //! So the two stamp forms need no flag: a released stamp names a released line, a dev stamp names the
 //! next unreleased version with the fingerprint at the label, and a dev build cannot reach a customer by
@@ -91,7 +93,9 @@ impl Refused {
             Disagree::First { .. } | Disagree::Newer { .. } => {
                 format!("built for {name} {}", have.version)
             }
-            Disagree::Revision { image, .. } => format!("built for {name} revision {image}"),
+            Disagree::Revision { image, .. } | Disagree::RevisionBelow { image, .. } => {
+                format!("built for {name} revision {image}")
+            }
         }
     }
 
@@ -115,6 +119,9 @@ impl Refused {
             Disagree::Revision { engine, .. } => format!(
                 "this engine speaks {name} revision {engine}: upgrade the engine or use the plugin's build for {name} revision {engine}"
             ),
+            Disagree::RevisionBelow { floor, .. } => format!(
+                "this engine admits {name} revision {floor} and above: rebuild the plugin against {name} revision {floor} or later"
+            ),
         }
     }
 
@@ -124,7 +131,9 @@ impl Refused {
         let (code, field) = match (self.why, self.is_core) {
             (Disagree::Fingerprint { .. }, true) => (RefusalCode::Layout, "core_layout"),
             (Disagree::Fingerprint { .. }, false) => (RefusalCode::Layout, "layout"),
-            (Disagree::Revision { .. }, _) => (RefusalCode::KindAbi, "kind_revision"),
+            (Disagree::Revision { .. } | Disagree::RevisionBelow { .. }, _) => {
+                (RefusalCode::KindAbi, "kind_revision")
+            }
             (_, true) => (RefusalCode::Mechanism, "core_abi"),
             (_, false) => (RefusalCode::KindAbi, "kind_abi"),
         };
@@ -157,16 +166,18 @@ pub fn agree(
 }
 
 /// The revision half of admission (INTERFACE-MOVE row 24, ABI-CHANGE-FLOW 2 B and C), run after `agree` has
-/// found the kind fingerprint equal: an image built at a revision above `engine` is refused naming both;
+/// found the kind fingerprint equal: an image built at a revision above `engine` is refused naming both,
+/// one below the kind's `floor` naming the floor (d2A binding c);
 /// otherwise the ADDED items it may receive are assembled here, once, from `added` (its kind's table).
 pub fn revised(
     contract: &'static str,
     have: Claim,
     image: u32,
+    floor: u32,
     engine: u32,
     added: &'static [busbar_plugin_abi::versions::Added],
 ) -> Result<Additions, Refused> {
-    busbar_plugin_abi::versions::admit_revision(image, engine).map_err(|why| Refused {
+    busbar_plugin_abi::versions::admit_revision(image, floor, engine).map_err(|why| Refused {
         contract,
         is_core: false,
         have,

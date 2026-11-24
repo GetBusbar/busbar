@@ -23,7 +23,7 @@
 ///         consts { $( $(#[doc = $cd:literal])* $C:ident : $ct:ty = $cv:expr ; )* }
 ///         $( retired { $( $rt:literal ),* $(,)? } )?
 ///         $( added {   // row 24 A: needs a `retired { .. }` before it, which may be empty
-///             tags   { $( $(#[doc = $atd:literal])* $ATAG:ident = $atv:literal, since = $ats:literal ; )* }
+///             tags   { $( $(#[doc = $atd:literal])* $ATAG:ident = $atv:literal, since = $ats:literal, absent = (not_stated | strict) ; )* }
 ///             consts { $( $(#[doc = $acd:literal])* $AC:ident : $act:ty = $acv:expr, since = $acs:literal ; )* }
 ///         } )?
 ///         $(
@@ -245,7 +245,7 @@ macro_rules! kind {
         const FP_CONSTS: &str = stringify!($( $C: $ct = $cv; )*);
     };
     // ---- ADDED items (row 24 A): declared like BASE ones plus `since = n`; hashed into ADDITIONS_FP only ----
-    (@added_tags $( $(#[$td:meta])* $TAG:ident = $tv:literal , since = $ts:literal ; )*) => {
+    (@added_tags $( $(#[$td:meta])* $TAG:ident = $tv:literal , since = $ts:literal , absent = $ab:ident ; )*) => {
         $( $(#[$td])* pub const $TAG: u16 = $tv; )*
         $( const _: () = assert!(
             ($TAG >= 0x0100 && $TAG <= 0x01FF) || ($TAG >= 0x0200 && $TAG <= 0x4FFF),
@@ -253,13 +253,16 @@ macro_rules! kind {
         ); )*
         /// The ADDED tags with the revision each arrived in, in declaration order (none at revision 1).
         pub const ADDED: &[$crate::versions::Added] = &[
-            $( $crate::versions::Added { tag: $TAG, since: $ts } ),*
+            $( $crate::versions::Added { tag: $TAG, since: $ts, absent: $crate::kind!(@absent $ab) } ),*
         ];
         /// The ADDED tags' numbers, in declaration order.
         pub const ADDED_LIST: &[u16] = &[$($TAG),*];
         /// The ADDED tags' wire text: names, numbers and `since`.
-        pub(super) const FP_ADDED_TAGS: &str = stringify!($( $TAG = $tv, since = $ts; )*);
+        pub(super) const FP_ADDED_TAGS: &str = stringify!($( $TAG = $tv, since = $ts, absent = $ab; )*);
     };
+    // How an ADDED tag reads when absent: optional (`not_stated`) or authority (`strict`, d2A binding b).
+    (@absent not_stated) => { $crate::versions::Absent::NotStated };
+    (@absent strict) => { $crate::versions::Absent::Strict };
     (@added_consts $( $(#[$cd:meta])* $C:ident : $ct:ty = $cv:expr , since = $cs:literal ; )*) => {
         $( $(#[$cd])* pub const $C: $ct = $cv; )*
         /// Each ADDED constant's `since`, in declaration order.

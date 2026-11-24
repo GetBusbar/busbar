@@ -18,7 +18,8 @@
 #define BB_SECRET_ABI 2u
 #define BB_SECRET_MINOR 0u
 /* The kind interface revision the image is built against (row 24): its items at or below it are what it knows;
- * the engine admits an equal fingerprint at a revision not above its own. Write it into bb_stamp.kind_revision. */
+ * the engine admits an equal fingerprint at a revision from the kind's floor (1) to its own. Write it into
+ * bb_stamp.kind_revision: a stamp stating 0 is refused. */
 #define BB_SECRET_REVISION 1u
 #define BB_KIND_SECRET 2u
 #define BB_CORE_FP   0x4e5578754a73faf0ull /* versions::CORE_CONTRACT.wire; C-HEADER asserts == CORE_FP */
