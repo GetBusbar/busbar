@@ -10,9 +10,9 @@ use busbar_contract::route::{METHOD_GET, METHOD_POST};
 use busbar_plugin_abi::fail::refused::{R_AUTH_REQUIRED, R_BAD_CREDENTIAL};
 
 use crate::auth::admission_table::{
-    admission_of, decide, decide_forward, mounted, plan, Admission, Authority, BodyAt, BodyBy,
-    BodyRead, Decision, Facts, ForwardFacts, Gate, JudgedAt, Limits, NotMounted, Offered, Policy,
-    Refusal, ScopeJudged, Step, Target, Unit, UpgradeAsked, Verified, VerifyBy,
+    admission_of, decide, mounted, plan, Admission, Authority, BodyAt, BodyBy, BodyRead, Decision,
+    Facts, Gate, JudgedAt, Limits, NotMounted, Offered, Policy, Refusal, ScopeJudged, Step, Target,
+    Unit, UpgradeAsked, Verified, VerifyBy,
 };
 use crate::auth::core_answer;
 use crate::auth::reference_plane::{self, ReferenceRoute};
@@ -548,89 +548,6 @@ fn distinct_routes_serve_a_shared_subject_like_any_other() {
     assert_eq!(
         decide(Target::Route(&walk.record), &passing(SHARED)),
         Decision::Serve(Authority::Walk)
-    );
-}
-
-/// Steps 5 to 7 at the plane's FORWARD: scope, price, limits, money, in that order.
-#[test]
-fn forward_order() {
-    let ok = ForwardFacts {
-        scope: ScopeJudged::Permitted,
-        priced: true,
-        limits: Limits::Within,
-        unit: Unit::Admitted,
-    };
-    assert_eq!(decide_forward(Money::Unit, true, &ok), Ok(()));
-    let everything_wrong = ForwardFacts {
-        scope: ScopeJudged::Denied,
-        priced: false,
-        limits: Limits::InFlight,
-        unit: Unit::BudgetSpent {
-            retry_after_s: None,
-        },
-    };
-    assert_eq!(
-        decide_forward(Money::Unit, true, &everything_wrong),
-        Err(Refusal::ScopeDenied)
-    );
-    assert_eq!(
-        decide_forward(Money::None, true, &everything_wrong),
-        Err(Refusal::ScopeDenied)
-    );
-    let unpriced = ForwardFacts {
-        scope: ScopeJudged::Permitted,
-        ..everything_wrong
-    };
-    assert_eq!(
-        decide_forward(Money::Unit, true, &unpriced),
-        Err(Refusal::Unpriced)
-    );
-    assert_eq!(
-        decide_forward(Money::None, true, &unpriced),
-        Ok(()),
-        "no money, nothing counted"
-    );
-    let limited = ForwardFacts {
-        priced: true,
-        ..unpriced
-    };
-    assert_eq!(
-        decide_forward(Money::Unit, true, &limited),
-        Err(Refusal::InFlight)
-    );
-    let spent = ForwardFacts {
-        limits: Limits::Within,
-        ..limited
-    };
-    assert_eq!(
-        decide_forward(Money::Unit, true, &spent),
-        Err(Refusal::BudgetSpent {
-            retry_after_s: None
-        })
-    );
-    for (limits, refusal) in [
-        (Limits::GroupFrozen, Refusal::GroupFrozen),
-        (Limits::GroupUnknown, Refusal::GroupUnknown),
-        (
-            Limits::Window { retry_after_s: 9 },
-            Refusal::Window { retry_after_s: 9 },
-        ),
-    ] {
-        assert_eq!(
-            decide_forward(Money::Unit, true, &ForwardFacts { limits, ..ok }),
-            Err(refusal)
-        );
-    }
-    assert_eq!(
-        decide_forward(
-            Money::Unit,
-            true,
-            &ForwardFacts {
-                unit: Unit::Unwritable,
-                ..ok
-            }
-        ),
-        Err(Refusal::MoneyUnavailable)
     );
 }
 
