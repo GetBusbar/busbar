@@ -1722,8 +1722,8 @@ impl MeterCounts {
     /// option 1). The doctor's ruling allows a negative class HERE ONLY, never for an ordinary
     /// unit, which still goes through [`Self::try_merge_units`] and its refusal of a negative
     /// count. Every sum checked before any count changes; a class that nets to zero leaves the
-    /// row. A priced row is refused as [`Self::try_merge_units`] refuses it. The pending row is a
-    /// delta, so a class may net below zero when the published part was already written.
+    /// row. A priced row is refused as [`Self::try_merge_units`] refuses it. The caller nets only
+    /// what the row holds (`GovState::meter_session_returned`): no class goes below zero.
     pub(crate) fn try_merge_session_units(
         &mut self,
         units: &std::collections::BTreeMap<String, Count>,

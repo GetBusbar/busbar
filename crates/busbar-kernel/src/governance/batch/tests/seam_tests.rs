@@ -517,15 +517,61 @@ async fn a_clamped_refund_or_release_emits_what_was_applied_nothing() {
     let charge = admit(&r, 1, "", LANE, FeeRefund::CallerStatus);
     let buckets = buckets_of(&charge);
     let _ = capture.take();
+    // Charged in memory: one fee on every cell the charge reached.
+    let charged = held(&r.g, &buckets);
+    for (bucket, window) in &charge.cells {
+        assert_eq!(
+            build::fee_count(&tails_of(&r.g, &buckets), bucket.as_str(), *window),
+            1,
+            "the admission charged the fee on {bucket:?}"
+        );
+    }
     r.money.settle_end_as(UnitKey::new(1), end(503, false));
     let refunded = only(capture.take(), TailEvent::UnitEnd { unit: 1 });
+    let after = held(&r.g, &buckets);
     for (bucket, window) in &charge.cells {
         assert_eq!(
             build::fee_count(&refunded, bucket.as_str(), *window),
             0,
             "charged and refunded in its ONE end tail"
         );
+        // The refund was APPLIED on this cell: its fee went from 1 to 0 in memory.
+        assert_eq!(
+            build::fee_count(&tails_of(&r.g, &buckets), bucket.as_str(), *window),
+            0,
+            "the refund took the fee back on {bucket:?}"
+        );
     }
+    // Per cell, the refund moved exactly the fee the admission charged there (-1 each).
+    let given_back = moved(&charged, &after);
+    let mut expected = BTreeMap::new();
+    for (bucket, window) in &charge.cells {
+        let fee: BTreeMap<CellKey, i128> = charged
+            .iter()
+            .filter(|(key, _)| {
+                key.bucket == bucket.as_str()
+                    && key.window == *window
+                    && matches!(key.segment, Segment::Fee { .. })
+            })
+            .map(|(key, n)| (key.clone(), -*n))
+            .collect();
+        assert!(!fee.is_empty(), "a fee charged on {bucket:?}");
+        expected.extend(fee);
+    }
+    assert_eq!(
+        given_back, expected,
+        "the refund gave back, cell by cell, exactly the fee charged"
+    );
+    let folded: BTreeMap<CellKey, i128> = fold(std::iter::once(&refunded))
+        .expect("folds")
+        .cells()
+        .map(|(k, n)| (k.clone(), n))
+        .collect();
+    assert_eq!(
+        folded,
+        moved(&BTreeMap::new(), &after),
+        "the end tail is the unit's net effect on every cell"
+    );
 
     // The fee is already back: a second refund changes no cell, and its tail is nothing.
     let before = held(&r.g, &buckets);

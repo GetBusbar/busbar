@@ -331,27 +331,67 @@ async fn attempt_owned_scope_class_refuses_before_paid_observation_create_or_att
     assert_eq!(totals(&gov, &unit).await, (1, 5));
 }
 
+/// What each cell a charge reached holds: (requests, billable requests).
+fn charged_cells(
+    gov: &GovState,
+    charge: &crate::governance::FeeCharge,
+) -> BTreeMap<String, (u64, u64)> {
+    charge
+        .cells
+        .iter()
+        .map(|(bucket, _)| {
+            let cells = gov.budget.read(bucket.as_str());
+            let held = cells
+                .get(bucket.as_str())
+                .map_or((0, 0), |cell| (cell.requests, cell.billable_requests));
+            (String::from(bucket.as_str()), held)
+        })
+        .collect()
+}
+
 /// M10 B2c, under the designer's ruling (M10-RT-FINDINGS point B: a tail is appended when its unit
 /// FINISHES and carries its NET result; an admission-time fee is in memory only): a pending
-/// admission builds no tail, and its rollback before its unit opened gives back its request and
-/// its fee in the same step that ends the admission, so it nets to nothing and builds no tail. A
-/// crash at any point bills nothing. Dark, the counts are today's.
+/// admission builds no tail, and its rollback before its unit opened gives back, CELL BY CELL,
+/// exactly the request and the fee it charged, in the same step that ends the admission, so it
+/// nets to nothing and builds no tail. A crash at any point bills nothing. Dark, the counts are
+/// today's.
 #[tokio::test]
 async fn a_rolled_back_pending_admission_nets_to_nothing_and_builds_no_tail() {
     use crate::governance::batch::seam;
     let (gov, _money, unit) = fixture().await;
+    // The cells an admission reaches, and what they hold before this one.
+    let probe = pending(&gov, &unit);
+    let reached = probe.facts().1.charge().clone();
+    drop(probe);
+    let before = charged_cells(&gov, &reached);
+
     let capture = seam::capture();
     let admitted = pending(&gov, &unit);
+    let charge = admitted.facts().1.charge().clone();
+    assert_eq!(charge.cells, reached.cells, "the same cells");
     assert!(
         capture.take().is_empty(),
         "an admission is in memory only: nothing before its end"
     );
+    let after_admission = charged_cells(&gov, &charge);
     assert_eq!(totals(&gov, &unit).await, (1, 5), "charged in memory");
     drop(admitted);
     assert!(
         capture.take().is_empty(),
         "the rollback nets the charge to nothing: no tail"
     );
+    let after_rollback = charged_cells(&gov, &charge);
+    for (bucket, (requests, billable)) in &after_admission {
+        let (was_requests, was_billable) = before[bucket];
+        let (now_requests, now_billable) = after_rollback[bucket];
+        let charged = (requests - was_requests, billable - was_billable);
+        let given_back = (requests - now_requests, billable - now_billable);
+        assert_eq!(charged, (1, 1), "{bucket}: one request and one fee charged");
+        assert_eq!(
+            given_back, charged,
+            "{bucket}: the rollback gave back exactly what was charged on this cell"
+        );
+    }
     assert_eq!(totals(&gov, &unit).await, (0, 0));
     drop(capture);
 
