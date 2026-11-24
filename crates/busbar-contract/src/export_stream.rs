@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 /// token is [`ExportStream::as_token`].
 ///
 /// `audit` is deliberately NOT here. It was a USE CASE masquerading as a data type: an auditor is a
-/// SINK whose projection includes the right streams (`logs` + `identity` + `decisions` + `events` +
+/// SINK whose projection includes the right streams (`logs` + `identity` + `routing` + `events` +
 /// `costs`), which is strictly more expressive than one opaque `audit` firehose.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -45,21 +45,20 @@ pub enum ExportStream {
     Costs = 3,
     /// Per-request ROUTING PROVENANCE — candidates, exclusions and their reasons, the selection,
     /// failovers, hook verdicts. The stream that answers "why did this go THERE".
-    Decisions = 4,
+    Routing = 4,
     /// Engine lifecycle, hash-chained: admin mutations, config applies, plugin loads AND refusals,
     /// boot, shutdown. The only non-aggregate stream that is not per-request.
     Events = 5,
     /// Per-request WHO — the pseudonymization switch: a sink without it gets the same records with
     /// nobody's name attached.
     Identity = 6,
-    /// Reserved: request content, superseded by [`ExportStream::Content`] and never produced. The
-    /// number stays (never renumbered or reused); a `prompts` subscription is refused at config load.
-    Prompts = 7,
+    /// XX    /// number stays (never renumbered or reused); a `request_content` subscription is refused at config load.
+    RequestContent = 7,
     /// Reserved: response content, superseded by [`ExportStream::Content`] and never produced. The
-    /// number stays (never renumbered or reused); a `completions` subscription is refused at config load.
-    Completions = 8,
+    /// number stays (never renumbered or reused); a `response_content` subscription is refused at config load.
+    ResponseContent = 8,
     /// Request and response content as chunked lines, one stream (IF r33 section 49). Highest
-    /// sensitivity. 7 and 8 stay reserved for `prompts` and `completions`, which are never produced.
+    /// sensitivity. 7 and 8 stay reserved for `request_content` and `response_content`, which are never produced.
     /// No producer exists in 1.6.0, so a `content` subscription is refused at config load.
     Content = 9,
 }
@@ -76,11 +75,11 @@ impl ExportStream {
         ExportStream::Logs,
         ExportStream::Traces,
         ExportStream::Costs,
-        ExportStream::Decisions,
+        ExportStream::Routing,
         ExportStream::Events,
         ExportStream::Identity,
-        ExportStream::Prompts,
-        ExportStream::Completions,
+        ExportStream::RequestContent,
+        ExportStream::ResponseContent,
         ExportStream::Content,
     ];
 
@@ -92,11 +91,11 @@ impl ExportStream {
             ExportStream::Traces => "traces",
             ExportStream::Costs => "costs",
 
-            ExportStream::Decisions => "decisions",
+            ExportStream::Routing => "routing",
             ExportStream::Events => "events",
             ExportStream::Identity => "identity",
-            ExportStream::Prompts => "prompts",
-            ExportStream::Completions => "completions",
+            ExportStream::RequestContent => "request_content",
+            ExportStream::ResponseContent => "response_content",
             ExportStream::Content => "content",
         }
     }
@@ -127,9 +126,9 @@ impl ExportStream {
                 F::CorrelationId,
                 F::Ts,
                 F::IngressProtocol,
-                F::Pool,
-                F::ModelRequested,
-                F::ModelServed,
+                F::MemberSet,
+                F::MemberRequested,
+                F::MemberServed,
                 F::Provider,
                 F::Outcome,
                 F::Status,
@@ -144,23 +143,23 @@ impl ExportStream {
                 F::Name,
                 F::Start,
                 F::DurationUs,
-                F::Pool,
+                F::MemberSet,
                 F::Ingress,
                 F::Op,
                 F::Lane,
                 F::Provider,
-                F::Model,
+                F::Member,
             ],
             ExportStream::Costs => &[
                 F::CorrelationId,
                 F::Ts,
-                F::TokensIn,
-                F::TokensOut,
+                F::UnitsIn,
+                F::UnitsOut,
                 F::CostCents,
-                F::Pool,
-                F::Model,
+                F::MemberSet,
+                F::Member,
             ],
-            ExportStream::Decisions => &[
+            ExportStream::Routing => &[
                 F::CorrelationId,
                 F::Ts,
                 F::Candidates,
@@ -187,14 +186,10 @@ impl ExportStream {
                 F::KeyId,
                 F::Groups,
             ],
-            ExportStream::Prompts => &[F::CorrelationId, F::Ts, F::Model, F::Messages],
-            ExportStream::Completions => &[
-                F::CorrelationId,
-                F::Ts,
-                F::Model,
-                F::Content,
-                F::FinishReason,
-            ],
+            ExportStream::RequestContent => &[F::CorrelationId, F::Ts, F::Member, F::RequestItems],
+            ExportStream::ResponseContent => {
+                &[F::CorrelationId, F::Ts, F::Member, F::Content, F::EndReason]
+            }
             ExportStream::Content => &[
                 F::CorrelationId,
                 F::Ts,
@@ -213,10 +208,10 @@ impl ExportStream {
 
             ExportStream::Logs
             | ExportStream::Costs
-            | ExportStream::Decisions
+            | ExportStream::Routing
             | ExportStream::Identity
-            | ExportStream::Prompts
-            | ExportStream::Completions => &[F::CorrelationId],
+            | ExportStream::RequestContent
+            | ExportStream::ResponseContent => &[F::CorrelationId],
 
             ExportStream::Traces => &[F::TraceId, F::SpanId],
 
