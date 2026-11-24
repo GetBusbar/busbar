@@ -326,12 +326,14 @@ async fn actual_http_keeps_fragmented_headers_and_body_until_their_complete_end(
 async fn eof_errors_an_unfinished_body_without_invalidating_a_piece_end_body() {
     with_observed(|addr, observed| async move {
         let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
-        s.write_all(
-            b"POST /capture HTTP/1.1\r\nHost: t\r\ncontent-length: 5\r\n\r\nwhole\
-              POST /capture HTTP/1.1\r\nHost: t\r\ncontent-length: 10\r\n\r\ncut",
-        )
-        .await
-        .unwrap();
+        s.write_all(b"POST /capture HTTP/1.1\r\nHost: t\r\ncontent-length: 5\r\n\r\nwhole")
+            .await
+            .unwrap();
+        // D121: a peer EOF cancels an answer still in flight, so the whole answer is read first.
+        let first = answer(&mut s).await;
+        s.write_all(b"POST /capture HTTP/1.1\r\nHost: t\r\ncontent-length: 10\r\n\r\ncut")
+            .await
+            .unwrap();
         s.shutdown().await.unwrap();
         let wire = to_close(&mut s, Duration::from_secs(10)).await;
         let wire = String::from_utf8_lossy(&wire);
@@ -347,7 +349,7 @@ async fn eof_errors_an_unfinished_body_without_invalidating_a_piece_end_body() {
             "the unfinished body never reaches an end: {inputs:?}"
         );
         assert_eq!(
-            wire.matches("HTTP/1.1 ").count(),
+            first.matches("HTTP/1.1 ").count() + wire.matches("HTTP/1.1 ").count(),
             1,
             "EOF leaves the whole request answered once and the unfinished one unanswered: {wire:?}"
         );
