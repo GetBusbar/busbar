@@ -7,7 +7,7 @@
 # Every linux-gnu row in release/release-targets.json declares `glibc_max`; this runs the build in
 # the image that row's floor names (`linux_build_image`: manylinux_2_28, glibc 2.28, GCC 14, binutils
 # 2.41), digest-pinned, on the NATIVE architecture, so PGO training still runs the real binary.
-# scripts/release-build.sh refuses a host glibc above `glibc_max`, and the `runtime_deps` contract
+# The release tooling (busbar-release build) gates glibc at `glibc_max` (glibc_gate), and the `runtime_deps` contract
 # row asserts the result on the shipped bytes: input, environment and output, all three.
 #
 # The container gets the repository at /w and a persistent cache (the Rust toolchain installed by the
@@ -15,7 +15,7 @@
 # caller's uid, so everything it writes under target/ belongs to the caller.
 #
 # Usage, from a CI check on a linux runner with docker:
-#   scripts/release/in-baseline.sh scripts/release-build.sh aarch64-unknown-linux-gnu
+#   scripts/release/in-baseline.sh scripts/pgo-build.sh aarch64-unknown-linux-gnu
 #   scripts/release/in-baseline.sh scripts/release/dropin-probe.sh x86_64-unknown-linux-gnu OUT.tar.gz
 set -euo pipefail
 cd "$(dirname "$0")/../.."
