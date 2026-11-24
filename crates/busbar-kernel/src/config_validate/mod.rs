@@ -921,6 +921,32 @@ pub fn check_member_set_breaker(
     }
 }
 
+/// A plugin instance's `breaker:` block: the member-set block's type, validated by
+/// [`check_member_set_breaker`] in the same words (naming `<kind> plugin '<instance>'`), under the
+/// same code. One refusal more: the trip must be `consecutive`. A plugin's healthy call records
+/// nothing, so an error rate would have nothing to divide by and would never trip; a `trip:` that
+/// names no mode is `error_rate` by that block's default, so it is refused too.
+pub fn check_plugin_instance_breaker(
+    kind: busbar_contract::plugin::Kind,
+    instance: &str,
+    breaker: &crate::config::BreakerCfg,
+    errors: &mut Vec<String>,
+) {
+    let noun = format!("{kind} plugin");
+    check_member_set_breaker(&noun, instance, breaker, errors);
+    if let Some(trip) = &breaker.trip {
+        if trip.mode == crate::config::BreakerTripMode::ErrorRate {
+            errors.push(
+                coded::member_set_breaker_invalid(format!(
+                    "{noun} '{instance}' breaker trip.mode must be `consecutive` (got error_rate): \
+                     a plugin call that succeeds is not counted, so an error rate cannot be measured"
+                ))
+                .into(),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 fn validate_limits(limits: &crate::config::LimitsResolved, errors: &mut Vec<String>) {
     validate_limits_with(limits, errors, &mut |_| {});

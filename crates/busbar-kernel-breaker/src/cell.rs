@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The per-(member set, destination) circuit-breaker state machine.
+//!
+//! A [`BreakerCell`] stands alone: the unit keeps one per (member set, destination), and a plugin
+//! instance keeps exactly one, configured by [`crate::cfg::plugin_cell_cfg`] or its own block.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
