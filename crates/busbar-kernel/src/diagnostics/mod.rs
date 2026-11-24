@@ -2163,11 +2163,12 @@ diagnostics! {
         "Admissions on this fleet cap bucket are REFUSED until the window ends; the cap is never skipped. Either its stored record was written by a pre-release 1.6.0 build and this release cannot read it (the same pre-release store BUSBAR-9029 describes), or the cap's unit list is invalid: it names a unit twice or names an impossible unit name (Error::UnitList). The refusal is reported once per bucket and window; no spend is dropped and none is charged twice.",
         "For a pre-release record, follow the remedy of BUSBAR-9029: start this release on a fresh store, or start the pre-release build that wrote the store, let it settle its units and stop it gracefully, then start this release. For an invalid unit list, correct the fleet cap's unit list in the configuration (list each unit once, using real unit names) and reload; admissions on the bucket resume when the window ends or the cap is corrected.";
 
-    /// A ledger total read below zero: treated as zero and repaired once by a signed correction row.
-    LEDGER_TOTAL_BELOW_ZERO = 8033, Governance, Actionable, "ledger-total-below-zero", "1.6.0", false,
-        "A ledger total read below zero",
-        "A ledger total, the frozen base plus every node's signed rows plus the corrections, was read below zero. The reading is treated as zero, and the total is repaired ONCE by a signed correction row (reason \"below-zero repair\") written on the cold tick. It is reported once per cell and window with the bucket and the deficit (b is the bucket, d the amount below zero).",
-        "Nothing to do: the repair is already made. The audit row of the below-zero repair correction records the bucket, the window and the deficit; read it there. If it repeats for the same bucket after a restart, keep the store and the log lines as evidence.";
+    /// RETIRED before 1.6.0 shipped: nothing emits it (a code travels with its emitter). The number is
+    /// kept so a log line from a development build still resolves; the emitter's branch allocates its own.
+    LEDGER_TOTAL_BELOW_ZERO = 8033, Governance, Actionable, "ledger-total-below-zero", "1.6.0", true,
+        "A ledger total read below zero — RETIRED",
+        "RETIRED. Nothing emits this code: 1.6.0 never reads a ledger total below zero. A node's per-node ledger row is never written below zero, and a stored row below zero is refused as a corrupt per-node ledger row, so no sum of them reads below zero.",
+        "Nothing emits this code.";
 
     /// A money step at a unit's end answered an error; its money was not carried and the step is retried.
     MONEY_RESULT_REFUSED = 8034, Governance, Actionable, "money-result-refused", "1.6.0", false,

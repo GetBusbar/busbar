@@ -3508,12 +3508,12 @@
     "number": 8033,
     "class": "governance",
     "slug": "ledger-total-below-zero",
-    "title": "A ledger total read below zero",
+    "title": "A ledger total read below zero — RETIRED",
     "severity": "actionable",
-    "summary": "A ledger total, the frozen base plus every node's signed rows plus the corrections, was read below zero. The reading is treated as zero, and the total is repaired ONCE by a signed correction row (reason \"below-zero repair\") written on the cold tick. It is reported once per cell and window with the bucket and the deficit (b is the bucket, d the amount below zero).",
-    "action": "Nothing to do: the repair is already made. The audit row of the below-zero repair correction records the bucket, the window and the deficit; read it there. If it repeats for the same bucket after a restart, keep the store and the log lines as evidence.",
+    "summary": "RETIRED. Nothing emits this code: 1.6.0 never reads a ledger total below zero. A node's per-node ledger row is never written below zero, and a stored row below zero is refused as a corrupt per-node ledger row, so no sum of them reads below zero.",
+    "action": "Nothing emits this code.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-8034",
