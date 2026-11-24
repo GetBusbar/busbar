@@ -751,7 +751,7 @@ async fn the_money_driver_lets_the_runtime_progress_and_waits_for_each_store_wri
             .get_usage(&seen.key.id, 0)
             .await
             .unwrap()
-            .total_input(),
+            .total_where(|_, class| class == UNIT_INPUT),
         i128::from(INPUT_USED) * 1_000_000
     );
     assert_eq!(
