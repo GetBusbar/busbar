@@ -26,11 +26,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
     ),
     // Modules of the plane_driver suite above; they swap an ops slot and read raw host-trait
     // arguments, which needs the HostView and swapped-slot rows (not built).
-    // Tests of contract abi/**, which MIN-3 W3-D-CONTRACT deletes (AGREED:52): not ported, not deleted now.
-    (
-        "busbar-contract/tests/plane_streaming_media.rs",
-        "abi/** (W3-D-CONTRACT deletes it)",
-    ),
     // Port waits for the plugin-facing rows of core MR !2305 (Watch::armed_here and ::block, cpu::thread_ns).
     (
         "busbar-contract/tests/bounded_allocations.rs",

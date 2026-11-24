@@ -23,7 +23,6 @@
 12	crates/busbar-kernel/src/host_services.rs
 12	crates/busbar-core-connector/src/tests/framer_tests.rs
 11	crates/busbar-core-connector/src/tests/http_framer_double.rs
-11	crates/busbar-contract/src/framing_scope.rs
 10	crates/busbar-core-connector/src/tests/tcp_carrier_double.rs
 10	crates/busbar-core-connector/src/tests/lease_release_tests.rs
 10	crates/busbar-contract/tests/test_support_boundary.rs
@@ -245,7 +244,6 @@
 1	crates/busbar-core-admin/src/v1/json/metrics.rs
 1	crates/busbar-core-admin/src/tests/metrics_text_tests.rs
 1	crates/busbar-core-admin/src/metrics_text.rs
-1	crates/busbar-contract/tests/plane_streaming_media.rs
 1	crates/busbar-contract/tests/open_transport_claims.rs
 1	crates/busbar-contract/tests/kept_allocations.rs
 1	crates/busbar-contract/tests/exchange_request_wipe.rs
