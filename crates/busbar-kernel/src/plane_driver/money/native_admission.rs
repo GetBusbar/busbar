@@ -256,20 +256,29 @@ impl PlaneMoney {
             fee,
             charge: Default::default(),
         };
-        // SETTLE-ONLY for a budget of a unit (design d): a selected unit's counts may post after
-        // its last fee participant ended (its terminal checkpoint is kept pending while its fee
-        // is), so a hold given back with the grant could leave the window before the counts land
-        // in it. Its estimates are therefore not reserved: the unit is judged on settled counts.
-        let grant = self
-            .gov
-            .try_admit_planned(
-                &money.cost,
-                &money.key,
-                &money.member_set,
-                money.arrived,
-                Some(&plan),
-            )
-            .map_err(NativeAdmissionError::Blocked)?;
+        // HARD BUDGETS OF A UNIT (design d): the unit of work's estimates, stated by its plane
+        // before its money is asked, are reserved on every budget of a unit they reach, inside
+        // the admission's critical section; each attempt then resizes the one hold to its own
+        // stated estimates (`NativeRequestMoney::prepare`). A selected unit's counts may post
+        // after its last fee participant ended (its terminal checkpoint is kept pending while
+        // its fee is), so the hold does not stay with the grant to the end: the terminal transfer
+        // hands it to the checkpoint entry, and the apply that posts the counts gives it back
+        // under the shard guards that publish them (`finish_selected_checkpoint_held`). No
+        // estimate holds nothing.
+        let grant = {
+            let mut estimates = smallvec::SmallVec::<[(&str, Count); 8]>::new();
+            estimates.extend(request.estimates().each());
+            self.gov
+                .try_admit_estimated(
+                    &money.cost,
+                    &money.key,
+                    &money.member_set,
+                    money.arrived,
+                    Some(&plan),
+                    &estimates,
+                )
+                .map_err(NativeAdmissionError::Blocked)?
+        };
         let key = request.unit();
         let pending = PendingAdmission::new(self.gov.clone(), money, grant);
         self.install_native_pending_with(key, pending, |open| {
