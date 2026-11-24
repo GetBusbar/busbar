@@ -1674,7 +1674,14 @@ async fn an_abandoned_registration_stops_its_answer_and_holds_nothing() {
     let mut reset = Some(reset);
     let s = scripted(
         Box::new(move |call| {
-            if matches!(call, Seen::Emit { stream: 1, piece: E_RESET, .. }) {
+            if matches!(
+                call,
+                Seen::Emit {
+                    stream: 1,
+                    piece: E_RESET,
+                    ..
+                }
+            ) {
                 if let Some(reset) = reset.take() {
                     let _ = reset.send(());
                 }
@@ -1705,7 +1712,9 @@ async fn an_abandoned_registration_stops_its_answer_and_holds_nothing() {
             .unwrap();
         // Neither peer EOF nor channel closure can cause this reset: all remain live
         // until the framer observes cancellation of the abandoned registration itself.
-        reset_seen.await.expect("abandonment resets the announced answer");
+        reset_seen
+            .await
+            .expect("abandonment resets the announced answer");
         drop(registration);
         drop(feeds);
         // join! retains this completed branch's output until drive finishes. Keeping the
@@ -2198,7 +2207,11 @@ fn a_set_gathers_only_what_joins_and_keeps_the_rest_next() {
     }
     assert_eq!(
         turn(&mut slots),
-        [(E_HEAD, ok.clone()), (E_BODY, b"ok".to_vec()), (E_END, Vec::new())]
+        [
+            (E_HEAD, ok.clone()),
+            (E_BODY, b"ok".to_vec()),
+            (E_END, Vec::new())
+        ]
     );
     // A large body crosses on its own, and its end after it.
     for one in [piece(E_HEAD, &ok), piece(E_BODY, &big), piece(E_END, b"")] {
@@ -2230,7 +2243,10 @@ fn a_set_gathers_only_what_joins_and_keeps_the_rest_next() {
     assert_eq!(turn(&mut slots), [(E_BODY, b"ws".to_vec())]);
     assert!(slots.by_stream[&1].ahead.is_none(), "no deferred duplicate");
     assert!(
-        matches!(slots.by_stream.get_mut(&1).unwrap().pieces.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+        matches!(
+            slots.by_stream.get_mut(&1).unwrap().pieces.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ),
         "every queued piece was consumed exactly once"
     );
 }

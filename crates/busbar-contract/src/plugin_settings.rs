@@ -508,7 +508,7 @@ impl ResolvedSettings {
                 Value::Array(items) => busbar_json::pointer_index(segment)
                     .and_then(|index| items.get_mut(index))
                     .ok_or("credential path has no such array element")?,
-                _ => return Err("credential path crosses a scalar"),
+                _ => return Err("credential path crosses a scalar".into()),
             };
         }
         wipe(target);

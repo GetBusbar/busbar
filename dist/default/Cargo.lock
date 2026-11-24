@@ -492,6 +492,7 @@ dependencies = [
  "form_urlencoded",
  "hex",
  "http",
+ "http-body-util",
  "oauth-as",
  "percent-encoding",
  "psl",
@@ -507,6 +508,7 @@ dependencies = [
 name = "busbar-count"
 version = "1.6.0"
 dependencies = [
+ "num-bigint",
  "serde",
  "sonic-rs",
 ]

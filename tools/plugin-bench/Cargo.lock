@@ -246,6 +246,7 @@ dependencies = [
 name = "busbar-count"
 version = "1.6.0"
 dependencies = [
+ "num-bigint",
  "serde",
  "sonic-rs",
 ]
