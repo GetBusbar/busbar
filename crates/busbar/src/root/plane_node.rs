@@ -12,7 +12,6 @@ use busbar_contract::caps::{
 use busbar_contract::kept::Text;
 use busbar_contract::{LaneId, UnitKey};
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
-#[cfg(test)]
 #[path = "plane_node/retire_queue.rs"]
 mod retire_queue;
 #[path = "plane_node/terminal_book.rs"]
@@ -313,6 +312,7 @@ impl Node {
                         receipt: None,
                         credit: None,
                     },
+                    queued: retire_queue::Queued::Out,
                 },
             )
             .ok()?;
@@ -757,6 +757,8 @@ pub(crate) struct Report {
 pub(super) struct RetainedUnit {
     call: CallId,
     state: RetainedState,
+    /// Which retirement deque holds this unit's item (PERF-1 A), if any.
+    queued: retire_queue::Queued,
 }
 
 /// A reserved terminal-book entry: dropping it removes the entry it reserved.
@@ -800,6 +802,27 @@ impl RetainedUnit {
     /// Whether this entry holds a live native unit (the terminal book counts these).
     fn is_native(&self) -> bool {
         matches!(self.state, RetainedState::Native(_))
+    }
+
+    /// Whether the retirement pipeline can hold this entry: a native unit, or a notary fixture
+    /// installed with its line staged. Fixed for the entry's life (its room is reserved for it).
+    fn queues(&self) -> bool {
+        match &self.state {
+            RetainedState::Native(_) => true,
+            #[cfg(test)]
+            RetainedState::Original { staged, .. } => staged.is_some(),
+        }
+    }
+
+    /// The chain seq of the entry's staged line, where it has one.
+    fn staged_seq(&self) -> Option<u64> {
+        match &self.state {
+            RetainedState::Native(native) => native.staged_seq(),
+            #[cfg(test)]
+            RetainedState::Original { staged, .. } => {
+                staged.as_ref().map(|staged| staged.line().chain_seq)
+            }
+        }
     }
 }
 
