@@ -5,6 +5,20 @@
 
 use std::borrow::Cow;
 
+/// PLUGIN-URL-CREDENTIAL: the one core text for a plugin-declared network destination that holds userinfo or an
+/// '@' after its authority would end. It names the rule and never the destination.
+pub const DEST_USERINFO_REFUSED: &str = "a declared network destination holds userinfo or an '@': a plugin \
+     must hand core a destination with no userinfo (a credential is never part of a destination; a literal '@' \
+     in a path is written %40)";
+
+/// PLUGIN-URL-CREDENTIAL: whether a plugin-declared network destination (a FETCH URL or an OPEN `host:port`)
+/// holds userinfo, or an '@' after its authority would end, which one reader takes as userinfo and another as
+/// path. Any '@' at all: userinfo is never admitted and a literal '@' elsewhere is written `%40`. A `unix:` path
+/// names no authority and is not judged here.
+pub fn dest_holds_userinfo(dest: &str) -> bool {
+    !dest.starts_with("unix:") && dest.contains('@')
+}
+
 /// A native direct endpoint's authority, using the guard's host normalization and an explicit
 /// port (or the caller's web-scheme default). Reject ambiguous or credential-bearing spelling.
 pub fn canonical_network_authority(raw: &str, default_port: Option<u16>) -> Option<Box<str>> {
