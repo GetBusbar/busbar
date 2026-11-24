@@ -75,10 +75,7 @@ fn prepared_replacement_preserves_unknown_and_explicit_zero() {
 fn wrong_resource_attempt_or_exchange_cannot_publish_prepared_values() {
     let classes = classes();
     let declaration = Declaration::new(p::FB_PREPARED_ESTIMATES, &classes, &[]).unwrap();
-    let mut reply = Reply::new();
-    wire::write_selected(&mut reply, selected()).unwrap();
-    wire::write_prepared_estimates(&mut reply, selected(), &estimates()).unwrap();
-    for expected in [
+    for prepared in [
         SelectedResource {
             resource: "opus",
             ..selected()
@@ -92,8 +89,11 @@ fn wrong_resource_attempt_or_exchange_cannot_publish_prepared_values() {
             ..selected()
         },
     ] {
+        let mut reply = Reply::new();
+        wire::write_selected(&mut reply, selected()).unwrap();
+        wire::write_prepared_estimates(&mut reply, prepared, &estimates()).unwrap();
         assert!(declaration
-            .validate_preparation(Some(expected), Records::new(reply.as_bytes()))
+            .validate_preparation(Some(selected()), Records::new(reply.as_bytes()))
             .is_err());
     }
 }
