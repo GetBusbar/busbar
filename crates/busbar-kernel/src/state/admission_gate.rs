@@ -29,6 +29,17 @@ pub(super) struct AdmissionGate {
     waiting: AtomicBool,
 }
 
+/// Test only: when set, the gate is REMOVED: [`AdmissionGate::shared`] and
+/// [`AdmissionGate::exclusive`] hold locks no other party takes, so admissions and publications
+/// no longer exclude each other. It exists so a test can show the reload race fixture fails
+/// without the gate (`admission_reload_race`); nothing sets it outside that fixture's own child.
+#[cfg(test)]
+pub(super) static REMOVED: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+static UNGATED_SHARED: RwLock<()> = RwLock::new(());
+#[cfg(test)]
+static UNGATED_EXCLUSIVE: RwLock<()> = RwLock::new(());
+
 /// A publication's exclusive hold. Dropping it lowers `waiting`, releases the gate, then `turn`.
 pub(super) struct Exclusive<'g> {
     _gate: RwLockWriteGuard<'g, ()>,
@@ -47,6 +58,12 @@ impl Drop for Exclusive<'_> {
 impl AdmissionGate {
     /// Hold the gate shared, for one admission's decision. Waits for a publication in progress.
     pub(super) fn shared(&self) -> RwLockReadGuard<'_, ()> {
+        #[cfg(test)]
+        if REMOVED.load(Ordering::SeqCst) {
+            return UNGATED_SHARED
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+        }
         if self.waiting.load(Ordering::SeqCst) {
             drop(self.turn.lock().unwrap_or_else(PoisonError::into_inner));
         }
@@ -57,6 +74,16 @@ impl AdmissionGate {
     /// and no admission that arrives after this call began enters before it.
     pub(super) fn exclusive(&self) -> Exclusive<'_> {
         let turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(test)]
+        if REMOVED.load(Ordering::SeqCst) {
+            return Exclusive {
+                _gate: UNGATED_EXCLUSIVE
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner),
+                waiting: &self.waiting,
+                _turn: turn,
+            };
+        }
         self.waiting.store(true, Ordering::SeqCst);
         let gate = self.gate.write().unwrap_or_else(PoisonError::into_inner);
         Exclusive {
