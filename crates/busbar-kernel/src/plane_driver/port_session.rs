@@ -549,9 +549,6 @@ pub struct Answer {
     /// (the BUSBAR-5046 mark, `busbar_plane_usage_unread_total{reason}` and `busbar_billing_truncated_total`)
     /// is the money doctor's step (money/MET), keyed by these UR_* words.
     pub usage_unread: Option<u8>,
-    /// INTERFACE-MOVE row 2: RUN_USAGE, the run (its run id) and evidence digest this answer's USAGE rows are
-    /// the final usage of. Those rows are stated for the run, never billed to this request.
-    pub run_usage: Option<(Box<str>, [u8; 32])>,
     pub expects: Vec<ExpectItem>,
     /// The outcome of the current attempt, or ATT_DECLINE from `upstream`.
     pub attempt: Option<AttemptItem>,
@@ -1587,7 +1584,6 @@ impl Answer {
             }
             PlaneOut::OutputUnread => self.unread = true,
             PlaneOut::UsageUnread { reason } => self.usage_unread = Some(reason),
-            PlaneOut::RunUsage { run, evidence } => self.run_usage = Some((run.into(), evidence)),
             PlaneOut::Emit { carrier, bytes } => {
                 self.emitted = true;
                 effects.emit(carrier, bytes);
@@ -1786,6 +1782,13 @@ impl Answer {
                 exchange,
                 flags,
                 description: self.lent.put(description.as_bytes()),
+            }),
+            // RUN-ONCE: the answer's USAGE rows are moved onto it when the answer is checked
+            // (`port_intents::route_run_usage`).
+            PlaneOut::RunUsage(run) => self.intents.push(Intent::RunUsage {
+                run: self.lent.put(run.run.as_bytes()),
+                evidence: run.evidence,
+                rows: Vec::new(),
             }),
             PlaneOut::Sight {
                 party,
@@ -2982,6 +2985,21 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));
         }
+        // RUN-ONCE: the USAGE rows of an answer that states RUN_USAGE are its run's final usage (the
+        // creator's, by the run's binding), never this unit's: judged as every USAGE first (class, scale,
+        // source), then moved onto the RUN_USAGE intent, so the session's usage below keeps none of them.
+        if answer
+            .intents
+            .iter()
+            .any(|intent| matches!(intent, Intent::RunUsage { .. }))
+        {
+            self.validated_usage(&answer)
+                .inspect_err(|_| self.session = None)?;
+            super::port_intents::route_run_usage(&mut answer).map_err(|violation| {
+                self.session = None;
+                SessionError::Violation(violation)
+            })?;
+        }
         let usage = self
             .validated_usage(&answer)
             .inspect_err(|_| self.session = None)?;
@@ -3075,14 +3093,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 }
                 return Err(SessionError::Violation(Violation::Usage(why)));
             }
-        }
-        if answer.run_usage.is_some() {
-            // INTERFACE-MOVE row 2: the rows are the final usage of a run, validated as any USAGE and stated,
-            // not yet billed: never to this request. TODO(INTERACTIONS-BILLING, RUN-ONCE-BILLING IX-*): the
-            // money doctor's cold-path step appends the run tail to the run binding's cells under the receipt
-            // (run id, digest of the rows); until it lands a run's final usage is not billed.
-            tracing::debug!("run usage stated, not yet billed");
-            return Ok(self.usage.clone());
         }
         Ok(usage)
     }

@@ -14,12 +14,15 @@
 //! session stated (HANDLE, [`handle_scope`]). Without one core answers the refusal itself and the host is never
 //! asked (it would otherwise answer from the shared namespace).
 //!
-//! The grant, trust, media and custody intents (`Entitle`, `Judge`, `Issue`, `Sight`, `Trust*`,
+//! The grant, trust and media intents (`Entitle`, `Judge`, `Issue`, `Sight`, `Trust*`,
 //! `Rendezvous`) are driven the same way, each onto its kernel service (`port_services::Services`); a service
 //! not installed answers its fail-closed value. WORK is decided by [`DurableDecider`] over [`DurableWork`]; with no
 //! decider installed [`NoWork`] answers `R_UNSUPPORTED`, the fail-closed answer the IF defines, so a plane refuses
 //! paid dispatch as it does without a recovery runtime. The store-backed [`DurableWork`] over `host_work/` and
 //! `host_recovery.rs` is the next piece (it needs the recovery binding the governance standing captures).
+//!
+//! RUN_USAGE (`RunUsage`) carries a run's final usage to the host's run tail ([`IntentHost::run_usage`]); it is
+//! fire and record (no piece), and dark until THE SWITCH (the default host refuses it and nothing is billed).
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -49,7 +52,8 @@ use busbar_ports::plane::{MemberSetAnswer, TrustAnswer, TrustItem, WorkAnswer};
 use super::plane_judge::PlaneJudge;
 use super::port_channels::{ChannelAttach, ChannelHost, Channels, Held};
 use super::port_services::{MediaHeld, Services};
-use super::port_session::{Answer, Calls, Effects, SessionError, Task, Violation};
+use super::port_session::{Answer, Calls, Effects, SessionError, Task, UsageItem, Violation};
+use super::usage::UsageInvalid;
 use crate::channels::SessionSignals;
 use crate::hashing::Sha256;
 use crate::plane_grants::TicketMint;
@@ -107,6 +111,67 @@ impl Lent {
     pub fn records(&self, span: Span) -> Records<'_> {
         Records::new(self.bytes(span))
     }
+}
+
+/// RUN-ONCE: routes the USAGE rows of an answer that states RUN_USAGE to the run it names. The rows leave the
+/// answer (the stating unit bills none of them: they are the creator's, by the run's binding) and ride the
+/// answer's one [`Intent::RunUsage`] instead, one row per class with its last running total, in class order.
+/// An answer without RUN_USAGE keeps its rows; the unit bills them as before. A second RUN_USAGE in one answer
+/// is `BadRecords`, and a row that is not SRC_REPORTED is `Usage(Source)`: a run's final usage is what the
+/// far end reported, never an estimate or a floor (the unread form is the usage-unread record). Called on
+/// every answer as it is checked, before its usage reaches the session.
+pub fn route_run_usage(answer: &mut Answer) -> Result<(), Violation> {
+    let mut runs = answer
+        .intents
+        .iter()
+        .filter(|intent| matches!(intent, Intent::RunUsage { .. }));
+    if runs.next().is_none() {
+        return Ok(());
+    }
+    if runs.next().is_some() {
+        return Err(Violation::BadRecords);
+    }
+    if answer
+        .usage
+        .iter()
+        .any(|row| row.source != busbar_plugin_abi::plane::SRC_REPORTED)
+    {
+        return Err(Violation::Usage(UsageInvalid::Source));
+    }
+    let mut last: std::collections::BTreeMap<Box<str>, UsageItem> =
+        std::collections::BTreeMap::new();
+    for row in std::mem::take(&mut answer.usage) {
+        last.insert(row.class.clone(), row);
+    }
+    for intent in &mut answer.intents {
+        if let Intent::RunUsage { rows, .. } = intent {
+            *rows = last.into_values().collect();
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// One run's final usage as core hands it on (RUN-ONCE): `run` is the WK_REF text of the run's work, `rows`
+/// its USAGE (reported, one per class), `evidence` the plane's evidence digest, recorded and never compared.
+/// The money side builds the run tail from it (IX-D `governance::batch::run_tail::RunTail`: addressed to the
+/// binding's cells, once-id = the run id, receipt digest over the run id, class and count only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunStatement<'a> {
+    pub run: &'a str,
+    pub evidence: [u8; 32],
+    pub rows: &'a [UsageItem],
+}
+
+/// What became of a [`RunStatement`]. The stating answer never waits on it: a statement that is lost before
+/// its batch commits is stated again by the next read of the run, and the receipt decides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunStated {
+    /// Handed to the run's tail.
+    Stated,
+    /// Not taken (no run-once billing is installed, or the run is not this instance's): nothing is billed,
+    /// to the run or to the stating unit; core warns once per statement.
+    Refused,
 }
 
 /// The (name, digest) items of a SIGHT, read back from its validated pair records.
@@ -199,6 +264,14 @@ pub enum Intent {
         exchange: u32,
         flags: u32,
         description: Span,
+    },
+    /// RUN_USAGE (RUN-ONCE): the answer's USAGE rows are the final usage of the run whose work reference is
+    /// `run` (WK_REF text). [`route_run_usage`] moves them here from the answer when it is checked, so the
+    /// stating unit bills none of them; `evidence` is recorded and never compared. No answer piece.
+    RunUsage {
+        run: Span,
+        evidence: [u8; 32],
+        rows: Vec<UsageItem>,
     },
     /// SIGHT: the plane observed `party` offering `items` (name, SHA-256 digest); no answer (§12.14).
     Sight {
@@ -586,6 +659,13 @@ pub trait IntentHost: Send + Sync {
         _opening: &'a [u8],
     ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
         Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+    /// RUN_USAGE (RUN-ONCE): hand one run's final usage to its run tail (IX-D's `RunTail`, addressed to the
+    /// cells of the run's binding, never to the stating request's). No store call: the tail rides the money
+    /// batch, and its receipt makes a second statement of the same run AlreadyApplied. The default, and every
+    /// production host until THE SWITCH, is [`RunStated::Refused`]: dark, nothing billed anywhere.
+    fn run_usage<'a>(&'a self, _statement: &'a RunStatement<'a>) -> BoxFut<'a, RunStated> {
+        Box::pin(std::future::ready(RunStated::Refused))
     }
 }
 
@@ -1113,6 +1193,27 @@ impl<'h> Resolver<'h> {
                     seen.extend(sighted_items(lent, *items));
                     if let Err(denied) = self.host.sight(party, *catalog, &seen).await {
                         tracing::warn!(?denied, party, "a plane sighting was not recorded");
+                    }
+                }
+                Intent::RunUsage {
+                    run,
+                    evidence,
+                    rows,
+                } => {
+                    // Fire and record: the stating answer never waits on the run's tail, and gets no piece.
+                    let statement = RunStatement {
+                        run: lent.text(*run),
+                        evidence: *evidence,
+                        rows,
+                    };
+                    if self.host.run_usage(&statement).await == RunStated::Refused {
+                        tracing::warn!(
+                            audit = "run_usage_refused",
+                            route = self.route,
+                            run = statement.run,
+                            rows = statement.rows.len(),
+                            "a run's final usage was not taken: nothing is billed for it here"
+                        );
                     }
                 }
                 Intent::Lookup { .. }
@@ -2772,3 +2873,136 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
 #[cfg(test)]
 #[path = "tests/port_intents_tests.rs"]
 mod tests;
+
+/// RUN-ONCE (IX-B): the USAGE rows of an answer that states RUN_USAGE are the run's, never the stating unit's.
+#[cfg(test)]
+mod run_usage_tests {
+    use busbar_plugin_abi::plane::{SRC_ESTIMATED, SRC_FLOOR, SRC_REPORTED};
+
+    use super::super::port_session::{Answer, UsageItem, Violation};
+    use super::super::usage::UsageInvalid;
+    use super::{route_run_usage, Intent};
+
+    fn usage(class: &str, amount: u64, source: u32) -> UsageItem {
+        UsageItem {
+            class: class.into(),
+            amount,
+            scale: 0,
+            source,
+        }
+    }
+
+    /// An answer with `rows` as its USAGE and one RUN_USAGE per run id in `runs`.
+    fn stating(rows: Vec<UsageItem>, runs: &[&str]) -> Answer {
+        let mut answer = Answer::default();
+        answer.usage = rows;
+        for run in runs {
+            let run = answer.lent.put(run.as_bytes());
+            answer.intents.push(Intent::RunUsage {
+                run,
+                evidence: [3; 32],
+                rows: Vec::new(),
+            });
+        }
+        answer
+    }
+
+    #[test]
+    fn the_usage_of_a_run_usage_answer_leaves_the_stating_unit_for_the_run() {
+        let rows = vec![
+            usage("widgets", 18, SRC_REPORTED),
+            usage("gadgets", 8, SRC_REPORTED),
+        ];
+        let mut answer = stating(rows.clone(), &["wk-1"]);
+        route_run_usage(&mut answer).expect("one RUN_USAGE with reported rows");
+        assert!(
+            answer.usage.is_empty(),
+            "the stating unit bills none of the run's usage"
+        );
+        let [Intent::RunUsage {
+            run,
+            evidence,
+            rows: stated,
+        }] = answer.intents.as_slice()
+        else {
+            panic!(
+                "the RUN_USAGE intent stays, carrying the rows: {:?}",
+                answer.intents
+            );
+        };
+        assert_eq!(answer.lent.text(*run), "wk-1");
+        assert_eq!(*evidence, [3; 32]);
+        assert_eq!(*stated, rows);
+    }
+
+    #[test]
+    fn usage_without_run_usage_stays_on_the_stating_unit() {
+        let rows = vec![usage("widgets", 18, SRC_REPORTED)];
+        let mut answer = stating(rows.clone(), &[]);
+        route_run_usage(&mut answer).expect("no RUN_USAGE");
+        assert_eq!(answer.usage, rows);
+        assert!(answer.intents.is_empty());
+    }
+
+    #[test]
+    fn a_second_run_usage_in_one_answer_is_refused() {
+        let mut answer = stating(vec![usage("widgets", 18, SRC_REPORTED)], &["wk-1", "wk-2"]);
+        assert_eq!(
+            route_run_usage(&mut answer),
+            Err(Violation::BadRecords),
+            "at most one RUN_USAGE per answer"
+        );
+    }
+
+    #[test]
+    fn a_run_final_states_reported_usage_only() {
+        for source in [SRC_ESTIMATED, SRC_FLOOR] {
+            let mut answer = stating(
+                vec![
+                    usage("widgets", 18, SRC_REPORTED),
+                    usage("gadgets", 8, source),
+                ],
+                &["wk-1"],
+            );
+            assert_eq!(
+                route_run_usage(&mut answer),
+                Err(Violation::Usage(UsageInvalid::Source)),
+                "no estimate or floor in a run's final usage (source {source})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_class_stated_twice_in_a_run_final_keeps_its_last_running_total() {
+        let mut answer = stating(
+            vec![
+                usage("widgets", 10, SRC_REPORTED),
+                usage("gadgets", 8, SRC_REPORTED),
+                usage("widgets", 18, SRC_REPORTED),
+            ],
+            &["wk-1"],
+        );
+        route_run_usage(&mut answer).expect("one RUN_USAGE");
+        let [Intent::RunUsage { rows, .. }] = answer.intents.as_slice() else {
+            panic!("one RUN_USAGE intent");
+        };
+        assert_eq!(
+            *rows,
+            vec![
+                usage("gadgets", 8, SRC_REPORTED),
+                usage("widgets", 18, SRC_REPORTED),
+            ],
+            "one row per class, its last running total, in class order"
+        );
+    }
+
+    #[test]
+    fn a_run_final_with_no_usage_rows_is_a_zero_final() {
+        let mut answer = stating(Vec::new(), &["wk-1"]);
+        route_run_usage(&mut answer).expect("a terminal run that used nothing");
+        let [Intent::RunUsage { rows, .. }] = answer.intents.as_slice() else {
+            panic!("one RUN_USAGE intent");
+        };
+        assert!(rows.is_empty());
+    }
+}

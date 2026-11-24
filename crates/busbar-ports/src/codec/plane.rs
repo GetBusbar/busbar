@@ -13,7 +13,7 @@ use busbar_plugin_abi::records::{tag as generic, Full, RecErr, Records, U32Rec, 
 use busbar_plugin_abi::types::Pair;
 use zerocopy::IntoBytes;
 
-use crate::plane::{MemberSetAnswer, TrustAnswer, WorkAnswer};
+use crate::plane::{MemberSetAnswer, RunUsage, TrustAnswer, WorkAnswer};
 
 /// Round 13: the D_PROVIDER_SCHEMA text (at most one; a second is RecErr), or None.
 pub fn decode_provider_schema<'o>(describe: Records<'o>) -> Result<Option<&'o str>, RecErr> {
@@ -25,6 +25,33 @@ pub fn decode_provider_schema<'o>(describe: Records<'o>) -> Result<Option<&'o st
         }
     }
     Ok(schema)
+}
+
+/// RUN_USAGE: the most bytes its run id holds, the WK_REF text bound WORK_FIND and WORK_SETTLE read.
+pub const MAX_RUN_ID: usize = 128;
+
+/// RUN_USAGE (RUN-ONCE): the record's body is WK_REF (the run's work reference text, 1..=[`MAX_RUN_ID`] bytes) then
+/// RU_EVIDENCE (the plane's 32-byte evidence digest), each once, in that order, and nothing else. Anything
+/// else is RecErr (the adapter's FAULT BadRecords): a final usage that names no run cannot be billed to one.
+pub fn decode_run_usage(body: &[u8]) -> Result<RunUsage<'_>, RecErr> {
+    let mut nested = Records::new(body);
+    let run = nested.next().ok_or(RecErr::Size)??;
+    if run.tag != tag::WK_REF {
+        return Err(RecErr::Unknown(run.tag));
+    }
+    let run = run.text()?;
+    if run.is_empty() || run.len() > MAX_RUN_ID {
+        return Err(RecErr::Size);
+    }
+    let evidence = nested.next().ok_or(RecErr::Size)??;
+    if evidence.tag != tag::RU_EVIDENCE {
+        return Err(RecErr::Unknown(evidence.tag));
+    }
+    let evidence = <[u8; 32]>::try_from(evidence.body).map_err(|_| RecErr::Size)?;
+    if nested.next().is_some() {
+        return Err(RecErr::Size);
+    }
+    Ok(RunUsage { run, evidence })
 }
 
 /// §8.6 RefusalRec: the status core chose is clamped into 400..=599, and its text is at most 300 bytes.
@@ -312,7 +339,7 @@ mod tests {
     use busbar_plugin_abi::types::{Bytes, Str};
 
     use super::*;
-    use crate::plane::TrustItem;
+    use crate::plane::{RunUsage, TrustItem};
 
     fn recs(bytes: &[u8]) -> Vec<Rec<'_>> {
         Records::new(bytes)
@@ -867,5 +894,69 @@ mod tests {
             (no.check, no.status, no.expires_at_s, text.len()),
             (2, 4, 0, 0)
         );
+    }
+
+    /// One RUN_USAGE body: its nested records, in the order given.
+    fn run_usage_body(records: &[(u16, &[u8])]) -> Reply {
+        let mut w = Reply::new();
+        for (tag, body) in records {
+            w.put(*tag, body).expect("fits");
+        }
+        w
+    }
+
+    #[test]
+    fn run_usage_reads_the_run_id_then_its_evidence_digest() {
+        let w = run_usage_body(&[(tag::WK_REF, b"wk-1"), (tag::RU_EVIDENCE, &[7; 32])]);
+        let run = decode_run_usage(w.as_bytes()).expect("a well-formed RUN_USAGE");
+        assert_eq!(
+            run,
+            RunUsage {
+                run: "wk-1",
+                evidence: [7; 32],
+            }
+        );
+        let longest = "w".repeat(MAX_RUN_ID);
+        let w = run_usage_body(&[
+            (tag::WK_REF, longest.as_bytes()),
+            (tag::RU_EVIDENCE, &[0; 32]),
+        ]);
+        assert_eq!(
+            decode_run_usage(w.as_bytes())
+                .expect("a run id of the WK_REF bound")
+                .run,
+            longest
+        );
+    }
+
+    #[test]
+    fn run_usage_that_names_no_run_or_no_whole_digest_is_refused() {
+        let too_long = "w".repeat(MAX_RUN_ID + 1);
+        let broken: [&[(u16, &[u8])]; 8] = [
+            &[],
+            &[(tag::WK_REF, b"wk-1")],
+            &[(tag::RU_EVIDENCE, &[7; 32])],
+            &[(tag::WK_REF, b""), (tag::RU_EVIDENCE, &[7; 32])],
+            &[
+                (tag::WK_REF, too_long.as_bytes()),
+                (tag::RU_EVIDENCE, &[7; 32]),
+            ],
+            &[(tag::WK_REF, b"wk-1"), (tag::RU_EVIDENCE, &[7; 31])],
+            &[(tag::RU_EVIDENCE, &[7; 32]), (tag::WK_REF, b"wk-1")],
+            &[
+                (tag::WK_REF, b"wk-1"),
+                (tag::RU_EVIDENCE, &[7; 32]),
+                (tag::WK_REF, b"wk-2"),
+            ],
+        ];
+        for records in broken {
+            let w = run_usage_body(records);
+            assert!(
+                decode_run_usage(w.as_bytes()).is_err(),
+                "refused: {records:?}"
+            );
+        }
+        let w = run_usage_body(&[(tag::WK_REF, &[0xff, 0xfe]), (tag::RU_EVIDENCE, &[7; 32])]);
+        assert!(decode_run_usage(w.as_bytes()).is_err(), "a run id is text");
     }
 }

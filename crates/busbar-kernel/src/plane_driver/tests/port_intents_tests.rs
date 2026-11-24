@@ -25,8 +25,8 @@ use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
 use super::{
-    DurableDecider, DurableWork, IntentHost, IssueRecord, Looked, Namespace, Resolver, TrustItems,
-    WorkDecider, WorkIntent, WorkOutcome,
+    DurableDecider, DurableWork, IntentHost, IssueRecord, Looked, Namespace, Resolver, RunStated,
+    RunStatement, TrustItems, WorkDecider, WorkIntent, WorkOutcome,
 };
 use crate::plane_driver::port_channels::Held;
 use crate::plane_driver::port_session::{
@@ -126,6 +126,8 @@ enum It {
     Leg {
         mirror: &'static str,
     },
+    /// RUN_USAGE naming this run (WK_REF text), evidence digest [5; 32].
+    RunUsage(&'static str),
     /// I_ISSUE_FOR_RESOURCE for `resource`, single use.
     Issue {
         resource: &'static str,
@@ -229,6 +231,10 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 });
                 sink(PlaneOut::Header("mirror", mirror.as_bytes()));
             }
+            It::RunUsage(run) => sink(PlaneOut::RunUsage(busbar_ports::plane::RunUsage {
+                run,
+                evidence: [5; 32],
+            })),
             It::TrustVerify => sink(PlaneOut::TrustVerify {
                 check: 10,
                 party: "example",
@@ -384,6 +390,8 @@ struct Host {
     mirrored: Option<&'static str>,
     /// The routes the host holds a media declaration for (`IntentHost::route_media`); none by default.
     media_routes: Vec<u32>,
+    /// What `IntentHost::run_usage` answers; None = the dark default, Refused.
+    run_stated: Option<RunStated>,
     work_identity: Mutex<Vec<u8>>,
     /// The issue outcomes recorded (`IntentHost::issue_recorded`): `outcome reason resource principal`.
     audited: std::sync::Arc<Mutex<Vec<String>>>,
@@ -510,6 +518,10 @@ impl IntentHost for Host {
         offer: &'a str,
     ) -> BoxFut<'a, Result<(Box<str>, Box<dyn Held>), RecordsDenied>> {
         Box::pin(async move { self.rendezvous_accept_now(route, offer) })
+    }
+
+    fn run_usage<'a>(&'a self, statement: &'a RunStatement<'a>) -> BoxFut<'a, RunStated> {
+        Box::pin(async move { self.run_usage_now(statement) })
     }
 }
 
@@ -703,6 +715,20 @@ impl Host {
                 }),
             )),
         }
+    }
+
+    fn run_usage_now(&self, statement: &RunStatement<'_>) -> RunStated {
+        let rows: Vec<(&str, u64, u32)> = statement
+            .rows
+            .iter()
+            .map(|row| (&*row.class, row.amount, row.scale))
+            .collect();
+        self.note(format!(
+            "run_usage run={} evidence={} rows={rows:?}",
+            statement.run,
+            statement.evidence == [5; 32]
+        ));
+        self.run_stated.unwrap_or(RunStated::Refused)
     }
 }
 
@@ -2389,6 +2415,58 @@ fn the_dial_recheck_refuses_what_the_route_does_not_declare() {
     assert_eq!(resolver.recheck_media_dial(&mirror), refused);
 }
 
+#[test]
+fn a_run_usage_answer_hands_the_run_its_final_usage_and_answers_no_piece() {
+    let script = Script {
+        request: vec![It::RunUsage("wk-1")],
+        ..Script::default()
+    };
+    let host = Host {
+        run_stated: Some(RunStated::Stated),
+        ..Host::default()
+    };
+    let answers = run_as(&script, &host, b"ID").unwrap();
+    assert_eq!(host.seen(), ["run_usage run=wk-1 evidence=true rows=[]"]);
+    assert!(
+        script.got().is_empty(),
+        "fire and record: the stating answer waits on no piece"
+    );
+    assert!(
+        answers.iter().all(|answer| answer.usage.is_empty()),
+        "the stating unit keeps none of the run's usage"
+    );
+}
+
+#[test]
+fn a_run_usage_the_host_refuses_bills_nothing_and_still_answers_no_piece() {
+    let script = Script {
+        request: vec![It::RunUsage("wk-1")],
+        ..Script::default()
+    };
+    let host = Host::default();
+    let answers = run_as(&script, &host, b"ID").unwrap();
+    assert_eq!(host.seen(), ["run_usage run=wk-1 evidence=true rows=[]"]);
+    assert!(script.got().is_empty());
+    assert!(answers.iter().all(|answer| answer.usage.is_empty()));
+}
+
+#[test]
+fn a_second_run_usage_in_one_answer_cuts_the_session() {
+    let script = Script {
+        request: vec![It::RunUsage("wk-1"), It::RunUsage("wk-2")],
+        ..Script::default()
+    };
+    let host = Host {
+        run_stated: Some(RunStated::Stated),
+        ..Host::default()
+    };
+    assert!(matches!(
+        run_as(&script, &host, b"ID"),
+        Err(SessionError::Violation(Violation::BadRecords))
+    ));
+    assert!(host.seen().is_empty(), "nothing is stated to any run");
+}
+
 /// INTERFACE-MOVE row 2: the usage-observation answers left the interface; the other result kinds keep
 /// their IF order (the case that placed P_OBSERVED between them, changed with the move).
 #[test]
@@ -2410,6 +2488,7 @@ fn p_committed_comes_before_p_work_and_p_rendezvous() {
                 op: WORK_OPEN,
                 target: Some("/poll"),
             },
+            It::RunUsage("wk-1"),
             It::Commit {
                 ops: ops.as_bytes().to_vec(),
             },
@@ -2428,10 +2507,20 @@ fn p_committed_comes_before_p_work_and_p_rendezvous() {
 }
 
 #[test]
-fn a_host_with_no_media_service_answers_fail_closed() {
+fn a_host_with_no_media_or_run_tail_answers_fail_closed() {
     let host = Bare;
     assert!(finish(host.rendezvous_accept(1, "offer")).is_err());
     assert_eq!(host.route_media(1), None, "no media declaration: closed");
+    let statement = RunStatement {
+        run: "wk-1",
+        evidence: [0; 32],
+        rows: &[],
+    };
+    assert_eq!(
+        finish(host.run_usage(&statement)),
+        RunStated::Refused,
+        "dark until THE SWITCH: no run tail, nothing billed"
+    );
 }
 
 /// A scripted `DurableWork`: what it was asked, and its canned answers.

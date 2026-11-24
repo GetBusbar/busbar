@@ -193,12 +193,10 @@ pub enum PlaneOut<'o> {
         action: &'o str,
         resource: &'o str,
     },
-    /// RUN_USAGE (INTERFACE-MOVE row 2): the USAGE rows of this answer are the final usage of run `run` (its
-    /// WK_REF), with the 32-byte digest of the snapshot the plane read; billed once to the run's creator.
-    RunUsage {
-        run: &'o str,
-        evidence: [u8; 32],
-    },
+    /// RUN_USAGE (RUN-ONCE, 1.6.0): the USAGE rows of this answer are the final usage of the run whose work
+    /// reference is `run.run` (the WK_REF text core answered its WORK_OPEN with), not the stating request's.
+    /// At most one per answer (a second is BadRecords); USAGE rows without it bill the request as before.
+    RunUsage(RunUsage<'o>),
     Lookup {
         flags: u32,
         limit: u32,
@@ -440,6 +438,15 @@ pub struct WorkAnswer<'a> {
     pub state: u32,
     pub reference: &'a str,
     pub target: &'a str,
+}
+
+/// RUN_USAGE (RUN-ONCE), as `codec::plane::decode_run_usage` reads it: the run (its WK_REF text, the work core
+/// opened for it) whose final usage the answer's USAGE rows are, and the plane's evidence digest, recorded beside
+/// the run's receipt and never compared (the receipt digest is the run id, class and count only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunUsage<'o> {
+    pub run: &'o str,
+    pub evidence: [u8; 32],
 }
 
 /// One answer core encodes for the member-set health piece P_SET (`encode_set_answers`), in intent order.
