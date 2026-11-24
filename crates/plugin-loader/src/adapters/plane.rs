@@ -172,6 +172,9 @@ pub struct PlaneDescribe {
     /// D_ROUTE_ISSUES*: the declared data routes (caller class CALLER_HOLDER) whose units issue a credential,
     /// each once. Empty: no route of the plane issues, and core refuses an issue on any of them.
     pub issue_routes: Vec<u32>,
+    /// D_UPSTREAM_CARRIER*: the head fields the plane's upstream protocol carries a credential in, in describe
+    /// order (lowercase exact names, at most 16, none twice). Core unions them into its declared carrier set.
+    pub upstream_carriers: Vec<Box<str>>,
 }
 
 /// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
@@ -626,6 +629,17 @@ pub fn decode_describe(
                     return Err(bad);
                 }
                 d.issue_routes.push(fact.value);
+            }
+            t::D_UPSTREAM_CARRIER => {
+                let bad = DescribeInvalid("describe.upstream_carrier");
+                let name = rec.text().map_err(|_| bad)?;
+                if !p::upstream_carrier_ok(name)
+                    || d.upstream_carriers.len() == 16
+                    || d.upstream_carriers.iter().any(|have| &**have == name)
+                {
+                    return Err(bad);
+                }
+                d.upstream_carriers.push(name.into());
             }
             t::D_HEAD_READ => {
                 let bad = DescribeInvalid("describe.head_read");
@@ -2570,6 +2584,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn head_read(&self) -> &[Box<str>] {
         &self.describe.head_read
+    }
+
+    fn upstream_carriers(&self) -> &[Box<str>] {
+        &self.describe.upstream_carriers
     }
 
     fn ending(&self) -> bool {
