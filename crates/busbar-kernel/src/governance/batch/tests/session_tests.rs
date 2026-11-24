@@ -639,6 +639,56 @@ async fn a_negative_remainder_after_the_window_rolled_returns_to_the_window_it_w
     drop(next);
 }
 
+/// TODAY'S METERING FLUSHER NEVER SEES A NEGATIVE CLASS (designer, before the switch): it
+/// asserts every pending class non-negative (`metering_flush::metering_chunk`). When the running
+/// reports' rows were already flushed, the end's negative remainder finds nothing pending to net
+/// against: the pending row is never driven below zero (what it could not net is counted with
+/// the clamps), while the tail still carries the whole signed remainder (the cold path's
+/// committed rows hold the published part it returns).
+#[tokio::test]
+async fn a_negative_remainder_never_leaves_a_negative_class_for_today_s_metering_flusher() {
+    let r = rig().await;
+    let capture = capture();
+    publish_sessions(&capture);
+    open_held(&r, 1, Held::Live);
+    let _ = r.money.checkpoint(&ctx(1), &report(3_000_000, 1_000_000));
+    // TODAY'S FLUSHER TOOK THE PUBLISHED ROWS: drained as a flush pass drains them.
+    let flushed: Vec<_> = r.g.pending_metering.drain().collect();
+    assert!(!flushed.is_empty(), "the running report was metered");
+    let _ = capture.take();
+    let clamped = build::session_clamped_on_this_thread();
+    r.money.cancelled(&ctx(1), &cancel_bill(1_000_000, 0));
+    let end: Vec<MoneyTail> = tails(capture.take())
+        .into_iter()
+        .filter(|(event, _)| *event == TailEvent::UnitEnd { unit: 1 })
+        .map(|(_, tail)| tail)
+        .collect();
+    let returned: BTreeMap<String, i128> = [
+        ("widgets".to_string(), -2_000_000i128),
+        ("gadgets".to_string(), -1_000_000),
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        metered_of(end.iter()),
+        returned,
+        "the tail carries the whole signed remainder"
+    );
+    for (identity, counts) in r.g.pending_metering.drain() {
+        assert!(
+            counts.usage_units.values().all(|n| !n.is_negative()),
+            "no negative class is left for today's flusher: {identity:?} {:?}",
+            counts.usage_units
+        );
+        // Today's flusher chunks every pending row; it must not panic.
+        let _ = crate::governance::metering_flush::metering_chunk(&identity, &counts);
+    }
+    assert!(
+        build::session_clamped_on_this_thread() > clamped,
+        "what the accumulator could not net is counted, never silent"
+    );
+}
+
 /// A CRASH BETWEEN THE LAST RUNNING TAIL AND THE END (designer binding 3): the session never ends
 /// in this process, so no end tail is ever built and nothing recovers a remainder (no custody
 /// holds the session after the switch). Its committed running tails stand, and THAT is its bill:
