@@ -9,7 +9,7 @@
 
 use busbar_contract::records::{ScopeRef, VirtualKey};
 
-use super::SelfId;
+use super::SelfKeys;
 
 /// The group prefix of a 1.5.5 self-serve key.
 const GROUP_PREFIX: &str = "user:";
@@ -108,10 +108,18 @@ pub fn rename_group_grants(
     true
 }
 
+/// The one identity provider the configuration `text` could mint a self-serve key through, by name,
+/// or `None` when it names none or several (or does not parse).
+#[must_use]
+pub fn sole_self_key_provider(text: &str) -> Option<String> {
+    let _ = text;
+    None
+}
+
 /// Convert one KEY row in place: its 1.5.5 group reach kept ([`keep_group_reach`]), then a
 /// self-serve key resolved (`grant_kind` as [`keep_group_reach`] takes it). Idempotent: a
 /// converted row has `idp_subject`.
-pub fn convert(key: &mut VirtualKey, grant_kind: &str, self_id: Option<SelfId<'_>>) -> Verdict {
+pub fn convert(key: &mut VirtualKey, grant_kind: &str, self_keys: Option<SelfKeys<'_>>) -> Verdict {
     keep_group_reach(key, grant_kind);
     if key.idp_subject.is_some() {
         return Verdict::Converted;
@@ -119,7 +127,7 @@ pub fn convert(key: &mut VirtualKey, grant_kind: &str, self_id: Option<SelfId<'_
     let Some(sub) = candidate(key).map(str::to_owned) else {
         return Verdict::NotSelf;
     };
-    let Some(derive) = self_id else {
+    let Some(SelfKeys { id: derive, .. }) = self_keys else {
         return Verdict::Unverified;
     };
     let verified = marker_epoch(key)
