@@ -68,7 +68,8 @@ pub struct OpenDesc<'a> {
     /// The REGISTRATION this open reaches, by its name in its plane's declaring section, where the
     /// opener names one (a member route's walk; a plane's own stream that names it,
     /// `EstablishIn::member`); empty = none. What the host sealed for that registration alone (its
-    /// private reach, [`PollConns::seal_reach`]) applies to this open and to no other.
+    /// private reach, sealed with its anchors by [`PollConns::anchor`]) applies to this open and
+    /// to no other.
     pub member: &'a str,
     /// The UNIT this open serves, by its kernel-minted unit key, where the opener runs one (a
     /// unit's walk, `UnitRoute::unit`); `0` = none. What the host registered for that unit alone
@@ -476,18 +477,6 @@ pub trait DeclaredConns: Conns {
     /// Whether a loaded transport serves `transport` (a need's scheme). THE BOOT'S SCHEME MATCH
     fn serves_scheme(&self, transport: &str) -> bool;
 
-    /// Record that `owner` declared `need` (as [`DeclaredConns::declare`]), its target a PROGRAM
-    fn declare_program(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        spec: &ReadNeed,
-        program: &Program,
-    ) -> Result<(), ConnError> {
-        let _ = (owner, need, spec, program);
-        Err(ConnError::Refused)
-    }
-
     /// Why `owner`'s connection `conn` failed, once it has: where (a `CAUSE_*` stage) and the
     fn cause(&self, owner: InstanceId, conn: ConnId) -> Option<ConnCause> {
         let _ = (owner, conn);
@@ -528,31 +517,6 @@ pub trait DeclaredConns: Conns {
     ) -> Result<HeadDefaults, ConnError> {
         let _ = (owner, need, target, timeout_ms);
         Ok(HeadDefaults::default())
-    }
-
-    /// Record that `owner` declared `need` (as [`DeclaredConns::declare`]), its `target_from` the
-    fn declare_member_programs(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        spec: &ReadNeed,
-        programs: &[(String, Program)],
-    ) -> Result<(), ConnError> {
-        let _ = (owner, need, spec, programs);
-        Err(ConnError::Refused)
-    }
-
-    /// Declare member programs for a successor of the same loaded instance's CURRENT published
-    fn declare_member_programs_from(
-        &self,
-        predecessor: InstanceId,
-        owner: InstanceId,
-        need: NeedId,
-        spec: &ReadNeed,
-        programs: &[(String, Program)],
-    ) -> Result<(), ConnError> {
-        let _ = predecessor;
-        self.declare_member_programs(owner, need, spec, programs)
     }
 
     /// THE INSTANCE IS GONE (closed, replaced by a reload, or quarantined): it never crosses
@@ -1160,23 +1124,6 @@ pub trait PollConns: Conns {
         timeout_ms: u64,
     ) -> Result<(HeadDefaults, Option<Arc<LocatedTarget>>), ConnError> {
         Ok((self.head_defaults(owner, need, target, timeout_ms)?, None))
-    }
-
-    /// SEAL ONE REGISTRATION'S PRIVATE REACH (`abi::plane::TRUST_PRIVATE_REACH`, SEAM-4k: keyed
-    fn seal_reach(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        member: &str,
-        target: &str,
-        reach: bool,
-    ) -> Result<(), ConnError> {
-        let _ = (owner, need, member, target);
-        if reach {
-            Err(ConnError::Refused)
-        } else {
-            Ok(())
-        }
     }
 }
 

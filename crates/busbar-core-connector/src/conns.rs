@@ -1440,16 +1440,6 @@ impl DeclaredConns for Connector {
         Connector::serves_scheme(self, transport)
     }
 
-    fn declare_program(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        spec: &ReadNeed,
-        _program: &busbar_contract::conn::Program,
-    ) -> Result<(), ConnError> {
-        self.program_unserved(owner, need, spec)
-    }
-
     fn cause(&self, owner: InstanceId, conn: ConnId) -> Option<ConnCause> {
         let (_, held) = self.slab.get(owner, conn).ok()?;
         Self::native_cause(held.native.as_ref()?)
@@ -1467,55 +1457,10 @@ impl DeclaredConns for Connector {
             .and_then(|(_, _, why)| why.clone())
     }
 
-    fn declare_member_programs(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        spec: &ReadNeed,
-        _programs: &[(String, busbar_contract::conn::Program)],
-    ) -> Result<(), ConnError> {
-        self.program_unserved(owner, need, spec)
-    }
-
-    fn declare_member_programs_from(
-        &self,
-        _predecessor: InstanceId,
-        owner: InstanceId,
-        need: NeedId,
-        spec: &ReadNeed,
-        _programs: &[(String, busbar_contract::conn::Program)],
-    ) -> Result<(), ConnError> {
-        self.program_unserved(owner, need, spec)
-    }
-
     /// THE INSTANCE IS GONE: its connections close (a member lease among them ends), then every
     fn forget(&self, owner: InstanceId) {
         // Retirement is lifecycle work, built off the request path.
         self.retire(owner);
-    }
-}
-
-impl Connector {
-    /// A PROGRAM NEED IS NOT SERVED: no transport on the new interface spawns a program, so its
-    /// declaration is refused and the refusal kept, as an unserved scheme's is; an earlier native
-    /// record of the same need goes with it, so the refused need is never opened.
-    fn program_unserved(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        spec: &ReadNeed,
-    ) -> Result<(), ConnError> {
-        self.set_native_need(owner, need, None);
-        let answer = Err(ConnError::Refused);
-        self.declared.lock().expect("declared needs").insert(
-            (owner, need),
-            (
-                spec.clone(),
-                answer,
-                Some(NeedRefusal::Policy(refusal_text::UNSERVED)),
-            ),
-        );
-        answer
     }
 }
 
@@ -1854,19 +1799,6 @@ impl PollConns for Connector {
     ) -> Result<(), ConnError> {
         // A registration is sealed at declaration: off the request path.
         self.seal_anchors(owner, need, member, target, anchors)
-    }
-
-    /// The registration's own target's authority is read by the need's entry, as a dial reads it;
-    fn seal_reach(
-        &self,
-        owner: InstanceId,
-        need: NeedId,
-        member: &str,
-        target: &str,
-        reach: bool,
-    ) -> Result<(), ConnError> {
-        // A registration is sealed at declaration: off the request path.
-        self.seal_private_reach(owner, need, member, target, reach)
     }
 }
 
