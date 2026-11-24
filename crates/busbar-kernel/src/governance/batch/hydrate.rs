@@ -121,8 +121,20 @@ pub async fn bucket_totals(
     bucket: &str,
     window: u64,
 ) -> RecordStoreResult<BucketTotals> {
-    let _ = (store, bucket, window);
-    todo!("M10 B4 red: the reader facade")
+    let read = BucketRead::of(store, bucket, window).await?;
+    let (plain, dated) = read.with(&read.rows.sum()?)?;
+    let observed = match observation_store(store).await? {
+        Some(observations) => observations
+            .budget(&crate::plane_driver::observation_budget_id(bucket, window))
+            .await
+            .map_err(observation_error)?,
+        None => BudgetTotal::default(),
+    };
+    Ok(BucketTotals {
+        plain,
+        dated,
+        observed,
+    })
 }
 
 /// The metering facade of one UTC day: today's shared rows (`Ledger::list_metering`) plus every
@@ -130,8 +142,9 @@ pub async fn bucket_totals(
 /// rows it returns exactly what `list_metering` returns. A node row of a selected accounting role
 /// is refused: its fee evidence (`MeteringPricingV1`) has no slot in the per-node layout yet.
 pub async fn metering_totals(store: &CoreStore, day: u64) -> RecordStoreResult<Vec<MeteringRow>> {
-    let _ = (store, day);
-    todo!("M10 B4 red: the metering facade")
+    let shared = store.ledger().list_metering(day).await?;
+    let nodes = node_cells::read_metering(store, day).await?.sum()?;
+    with_meters(shared, &nodes)
 }
 
 /// The observation store when it keeps accounting (as today's readers decide), else `None`.
@@ -743,8 +756,62 @@ impl GovState {
         node: u64,
         now: u64,
     ) -> Result<ColdReads, HydrateRefusal> {
-        let _ = (cost, node, now);
-        todo!("M10 B4 red: boot hydrate")
+        if node == 0 {
+            return Err(HydrateRefusal::NodeNotFresh(node));
+        }
+        match leftover_custody(&self.core).await {
+            Ok(None) => {}
+            Ok(Some(leftover)) => return Err(HydrateRefusal::Custody(leftover)),
+            Err(error) => return Err(HydrateRefusal::CustodyUnread(error)),
+        }
+        let keys = self.core_store()?.identity().list_keys().await?;
+        let buckets = crate::off_path::governance::state::state_hydration_buckets(&keys, cost);
+        let mut reads = ColdReads {
+            node,
+            tick: 0,
+            buckets: BTreeMap::new(),
+        };
+        for (bucket_id, period, group) in buckets {
+            let window = budget_window(period, now);
+            let read = BucketRead::of(&self.core, &bucket_id, window).await?;
+            if !read.rows.own(node).is_empty() {
+                return Err(HydrateRefusal::NodeNotFresh(node));
+            }
+            let (plain, dated) = read.with(&read.rows.sum()?)?;
+            self.observed_as_today(&bucket_id, window).await?;
+            let mut cell = durable_cell(&bucket_id, plain, dated, window)?;
+            reads.buckets.insert(
+                bucket_id.clone(),
+                Tracked {
+                    period: period.to_owned(),
+                    seen: Some(Seen {
+                        window,
+                        others: segments(&cell, false)?,
+                        tick: 0,
+                        at_secs: now,
+                    }),
+                },
+            );
+            if cell.requests == 0 && cell.lanes.is_empty() {
+                continue;
+            }
+            cell.last_touch = now;
+            let mut cells = self.budget.write(&bucket_id);
+            if let Some(group) = group {
+                cell.group_owners.insert(group);
+            }
+            if let Some(previous) = cells.get(bucket_id.as_str()) {
+                if previous.correction.is_some() || previous.dirty || previous.flushing != 0 {
+                    return Err(HydrateRefusal::Store(RecordStoreError(
+                        "budget hydration has unresolved raw usage custody".into(),
+                    )));
+                }
+                cell.group_owners
+                    .extend(previous.group_owners.iter().cloned());
+            }
+            crate::governance::sharded::put(&mut cells, &bucket_id, cell);
+        }
+        Ok(reads)
     }
 
     /// Today's hydrate reads (and caches) each bucket's observation total under its claim; kept.
@@ -770,8 +837,56 @@ impl GovState {
         near_cap: impl Fn(&str, u64) -> bool,
         now: u64,
     ) -> ColdTick {
-        let _ = (reads, policy, near_cap, now);
-        todo!("M10 B4 red: the cold read")
+        reads.tick += 1;
+        let (tick_no, node) = (reads.tick, reads.node);
+        let mut tick = ColdTick::default();
+        for (bucket, tracked) in &mut reads.buckets {
+            let window = budget_window(&tracked.period, now);
+            let touched = {
+                let cells = self.budget.read(bucket);
+                cells.get(bucket.as_str()).map(|cell| cell.last_touch)
+            };
+            let seen = tracked.seen.as_ref().filter(|seen| seen.window == window);
+            let due = match seen {
+                None => true,
+                Some(seen) => {
+                    touched.is_some_and(|touch| touch >= seen.at_secs)
+                        || near_cap(bucket.as_str(), window)
+                        || tick_no.saturating_sub(seen.tick) >= policy.refresh_ticks.max(1)
+                }
+            };
+            if !due {
+                tick.skipped += 1;
+                continue;
+            }
+            tick.read += 1;
+            let read = others_of(&self.core, bucket, window, node).await;
+            let from = seen.map(|seen| &seen.others);
+            let merged = read.and_then(|(others, total)| {
+                let merged = self.merge_others(bucket, window, from, &others, &total, now)?;
+                Ok((merged, others))
+            });
+            match merged {
+                Ok((Some(changed), others)) => {
+                    if changed {
+                        tick.merged += 1;
+                    }
+                    tracked.seen = Some(Seen {
+                        window,
+                        others,
+                        tick: tick_no,
+                        at_secs: now,
+                    });
+                }
+                // The cell is ahead of this tick's window: nothing merged, nothing remembered.
+                Ok((None, _)) => {}
+                Err(error) => {
+                    tracing::warn!(%bucket, %error, "cold read: other nodes' spend not merged; retried next tick");
+                    tick.failed.push(bucket.clone());
+                }
+            }
+        }
+        tick
     }
 
     /// Replace the others a cell holds (`from`, as last merged) by `to`. With no cell yet, the
