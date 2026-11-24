@@ -364,11 +364,11 @@ fn a_limit_scoped_by_a_declared_kind_parses_validates_and_charges_only_its_set()
         .expect("the convoy bucket");
     assert_eq!(scoped.bucket_id, "group:haulers@minute#convoy:north");
     assert!(
-        scoped.applies_to_set("north"),
+        scoped.applies_to("fleet", "north"),
         "a request walked on north charges the north bucket"
     );
     assert!(
-        !scoped.applies_to_set("south"),
+        !scoped.applies_to("fleet", "south"),
         "a request walked on south never charges the north bucket"
     );
     let wide = buckets
@@ -376,7 +376,7 @@ fn a_limit_scoped_by_a_declared_kind_parses_validates_and_charges_only_its_set()
         .find(|bucket| bucket.scope.is_none())
         .expect("the group-wide bucket");
     assert!(
-        wide.applies_to_set("north") && wide.applies_to_set("south"),
+        wide.applies_to("fleet", "north") && wide.applies_to("fleet", "south"),
         "a group-wide limit charges every request"
     );
 }
@@ -434,6 +434,64 @@ fn a_pool_limit_loads_to_todays_bucket_with_the_pool_plane_bound() {
         .find(|bucket| bucket.group_name == Some("team"))
         .expect("the pool bucket");
     assert_eq!(bucket.bucket_id, "group:team@month#pool:frontier");
-    assert!(bucket.applies_to_set("frontier"));
-    assert!(!bucket.applies_to_set("value"));
+    assert!(bucket.applies_to("llm", "frontier"));
+    assert!(!bucket.applies_to("llm", "value"));
+    // An unqualified lane is the fallback plane's (core's own member set table): judged the same.
+    assert!(bucket.applies_to("", "frontier"));
+}
+
+/// MONEY: two planes each hold a member set named `north` (the pool plane `llm`, the proof plane
+/// `fleet`). A limit scoped `convoy: north` is judged under the serving plane's declared kinds, so it
+/// checks and charges only requests the convoy plane served on `north`, never the pool plane's
+/// `north`; and `pool: north` the other way round. An unqualified lane (and an instance no registry
+/// row is) is core's table, judged under the fallback plane's (`llm`) kinds. A group-wide limit
+/// charges all.
+#[test]
+fn a_scoped_limit_charges_only_the_plane_declaring_its_kind_when_two_planes_share_a_set_name() {
+    bind(&[POOLS_PLANE, FLEET_PLANE]);
+    let groups: BTreeMap<String, GroupCfg> = busbar_contract::yaml::from_str(
+        "haulers:\n  limits:\n    - { requests: 2, per: minute, convoy: north }\n    - { requests: 3, per: minute, pool: north }\n    - { requests: 50, per: hour }\n",
+    )
+    .expect("limits scoped by two declared kinds parse");
+    let mut errors = Vec::new();
+    validate_groups_in(&groups, &|_, set| set == "north", &mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &groups);
+    let key = group_key("haulers");
+    let chain = cost.chain_for(&key).expect("the group resolves");
+    let bucket = |id: &str| {
+        chain
+            .iter()
+            .find(|bucket| bucket.bucket_id == id)
+            .unwrap_or_else(|| panic!("bucket {id}"))
+    };
+    let convoy = bucket("group:haulers@minute#convoy:north");
+    let pool = bucket("group:haulers@minute#pool:north");
+    assert!(
+        convoy.applies_to("fleet", "north"),
+        "the convoy plane's north charges the convoy limit"
+    );
+    assert!(
+        !convoy.applies_to("llm", "north"),
+        "the pool plane's north never charges the convoy limit"
+    );
+    assert!(
+        !convoy.applies_to("", "north"),
+        "an unqualified lane is the fallback (pool) plane's"
+    );
+    assert!(pool.applies_to("llm", "north") && pool.applies_to("", "north"));
+    assert!(
+        !pool.applies_to("fleet", "north"),
+        "the convoy plane's north never charges the pool limit"
+    );
+    assert!(
+        !convoy.applies_to("elsewhere", "north") && pool.applies_to("elsewhere", "north"),
+        "an instance no registry row is, is judged as core's table (the fallback plane's kinds)"
+    );
+    let wide = chain
+        .iter()
+        .find(|bucket| bucket.group_name == Some("haulers") && bucket.scope.is_none())
+        .expect("the group-wide bucket");
+    assert!(wide.applies_to("fleet", "north") && wide.applies_to("llm", "north"));
 }
