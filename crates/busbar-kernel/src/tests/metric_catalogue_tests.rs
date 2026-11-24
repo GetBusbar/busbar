@@ -57,7 +57,6 @@ busbar_bucket_spend_cents gauge [bucket,group,window] count -\n\
 busbar_bucket_units gauge [bucket,model,unit] - -\n\
 busbar_budget_overshoot_micros_total counter [limit] - -\n\
 busbar_build_info gauge [version] - -\n\
-busbar_card_history_alarms_total counter [] - -\n\
 busbar_credential_issues_total counter [outcome,reason] - -\n\
 busbar_export_audit_integrity_failures_total counter [instance] - -\n\
 busbar_export_capture_refusals_total counter [instance,reason] - -\n\
@@ -98,6 +97,7 @@ busbar_plugin_observations_dropped_total counter [] - -\n\
 busbar_plugin_request_headers_truncated_total counter [] - -\n\
 busbar_plugin_response_headers_rejected_total counter [] - -\n\
 busbar_plugin_text_cut_total counter [field,plugin] - -\n\
+busbar_rate_card_history_alarms_total counter [] - -\n\
 busbar_request_duration_seconds histogram [ingress_protocol,pool] seconds -\n\
 busbar_request_phase_client_errors_total counter [ingress_protocol,phase,plane,pool,process_boot_nonce] - -\n\
 busbar_request_phase_duration_bin_total counter [ingress_protocol,phase,plane,pool,process_boot_nonce,upper_bound_ms] - -\n\
