@@ -10,8 +10,6 @@ use crate::plane_driver::port_probes::{PortProbes, ProbeFar};
 use crate::plane_driver::port_session::Calls;
 use crate::plane_driver::route_input::HealthModeInput as HealthMode;
 
-pub const NEVER_PROBE_DEADLINE: Duration = Duration::from_secs(30 * 365 * 86_400);
-
 const UNSCHEDULED: u64 = u64::MAX;
 
 /// One member's resolved probe settings.
@@ -217,13 +215,6 @@ where
         }));
     }
     (my_gen, work)
-}
-
-#[must_use]
-pub fn probe_deadline(timeout: Duration) -> tokio::time::Instant {
-    let now = tokio::time::Instant::now();
-    now.checked_add(timeout)
-        .unwrap_or_else(|| now + NEVER_PROBE_DEADLINE)
 }
 
 #[cfg(test)]
