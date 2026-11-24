@@ -13,8 +13,8 @@ use busbar_contract::records::{RecordStoreError, RecordStoreResult, VirtualKey};
 
 use crate::governance::{
     binding_generation, committed_key, rendered_error, store_error, GovState, IdentityClaimKey,
-    SelfMintError, SelfMintRefusal, SigningMaterial, BINDING_MARKER_PREFIX, SELF_KEY_BINDING_MODE,
-    SELF_KEY_GROUP_PREFIX, VK_ID_PREFIX,
+    SelfMintError, SelfMintRefusal, SigningMaterial, UnnamedBinding, BINDING_MARKER_PREFIX,
+    SELF_KEY_BINDING_MODE, SELF_KEY_GROUP_PREFIX, VK_ID_PREFIX,
 };
 
 /// The admin-log action of a self mint: its refusals (here) and its issued keys
@@ -39,12 +39,15 @@ pub(crate) fn is_self_binding_of(key: &VirtualKey, user_sub: &str) -> bool {
 
 /// The hold a live (non-tombstoned) self binding puts on a self mint through `provider`: revoked
 /// (denylisted), disabled, or minted through another identity provider. A tombstone holds
-/// nothing: an admin DELETE is the reset. A legacy row with no provider is adopted, not held.
+/// nothing: an admin DELETE is the reset. A legacy row with no provider (`unnamed`, see
+/// [`UnnamedBinding`]) is adopted by the token exchange, never by a hosted sign-in.
 pub(crate) fn hold_reason(
     key: &VirtualKey,
     denied: bool,
     provider: &str,
+    unnamed: UnnamedBinding,
 ) -> Option<SelfMintRefusal> {
+    let _ = unnamed;
     if key.deleted_at.is_some() {
         None
     } else if denied {
@@ -117,6 +120,7 @@ impl GovState {
         id: &str,
         user_sub: &str,
         provider: &str,
+        unnamed: UnnamedBinding,
     ) -> Result<Arc<VirtualKey>, SelfMintError> {
         let identity = self.core_store()?.identity();
         let Some(key) = identity
@@ -132,7 +136,7 @@ impl GovState {
         if denied {
             self.refresh_order.patch(|| self.denylist.insert(id));
         }
-        if let Some(reason) = hold_reason(&key, denied, provider) {
+        if let Some(reason) = hold_reason(&key, denied, provider, unnamed) {
             return Err(self.refuse_self_mint(user_sub, provider, reason, Some(id)));
         }
         Ok(Arc::new(key))
@@ -145,6 +149,7 @@ impl GovState {
         &self,
         user_sub: &str,
         provider: &str,
+        unnamed: UnnamedBinding,
         rows: &[VirtualKey],
     ) -> RecordStoreResult<Option<(SelfMintRefusal, Option<String>)>> {
         if self.subject_held(user_sub) {
@@ -157,7 +162,7 @@ impl GovState {
             .filter(|k| k.deleted_at.is_none() && is_self_binding_of(k, user_sub))
         {
             let denied = self.denylist.contains(&key.id) || identity.is_denied(&key.id).await?;
-            if let Some(reason) = hold_reason(key, denied, provider) {
+            if let Some(reason) = hold_reason(key, denied, provider, unnamed) {
                 if found
                     .as_ref()
                     .is_none_or(|(held, _)| reason.precedence() > held.precedence())
@@ -321,7 +326,7 @@ impl GovState {
         now: u64,
     ) -> Result<(VirtualKey, String), SelfMintError> {
         let scopes = crate::off_path::governance::state::member_set_scopes(allowed_sets);
-        self.issue_self_scoped(user_sub, provider, scopes, exp, now)
+        self.issue_self_scoped(user_sub, provider, UnnamedBinding::Adopt, scopes, exp, now)
             .await
     }
 
@@ -329,6 +334,7 @@ impl GovState {
         &self,
         user_sub: &str,
         provider: &str,
+        unnamed: UnnamedBinding,
         allowed_scopes: Option<Vec<busbar_contract::records::ScopeRef>>,
         exp: u64,
         now: u64,
@@ -344,7 +350,10 @@ impl GovState {
             .identity_claim(IdentityClaimKey::Subject(user_sub.into()))
             .await;
         let rows = self.core_store()?.identity().self_keys(user_sub).await?;
-        if let Some((reason, key_id)) = self.self_mint_refusal(user_sub, provider, &rows).await? {
+        if let Some((reason, key_id)) = self
+            .self_mint_refusal(user_sub, provider, unnamed, &rows)
+            .await?
+        {
             return Err(self.refuse_self_mint(user_sub, provider, reason, key_id.as_deref()));
         }
         // A locally observed enabled binding is an expectation, not permission
@@ -357,7 +366,7 @@ impl GovState {
             Some(existing) => {
                 let _key = self.identity_key_guard(&existing.id).await;
                 let existing = self
-                    .read_self_binding(&existing.id, user_sub, provider)
+                    .read_self_binding(&existing.id, user_sub, provider, unnamed)
                     .await?;
                 let new_scopes = allowed_scopes;
 
@@ -411,7 +420,7 @@ impl GovState {
         now: u64,
     ) -> Result<(VirtualKey, String), SelfMintError> {
         let scopes = crate::off_path::governance::state::member_set_scopes(allowed_sets);
-        self.refresh_self_scoped(user_sub, provider, scopes, exp, now)
+        self.refresh_self_scoped(user_sub, provider, UnnamedBinding::Adopt, scopes, exp, now)
             .await
     }
 
@@ -419,6 +428,7 @@ impl GovState {
         &self,
         user_sub: &str,
         provider: &str,
+        unnamed: UnnamedBinding,
         allowed_scopes: Option<Vec<busbar_contract::records::ScopeRef>>,
         exp: u64,
         now: u64,
@@ -434,12 +444,15 @@ impl GovState {
             .identity_claim(IdentityClaimKey::Subject(user_sub.into()))
             .await;
         let rows = self.core_store()?.identity().self_keys(user_sub).await?;
-        if let Some((reason, key_id)) = self.self_mint_refusal(user_sub, provider, &rows).await? {
+        if let Some((reason, key_id)) = self
+            .self_mint_refusal(user_sub, provider, unnamed, &rows)
+            .await?
+        {
             return Err(self.refuse_self_mint(user_sub, provider, reason, key_id.as_deref()));
         }
         let previous = match Self::current_self_binding(&rows, user_sub) {
             Some(existing) => Some(
-                self.read_self_binding(&existing.id, user_sub, provider)
+                self.read_self_binding(&existing.id, user_sub, provider, unnamed)
                     .await?,
             ),
             None => None,
