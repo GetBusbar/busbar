@@ -17,7 +17,8 @@
 //!   callers SHARED, charging both classes (D_ROUTE_CHARGES).
 //! - `request`: N is the decimal value of the request header [`COUNT_HEADER`] (absent or not a number: refused
 //!   R_INVALID). The answer is FORWARD to [`GROUP`] with EXPECT [`WIDGETS`] = N.
-//! - `upstream`: `POST` [`PATH`] on the HTTP carrier with no credential, [`COUNT_HEADER`]: N, the client's body.
+//! - `upstream`: `POST` [`PATH`] on CARRIER_DEFAULT (the member URL's scheme picks its HTTP carrier) with no
+//!   credential, [`COUNT_HEADER`]: N, the client's body.
 //! - The far end's 2xx head becomes the client's head (status as given), its body the client's body, and at its
 //!   end the plane states USAGE [`WIDGETS`] = N (reported) before END. A 5xx head asks core to retry
 //!   (ATTEMPT RETRY, server class); any other status reaches the client with no usage.
@@ -223,7 +224,7 @@ impl Plane for WidgetsPlane {
         out.put_pod(
             t::UP_CARRIER,
             &p::UpCarrier {
-                carrier: busbar_ports::plane::core_carrier::HTTP,
+                carrier: p::CARRIER_DEFAULT,
                 outbound: p::OUTBOUND_NONE,
             },
         )?;

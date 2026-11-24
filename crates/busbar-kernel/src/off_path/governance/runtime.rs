@@ -540,6 +540,7 @@ pub(crate) fn unit_checkpoint_selected_events<T>(
     Ok(events)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// `GovState::record_metering`: a legacy usage report's four integer fields as class counts
 /// (`TokenUsage::legacy_class_counts`), a zero count left off. The test and embedder entry only.
 pub(crate) fn legacy_usage_counts(
@@ -553,6 +554,7 @@ pub(crate) fn legacy_usage_counts(
         .collect()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// `door::metering_row`: the same legacy fields as whole stored counts (scale 0), a zero count left
 /// off.
 pub(crate) fn legacy_usage_whole(
@@ -968,6 +970,9 @@ pub(crate) fn group_provision_build(
     groups.insert(name.to_string(), cfg);
     let mut errors = Vec::new();
     crate::config::groups::validate_groups(&groups, &|p| member_set_known(current, p), &mut errors);
+    // A scoped unit limit or budget must be able to count on its scope's plane, here as at
+    // validation: a group change made through the admin surface is no way around the rule.
+    crate::config_validate::scoped_units::judge_groups(&groups, &current.grammar, &mut errors);
     if !errors.is_empty() {
         return Err(TxnError::Validation(format!(
             "invalid group `{name}`: {}",

@@ -101,6 +101,9 @@ fn openapi_doc_is_31_and_v1_prefixed() {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn emit_openapi_artifact() {
+    // The committed document describes the default distribution, whose linked plane declares the
+    // sum `tokens`: the limit and budget forms list it. Declared here as that image declares it.
+    busbar_kernel::governance::units::install_fixture_plane_units();
     let doc = openapi_doc();
     assert!(
         doc["openapi"]
@@ -456,6 +459,8 @@ fn openapi_leaves(bytes: &[u8]) -> std::collections::BTreeMap<String, String> {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn served_openapi_equals_committed_file() {
+    // As [`emit_openapi_artifact`]: the forms list the sum the distribution's linked plane declares.
+    busbar_kernel::governance::units::install_fixture_plane_units();
     let committed_text =
         std::fs::read_to_string(COMMITTED_OPENAPI_PATH).expect("read committed openapi");
     let generated = openapi_doc();

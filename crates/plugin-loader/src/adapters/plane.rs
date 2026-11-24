@@ -3637,6 +3637,12 @@ mod tests {
         };
         r.put_pod_tail(t::D_USAGE_CLASS, &class, b"tokens.in")
             .unwrap();
+        // A token-unit class is added by a declared sum (the pin guard refuses an image without one).
+        r.put(
+            t::D_UNIT_SUM,
+            &busbar_plugin_abi::unit_sum::body("tokens", &["tokens.in"]).unwrap(),
+        )
+        .unwrap();
         r.put_pod(t::D_TICK_S, &U64Rec { value: 30 }).unwrap();
         r.put_metric(1, 1, 1.0, &[]).unwrap();
         let d = describe(&r, p::ALL, 0).unwrap();
