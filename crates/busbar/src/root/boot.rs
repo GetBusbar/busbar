@@ -1614,8 +1614,11 @@ impl BookPreparation {
         let core = governance
             .core_store_handle()
             .map_err(|error| error.to_string())?;
-        let identity =
-            Arc::new(busbar_kernel::persistence::boot_identity::BootIdentity::new(core.clone())?);
+        // The deployment keyset is kept sealed under the at-rest key of auth.signing_key (SA-1).
+        let identity = Arc::new(
+            busbar_kernel::persistence::boot_identity::BootIdentity::new(core.clone())?
+                .sealing_keyset_with(&governance),
+        );
         Ok(Self {
             core,
             governance,
