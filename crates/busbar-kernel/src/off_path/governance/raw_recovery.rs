@@ -33,6 +33,20 @@ pub(crate) enum LedgerEvidence {
     Unknown,
 }
 
+/// RESOLVE-EVIDENCE: whether an empty usage cell in `window`, read at `now`, proves an operation
+/// never applied. Only the dated-usage horizon prune deletes a usage row: it keeps the lifetime
+/// window 0 and deletes a window only once it is older than `USAGE_WINDOW_HORIZON_SECS` on the
+/// pruning node's clock. A window inside the horizon less one day is accepted, so a pruner up to a
+/// day ahead of this node cannot have deleted it. Metering rows are never deleted while the
+/// metering prune stays unwired (design MONEY-REMOVAL-TOMBSTONE), so every metering cell is proof.
+pub(crate) fn usage_window_is_proof(window: u64, now: u64) -> bool {
+    window == 0
+        || window
+            >= now.saturating_sub(
+                crate::governance::USAGE_WINDOW_HORIZON_SECS - crate::governance::SECS_PER_DAY,
+            )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UsageCustody {
@@ -904,12 +918,10 @@ impl GovState {
         if present.len() != usage.len() + metering.len() {
             return Err(invalid("ledger cell observation is incomplete"));
         }
-        let unpruned_from = crate::store::now().saturating_sub(
-            crate::governance::USAGE_WINDOW_HORIZON_SECS - crate::governance::SECS_PER_DAY,
-        );
+        let now = crate::store::now();
         let unprunable = usage
             .iter()
-            .map(|(_, window)| *window == 0 || *window >= unpruned_from)
+            .map(|(_, window)| usage_window_is_proof(*window, now))
             .chain(metering.iter().map(|_| true));
         Ok(Some(
             if unprunable
