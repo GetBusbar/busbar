@@ -56,9 +56,26 @@ fn an_empty_tail_is_not_held() {
     assert!(!book.holds());
 }
 
-// THE SWITCH, designer 1A point 7 (P-STALL): one outbox per data worker, swapped out by the
-// flusher. Concatenating the workers' outboxes loses the hand order across workers, so what the
-// writer commits must not depend on it: the fold's order-free property, through the book.
+// THE SWITCH, designer 1A point 7 and the 15:33 review (P-STALL): one outbox per data worker,
+// swapped out by the flusher. Concatenating the workers' outboxes loses the hand order across
+// workers, so what the writer commits must not depend on it: the fold's order-free property,
+// through the book, over meters, two eras, corrections and a halved chunk.
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use busbar_contract::count::Count;
+use busbar_kernel::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, OwnTotals};
+use busbar_kernel::governance::batch::final_flush::Pass;
+use busbar_kernel::governance::batch::MeterDelta;
+use busbar_kernel::governance::MeterIdentity;
+
+use crate::root::plane_node::Node;
+use crate::root::store_double::NativeFaults;
+
+const NOW: u64 = 1_700_000_000;
 
 fn next(state: &mut u64) -> u64 {
     let mut x = *state;
@@ -80,31 +97,95 @@ fn alone(tail: &MoneyTail) -> Built {
     }
 }
 
-/// A book bound to MW's real writer over a fresh memory store.
-async fn bound_book(node_id: u64) -> TailBook {
-    let backend = crate::root::real_store::native_backend().await;
-    let core = crate::root::real_store::core_over(backend).await;
-    let latch = super::new_latch();
-    let writer = busbar_kernel::governance::batch::final_flush::commit::MoneyWriter::open(
-        core,
-        node_id,
-        std::sync::Arc::clone(&latch),
-    )
-    .await
-    .expect("a fresh money node");
-    let book = TailBook::default();
-    book.bind(writer, latch).expect("bound once");
-    book
+fn identity(key_id: &str) -> MeterIdentity {
+    MeterIdentity {
+        common: (
+            key_id.into(),
+            busbar_kernel::governance::metering_bucket(NOW),
+            "widget-lane".into(),
+            "widget-works".into(),
+            5,
+            "widget-group".into(),
+            String::new(),
+        ),
+        role: None,
+    }
 }
 
-/// One tick that applies everything handed; the writer's own committed totals.
-async fn committed(
-    book: &TailBook,
-) -> busbar_kernel::governance::batch::final_flush::commit::OwnTotals {
-    assert!(matches!(
-        book.commit().await,
-        busbar_kernel::governance::batch::final_flush::Pass::Applied
-    ));
+/// One random finished unit: a request count (one in six a correction of -1), a widget count on
+/// one of two windows and three eras (undated, legacy 5, legacy 7), and half the time a metering
+/// row on one of two keys.
+fn random_tail(state: &mut u64) -> MoneyTail {
+    let bucket = ["widgets", "gadgets", "sprockets"][pick(state, 3)];
+    let window = [86_400 * 19_675, 86_400 * 19_676][pick(state, 2)];
+    let era = [None, Some("5".to_string()), Some("7".to_string())][pick(state, 3)].clone();
+    let requests = if pick(state, 6) == 0 {
+        -1
+    } else {
+        i128::from(next(state) % 5) + 1
+    };
+    let mut tail = MoneyTail::new();
+    tail.add_cell(
+        CellKey {
+            bucket: bucket.into(),
+            window,
+            segment: Segment::Requests,
+        },
+        requests,
+    )
+    .expect("a small tail");
+    tail.add_cell(
+        CellKey {
+            bucket: bucket.into(),
+            window,
+            segment: Segment::Unit {
+                lane: "widget-lane".into(),
+                unit: "widgets".into(),
+                era,
+            },
+        },
+        i128::from(next(state) % 1_000) + 1,
+    )
+    .expect("a small tail");
+    if pick(state, 2) == 0 {
+        let mut usage_units = BTreeMap::new();
+        usage_units.insert("widgets".to_string(), Count::parse("1.5").expect("exact"));
+        tail.add_meter(
+            identity(["key-a", "key-b"][pick(state, 2)]),
+            MeterDelta {
+                pricing: None,
+                requests: 1,
+                usage_units,
+            },
+        )
+        .expect("a small metering row");
+    }
+    tail
+}
+
+/// A book bound to MW's real writer over the store double, with `latch`.
+async fn book_over(node_id: u64, latch: Arc<MoneyLatch>) -> (Arc<NativeFaults>, TailBook) {
+    let faults = NativeFaults::open().await;
+    let core = crate::root::real_store::core_over(faults.clone()).await;
+    let writer = MoneyWriter::open(core, node_id, Arc::clone(&latch))
+        .await
+        .expect("a fresh money node");
+    let book = TailBook::default();
+    book.bind(writer, latch).expect("bound once");
+    (faults, book)
+}
+
+async fn bound_book(node_id: u64) -> (Arc<NativeFaults>, TailBook) {
+    book_over(node_id, super::new_latch()).await
+}
+
+/// Ticks until one applies everything handed; the writer's own committed totals.
+async fn committed(book: &TailBook) -> OwnTotals {
+    for _ in 0..8 {
+        if matches!(book.commit().await, Pass::Applied) && !book.holds() {
+            break;
+        }
+    }
     assert!(!book.holds(), "every handed tail committed");
     book.bound
         .get()
@@ -119,26 +200,23 @@ async fn committed(
 #[tokio::test]
 async fn what_the_writer_commits_does_not_depend_on_which_worker_held_a_tail_or_in_what_order() {
     const WORKERS: usize = 4;
-    let buckets = ["widgets", "gadgets", "sprockets"];
     for seed in 1..=8_u64 {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
-        let tails: Vec<MoneyTail> = (0..48)
-            .map(|_| {
-                let bucket = buckets[pick(&mut state, buckets.len())];
-                let requests = i128::from(next(&mut state) % 5) + 1;
-                tail(bucket, requests)
-            })
-            .collect();
-        // One worker, in hand order.
-        let one = bound_book(9400 + seed * 2).await;
+        let tails: Vec<MoneyTail> = (0..48).map(|_| random_tail(&mut state)).collect();
+        // One worker, in hand order, one batch.
+        let (_faults, one) = bound_book(9400 + seed * 2).await;
         for tail in &tails {
             one.hand(alone(tail));
         }
         let expected = committed(&one).await;
         assert!(!expected.usage.is_empty(), "seed {seed}: money committed");
+        assert!(
+            !expected.meters.is_empty(),
+            "seed {seed}: metering committed"
+        );
         // Several workers: each tail to a random worker, each worker's share in a random order,
-        // the workers running at once.
-        let many = bound_book(9401 + seed * 2).await;
+        // the workers running at once; the store refuses the batch until it is HALVED.
+        let (faults, many) = bound_book(9401 + seed * 2).await;
         let mut shares: Vec<Vec<MoneyTail>> = vec![Vec::new(); WORKERS];
         for tail in &tails {
             shares[pick(&mut state, WORKERS)].push(tail.clone());
@@ -159,10 +237,174 @@ async fn what_the_writer_commits_does_not_depend_on_which_worker_held_a_tail_or_
                 });
             }
         });
+        faults.refusing.store(true, Ordering::SeqCst);
+        for _ in 0..3 {
+            assert!(!matches!(many.commit().await, Pass::Applied));
+        }
+        faults.refusing.store(false, Ordering::SeqCst);
         assert_eq!(
             committed(&many).await,
             expected,
-            "seed {seed}: the committed totals do not depend on the workers' order"
+            "seed {seed}: the committed totals do not depend on the workers' order or the chunks"
+        );
+        let halvings = many
+            .bound
+            .get()
+            .expect("bound")
+            .writer
+            .lock()
+            .await
+            .stats()
+            .halvings;
+        assert!(
+            halvings >= 1,
+            "seed {seed}: the batch was committed in halved chunks"
         );
     }
+}
+
+// 15:33 CHANGE 5: an exited worker's outbox is retired once the flusher has emptied it, and its slot
+// is reused (tail ids go on from where the retired outbox stopped).
+#[tokio::test]
+async fn an_exited_workers_outbox_is_retired_once_empty_and_its_slot_is_reused() {
+    let (_faults, book) = bound_book(9510).await;
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            let book = &book;
+            scope
+                .spawn(move || book.hand(alone(&tail("widgets", 1))))
+                .join()
+                .expect("a worker");
+        }
+    });
+    assert_eq!(
+        book.registered(),
+        3,
+        "three workers registered an outbox each"
+    );
+    let _ = committed(&book).await;
+    assert_eq!(
+        book.registered(),
+        0,
+        "the exited workers' outboxes are retired once emptied"
+    );
+    assert_eq!(book.free_slots(), 3, "their slots are free for reuse");
+    std::thread::scope(|scope| {
+        let book = &book;
+        scope
+            .spawn(move || book.hand(alone(&tail("widgets", 1))))
+            .join()
+            .expect("a worker");
+    });
+    assert_eq!(book.free_slots(), 2, "a new worker reuses a slot");
+    let own = committed(&book).await;
+    assert_eq!(
+        own.usage.values().sum::<i128>(),
+        4,
+        "every tail of every worker, live or exited, committed once"
+    );
+}
+
+// 15:33 CHANGE 6, THE MEMORY BOUND: the outbox holds at most MAX_PENDING_TAILS plus what one
+// interval admitted (the flag is the flusher's; with a hung tick, what is admitted until the stall
+// limit trips).
+#[tokio::test]
+async fn the_outbox_holds_at_most_its_bound_plus_what_one_interval_admitted() {
+    let latch = MoneyLatch::new(Duration::from_millis(100), 2, tokio::time::Instant::now());
+    let (faults, book) = book_over(9520, Arc::clone(&latch)).await;
+    faults.refusing.store(true, Ordering::SeqCst);
+    let mut admitted = 0;
+    for _ in 0..5 {
+        assert!(
+            latch.admit(),
+            "within one interval the flusher has not counted yet"
+        );
+        book.hand(alone(&tail("widgets", 1)));
+        admitted += 1;
+    }
+    let _ = book.commit().await;
+    assert_eq!(
+        latch.held(),
+        admitted,
+        "the flusher counted every held tail"
+    );
+    for _ in 0..3 {
+        assert!(!latch.admit(), "past the flag nothing more is admitted");
+    }
+    let _ = book.commit().await;
+    assert_eq!(
+        latch.held(),
+        admitted,
+        "the bound plus one interval's admissions"
+    );
+    assert!(latch.held() <= 2 + admitted);
+}
+
+// The doctor's 15:4x point (charter: one clock read per decision): a handed tail reads no clock.
+// Its unsaved age runs from the LAST COMMITTED BATCH, so a dead flusher trips the latch one limit
+// after the last commit, however late the tail came.
+#[tokio::test(start_paused = true)]
+async fn a_tail_handed_reads_no_clock_its_unsaved_age_runs_from_the_last_committed_batch() {
+    let (_faults, book) = bound_book(9530).await;
+    let latch = Arc::clone(book.latch().expect("bound"));
+    assert!(
+        matches!(book.commit().await, Pass::Applied),
+        "a batch commits"
+    );
+    // No tick runs after it (a dead flusher); a tail comes just under one limit later.
+    tokio::time::sleep(latch.limit() - Duration::from_millis(100)).await;
+    book.hand(alone(&tail("widgets", 1)));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        latch.observe(tokio::time::Instant::now()),
+        "no batch committed for longer than the limit while a tail is unsaved: stalled"
+    );
+}
+
+// 15:33 CHANGE 7: the money flusher has its OWN watch, not the core flusher's select: a money
+// flusher that dies (a panic) or returns outside shutdown is judged with no core flusher running.
+/// A money flusher that panics.
+async fn dies() {
+    panic!("the money flusher dies");
+}
+
+async fn attached_node(node_id: u64) -> Arc<Node> {
+    let latch = super::new_latch();
+    let core = crate::root::real_store::core_over(NativeFaults::open().await).await;
+    let writer = MoneyWriter::open(core, node_id, Arc::clone(&latch))
+        .await
+        .expect("a fresh money node");
+    let node = Node::new();
+    node.tails.bind(writer, latch).expect("bound once");
+    Arc::new(node)
+}
+
+#[tokio::test]
+async fn a_money_flusher_that_dies_outside_shutdown_is_judged_by_its_own_watch() {
+    let node = attached_node(9540).await;
+    for money in [tokio::spawn(dies()), tokio::spawn(async {})] {
+        let dead = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&dead);
+        Arc::clone(&node)
+            .watch_money_flusher(money, None, move || seen.store(true, Ordering::SeqCst))
+            .await;
+        assert!(
+            dead.load(Ordering::SeqCst),
+            "a money flusher ending outside shutdown is dead (exit 70 in production)"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_money_flusher_that_stops_at_shutdown_is_not_dead() {
+    let node = attached_node(9541).await;
+    let (_stop, stopping) = tokio::sync::watch::channel(true);
+    let dead = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&dead);
+    Arc::clone(&node)
+        .watch_money_flusher(tokio::spawn(async {}), Some(stopping), move || {
+            seen.store(true, Ordering::SeqCst);
+        })
+        .await;
+    assert!(!dead.load(Ordering::SeqCst), "a stop is not a death");
 }
