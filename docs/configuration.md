@@ -2597,8 +2597,11 @@ Every refused dial writes one rate-limited BUSBAR-5051 line and one `egress.dial
 record; every TLS verification failure writes one BUSBAR-5047 line and one
 `egress.tls_verification_failed` record naming the host, the trigger, the matching entries and the
 anchor fingerprints in force (never certificate bodies). Both are written at most once a minute per
-host and reason; every repeat held in between is counted and stated on the next record as
-`suppressed=<n>`.
+host and reason (a TLS failure's reason is its trigger), and all of them together within one budget
+of 1024 records a minute; every repeat held in between is counted and stated on the next record as
+`suppressed=<n>`, and what no host's own record states (a held count whose minute is over, the
+records the budget refused) is written in one `dest:*` summary record with `suppressed=<n>` and
+`over_budget=<n>`, at the latest at shutdown.
 
 ### `providers_file`
 

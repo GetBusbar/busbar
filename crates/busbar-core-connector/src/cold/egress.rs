@@ -38,13 +38,17 @@ pub(crate) fn proxy_refused_connect(addr: &str, line: &[u8]) -> String {
 const AUDIT_DIAL_REFUSED: &str = "egress.dial_refused";
 /// The audit action of an outbound TLS verification failure.
 const AUDIT_TLS_FAILED: &str = "egress.tls_verification_failed";
-/// The limiter's reason word for a TLS verification failure (one key per host).
-const TLS: &str = "tls";
-
-/// How often one key writes a line and a record.
+/// How often one key writes a line and a record; also the window of the one row budget.
 const EVERY: Duration = Duration::from_secs(60);
 /// The most keys the limiter remembers.
 pub(crate) const REMEMBERED: usize = 4096;
+/// THE ONE BUDGET: the most BUSBAR-5047 and BUSBAR-5051 rows, together, the limiter lets through per
+/// window of [`EVERY`] (a refused row is counted and summarized, never dropped silently). Far below
+/// what the audit log holds before its back-pressure, and far above what any real outage writes (one
+/// row per host and reason a minute).
+pub(crate) const BUDGET: u64 = 1024;
+/// How often the timer's pass sweeps the keys, at most.
+const SWEEP: Duration = Duration::from_secs(1);
 
 /// Which record a limiter key writes: BUSBAR-5047's or BUSBAR-5051's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -79,6 +83,11 @@ impl Tally {
         *at = at.saturating_add(n);
     }
 
+    fn add_over_budget(&mut self, action: Action) {
+        let at = &mut self.over_budget[action.at()];
+        *at = at.saturating_add(1);
+    }
+
     /// The held repeats of `action`'s forgotten keys this tally reports.
     #[must_use]
     pub(crate) fn suppressed(&self, action: Action) -> u64 {
@@ -100,17 +109,35 @@ struct Held {
 }
 
 /// THE COUNTING LIMITER of the BUSBAR-5047 and BUSBAR-5051 lines and records, one value: its keys
-/// are `(host, action, reason)`. The process holds one ([`admit`]); a test holds its own.
+/// are `(host, action, reason)` (a refused handshake's reason is its trigger, so each trigger of a
+/// host gets its own first row). Three bounds, none of them silent:
+/// - per key, one line and record per [`EVERY`]; the repeats held in between are counted and stated
+///   on the key's next record (`suppressed=<n>`);
+/// - ONE BUDGET for every row of both actions together, [`BUDGET`] per window of [`EVERY`]: a host is
+///   chosen by whoever dials (a plugin's open-web need names its own), so distinct hosts must not
+///   each buy a durable row; a row the budget refuses is counted and stated in the summary;
+/// - at most [`REMEMBERED`] keys: past it only keys whose minute is over are forgotten (their held
+///   counts summarized), never one still in force, so a flood of new hosts cannot reset a real
+///   host's state; a new key with no room is refused like a row over budget.
+/// What no key's own record states (forgotten counts, refused rows) is handed back as a [`Tally`]
+/// and written as one `dest:*` summary record per action: by the refusal that caused it, by the
+/// root's timer pass once a window is over ([`Self::flush`]), and by the orderly shutdown.
 #[derive(Default)]
 pub(crate) struct Limiter {
     keys: HashMap<(String, Action, String), Held>,
+    /// When the budget's window began, and the rows it let through in it.
+    window: Option<(Instant, u64)>,
+    /// What waits for the window's end to be summarized: the rows the budget refused.
+    pending: Tally,
+    /// When the timer last swept the keys (at most once a [`SWEEP`]).
+    swept: Option<Instant>,
 }
 
 impl Limiter {
     /// One refusal of `(host, action, why)` at `now`: `Some(n)` when its line and record are due, `n`
     /// the repeats held for that key since the previous one; `None` when this one is held (and
-    /// counted). The tally is what must be summarized now: the counts of keys forgotten to stay
-    /// within [`REMEMBERED`].
+    /// counted on its key, or, past the budget or the bound, in the summary). The tally is what must
+    /// be summarized now.
     pub(crate) fn admit(
         &mut self,
         host: &str,
@@ -118,13 +145,18 @@ impl Limiter {
         why: &str,
         now: Instant,
     ) -> (Option<u64>, Tally) {
-        let mut forgotten = Tally::default();
         let key = (host.to_owned(), action, why.to_owned());
         if let Some(held) = self.keys.get_mut(&key) {
             if now.saturating_duration_since(held.at) < EVERY {
                 held.suppressed = held.suppressed.saturating_add(1);
-                return (None, forgotten);
+                return (None, Tally::default());
             }
+        }
+        let mut out = self.roll(now);
+        let used = self.window.get_or_insert((now, 0)).1;
+        if used >= BUDGET {
+            self.pending.add_over_budget(action);
+            return (None, out);
         }
         // The key's own count is taken first, so forgetting below never loses it.
         let own = self.keys.remove(&key).map_or(0, |held| held.suppressed);
@@ -132,15 +164,19 @@ impl Limiter {
             self.keys.retain(|(_, action, _), held| {
                 let kept = now.saturating_duration_since(held.at) < EVERY;
                 if !kept {
-                    forgotten.add_suppressed(*action, held.suppressed);
+                    out.add_suppressed(*action, held.suppressed);
                 }
                 kept
             });
             if self.keys.len() >= REMEMBERED {
-                for ((_, action, _), held) in self.keys.drain() {
-                    forgotten.add_suppressed(action, held.suppressed);
-                }
+                // Every key is in force: the new one is refused, never a real host's state reset.
+                out.add_suppressed(action, own);
+                self.pending.add_over_budget(action);
+                return (None, out);
             }
+        }
+        if let Some(window) = self.window.as_mut() {
+            window.1 = window.1.saturating_add(1);
         }
         self.keys.insert(
             key,
@@ -149,14 +185,49 @@ impl Limiter {
                 suppressed: 0,
             },
         );
-        (Some(own), forgotten)
+        (Some(own), out)
     }
 
-    /// The limiter's pass at `now` off any refusal (the root's timer, `shutdown` = the orderly
-    /// shutdown's last one): what it hands back is summarized at once. Nothing surfaces here yet.
+    /// The budget's window at `now`: once it is over, what waited for its end is handed back and a new
+    /// one begins with the next row.
+    fn roll(&mut self, now: Instant) -> Tally {
+        match self.window {
+            Some((since, _)) if now.saturating_duration_since(since) >= EVERY => {
+                self.window = None;
+                std::mem::take(&mut self.pending)
+            }
+            _ => Tally::default(),
+        }
+    }
+
+    /// The limiter's pass at `now` off any refusal: the root's timer (at most one sweep a [`SWEEP`]),
+    /// or the orderly shutdown's last one (`shutdown`). Every key whose minute is over is forgotten and
+    /// its held repeats handed back (its next refusal is a first row again); the rows the budget
+    /// refused are handed back once their window is over. At shutdown every key's count and every
+    /// refused row are handed back, the minute over or not, so a restart loses none.
     pub(crate) fn flush(&mut self, now: Instant, shutdown: bool) -> Tally {
-        let _ = (now, shutdown);
-        Tally::default()
+        if !shutdown
+            && self
+                .swept
+                .is_some_and(|at| now.saturating_duration_since(at) < SWEEP)
+        {
+            return Tally::default();
+        }
+        self.swept = Some(now);
+        let mut out = if shutdown {
+            self.window = None;
+            std::mem::take(&mut self.pending)
+        } else {
+            self.roll(now)
+        };
+        self.keys.retain(|(_, action, _), held| {
+            let kept = !shutdown && now.saturating_duration_since(held.at) < EVERY;
+            if !kept {
+                out.add_suppressed(*action, held.suppressed);
+            }
+            kept
+        });
+        out
     }
 }
 
@@ -274,7 +345,8 @@ pub(crate) fn tls_failed(
     judge: &crate::egress_audit::Judge,
     now: &mut Option<Instant>,
 ) {
-    let Some(suppressed) = admit(host, Action::Tls, TLS, now) else {
+    // One key per (host, trigger): one trigger never silences another's first row.
+    let Some(suppressed) = admit(host, Action::Tls, trigger, now) else {
         return;
     };
     // The trust that judged the dial is read only for a row that is written.

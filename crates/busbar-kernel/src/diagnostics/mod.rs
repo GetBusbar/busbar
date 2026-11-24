@@ -2034,7 +2034,7 @@ diagnostics! {
     /// An outbound dial was refused (destination guard, plaintext rule or trust store).
     EGRESS_DIAL_REFUSED = 5051, Proxy, BenignRecurring, "egress-dial-refused", "1.6.0", false,
         "An outbound dial was refused",
-        "busbar refused an outbound connection: the destination guard refused the host or an address it answered, plaintext was not admitted to it (verdict `plaintext`: not covered by the instance's `insecure_transport: { accept: plaintext }`, even on loopback), or no trust anchor applies (BUSBAR-3140). The line carries the verdict, the class, the host, the owning plugin and need; the line and its `egress.dial_refused` audit record (`dest:<host>:<reason>:suppressed=<n>`) are written at most once a minute per host and reason; every repeat held in between is counted and stated on the next as `suppressed=<n>`, and a key the limiter forgets while it still holds a count is reported in one `dest:*` summary record.",
+        "busbar refused an outbound connection: the destination guard refused the host or an address it answered, plaintext was not admitted to it (verdict `plaintext`: not covered by the instance's `insecure_transport: { accept: plaintext }`, even on loopback), or no trust anchor applies (BUSBAR-3140). The line carries the verdict, the class, the host, the owning plugin and need; the line and its `egress.dial_refused` audit record (`dest:<host>:<reason>:suppressed=<n>`) are written at most once a minute per host and reason, within one budget of 1024 BUSBAR-5047 and BUSBAR-5051 records a minute; every repeat held in between is counted and stated on the next as `suppressed=<n>`, and what no host's own record states (the count a host holds once its minute is over, or at shutdown, and the records the budget refused) is written in one `dest:*` summary record with `suppressed=<n>` and `over_budget=<n>`.",
         "For a private registration target, set allow_private on that declared registration. Configured provider reach applies only to its own selected base/token origins. Use TLS and configure its CA under outbound.tls when needed; metadata and strict OPEN_WEB checks remain enforced.";
 
     /// The host's own outbound framer could not render the request before any answer.
@@ -2058,7 +2058,7 @@ diagnostics! {
     /// An outbound TLS handshake failed certificate or key-pin verification.
     EGRESS_TLS_VERIFICATION_FAILED = 5047, Proxy, Actionable, "egress-tls-verification-failed", "1.6.0", false,
         "An outbound TLS connection failed verification",
-        "The far end's certificate or key did not verify: unknown issuer, wrong host name, expired, or a key that is not the pinned one. Each refused handshake writes this line and exactly one durable `egress.tls_verification_failed` audit record, whose resource is `dest:<host:port>:trigger=<word>:matched=<entries>:anchors=<fingerprints>:suppressed=<n>`: the dialled host, the trigger (`pin_mismatch`, `name_mismatch`, `unknown_issuer` or `other`), the `outbound.tls.destinations` entries that matched (`-` for none), the fingerprints of the operator anchors in force (`roots` for none), and the repeats held since the previous record. The line carries the same fields and the reason (at most 256 characters, control characters escaped). Both are limited to one a minute per host; every repeat held is counted and stated on the next record as `suppressed=<n>`, and a host the limiter forgets while it still holds a count is reported in one `dest:*` summary record. Neither carries the certificate body, the peer's key or any part of the caller's request. A protocol fault, a dropped connection or an alert from the far end writes neither. Certificate verification is required by default. An instance may explicitly accept `unverified_tls` through a valid `insecure_transport` block (BUSBAR-3162 and BUSBAR-3163); that acceptance applies only to its own connections.",
+        "The far end's certificate or key did not verify: unknown issuer, wrong host name, expired, or a key that is not the pinned one. Each refused handshake writes this line and exactly one durable `egress.tls_verification_failed` audit record, whose resource is `dest:<host:port>:trigger=<word>:matched=<entries>:anchors=<fingerprints>:suppressed=<n>`: the dialled host, the trigger (`pin_mismatch`, `name_mismatch`, `unknown_issuer` or `other`), the `outbound.tls.destinations` entries that matched (`-` for none), the fingerprints of the operator anchors in force (`roots` for none), and the repeats held since the previous record. The line carries the same fields and the reason (at most 256 characters, control and bidi characters escaped). Both are limited to one a minute per host and trigger, and every BUSBAR-5047 and BUSBAR-5051 record together to one budget of 1024 a minute; every repeat held is counted and stated on its host's next record as `suppressed=<n>`, and what no host's own record states (the count a host holds once its minute is over, or at shutdown, and the records the budget refused) is written in one `dest:*` summary record with `suppressed=<n>` and `over_budget=<n>`. Neither carries the certificate body, the peer's key or any part of the caller's request. A protocol fault, a dropped connection or an alert from the far end writes neither. Certificate verification is required by default. An instance may explicitly accept `unverified_tls` through a valid `insecure_transport` block (BUSBAR-3162 and BUSBAR-3163); that acceptance applies only to its own connections.",
         "List the CA that issued the server's certificate under `outbound.tls.destinations` for that host (or `trust_anchors` for a corporate root), fix the server's certificate, or update the pin.";
 
     /// A process that owned an unpublished first start could not retire its writer on exit; the next start waits the stall window.
@@ -2324,8 +2324,10 @@ pub fn coded(diag: &Diagnostic, detail: impl std::fmt::Display) -> String {
 
 /// THE ONE BOUNDING of words a far end can shape (a refused handshake's rustls words echo the names
 /// its certificate presents) before a line, a record or `/stats` carries them: at most 256
-/// characters, every control character (a newline, a carriage return, an escape) written escaped
-/// (`\n`, `\u{1b}`), never raw. An escape that would cross the bound is left out whole. Used by the
+/// characters, every control character (a newline, a carriage return, an escape) and every bidi or
+/// other invisible format character (U+061C, U+200B to U+200F, U+202A to U+202E, U+2060 to U+2069,
+/// U+FEFF: a certificate name could reorder or hide part of an operator's log line) written escaped
+/// (`\n`, `\u{1b}`, `\u{202e}`), never raw. An escape that would cross the bound is left out whole. Used by the
 /// connector's BUSBAR-5047 line and the kernel's `upstream_untrusted` line and `/stats` reason alike.
 #[cold]
 #[must_use]
@@ -2334,7 +2336,7 @@ pub fn bounded_words(words: &str) -> String {
     let mut out = String::with_capacity(words.len().min(MOST));
     let mut count = 0;
     for c in words.chars() {
-        if c.is_control() {
+        if c.is_control() || format_char(c) {
             let escaped: String = c.escape_default().collect();
             let n = escaped.chars().count();
             if count + n > MOST {
@@ -2351,6 +2353,18 @@ pub fn bounded_words(words: &str) -> String {
         }
     }
     out
+}
+
+/// A bidi control or an invisible format character ([`bounded_words`] writes it escaped).
+const fn format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}'
+    )
 }
 
 /// `warn!` carrying the `diag = "BUSBAR-NNNN"` field. First arg is the [`Diagnostic`] const.
