@@ -120,6 +120,7 @@ mod tests {
             "/opt/busbar/plugins/libbusbar_transport_old_plugin.so",
             "busbar_transport_old_plugin.dll",
             "Busbar-Transport-OLD",
+            "LIBBusbar_Transport_OLD_Plugin.DLL",
         ] {
             assert_eq!(
                 retired_in(TABLE, name).map(Retired::plugin),
