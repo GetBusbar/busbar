@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
+use crate::root::port_mount::ClientBatch;
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
@@ -766,7 +767,8 @@ impl ClientSink for Sink {
                 );
             }
         };
-        while let Some(next) = items.first() {
+        let mut items = ClientBatch::new(items);
+        while let Some(next) = items.front() {
             if matches!(next, ToClient::Body(_) | ToClient::Trailers(_)) {
                 if state.head.is_some() || state.trailers {
                     diag(&state, "a body item after the trailers");
@@ -788,7 +790,7 @@ impl ClientSink for Sink {
                     Poll::Ready(Ok(())) => {}
                 }
             }
-            let item = items.remove(0);
+            let item = items.take_front();
             let kind = match &item {
                 ToClient::Head { .. } => "head",
                 ToClient::Body(_) => "body",

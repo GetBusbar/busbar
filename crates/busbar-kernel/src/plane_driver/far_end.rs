@@ -3122,13 +3122,15 @@ impl EgressFarEnd<'_> {
 
         drop(scratch);
 
-        let failing = self
-            .lock()
-            .live
-            .as_ref()
-            .is_some_and(|l| l.failing.is_some());
-        if out.fail_over && failing {
-            return Some(self.failed_over(token).await);
+        if out.fail_over {
+            let failing = self
+                .lock()
+                .live
+                .as_ref()
+                .is_some_and(|l| l.failing.is_some());
+            if failing {
+                return Some(self.failed_over(token).await);
+            }
         }
         Some(out)
     }
@@ -3174,13 +3176,27 @@ impl EgressFarEnd<'_> {
             {
                 return answer;
             }
-            // Whether a `connection` line nominates the (lower-cased) `name`, asked of the head itself.
+            let connection_fields = || {
+                lines(block).filter_map(|(field, value)| {
+                    field.eq_ignore_ascii_case(b"connection").then_some(value)
+                })
+            };
+            // Zero or one Connection field needs one scan of the block. Repeated fields still
+            // participate in full, without allocating a per-response list.
+            let mut fields = connection_fields();
+            let first = fields.next();
+            let multiple = first.is_some() && fields.next().is_some();
             let nominated = |name: &[u8]| {
-                lines(block)
-                    .filter(|(line, _)| line.eq_ignore_ascii_case(b"connection"))
-                    .flat_map(|(_, value)| value.split(|b| *b == b','))
-                    .map(<[u8]>::trim_ascii)
-                    .any(|token| token.eq_ignore_ascii_case(name))
+                let names_field = |value: &[u8]| {
+                    value
+                        .split(|b| *b == b',')
+                        .any(|token| token.trim_ascii().eq_ignore_ascii_case(name))
+                };
+                if multiple {
+                    connection_fields().any(names_field)
+                } else {
+                    first.is_some_and(names_field)
+                }
             };
             for (n, v) in lines(block) {
                 let at = answer.head.len();
