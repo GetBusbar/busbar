@@ -245,6 +245,9 @@ pub struct AdmissionGate {
     full: AtomicBool,
     /// The Unix ms the gate closed for the drain, 0 while open.
     closed_ms: AtomicU64,
+    // A per-gate synchronous observer makes terminal-before-release ordering deterministic.
+    #[cfg(test)]
+    release_observer: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl AdmissionGate {
@@ -255,6 +258,8 @@ impl AdmissionGate {
             backlog,
             full: AtomicBool::new(false),
             closed_ms: AtomicU64::new(0),
+            #[cfg(test)]
+            release_observer: std::sync::Mutex::new(None),
         }
     }
 }
@@ -265,6 +270,13 @@ pub struct GateHold(Arc<AdmissionGate>);
 impl Drop for GateHold {
     fn drop(&mut self) {
         self.0.word.fetch_sub(1, Ordering::Release);
+        #[cfg(test)]
+        {
+            let observer = self.0.release_observer.lock().unwrap().take();
+            if let Some(observer) = observer {
+                observer();
+            }
+        }
     }
 }
 
@@ -275,6 +287,13 @@ impl std::fmt::Debug for GateHold {
 }
 
 impl AdmissionGate {
+    #[cfg(test)]
+    pub(crate) fn observe_next_release(&self, observer: impl FnOnce() + Send + 'static) {
+        let mut slot = self.release_observer.lock().unwrap();
+        assert!(slot.is_none());
+        *slot = Some(Box::new(observer));
+    }
+
     /// The closed bit first (a closing instance says "retry elsewhere"), then the cap, then the
     /// count, which a `close` between the two checks still refuses.
     #[expect(

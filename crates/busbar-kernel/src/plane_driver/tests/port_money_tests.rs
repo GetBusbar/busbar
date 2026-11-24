@@ -299,12 +299,14 @@ fn an_audit_row_goes_to_the_chain_under_the_principal_and_an_unknown_verdict_is_
         )
     );
     assert_eq!(rows[1].2, busbar_contract::vocab::OUTCOME_REJECTED);
+    drop(rows);
     let unknown = AuditRow {
         verdict: 77,
         action: "a".into(),
         resource: "b".into(),
     };
     assert!(m.audit(&unknown, None).is_err());
+    assert_eq!(audits.0.lock().unwrap().len(), 2);
 }
 
 #[test]

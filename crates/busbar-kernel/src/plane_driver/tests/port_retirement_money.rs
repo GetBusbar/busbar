@@ -700,8 +700,9 @@ async fn retirement_an_unpolled_cancel_keeps_its_disposition_and_record_writes()
 
     r.billing.settle(ctx.key, end_of(502, false));
     assert_eq!(r.money.open_units(), 0);
-    let (tokens, spend, _) = usage(&r).await;
+    let (tokens, spend, requests) = usage(&r).await;
     assert_eq!((tokens, spend), (Count::ZERO, 0), "nothing was reported");
+    assert_eq!(requests, 1, "the upstream dial retains its request count");
 
     r.billing.settle(ctx.key, end_of(502, false));
     assert_eq!(
