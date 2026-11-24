@@ -212,7 +212,7 @@ fn operations_doc_exit_statuses_match_the_exit_constants() {
         (0, "Clean: the writer retired"),
         (
             EXIT_SPEND_SAVED_STREAMS_CUT,
-            "Spend saved; open streams were cut; the writer was not retired",
+            "Completed spend is durable, but the writer did not retire",
         ),
         (
             EXIT_SPEND_UNSAVED,

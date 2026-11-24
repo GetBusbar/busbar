@@ -358,8 +358,10 @@ async fn test_admin_v1_config_settings_process_level_flagged_reload_to_apply() {
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
+    // Only an effective change from the booted value is flagged (dfd43a5d1a): `listen` moves, while
+    // `store` restates the booted Store, so it is not.
     assert!(
-        flagged.contains(&"listen") && flagged.contains(&"store"),
+        flagged.contains(&"listen") && !flagged.contains(&"store"),
         "process-level binds flagged reload-to-apply: {flagged:?}"
     );
 
