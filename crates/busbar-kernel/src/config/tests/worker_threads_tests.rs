@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The data-plane worker count is `data_workers()`: the cores this process may use. The key
-//! `advanced.worker_threads` is accepted and never read.
+//! The data-plane worker count is `data_workers_for(advanced.worker_threads)`: the stated count,
+//! else `data_workers()`, the cores this process may use (PM-DECIDES-1124 item 13).
 
-use super::sections::{data_workers, MAX_WORKER_THREADS};
+use super::sections::{data_workers, data_workers_for, MAX_WORKER_THREADS};
 
 fn advanced(yaml: &str) -> Result<super::AdvancedCfg, String> {
     busbar_contract::yaml::from_str(yaml).map_err(|e| e.to_string())
@@ -19,25 +19,23 @@ fn the_data_worker_count_is_the_cores_this_process_may_use() {
     assert!(data_workers() >= 1);
 }
 
-/// The key is accepted and carried, and the count equals `data_workers()` whatever it says.
+/// PM-DECIDES-1124 item 13: a stated count is the count the engine starts, as 1.5.5 ran it (also
+/// above the core count); unset, one worker per core this process may use.
 #[test]
-fn the_count_is_data_workers_whatever_the_key_says() {
-    let cores = data_workers();
-    for yaml in [
-        "worker_threads: 3\n",
-        "usage_flush_interval_ms: 100\n",
-        "worker_threads: 65536\n",
+fn the_stated_count_is_the_count_and_unset_is_one_per_core() {
+    for (yaml, expected) in [
+        ("worker_threads: 2\n", 2),
+        ("worker_threads: 1\n", 1),
+        ("worker_threads: 3\n", 3),
+        ("worker_threads: 65535\n", MAX_WORKER_THREADS),
+        ("usage_flush_interval_ms: 100\n", data_workers()),
+        ("worker_threads: null\n", data_workers()),
     ] {
         let carried = advanced(yaml).expect("the key loads");
         assert_eq!(
-            carried.worker_threads.is_some(),
-            yaml.contains("worker_threads"),
-            "{yaml}: the key is carried as stated"
-        );
-        assert_eq!(
-            data_workers(),
-            cores,
-            "{yaml}: the key does not choose the count"
+            data_workers_for(carried.worker_threads),
+            expected,
+            "{yaml}: the data-plane worker count"
         );
     }
 }
@@ -65,6 +63,29 @@ fn zero_and_a_non_number_are_refused_naming_the_key() {
             "{bad}: the refusal names the key: {error}"
         );
     }
+}
+
+/// A count above the scheduler ceiling is refused when the configuration is read, naming the key
+/// and the range, never silently run as a different count (PM-DECIDES-1124 item 13).
+#[test]
+fn a_count_above_the_ceiling_is_refused_naming_the_key_and_the_range() {
+    for bad in [
+        "worker_threads: 65536\n",
+        "worker_threads: 18446744073709551615\n",
+    ] {
+        let error = advanced(bad).expect_err(bad);
+        assert!(
+            error.contains("advanced.worker_threads") && error.contains("1 to 65535"),
+            "{bad}: the refusal names the key and the range: {error}"
+        );
+    }
+    assert_eq!(
+        advanced("worker_threads: 65535\n")
+            .expect("the ceiling itself loads")
+            .worker_threads
+            .map(std::num::NonZeroUsize::get),
+        Some(MAX_WORKER_THREADS)
+    );
 }
 
 /// The key is a setting again: it is written back as stated, and no longer named as removed.

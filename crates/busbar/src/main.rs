@@ -355,8 +355,9 @@ fn register_diagnostics() {
 }
 
 /// The cores this process may use, read once from the operating system
-/// ([`config::sections::data_workers`]): the non-Unix control runtime's size and the data-plane
-/// worker count.
+/// ([`config::sections::data_workers`]): the non-Unix control runtime's size, built before the
+/// configuration is read. The data-plane worker count is chosen at boot from the configuration
+/// ([`config::sections::data_workers_for`]).
 static WORKERS: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(config::sections::data_workers);
 
@@ -1137,8 +1138,9 @@ async fn run(
 
     // Data workers are created after Store recovery, on their own runtimes. The
     // control runtime and bootstrap plugin dispatcher already exist and keep their own budgets.
-    // The count is the cores this process may use, read once; no variable or setting changes it.
-    let data_workers = *WORKERS;
+    // The count is `advanced.worker_threads` when the configuration states it, else the cores this
+    // process may use; read once here (a later change waits for a restart). No variable changes it.
+    let data_workers = config::sections::data_workers_for(deploy.advanced.worker_threads);
     busbar_kernel::topology::set_data_workers(data_workers);
 
     let deregister_delay = deploy.shutdown.delay();

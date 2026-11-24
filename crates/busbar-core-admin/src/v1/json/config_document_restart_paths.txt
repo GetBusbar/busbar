@@ -17,6 +17,7 @@
 /shutdown/deregister_delay
 /outbound
 /client_address
+/advanced/worker_threads
 # The old homes of the keys above: an edit there is carried to the new home when the
 # document is read, so it needs the same restart.
 /advanced/response_headers

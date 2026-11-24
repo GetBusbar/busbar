@@ -43,15 +43,15 @@ pub(crate) const RETIRED_LAUNCH_ENV: [Retired; 5] = [
         name: "BUSBAR_WORKER_THREADS",
         empty_is_unset: false,
         carry: Carry::Ignored,
-        line: "ignored: the engine runs one data worker per CPU core it may use (its CPU affinity \
-               and container CPU limit); remove it from the launcher",
+        line: "ignored: set `advanced.worker_threads` in config.yaml instead (unset, one data \
+               worker runs per CPU core the process may use); remove it from the launcher",
     },
     Retired {
         name: "TOKIO_WORKER_THREADS",
         empty_is_unset: false,
         carry: Carry::Ignored,
-        line: "ignored: the engine runs one data worker per CPU core it may use (its CPU affinity \
-               and container CPU limit); remove it from the launcher",
+        line: "ignored: set `advanced.worker_threads` in config.yaml instead (unset, one data \
+               worker runs per CPU core the process may use); remove it from the launcher",
     },
     Retired {
         name: "BUSBAR_UPSTREAM_HTTP1_ONLY",

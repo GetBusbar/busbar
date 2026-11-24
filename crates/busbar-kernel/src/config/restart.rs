@@ -176,6 +176,9 @@ pub(crate) struct Source {
     block_private_addresses: bool,
     proxy_resolution: super::tls::ProxyResolution,
     tls: super::tls::OutboundTlsCfg,
+    /// The data-plane worker count (`advanced.worker_threads`): the workers are started once at
+    /// boot.
+    worker_threads: Option<std::num::NonZeroUsize>,
 }
 
 impl Source {
@@ -208,6 +211,10 @@ impl Source {
                 self.proxy_resolution != boot.proxy_resolution,
             ),
             ("/outbound/tls", self.tls != boot.tls),
+            (
+                "/advanced/worker_threads",
+                self.worker_threads != boot.worker_threads,
+            ),
         ];
         for (path, changed) in markers {
             update_marker(paths, path, changed);
@@ -225,6 +232,7 @@ impl Source {
             block_private_addresses: cfg.outbound.block_private_addresses,
             proxy_resolution: cfg.outbound.proxy_resolution,
             tls: cfg.outbound.tls.clone(),
+            worker_threads: cfg.advanced.worker_threads,
         }
     }
 
@@ -438,5 +446,28 @@ mod shutdown_tests {
         );
         Source::capture(&document).update_pending(&boot, &mut pending);
         assert_eq!(pending, ["/limits/idle_conns_per_host"]);
+    }
+}
+
+#[cfg(test)]
+mod worker_threads_restart_tests {
+    use super::*;
+
+    /// PM-DECIDES-1124 item 13: the data-plane workers are started once at boot, so a generation
+    /// (a reload or a document edit) that changes `advanced.worker_threads` reports a pending
+    /// restart, and one that puts the boot value back clears it.
+    #[test]
+    fn a_changed_worker_count_reports_a_pending_restart() {
+        let mut document: DeployCfg = busbar_contract::yaml::from_str("{}").unwrap();
+        let boot = Source::capture(&document);
+        document.advanced.worker_threads = std::num::NonZeroUsize::new(2);
+        let changed = Source::capture(&document);
+        assert_eq!(changed.changed(&boot), ["/advanced/worker_threads"]);
+        let mut pending = Vec::new();
+        changed.update_pending(&boot, &mut pending);
+        assert_eq!(pending, ["/advanced/worker_threads"]);
+        document.advanced.worker_threads = None;
+        Source::capture(&document).update_pending(&boot, &mut pending);
+        assert!(pending.is_empty(), "{pending:?}");
     }
 }
