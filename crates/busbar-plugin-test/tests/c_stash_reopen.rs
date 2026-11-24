@@ -33,7 +33,8 @@ fn cx(id: u64) -> CallCx {
     }
 }
 
-/// A fresh instance serves (`db` answers), then reads the stash: FAULT, and the instance is quarantined.
+/// A fresh instance serves (`db` answers), then reads the stash: FAULT. PLUGIN-FAULT-POLICY v3: the FAULT fails
+/// only that call (a caught panic is a `Transient` fault on the instance's breaker), so the instance serves on.
 /// The host sees the stale read as the plugin's caught panic (`ChainBytes::with` panics "StaleHandle" outside
 /// its chain), so the FAULT's reason is the panic's; the arm holds that it is a FAULT, as C-STALE does.
 fn serves_then_faults(h: &Harness, port: &Arc<dyn SecretPort>, id: u64, when: &str) {
@@ -52,11 +53,11 @@ fn serves_then_faults(h: &Harness, port: &Arc<dyn SecretPort>, id: u64, when: &s
     );
     let after = h
         .block_on(port.resolve(cx(id + 2), br#"{"name":"db"}"#))
-        .err();
+        .ok();
     assert_eq!(
-        after,
-        Some(PortError::Call(CallError::Quarantined)),
-        "{when}: the faulted instance is quarantined"
+        after.map(|a| a.value.as_slice().to_vec()).as_deref(),
+        Some(&b"db"[..]),
+        "{when}: one faulted call leaves the instance serving"
     );
 }
 
