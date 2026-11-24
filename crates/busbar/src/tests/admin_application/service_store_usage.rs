@@ -120,7 +120,7 @@ fn usage_group_cfg() -> GroupCfg {
         metric,
         amount,
         per: Some(per),
-        scope: pool.map(busbar_contract::records::ScopeRef::pool),
+        scope: pool.map(busbar_contract::records::ScopeRef::set),
         on_exhaust: None,
         downgrade_to: None,
         on_exhaustion: None,

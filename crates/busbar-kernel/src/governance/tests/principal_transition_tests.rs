@@ -286,9 +286,9 @@ fn raw() -> UsageLedger {
     UsageLedger {
         requests: 9,
         billable_requests: 7,
-        models: vec![LaneTokens {
+        lanes: vec![LaneTokens {
             scale: 6,
-            model: "opaque:model".into(),
+            lane: "opaque:model".into(),
             usage_units: BTreeMap::from([
                 ("input".into(), 10_000_001),
                 ("custom:class".into(), 9_007_199_254_740_993),
@@ -844,7 +844,7 @@ async fn cold_principal_transition_does_not_rewrite_history_or_replay_old_secret
     let f = Fixture::new().await;
     let delta: MeteringDelta = serde_json::from_value(serde_json::json!({
         "scale":6,"key_id":"vk_retained","bucket":NOW / 86400 * 86400,
-        "model":"historical:model","provider":"historical-provider",
+        "lane":"historical:model","provider":"historical-provider",
         "tokens_input":10_000_001,"tokens_output":3,"tokens_cache_read":0,"tokens_cache_write":0,
         "requests":9,"billable_requests":7,"key_group_at_use":group(OLD),
         "pricing_version":"original-era","priced_from_ms":9001,

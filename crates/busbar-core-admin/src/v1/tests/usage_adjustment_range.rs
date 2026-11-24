@@ -26,12 +26,12 @@ fn zero_cost() -> CostBasis {
     CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new())
 }
 
-fn row(model: &str, era: u64, count: i128) -> MeteringRow {
+fn row(lane: &str, era: u64, count: i128) -> MeteringRow {
     MeteringRow {
         pricing: None,
         scale: 0,
         key_id: KEY.into(),
-        model: model.into(),
+        lane: lane.into(),
         provider: PROVIDER.into(),
         tokens_input: count,
         tokens_output: 0,

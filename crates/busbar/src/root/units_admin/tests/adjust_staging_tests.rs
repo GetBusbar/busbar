@@ -194,7 +194,7 @@ impl Fixture {
                 scale: 0,
                 key_id: key.id.clone(),
                 bucket: busbar_kernel::governance::metering_bucket(now),
-                model: "lane".into(),
+                lane: "lane".into(),
                 provider: String::new(),
                 tokens_input: 0,
                 tokens_output: 0,
@@ -301,11 +301,7 @@ impl Fixture {
             .get_usage("exact-staging-key", 0)
             .await
             .unwrap();
-        let lane = stored
-            .models
-            .iter()
-            .find(|row| row.model == "lane")
-            .unwrap();
+        let lane = stored.lanes.iter().find(|row| row.lane == "lane").unwrap();
         assert_eq!(lane.scale, 6);
         Count::from_stored(lane.usage_units["search_units"], lane.scale).unwrap()
     }

@@ -43,9 +43,9 @@ fn mint_ceiling_of_named_pools_refuses_a_grant_of_another_kind() {
         None,
     );
     let roles = vec!["app-admin".to_string()];
-    let pools = vec![ScopeRef::pool("fast")];
+    let pools = vec![ScopeRef::set("fast")];
     let with_other = vec![
-        ScopeRef::pool("fast"),
+        ScopeRef::set("fast"),
         ScopeRef {
             kind: "beta_server".to_string(),
             value: "fast".to_string(),
@@ -100,7 +100,7 @@ fn mint_ceiling_judges_every_scope_by_its_kind() {
         .expect_err("every grant under a capped ceiling is an over-ask");
     assert!(err.contains("allowed_<root term>"), "got: {err}");
 
-    let bad = vec![ScopeRef::pool("slow")];
+    let bad = vec![ScopeRef::set("slow")];
     let err = policy
         .check_mint(&MintRequest::new(&roles, Some(&bad), DAY, true, None))
         .expect_err("a value outside the kind's cap is refused");
@@ -115,7 +115,7 @@ fn mint_ceiling_judges_every_scope_by_its_kind() {
 #[test]
 fn mint_ceiling_wildcard_is_only_the_sole_member() {
     let roles = vec!["app-admin".to_string()];
-    let any = vec![ScopeRef::pool("anything"), ScopeRef::pool("*")];
+    let any = vec![ScopeRef::set("anything"), ScopeRef::set("*")];
     let wildcard = role_policy(
         "app-admin",
         RoleCeiling {
@@ -152,18 +152,18 @@ fn mint_ceiling_wildcard_is_only_the_sole_member() {
         },
         None,
     );
-    let star = vec![ScopeRef::pool("*")];
+    let star = vec![ScopeRef::set("*")];
     assert!(
         mixed
             .check_mint(&MintRequest::new(&roles, Some(&star), DAY, true, None))
             .is_err(),
         "a mixed list never widens to every item"
     );
-    let b = vec![ScopeRef::pool("b")];
+    let b = vec![ScopeRef::set("b")];
     assert!(mixed
         .check_mint(&MintRequest::new(&roles, Some(&b), DAY, true, None))
         .is_err());
-    let a = vec![ScopeRef::pool("a")];
+    let a = vec![ScopeRef::set("a")];
     assert!(mixed
         .check_mint(&MintRequest::new(&roles, Some(&a), DAY, true, None))
         .is_ok());
@@ -201,7 +201,7 @@ fn mint_ceiling_caps_a_plane_grant_written_under_its_own_field() {
         .check_mint(&req(&roles, Some(&outside), DAY, true))
         .expect_err("a value outside the plane grant's list is refused");
     assert!(err.contains("e05_server 'billing'"), "got: {err}");
-    let pools = vec![ScopeRef::pool("fast")];
+    let pools = vec![ScopeRef::set("fast")];
     let err = policy
         .check_mint(&req(&roles, Some(&pools), DAY, true))
         .expect_err("a kind the ceiling does not grant is refused");
@@ -263,12 +263,12 @@ fn mint_ceiling_role_pool_subset_is_enforced() {
     );
     let roles = vec!["app-admin".to_string()];
 
-    let ok = vec![ScopeRef::pool("growth")];
+    let ok = vec![ScopeRef::set("growth")];
     assert!(policy
         .check_mint(&req(&roles, Some(&ok), DAY, true))
         .is_ok());
 
-    let bad = vec![ScopeRef::pool("growth"), ScopeRef::pool("secret")];
+    let bad = vec![ScopeRef::set("growth"), ScopeRef::set("secret")];
     let err = policy
         .check_mint(&req(&roles, Some(&bad), DAY, true))
         .expect_err("a pool outside the ceiling must be refused");

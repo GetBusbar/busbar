@@ -259,9 +259,9 @@ async fn a_store_poisoned_by_an_unnamed_lane_row_heals_on_load() {
                 &UsageLedger {
                     requests: 1,
                     billable_requests: 0,
-                    models: vec![LaneTokens {
+                    lanes: vec![LaneTokens {
                         scale: 0,
-                        model: String::new(),
+                        lane: String::new(),
                         usage_units: BTreeMap::new(),
                     }],
                 },

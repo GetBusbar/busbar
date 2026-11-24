@@ -506,7 +506,7 @@ async fn an_old_served_entry_prices_both_the_row_and_its_itemized_classes() {
             scale: 0,
             key_id: KEY.to_string(),
             bucket,
-            model: TOOL_SUBJECT.to_string(),
+            lane: TOOL_SUBJECT.to_string(),
             provider: fee_plane.to_string(),
             tokens_input: 0,
             tokens_output: 0,

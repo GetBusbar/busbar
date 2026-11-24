@@ -123,7 +123,7 @@ pub(crate) fn ledger_adjust_net_adjustments(
 ) -> RecordStoreResult<Vec<UsageAdjustment<Count>>> {
     let mut net: BTreeMap<String, BTreeMap<String, i128>> = BTreeMap::new();
     for (row, sign) in [(up, 1i128), (down, -1i128)] {
-        for lane in row.models {
+        for lane in row.lanes {
             for (class, count) in lane.usage_units {
                 let count = Count::from_stored(count, lane.scale)
                     .map_err(crate::governance::store_error)?;
@@ -131,7 +131,7 @@ pub(crate) fn ledger_adjust_net_adjustments(
                     return Err(RecordStoreError("negative adjustment magnitude".into()));
                 }
                 let slot = net
-                    .entry(lane.model.clone())
+                    .entry(lane.lane.clone())
                     .or_default()
                     .entry(class)
                     .or_default();

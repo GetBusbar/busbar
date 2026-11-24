@@ -45,9 +45,9 @@ fn delta(requests: i64) -> UsageDelta {
     UsageDelta {
         requests,
         billable_requests: 1,
-        models: vec![LaneTokensDelta {
+        lanes: vec![LaneTokensDelta {
             scale: 0,
-            model: "m".into(),
+            lane: "m".into(),
             usage_units: BTreeMap::from([("input".to_owned(), 7)]),
         }],
     }
@@ -57,7 +57,7 @@ fn delta(requests: i64) -> UsageDelta {
 fn count_scale_is_part_of_operation_identity_and_never_matches_a_legacy_receipt() {
     let whole = [("b", 60, delta(1))];
     let mut scaled = whole.clone();
-    scaled[0].2.models[0].scale = 6;
+    scaled[0].2.lanes[0].scale = 6;
     let legacy = Dedupe::usage(&whole);
     let exact = Dedupe::usage(&scaled);
     assert_ne!(legacy.body(), exact.body());
@@ -73,7 +73,7 @@ fn metering(tokens_input: i128) -> MeteringDelta {
         scale: 0,
         key_id: "k".into(),
         bucket: 20_000,
-        model: "m".into(),
+        lane: "m".into(),
         provider: "p".into(),
         tokens_input,
         tokens_output: 2,
@@ -361,9 +361,9 @@ fn development_debug_receipts_cannot_prove_signed_or_terminal_operations() {
         UsageDelta {
             requests: i64::MIN,
             billable_requests: 0,
-            models: vec![LaneTokensDelta {
+            lanes: vec![LaneTokensDelta {
                 scale: 0,
-                model: "\tπ".into(),
+                lane: "\tπ".into(),
                 usage_units: BTreeMap::from([("z".into(), -1), ("a".into(), 0)]),
             }],
         },
@@ -403,7 +403,7 @@ fn quantity_identity_uses_all_sixteen_bytes_and_signedness() {
     let mut cells = [("b", 60, delta(1))];
     let mut bodies = std::collections::HashSet::new();
     for n in [0, 1, -1, (1_i128 << 64) + 1, i128::MAX, i128::MIN] {
-        cells[0].2.models[0].usage_units.insert("input".into(), n);
+        cells[0].2.lanes[0].usage_units.insert("input".into(), n);
         let d = Dedupe::usage(&cells);
         assert!(bodies.insert(*d.body()));
         assert_eq!(d.seen(Some(d.body())), Seen::Replay);
@@ -441,7 +441,7 @@ fn narrow_quantity_receipts_conflict_without_applying() {
         h.update(&7_i64.to_le_bytes());
         let old: Body = h.finish();
         let mut cells = [("b", 60, delta(1))];
-        cells[0].2.models[0].scale = scale;
+        cells[0].2.lanes[0].scale = scale;
         for receipt in [old.to_vec(), hex::encode(old).into_bytes()] {
             let mut log = Log::default();
             log.ops.insert(id(1), receipt);
