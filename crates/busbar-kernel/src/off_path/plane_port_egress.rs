@@ -315,3 +315,6 @@ impl crate::plane_driver::port_egress::PortEgress {
         self.egress.unit(route)
     }
 }
+
+#[cfg(test)]
+mod tests;
