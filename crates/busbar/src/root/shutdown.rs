@@ -1471,6 +1471,8 @@ async fn drain_native_custody(node: Arc<super::plane_node::Node>) {
 }
 
 async fn drain_audit_queue() -> Result<(), String> {
+    // Every token-exchange refusal count still owed is queued before the last drain.
+    busbar_kernel::auth::exchange::write_owed_refusal_counts();
     if !busbar_kernel::audit::auditlog::has_unsettled_audit() {
         return Ok(());
     }
