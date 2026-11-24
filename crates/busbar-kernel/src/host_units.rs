@@ -447,7 +447,7 @@ impl UnitRecords {
 }
 
 impl busbar_contract::conn::LendCredential for UnitRecords {
-    fn lent(&self, unit: u64) -> Option<busbar_contract::SharedSecret> {
+    fn lent(&self, unit: u64) -> Option<busbar_contract::redacted::SharedSecret> {
         self.lock(unit)
             .get(&unit)
             .filter(|entry| entry.generic_effects_allowed())?

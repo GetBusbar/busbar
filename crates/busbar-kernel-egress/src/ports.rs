@@ -13,7 +13,7 @@ use foldhash::HashMap;
 use tokio::sync::{AcquireError, OwnedSemaphorePermit, Semaphore};
 
 /// Which member of the verified set a call is about.
-pub use busbar_contract::DestinationId;
+pub use busbar_contract::dest::DestinationId;
 
 /// The one boxed future this crate's ports return.
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

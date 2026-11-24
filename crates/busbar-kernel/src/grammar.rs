@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 pub use busbar_contract::{
-    ArrivalLocation, Location, MaskKind, PathSeg as Segment, Selector, SelectorForm, SignedOver,
+    grammar::ArrivalLocation, grammar::Location, grammar::MaskKind, grammar::PathSeg as Segment,
+    grammar::Selector, grammar::SelectorForm, grammar::SignedOver,
 };
 
 pub use busbar_contract::spans::{resolve_pointer, scan_frontier, Resolved, Span, MAX_JSON_DEPTH};

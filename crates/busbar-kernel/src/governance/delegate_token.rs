@@ -453,7 +453,8 @@ impl DelegateKeyset {
         let mut any = false;
         for key in &self.keys {
             let mac = id_root_mac(&key.id_mac, sub, &raw);
-            any |= busbar_contract::constant_time_eq(&mac[..ID_MAC_LEN], &raw[ID_ROOT_TAG]);
+            any |=
+                busbar_contract::redacted::constant_time_eq(&mac[..ID_MAC_LEN], &raw[ID_ROOT_TAG]);
         }
         any
     }
@@ -470,7 +471,10 @@ impl DelegateKeyset {
         let mut any = false;
         for key in &self.keys {
             let mac = id_lineage_mac(&key.id_mac, sub, minter, &raw);
-            any |= busbar_contract::constant_time_eq(&mac[..ID_MAC_LEN], &raw[ID_LINEAGE_TAG]);
+            any |= busbar_contract::redacted::constant_time_eq(
+                &mac[..ID_MAC_LEN],
+                &raw[ID_LINEAGE_TAG],
+            );
         }
         any
     }

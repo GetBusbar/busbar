@@ -133,8 +133,9 @@ step_markers! {
 }
 
 pub use crate::{
-    ArrivalRecord, AuditFacts, Challenge, Frame, LaneId, MeterClassId, OpClassId, PrincipalId,
-    RoutePlan, ScopeFacts, UnitKey,
+    dest::RoutePlan, ids::LaneId, ids::MeterClassId, ids::OpClassId, ids::PrincipalId,
+    kinds::Challenge, unit::AuditFacts, unit::ScopeFacts, wire::ArrivalRecord, wire::Frame,
+    UnitKey,
 };
 
 /// What passing the authenticate step carries forward.

@@ -225,9 +225,9 @@ pub trait Plugin: Send + Sync + 'static {
 ///         "a crate of my own"
 ///     }
 /// }
-/// let forged = busbar_contract::VerifiedDestination::seal(
+/// let forged = busbar_contract::dest::VerifiedDestination::seal(
 ///     &FakeSeal,
-///     busbar_contract::DestinationFacts::KernelVerb { verb: "status" },
+///     busbar_contract::dest::DestinationFacts::KernelVerb { verb: "status" },
 ///     "http",
 ///     None,
 /// );

@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use busbar_contract::SecretRef;
+use busbar_contract::kinds::SecretRef;
 
 /// `issuer:` — the OPTIONAL settings of core's issuer of OAuth grants. Every field is optional
 /// and has a safe default, so a deployment that writes no block at all gets the issuer with every

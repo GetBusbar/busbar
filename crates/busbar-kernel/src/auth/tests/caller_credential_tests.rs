@@ -9,11 +9,11 @@ fn a_cloned_caller_credential_shares_one_zeroising_buffer() {
     let held = CallerCredential::verified("sk-caller-credential");
     let clone = held.clone();
     assert!(
-        busbar_contract::SharedSecret::ptr_eq(&held.0, &clone.0),
+        busbar_contract::redacted::SharedSecret::ptr_eq(&held.0, &clone.0),
         "a clone shares the one buffer, never a second plaintext copy"
     );
     assert!(
-        busbar_contract::SharedSecret::ptr_eq(&held.0, &clone.lend()),
+        busbar_contract::redacted::SharedSecret::ptr_eq(&held.0, &clone.lend()),
         "the egress lend is a handle on the same buffer, never a copy"
     );
     assert_eq!(

@@ -9,7 +9,7 @@
 //! dropped class; the plane adapter writes the audit row with it.
 
 use busbar_contract::caps::{QuantitySource, UsageLine};
-use busbar_contract::{Count, MeterClassId};
+use busbar_contract::{ids::MeterClassId, Count};
 use busbar_kernel::plane_driver::usage::UsageInvalid;
 use busbar_kernel::plane_driver::usage::{
     bill, Bill, DeclaredClass, DeclaredClasses, Ending, SessionUsage,
