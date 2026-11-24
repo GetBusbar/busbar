@@ -553,3 +553,58 @@ fn a_plane_admin_refusal_status_is_mapped_closed() {
         assert_eq!(got.as_u16(), want, "a plane {plane} answers {want}");
     }
 }
+
+#[tokio::test]
+async fn a_plane_admin_refusal_text_rides_in_details() {
+    use crate::v1::json::plane_admin_answer;
+    for status in [400u16, 404, 409, 500, 503] {
+        let plane_body = br#"{"error":{"message":"PLUGIN-SECRET-WORDS"}}"#.to_vec();
+        let (got, headers, body) = parts(plane_admin_answer(
+            status,
+            vec![(b"x-plane".to_vec(), b"PLUGIN-SECRET-WORDS".to_vec())],
+            plane_body,
+        ))
+        .await;
+        assert_envelope(got, &headers, &body, "plane admin refusal");
+        assert!(got.is_client_error() || got.is_server_error());
+        let message = body["error"]["message"].as_str().expect("message");
+        assert!(
+            !message.contains("PLUGIN-SECRET-WORDS"),
+            "the message carries plane text: {message}"
+        );
+        assert!(
+            body["error"]["details"]["text"]
+                .as_str()
+                .expect("details.text")
+                .contains("PLUGIN-SECRET-WORDS"),
+            "status {status}"
+        );
+        assert!(body["error"]["details"]["plugin_diag"].is_null());
+        assert!(headers.get("x-plane").is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_plane_admin_refusal_text_is_bounded_and_escaped() {
+    use crate::v1::json::plane_admin_answer;
+    let long = format!("a\u{1b}[31m\n{}", "z".repeat(2000));
+    let (_, _, body) = parts(plane_admin_answer(400, Vec::new(), long.into_bytes())).await;
+    let text = body["error"]["details"]["text"].as_str().expect("text");
+    assert!(text.chars().count() <= 512);
+    assert!(!text.chars().any(char::is_control));
+}
+
+#[tokio::test]
+async fn a_plane_admin_success_passes_unchanged() {
+    use crate::v1::json::plane_admin_answer;
+    use http_body_util::BodyExt;
+    let resp = plane_admin_answer(
+        200,
+        vec![(b"content-type".to_vec(), b"text/plain".to_vec())],
+        b"PLUGIN-SECRET-WORDS ok".to_vec(),
+    );
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()["content-type"], "text/plain");
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&bytes[..], b"PLUGIN-SECRET-WORDS ok");
+}
