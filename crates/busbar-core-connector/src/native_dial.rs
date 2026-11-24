@@ -38,6 +38,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use busbar_contract::abi::transport::fields::{HOP_BY_HOP, LINE_END, SEPARATOR};
 use busbar_contract::conn::{ConnCause, Piece, PieceKind};
 use busbar_contract::ids::StreamId;
 use busbar_contract::secure::SecureVec;
@@ -81,24 +82,6 @@ pub(crate) const READ_CHUNK: usize = 16 * 1024;
 /// The status numbering a native HTTP head is stated in (the far end's `WireStatus` namespace, as the HTTP
 /// transport stated it on the old path, so the breaker's records keep their keys across the switch).
 const HTTP_NAMESPACE: &str = "http";
-
-/// Between a field's name and its value, and after the value, in the field block a head is handed up as (the
-/// block the connection table's readers parse: `name: value\r\n` per field).
-const SEPARATOR: &[u8] = b": ";
-const LINE_END: &[u8] = b"\r\n";
-
-/// The fields never handed up from a dialled answer: hop-by-hop, the connection's own (RFC 9110 §7.6.1).
-const HOP_BY_HOP: &[&str] = &[
-    "connection",
-    "keep-alive",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-    "proxy-authenticate",
-    "proxy-authorization",
-];
 
 /// The cause stages a failed connection reports (`ConnCause::stage`), the connection table's own numbering.
 pub mod stage {

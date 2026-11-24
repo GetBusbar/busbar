@@ -120,12 +120,12 @@ pub fn engine_event(event: EngineEvent) {
     if EMITTING.with(Cell::get) {
         return;
     }
-    let instance = event.instance.clone().unwrap_or_default();
+    let instance = event.instance.as_deref().unwrap_or_default();
     let due = COALESCER
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .get_or_insert_with(Coalescer::default)
-        .admit(event.action, &instance, busbar_kernel::store::now());
+        .admit(event.action, instance, busbar_kernel::store::now());
     let Some(folded) = due else { return };
     let node = crate::persistence::boot_identity::live().map(|live| live.node_id());
     EMITTING.with(|flag| flag.set(true));

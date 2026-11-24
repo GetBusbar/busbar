@@ -2070,7 +2070,7 @@ pub(crate) async fn get_config_version(
     };
     match handle.load().versions().get(v) {
         Some(cv) => {
-            let registry = match decode_hook_registry(&cv.hook_registry) {
+            let registry = match decode_hook_registry(cv.hook_registry) {
                 Ok(r) => r,
                 Err(e) => return err_json(&e),
             };
@@ -2102,9 +2102,9 @@ pub(crate) async fn get_config_version(
 }
 
 fn decode_hook_registry(
-    snapshot: &serde_json::Value,
+    snapshot: serde_json::Value,
 ) -> Result<std::collections::HashMap<String, busbar_kernel::config::HookCfg>, AdminError> {
-    serde_json::from_value(snapshot.clone()).map_err(|_| AdminError::Internal)
+    serde_json::from_value(snapshot).map_err(|_| AdminError::Internal)
 }
 
 pub(crate) async fn config_diff(
@@ -2219,7 +2219,7 @@ pub(crate) async fn rollback_config(
         };
 
         let snapshot = current.clone();
-        let registry = decode_hook_registry(&target.hook_registry)?;
+        let registry = decode_hook_registry(target.hook_registry)?;
         Ok(txn.store_write_async(async move {
             let (next, gov_rotate, limits) = Box::pin(build_with_registry(
                 &snapshot,
