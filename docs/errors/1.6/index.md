@@ -134,6 +134,7 @@ The thousands digit is the area.
 | [BUSBAR-3160](/docs/1.6/errors/BUSBAR-3160/) | A plugin instance would connect without TLS | 1.6.0 |
 | [BUSBAR-3162](/docs/1.6/errors/BUSBAR-3162/) | A plugin instance runs with insecure_transport accepted | 1.6.0 |
 | [BUSBAR-3163](/docs/1.6/errors/BUSBAR-3163/) | An insecure_transport acceptance is invalid | 1.6.0 |
+| [BUSBAR-3164](/docs/1.6/errors/BUSBAR-3164/) | A plugin instance asks to reach a private host its settings do not name | 1.6.0 |
 | [BUSBAR-3170](/docs/1.6/errors/BUSBAR-3170/) | A configuration word, section or style changed its owner after it was read | 1.6.0 |
 | [BUSBAR-3171](/docs/1.6/errors/BUSBAR-3171/) | A reserved configuration key was written | 1.6.0 |
 | [BUSBAR-3172](/docs/1.6/errors/BUSBAR-3172/) | A listener would serve plaintext without an acceptance | 1.6.0 |
@@ -277,7 +278,7 @@ The thousands digit is the area.
 | [BUSBAR-6017](/docs/1.6/errors/BUSBAR-6017/) | A plugin declares a retired ABI value | 1.6.0 |
 | [BUSBAR-6018](/docs/1.6/errors/BUSBAR-6018/) | A plugin's error-number declaration was refused; it runs without error codes — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-6019](/docs/1.6/errors/BUSBAR-6019/) | A plugin reported an error number it did not declare | 1.6.0 |
-| [BUSBAR-6020](/docs/1.6/errors/BUSBAR-6020/) | A plugin's settled configuration names a host the operator did not write | 1.6.0 |
+| [BUSBAR-6020](/docs/1.6/errors/BUSBAR-6020/) | A plugin's settled configuration names a host or port the operator did not write | 1.6.0 |
 
 ## 7xxx: Plane protocols
 
