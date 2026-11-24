@@ -712,3 +712,72 @@ async fn a_plain_keyset_row_is_sealed_on_the_first_keyed_boot() {
         "a sealed row is not re-written"
     );
 }
+
+/// SECRETS-AUDIT SA-1 rotation: `auth.signing_key` rotates to a new key with the old one as the
+/// at-rest `previous`. A boot with new + previous opens the seed sealed under the previous key; the
+/// one at-rest rewrap pass that re-seals credentials re-seals the keyset row under the new kid
+/// (the boot read is not a second rewrap); after it, a boot with only the new key opens the same seed.
+#[tokio::test]
+async fn a_signing_key_rotation_reseals_the_deployment_keyset_in_the_at_rest_rewrap_pass() {
+    use crate::governance::at_rest::{sealed_kid, AtRestKeys};
+    let rotated_keys = || Some(Arc::new(AtRestKeys::new(&[2; 32], Some(&[1; 32]))));
+    let core = crate::real_store::core().await;
+    let seed = "7a".repeat(32);
+    let before = BootIdentity::new(core.clone())
+        .unwrap()
+        .sealing_keyset_under(keyset_keys(1));
+    assert_eq!(before.keep_keyset(&seed).await.unwrap(), seed);
+    let old_kid = AtRestKeys::new(&[1; 32], None).kid().to_owned();
+    let new_kid = AtRestKeys::new(&[2; 32], None).kid().to_owned();
+    let kid_of = |row: &[u8]| sealed_kid(std::str::from_utf8(row).unwrap()).map(str::to_owned);
+    assert_eq!(
+        kid_of(&raw_keyset_row(&before).await),
+        Some(old_kid.clone())
+    );
+
+    let rebooted = BootIdentity::new(core.clone())
+        .unwrap()
+        .sealing_keyset_under(rotated_keys());
+    assert_eq!(
+        rebooted.stored_keyset().await.unwrap().as_deref(),
+        Some(seed.as_str()),
+        "a boot with the new key and the previous opens the row sealed under the previous"
+    );
+    assert_eq!(
+        kid_of(&raw_keyset_row(&rebooted).await),
+        Some(old_kid),
+        "the boot read is not a second rewrap"
+    );
+
+    let gov = crate::governance::GovState::new_with_core(core.clone(), None, None)
+        .await
+        .unwrap();
+    gov.set_at_rest_keys(Some(AtRestKeys::new(&[2; 32], Some(&[1; 32]))));
+    let pass = gov
+        .rewrap_credentials_async(crate::store::now())
+        .await
+        .unwrap();
+    assert_eq!((pass.resealed, pass.pending), (1, 0), "{pass:?}");
+    let row = raw_keyset_row(&rebooted).await;
+    assert_eq!(
+        kid_of(&row),
+        Some(new_kid),
+        "the pass re-seals under the new kid"
+    );
+    assert!(!holds(&row, seed.as_bytes()));
+
+    let again = gov
+        .rewrap_credentials_async(crate::store::now())
+        .await
+        .unwrap();
+    assert_eq!((again.resealed, again.pending), (0, 0), "{again:?}");
+
+    let new_only = BootIdentity::new(core)
+        .unwrap()
+        .sealing_keyset_under(Some(Arc::new(AtRestKeys::new(&[2; 32], None))));
+    assert_eq!(
+        new_only.stored_keyset().await.unwrap().as_deref(),
+        Some(seed.as_str()),
+        "after the rewrap the new key alone opens the same deployment seed"
+    );
+}
