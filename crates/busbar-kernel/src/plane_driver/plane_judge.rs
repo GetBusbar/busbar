@@ -83,6 +83,24 @@ impl PlaneJudge {
             Err(refused) => verdict_of(refused.verdict),
         }
     }
+
+    /// SCAFFOLD (red): no rate limit yet.
+    pub async fn judge_as(
+        &self,
+        _instance: u64,
+        dest: &str,
+        class: u32,
+        flags: u32,
+        deadline: Instant,
+    ) -> u32 {
+        self.judge(dest, class, flags, deadline).await
+    }
+
+    /// SCAFFOLD (red): nothing is counted yet.
+    #[must_use]
+    pub fn rate_refused(&self) -> u64 {
+        0
+    }
 }
 
 /// BUSBAR-7108, once per judge (one per process): later answers are the same condition and log at debug.
