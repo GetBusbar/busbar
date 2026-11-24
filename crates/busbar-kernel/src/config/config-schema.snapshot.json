@@ -775,10 +775,6 @@
     "MintCeilingCfg": {
       "deny_unknown_fields": true,
       "fields": {
-        "allowed_pools": {
-          "optional": true,
-          "type": "Vec<String>"
-        },
         "binding_modes": {
           "optional": true,
           "type": "Vec<BindingMode>"
@@ -1346,10 +1342,6 @@
         "admin_scope": {
           "optional": true,
           "type": "String"
-        },
-        "allowed_pools": {
-          "optional": true,
-          "type": "Vec<String>"
         },
         "group": {
           "optional": true,

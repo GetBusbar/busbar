@@ -20,12 +20,15 @@ use busbar_contract::persistence::NamespaceId;
 use busbar_contract::secure::SecureVec;
 use busbar_contract::yaml::{self, Value, ValueExt};
 use busbar_migrate::records::{Candidate, Committed, RecordStore, Units};
-use busbar_migrate::{LegacyPlane, Moves};
+use busbar_migrate::{LegacyPlane, LegacyReach, Moves};
 
 use crate::root::migrate_records::{self, Keys, Store};
 
 /// The admitted plane's root term: no build links a plane by it.
 const TERM: &str = "widget_lanes";
+
+/// The scope kind the admitted plane checks a grant under (a 1.5.5 grant is carried under it).
+const KIND: &str = "widget_lane";
 
 /// The 1.5.5 rate card field names, by the kernel's own list (`RateEntryCfg::LEGACY_RATE_FIELDS`).
 fn rate_fields() -> [&'static str; 4] {
@@ -41,7 +44,8 @@ fn count_columns() -> [&'static str; 4] {
 const CLASSES: [&str; 4] = ["widgets", "gadgets", "widget_points", "gizmos"];
 
 /// What the start stage admitted: one plane, not linked, declaring the 1.5.5 rate card fields and
-/// count columns as its classes.
+/// count columns as its classes, and the scope kind a 1.5.5 grant is carried under (its reach:
+/// the records step converts a 1.5.5 key row's grant under it, and refuses without one).
 fn admitted_widget_plane() -> super::Declared {
     let mut classes = Vec::new();
     for names in [rate_fields(), count_columns()] {
@@ -51,6 +55,11 @@ fn admitted_widget_plane() -> super::Declared {
     }
     let moves = Moves {
         terms: vec![TERM.to_owned()],
+        reach: Some(LegacyReach {
+            term: TERM.to_owned(),
+            kind: KIND.to_owned(),
+            routed: Vec::new(),
+        }),
         legacy: Some(LegacyPlane {
             term: TERM.to_owned(),
             classes,
