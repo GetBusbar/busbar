@@ -86,6 +86,11 @@ impl NetworkEndpoint {
         if flags & !known != 0 || flags >> 16 > egress::LOOPBACK_ALLOWED {
             return None;
         }
+        // PLUGIN-URL-CREDENTIAL: no destination with userinfo, or an '@' after its authority would end, for any
+        // operation, at CHECK, at freeze and at every live intent.
+        if busbar_contract::net::dest_holds_userinfo(dest) {
+            return None;
+        }
         let dest = if op == op::OPEN {
             if let Some(path) = dest.strip_prefix("unix:") {
                 if tls != need_flag::TLS_NONE
