@@ -6624,3 +6624,372 @@ mod credential_owner_split {
         );
     }
 }
+
+// ---- B13 ONE-PATH, OWNER RULING 6: a far end that is not the destination configured ----
+//
+// A member whose far end's key moved from its pin (or whose certificate does not name the host) is
+// refused at its handshake and sent nothing. PM ruling (ANSWER UNTRUSTED-SIGNOFF): every such member
+// is audited `upstream_untrusted` and counted on `busbar_upstream_untrusted_total`, is never charged to
+// its breaker and never retried; the caller is answered 403 `R_NOT_TRUSTED` ONLY when every member that
+// could have served was refused as not trusted; a walk where some member failed for an ordinary reason
+// and none served answers the ordinary 503; a walk where another member serves is served.
+
+/// The handshake's own words for a key that moved from its pin, as the connector's pin check says them.
+const PIN_MOVED: &str = "the far end's key does not match the destination's pinned key";
+
+/// A member whose dial is refused at its handshake because its far end's key moved from its pin: the
+/// open succeeds and the first read fails with the connector's `CAUSE_SECURITY` cause.
+///
+/// B13 FIX STEP: once `ConnCause` carries the not-trusted class (`untrusted: Option<Untrusted>`), this
+/// cause gains `untrusted: Some(busbar_contract::conn::Untrusted::PinMismatch)`, the one line the fix
+/// changes here. Until then it is exactly what the connector raises for a moved pin today: an ordinary
+/// security failure, which the walk charges and answers as an outage.
+fn pin_moved() -> Script {
+    Script::ReadFault(ConnCause {
+        stage: busbar_contract::conn::codes::CAUSE_SECURITY,
+        text: PIN_MOVED.into(),
+        outbound: false,
+    })
+}
+
+/// Collects the members named by every `upstream_untrusted` audit event (`busbar::audit`).
+#[derive(Clone, Default)]
+struct UntrustedAudits(Arc<Mutex<Vec<String>>>);
+
+impl UntrustedAudits {
+    fn members(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for UntrustedAudits {
+    fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        #[derive(Default)]
+        struct Fields {
+            action: Option<String>,
+            member: Option<String>,
+        }
+        impl tracing::field::Visit for Fields {
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                self.keep(field.name(), value.to_owned());
+            }
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.keep(field.name(), format!("{value:?}"));
+            }
+        }
+        impl Fields {
+            fn keep(&mut self, name: &str, value: String) {
+                match name {
+                    "action" => self.action = Some(value),
+                    "member" => self.member = Some(value),
+                    _ => {}
+                }
+            }
+        }
+        if e.metadata().target() != "busbar::audit" {
+            return;
+        }
+        let mut fields = Fields::default();
+        e.record(&mut fields);
+        if fields.action.as_deref() == Some("upstream_untrusted") {
+            self.0
+                .lock()
+                .unwrap()
+                .push(fields.member.unwrap_or_default());
+        }
+    }
+}
+
+/// Counts every counter registered on this thread, by name and label set (`name{k=v,...}`).
+#[derive(Default)]
+struct Series(Mutex<std::collections::BTreeMap<String, Arc<AtomicU64>>>);
+
+impl Series {
+    /// The sum of every `busbar_upstream_untrusted_total` series whose `trigger` is `pin_mismatch`.
+    fn untrusted_pin_mismatch(&self) -> u64 {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(series, _)| {
+                series.starts_with("busbar_upstream_untrusted_total{")
+                    && series.contains("trigger=pin_mismatch")
+            })
+            .map(|(_, n)| n.load(Ordering::Relaxed))
+            .sum()
+    }
+}
+
+impl metrics::Recorder for Series {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        let labels = key
+            .labels()
+            .map(|l| format!("{}={}", l.key(), l.value()))
+            .collect::<Vec<_>>()
+            .join(",");
+        let cell = Arc::clone(
+            self.0
+                .lock()
+                .unwrap()
+                .entry(format!("{}{{{labels}}}", key.name()))
+                .or_default(),
+        );
+        metrics::Counter::from_arc(cell)
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// The destinations `r`'s breaker book was charged with, in order.
+fn charged(r: &Rig) -> Vec<DestinationId> {
+    r.book
+        .observed
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, outcome)| *outcome != Outcome::Success)
+        .map(|(destination, _)| *destination)
+        .collect()
+}
+
+/// Walks the port path's egress walk over `hosts` to its end as [`exhausted_end_over`] does (no member's
+/// answer is one the plane keeps) and answers the walk's refusal: what the exhausted session refuses the
+/// unit as (`Members::refusal`), `None` for the ordinary "no upstream" (503).
+async fn walk_refusal_over(hosts: &[(&'static str, Script)]) -> Option<u32> {
+    use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
+    use crate::plane_driver::port_session::UpExchange;
+    use crate::plane_driver::port_upstream::{Failure, Members, UpSend, Wants};
+    use crate::plane_driver::request_admission::RequestMemberSetReceipt;
+    use busbar_plugin_abi::plane::{ATT_RETRY, FC_SERVER};
+
+    let r = rig(hosts, OnExhausted::Status503, None);
+    let t = token();
+    let make = |_: &Wants, _: Option<&RequestMemberSetReceipt>| r.egress.unit(route());
+    let targets = |_: &str, _: &str| Some(MemberTarget::bare());
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, POOL);
+    let walk = EgressWalk::new(&make, &t, &targets, &verify);
+    let (mut members, mut send) = (walk.members(), walk.sender());
+    let failed = Failure {
+        verdict: ATT_RETRY,
+        class: FC_SERVER,
+        retry_after_s: 0,
+    };
+    let mut picks = 0;
+    while let Some(member) = members.next(&Wants::default()).await {
+        picks += 1;
+        assert!(picks <= 8, "the walk ends");
+        let exchange = UpExchange {
+            method: Some("POST".into()),
+            path: Some("/chat".into()),
+            body: b"{}".to_vec(),
+            ..UpExchange::default()
+        };
+        let _answered = send.open(&member, exchange).await.is_ok();
+        members.failed(&member, &failed);
+    }
+    members.refusal()
+}
+
+/// B13 (all untrusted): every member's far end is refused at its handshake as not the destination
+/// configured. The walk is refused `R_NOT_TRUSTED` (403), never "no upstream" (503); no member is
+/// charged to its breaker (a trip would hide a possible interception behind "no upstream"); each
+/// member is audited `upstream_untrusted` and counted on `busbar_upstream_untrusted_total` once.
+#[tokio::test]
+async fn a_walk_whose_every_member_is_not_trusted_is_refused_not_trusted_uncharged_and_audited_each(
+) {
+    use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
+    use tracing_subscriber::layer::SubscriberExt;
+    let audits = UntrustedAudits::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(audits.clone()));
+    let series = Series::default();
+    let _metrics = metrics::set_default_local_recorder(&series);
+
+    let hosts = [("a.test", pin_moved()), ("b.test", pin_moved())];
+    let r = rig(&hosts, OnExhausted::Status503, None);
+    let t = token();
+    let far = r.egress.unit(route());
+    let _ = attempt(&far, &t, 1).await;
+    let _ = attempt(&far, &t, 2).await;
+    assert!(
+        matches!(far.member(&t, 3).await, Pick::Exhausted { .. }),
+        "no member is left"
+    );
+    assert_eq!(
+        charged(&r),
+        Vec::<DestinationId>::new(),
+        "a far end that is not trusted is never charged to its member's breaker"
+    );
+    assert_eq!(
+        audits.members(),
+        vec!["m0".to_owned(), "m1".to_owned()],
+        "each member refused as not trusted is audited upstream_untrusted once"
+    );
+    assert_eq!(
+        series.untrusted_pin_mismatch(),
+        2,
+        "and counted on busbar_upstream_untrusted_total{{trigger=pin_mismatch}} once each"
+    );
+
+    assert_eq!(
+        walk_refusal_over(&hosts).await,
+        Some(R_NOT_TRUSTED),
+        "a walk whose every member was refused as not trusted is refused 403 not trusted, not 503"
+    );
+}
+
+/// B13 (mixed): one member is refused as not trusted, the other fails for an ordinary reason (it times
+/// out, or refuses the connection), and none serves. The caller cannot act on a trust error it did not
+/// cause, so the answer is the ordinary 503, never 403 (PM ruling, point 3), in either order. The
+/// untrusted member is still audited and counted, and is still never charged; the down member is.
+#[tokio::test]
+async fn a_walk_with_one_untrusted_and_one_down_member_answers_the_ordinary_503() {
+    use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
+    use tracing_subscriber::layer::SubscriberExt;
+    for down in [Script::ReadFails(ConnError::Timeout), Script::Refused] {
+        for untrusted_first in [true, false] {
+            let audits = UntrustedAudits::default();
+            let _logs = tracing::subscriber::set_default(
+                tracing_subscriber::registry().with(audits.clone()),
+            );
+            let series = Series::default();
+            let _metrics = metrics::set_default_local_recorder(&series);
+
+            let hosts = if untrusted_first {
+                [("a.test", pin_moved()), ("b.test", down.clone())]
+            } else {
+                [("a.test", down.clone()), ("b.test", pin_moved())]
+            };
+            let (untrusted, down_at, untrusted_name) = if untrusted_first {
+                (DestinationId::new(1), DestinationId::new(2), "m0")
+            } else {
+                (DestinationId::new(2), DestinationId::new(1), "m1")
+            };
+            let r = rig(&hosts, OnExhausted::Status503, None);
+            let t = token();
+            let far = r.egress.unit(route());
+            let _ = attempt(&far, &t, 1).await;
+            let _ = attempt(&far, &t, 2).await;
+            assert!(
+                matches!(far.member(&t, 3).await, Pick::Exhausted { status: 503, .. }),
+                "untrusted first: {untrusted_first}: the exhausted walk is the ordinary 503"
+            );
+            let charged = charged(&r);
+            assert!(
+                !charged.contains(&untrusted),
+                "untrusted first: {untrusted_first}: the untrusted member is never charged: {charged:?}"
+            );
+            assert!(
+                charged.contains(&down_at),
+                "untrusted first: {untrusted_first}: the down member is charged as before: {charged:?}"
+            );
+            assert_eq!(
+                audits.members(),
+                vec![untrusted_name.to_owned()],
+                "untrusted first: {untrusted_first}: the untrusted member is audited whatever the answer"
+            );
+            assert_eq!(
+                series.untrusted_pin_mismatch(),
+                1,
+                "untrusted first: {untrusted_first}: and counted whatever the answer"
+            );
+
+            let refusal = walk_refusal_over(&hosts).await;
+            assert_ne!(
+                refusal,
+                Some(R_NOT_TRUSTED),
+                "untrusted first: {untrusted_first}: a mixed walk is not refused 403 not trusted"
+            );
+            assert_eq!(
+                refusal, None,
+                "untrusted first: {untrusted_first}: a mixed walk answers the ordinary no upstream"
+            );
+        }
+    }
+}
+
+/// B13 (untrusted + healthy): one member is refused as not trusted, the next answers. The unit is
+/// served (200) by the healthy member; the untrusted one is audited and counted, never charged.
+#[tokio::test]
+async fn a_walk_with_one_untrusted_and_one_healthy_member_is_served() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let audits = UntrustedAudits::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(audits.clone()));
+    let series = Series::default();
+    let _metrics = metrics::set_default_local_recorder(&series);
+
+    let r = rig(
+        &[
+            ("a.test", pin_moved()),
+            ("b.test", Script::Answer(200, None, vec![b"ok"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let far = r.egress.unit(route());
+    let Pick::Member { .. } = far.member(&t, 1).await else {
+        panic!("a member")
+    };
+    assert!(far.send(&t, request()).await);
+    assert!(
+        far.next(&t).await.expect("a piece").fail_over,
+        "the walk moves on from a far end that is not trusted"
+    );
+    let Pick::Member { .. } = far.member(&t, 2).await else {
+        panic!("the next member")
+    };
+    assert!(far.send(&t, request()).await);
+    let p = far.next(&t).await.expect("a piece");
+    assert!(!p.fail_over, "{p:?}");
+    assert_eq!(
+        p.status.map(|(code, _)| code),
+        Some(200),
+        "the healthy member serves"
+    );
+    assert_eq!(
+        charged(&r),
+        Vec::<DestinationId>::new(),
+        "the untrusted member is never charged to its breaker"
+    );
+    assert_eq!(
+        audits.members(),
+        vec!["m0".to_owned()],
+        "the untrusted member is audited upstream_untrusted"
+    );
+    assert_eq!(
+        series.untrusted_pin_mismatch(),
+        1,
+        "and counted on busbar_upstream_untrusted_total"
+    );
+}
