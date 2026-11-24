@@ -98,6 +98,9 @@ pub(crate) async fn admit_format(
     let stored = backend.clone();
     let mut startup = Startup::new(
         backend,
+        // Core's READ budgets. M16: the store's declared commit bound does not lower them (a
+        // record readable before stays readable); commit groups are sized under it where they are
+        // built (`journal::runtime::within_commit_bound`, `RuntimeJournal::commit_limits`).
         Limits {
             pending_operations: 4096,
             conflict_retries: 16,
