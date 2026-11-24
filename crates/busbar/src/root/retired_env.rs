@@ -15,8 +15,10 @@ pub(crate) enum Carry {
     /// Read as 1.5.5 read it (`0` or empty is off, anything else on) and applied over the
     /// configuration key it names ([`upstream_flags`]).
     UpstreamFlag,
-    /// Nothing reads it: what it chose is no longer a setting.
-    Ignored,
+    /// Read as 1.5.5 read it (a positive integer, else not read) and ordered around
+    /// `advanced.worker_threads` as 1.5.5 ordered it: the first worker variable in the table wins
+    /// over the key, the second only stands in for an unset key ([`worker_counts`]).
+    WorkerCount,
 }
 
 /// Launch env vars 1.6.0 retired. The ONLY place in the workspace that spells their names
@@ -42,16 +44,17 @@ pub(crate) const RETIRED_LAUNCH_ENV: [Retired; 5] = [
     Retired {
         name: "BUSBAR_WORKER_THREADS",
         empty_is_unset: false,
-        carry: Carry::Ignored,
-        line: "ignored: set `advanced.worker_threads` in config.yaml instead (unset, one data \
-               worker runs per CPU core the process may use); remove it from the launcher",
+        carry: Carry::WorkerCount,
+        line: "chooses the data-plane worker count, as 1.5.5 ordered it: it wins over \
+               `advanced.worker_threads`; set that key in config.yaml, then remove it from the \
+               launcher",
     },
     Retired {
         name: "TOKIO_WORKER_THREADS",
         empty_is_unset: false,
-        carry: Carry::Ignored,
-        line: "ignored: set `advanced.worker_threads` in config.yaml instead (unset, one data \
-               worker runs per CPU core the process may use); remove it from the launcher",
+        carry: Carry::WorkerCount,
+        line: "chooses the data-plane worker count when `advanced.worker_threads` is unset, as \
+               1.5.5 ordered it; set that key in config.yaml, then remove it from the launcher",
     },
     Retired {
         name: "BUSBAR_UPSTREAM_HTTP1_ONLY",
@@ -73,21 +76,55 @@ fn set(r: &Retired, env: &impl Fn(&str) -> Option<OsString>) -> Option<OsString>
     env(r.name).filter(|v| !(r.empty_is_unset && v.is_empty()))
 }
 
+/// What a worker variable that is set but not a positive integer is said to do, as 1.5.5 said it
+/// (warned, not read, the next source decides), never echoing its value.
+pub(crate) const WORKER_COUNT_NOT_READ: &str =
+    "does not read it: it is not a positive integer, so the next source in the order 1.5.5 used \
+     chooses the data-plane worker count; set `advanced.worker_threads` in config.yaml, then \
+     remove it from the launcher";
+
+/// A worker variable's count, as 1.5.5 read it: a positive integer (surrounding spaces allowed),
+/// else `None` (not read; the next source decides).
+fn worker_count(value: &std::ffi::OsStr) -> Option<std::num::NonZeroUsize> {
+    value.to_str()?.trim().parse().ok()
+}
+
 /// One line for every set retired variable, naming what the engine does with it and never
 /// echoing its value. Nothing here refuses a start.
 pub(crate) fn check_launch_env(env: impl Fn(&str) -> Option<OsString>) -> Vec<String> {
     RETIRED_LAUNCH_ENV
         .iter()
-        .filter(|r| set(r, &env).is_some())
-        .map(|r| {
+        .filter_map(|r| set(r, &env).map(|value| (r, value)))
+        .map(|(r, value)| {
+            let line = match r.carry {
+                Carry::WorkerCount if worker_count(&value).is_none() => WORKER_COUNT_NOT_READ,
+                _ => r.line,
+            };
             format!(
                 "{code}: {name} is set; busbar 1.6 {line}.",
                 code = busbar_kernel::diagnostics::RETIRED_ENV_VAR_IGNORED.banner(),
                 name = r.name,
-                line = r.line
             )
         })
         .collect()
+}
+
+/// The launcher's two worker counts, as 1.5.5 read them, in table order: `(first, second)`, each
+/// `None` when unset or not a positive integer. The first wins over `advanced.worker_threads`, the
+/// second stands in for an unset key: `config::sections::data_workers_for(first, key, second)`.
+pub(crate) fn worker_counts(
+    env: impl Fn(&str) -> Option<OsString>,
+) -> (
+    Option<std::num::NonZeroUsize>,
+    Option<std::num::NonZeroUsize>,
+) {
+    let mut counts = RETIRED_LAUNCH_ENV
+        .iter()
+        .filter(|r| r.carry == Carry::WorkerCount)
+        .map(|r| set(r, &env).as_deref().and_then(worker_count));
+    let first = counts.next().flatten();
+    let second = counts.next().flatten();
+    (first, second)
 }
 
 /// The name of the retired variable that selects the providers catalog, for the migration's facts.
@@ -145,16 +182,60 @@ mod tests {
         }
     }
 
-    /// The worker variables are ignored: the data-plane count is `data_workers()` with both set.
+    /// The data-plane worker count in 1.5.5's order (DT-1 ruling, docs/configuration.md
+    /// `advanced.worker_threads`): BUSBAR_WORKER_THREADS > advanced.worker_threads >
+    /// TOKIO_WORKER_THREADS > one per core; a variable that is not a positive integer is not read
+    /// and the next source decides.
     #[test]
-    fn the_worker_variables_do_not_change_the_data_worker_count() {
-        let before = busbar_kernel::config::sections::data_workers();
-        let lines = check_launch_env(env_of(&[
+    fn the_worker_variables_choose_the_count_in_the_order_1_5_5_used() {
+        use busbar_kernel::config::sections::{data_workers, data_workers_for};
+        let key = std::num::NonZeroUsize::new(7);
+        let count = |pairs: &[(&str, &str)], key| {
+            let (first, second) = worker_counts(env_of(pairs));
+            data_workers_for(first, key, second)
+        };
+        let both = [
             ("BUSBAR_WORKER_THREADS", "4"),
             ("TOKIO_WORKER_THREADS", "3"),
-        ]));
-        assert_eq!(lines.len(), 2, "{lines:#?}");
-        assert_eq!(busbar_kernel::config::sections::data_workers(), before);
+        ];
+        assert_eq!(count(&both, key), 4, "the first variable wins over the key");
+        assert_eq!(
+            count(&[("TOKIO_WORKER_THREADS", "3")], key),
+            7,
+            "the key wins over the second"
+        );
+        assert_eq!(
+            count(&[("TOKIO_WORKER_THREADS", " 3 ")], None),
+            3,
+            "the second stands in for an unset key"
+        );
+        assert_eq!(count(&[], None), data_workers(), "none set: one per core");
+        for bad in ["0", "", "-2", "four", "99999999999999999999999"] {
+            assert_eq!(
+                count(
+                    &[
+                        ("BUSBAR_WORKER_THREADS", bad),
+                        ("TOKIO_WORKER_THREADS", "3")
+                    ],
+                    key
+                ),
+                7,
+                "{bad:?} is not read: the key decides"
+            );
+            assert_eq!(
+                count(&[("TOKIO_WORKER_THREADS", bad)], None),
+                data_workers(),
+                "{bad:?} is not read: one per core"
+            );
+            let lines = check_launch_env(env_of(&[("BUSBAR_WORKER_THREADS", bad)]));
+            assert_eq!(lines.len(), 1, "said once: {lines:#?}");
+            assert!(lines[0].contains(WORKER_COUNT_NOT_READ), "{}", lines[0]);
+            assert!(
+                bad.len() < 2 || !lines[0].contains(bad),
+                "never echoes the value: {}",
+                lines[0]
+            );
+        }
     }
 
     /// The owner's rule: an old launcher is converted, never refused. Every retired variable set
