@@ -129,6 +129,7 @@ fn provider_plane() -> busbar_kernel::plane_driver::provider_catalog::ProviderPl
         },
         want_keys: vec!["context_max".into()],
         settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+        caller_carriers: Vec::new(),
     }
 }
 

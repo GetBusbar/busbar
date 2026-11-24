@@ -180,6 +180,11 @@ pub struct PlaneDescribe {
     /// D_UPSTREAM_CARRIER*: the head fields the plane's upstream protocol carries a credential in, in describe
     /// order (lowercase exact names, at most 16, none twice). Core unions them into its declared carrier set.
     pub upstream_carriers: Vec<Box<str>>,
+    /// D_PROTOCOL_CALLER_CARRIER*: per protocol word (one of [`Self::protocols`]), the head fields a caller may present
+    /// its own upstream credential on, in describe (preference) order: at most
+    /// `plane::CALLER_CARRIERS_PER_PROTOCOL` per word, no field twice for one word, header place only, no proof flag.
+    /// Empty: no protocol of the plane can be a Caller source.
+    pub caller_carriers: Vec<busbar_ports::plane::ProtocolCallerCarrier>,
 }
 
 /// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
@@ -644,6 +649,9 @@ pub fn decode_describe(
                 }
                 d.issue_routes.push(fact.value);
             }
+            t::D_PROTOCOL_CALLER_CARRIER => {
+                d.caller_carriers.push(caller_carrier(rec)?);
+            }
             t::D_UPSTREAM_CARRIER => {
                 let bad = DescribeInvalid("describe.upstream_carrier");
                 let name = rec.text().map_err(|_| bad)?;
@@ -801,6 +809,21 @@ pub fn decode_describe(
     }
     if registration_default.is_some_and(|word| !d.protocols.iter().any(|d| d.as_ref() == word)) {
         return Err(DescribeInvalid("describe.registration_default_protocol"));
+    }
+    // D_PROTOCOL_CALLER_CARRIER: each names one of this image's D_PROVIDER_PROTOCOL words, at most
+    // CALLER_CARRIERS_PER_PROTOCOL per word, no field twice for one word.
+    for (at, one) in d.caller_carriers.iter().enumerate() {
+        let same_word = d.caller_carriers[..at]
+            .iter()
+            .filter(|earlier| earlier.protocol == one.protocol);
+        if !d.protocols.iter().any(|word| *word == one.protocol)
+            || same_word.clone().count() >= p::CALLER_CARRIERS_PER_PROTOCOL
+            || same_word
+                .clone()
+                .any(|earlier| earlier.carrier.field == one.carrier.field)
+        {
+            return Err(DescribeInvalid("describe.protocol_caller_carrier"));
+        }
     }
     // D_PROTOCOL_AUTH: each names one of this image's D_PROVIDER_PROTOCOL words, at most once.
     for (at, word) in protocol_auth_words.iter().enumerate() {
@@ -1108,6 +1131,34 @@ fn protocol_auth<'a>(body: &'a [u8]) -> Result<&'a str, DescribeInvalid> {
         return Err(bad);
     }
     Ok(word)
+}
+
+/// One D_PROTOCOL_CALLER_CARRIER: Pod `auth::CarrierRec`, then nested TEXT protocol word (`[A-Za-z0-9._-]{1,128}`) and
+/// the auth kind's carrier grammar ([`super::auth::decode_carrier`], the one function), a head field with no proof
+/// flag. Whether the word is declared, and the per-word bound, are judged once the describe is whole.
+fn caller_carrier(
+    rec: Rec<'_>,
+) -> Result<busbar_ports::plane::ProtocolCallerCarrier, DescribeInvalid> {
+    let bad = DescribeInvalid("describe.protocol_caller_carrier");
+    let (head, tail) = rec
+        .pod_tail::<busbar_plugin_abi::auth::CarrierRec>()
+        .map_err(|_| bad)?;
+    let mut parts = Records::new(tail);
+    let word = match parts.next() {
+        Some(Ok(r)) if r.tag == g::TEXT => r.text().map_err(|_| bad)?,
+        _ => return Err(bad),
+    };
+    let carrier = super::auth::decode_carrier(&head, &mut parts).map_err(|_| bad)?;
+    if !word_ok(word, 128)
+        || carrier.place != busbar_ports::auth::CarrierPlace::Header
+        || carrier.proof
+    {
+        return Err(bad);
+    }
+    Ok(busbar_ports::plane::ProtocolCallerCarrier {
+        protocol: word.into(),
+        carrier,
+    })
 }
 
 /// Which call answered. It decides what the answer may hold (§8.6). `Piece` carries `from`.
@@ -2906,6 +2957,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn upstream_carriers(&self) -> &[Box<str>] {
         &self.describe.upstream_carriers
+    }
+
+    fn caller_carriers(&self) -> &[busbar_ports::plane::ProtocolCallerCarrier] {
+        &self.describe.caller_carriers
     }
 
     fn ending(&self) -> bool {

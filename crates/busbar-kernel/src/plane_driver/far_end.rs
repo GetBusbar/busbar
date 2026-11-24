@@ -2253,6 +2253,10 @@ impl EgressFarEnd<'_> {
                     mono_ns: now.mono_ns,
                 },
                 &input,
+                // Phase B: the unit's admitted head, which a Caller-source binding reads its carrier from (the
+                // one resolution point). Phase A lends none, so a Caller source refuses here, as the walk
+                // already refuses it above.
+                None,
             )
             .await
     }

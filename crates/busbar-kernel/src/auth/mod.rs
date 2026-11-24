@@ -43,7 +43,7 @@ use crate::off_path::auth::chain::{
     admin_door_from_bindings, admin_head_with, admin_keys_arm, module_scope_cap,
 };
 
-const AUTH_SCHEME_BEARER: &str = "bearer";
+pub(crate) const AUTH_SCHEME_BEARER: &str = "bearer";
 
 pub const HEALTHZ_PATH: &str = "/healthz";
 pub const LIVEZ_PATH: &str = "/livez";
@@ -2599,18 +2599,6 @@ async fn auth_middleware_held(
         } => signed_authority.clone(),
         _ => None,
     };
-    // SEC-01 LOCK 2 (fail closed): only a credential no Busbar verifier accepted as Busbar's own (no
-    // virtual key, delegated token, spent ticket or signed key, nor a provider `auth.admin_auth` also
-    // lists: an operator position) is marked foreign, the only kind the
-    // far end relays by passthrough; any other stays unmarked and is never relayed.
-    if !inbound.inner.signed
-        && !accepted_as_busbar_own(&verdict, consumed.ticket.is_some(), &app.admin_chain)
-    {
-        consumed.caller = consumed
-            .caller
-            .take()
-            .map(CallerCredential::foreign_to_busbar);
-    }
     let resolved = match resolve_identity_from_bindings(app.role_bindings(), verdict) {
         Ok(admitted) if inbound.claim_replay().await => Ok(admitted),
         Ok(_) => Err(IdentityRefusal::Denied),
@@ -2708,7 +2696,7 @@ fn admits_ungoverned_under(
 pub mod admit;
 
 pub mod caller_credential;
-use caller_credential::{accepted_as_busbar_own, verified_caller_credential};
+use caller_credential::verified_caller_credential;
 pub use caller_credential::{CallerCredential, ConsumedCredentials};
 
 pub mod audience;

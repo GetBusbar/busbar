@@ -249,7 +249,17 @@ pub(crate) fn registration_rows(
                 destination: member.destination,
                 upstream: member.upstream.clone(),
                 selection: Selection::Instance(auth.instance.clone()),
-                mode,
+                // A registration is never a Caller source (only a provider catalog member has a carrier fixed at
+                // assembly): `passthrough` here is refused at config, and fails closed as a connection row would.
+                source: match mode {
+                    busbar_contract::config::UpstreamCreds::Own => {
+                        busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Operator
+                    }
+                    busbar_contract::config::UpstreamCreds::Connection
+                    | busbar_contract::config::UpstreamCreds::Passthrough => {
+                        busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Connection
+                    }
+                },
                 cache_max_s: auth.cache_max_s,
             });
         }
@@ -617,7 +627,7 @@ impl UpstreamHttp {
             mono_ns: 0,
         };
         binding
-            .credential(cx, &input)
+            .credential(cx, &input, None)
             .await
             .map(Some)
             .map_err(|_| refused("its registration's credential is unavailable"))
@@ -1355,44 +1365,46 @@ fn extend_catalog(
     if catalog.sealed.instance != instance || catalog.plan.instance != instance {
         return Err("catalog belongs to another plane instance".into());
     }
-    let admitted = admits_passthrough(Some(catalog));
     for (name, configured) in &catalog.groups {
         if seat.member_sets.contains_key(name.as_str()) {
             return Err("catalog member group collides with the registration group".into());
         }
         let cfg = &configured.config;
-        let members = cfg
-            .members
-            .iter()
-            .map(|member| {
-                let qualified = format!(
-                    "{instance}{}{name}",
-                    busbar_kernel::governance::PLANE_LANE_SEP,
-                    name = member.name()
+        let members =
+            cfg.members
+                .iter()
+                .map(|member| {
+                    let qualified = format!(
+                        "{instance}{}{name}",
+                        busbar_kernel::governance::PLANE_LANE_SEP,
+                        name = member.name()
+                    );
+                    let association = catalog
+                        .sealed
+                        .associations
+                        .get(&(name.clone(), qualified.clone()))
+                        .ok_or("catalog group member has no sealed association")?;
+                    // The member's capacities (`capacity.<name>=<decimal>` tags, and each capacity it
+                    // carries under one of its plane's want keys) are what a plane's needs (W_NEEDS)
+                    // are met by; a capacity tag core cannot read refuses the group.
+                    let walked = busbar_kernel_egress::Member::new(
+                        association.destination,
+                        qualified,
+                        member.weight,
+                    )
+                    .with_capacity_tags(member.tags.iter().map(String::as_str))?;
+                    let mut walked = with_written_capacity(walked, member.name(), Some(member))?;
+                    walked.attempt_timeout_ms = association.attempt_timeout_ms;
+                    // BYOK-MODEL: read off the one source fixed at assembly (a Caller source exists only on a plane
+                    // whose catalog declares its carrier). Phase B: the far end reads the source itself and this
+                    // flag goes.
+                    walked.passthrough = matches!(
+                    association.source,
+                    busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Caller(_)
                 );
-                let association = catalog
-                    .sealed
-                    .associations
-                    .get(&(name.clone(), qualified.clone()))
-                    .ok_or("catalog group member has no sealed association")?;
-                // The member's capacities (`capacity.<name>=<decimal>` tags, and each capacity it
-                // carries under one of its plane's want keys) are what a plane's needs (W_NEEDS)
-                // are met by; a capacity tag core cannot read refuses the group.
-                let walked = busbar_kernel_egress::Member::new(
-                    association.destination,
-                    qualified,
-                    member.weight,
-                )
-                .with_capacity_tags(member.tags.iter().map(String::as_str))?;
-                let mut walked = with_written_capacity(walked, member.name(), Some(member))?;
-                walked.attempt_timeout_ms = association.attempt_timeout_ms;
-                // SEC-01 LOCK 1: marked only on a plane the passthrough predicate admits.
-                walked.passthrough = admitted
-                    && association.credential_mode
-                        == busbar_contract::config::UpstreamCreds::Passthrough;
-                Ok(walked)
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+                    Ok(walked)
+                })
+                .collect::<Result<Vec<_>, String>>()?;
         let walk = member_set_walk(instance, name, members, cfg, &|fallback| {
             let (actual, _) = catalog
                 .groups
