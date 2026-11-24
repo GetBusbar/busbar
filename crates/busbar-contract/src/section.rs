@@ -115,17 +115,6 @@ pub fn declared_path_key(pointer: &str) -> Option<&str> {
         .filter(|key| !key.is_empty() && !key.contains('/') && *key != "*")
 }
 
-/// A member written as an object inside a member set's list: the entry it names (the value of
-/// [`crate::member_set::MEMBER_NAME_KEY`], which core reads).
-// held [abi][wave2]: pinned busbar-plane-llm imports this; delete when the llm pin moves
-pub const POOL_MEMBER_NAME_KEY: &str = crate::member_set::MEMBER_NAME_KEY;
-
-/// The pinned llm plane's 1.5.5 member key, which that plane reads a `{model: x}` member by. Core reads
-/// none of it: a plane's member key is its declared `noun.member`.
-// held [abi][wave2]: pinned busbar-plane-llm (fb2ffaf, plane-models/src/pools.rs:30) imports this;
-// delete when the llm pin moves to a rev holding its own member keys (028d27df)
-pub const POOL_MEMBER_MODEL_KEY: &str = "model";
-
 /// THE MEMBER-TARGET PATH of a need's `target_from` (a door plane's member
 pub const MEMBER_TARGET_PREFIX: &str = "settings.*.";
 
