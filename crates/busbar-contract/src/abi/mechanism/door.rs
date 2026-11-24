@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE STATEMENT VOCABULARY core still reads: the rewrite classes and sugar roles a rendering
-//! states, the flags of the config sections a plugin owns or reads and the head of a kind tail.
+//! states and the flags of the config sections a plugin owns or reads.
 
 /// A rewrite's `class`: `from` is another name config may give the plugin (a module alias). The
 pub const REWRITE_ALIAS: u32 = 1;
@@ -28,13 +28,3 @@ pub const SECTION_REQUIRED: u32 = 1 << 1;
 pub const SECTION_CONSUMED: u32 = 1 << 2;
 /// A section's flags: this section's presence uses the plane (it selects it at boot, Law 7).
 pub const SECTION_SELECTS: u32 = 1 << 4;
-
-/// The head every kind's Statement tail leads with.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct KindTailHead {
-    /// `size_of` the whole kind tail.
-    pub size: u32,
-    /// Alignment padding.
-    pub _reserved: u32,
-}

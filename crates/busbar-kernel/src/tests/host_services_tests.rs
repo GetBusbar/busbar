@@ -551,57 +551,6 @@ fn an_approval_outlives_a_restart_and_a_moved_counterparty_is_drift_not_a_first_
 }
 
 #[test]
-fn trust_state_answers_the_counterparty_and_its_items_as_the_admin_list_does() {
-    use crate::trust::book::Ruling;
-    let r = rig();
-    let me = caller("inst");
-
-    assert_eq!(
-        r.s.trust_state(&me, "cp").value,
-        svc::KEY_NEW,
-        "declared pin"
-    );
-    run(|l| r.s.trust_sight(&me, "cp", "fp", l));
-    assert_eq!(r.s.trust_state(&me, "cp").value, svc::KEY_NEW, "sighted");
-    ready(r.s.trust_rule_reviewed("inst/cp", Ruling::Approve)).unwrap();
-    assert_eq!(
-        run(|later| r.s.trust_sight_item(&me, "cp", "t", "d1", later)).value,
-        svc::TRUST_NEW
-    );
-    ready(r.s.trust_rule_reviewed("inst/cp/t", Ruling::Approve)).unwrap();
-    assert_eq!(
-        run(|later| r.s.trust_sight_item(&me, "cp", "u", "e1", later)).value,
-        svc::TRUST_NEW
-    );
-    let state = r.s.trust_state(&me, "cp");
-    assert_eq!(state.value, svc::KEY_SAME);
-    let items: Vec<(String, String)> = state
-        .spans
-        .iter()
-        .map(|s| {
-            let at = |sp: busbar_contract::abi::mechanism::call::Span| {
-                String::from_utf8(
-                    state.bytes[sp.offset as usize..(sp.offset + sp.len) as usize].to_vec(),
-                )
-                .unwrap()
-            };
-            (at(s.key), at(s.value))
-        })
-        .collect();
-    assert_eq!(
-        items,
-        vec![
-            ("t".to_string(), "same\0d1\0d1".to_string()),
-            ("u".to_string(), "new\0\0e1".to_string()),
-        ]
-    );
-    let s = r.s.trust_state(&me, "nobody");
-    assert_eq!((s.outcome, s.error), (Outcome::Refused, NOT_A_COUNTERPARTY));
-    let s = r.s.trust_state(&caller("nowhere"), "cp");
-    assert_eq!((s.outcome, s.error), (Outcome::Refused, NOT_ADMITTED));
-}
-
-#[test]
 fn a_durable_demotion_is_replayed_at_admit() {
     let r = rig();
     let me = caller("inst");
@@ -2382,53 +2331,6 @@ async fn a_ticket_is_minted_for_the_units_principal_under_the_declared_prefix() 
     );
     assert_eq!(r.s.ticket_prefix_of("minter").as_deref(), Some("tk_"));
     assert_eq!(r.s.ticket_prefix_of("inst"), None);
-}
-
-#[test]
-fn a_take_hands_back_what_admitted_the_unit_once() {
-    let r = rig();
-    let admit = |unit: u64| {
-        r.s.units().admitted(
-            unit,
-            UnitRecord {
-                principal: None,
-                depth: 0,
-                delegate: None,
-            },
-        );
-    };
-    admit(7);
-    assert!(r.s.units().ticketed(7, Some(b"record".to_vec())));
-    admit(8);
-    assert!(r.s.units().ticketed(8, None));
-    let taken = r.s.ticket_take(&caller("inst"), Some(7));
-    assert_eq!(
-        (taken.outcome, taken.value, taken.bytes.as_slice()),
-        (Outcome::Ready, svc::TICKET_TAKEN, &b"record"[..])
-    );
-    let keyed = r.s.ticket_take(&caller("inst"), Some(8));
-    assert_eq!(
-        (keyed.outcome, keyed.value, keyed.bytes.len()),
-        (Outcome::Ready, svc::TICKET_NONE, 0)
-    );
-
-    for unit in [Some(7), Some(8), Some(9), None] {
-        let again = r.s.ticket_take(&caller("inst"), unit);
-        assert_eq!(
-            (again.outcome, again.error),
-            (Outcome::Refused, TICKET_NOT_HELD),
-            "unit {unit:?}"
-        );
-    }
-
-    assert!(!r.s.units().ticketed(9, Some(b"x".to_vec())));
-    admit(10);
-    assert!(r.s.units().ticketed(10, Some(b"x".to_vec())));
-    r.s.units().ended(10);
-    assert_eq!(
-        r.s.ticket_take(&caller("inst"), Some(10)).error,
-        TICKET_NOT_HELD
-    );
 }
 
 #[test]

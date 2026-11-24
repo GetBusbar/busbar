@@ -52,8 +52,6 @@ ffi:
 # and the package that deletes it. Rows are never added or raised; the whole map is deleted at the end
 # of wave 3 (taken from the `git ls-files` walk at W1-U0).
 interim:
-  crates/busbar-contract/src/abi/mechanism/call.rs: { tokens: 3, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
-  crates/busbar-contract/src/abi/mod.rs: { tokens: 2, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/sdk/plane/conditional.rs: { tokens: 2, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/sdk/secret_bytes.rs: { tokens: 1, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/sdk/test_support/watch.rs: { tokens: 14, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
