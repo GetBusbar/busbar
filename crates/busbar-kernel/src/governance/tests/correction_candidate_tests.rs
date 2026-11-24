@@ -27,7 +27,7 @@ const KEY: &str = "vk_c1_widgets";
 /// The node today's shared-cell layout writes every row under.
 const SHARED: &str = "";
 
-fn units(n: i128) -> i128 {
+const fn units(n: i128) -> i128 {
     n * 1_000_000
 }
 
