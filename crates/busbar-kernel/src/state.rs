@@ -1029,17 +1029,22 @@ pub struct AppHandle {
     config_publication: std::sync::atomic::AtomicU8,
     current: arc_swap::ArcSwap<App>,
     publication: std::sync::Mutex<()>,
-    /// The admission gate. Every final admission holds it shared for its whole synchronous
-    /// decision ([`Self::admit_current`]); a publication holds it exclusively while it writes the
-    /// next generation's process-wide effects (selected policy, limits, generation cell, request
-    /// budgets, trust admissions) and stores the App ([`Self::swap_with_commit`]). So each decision
-    /// is judged under exactly one generation, all of whose effects are in place, and admissions
-    /// never wait on each other. Neither side holds it across an await. A publication that asks for
-    /// it is never starved by admissions: the gate prefers a waiting publication by its own stated
-    /// policy, not the platform lock's (`state::admission_gate`).
+    /// The admission gate: a publication sequence, not a lock (`state::admission_gate`). Every
+    /// final admission reads it before and after its synchronous decision
+    /// ([`Self::admit_current`]) and writes nothing shared; a publication opens its exclusive
+    /// section while it writes the next generation's process-wide effects (selected policy, limits,
+    /// generation cell, request budgets, trust admissions) and stores the App
+    /// ([`Self::swap_with_commit`]). A decision that overlapped a section is judged again, so each
+    /// decision is judged under exactly one generation, all of whose effects are in place.
+    /// Admissions never wait on each other and a publication never waits for an admission; the
+    /// section is synchronous and holds nothing across an await.
     admission: admission_gate::AdmissionGate,
+    /// The address of the App `current` serves, written with it inside the exclusive
+    /// section: what an admission compares its held generation with, by a plain read (no
+    /// `ArcSwap` guard). The held `Arc` keeps its App alive, so an equal address is that App.
+    serving: std::sync::atomic::AtomicPtr<App>,
     /// Raised by a publication from its first process-wide effect until it has stored the App,
-    /// under the exclusive gate. Still raised outside the gate only if that publication panicked
+    /// inside the exclusive section. Still raised after the section only if that publication panicked
     /// half way: then every admission is refused stale ([`Self::admit_current`]) until a later
     /// publication completes, so none is judged on a half-published generation.
     torn: std::sync::atomic::AtomicBool,
@@ -1076,6 +1081,7 @@ impl AppHandle {
     pub fn new(app: Arc<App>) -> Self {
         Self {
             config_publication: std::sync::atomic::AtomicU8::new(0),
+            serving: std::sync::atomic::AtomicPtr::new(Arc::as_ptr(&app).cast_mut()),
             current: arc_swap::ArcSwap::new(app),
             publication: std::sync::Mutex::new(()),
             admission: admission_gate::AdmissionGate::default(),
@@ -1234,27 +1240,37 @@ impl AppHandle {
     /// `authorize` checks the exact frozen request against this App. It must not perform I/O,
     /// call a plugin or consume replay. A successful replay owner retains the returned lease.
     ///
-    /// The gate is held shared from the generation check to the end of `authorize`: no
-    /// publication lands in between, so `authorize` reads one generation and every process-wide
-    /// effect its publication wrote; concurrent admissions run side by side. `authorize` may run
-    /// on several threads at once and must only read shared state.
+    /// The decision runs between two reads of the publication sequence and takes no lock: when no
+    /// publication section opened in between, `authorize` read one generation and every
+    /// process-wide effect its publication wrote, and its verdict stands. When one did, the
+    /// verdict (an admission or a refusal) is discarded and the decision is made again, from the
+    /// generation check; holding the generation that publication replaced, it is then refused
+    /// stale. So `authorize` may run more than once for one invocation (only when a publication
+    /// overlapped it), may run on several threads at once, and must only read shared state.
     pub fn admit_current<E>(
         &self,
         expected: &Arc<App>,
         invocation: InvocationId,
-        authorize: impl FnOnce(&App) -> Result<(), E>,
+        mut authorize: impl FnMut(&App) -> Result<(), E>,
     ) -> Result<AdmissionLease, AdmissionRefusal<E>> {
-        let _admission = self.admission.shared();
-        if self.torn.load(std::sync::atomic::Ordering::SeqCst)
-            || !Arc::ptr_eq(expected, &self.current.load())
-        {
-            return Err(AdmissionRefusal::StaleGeneration);
+        use std::sync::atomic::Ordering;
+        loop {
+            let at = self.admission.begin();
+            if self.torn.load(Ordering::SeqCst)
+                || !std::ptr::eq(Arc::as_ptr(expected), self.serving.load(Ordering::SeqCst))
+            {
+                return Err(AdmissionRefusal::StaleGeneration);
+            }
+            let verdict = authorize(expected);
+            if !self.admission.unchanged(at) {
+                continue;
+            }
+            verdict.map_err(AdmissionRefusal::Policy)?;
+            return Ok(AdmissionLease {
+                generation: Arc::clone(expected),
+                invocation,
+            });
         }
-        authorize(expected).map_err(AdmissionRefusal::Policy)?;
-        Ok(AdmissionLease {
-            generation: Arc::clone(expected),
-            invocation,
-        })
     }
 
     pub fn snapshot(&self) -> arc_swap::Guard<Arc<App>> {
@@ -1358,9 +1374,9 @@ impl AppHandle {
         });
         // Candidate work and callbacks above finish before the short admission boundary.
         // Final policy either observes the prior App and retains it, or observes this swap: the
-        // gate is held exclusively, so no admission is deciding while the effects below are
-        // written, and none starts until the App is stored.
-        let admission = self.admission.exclusive();
+        // section is open, so a decision overlapping the effects below is judged again, and none
+        // begins until the App is stored.
+        let admission = self.admission.publishing();
         let next = if let Some(mut candidate) = selected_candidate {
             let governance = prior
                 .governance
@@ -1429,6 +1445,10 @@ impl AppHandle {
             panic!("injected: a publication panics between the generation cell and the App store");
         }
         self.current.store(next.clone());
+        self.serving.store(
+            Arc::as_ptr(&next).cast_mut(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
         // Published whole: admissions are judged again.
         self.torn.store(false, std::sync::atomic::Ordering::SeqCst);
         *published = true;

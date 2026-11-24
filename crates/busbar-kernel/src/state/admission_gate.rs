@@ -1,107 +1,145 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The admission gate ([`super::AppHandle`]): admissions hold it shared, a publication holds it
-//! exclusively, and a publication that asks for it is never starved by admissions.
+//! The admission gate ([`super::AppHandle`]): for an admission, a publication sequence, not a
+//! lock. An admission reads the sequence before and after its decision and writes nothing shared;
+//! a publication moves it to odd for its section and to the next even value when the section ends.
 //!
-//! Writer preference is this type's own, stated property, not the platform lock's: the standard
-//! `RwLock` documents no policy (its fairness differs per platform and may change). Here a
-//! publication first takes `turn` and raises `waiting`, then asks for the lock. An admission that
-//! sees `waiting` raised waits on `turn` (held by the publication for its whole exclusive section)
-//! before it asks for the lock, so once a publication is waiting no new admission enters before it:
-//! it waits only for the admissions already inside (each a short synchronous decision, nothing
-//! awaited) and for those that read `waiting` before it was raised, a finite set. Admissions never
-//! wait on each other, and touch `turn` only while a publication is in progress.
+//! So an admission takes no lock another core holds (no reader count): it reads the sequence,
+//! decides, then reads it again. The same value means no publication section began or ended while
+//! it decided, so everything it read was one published generation's, whole; another value means a
+//! publication overlapped the decision, which is then judged again (and, holding the generation
+//! that publication replaced, refused stale). Only while a publication section is open does an
+//! arriving admission wait for it (a few spins, then on `turn`, which the section holds). A
+//! publication never waits for an admission, so admissions can neither starve nor delay one (a
+//! revocation lands at once).
 //!
-//! Poisoning is not a refusal here: a panic inside either section leaves the lock usable, and
-//! what the decision reads (the serving App against the generation cell) is what refuses a
-//! half-published generation (`AppHandle::swap_with_commit`).
+//! `turn` is the mutual exclusion of the writers: the publication ([`AdmissionGate::publishing`],
+//! from `AppHandle::swap_with_commit`) and the selected-policy rate reservation and commit
+//! ([`AdmissionGate::exclusive`], from `state::selected_rates`), which write shared rate and money
+//! state and must not interleave with a publication's activation of the next policy. A write
+//! cannot be validated and retried as a read is, so they exclude each other; an admission reads
+//! none of that state, so a reservation neither delays nor invalidates one. Poisoning is not a
+//! refusal here: a panic inside a section still ends it, and what the decision reads
+//! (`AppHandle::torn` against the serving App) is what refuses a half-published generation.
+//!
+//! Ordering (the sequence lock of Boehm, "Can seqlocks get along with programming language memory
+//! models?", 2012): the section's first write to the sequence comes before a release fence, then
+//! its effects; the decision's reads come before an acquire fence, then its second read of the
+//! sequence. An effect the decision read is therefore seen together with the odd value that
+//! preceded it, and refused as an overlap.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::atomic::{fence, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The name of the publication's exclusive section, as a breach of it is reported.
 const PUBLICATION_SECTION: &str = "the publication's exclusive section (AdmissionGate::exclusive)";
 
+/// Spins on an open publication section before an arriving admission waits on `turn`.
+const SPINS_BEFORE_WAIT: u32 = 64;
+
 #[derive(Default)]
 pub(super) struct AdmissionGate {
-    gate: RwLock<()>,
-    /// Held by a publication from before it asks for `gate` until it has released it.
+    /// Even: no publication section is open. Odd: one is writing. Each section moves it by 2.
+    sequence: AtomicU64,
+    /// Held by a writer for its whole section: one section at a time. An admission touches it
+    /// only to wait for a publication section that is open.
     turn: Mutex<()>,
-    /// Raised while a publication holds `turn`: admissions arriving now wait on `turn`.
-    waiting: AtomicBool,
 }
 
-/// Test only: when set, the gate is REMOVED: [`AdmissionGate::shared`] and
-/// [`AdmissionGate::exclusive`] hold locks no other party takes, so admissions and publications
-/// no longer exclude each other. It exists so a test can show the reload race fixture fails
-/// without the gate (`admission_reload_race`); nothing sets it outside that fixture's own child.
+/// Test only: when set, the gate is REMOVED: [`AdmissionGate::begin`] never waits and
+/// [`AdmissionGate::unchanged`] always holds, so admissions and publications no longer exclude
+/// each other. It exists so a test can show the reload race fixture fails without the gate
+/// (`admission_reload_race`); nothing sets it outside that fixture's own child.
 #[cfg(test)]
-pub(super) static REMOVED: AtomicBool = AtomicBool::new(false);
-#[cfg(test)]
-static UNGATED_SHARED: RwLock<()> = RwLock::new(());
-#[cfg(test)]
-static UNGATED_EXCLUSIVE: RwLock<()> = RwLock::new(());
+pub(super) static REMOVED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
-/// A publication's exclusive hold. Dropping it lowers `waiting`, releases the gate, then `turn`.
+/// A writer's exclusive section. Dropping it (a panic included) ends a publication's sequence
+/// section, then releases `turn`.
 pub(super) struct Exclusive<'g> {
-    _gate: RwLockWriteGuard<'g, ()>,
-    waiting: &'g AtomicBool,
+    /// A publication's: the sequence and the odd value its section opened.
+    published: Option<(&'g AtomicU64, u64)>,
     _turn: MutexGuard<'g, ()>,
-    /// The section calls no plugin and waits for no store while every admission waits on it: a
-    /// test build panics on either (`busbar_contract::work_count::quiet`); an empty guard otherwise.
+    /// The section calls no plugin and waits for no store while the other writers (and, for a
+    /// publication, every arriving admission) wait on it: a test build panics on either
+    /// (`busbar_contract::work_count::quiet`); an empty guard otherwise.
     _quiet: busbar_contract::work_count::Quiet,
 }
 
 impl Drop for Exclusive<'_> {
     fn drop(&mut self) {
-        // Fields drop after this: the gate first, then `turn`, which releases the admissions that
-        // queued behind this publication.
-        self.waiting.store(false, Ordering::SeqCst);
+        // Every effect of the section is written before this store ends it; `turn` is released
+        // after (fields drop after this), so an admission waiting on it finds the section ended.
+        if let Some((sequence, opened)) = self.published {
+            sequence.store(opened + 1, Ordering::SeqCst);
+        }
     }
 }
 
 impl AdmissionGate {
-    /// Hold the gate shared, for one admission's decision. Waits for a publication in progress.
-    pub(super) fn shared(&self) -> RwLockReadGuard<'_, ()> {
-        #[cfg(test)]
-        if REMOVED.load(Ordering::SeqCst) {
-            return UNGATED_SHARED
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
+    /// Begin one admission's decision: the sequence value it is decided under. Takes no lock;
+    /// waits only while a publication section is open (it is synchronous and short).
+    pub(super) fn begin(&self) -> u64 {
+        let mut spins = 0;
+        loop {
+            let at = self.sequence.load(Ordering::SeqCst);
+            #[cfg(test)]
+            if REMOVED.load(Ordering::SeqCst) {
+                return at & !1;
+            }
+            if at & 1 == 0 {
+                return at;
+            }
+            if spins < SPINS_BEFORE_WAIT {
+                spins += 1;
+                std::hint::spin_loop();
+            } else {
+                busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
+                drop(self.turn.lock().unwrap_or_else(PoisonError::into_inner));
+                spins = 0;
+            }
         }
-        if self.waiting.load(Ordering::SeqCst) {
-            busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
-            drop(self.turn.lock().unwrap_or_else(PoisonError::into_inner));
-        }
-        // The read hold writes the lock's reader count: one cache line every core writes.
-        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
-        self.gate.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Hold the gate exclusively, for one publication: no admission is deciding while it is held,
-    /// and no admission that arrives after this call began enters before it.
-    pub(super) fn exclusive(&self) -> Exclusive<'_> {
-        let turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Whether no publication section opened since [`Self::begin`] returned `at`: then every
+    /// read the decision made in between was of one whole published generation.
+    pub(super) fn unchanged(&self, at: u64) -> bool {
         #[cfg(test)]
         if REMOVED.load(Ordering::SeqCst) {
-            return Exclusive {
-                _gate: UNGATED_EXCLUSIVE
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner),
-                waiting: &self.waiting,
-                _turn: turn,
-                _quiet: busbar_contract::work_count::quiet(PUBLICATION_SECTION),
-            };
+            return true;
         }
-        self.waiting.store(true, Ordering::SeqCst);
-        let gate = self.gate.write().unwrap_or_else(PoisonError::into_inner);
+        fence(Ordering::Acquire);
+        self.sequence.load(Ordering::SeqCst) == at
+    }
+
+    /// Open a writer's exclusive section (the selected-policy rate reservation and commit): one
+    /// writer at a time, so no publication lands inside it. Admissions do not wait for it.
+    pub(super) fn exclusive(&self) -> Exclusive<'_> {
         Exclusive {
-            _gate: gate,
-            waiting: &self.waiting,
-            _turn: turn,
+            published: None,
+            _turn: self.turn.lock().unwrap_or_else(PoisonError::into_inner),
             _quiet: busbar_contract::work_count::quiet(PUBLICATION_SECTION),
         }
+    }
+
+    /// Open a publication's exclusive section: one writer at a time; every decision overlapping
+    /// it is judged again, and none begins until it ends. It never waits for an admission.
+    pub(super) fn publishing(&self) -> Exclusive<'_> {
+        let mut section = self.exclusive();
+        // `turn` is held: the previous section ended (even) before it was released.
+        let opened = self.sequence.load(Ordering::SeqCst) | 1;
+        self.sequence.store(opened, Ordering::SeqCst);
+        // The odd value is visible before any effect the section writes.
+        fence(Ordering::Release);
+        section.published = Some((&self.sequence, opened));
+        section
+    }
+
+    /// Whether a publication section is open now.
+    #[cfg(test)]
+    pub(super) fn open(&self) -> bool {
+        self.sequence.load(Ordering::SeqCst) & 1 == 1
     }
 }
 
