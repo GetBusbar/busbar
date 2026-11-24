@@ -406,3 +406,256 @@ async fn concurrent_auth_replay_admission_delivers_one_win_including_retained_un
         );
     }
 }
+
+// C4: every exchange refusal carries a published BUSBAR code in its body and writes one rejected
+// audit row (never the token), rate limited per (principal, reason) per 60 s.
+
+async fn refusal_body(error: &ExchangeError) -> (u16, String) {
+    let response = refusal(error, true);
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let body: json::Value = json::parse_value(&bytes).unwrap();
+    (status, body["error"].as_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn exchange_policy_refusals_carry_a_published_busbar_code() {
+    for (error, code) in [
+        (ExchangeError::SelfMintDisabled, "BUSBAR-4060"),
+        (ExchangeError::Unbound, "BUSBAR-4061"),
+        (
+            ExchangeError::OverCeiling("secret ceiling detail".into()),
+            "BUSBAR-4062",
+        ),
+        (ExchangeError::BadSubject, "BUSBAR-4012"),
+    ] {
+        let (status, text) = refusal_body(&error).await;
+        assert_eq!(status, 403, "{error:?}");
+        assert!(
+            text.starts_with(&format!("{code}: ")),
+            "{error:?} must answer with {code}: {text}"
+        );
+        assert!(
+            text.ends_with(&format!("https://getbusbar.com/docs/1.6/errors/{code}")),
+            "{error:?} links its docs page: {text}"
+        );
+        assert!(
+            !text.contains("secret ceiling detail"),
+            "the policy detail is never echoed"
+        );
+    }
+}
+
+struct Fixture {
+    module: String,
+    id: String,
+}
+
+impl Fixture {
+    fn new(tag: &str) -> Self {
+        let n = busbar_kernel::door::op_id().counter();
+        Fixture {
+            module: format!("c4-{tag}-idp-{n}"),
+            id: format!("c4-{tag}-sub-{n}"),
+        }
+    }
+    fn verdict(&self, id: &str) -> crate::auth::ChainVerdict {
+        let mut principal = crate::auth::Principal::from_id(id);
+        principal.roles = vec!["eng".to_string()];
+        crate::auth::ChainVerdict::Identified {
+            module: self.module.clone(),
+            principal,
+            resolved: None,
+            signed_authority: None,
+        }
+    }
+    fn bindings(&self) -> crate::config::RoleBindings {
+        std::collections::BTreeMap::from([(
+            self.module.clone(),
+            std::collections::BTreeMap::from([(
+                "eng".to_string(),
+                crate::config::RoleBindingCfg {
+                    group: Some("team".to_string()),
+                    ..Default::default()
+                },
+            )]),
+        )])
+    }
+    fn resource(&self, reason: &str) -> String {
+        format!("exchange:{}#{reason}", self.module)
+    }
+}
+
+async fn exchange_gov() -> std::sync::Arc<crate::governance::GovState> {
+    std::sync::Arc::new(
+        crate::governance::GovState::new_with_core(
+            crate::real_store::core().await,
+            None,
+            Some(crate::governance::signing::TokenSigner::from_secret_bytes(
+                &[7u8; 32],
+                crate::governance::signing::DEFAULT_KID,
+            )),
+        )
+        .await
+        .expect("governance constructs"),
+    )
+}
+
+async fn rows_for(resource: &str) -> Vec<crate::audit_ring::AuditEntry> {
+    crate::audit::auditlog::flush_pending()
+        .await
+        .expect("the refusal's audit record is confirmed");
+    crate::audit::auditlog::AUDIT_LOG.list_filtered(
+        0,
+        usize::MAX,
+        Some("self_serve.mint"),
+        Some(resource),
+    )
+}
+
+async fn run_admit(
+    verdict: &crate::auth::ChainVerdict,
+    bindings: &crate::config::RoleBindings,
+    policy: &crate::governance::mint_policy::MintPolicy,
+    gov: &std::sync::Arc<crate::governance::GovState>,
+    claim_wins: bool,
+) -> Result<(), ExchangeError> {
+    admit_exchange_mint(verdict, bindings, policy, 3600, Some(gov), async move {
+        claim_wins
+    })
+    .await
+    .map(|_| ())
+}
+
+#[tokio::test]
+async fn each_exchange_refusal_writes_one_rejected_audit_row() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let gov = exchange_gov().await;
+
+    let f = Fixture::new("disabled");
+    let policy = crate::governance::mint_policy::MintPolicy {
+        self_mint: Some(false),
+        ..Default::default()
+    };
+    let verdict = f.verdict(&f.id);
+    assert_eq!(
+        run_admit(&verdict, &f.bindings(), &policy, &gov, true).await,
+        Err(ExchangeError::SelfMintDisabled)
+    );
+    let rows = rows_for(&f.resource("self_mint_disabled")).await;
+    assert_eq!(rows.len(), 1, "self_mint_disabled: {rows:?}");
+    assert_eq!(
+        (rows[0].outcome.as_str(), rows[0].principal.as_str()),
+        ("rejected", f.id.as_str())
+    );
+
+    let f = Fixture::new("unbound");
+    let verdict = f.verdict(&f.id);
+    assert_eq!(
+        run_admit(
+            &verdict,
+            &Default::default(),
+            &Default::default(),
+            &gov,
+            true
+        )
+        .await,
+        Err(ExchangeError::Unbound)
+    );
+    let rows = rows_for(&f.resource("unbound")).await;
+    assert_eq!(rows.len(), 1, "unbound: {rows:?}");
+    assert_eq!(rows[0].outcome, "rejected");
+    assert_eq!(rows[0].principal, f.id);
+
+    let f = Fixture::new("ceiling");
+    let policy = crate::governance::mint_policy::MintPolicy {
+        block_binding_modes: Some(vec![crate::governance::SELF_KEY_BINDING_MODE_APP.into()]),
+        ..Default::default()
+    };
+    let verdict = f.verdict(&f.id);
+    assert!(matches!(
+        run_admit(&verdict, &f.bindings(), &policy, &gov, true).await,
+        Err(ExchangeError::OverCeiling(_))
+    ));
+    let rows = rows_for(&f.resource("over_ceiling")).await;
+    assert_eq!(rows.len(), 1, "over_ceiling: {rows:?}");
+    assert_eq!(rows[0].outcome, "rejected");
+    assert_eq!(rows[0].principal, f.id);
+
+    let f = Fixture::new("badsub");
+    let verdict = f.verdict("vk_reserved");
+    assert_eq!(
+        run_admit(&verdict, &f.bindings(), &Default::default(), &gov, true).await,
+        Err(ExchangeError::BadSubject)
+    );
+    let rows = rows_for(&f.resource("bad_subject")).await;
+    assert_eq!(rows.len(), 1, "bad_subject: {rows:?}");
+    assert_eq!(rows[0].outcome, "rejected");
+    assert!(
+        !rows[0].principal.contains("vk_reserved"),
+        "an unsafe subject is never written into the row"
+    );
+
+    let f = Fixture::new("replay");
+    let verdict = f.verdict(&f.id);
+    let lost = run_admit(&verdict, &f.bindings(), &Default::default(), &gov, false).await;
+    assert!(lost.is_err(), "a lost replay claim refuses");
+    let rows = rows_for(&f.resource("replay_lost")).await;
+    assert_eq!(rows.len(), 1, "replay_lost: {rows:?}");
+    assert_eq!(rows[0].outcome, "rejected");
+    assert_eq!(rows[0].principal, f.id);
+}
+
+#[tokio::test]
+async fn exchange_refusal_audit_is_rate_limited_per_principal_and_reason() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let gov = exchange_gov().await;
+    let f = Fixture::new("rate");
+    let verdict = f.verdict(&f.id);
+    for _ in 0..5 {
+        let _ = run_admit(
+            &verdict,
+            &Default::default(),
+            &Default::default(),
+            &gov,
+            true,
+        )
+        .await;
+    }
+    assert_eq!(
+        rows_for(&f.resource("unbound")).await.len(),
+        1,
+        "five identical refusals inside a window write one row"
+    );
+    let other = f.verdict(&format!("{}-other", f.id));
+    let _ = run_admit(&other, &Default::default(), &Default::default(), &gov, true).await;
+    assert_eq!(
+        rows_for(&f.resource("unbound")).await.len(),
+        2,
+        "another principal is its own window"
+    );
+}
+
+#[tokio::test]
+async fn a_successful_exchange_admission_writes_no_refusal_row() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let gov = exchange_gov().await;
+    let f = Fixture::new("ok");
+    let verdict = f.verdict(&f.id);
+    assert!(
+        run_admit(&verdict, &f.bindings(), &Default::default(), &gov, true)
+            .await
+            .is_ok()
+    );
+    for reason in [
+        "self_mint_disabled",
+        "unbound",
+        "over_ceiling",
+        "bad_subject",
+        "replay_lost",
+    ] {
+        assert!(rows_for(&f.resource(reason)).await.is_empty(), "{reason}");
+    }
+}
