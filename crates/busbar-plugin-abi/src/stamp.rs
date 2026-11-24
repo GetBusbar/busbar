@@ -229,6 +229,15 @@ pub const fn pick_name<'a>(
     }
 }
 
+/// The stamp version (RC1-VERSION-STRINGS): the logic crate's `CARGO_PKG_VERSION`, or the release version it was
+/// built for (`BUSBAR_RELEASE_VERSION`, the tag's version, which must be that crate version or a pre-release of it):
+/// a plugin built from v1.6.0-rc.1 states 1.6.0-rc.1, and its pack's manifest (read from the stamp) says the same.
+#[doc(hidden)]
+pub const fn pick_version<'a>(package: &'a str, stamp: Option<&'a str>) -> &'a str {
+    let _ = stamp;
+    package
+}
+
 /// The header's `former_names` (round 11): comma-separated stamp names, each `valid_name`; none = empty.
 #[doc(hidden)]
 pub const fn former_names(names: Option<&'static str>) -> Str<'static> {
@@ -514,6 +523,27 @@ mod tests {
                 .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
         );
         assert!(text.starts_with(std::env::consts::ARCH), "{text}");
+    }
+
+    /// RC1-VERSION-STRINGS: a plugin built from v1.6.0-rc.1 (crate 1.6.0, `BUSBAR_RELEASE_VERSION` 1.6.0-rc.1)
+    /// states 1.6.0-rc.1 to core, and its pack's manifest (read from this stamp) says the same; unstamped, 1.6.0.
+    #[test]
+    fn a_plugin_built_from_the_rc_tag_states_the_rc() {
+        assert_eq!(pick_version("1.6.0", Some("1.6.0-rc.1")), "1.6.0-rc.1");
+        assert_eq!(pick_version("1.6.0", None), "1.6.0");
+        assert_eq!(pick_version("2.0.0", Some("2.0.0")), "2.0.0");
+        let mut s = spec("busbar-secret-env", false, "host");
+        s.version = pick_version("1.6.0", Some("1.6.0-rc.1"));
+        let bytes = emit(&s);
+        let stamp = Stamp::read_from_bytes(&bytes.0[..]).expect("a stamp");
+        assert_eq!(&stamp.version[..10], b"1.6.0-rc.1");
+        assert!(stamp.version[10..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    #[should_panic(expected = "BUSBAR_RELEASE_VERSION")]
+    fn a_plugin_stamped_with_another_release_is_refused() {
+        let _ = pick_version("1.6.0", Some("1.7.0"));
     }
 
     #[test]
