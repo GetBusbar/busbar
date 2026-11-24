@@ -20,9 +20,6 @@
 //! and so never fails. An item names its unit by class, key and original call; every reader
 //! re-joins the book entry through them, as the sweep did.
 
-// PERF-1 A red (T-A3): the pipeline's shape only; built by the fix.
-#![allow(unused_variables, dead_code)]
-
 use std::alloc::Layout;
 use std::collections::VecDeque;
 
@@ -127,37 +124,109 @@ impl RetireQueue {
     /// doubled, charged to its own account before the deques grow (the old charge goes back only
     /// once the old backing is gone). `false` when the account refuses; nothing is then changed.
     pub(super) fn reserve(&mut self, class: AdmissionClass) -> bool {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        let (units, room) = {
+            let held = self.room_mut(class);
+            (held.units, held.room)
+        };
+        if units < room {
+            return true;
+        }
+        let other = match class {
+            AdmissionClass::Data => self.operator.room,
+            AdmissionClass::Operator => self.data.room,
+        };
+        let Some(grown) = room.checked_mul(2).map(|grown| grown.max(4)) else {
+            return false;
+        };
+        let Some(total) = grown.checked_add(other) else {
+            return false;
+        };
+        let Some(bytes) = Layout::array::<Item>(grown)
+            .ok()
+            .and_then(|layout| layout.size().checked_mul(DEQUES))
+        else {
+            return false;
+        };
+        let Ok(credit) = self.room_mut(class).source.try_reserve(bytes) else {
+            return false;
+        };
+        let mut grew = true;
+        for deque in [
+            &mut self.ended,
+            &mut self.staged,
+            &mut self.joinable,
+            &mut self.awaiting,
+        ] {
+            if deque.capacity() >= total {
+                continue;
+            }
+            grew = total
+                .checked_sub(deque.len())
+                .is_some_and(|additional| deque.try_reserve_exact(additional).is_ok());
+            if !grew {
+                break;
+            }
+            assert_eq!(deque.capacity(), total, "pinned allocation cohort changed");
+        }
+        let held = self.room_mut(class);
+        // A refusal part way may have grown part of the backing: the larger charge, which covers
+        // it, is kept either way.
+        held.credit = Some(credit);
+        if grew {
+            held.room = grown;
+        }
+        grew
     }
 
     /// A unit of `class` that [`Self::reserve`] made room for was installed.
     pub(super) fn hold(&mut self, class: AdmissionClass) {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        self.room_mut(class).units += 1;
     }
 
     /// A unit of `class` the room was held for left the book, its item already taken out
     /// ([`Self::purge`]). The last one out returns every backing and its whole charge.
     pub(super) fn release(&mut self, class: AdmissionClass) {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        let held = self.room_mut(class);
+        held.units = held.units.saturating_sub(1);
+        if self.data.units != 0 || self.operator.units != 0 {
+            return;
+        }
+        drop(std::mem::take(&mut self.ended));
+        drop(std::mem::take(&mut self.staged));
+        drop(std::mem::take(&mut self.joinable));
+        drop(std::mem::take(&mut self.awaiting));
+        self.receipt_done = 0;
+        self.journal_done = 0;
+        for held in [&mut self.data, &mut self.operator] {
+            held.room = 0;
+            drop(held.credit.take());
+        }
     }
 
     /// Whether no deque holds an item.
+    #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        self.ended.is_empty()
+            && self.staged.is_empty()
+            && self.joinable.is_empty()
+            && self.awaiting.is_empty()
     }
 
     /// The unit's terminal was elected and its line is not staged: the pulse stages it.
     pub(super) fn end(&mut self, at: &mut Queued, item: Item) {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        if *at == Queued::Out {
+            self.ended.push_back(item);
+            *at = Queued::Ended;
+        }
     }
 
     /// The next unit the pulse stages.
     pub(super) fn pop_ended(&mut self) -> Option<Item> {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        self.ended.pop_front()
     }
 
     pub(super) fn ended_len(&self) -> usize {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        self.ended.len()
     }
 
     /// The unit's line was staged at `item.seq`: it joins the chain order. A unit its worker
@@ -165,68 +234,133 @@ impl RetireQueue {
     /// under the book's lock) it is inserted in place, and a decided prefix it lands in is cut
     /// back to it, so nothing after it is passed undecided.
     pub(super) fn stage(&mut self, at: &mut Queued, item: Item) {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        match *at {
+            Queued::Out => {}
+            Queued::Ended => {
+                take_out(&mut self.ended, item.class, item.key);
+            }
+            Queued::Staged | Queued::Joinable | Queued::Awaiting => return,
+        }
+        if self.staged.back().is_none_or(|last| last.seq < item.seq) {
+            self.staged.push_back(item);
+        } else {
+            let place = self.staged.partition_point(|held| held.seq < item.seq);
+            self.staged.insert(place, item);
+            self.receipt_done = self.receipt_done.min(place);
+            self.journal_done = self.journal_done.min(place);
+        }
+        *at = Queued::Staged;
     }
 
     /// The `at`th staged item, in chain order.
     pub(super) fn staged_at(&self, at: usize) -> Option<Item> {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        self.staged.get(at).copied()
     }
 
     /// Where a notary slice starts: after the decided prefix and after `last`, the chain seq its
     /// page's previous slice examined last.
     pub(super) fn receipt_from(&self, last: Option<u64>) -> usize {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        let after = last.map_or(0, |last| {
+            self.staged.partition_point(|item| item.seq <= last)
+        });
+        self.receipt_done.max(after)
     }
 
     /// The notary decided the staged item at `at`: no page after the current one can cover it.
     /// Only the item just after the decided prefix extends it.
     pub(super) fn receipt_decided(&mut self, at: usize) {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        if at == self.receipt_done && at < self.staged.len() {
+            self.receipt_done += 1;
+        }
     }
 
     /// The first staged item whose journal confirmation the pulse has not seen.
     pub(super) fn journal_next(&self) -> Option<Item> {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        self.staged.get(self.journal_done).copied()
     }
 
     /// The pulse found [`Self::journal_next`]'s line confirmed.
     pub(super) fn journal_confirmed(&mut self) {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        if self.journal_done < self.staged.len() {
+            self.journal_done += 1;
+        }
     }
 
     /// The front staged item, once decided on both joins, moved to `joinable`. The caller marks
     /// its entry [`Queued::Joinable`].
     pub(super) fn promote(&mut self) -> Option<Item> {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        if self.receipt_done == 0 || self.journal_done == 0 {
+            return None;
+        }
+        let item = self.staged.pop_front()?;
+        self.receipt_done -= 1;
+        self.journal_done -= 1;
+        self.joinable.push_back(item);
+        Some(item)
     }
 
     /// The next unit the pulse joins.
     pub(super) fn pop_joinable(&mut self) -> Option<Item> {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        self.joinable.pop_front()
     }
 
+    #[cfg(test)]
     pub(super) fn joinable_len(&self) -> usize {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        self.joinable.len()
     }
 
     /// A joined unit money (or its carrier) still holds: re-examined on the next tick.
     pub(super) fn await_money(&mut self, at: &mut Queued, item: Item) {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        if *at == Queued::Out {
+            self.awaiting.push_back(item);
+            *at = Queued::Awaiting;
+        }
     }
 
     /// The next unit a tick re-examines.
     pub(super) fn pop_awaiting(&mut self) -> Option<Item> {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        self.awaiting.pop_front()
     }
 
     pub(super) fn awaiting_len(&self) -> usize {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        self.awaiting.len()
     }
 
     /// The unit `class`/`key` (its line at `seq`, 0 when none) leaves the book: its item, where
     /// `at` says it is, is taken out, and a decided prefix it was in shrinks by it.
     pub(super) fn purge(&mut self, at: Queued, class: AdmissionClass, key: UnitKey, seq: u64) {
-        unimplemented!("PERF-1 A: the retirement pipeline is not built yet")
+        match at {
+            Queued::Out => {}
+            Queued::Ended => {
+                take_out(&mut self.ended, class, key);
+            }
+            Queued::Staged => {
+                let place = self.staged.partition_point(|item| item.seq < seq);
+                let found = self
+                    .staged
+                    .get(place)
+                    .is_some_and(|item| item.class == class && item.key == key);
+                let place = if found {
+                    self.staged.remove(place);
+                    Some(place)
+                } else {
+                    take_out(&mut self.staged, class, key)
+                };
+                if let Some(place) = place {
+                    if place < self.receipt_done {
+                        self.receipt_done -= 1;
+                    }
+                    if place < self.journal_done {
+                        self.journal_done -= 1;
+                    }
+                }
+            }
+            Queued::Joinable => {
+                take_out(&mut self.joinable, class, key);
+            }
+            Queued::Awaiting => {
+                take_out(&mut self.awaiting, class, key);
+            }
+        }
     }
 }
