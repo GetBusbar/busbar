@@ -8,9 +8,9 @@
 //! saw arrive and from where.
 
 use std::net::SocketAddr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use super::{PathId, PathRefusal, MAX_PATHS};
+use super::{PathId, PathRefusal, HEARD_MAX_PATHS, MAX_PATHS, NEW_SOURCES_PER_SECOND};
 
 /// What core knows about one path.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,7 +32,7 @@ pub struct Path {
 /// Why a datagram from an address with no path made no heard path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeardRefusal {
-    /// The session already admitted [`NEW_SOURCES_PER_SECOND`](super::NEW_SOURCES_PER_SECOND) new sources this second: dropped and counted.
+    /// The session already admitted [`NEW_SOURCES_PER_SECOND`] new sources this second: dropped and counted.
     Throttled,
     /// The table holds [`MAX_PATHS`] paths and none of them is a heard-only path that may give way.
     Full,
@@ -44,6 +44,8 @@ pub struct Paths {
     paths: Vec<Path>,
     next: PathId,
     bound: Option<PathId>,
+    /// The admission window of new sources: when it opened and how many it admitted.
+    window: Option<(Instant, u32)>,
 }
 
 impl Paths {
@@ -105,9 +107,56 @@ impl Paths {
         addr: SocketAddr,
         now: Instant,
     ) -> Result<(PathId, Option<Path>), HeardRefusal> {
-        self.make(addr, false, now)
-            .map(|id| (id, None))
-            .map_err(|_| HeardRefusal::Full)
+        if self.by_addr(addr).is_some() {
+            return self
+                .make(addr, false, now)
+                .map(|id| (id, None))
+                .map_err(|_| HeardRefusal::Full);
+        }
+        if !self.admit(now) {
+            return Err(HeardRefusal::Throttled);
+        }
+        // No id left: refuse before anything gives way.
+        if self.next.checked_add(1).is_none() {
+            return Err(HeardRefusal::Full);
+        }
+        let bound = self.bound;
+        let heard_only = |p: &Path| !p.targeted && !p.verified && bound != Some(p.id);
+        let held = self.paths.iter().filter(|p| heard_only(p)).count();
+        let gone = if held >= HEARD_MAX_PATHS || self.paths.len() >= MAX_PATHS {
+            let at = self
+                .paths
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| heard_only(p))
+                .min_by_key(|(_, p)| (p.last_heard, p.id))
+                .map(|(at, _)| at)
+                .ok_or(HeardRefusal::Full)?;
+            Some(self.paths.remove(at))
+        } else {
+            None
+        };
+        let id = self
+            .make(addr, false, now)
+            .map_err(|_| HeardRefusal::Full)?;
+        Ok((id, gone))
+    }
+
+    /// One more new source this second? A new window opens once the last one is a second old.
+    fn admit(&mut self, now: Instant) -> bool {
+        let (opened, admitted) = match self.window {
+            Some((opened, admitted))
+                if now.saturating_duration_since(opened) < Duration::from_secs(1) =>
+            {
+                (opened, admitted)
+            }
+            _ => (now, 0),
+        };
+        if admitted >= NEW_SOURCES_PER_SECOND {
+            return false;
+        }
+        self.window = Some((opened, admitted + 1));
+        true
     }
 
     /// A datagram arrived from `addr`: record it on its path and answer the path id; `None` = no path for that
@@ -171,7 +220,6 @@ impl Paths {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::datagram::{HEARD_MAX_PATHS, NEW_SOURCES_PER_SECOND};
     use std::time::Duration;
 
     fn addr(n: u16) -> SocketAddr {
