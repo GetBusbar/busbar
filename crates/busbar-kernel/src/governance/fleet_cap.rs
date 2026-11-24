@@ -62,6 +62,11 @@ struct Lease {
     /// The fleet's ungranted budget credit (the cap's minor units) as the ledger answered this
     /// node's last claim; `None` until a claim is answered. Other nodes' claims only lower it.
     room_spend: Option<u128>,
+    /// The ledger refused this bucket for the lease's window whatever is retried (a pre-release
+    /// record, or a cap list naming a unit twice: `fleet_caps::Error::refuses_bucket`).
+    /// Reported once, when it is first answered; no further claim is made in this window, and
+    /// admission refuses on the lease (it holds no credit the ledger did not grant).
+    refused: bool,
 }
 
 /// Why the lease refused one admission: the metric it is short in, and whether the fleet has
@@ -341,7 +346,7 @@ impl GovState {
                 let mut leases = self.fleet.leases();
                 // A lease is looked up by the borrowed id; only a bucket's first lease keys the
                 // map with its own copy of the id (the map outlives the cost scheme it came from).
-                let (base, granted, exhausted) = match leases.get_mut(bucket_id) {
+                let (base, granted, exhausted, refused) = match leases.get_mut(bucket_id) {
                     Some(lease) => {
                         if !lease.serves(window, caps, unit, &extras) {
                             // A new window, or a changed cap: credit restarts from here. What
@@ -354,17 +359,27 @@ impl GovState {
                                 current.clone(),
                             );
                         }
-                        (lease.base.clone(), lease.granted.clone(), lease.exhausted)
+                        (
+                            lease.base.clone(),
+                            lease.granted.clone(),
+                            lease.exhausted,
+                            lease.refused,
+                        )
                     }
                     None => {
                         let lease =
                             Lease::open_with(window, caps, unit, extras.clone(), current.clone());
-                        let opened = (lease.base.clone(), lease.granted.clone(), lease.exhausted);
+                        let opened = (
+                            lease.base.clone(),
+                            lease.granted.clone(),
+                            lease.exhausted,
+                            lease.refused,
+                        );
                         leases.insert(bucket_id.to_owned(), lease);
                         opened
                     }
                 };
-                if exhausted {
+                if exhausted || refused {
                     continue;
                 }
                 (base, granted)
@@ -428,6 +443,7 @@ impl GovState {
                     lease.exhausted_on = short_metric(&caps, unit, &extras, &ask.need, &room);
                     lease.room_spend = Some(room.spend);
                 }
+                Err(error) if error.refuses_bucket() => refuse_bucket(lease, bucket_id, &error),
                 Err(error) => {
                     tracing::warn!(bucket = %bucket_id, %error, "fleet cap: no credit claimed; admissions on this bucket are refused until a claim succeeds");
                 }
@@ -471,6 +487,27 @@ impl GovState {
     }
 }
 
+/// The ledger refused `bucket_id` for the lease's window whatever is retried: mark the lease and
+/// report it ONCE for this bucket and window (the lease restarts with its window, and a refused
+/// lease makes no further claim, so the report cannot repeat within it). Admission keeps refusing
+/// on the lease: it holds no credit the ledger did not grant.
+fn refuse_bucket(
+    lease: &mut Lease,
+    bucket_id: &str,
+    error: &crate::persistence::fleet_caps::Error,
+) {
+    if lease.refused {
+        return;
+    }
+    lease.refused = true;
+    tracing::error!(
+        bucket = %bucket_id,
+        window = lease.window,
+        %error,
+        "fleet cap: the ledger refuses this bucket for its window; admissions on it are refused until the window ends"
+    );
+}
+
 impl Lease {
     #[cfg(test)]
     fn open(window: u64, caps: Caps, unit: &'static str, base: Figures) -> Self {
@@ -494,6 +531,7 @@ impl Lease {
             exhausted: false,
             exhausted_on: None,
             room_spend: None,
+            refused: false,
         }
     }
 
