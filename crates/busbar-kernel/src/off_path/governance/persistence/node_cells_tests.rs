@@ -266,6 +266,12 @@ fn node_cell_puts_are_pure_absolute_and_carry_no_predicate() {
     let mut dated = requests("acme", WINDOW, false);
     dated.era = ERA.into();
     assert!(node_cell_puts(7, [(&dated, 1i128)], &BTreeMap::new()).is_err());
+    let mut dated_fee = requests("acme", WINDOW, true);
+    dated_fee.era = ERA.into();
+    assert!(node_cell_puts(7, [(&dated_fee, 1i128)], &BTreeMap::new()).is_ok());
+    let mut laned_fee = requests("acme", WINDOW, true);
+    laned_fee.lane = "widget-lane".into();
+    assert!(node_cell_puts(7, [(&laned_fee, 1i128)], &BTreeMap::new()).is_err());
     let reserved = widgets(
         busbar_contract::records::correction::ADJUST_UP_BUCKET,
         WINDOW,
@@ -364,6 +370,15 @@ async fn a_reader_sums_both_nodes_with_fractions_and_dated_eras() {
     )
     .unwrap();
     assert!(commit(&store, Vec::new(), write.mutations).await.unwrap());
+    let mut dated_fee = requests("acme", WINDOW, true);
+    dated_fee.era = ERA.into();
+    let write = node_cell_puts(
+        2,
+        [(&dated_fee, 2i128)],
+        &BTreeMap::from([(plain.clone(), 1)]),
+    )
+    .unwrap();
+    assert!(commit(&store, Vec::new(), write.mutations).await.unwrap());
 
     let sum = read_bucket(&store, "acme", WINDOW)
         .await
@@ -374,13 +389,21 @@ async fn a_reader_sums_both_nodes_with_fractions_and_dated_eras() {
     assert_eq!(sum[&dated], 2_250_000, "dated era kept apart: 0.5 + 1.75");
     assert_eq!(sum[&gadgets], 3);
 
-    let undated = usage_ledger(&sum, "").unwrap();
+    assert_eq!(sum[&dated_fee], 2, "the fee base keeps its admission era");
+
+    // The plain row is every era summed; a dated view is its era alone.
+    let plain_row = usage_ledger(&sum, None).unwrap();
+    assert_eq!((plain_row.requests, plain_row.billable_requests), (4, 5));
+    assert_eq!(plain_row.lanes.len(), 1);
+    assert_eq!(plain_row.lanes[0].scale, COUNT_SCALE);
+    assert_eq!(plain_row.lanes[0].usage_units["widgets"], 2_500_001);
+    assert_eq!(plain_row.lanes[0].usage_units["gadgets"], 3);
+    let undated = usage_ledger(&sum, Some("")).unwrap();
     assert_eq!((undated.requests, undated.billable_requests), (4, 3));
-    assert_eq!(undated.lanes.len(), 1);
-    assert_eq!(undated.lanes[0].scale, COUNT_SCALE);
     assert_eq!(undated.lanes[0].usage_units["widgets"], 250_001);
-    let era = usage_ledger(&sum, ERA).unwrap();
-    assert_eq!(era.requests, 0);
+    assert!(!undated.lanes[0].usage_units.contains_key("gadgets"));
+    let era = usage_ledger(&sum, Some(ERA)).unwrap();
+    assert_eq!((era.requests, era.billable_requests), (0, 2));
     assert_eq!(era.lanes[0].usage_units["widgets"], 2_250_000);
     assert_eq!(era.lanes[0].usage_units["gadgets"], 3);
 
