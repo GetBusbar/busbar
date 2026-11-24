@@ -1873,7 +1873,7 @@ fn row_member(lane: &str) -> &str {
 /// The lane a metering row was ledgered under. The stored record keeps the frozen 1.5.5 field name
 /// (the record field is wire, read only here).
 fn ledgered_lane(r: &busbar_kernel::governance::MeteringRow) -> &str {
-    &r.model
+    &r.lane
 }
 
 /// The registry key of the plane a ledgered lane (`<plane><sep><member>`) belongs to; an
@@ -2374,7 +2374,7 @@ mod selected_meter_pricing_tests {
             pricing: Some(pricing),
             scale: busbar_contract::count::SCALE_MICRO_UNITS,
             key_id: "principal".into(),
-            model: "p\u{1f}display-only".into(),
+            lane: "p\u{1f}display-only".into(),
             provider: "provider".into(),
             tokens_input: 0,
             tokens_output: 0,

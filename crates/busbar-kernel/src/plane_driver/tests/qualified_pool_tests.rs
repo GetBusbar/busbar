@@ -40,7 +40,7 @@ fn rig() -> Rig {
         metric: LimitMetric::Budget,
         amount,
         per: Some(LimitWindow::Total),
-        scope: pool.map(ScopeRef::pool),
+        scope: pool.map(ScopeRef::set),
         on_exhaust: None,
         downgrade_to: None,
         on_exhaustion: None,
@@ -198,14 +198,14 @@ fn admitted_qualified_pool_accrues_and_refunds_the_same_scope_as_a_bare_pool() {
         for bucket in ["k", A, ROOT] {
             let row = ready(r.store.ledger().get_usage(bucket, 0)).unwrap();
             assert_eq!((row.requests, row.billable_requests), (1, 0));
-            let model = row
-                .models
+            let held = row
+                .lanes
                 .iter()
-                .find(|m| m.model == lane)
+                .find(|m| m.lane == lane)
                 .expect("stored serving lane");
-            assert_eq!(model.scale, 6);
+            assert_eq!(held.scale, 6);
             assert_eq!(
-                model.usage_units,
+                held.usage_units,
                 units(10_000_000_000, 3_000_000)
                     .into_iter()
                     .map(|(unit, count)| (unit, i128::from(count)))
@@ -213,7 +213,7 @@ fn admitted_qualified_pool_accrues_and_refunds_the_same_scope_as_a_bare_pool() {
             );
             if lane.contains('\u{1f}') {
                 assert!(
-                    row.models.iter().all(|m| m.model != "m"),
+                    row.lanes.iter().all(|m| m.lane != "m"),
                     "plane identity survives flush"
                 );
             }
@@ -383,7 +383,7 @@ fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
         .unwrap();
         let row = rows
             .iter()
-            .find(|row| row.model == serving)
+            .find(|row| row.lane == serving)
             .expect("served plane row, under its whole lane");
         assert_eq!((row.provider.as_str(), row.requests), ("provider", 1));
         assert_eq!(row.scale, 6);

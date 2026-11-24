@@ -25,12 +25,13 @@ pub struct ProviderCfg {
     pub error_map: HashMap<String, String>,
     /// Optional upstream request-path override (see ProviderDef::path).
     pub path: Option<String>,
-    /// Optional path-BASE override (see ProviderDef::path_base) — replaces a URL-model protocol's
-    /// hardcoded base segment so the per-request `/{model}:verb` suffix is appended to it.
+    /// Optional path-BASE override (see ProviderDef::path_base) — replaces the hardcoded base
+    /// segment of a protocol that carries the member in the URL, so the per-request member-and-verb suffix is
+    /// appended to it.
     pub path_base: Option<String>,
-    /// OAuth token endpoint for `auth: oauth-client-credentials` (see ProviderDef::token_url).
+    /// Token endpoint for the client-credentials auth style (see ProviderDef::token_url).
     pub token_url: Option<String>,
-    /// OAuth scope for `auth: oauth-client-credentials` (see ProviderDef::scope).
+    /// Scope for the client-credentials auth style (see ProviderDef::scope).
     pub scope: Option<String>,
     /// JWT-bearer assertion `sub` (subject) claim for `auth: jwt-bearer` (see ProviderDef::subject).
     pub subject: Option<String>,
@@ -45,8 +46,8 @@ pub struct ProviderCfg {
     /// (decimal-int, IPv4-mapped IPv6, trailing-dot). For an everywhere-unblock use
     /// `security.allow_metadata_hosts`; for a full disable use `security.allow_all_metadata`.
     /// Loopback / RFC-1918 / CGNAT / public targets are allowed regardless — a client never chooses a
-    /// provider URL (model NAME → operator member set → operator URL), so private upstreams pose no
-    /// client-driven SSRF and local models "just work" with no entry. Default empty
+    /// provider URL (member NAME → operator member set → operator URL), so private upstreams pose no
+    /// client-driven SSRF and local upstreams "just work" with no entry. Default empty
     /// (all metadata blocked).
     pub allow_metadata_hosts: Vec<String>,
     /// The provider's options: every key of the entry that is not one of
@@ -174,23 +175,23 @@ pub struct ProviderDef {
     pub health: Option<HealthCfg>,
     /// Optional override of the upstream request path appended to `base_url`. Defaults to the
     /// protocol's standard path. Use it for providers that embed the API version
-    /// in `base_url` and serve `/chat/completions` (no `/v1`), e.g. `base_url: .../api/paas/v4` +
-    /// `path: /chat/completions`.
+    /// in `base_url` and serve the protocol's path without its version segment, e.g. `base_url: .../api/v4` +
+    /// `path: /<the protocol's path without the version>`.
     #[serde(default)]
     pub path: Option<String>,
-    /// Optional path-BASE override for URL-model protocols: replaces the protocol's
-    /// hardcoded base segment so the per-request `/{model}:verb` suffix is appended
-    /// to a different layout. Unlike `path` (a static full path that ignores the model), `path_base`
-    /// keeps the model in the URL — e.g. `path_base:
-    /// /v1/projects/{project}/models`.
+    /// Optional path-BASE override for protocols that carry the member in the URL: replaces the protocol's
+    /// hardcoded base segment so the per-request member-and-verb suffix is appended
+    /// to a different layout. Unlike `path` (a static full path that ignores the member), `path_base`
+    /// keeps the member in the URL — e.g. `path_base:
+    /// /v1/projects/{project}/<members>`.
     #[serde(default)]
     pub path_base: Option<String>,
-    /// OAuth token endpoint for `auth: oauth-client-credentials` — the URL busbar POSTs the client
+    /// Token endpoint for the client-credentials auth style — the URL busbar POSTs the client
     /// credentials to for a bearer. Required for that auth style; ignored otherwise. E.g.
-    /// `https://login.example.com/{tenant}/oauth2/v2.0/token`.
+    /// `https://login.example.com/{tenant}/token`.
     #[serde(default)]
     pub token_url: Option<String>,
-    /// OAuth scope for `auth: oauth-client-credentials`. Required for that auth style; ignored
+    /// Scope for the client-credentials auth style. Required for that auth style; ignored
     /// otherwise. E.g. `https://api.example.com/.default`.
     #[serde(default)]
     pub scope: Option<String>,
@@ -264,12 +265,13 @@ pub struct ProviderDeploy {
     pub error_map: Option<HashMap<String, String>>,
     /// Optional upstream request-path override (see ProviderDef::path).
     pub path: Option<String>,
-    /// Optional path-BASE override (see ProviderDef::path_base) — replaces a URL-model protocol's
-    /// hardcoded base segment so the per-request `/{model}:verb` suffix is appended to it.
+    /// Optional path-BASE override (see ProviderDef::path_base) — replaces the hardcoded base
+    /// segment of a protocol that carries the member in the URL, so the per-request member-and-verb suffix is
+    /// appended to it.
     pub path_base: Option<String>,
-    /// OAuth token endpoint for `auth: oauth-client-credentials` (see ProviderDef::token_url).
+    /// Token endpoint for the client-credentials auth style (see ProviderDef::token_url).
     pub token_url: Option<String>,
-    /// OAuth scope for `auth: oauth-client-credentials` (see ProviderDef::scope).
+    /// Scope for the client-credentials auth style (see ProviderDef::scope).
     pub scope: Option<String>,
     /// JWT-bearer assertion `sub` claim for `auth: jwt-bearer` (see ProviderDef::subject). Opt-in;
     /// unset (the default) means no `sub` claim, unchanged from before this field existed.
@@ -1088,7 +1090,7 @@ fn judge_table(name: &str, table: &ProviderTable, defer_unowned: bool) -> Result
         None if defer_unowned => Ok(()),
         None => Err(format!(
             "providers.{name}: unknown field `{first}`: no loaded plane speaks this provider's \
-             dialect, so it takes no option"
+             protocol, so it takes no option"
         )),
     }
 }
@@ -1130,7 +1132,7 @@ pub fn merge_tables(mut catalog: ProviderTable, deployment: ProviderTable) -> Pr
     catalog
 }
 
-fn dialect_key() -> &'static str {
+fn protocol_key() -> &'static str {
     busbar_contract::member_set::MEMBER_PROTOCOL_KEYS[0]
 }
 
@@ -1147,7 +1149,7 @@ impl ResolvedProvider {
         }
         let mut table = merge_tables(catalog, with_options(deploy, &deploy.options));
         for key in &deploy.authored.unset {
-            if !CORE_PROVIDER_KEYS.contains(&key.as_str()) || key == dialect_key() {
+            if !CORE_PROVIDER_KEYS.contains(&key.as_str()) || key == protocol_key() {
                 table.insert(key.clone(), Value::Null);
             }
         }
@@ -1202,7 +1204,7 @@ impl ResolvedProvider {
     #[must_use]
     pub fn protocol(&self) -> &str {
         self.table
-            .get(dialect_key())
+            .get(protocol_key())
             .and_then(Value::as_str)
             .unwrap_or("")
     }
@@ -1478,7 +1480,7 @@ impl CatalogLocation {
 // `providers:` is core's generic connection library: named upstream data sources any plane may reference. Every
 // question about an entry has one answer, read off the entry itself. An entry is core's connection fields
 // ([`LIBRARY_CORE_KEYS`], one table for a named entry and an inline one) plus keys a plane owns, carried opaque.
-// `protocol` names the owning plane: the admitted plane that declares it as a dialect word (D_PROVIDER_PROTOCOL). That
+// `protocol` names the owning plane: the admitted plane that declares it as a protocol word (D_PROVIDER_PROTOCOL). That
 // plane's provider schema (D_PROVIDER_SCHEMA, `busbar_contract::provider_keys`) judges every plane-owned key of
 // the entry, and only that plane's registrations may reference it. A registration names an entry
 // (`provider: <name>`) or writes the same keys inline, which is an unnamed entry; [`resolve_connection`] serves
@@ -1507,7 +1509,7 @@ pub const LIBRARY_CORE_KEYS: &[&str] = &[
 /// The key a registration names its library entry by.
 pub const LIBRARY_REFERENCE_KEY: &str = "provider";
 
-/// The key naming the dialect an entry speaks, and so the plane that owns it.
+/// The key naming the protocol an entry speaks, and so the plane that owns it.
 pub const LIBRARY_PROTOCOL_KEY: &str = "protocol";
 
 /// The key stating a connection's destination as a local command instead of a URL.
@@ -1545,7 +1547,7 @@ pub struct LibraryPlane<'a> {
 pub struct Referrer<'a> {
     pub plane: LibraryPlane<'a>,
     pub admitted: &'a [LibraryPlane<'a>],
-    /// The plane's D_REGISTRATION_DEFAULT_DIALECT. Applies only to inline registrations.
+    /// The plane's declared registration-default protocol word. Applies only to inline registrations.
     pub registration_default: Option<&'a str>,
 }
 
@@ -1569,12 +1571,12 @@ impl Library<'_> {
     }
 }
 
-/// One resolved connection: the library entry it came from, the dialect it speaks, core's keys and the owning
+/// One resolved connection: the library entry it came from, the protocol it speaks, core's keys and the owning
 /// plane's keys. No `Debug`: the core keys hold URLs and secret references.
 pub struct Connection {
     /// The library entry's name; `None` for inline core fields (an unnamed entry).
     pub provider: Option<String>,
-    /// The entry's protocol, the declared inline default, or the owning plane's sole dialect.
+    /// The entry's protocol, the declared inline default, or the owning plane's sole protocol word.
     /// `None` only for a registration read without the admitted planes.
     pub protocol: Option<String>,
     /// Core's keys under the upstream grammar (`base_url` written as `url`), without `protocol`.
@@ -1612,7 +1614,7 @@ fn connection_key(key: &str, style_keys: &[&str]) -> bool {
     LIBRARY_CORE_KEYS.contains(&key) || key == LIBRARY_CREDENTIAL_KEY || style_keys.contains(&key)
 }
 
-/// One entry split by owner: core's keys, the credential, the binding's settings, the dialect word and the plane's
+/// One entry split by owner: core's keys, the credential, the binding's settings, the protocol word and the plane's
 /// keys. `refused` names the entry's key path, never a value.
 #[derive(Default)]
 struct Split {
@@ -1636,7 +1638,7 @@ fn split(entry: &busbar_contract::json::Map, entry_at: &str, style_keys: &[&str]
                 Some(word) if !word.is_empty() => out.protocol = Some(word.to_owned()),
                 _ if value.is_null() => {}
                 _ => out.refused.push(format!(
-                    "`{entry_at}.{LIBRARY_PROTOCOL_KEY}` must be a dialect word"
+                    "`{entry_at}.{LIBRARY_PROTOCOL_KEY}` must be a protocol word"
                 )),
             }
         } else if key == URL_ALIAS {
@@ -1672,7 +1674,7 @@ fn auth_settings_of(
     busbar_contract::json::from_value(&busbar_contract::json::Value::from(bound))
 }
 
-/// Refuses a dialect word (D_PROVIDER_PROTOCOL) that two admitted planes declare, naming the word and both planes' blocks.
+/// Refuses a protocol word (D_PROVIDER_PROTOCOL) that two admitted planes declare, naming the word and both planes' blocks.
 /// A word belongs to one plane (`owned_word`, `judge_library` find the declarer of an entry's `protocol`), so a
 /// shared word would give the entry to whichever plane is admitted first. Unlike a hook word
 /// (`busbar_contract::hook_wire::words`), which is refused only when an entry uses it, this refuses at admission
@@ -1705,7 +1707,7 @@ pub fn refuse_shared_protocol_words(planes: &[LibraryPlane<'_>]) -> Result<(), S
     }
     match shared {
         Some((word, first, second)) => Err(format!(
-            "the dialect word `{word}` is declared by two admitted planes, the plane of `{first}` and the plane \
+            "the protocol word `{word}` is declared by two admitted planes, the plane of `{first}` and the plane \
              of `{second}`: a word belongs to one plane, so a `providers:` entry speaking it could not be given \
              to either. Load only one of the two planes, or use a plane image that does not declare `{word}`"
         )),
@@ -1713,10 +1715,10 @@ pub fn refuse_shared_protocol_words(planes: &[LibraryPlane<'_>]) -> Result<(), S
     }
 }
 
-/// The words a plane declares, for a refusal: "`a`, `b`", or "no dialect word".
+/// The words a plane declares, for a refusal: "`a`, `b`", or "no protocol word".
 fn words(protocols: &[&str]) -> String {
     if protocols.is_empty() {
-        return "no dialect word".to_owned();
+        return "no protocol word".to_owned();
     }
     protocols
         .iter()
@@ -1725,7 +1727,7 @@ fn words(protocols: &[&str]) -> String {
         .join(", ")
 }
 
-/// The dialect word a connection at `at` speaks, judged against who owns it: an entry stating `protocol` belongs
+/// The protocol word a connection at `at` speaks, judged against who owns it: an entry stating `protocol` belongs
 /// to the admitted plane declaring that word, and only that plane's registrations may reference it; an entry
 /// stating none is taken by the referencing plane only when that plane declares exactly one word. Err = the
 /// refusal, naming the entry, its protocol and the blocks, never a value.
@@ -1817,7 +1819,7 @@ pub fn resolve_connection(
                     )
                 }]);
             };
-            // Security: the entry's credential binding belongs to its destination and its dialect. A reference
+            // Security: the entry's credential binding belongs to its destination and its protocol. A reference
             // restating a core key (its protocol among them) could send that credential somewhere else, or
             // present it another way, so it may only add the plane's own keys.
             for (key, _) in written.iter() {
