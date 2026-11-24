@@ -2424,7 +2424,7 @@ async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_limit_its_accr
     let cm = model_with_card(
         &[("q64c", group_cfg(None, true, limits))],
         0,
-        &[("m", 2.5, 0.0)],
+        &[("m", 2_500, 0)],
     );
     let k = key("vk_q64_qualified", Some("q64c"));
     g.core_store()
