@@ -130,7 +130,7 @@ pub fn duration_seconds_to_wire(seconds: Count) -> f64 {
 /// `BUSBAR-1.6.0.md` THE DESIGN).
 ///
 /// (1.6.0 M1b) `usage_units` is the SOLE representation: the reserved four
-/// (`input`/`output`/`cache_read`/`cache_write`) are ordinary keys beside every open (non-reserved)
+/// (the legacy plane's four classes) are ordinary keys beside every open (non-reserved)
 /// keyed count. Core iterates it opaquely and prices each key against the rate card. This crate
 /// names no reserved literal — the map is pure DATA here.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

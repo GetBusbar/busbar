@@ -562,7 +562,7 @@ impl std::fmt::Debug for CredentialSecret {
 /// dollars are always derived, never stored as truth).
 ///
 /// (1.6.0 M1b) `usage_units` is the SOLE neutral usage representation: the reserved four
-/// (`input`/`output`/`cache_read`/`cache_write`) ride as ordinary map keys BESIDE every open
+/// (the legacy plane's four classes) ride as ordinary map keys BESIDE every open
 /// (non-reserved) keyed count. Opaque `key → count` DATA the store never interprets. An
 /// all-empty row serializes to `{"model":…}` (the map is skipped when empty); a 1.5.x persisted row
 /// with the old scalar `tokens` field is read through plugin-loader's legacy adapter on a 1.5.x

@@ -679,7 +679,7 @@ pub(crate) async fn reload_native(
             crate::governance::CacheTurn::Reload => continue,
         }
     };
-    // Release both the cache write guard and the cache-order turn before awaiting store I/O.
+    // Release both the cache's write guard and the cache-order turn before awaiting store I/O.
     if lapsed_tokens {
         sweep_revoked_tokens(core).await;
     }
