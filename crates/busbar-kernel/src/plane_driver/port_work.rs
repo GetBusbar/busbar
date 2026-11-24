@@ -22,6 +22,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use busbar_contract::Secret;
 use busbar_plugin_abi::fail::refused::{
     R_DENIED, R_INVALID, R_NOT_FOUND, R_RATE_LIMITED, R_UNSUPPORTED,
 };
@@ -32,11 +33,13 @@ use busbar_plugin_abi::records::{tag as g, Records};
 use super::port_intents::DurableWork;
 use crate::host_services::{ActiveSet, RecoveryWork, WallMs};
 use crate::host_work::{
-    owner_of, parse_reference, reference_text, refusal, RecoveryBinding, Reference, Work, WorkBook,
+    owner_of, parse_reference, reference_text, RecoveryBinding, Reference, Work, WorkBook,
     WorkBounds, WORK_SCHEMA,
 };
 use crate::persistence::facade::CoreStore;
-use crate::persistence::scoped::{Cursor, Outcome, ScopedStore};
+use crate::persistence::scoped::{
+    Cursor, Expected, Mutation, Outcome, Predicate, Request, ScopedStore,
+};
 
 /// The kind a plane's WORK row is kept under (the row's own `kind` field; the schema is [`WORK_SCHEMA`]).
 const KIND: &str = "plane";
@@ -148,31 +151,105 @@ impl StoreWork {
         let rows = ScopedStore::host_private(Arc::clone(store), &instance, [WORK_SCHEMA.as_str()])
             .map_err(|_| R_UNSUPPORTED)?;
         self.book
-            .load_native(&rows, &instance)
+            .load_native_terminal(&rows, &instance)
             .await
             .map_err(|_| R_UNSUPPORTED)?;
         Ok((rows, instance))
     }
 
-    /// The row a reference names, from the book or (one this process has not seen) the store.
-    async fn held(
+    async fn current_row(
         &self,
         rows: &ScopedStore,
         instance: &Arc<str>,
-        reference: &str,
-    ) -> Result<(u64, Work), u32> {
-        let key = parse_reference(reference.as_bytes()).ok_or(R_NOT_FOUND)?;
-        if let Some(held) = self.book.by_reference(instance, &key) {
-            return Ok(held);
-        }
-        let row = rows
+        key: Reference,
+    ) -> Result<(Secret<Vec<u8>>, Work), u32> {
+        let Some(bytes) = rows
             .get(WORK_SCHEMA.as_str(), &key)
             .await
             .map_err(|_| R_UNSUPPORTED)?
-            .ok_or(R_NOT_FOUND)?;
-        let work =
-            Work::read(instance, key, row.expose(&crate::seal::lend())).ok_or(R_NOT_FOUND)?;
-        Ok((self.book.adopt(work.clone()), work))
+        else {
+            self.book.observe_row(instance, key, None);
+            return Err(R_NOT_FOUND);
+        };
+        let current =
+            Work::read(instance, key, bytes.expose(&crate::seal::lend())).ok_or(R_UNSUPPORTED)?;
+        self.book.observe_row(instance, key, Some(&current));
+        Ok((bytes, current))
+    }
+
+    /// At saturation, observe published quota charges in coherent, bounded batches.
+    async fn refresh_quota(
+        &self,
+        rows: &ScopedStore,
+        instance: &Arc<str>,
+        max_live: usize,
+    ) -> Result<(), u32> {
+        use crate::persistence::scoped::Error;
+        use busbar_contract::persistence::Failure;
+        use busbar_plugin_abi::records::record_size;
+        use busbar_plugin_abi::store::{AddressRec, ReadDone, ReadHead, ValueRec};
+        use std::mem::size_of;
+
+        let published = self.book.published_at_bound(instance, max_live);
+        let mut remaining = published.as_slice();
+        let Some((first, _)) = remaining.first() else {
+            return Ok(());
+        };
+        let schema = WORK_SCHEMA.as_str();
+        // MIN-3 gives every Store at least 4 KiB of max_out. All WORK references in this
+        // scope have the same framed key length. Bound request and maximum legitimate reply.
+        let limits = self.store.limits();
+        let bytes = limits.scan_bytes.min(4096);
+        let key_len = rows
+            .address_key_len(schema, first)
+            .map_err(|_| R_UNSUPPORTED)?;
+        let addresses = bytes
+            .saturating_sub(record_size(size_of::<ReadHead>()).ok_or(R_UNSUPPORTED)?)
+            / record_size(size_of::<AddressRec>() + key_len).ok_or(R_UNSUPPORTED)?;
+        let values = bytes.saturating_sub(record_size(size_of::<ReadDone>()).ok_or(R_UNSUPPORTED)?)
+            / record_size(size_of::<ValueRec>() + busbar_contract::MAX_RECORD_BYTES)
+                .ok_or(R_UNSUPPORTED)?;
+        // One original row remains readable on a Store that supports it individually.
+        let mut window = limits.scan_items.min(addresses).min(values).max(1);
+        while !remaining.is_empty() {
+            let (batch, rest) = remaining.split_at(window.min(remaining.len()));
+            let keys: Vec<_> = batch
+                .iter()
+                .map(|(key, _)| (schema, key.as_slice()))
+                .collect();
+            let observations = match rows.read(&keys).await {
+                Ok(values) => values,
+                Err(Error::Backend(Failure::Refused | Failure::Overloaded)) if batch.len() > 1 => {
+                    window = batch.len() / 2;
+                    continue;
+                }
+                Err(_) => return Err(R_UNSUPPORTED),
+            };
+            // ScopedStore already checks clock authority and the exact number of returned
+            // values. Publish only after every observation in this window decodes.
+            let mut released = Vec::new();
+            for ((key, owner), value) in batch.iter().zip(observations) {
+                let current = match value {
+                    None => None,
+                    Some(raw) => {
+                        let row = Work::read(instance, *key, raw.expose(&crate::seal::lend()))
+                            .ok_or(R_UNSUPPORTED)?;
+                        if row.live || row.owner != *owner {
+                            continue;
+                        }
+                        Some(row)
+                    }
+                };
+                released.push((*key, current));
+            }
+            for (key, row) in released {
+                self.book.observe_row(instance, key, row.as_ref());
+            }
+            // Another opener may take any released slot before reserve_open.
+            // Account for later batches in this snapshot as well.
+            remaining = rest;
+        }
+        Ok(())
     }
 
     /// `work` is the verified subject's, and still retained (live, or settled within `retain_ms`).
@@ -219,9 +296,14 @@ impl DurableWork for StoreWork {
             let recovery = binder(subject, now_ms / 1000).map_err(|_| R_UNSUPPORTED)?;
             let (rows, instance) = self.rows(plane).await?;
             let bounds = self.bounds_of(&instance);
+            self.refresh_quota(&rows, &instance, bounds.max_live)
+                .await?;
+            let owner = self.store.work_domain();
             for gone in self.book.sweep(&instance, now_ms, bounds.retain_ms) {
-                // A swept row that is not deleted now is swept again by the next open.
-                let _ = rows.delete(WORK_SCHEMA.as_str(), &gone).await;
+                // Each delete has its own foreground reservation. When it returns or
+                // its waiter drops, maintenance can collect that exact attempt.
+                let cleanup = rows.clone().in_domain(&owner).map_err(|_| R_UNSUPPORTED)?;
+                let _ = cleanup.delete(WORK_SCHEMA.as_str(), &gone).await;
             }
             let mut key: Reference = [0; 16];
             busbar_contract::crypto::fill(&mut key).map_err(|_| R_UNSUPPORTED)?;
@@ -240,9 +322,10 @@ impl DurableWork for StoreWork {
                 recovery: Some(recovery),
             };
             let row = work.row().ok_or(R_INVALID)?;
-            let handle = self
+            let rows = rows.in_domain(&owner).map_err(|_| R_UNSUPPORTED)?;
+            let opening = self
                 .book
-                .reserve(work, bounds.max_live)
+                .reserve_open(work, bounds.max_live)
                 .ok_or(R_RATE_LIMITED)?;
             let put = rows
                 .put(
@@ -252,10 +335,10 @@ impl DurableWork for StoreWork {
                 )
                 .await;
             if matches!(put, Ok(Outcome::Applied)) {
+                opening.publish();
                 Ok(reference_text(&key).into())
             } else {
                 // Unconfirmed custody never authorises the paid create.
-                self.book.unreserve(handle);
                 Err(R_UNSUPPORTED)
             }
         })
@@ -270,7 +353,8 @@ impl DurableWork for StoreWork {
         Box::pin(async move {
             let subject = subject_of(principal).ok_or(R_DENIED)?;
             let (rows, instance) = self.rows(plane).await?;
-            let (_, work) = self.held(&rows, &instance, reference).await?;
+            let key = parse_reference(reference.as_bytes()).ok_or(R_NOT_FOUND)?;
+            let (_, work) = self.current_row(&rows, &instance, key).await?;
             self.visible(&work, &owner_of(Some(subject)))?;
             if !work.live {
                 return Ok((WORK_SETTLED, Box::default()));
@@ -293,55 +377,48 @@ impl DurableWork for StoreWork {
             let subject = subject_of(principal).ok_or(R_DENIED)?;
             let owner = owner_of(Some(subject));
             let (rows, instance) = self.rows(plane).await?;
-            let (handle, work) = self.held(&rows, &instance, reference).await?;
-            self.visible(&work, &owner)?;
-            let settled = match self.book.settle(
-                &instance,
-                handle,
-                Some(&owner),
-                // No unit outlives the request that opened it, and a plane's WORK is not unit-bound.
-                &|_| false,
-                Vec::new(),
-                (self.wall_ms)(),
-            ) {
-                Ok(settled) => settled,
-                // The book uses this refusal for both committed and in-flight settlements.
-                // Only a retained, durable terminal row confirms a duplicate.
-                Err(refusal::SETTLED) => {
-                    let key = work.reference;
-                    let row = rows
-                        .get(WORK_SCHEMA.as_str(), &key)
-                        .await
-                        .map_err(|_| R_UNSUPPORTED)?
-                        .ok_or(R_NOT_FOUND)?;
-                    let current = Work::read(&instance, key, row.expose(&crate::seal::lend()))
-                        .ok_or(R_UNSUPPORTED)?;
-                    self.visible(&current, &owner)?;
-                    return if current.live {
-                        Err(R_UNSUPPORTED)
-                    } else {
-                        Ok(())
-                    };
+            let key = parse_reference(reference.as_bytes()).ok_or(R_NOT_FOUND)?;
+            let rows = rows.for_work_settlement(key).map_err(|_| R_UNSUPPORTED)?;
+            let schema = WORK_SCHEMA.as_str();
+            let mut may_write = true;
+            loop {
+                let (expected, mut current) = self.current_row(&rows, &instance, key).await?;
+                self.visible(&current, &owner)?;
+                // Only the retained durable terminal row confirms a duplicate.
+                if !current.live {
+                    return Ok(());
                 }
-                Err(_) => return Err(R_NOT_FOUND),
-            };
-            let Some(row) = settled.row() else {
-                self.book.cancel_settle(handle);
-                return Err(R_INVALID);
-            };
-            let put = rows
-                .put(
-                    WORK_SCHEMA.as_str(),
-                    &settled.reference,
-                    busbar_contract::Secret::new(row.into_vec()),
-                )
-                .await;
-            if matches!(put, Ok(Outcome::Applied)) {
-                self.book.commit_settle(handle, settled);
-                Ok(())
-            } else {
-                self.book.cancel_settle(handle);
-                Err(R_UNSUPPORTED)
+                if !may_write || rows.work_pending().map_err(|_| R_UNSUPPORTED)? {
+                    return Err(R_UNSUPPORTED);
+                }
+                current.live = false;
+                current.record.clear();
+                current.recovery = None;
+                current.settled_ms = (self.wall_ms)();
+                let row = current.row().ok_or(R_INVALID)?;
+                let request = Request {
+                    op: rows.record_op().await.map_err(|_| R_UNSUPPORTED)?,
+                    predicates: vec![Predicate {
+                        schema: schema.into(),
+                        key: key.to_vec(),
+                        expected: Expected::Exact(expected),
+                    }],
+                    mutations: vec![Mutation::Put {
+                        schema: schema.into(),
+                        key: key.to_vec(),
+                        value: Secret::new(row.into_vec()),
+                    }],
+                };
+                match rows.conditional_native(&request).await {
+                    Ok(Outcome::Applied) => {
+                        self.book.observe_row(&instance, key, Some(&current));
+                        return Ok(());
+                    }
+                    // A peer changed the observed bytes. Only a durable terminal row
+                    // can now confirm success; never submit another write on this call.
+                    Ok(Outcome::ConditionConflict) => may_write = false,
+                    _ => return Err(R_UNSUPPORTED),
+                }
             }
         })
     }
@@ -379,6 +456,10 @@ impl DurableWork for StoreWork {
                 &instance,
                 &mut scan.pending,
                 RECOVERY_BATCH,
+                |terminal| {
+                    self.book
+                        .observe_row(&instance, terminal.reference, Some(terminal))
+                },
                 |reference| active.claim(&instance, reference),
                 |reference, binding, target| {
                     active.item(Arc::clone(&instance), reference, binding, target)
