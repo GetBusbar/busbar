@@ -1535,3 +1535,7 @@ mod deregister_tests;
 #[cfg(test)]
 #[path = "tests/switch_gate.rs"]
 mod switch_gate_tests;
+
+#[cfg(test)]
+#[path = "tests/switch_money_latch.rs"]
+mod switch_money_latch_tests;

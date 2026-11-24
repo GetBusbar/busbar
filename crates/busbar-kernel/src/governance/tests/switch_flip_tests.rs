@@ -606,6 +606,10 @@ async fn differential_the_cold_bill_equals_the_old_bill_for_every_cell_over_one_
             grant.charge().raw_era(),
         )
         .expect("settled");
+        // Delivered: its metered request (and class counts) on the lane, as the plane driver
+        // meters a 2xx.
+        gov.record_lane_counts_in_era(&key, lane, None, &units, at, grant.charge().raw_era())
+            .expect("metered");
     }
     drop(grants);
     let built = cold.take();
@@ -661,6 +665,49 @@ async fn differential_the_cold_bill_equals_the_old_bill_for_every_cell_over_one_
     assert!(
         batch.cells().all(|(cell_key, _)| cell_key.bucket == key.id),
         "the mix touched one bucket: nothing else billed"
+    );
+    drop(cells);
+    // METERING, PER IDENTITY (never summed by class): the old bill is the pending metering map the
+    // deleted metering flight wrote row by row; the cold bill is the batch's metering rows.
+    let mut old_meters: BTreeMap<
+        crate::governance::MeterIdentity,
+        (
+            Option<busbar_contract::records::MeteringPricingV1>,
+            u64,
+            BTreeMap<String, Count>,
+        ),
+    > = BTreeMap::new();
+    for shard in gov.pending_metering.shards.iter() {
+        for (identity, counts) in shard.lock().unwrap().iter() {
+            if !counts.is_zero() {
+                old_meters.insert(
+                    identity.clone(),
+                    (
+                        counts.pricing.clone(),
+                        counts.requests,
+                        counts.usage_units.clone(),
+                    ),
+                );
+            }
+        }
+    }
+    let cold_meters: BTreeMap<_, _> = batch
+        .meters()
+        .map(|(identity, delta)| {
+            (
+                identity.clone(),
+                (
+                    delta.pricing.clone(),
+                    delta.requests,
+                    delta.usage_units.clone(),
+                ),
+            )
+        })
+        .collect();
+    assert!(!old_meters.is_empty(), "the mix metered something");
+    assert_eq!(
+        cold_meters, old_meters,
+        "every metering row, per identity, is the old bill's"
     );
 }
 
