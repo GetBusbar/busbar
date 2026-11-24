@@ -46,7 +46,9 @@
 //! checked instead). S2 also leaves, each by a tested rule on registry data (`plugins.yaml`): the 1.5.5
 //! customer-contract metric label keys `contract_metric_labels:` (that key literal of that metric only, G09c).
 //! S2 does not read the config migrator's crate `MIGRATOR_HOME` (its input is 1.5.5 config, G08; KEEP),
-//! a retired `diagnostics!` row, or a `RETIRED_VALUES` table declaration (D9: a retired item keeps its name, G13).
+//! a retired `diagnostics!` row, or a `RETIRED_VALUES` table declaration (D9: a retired item keeps its name, G13),
+//! nor the segments of a `use` path into a third-party crate of the file's own `Cargo.toml` (that crate's API,
+//! which core cannot rename; an `as` alias is core's name and is read, G15).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -575,6 +577,8 @@ fn unquoted(literal: &str) -> Option<&str> {
 struct S2Masks<'v> {
     /// The registry's `contract_metric_labels:` as `(metric, label key)` (G09c).
     labels: &'v BTreeSet<(String, String)>,
+    /// The third-party crates the file's own crate depends on, as code names them (G15).
+    external: &'v BTreeSet<String>,
     masks: Vec<Mask>,
 }
 
@@ -621,6 +625,45 @@ impl S2Masks<'_> {
             }
         }
     }
+
+    /// G15: a `use` tree whose first segment is a third-party crate the file's crate depends on names that
+    /// crate's API (`windows_sys::Win32::System::Diagnostics::ToolHelp`), which core cannot rename: its
+    /// segments are not read. An `as` alias is core's own name and is still read; so is every other path.
+    fn external_use(&mut self, tree: &syn::UseTree) {
+        let first = match tree {
+            syn::UseTree::Path(path) => &path.ident,
+            syn::UseTree::Name(name) => &name.ident,
+            syn::UseTree::Rename(rename) => &rename.ident,
+            syn::UseTree::Group(group) => {
+                for inner in &group.items {
+                    self.external_use(inner);
+                }
+                return;
+            }
+            syn::UseTree::Glob(_) => return,
+        };
+        if self.external.contains(&first.to_string()) {
+            self.mask_use(tree);
+        }
+    }
+
+    fn mask_use(&mut self, tree: &syn::UseTree) {
+        match tree {
+            syn::UseTree::Path(path) => {
+                self.masks.extend(mask_of(path.ident.span()));
+                self.mask_use(&path.tree);
+            }
+            syn::UseTree::Name(name) => self.masks.extend(mask_of(name.ident.span())),
+            // The imported name is the crate's; the alias after `as` is core's and is read.
+            syn::UseTree::Rename(rename) => self.masks.extend(mask_of(rename.ident.span())),
+            syn::UseTree::Group(group) => {
+                for inner in &group.items {
+                    self.mask_use(inner);
+                }
+            }
+            syn::UseTree::Glob(_) => {}
+        }
+    }
 }
 
 impl<'ast> Visit<'ast> for S2Masks<'_> {
@@ -640,12 +683,19 @@ impl<'ast> Visit<'ast> for S2Masks<'_> {
         self.contract_labels(node);
         visit::visit_macro(self, node);
     }
+
+    fn visit_item_use(&mut self, node: &'ast syn::ItemUse) {
+        self.external_use(&node.tree);
+        visit::visit_item_use(self, node);
+    }
 }
 
-/// The token spans S2 does not read in `file`, from the registry data in `vocab`.
-fn s2_masks(file: &syn::File, vocab: &Vocab) -> Vec<Mask> {
+/// The token spans S2 does not read in `file`, from the registry data in `vocab` and the third-party crates
+/// `external` of the file's own crate.
+fn s2_masks(file: &syn::File, vocab: &Vocab, external: &BTreeSet<String>) -> Vec<Mask> {
     let mut scan = S2Masks {
         labels: &vocab.contract_labels,
+        external,
         masks: Vec::new(),
     };
     scan.visit_file(file);
@@ -1309,12 +1359,25 @@ fn emit(findings: &mut Vec<String>, rel: &str, hits: Vec<(usize, String)>, rule:
 }
 
 /// Every rule S1-S6 over one core source file (`rel` from the repository root); `roots` are the names of the
-/// repository's top-level directories (S3: a table of them is paths, not words).
+/// repository's top-level directories (S3: a table of them is paths, not words). The file's crate is taken
+/// to depend on no third-party crate (see [`core_file_findings_in`]).
 pub(crate) fn core_file_findings(
     rel: &str,
     text: &str,
     vocab: &Vocab,
     roots: &BTreeSet<String>,
+) -> Vec<String> {
+    core_file_findings_in(rel, text, vocab, roots, &BTreeSet::new())
+}
+
+/// [`core_file_findings`] for a file whose crate depends on the third-party crates `external` (as code names
+/// them, [`external_crates`]): S2 does not read a `use` path into one of them (G15).
+pub(crate) fn core_file_findings_in(
+    rel: &str,
+    text: &str,
+    vocab: &Vocab,
+    roots: &BTreeSet<String>,
+    external: &BTreeSet<String>,
 ) -> Vec<String> {
     let mut findings = Vec::new();
     let parsed = syn::parse_file(text);
@@ -1360,7 +1423,9 @@ pub(crate) fn core_file_findings(
         // S2 migrator scope: the crate whose input is 1.5.5 config (G08).
         _ if rel.starts_with(MIGRATOR_HOME) => {}
         _ => {
-            let masks = file.map(|f| s2_masks(f, vocab)).unwrap_or_default();
+            let masks = file
+                .map(|f| s2_masks(f, vocab, external))
+                .unwrap_or_default();
             let concept: Vec<(usize, String)> =
                 concept_hits(text, file, list, &vocab.compounds, &masks)
                     .into_iter()
@@ -1463,16 +1528,88 @@ pub(crate) fn scan_core(root: &Path, vocab: &Vocab) -> Outcome {
         test_modules.extend(scan_source(&file, &text).test_modules);
         texts.push((file, text));
     }
+    // G15: the third-party crates of each file's own crate, by its manifest (read once per manifest).
+    let workspace = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+    let mut externals: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
     for (file, text) in texts {
         let relative = rel(root, &file);
         if test_file(Path::new(&relative)) || test_modules.iter().any(|m| m.covers(&file)) {
             continue;
         }
-        findings.extend(core_file_findings(&relative, &text, vocab, &roots));
+        let manifest = file
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| dir.starts_with(root))
+            .map(|dir| dir.join("Cargo.toml"))
+            .find(|manifest| manifest.is_file());
+        let external = match manifest {
+            Some(manifest) => {
+                if !externals.contains_key(&manifest) {
+                    let body = std::fs::read_to_string(&manifest)
+                        .map_err(|error| format!("{}: {error}", rel(root, &manifest)))?;
+                    externals.insert(manifest.clone(), external_crates(&body, &workspace));
+                }
+                externals.get(&manifest).cloned().unwrap_or_default()
+            }
+            None => BTreeSet::new(),
+        };
+        findings.extend(core_file_findings_in(
+            &relative, &text, vocab, &roots, &external,
+        ));
     }
     findings.extend(foreign_kinds(root)?);
     findings.extend(issuer_blind(root, vocab)?);
     Ok(findings)
+}
+
+/// G15: the third-party crates a crate manifest depends on, as code names them (`windows-sys` is
+/// `windows_sys`), from every dependency table (`[dependencies]`, `[build-dependencies]`,
+/// `[dev-dependencies]` and each `[target.'cfg(..)'.*]`). A dependency with a `path`, here or through
+/// `workspace = true` in the workspace manifest `workspace`, is a crate of this repository (core) and never
+/// one of them. An unreadable manifest names none.
+pub(crate) fn external_crates(manifest: &str, workspace: &str) -> BTreeSet<String> {
+    let local_in_workspace: BTreeSet<String> = toml_edit::ImDocument::parse(workspace)
+        .ok()
+        .and_then(|doc| {
+            doc.get("workspace")
+                .and_then(|w| w.get("dependencies"))
+                .and_then(toml_edit::Item::as_table_like)
+                .map(|deps| {
+                    deps.iter()
+                        .filter(|(_, spec)| spec.get("path").is_some())
+                        .map(|(name, _)| name.to_string())
+                        .collect()
+                })
+        })
+        .unwrap_or_default();
+    let Ok(doc) = toml_edit::ImDocument::parse(manifest) else {
+        return BTreeSet::new();
+    };
+    let mut out = BTreeSet::new();
+    let mut group = |group: &toml_edit::Item| {
+        for kind in ["dependencies", "build-dependencies", "dev-dependencies"] {
+            let Some(deps) = group.get(kind).and_then(toml_edit::Item::as_table_like) else {
+                continue;
+            };
+            for (name, spec) in deps.iter() {
+                let inherited = spec
+                    .get("workspace")
+                    .and_then(toml_edit::Item::as_bool)
+                    .unwrap_or(false);
+                if spec.get("path").is_some() || (inherited && local_in_workspace.contains(name)) {
+                    continue;
+                }
+                out.insert(name.replace('-', "_"));
+            }
+        }
+    };
+    group(doc.as_item());
+    if let Some(targets) = doc.get("target").and_then(toml_edit::Item::as_table_like) {
+        for (_, target) in targets.iter() {
+            group(target);
+        }
+    }
+    out
 }
 
 /// S5: the plugin interface speaks exactly core's seven kinds: every production module under
