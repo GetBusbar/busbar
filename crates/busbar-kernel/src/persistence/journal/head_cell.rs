@@ -27,9 +27,9 @@ use test_atomics::{fence, AtomicBool, AtomicU64, Ordering};
 /// Test builds: loom's atomics under the loom feature, std's otherwise.
 #[cfg(test)]
 mod test_atomics {
-    #[cfg(feature = "loom-model")]
+    #[cfg(feature = "loom")]
     pub(super) use loom::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
-    #[cfg(not(feature = "loom-model"))]
+    #[cfg(not(feature = "loom"))]
     pub(super) use std::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
 }
 
@@ -125,7 +125,7 @@ impl HeadCell {
             let before = self.version.load(Ordering::Acquire);
             if before % 2 == 1 {
                 std::hint::spin_loop();
-                #[cfg(all(test, feature = "loom-model"))]
+                #[cfg(all(test, feature = "loom"))]
                 loom::thread::yield_now();
                 continue;
             }
@@ -142,7 +142,7 @@ impl HeadCell {
             if self.version.load(Ordering::Relaxed) == before {
                 return (before, head);
             }
-            #[cfg(all(test, feature = "loom-model"))]
+            #[cfg(all(test, feature = "loom"))]
             loom::thread::yield_now();
         }
     }
