@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! PATH_PROVEN acceptance. A session's own reachability proof is the session's word; core takes it only for an
-//! address core itself received a datagram from, on the session's own port, since the path was made. A path
-//! that only a PATH_TARGET named (never heard), a path whose last datagram predates the path (stale), or a
-//! record dated after `now` is refused: neither a session nor a spoofer can make core treat a far address that
-//! never sent to this port as proven.
+//! PATH_PROVEN acceptance. A session's own reachability proof is the session's word; core cannot read it, so it
+//! takes it only where what core itself saw is consistent with return routability: core SENT a datagram to the
+//! path's address, and afterwards RECEIVED one from that address on the session's own port, since the path was
+//! made. Hearing alone is never enough (a spoofed source is heard too): a path core never sent to, a path heard
+//! only before (or at the instant of) core's first send to it, a path whose last datagram predates the path, or
+//! a record dated after `now` is refused.
 
 use std::time::Instant;
 
 use super::{Path, PathRefusal};
 
-/// Judge a PATH_PROVEN for `path` at `now`: Ok only when core heard from `path.addr` at or after
-/// `path.made_at` and not after `now`; anything else is [`PathRefusal::Rejected`].
+/// Judge a PATH_PROVEN for `path` at `now`: Ok only when core first sent to `path.addr` at or after
+/// `path.made_at`, then heard from it strictly after that first send, and not after `now`; anything else is
+/// [`PathRefusal::Rejected`].
 pub fn accept_proven(path: &Path, now: Instant) -> Result<(), PathRefusal> {
-    match path.last_heard {
-        Some(heard) if heard >= path.made_at && heard <= now => Ok(()),
+    match (path.first_sent, path.last_heard) {
+        (Some(sent), Some(heard)) if sent >= path.made_at && heard > sent && heard <= now => Ok(()),
         _ => Err(PathRefusal::Rejected),
     }
 }
