@@ -725,7 +725,7 @@ impl UsageFold {
 
 const SHARDS: usize = 16;
 
-struct Shard {
+pub(super) struct Shard {
     units: foldhash::HashMap<UnitKey, Open>,
     measurement_requests: foldhash::HashMap<UnitKey, Arc<()>>,
     /// The count of open units over all shards, kept current by this shard's insert and remove.
@@ -920,7 +920,8 @@ impl PlaneMoney {
         )
     }
 
-    fn shard(&self, key: UnitKey) -> std::sync::MutexGuard<'_, Shard> {
+    // The request-admission tests (plane_driver::tests) hold a unit's shard to stage its open state.
+    pub(super) fn shard(&self, key: UnitKey) -> std::sync::MutexGuard<'_, Shard> {
         locked(&self.units[(key.get() % SHARDS as u64) as usize])
     }
 
