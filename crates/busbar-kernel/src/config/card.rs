@@ -25,12 +25,12 @@ pub struct RateCardFields {
     /// key sets them: only a signed rate-history amendment of a measurement lane does, and the
     /// stored rate card keeps what it set. Absent, measurement counts stay recorded and unpriced.
     pub plugin_rate_cards: super::PluginRateCards,
-    /// The member classes each sum this card prices was expanded to when the card entered the rate
+    /// The member classes each sum this rate card prices was expanded to when the rate card entered the rate
     /// history ([`RateCardFields::with_sums_recorded`]): a fact of that history entry, so past
     /// usage is re-priced by the members it was priced by, never by the sums a later plane image
     /// installs under the same name (correcting a price is an explicit dated amendment, never a
-    /// side effect of an image change). `None`: nothing is recorded (a configuration's card as
-    /// read, or a card that prices no sum): [`RateCardFields::rates`] expands it through the
+    /// side effect of an image change). `None`: nothing is recorded (a configuration's rate card as
+    /// read, or a rate card that prices no sum): [`RateCardFields::rates`] expands it through the
     /// installed sums, and the history ([`RateCardFields::recorded_rates`]) prices it as
     /// written. The operator's readback of the configuration never shows this: the configured
     /// entries keep the sum key as written.
@@ -93,7 +93,7 @@ struct StoredRateCard {
     planes: BTreeMap<String, PlaneRateCardFields>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     plugin_rate_cards: super::PluginRateCards,
-    /// [`RateCardFields::sums`]. Absent from a card that records none, so such a card's bytes (and
+    /// [`RateCardFields::sums`]. Absent from a rate card that records none, so such a rate card's bytes (and
     /// its entry's digest) are what they were before sums were recorded. A stored entry written
     /// before this field existed needs no conversion: no released version wrote one (1.6.0, which
     /// introduced rate-card sums, is unreleased, and a pre-release store is unsupported).
@@ -175,11 +175,11 @@ impl RateCardFields {
         }
     }
 
-    /// This card as it enters the rate history: every sum it prices recorded with the member
+    /// This rate card as it enters the rate history: every sum it prices recorded with the member
     /// classes the installed sums expand it to NOW
     /// ([`crate::config::RateEntryCfg::sum_members_on`]), so [`RateCardFields::recorded_rates`]
-    /// prices the entry by those members forever after. A card that already records its sums
-    /// (one read back from the history, which an amendment edits) keeps what it recorded. A card that prices no sum records nothing and is returned unchanged.
+    /// prices the entry by those members forever after. A rate card that already records its sums
+    /// (one read back from the history, which an amendment edits) keeps what it recorded. A rate card that prices no sum records nothing and is returned unchanged.
     #[must_use]
     pub fn with_sums_recorded(&self) -> Self {
         if self.sums.is_some() {
@@ -293,19 +293,19 @@ impl RateCardFields {
         sha256(&self.to_bytes())
     }
 
-    /// The rates of this card as a CONFIGURATION states them: a sum the card records
-    /// ([`RateCardFields::sums`]) prices its recorded members; an unrecorded card expands each sum
+    /// The rates of this rate card as a CONFIGURATION states them: a sum the rate card records
+    /// ([`RateCardFields::sums`]) prices its recorded members; an unrecorded rate card expands each sum
     /// through the sums installed now ([`crate::config::RateEntryCfg::class_rates_on`]).
     #[must_use]
     pub fn rates(&self) -> RateCardRates {
         self.rates_with(true)
     }
 
-    /// The rates of this card as a RATE HISTORY ENTRY priced them: each sum by the member classes
+    /// The rates of this rate card as a RATE HISTORY ENTRY priced them: each sum by the member classes
     /// the entry recorded when it was applied, every other unit as written. The installed sums
     /// are never read, so a plane image that later declares a sum (under a name the entry priced,
     /// with other members, or none) re-prices no past usage: changing a past price is an explicit
-    /// dated amendment. Every card enters the history through
+    /// dated amendment. Every rate card enters the history through
     /// [`RateCardFields::with_sums_recorded`].
     #[must_use]
     pub fn recorded_rates(&self) -> RateCardRates {
