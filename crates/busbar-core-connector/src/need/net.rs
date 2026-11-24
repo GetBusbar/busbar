@@ -171,6 +171,24 @@ fn io_err(e: &io::Error) -> NeedErr {
     }
 }
 
+/// `io_err` of a handshake's error, writing the BUSBAR-5047 line and audit record first when the cause
+/// is a verification refusal (the rustls error the connector wraps); I/O errors write nothing.
+fn audit_verification(dest: &str, error: &io::Error) -> NeedErr {
+    if let Some(inner) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+    {
+        if crate::egress_audit::is_verification(inner) {
+            crate::egress_audit::tls_failed(
+                dest,
+                &crate::cold::tls::handshake_refusal(inner),
+                &mut None,
+            );
+        }
+    }
+    io_err(error)
+}
+
 /// One connect, begun and settled on the reactor.
 async fn connect_one(
     instance: u64,
@@ -275,11 +293,12 @@ pub(super) async fn handshake(
     net: Net,
     config: Arc<rustls::ClientConfig>,
     name: ServerName<'static>,
+    dest: &str,
 ) -> Result<Dialled<Stream>, NeedErr> {
     let tls = TlsConnector::from(config)
         .connect(name, net)
         .await
-        .map_err(|error| io_err(&error))?;
+        .map_err(|error| audit_verification(dest, &error))?;
     let (_, conn) = tls.get_ref();
     let alpn: Box<str> = conn
         .alpn_protocol()
@@ -486,7 +505,7 @@ impl ConnectorIo {
         let instance = net.instance;
         let result = async {
             let config = self.configs().get(&host, plan, offered)?;
-            handshake(net, config, name).await
+            handshake(net, config, name, &host).await
         };
         let result = timeout_on(self.runtime(), timeout, result)
             .await

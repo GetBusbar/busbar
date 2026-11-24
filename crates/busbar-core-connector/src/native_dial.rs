@@ -1357,9 +1357,12 @@ impl NativeConnection {
             .and_then(|sealed| sealed.key_pin.as_deref())
         {
             if self.peer_key_pin.as_deref() != Some(pin) {
+                // One BUSBAR-5047 line and audit record, in ADDITION to the not-trusted class the failure carries.
+                const WHY: &str = "the far end's key does not match the destination's pinned key";
+                crate::egress_audit::tls_failed(self.located.authority.as_str(), WHY, &mut None);
                 return Err(NativeFailure::untrusted(
                     busbar_contract::conn::Untrusted::PinMismatch,
-                    "the far end's key does not match the destination's pinned key",
+                    WHY,
                 ));
             }
         }
@@ -1534,9 +1537,18 @@ impl NativeConnection {
                 // served as the leaf (the operator docs, "A self-signed upstream"), as every dialled handshake does.
                 // A far end that is not the destination configured (a certificate that does not name the host, a
                 // key off its pin) is refused as not trusted.
-                let state = tls
-                    .process_new_packets()
-                    .map_err(|error| crate::cold::tls::handshake_failed(&error))?;
+                // Only a verification refusal is audited (BUSBAR-5047); never a read or end-of-stream I/O error.
+                let authority = self.located.authority.as_str();
+                let state = tls.process_new_packets().map_err(|error| {
+                    if crate::egress_audit::is_verification(&error) {
+                        crate::egress_audit::tls_failed(
+                            authority,
+                            &crate::cold::tls::handshake_refusal(&error),
+                            &mut None,
+                        );
+                    }
+                    crate::cold::tls::handshake_failed(&error)
+                })?;
                 let ready = state.plaintext_bytes_to_read();
                 if ready > 0 {
                     // Read straight into the zeroed room the buffer lends: no scratch zeroes per read.
