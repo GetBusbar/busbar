@@ -645,8 +645,9 @@ fn record_gated(app: &App, source: Option<ClientSource>, row: &LoginAudit) {
 }
 
 /// THE LOGIN AUDIT GATE, for a hosted-login row: the first row of its action about one subject
-/// in a minute is written, within the node's login audit budget; every other is counted, and the
-/// count is written as one `auth.login_throttled.suppressed` summary row. The subject of a failure
+/// in a minute is written (a failure row within the node's login audit budget for rejections; a
+/// success row is never budgeted); every other is counted, and the count is written as one
+/// `auth.login_throttled.suppressed` summary row once the minute has passed. The subject of a failure
 /// is the method, the reason and the sender's source; of a success, the method and the signed-in
 /// subject.
 fn gate_admits(

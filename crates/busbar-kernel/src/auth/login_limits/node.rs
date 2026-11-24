@@ -393,8 +393,18 @@ impl AdminTable {
     }
 }
 
-/// The global per-node budget of audit records per minute, per gate.
+/// The global per-node budget of audit REJECTION records per minute, per gate: failed sign-ins,
+/// throttles, alarms, refusals. A success record (`auth.login_succeeded`) is never budgeted (see
+/// [`budgeted`]).
 const AUDIT_BUDGET_PER_MINUTE: u32 = 60;
+
+/// Whether a record of `action` spends the per-minute budget. A success is not: it already passed
+/// every limiter (the node's begin and callback ceilings, the per-source and per-account budgets),
+/// which bound how many there can be, and each is a real sign-in the operator must be able to see.
+/// Were successes budgeted at all (with rejections or on their own), a flood could hide one.
+fn budgeted(action: &str) -> bool {
+    action != "auth.login_succeeded"
+}
 
 /// The longest subject a latch owns; a longer one is counted on its action's subject-less latch.
 const MAX_SUBJECT: usize = 256;
@@ -498,7 +508,8 @@ impl AuditGate {
                 decision.bucketed = true;
             }
         }
-        let spent = self.spent >= AUDIT_BUDGET_PER_MINUTE;
+        let spends = budgeted(action);
+        let spent = spends && self.spent >= AUDIT_BUDGET_PER_MINUTE;
         match self
             .latches
             .get_mut(action)
@@ -517,7 +528,9 @@ impl AuditGate {
                     secs,
                     owed: 0,
                 };
-                self.spent += 1;
+                if spends {
+                    self.spent += 1;
+                }
                 decision.record = true;
             }
             None if spent => {
@@ -550,7 +563,9 @@ impl AuditGate {
                         owed: 0,
                     },
                 );
-                self.spent += 1;
+                if spends {
+                    self.spent += 1;
+                }
                 decision.record = true;
             }
         }

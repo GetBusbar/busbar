@@ -2196,8 +2196,10 @@ once one source has spent that many of either kind in a minute, the next of eith
 answered 429 with `Retry-After` before the plugin is called. Each redirect callback (the return
 from the identity provider, a replayed or mismatched one included) spends that budget too, and
 hosted sign-in audit rows go through the login audit gate: a minute holds one failure row per
-method, reason and source (one success row per method and subject), the rest counted in an
-`auth.login_throttled.suppressed` row.
+method, reason and source (one success row per method and subject), and one node writes at most
+60 failure and throttle rows a minute; success rows are never held back by that budget. The rest
+are counted in one `auth.login_throttled.suppressed` row, written once the minute has passed,
+whether or not another sign-in follows.
 On top of that, one node starts at most 20 x `per_source.max_submissions_per_minute` (600 by
 default) redirect sign-ins a minute, whatever their sources and even with `per_source.enabled:
 false`; the next start is answered 429 the same way. Redirect callbacks have a node ceiling of
