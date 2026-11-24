@@ -34,6 +34,14 @@ pub const COMMIT_RECORD_HEADROOM: usize = 512;
 /// RESULT.
 pub const COMMIT_FIXED_HEADROOM: usize = 64 * 1024;
 
+/// M16 (designer 1A CHANGE 2): the smallest request bound a store may declare. Below it the journal is refused when
+/// it opens, at boot, by name ([`RuntimeError::CommitBoundTooSmall`]), instead of refusing every record for ever:
+/// [`COMMIT_FIXED_HEADROOM`] plus room, at any core sizing, for one record of the largest money tail core writes
+/// (`governance::batch::tail::MAX_TAIL_BYTES`, 64 KiB) with its header and encoding headroom. The clamp spends at
+/// most half the room above the fixed headroom on record headroom, so 256 KiB leaves at least 96 KiB of value
+/// bytes for one group. Every store plugin this release ships declares 16 MiB.
+pub const MIN_COMMIT_BOUND: usize = 256 * 1024;
+
 /// M16: `limits` sized under the store's declared request bound (`PersistenceBackend::max_commit_bytes`), so a
 /// group of `scan_items` records of `scan_bytes` value bytes, with their encoding headroom and the fixed parts of
 /// a candidate, fits what the store accepts and is never refused `Overloaded` for its size. `scan_items` is
@@ -75,6 +83,12 @@ pub enum RuntimeError {
     /// The rows asked for were cut below this Ephemeral journal's replay base (SEALING-FIX §3.9):
     /// unavailable, never corrupt. A same-holder re-take of a cut journal is refused with it.
     Truncated,
+    /// M16: the store declares a request bound below [`MIN_COMMIT_BOUND`]: no record could be
+    /// committed under it, so the journal is not opened (a boot refusal, never a permanent stall).
+    CommitBoundTooSmall {
+        declared: usize,
+        minimum: usize,
+    },
 }
 impl From<Error> for RuntimeError {
     fn from(error: Error) -> Self {
