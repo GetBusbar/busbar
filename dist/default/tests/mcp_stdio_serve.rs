@@ -572,7 +572,8 @@ fn an_ungranted_tool_is_refused_per_call_on_the_line() {
         ),
         r#"  ws:
     url: "https://127.0.0.1:9/rpc"
-    pin: { mechanism: cert_spki, key: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" }
+    tls: { pin_spki: ["sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="] }
+    pin: { mechanism: cert_spki }
     tools_allow:
       read: { schema_hash: "sha256:0000" }
 "#,
