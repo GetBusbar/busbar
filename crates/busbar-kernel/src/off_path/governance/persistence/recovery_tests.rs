@@ -3429,6 +3429,59 @@ async fn a_selection_answered_applied_but_not_held_fails_its_keep() {
     }
 }
 
+/// WHO: the settlement flusher keeping operation after operation with no origin through Intent,
+/// Applied and Settled on one long-lived sink.
+/// DOES: (XRAY2-6 review, designer 1) the store round trips (reads, scans and commits) of one
+/// operation's three keeps are EQUAL for the 1st, the 100th and the 1,000th operation: the
+/// one-read-back verification never calls `keep_verified`, and no later keep re-walks the history
+/// that left behind.
+/// WHY: a verification whose cost grows with the history kept before it is refused.
+#[tokio::test]
+async fn keep_store_trips_do_not_grow_with_the_operations_kept_before() {
+    let backend = Arc::new(Backend::default());
+    let recovery = sink(Arc::new(attach_wide(backend.clone(), 1).await), 7).await;
+    let reads = Arc::new(AtomicU64::new(0));
+    let (count, owner) = (reads.clone(), Arc::downgrade(&backend));
+    *backend.after_read.lock().unwrap() = Some(Arc::new(move |_: &Backend, _: &Read| {
+        count.fetch_add(1, Ordering::SeqCst);
+    }));
+    let scans = reads.clone();
+    *backend.scan_hook.lock().unwrap() = Some(Arc::new(move |request: Arc<Scan>| {
+        scans.fetch_add(1, Ordering::SeqCst);
+        let backend = owner.upgrade().expect("the backend outlives its hook");
+        Box::pin(async move { Ok(backend.scan_rows(&request)) })
+    }));
+    let mut measured = Vec::new();
+    for n in 1..=1000u16 {
+        let mut event = intent();
+        event.operation_id[..2].copy_from_slice(&n.to_be_bytes());
+        let trips = reads.load(Ordering::SeqCst) + backend.state.lock().unwrap().sent.len() as u64;
+        for state in [
+            RecoveryState::Intent,
+            RecoveryState::Applied,
+            RecoveryState::Settled,
+        ] {
+            if state != RecoveryState::Intent {
+                event = transition(&event, state);
+            }
+            recovery.persist(&event).await.unwrap();
+        }
+        recovery.release(event.operation_id);
+        if [1, 100, 1000].contains(&n) {
+            let now =
+                reads.load(Ordering::SeqCst) + backend.state.lock().unwrap().sent.len() as u64;
+            measured.push((n, now - trips));
+        }
+    }
+    backend.after_read.lock().unwrap().take();
+    backend.scan_hook.lock().unwrap().take();
+    assert!(
+        measured.iter().all(|(_, trips)| *trips == measured[0].1),
+        "store round trips of one operation's three keeps grew with the operations kept before \
+         it (operation, trips): {measured:?}"
+    );
+}
+
 /// WHO: recovery code holding this node's journal owner.
 /// DOES: (SHUTDOWN-HANG F1, R15) the read-only foreign view refuses this node; another node's
 /// journal is proved through it, and that proof's predicates hold until the other node appends.
