@@ -1882,6 +1882,20 @@ impl NativeConnection {
         Ok(())
     }
 
+    /// What a stream's leave queued (its reset, its end's credit) goes to the socket now: one non-blocking
+    /// write attempt with no waker, as at the close. On a shared connection the exchange that leaves may be
+    /// the last one driving it: no drive follows, and bytes left queued would never reach the far end. The
+    /// queue is held back as `write_ready` holds it (a connect under way, a head whose sealed values are
+    /// not all covered); a failure is left to the next drive, which reads it.
+    pub(crate) fn write_queued(&mut self) {
+        if self.cause.is_some() || self.socket_connecting() || self.drain_target().is_err() {
+            return;
+        }
+        if !self.head_open() {
+            let _ = self.write_now();
+        }
+    }
+
     /// One non-blocking write attempt with no waker (the close path).
     fn write_now(&mut self) -> io::Result<()> {
         if self.out.is_empty() {

@@ -651,7 +651,6 @@ fn supervise(
             {
                 // A head came through the lanes, and they stay made while it is in flight.
                 let Some(registrations) = lanes.registrations().cloned() else {
-                    tracing::warn!(listener = %native.slot, "DIAG-B8 Invalid: a ready head found no lane registrations");
                     failure.get_or_insert(InputError::Invalid);
                     input_open = false;
                     stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
@@ -772,10 +771,17 @@ fn supervise(
                 // Queued stream items are taken before the session's end: a clean end of the peer's
                 // writes leaves what it sent in the lane, and that is read and published, not dropped.
                 input = lanes.next_input(), if input_open && adopted.as_ref().is_none_or(|side| side.held.is_none()) => {
-                    let Some(input) = input else { input_open = false; continue };
+                    let Some(input) = input else {
+                        input_open = false;
+                        // The lane of an adopted session that ended is read to its end (the driver's
+                        // arm): the caller's side is over now, so its plane session is told the caller
+                        // is gone, unless the caller's close was among what it handed up.
+                        if driver_done {
+                            adopted = None;
+                        }
+                        continue;
+                    };
                     if let Some(side) = adopted.as_mut() {
-                        let (kind, stream) = diag_inbound(&input);
-                        tracing::warn!(listener = %native.slot, kind, stream, ending = side.ending, "DIAG-B8c an adopted session handed up a caller event");
                         // After the hand-over: a message of the caller, its close, or its loss. A
                         // session cut at its limit takes nothing more of the caller.
                         if !side.ending {
@@ -802,14 +808,12 @@ fn supervise(
                         stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
                         continue;
                     };
-                    let (diag_kind, diag_stream) = diag_inbound(&input);
                     match ingress.accept(input, Some(arrival)) {
                         Ok(Some(ready)) => {
                             let stream = ready.request.binding().stream();
                             if let Some(entry) = waiting.iter_mut().find(|entry| entry.stream == stream) {
                                 entry.ready = Some(ready);
                             } else {
-                                tracing::warn!(listener = %native.slot, stream, "DIAG-B8 Invalid: an accepted input's stream has no waiting entry");
                                 failure.get_or_insert(InputError::Invalid);
                                 input_open = false;
                                 stop_connection(&ingress, &mut waiting, &mut close, CR_NORMAL);
@@ -817,7 +821,6 @@ fn supervise(
                         },
                         Ok(None) => {},
                         Err(error) => {
-                            tracing::warn!(listener = %native.slot, kind = diag_kind, stream = diag_stream, error = %error, slots = ingress.slots.len(), "DIAG-B8c an input before any hand-over was refused: the connection is stopped and every request cancelled");
                             let reason = closed_for(&error);
                             failure.get_or_insert(error);
                             input_open = false;
@@ -825,7 +828,6 @@ fn supervise(
                         },
                     }
                     if let Some(stream) = reset {
-                        tracing::warn!(listener = %native.slot, kind = diag_kind, stream, "DIAG-B8c a reset or stall before any hand-over cancels its request");
                         if let Some(index) = waiting.iter().position(|entry| entry.stream == stream) {
                             waiting.remove(index);
                             if let Some(owner) = ingress.slots.iter().find(|slot| slot.stream == stream).map(|slot| slot.owner.clone()) {
@@ -849,7 +851,6 @@ fn supervise(
                     // §12.27 step 3: the HTTP transport answered UPGRADE to a committed upgrade's 101.
                     // The connection, its counters, its progress reader and the upgraded answer go to
                     // the upgrade transport; this supervisor goes on with them.
-                    tracing::warn!(listener = %native.slot, session = session_ended(&outcome), slots = ingress.slots.len(), adopted = adopted.is_some(), input_open, "DIAG-B8c the connection's driver ended");
                     let outcome = match outcome {
                         session::Outcome::Upgraded(upgrade) => {
                             let owners: Vec<Arc<StreamOwner>> =
@@ -882,7 +883,6 @@ fn supervise(
                                         limit: next.limit,
                                         ending: false,
                                     });
-                                    tracing::warn!(listener = %native.slot, slots = ingress.slots.len(), input_open, "DIAG-B8c the connection was adopted by the upgrade transport");
                                     // No further request arrives on an adopted connection.
                                     waiting.clear();
                                     continue;
@@ -892,7 +892,6 @@ fn supervise(
                                 // The committed request's unit is told first that its hand-over
                                 // failed, so its one line says so and not that its caller went.
                                 Err(super::handover::NotAdopted { error, committed }) => {
-                                    tracing::warn!(listener = %native.slot, error = %error, committed = committed.is_some(), "DIAG-B8c the upgrade was not adopted");
                                     let handle = committed.and_then(|committed| {
                                         ingress
                                             .slots
@@ -916,20 +915,41 @@ fn supervise(
                         outcome => Some(outcome),
                     };
                     ended = outcome.as_ref().map_or("the upgrade was not adopted", session_ended);
-                    // The caller's side of an adopted session is over with its connection.
-                    adopted = None;
                     driver_done = true;
-                    input_open = false;
-                    lanes.close_inputs();
                     waiting.clear();
-                    for slot in &ingress.slots {
-                        ingress.connection.cancel(&slot.owner);
-                        // A committed upgrade whose connection ended before its hand-over is let go:
-                        // its plane session is told the caller is gone.
-                        super::handover::forget(&slot.owner);
+                    // THE END OF AN ADOPTED SESSION is the end of its caller's side, not of its
+                    // request. What the session handed up before it ended (the caller's last
+                    // messages, its close, its loss) is still the caller's, in order: while this
+                    // supervisor reads the caller, the lane is read to its end (the input arm) and
+                    // each event goes to the plane session as before. The upgraded request ends with
+                    // its plane session's answer (the answer arm), so a plane told the caller closed
+                    // writes its terminator (UP_END) to its far end on a live request. The session's
+                    // ceiling has no caller left to cut. A session the engine cut at its limit has
+                    // its request cancelled now, as before: it settles once, as a cut answer.
+                    let cut = match adopted.take() {
+                        Some(mut side) if input_open && !side.ending => {
+                            side.until = None;
+                            adopted = Some(side);
+                            false
+                        }
+                        // Nothing more of the caller is read (its lane ended, or core ended the
+                        // connection, which cancelled its request then): the plane session is told
+                        // the caller is gone as the side is let go here.
+                        Some(side) => side.ending,
+                        // The HTTP session's end: the caller of each of its requests is gone.
+                        None => true,
+                    };
+                    if cut {
+                        input_open = false;
+                        lanes.close_inputs();
+                        for slot in &ingress.slots {
+                            ingress.connection.cancel(&slot.owner);
+                            // A committed upgrade whose connection ended before its hand-over is let
+                            // go: its plane session is told the caller is gone.
+                            super::handover::forget(&slot.owner);
+                        }
                     }
                     if outcome.as_ref().is_some_and(|outcome| !matches!(outcome, session::Outcome::Closed | session::Outcome::PeerClosed | session::Outcome::CoreClosed(_))) {
-                        tracing::warn!(listener = %native.slot, session = ended, "DIAG-B8 Invalid: the transport session ended other than closed");
                         failure.get_or_insert(InputError::Invalid);
                     }
                     if let Some(outcome) = outcome {
@@ -955,7 +975,6 @@ fn supervise(
                                     responses.spawn(deliver((prepared, feeds)));
                                 }
                                 None => {
-                                    tracing::warn!(listener = %native.slot, "DIAG-B8 Invalid: a prepared request found no lane feeds");
                                     ingress.connection.cancel(&owner);
                                     failure.get_or_insert(InputError::Invalid);
                                     input_open = false;
@@ -964,7 +983,6 @@ fn supervise(
                             }
                         },
                         Ok((owner, Err(error))) => {
-                            tracing::warn!(listener = %native.slot, stream = owner.stream(), "DIAG-B8c a request's preparation failed: it is cancelled and the connection stopped");
                             ingress.connection.cancel(&owner);
                             let (error, handle) = match error {
                                 super::data::DataPrepareError::Input(error) => (error, None),
@@ -991,7 +1009,6 @@ fn supervise(
                     match completed {
                         Ok(ResponseFinished::Delivered(completed)) => {
                             let completed = *completed;
-                            tracing::warn!(listener = %native.slot, stream = completed.owner.stream(), adopted = adopted.is_some(), result = %completed.result.as_ref().map_or_else(ToString::to_string, |_| "ok".to_owned()), "DIAG-B8c an answer's delivery finished");
                             if let Err(error) = ingress.retire(&completed.owner) {
                                 let reason = closed_for(&error);
                                 failure.get_or_insert(error);
@@ -1017,9 +1034,6 @@ fn supervise(
                     adopted.as_ref().expect("guarded").to_plane.clone().reserve_owned().await
                 }, if adopted.as_ref().is_some_and(|side| side.held.is_some()) => {
                     // The plane session being over (anything else) leaves nothing more of the caller wanted.
-                    if permit.is_err() {
-                        tracing::warn!(listener = %native.slot, "DIAG-B8c a caller event was dropped: the plane session no longer takes the caller's events");
-                    }
                     if let (Ok(permit), Some(event)) =
                         (permit, adopted.as_mut().and_then(|side| side.held.take()))
                     {
@@ -1046,18 +1060,6 @@ fn supervise(
             None => Ok(None),
         }
     })
-}
-
-/// DIAG-B8c (temporary): an input's kind and stream, for the diagnostic lines above.
-fn diag_inbound(input: &Inbound) -> (&'static str, u64) {
-    match input {
-        Inbound::Head { stream, .. } => ("head", *stream),
-        Inbound::Body { stream, .. } => ("body", *stream),
-        Inbound::End(stream) => ("end", *stream),
-        Inbound::Trailers { stream, .. } => ("trailers", *stream),
-        Inbound::Reset { stream, .. } => ("reset", *stream),
-        Inbound::Stalled(stream) => ("stalled", *stream),
-    }
 }
 
 /// How the connection's session ended, in words for the unanswered-request line.

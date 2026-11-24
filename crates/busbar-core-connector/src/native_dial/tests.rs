@@ -1458,6 +1458,68 @@ mod driven {
         far.join().expect("the far end");
     }
 
+    /// What [`cutting`] writes for core's E_RESET of stream 1: the far end's sign that the stream was reset.
+    const RESET: &[u8] = b"RST_STREAM 1";
+
+    /// [`answer_by_close`], except that core's E_RESET of stream 1 is written as [`RESET`] (connection
+    /// bytes, as a multiplexing framer writes a stream's reset).
+    fn cutting(call: Call<'_>, sink: &mut dyn FnMut(TransportOut<'_>)) {
+        match call {
+            Call::Emit {
+                stream: 1, piece, ..
+            } if piece & wire::E_RESET != 0 => sink(TransportOut::WirePart {
+                stream: 0,
+                payload: false,
+                bytes: RESET,
+            }),
+            other => answer_by_close(other, sink),
+        }
+    }
+
+    /// B8-CUT (e2e_open_body_hmac::marked_caller_message_resets_without_a_terminator_or_end_stream): an
+    /// open request body cut on a shared connection (the plane's UP_CUT: `close_messages` ->
+    /// `cut_attempt` -> the connector's close -> `Exchange::release` -> `Shared::leave(stream, true,
+    /// true)`) is the last stream on it, so no other exchange drives the connection after it. The reset
+    /// its framer answered still reaches the far end there and then: left in the socket queue it is never
+    /// sent, and the far end waits on a stream core has let go.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cut_open_body_that_leaves_a_shared_connection_last_reaches_the_far_end() {
+        let (told, heard) = mpsc::channel();
+        let (addr, far) = plain_far_end(move |mut tcp| {
+            tcp.set_read_timeout(Some(HANG))
+                .expect("bound the far end's read");
+            let mut reset = vec![0_u8; RESET.len()];
+            let read = tcp.read_exact(&mut reset).map(|()| reset);
+            told.send(read.ok()).expect("the test hears the far end");
+            hold(tcp);
+        });
+        let mut conn = dial(&format!("http://{addr}/"), addr, None, HANG, None);
+        until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the connect lands");
+        framed(&mut conn, cutting);
+        // An open body: the head goes and its body follows; the body is never ended.
+        let mut head = Some(head());
+        let stream = until(|cx| conn.poll_send_head(cx, &mut head, true))
+            .await
+            .expect("the head goes");
+        until(|cx| conn.poll_flushed(cx))
+            .await
+            .expect("the head is on the socket");
+        let shared = crate::conns::native_conns::shared::Shared::new(conn);
+        shared.leave(stream, true, true);
+        let read = heard
+            .recv_timeout(HANG + Duration::from_secs(1))
+            .expect("the far end read");
+        assert_eq!(
+            read.as_deref(),
+            Some(RESET),
+            "the cut stream's reset reached the far end with no other exchange left to drive the connection"
+        );
+        drop(shared);
+        far.join().expect("the far end");
+    }
+
     /// The head of a 204 with no field left: H_STATUS only.
     fn no_content_head() -> &'static [u8] {
         static HEAD: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
