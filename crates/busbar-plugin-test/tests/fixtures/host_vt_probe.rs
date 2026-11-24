@@ -12,7 +12,7 @@
 
 use std::sync::atomic::Ordering::Relaxed;
 
-use busbar_plugin_abi::host::{CryptoReq, Hash, HostExt, Key, SignAlg, alg, key_form};
+use busbar_plugin_abi::host::{CryptoReq, Digest, Hash, HostExt, Key, SignAlg, alg, key_form};
 use busbar_plugin_abi::host_side::entry;
 use busbar_plugin_abi::host_side::host_vt::{HOST, HOST_FAULTS};
 use busbar_plugin_abi::host_side::out_bufs::BufQueues;
@@ -124,8 +124,9 @@ fn self_test() {
         moved()
     );
     let hmac = || {
-        HOST.hmac(Hash::Sha256, b"key", b"message")
-            .map(|mac| mac.as_slice() == [0x5a; 32])
+        let mut mac = Digest::empty();
+        HOST.hmac_into(Hash::Sha256, b"key", b"message", &mut mac)
+            .map(|()| mac.as_slice() == [0x5a; 32])
     };
     println!("hmac1={:?}", hmac());
     println!("hmac2={:?}", hmac());
@@ -157,6 +158,7 @@ fn self_test() {
 /// same run (so UNAVAILABLE is the deny list's answer, not every alg's).
 fn unavailable() {
     let (tests, panics) = faults();
+    let (mut md5, mut mac) = (Digest::empty(), Digest::empty());
     println!(
         "supports=md5:{} rsa_oaep_sha1:{} dtls_srtp:{} hmac_key_short:{}",
         busbar_crypto::supports(busbar_crypto::alg::MD5),
@@ -184,8 +186,8 @@ fn unavailable() {
     );
     println!(
         "md5_safe={:?}",
-        HOST.digest(Hash::Md5, b"password")
-            .map(|digest| digest.as_slice().len())
+        HOST.digest_into(Hash::Md5, b"password", &mut md5)
+            .map(|()| md5.as_slice().len())
     );
     println!(
         "oaep={}",
@@ -203,8 +205,8 @@ fn unavailable() {
     );
     println!(
         "hmac={:?}",
-        HOST.hmac(Hash::Sha256, b"key", b"message")
-            .map(|mac| mac.as_slice() == [0x5a; 32])
+        HOST.hmac_into(Hash::Sha256, b"key", b"message", &mut mac)
+            .map(|()| mac.as_slice() == [0x5a; 32])
     );
     println!(
         "self_test={} host_panic={}",
