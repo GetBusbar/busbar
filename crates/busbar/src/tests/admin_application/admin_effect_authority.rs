@@ -352,6 +352,31 @@ async fn actual_store_queued_effect_rechecks_revoked_provider_and_preserves_comm
     assert_eq!(refused_build, Err(TxnError::Forbidden));
     assert!(!directory.join("must-not-be-opened").exists());
 
+    // A legacy (non-native) admission queued on the generation it was judged on, with nothing
+    // changed ahead of it, still commits: the native re-judge never refuses an admission that
+    // carries no native identity.
+    {
+        let gate = effect_lock().await;
+        let unchanged = effect::scope(
+            Some(delegated_context.clone()),
+            config_transaction(&delegated_handle, |txn| {
+                Ok::<_, TxnError>(Outcome::commit_async(
+                    txn.app().clone(),
+                    persist(store.clone(), "legacy-unchanged"),
+                    (),
+                ))
+            }),
+        );
+        tokio::pin!(unchanged);
+        assert!(futures::poll!(&mut unchanged).is_pending());
+        drop(gate);
+        assert_eq!(unchanged.await, Ok(()));
+        assert_eq!(
+            recorded(&store, "legacy-unchanged").await,
+            Some(b"committed".to_vec())
+        );
+    }
+
     // Revoking the role while the write is waiting changes no credential and still denies it.
     {
         let gate = effect_lock().await;
