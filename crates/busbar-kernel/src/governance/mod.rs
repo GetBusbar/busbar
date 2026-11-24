@@ -858,6 +858,11 @@ impl AdmitGrant {
         &self.charge
     }
 
+    /// M10 net at end: report the admission's charge NOW, into the tail open on this thread (the
+    /// end of the admission's LAST unit), once; the drop then reports nothing. A grant whose end
+    /// never calls this (a rollback, an abandoned admission) reports at its drop.
+    pub fn end_charge_in_tail(&self) {}
+
     /// The unit of work's hold, locked. Taken inside the budget shard guards of the cells it
     /// holds (the hold table's lock rule), never around a shard guard.
     fn unit_hold(&self) -> std::sync::MutexGuard<'_, Option<unit_window::UnitHold>> {

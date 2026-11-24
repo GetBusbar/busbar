@@ -658,6 +658,84 @@ async fn a_reservation_dropped_after_its_parent_ended_nets_the_admission_into_on
     }
 }
 
+/// A GRANT WITH A HOLDER THAT OUTLIVES ITS UNIT'S END (the native slot's admitted request, a
+/// node entry, a listener's pending admission): the admission's charge is reported by the end of
+/// its LAST unit, inside that unit's end, ONCE (`AdmitGrant::end_charge_in_tail`); the holder's
+/// later drop reports nothing more. ONE UnitEnd tail carries the fee; no Alone tail follows.
+#[tokio::test]
+async fn a_grant_held_past_its_unit_s_end_reports_its_charge_once_inside_that_end() {
+    let r = rig().await;
+    let capture = seam::capture();
+    let grant = Arc::new(r.g.try_admit(&r.cost, &r.key, "", NOW).expect("admitted"));
+    let charge = grant.charge().clone();
+    let outliving = Arc::clone(&grant);
+    r.money.open_admitted(
+        UnitKey::new(1),
+        UnitMoney {
+            key: r.key.clone(),
+            cost: r.cost.clone(),
+            member_set: String::new(),
+            lane: LANE.into(),
+            classes: Arc::from(vec!["widgets".to_string(), "gadgets".to_string()]),
+            arrived: NOW,
+            fee: FeeRefund::CallerStatus,
+            charge: Default::default(),
+        },
+        grant,
+    );
+    assert!(capture.take().is_empty(), "in memory only");
+    r.money.settle_end(UnitKey::new(1), 200);
+    let built = capture.take();
+    assert_eq!(built.len(), 1, "ONE tail at the unit's end: {built:?}");
+    let tail = only(built, TailEvent::UnitEnd { unit: 1 });
+    for (bucket, window) in &charge.cells {
+        assert_eq!(
+            build::fee_count(&tail, bucket.as_str(), *window),
+            1,
+            "the fee rides the unit's end tail"
+        );
+    }
+    drop(outliving);
+    assert!(
+        capture.take().is_empty(),
+        "the outliving holder's drop reports nothing more"
+    );
+}
+
+/// A grant whose end never reports it (a rollback, an abandoned admission) reports its charge at
+/// its drop, once; a second `end_charge_in_tail` reports nothing.
+#[tokio::test]
+async fn a_grant_reports_its_charge_once_at_its_end_or_else_at_its_drop() {
+    let r = rig().await;
+    let capture = seam::capture();
+    let grant = r.g.try_admit(&r.cost, &r.key, "", NOW).expect("admitted");
+    let charge = grant.charge().clone();
+    drop(grant);
+    let tail = only(capture.take(), TailEvent::Alone);
+    assert_eq!(
+        build::fee_count(&tail, charge.cells[0].0.as_str(), charge.cells[0].1),
+        1,
+        "no end reported it: the drop does, once"
+    );
+
+    let grant = r.g.try_admit(&r.cost, &r.key, "", NOW).expect("admitted");
+    let end = seam::unit_end(5);
+    grant.end_charge_in_tail();
+    grant.end_charge_in_tail();
+    drop(end);
+    let tail = only(capture.take(), TailEvent::UnitEnd { unit: 5 });
+    assert_eq!(
+        build::fee_count(&tail, charge.cells[0].0.as_str(), charge.cells[0].1),
+        1,
+        "reported once by its end"
+    );
+    drop(grant);
+    assert!(
+        capture.take().is_empty(),
+        "the drop skips a reported charge"
+    );
+}
+
 /// The cells `buckets` hold now, as one tail (for reading the in-memory fee with `fee_count`).
 fn tails_of(g: &GovState, buckets: &BTreeSet<String>) -> MoneyTail {
     let mut tail = MoneyTail::new();
