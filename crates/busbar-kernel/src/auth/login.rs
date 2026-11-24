@@ -313,6 +313,21 @@ pub(crate) fn credential_form_served(app: &App) -> bool {
     })
 }
 
+/// THE LOOPBACK RULE of hosted login, the one host a plaintext `http` URL may name: a loopback IP
+/// (127.0.0.0/8, `::1`; `host` may keep an IPv6 address's brackets) or `localhost` (any case).
+/// `localhost` is kept because 1.5.5 shipped it for a `browser_login`'s `public_url`. The
+/// `public_url` check and the `Location` a hosted login sends a browser to both read it.
+#[must_use]
+pub fn loopback_http_host(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|inner| inner.strip_suffix(']'))
+        .unwrap_or(host);
+    bare.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+        || bare.eq_ignore_ascii_case("localhost")
+}
+
 /// [`bind_native_logins`] with hosted credential sign-in offered, as the held LDAP pin bump will
 /// offer it: the kernel's own tests of the credential door run against it.
 #[cfg(test)]
