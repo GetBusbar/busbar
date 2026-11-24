@@ -954,6 +954,10 @@ the same trust and loader path as store and secret plugins (see
 map is passed to the plugin as its config. A plugin that declares inbound verification (`M_VERIFY`)
 verifies callers in the chain. A plugin that declares login (`M_LOGIN`) also serves hosted sign-in
 when the provider has a `browser_login` block.
+For GitHub hosted login, set `authorize_base` in the provider's `settings:` explicitly, even to its
+default `https://github.com`: a redirect login needs its authorization endpoint's origin declared
+there (`authorize_base`, `authorization_endpoint` or `issuer`), and boot and reload are refused
+without it, naming `authorize_base`.
 
 Role policy is nested under the **provider NAME you chose** in `identity-providers:`, the definition
 key, not the plugin's own runtime `name()`. That is what lets the same plugin back two providers with

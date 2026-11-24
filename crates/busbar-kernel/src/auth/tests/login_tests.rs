@@ -261,6 +261,7 @@ fn bound_app(port: Arc<RecordingPort>) -> App {
         METHOD.into(),
         LoginMethod {
             authorize_origins: Arc::from([Box::<str>::from(IDP_ORIGIN)]),
+            declares_authorization_origin: true,
             ..LoginMethod::unbound()
         },
     );
