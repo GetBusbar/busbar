@@ -8,7 +8,6 @@ crates/busbar-contract/src/digest.rs
 crates/busbar-contract/src/export_calls.rs
 crates/busbar-contract/src/export_calls/codes.rs
 crates/busbar-contract/src/extensions.rs
-crates/busbar-contract/src/framing_scope.rs
 crates/busbar-contract/src/hooks.rs
 crates/busbar-contract/src/host_records.rs
 crates/busbar-contract/src/host_records/conditional.rs
