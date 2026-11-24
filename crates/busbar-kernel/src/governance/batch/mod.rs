@@ -13,11 +13,20 @@
 //! ([`crate::governance::exact_debt::UsageSegment`], mirrored one to one by [`Segment`]) under its
 //! (bucket, window); its counts are today's exact counts (whole requests, micro-unit `Count`s); its
 //! metering rows are today's pending metering identity and counts. The writer adds the node.
+//!
+//! B2: the tail of a finished unit is built at the seam from what the appliers applied ([`seam`],
+//! [`build`]) and rides in the core outbox item beside its line, or alone ([`item`]).
 
+pub mod build;
 pub mod fold;
+pub mod item;
+pub mod seam;
 pub mod tail;
 
+pub use build::{admitted, fee_count, metered, unit_counts, SessionCursor};
 pub use fold::{fold, CellSum, FoldError, MoneyBatch};
+pub use item::{decode_range, range_tails, OutboxItem, TailBytes};
+pub use seam::{Built, TailEvent};
 pub use tail::{
     CellKey, MeterDelta, MoneyTail, Segment, TailError, MAX_METER_UNITS, MAX_TAIL_BYTES,
     MAX_TAIL_CELLS, MAX_TAIL_METERS, MAX_TAIL_TEXT, TAIL_VERSION,
@@ -26,3 +35,11 @@ pub use tail::{
 #[cfg(test)]
 #[path = "tests/equivalence_tests.rs"]
 mod equivalence_tests;
+
+#[cfg(test)]
+#[path = "tests/seam_tests.rs"]
+mod seam_tests;
+
+#[cfg(test)]
+#[path = "tests/item_tests.rs"]
+mod item_tests;
