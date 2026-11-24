@@ -1082,6 +1082,9 @@ impl Prepared {
             .install_initial(&mut app)
             .expect("install the selected policy");
         app.secret_resolver = Arc::clone(&native.resolver);
+        // `/stats` and the admin member-set rows read the served path through the breakers these
+        // seats record into (D5008), as the boot does.
+        app.breaker_readout = Some(Arc::clone(&native.breakers));
         let epoch = app
             .config_generation
             .load(std::sync::atomic::Ordering::Acquire);
