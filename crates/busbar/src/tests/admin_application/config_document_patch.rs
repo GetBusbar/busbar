@@ -49,6 +49,43 @@ async fn current_etag(client: &reqwest::Client, endpoint: &str) -> String {
         .to_owned()
 }
 
+/// A client for a fresh full-scope admin key the operator mints (one CRUD mutation of the
+/// operator's budget): its own principal with its own mutation budgets. The admin gate spends a
+/// principal's Config budget (10/min, fixed, docs/admin-api.md) before routing, so one principal
+/// cannot carry every config write one phase sends; the OpenAPI census spreads its probes the same way.
+async fn minted_admin_client(
+    operator: &reqwest::Client,
+    addr: std::net::SocketAddr,
+    name: &str,
+) -> reqwest::Client {
+    let response = operator
+        .post(format!("http://{addr}/api/v1/admin/keys"))
+        .json(&json::json!({"name": name, "admin": {"scope": "full"}}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "the operator mints admin key {name}: {text}"
+    );
+    let minted = json::parse_value(text.as_bytes()).expect("the minted key is JSON");
+    let token = minted["token"]
+        .as_str()
+        .expect("the mint returns the admin key's credential once");
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::AUTHORIZATION,
+        format!("Bearer {token}").parse().unwrap(),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .expect("the minted admin key's client builds")
+}
+
 async fn get(client: &reqwest::Client, endpoint: &str) -> Value {
     let response = client.get(endpoint).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -200,7 +237,9 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         "providers": {},
         "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
         "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
-        "auth": {"chain": ["anonymous"], "admin_auth": [operator], "signing_key": {"file": signing_key}},
+        // `keys` beside the operator: the settings door's edits go through a full-scope admin key the
+        // operator mints, its own principal with its own Config budget (`minted_admin_client`).
+        "auth": {"chain": ["anonymous"], "admin_auth": [operator, "keys"], "signing_key": {"file": signing_key}},
         "store": {"module": module, "settings": plugins::application_store_settings(&directory)},
         "plugins": plugins::config_document(&plugin_config),
         "limits": {"request_body_max_bytes": BASE_CAP},
@@ -789,6 +828,9 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
         }
         // The durable settings door compares effective values with the original boot,
         // including legacy authoring names and nested pointers. /listen remains pending.
+        // The operator's Config budget is spent by the writes above; these six go through a
+        // second principal (on the operator they answered 429 mutation_budget).
+        let door = minted_admin_client(&client, addr, "document-patch-door").await;
         for (request, expected) in [
             (
                 patch(
@@ -816,9 +858,9 @@ async fn document_patch_is_durable_conditional_and_preserves_hidden_base_configu
             ),
         ] {
             let response = put(
-                &client,
+                &door,
                 &endpoint,
-                &current_etag(&client, &endpoint).await,
+                &current_etag(&door, &endpoint).await,
                 &request,
             )
             .await;

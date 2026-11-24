@@ -315,7 +315,8 @@ async fn test_admin_v1_config_apply_body_swaps_and_carries_health() {
     assert_eq!(stale.status().as_u16(), 409);
 
     let malformed = admin(client.post(format!("http://{addr}/api/v1/admin/config/apply")))
-        .header("if-match", "\"not-a-version\"")
+        // Only an UNQUOTED value is malformed (400); a quoted unknown tag is a stale ETag (409).
+        .header("if-match", "not-a-version")
         .body(
             json::json!({
                 "config": {"listen": "127.0.0.1:0", "store": {"module": module, "settings": settings},
@@ -461,7 +462,8 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
         "disk listener changes remain unapplied until process restart: {reload}"
     );
     assert_pending(&reload, "/tls");
-    // Reverting a desired setting does not clear conservative pending state until boot.
+    // Reverting a desired setting to the value boot applied clears its marker (the baseline stays
+    // boot's); a setting still changed from boot stays pending.
     disk["listen"] = listen.as_str().into();
     std::fs::write(&config_path, disk.to_string()).unwrap();
     let repeated = admin(client.post(format!("http://{addr}/api/v1/admin/config/reload")))
@@ -471,13 +473,14 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
     assert_eq!(repeated.status().as_u16(), 200);
     let repeated = busbar_contract::json::parse_value(&repeated.bytes().await.unwrap()).unwrap();
     assert!(
-        repeated["reload_to_apply"]
+        !repeated["reload_to_apply"]
             .as_array()
             .unwrap()
             .iter()
             .any(|path| path.as_str() == Some("/listen")),
-        "a second reload cannot reset the boot-applied listener baseline: {repeated}"
+        "a listener reverted to the boot value is no longer pending: {repeated}"
     );
+    assert_pending(&repeated, "/tls");
     // `/models` is removed in 1.6.0 (ADMIN-API-1.6 §0.2): the models are the LLM plane instance's
     // own configuration, its `pools` block's `models`.
     let plane = read(&client, addr, "/kinds/llm/instances/llm").await;

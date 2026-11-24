@@ -266,6 +266,17 @@ async fn admin_responses_are_private_and_snapshot_consistent() {
         .send()
         .await
         .unwrap();
+    // Diagnostic: a missing ETag names the status, every header and the body it came with.
+    if response.headers().get("etag").is_none() {
+        let status = response.status();
+        let headers = format!("{:?}", response.headers());
+        let body = response.text().await.unwrap_or_default();
+        panic!(
+            "POST /groups echo carries no ETag (expected {:?}): status {status}, headers \
+             {headers}, body {body}",
+            etag_at(generation_before + 1)
+        );
+    }
     assert_eq!(response.headers()["etag"], etag_at(generation_before + 1));
     let installed = checked(response, 201).await;
     assert_eq!(installed["name"], "snapshot-group");

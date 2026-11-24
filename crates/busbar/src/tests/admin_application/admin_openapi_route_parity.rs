@@ -423,6 +423,10 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
         fallback["GET"].0, 404,
         "the unmatched-path control is the router's 404"
     );
+    // Diagnostic: the fallback each method answers, so a mismatch below can be read against it.
+    for (m, (status, body)) in &fallback {
+        eprintln!("OpenAPI census unmatched-path fallback {m}: {status} {body}");
+    }
 
     let mut failures: Vec<String> = Vec::new();
 
@@ -461,7 +465,7 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
                 continue;
             }
             let Some(statuses) = documented.get(&op) else {
-                if answer.0 != 405 && answer != fallback[m] {
+                if answer.0 != 405 && !is_fallback(&answer, &fallback[m]) {
                     failures.push(format!(
                         "{m} {path} is NOT documented but the router serves it ({}): {}",
                         answer.0, answer.1
@@ -474,7 +478,7 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
                 probed.insert(op.clone()),
                 "documented operation probed twice: {op:?}"
             );
-            if answer == fallback[m] {
+            if is_fallback(&answer, &fallback[m]) {
                 failures.push(format!(
                     "{m} {path} is documented but the router answers its unmatched-path \
                      fallback: nothing serves it (phantom endpoint)"
@@ -534,6 +538,29 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
         failures.join("\n  ")
     );
     println!("{WITNESS}");
+}
+
+/// The error identity of an answer: its status and, when the body is an admin error envelope, its
+/// `error.code` and `error.reason`. Every body carries its own `request_id`, so whole bodies never
+/// compare equal even when both are the router's unmatched-path fallback.
+fn error_identity(answer: &(u16, String)) -> (u16, Option<String>, Option<String>) {
+    let parsed = json::parse_value(answer.1.as_bytes()).ok();
+    let field = |key: &str| {
+        parsed
+            .as_ref()
+            .and_then(|body| body["error"][key].as_str().map(str::to_owned))
+    };
+    (answer.0, field("code"), field("reason"))
+}
+
+/// Whether `answer` is the router's unmatched-path fallback `fallback`: the same status, error code
+/// and error reason. An empty or non-envelope body is never the fallback unless the fallback's is too.
+fn is_fallback(answer: &(u16, String), fallback: &(u16, String)) -> bool {
+    let fallback_identity = error_identity(fallback);
+    if fallback_identity.1.is_none() && fallback_identity.2.is_none() {
+        return answer == fallback;
+    }
+    error_identity(answer) == fallback_identity
 }
 
 fn literal_admin_routes(src: &str) -> Vec<(String, String)> {
