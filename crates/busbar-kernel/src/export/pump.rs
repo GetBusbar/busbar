@@ -11,8 +11,11 @@
 //! `Append` answer goes to the instance's [`BoundDisk`] (core's disk lane, §12.21) with the delivered prefix
 //! verbatim when the plugin sent no bytes. Custody is counted per (stream, level); in 1.6.0 every non-content
 //! answer is at or above the required ACCEPTED, so the pump never confirms or pauses for it, and an APPEND counts
-//! ACCEPTED (the disk lane does not sync). Nothing of the old `deliver(h, stream, batch)` shape, its time-derived
-//! `op_id` or its `_reserved` field is read here.
+//! ACCEPTED (the disk lane does not sync). Every disk receipt also goes to the instance's disk-fault latch
+//! (`export::disk_faults`): an open, append, retention, shift or rename fault is counted on each occurrence and
+//! raised once per condition under the plugin's declared number (7073-7077), or uncoded when it declared none;
+//! retries, drops and custody are unchanged by it. Nothing of the old `deliver(h, stream, batch)` shape, its
+//! time-derived `op_id` or its `_reserved` field is read here.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -101,6 +104,29 @@ impl BoundDisk {
     /// [`AppendDenied::Foreign`] when `dest` names no binding of this instance; the lane's refusal or the
     /// write's failed step otherwise.
     pub fn append(&self, dest: u32, bytes: AppendBytes<'_>) -> Result<(), AppendDenied> {
+        let (report, _) = self.append_report(dest, bytes)?;
+        if report.step == 0 {
+            Ok(())
+        } else {
+            Err(AppendDenied::Failed(
+                u32::try_from(report.step)
+                    .unwrap_or(busbar_plugin_abi::fail::failed::F_UNAVAILABLE),
+            ))
+        }
+    }
+
+    /// [`Self::append`] with the lane's whole receipt: every receipt, a failed step included, comes back with
+    /// the bound destination's path, so the caller can raise the disk fault it carries.
+    ///
+    /// # Errors
+    /// [`AppendDenied::Foreign`] when `dest` names no binding of this instance; `Failed(F_LIMIT)` when the
+    /// delivered lines cannot be framed; the lane's refusal ([`AppendDenied::LaneFull`],
+    /// [`AppendDenied::LaneGone`]) otherwise. A write's failed step is an `Ok` receipt.
+    pub fn append_report(
+        &self,
+        dest: u32,
+        bytes: AppendBytes<'_>,
+    ) -> Result<(DiskReport, Arc<str>), AppendDenied> {
         let bound = self
             .binder
             .dest(self.instance, dest)
@@ -148,14 +174,7 @@ impl BoundDisk {
         // abandoning it and retrying could duplicate a write still owned by the disk lane.
         // PortDoor's bounded stop reports a nonquiescent worker without closing its owners.
         let report = received.recv().map_err(|_| AppendDenied::LaneGone)?;
-        if report.step == 0 {
-            Ok(())
-        } else {
-            Err(AppendDenied::Failed(
-                u32::try_from(report.step)
-                    .unwrap_or(busbar_plugin_abi::fail::failed::F_UNAVAILABLE),
-            ))
-        }
+        Ok((report, Arc::clone(&bound.path)))
     }
 }
 
@@ -268,6 +287,8 @@ struct Shared {
     custody: [[AtomicU64; 4]; x::STREAM_COUNT as usize],
     /// The instance's one breaker cell (IF §8.5 round 33, §49): asked before every send, fed every answer.
     breaker: ExportBreaker,
+    /// The disk lane's faults on this instance's appends: counted each time, logged once per condition.
+    disk_faults: crate::export::disk_faults::DiskFaults,
 }
 
 impl Shared {
@@ -583,11 +604,21 @@ impl Shared {
                         continue;
                     }
                     let appended = match bytes {
-                        Some(b) => binding.disk.append(dest, AppendBytes::Owned(b)),
-                        None => binding.disk.append(dest, AppendBytes::Batch(&views[..n])),
+                        Some(b) => binding.disk.append_report(dest, AppendBytes::Owned(b)),
+                        None => binding
+                            .disk
+                            .append_report(dest, AppendBytes::Batch(&views[..n])),
                     };
                     match appended {
-                        Ok(()) => {
+                        Ok((report, path)) => {
+                            self.disk_faults
+                                .note(&self.label, &path, &report, |number| {
+                                    binding.port.declared_code(number)
+                                });
+                            if report.step != 0 {
+                                resend(&mut attempt, None);
+                                continue;
+                            }
                             self.count_custody(stream, x::CUSTODY_ACCEPTED, n);
                             self.delivered.fetch_add(n as u64, Ordering::Relaxed);
                             start += n;
@@ -776,6 +807,7 @@ impl PortDoor {
             delivered: AtomicU64::new(0),
             custody: Default::default(),
             breaker: ExportBreaker::new(),
+            disk_faults: Default::default(),
         });
         Arc::new(Self {
             shared,
