@@ -231,9 +231,15 @@ impl std::error::Error for InspectionError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InspectionQuery {
     /// Current admitted work already present in the host's work book. Does not import storage.
-    Work { reference: Vec<u8> },
+    Work {
+        /// The work reference the host minted.
+        reference: Vec<u8>,
+    },
     /// Liveness of known opaque carrier IDs, in order; IDs are nonzero and unique.
-    CarrierSessions { sessions: Vec<u64> },
+    CarrierSessions {
+        /// The opaque carrier IDs, in order.
+        sessions: Vec<u64>,
+    },
 }
 
 /// Host work lifetime facts at one observation, all in integer milliseconds.
@@ -261,7 +267,9 @@ pub struct SessionObservation {
 /// A copied observation; no borrowed plugin or host memory escapes the crossing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InspectionObservation {
+    /// The answer to [`InspectionQuery::Work`].
     Work(WorkObservation),
+    /// The answer to [`InspectionQuery::CarrierSessions`], in query order.
     CarrierSessions(Vec<SessionObservation>),
 }
 
