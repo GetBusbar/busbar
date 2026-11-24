@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! THE IDLE NODE (pin, SW-IDLE over SW-STALL ee42ce4975): a handed tail is stamped with the money
+//! latch's LAST COMMIT and reads no clock, so the latch would trip on the first tail of a node idle
+//! for longer than the stall limit if nothing advanced that stamp. The live money flusher advances
+//! it: `run_money_flusher` ticks every interval unconditionally, and `MoneyWriter::tick` with an
+//! empty queue, no riders and not stuck calls `latch.committed(now)` without touching the store.
+//! Over the real money flusher (`run_core_flusher` spawns it) and MW's real `MoneyWriter` on the
+//! store double, on a paused clock: an idle node with a healthy store admits its next billable
+//! opens after three stall limits, and the store saw no write while idle. Then the flusher stops
+//! ticking and the latch still trips, one limit after its last tick, with nobody running.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use busbar_kernel::governance::batch::final_flush::commit::MoneyWriter;
+use busbar_kernel::governance::batch::seam::{Built, TailEvent};
+use busbar_kernel::governance::batch::{CellKey, MoneyTail, Segment};
+
+use crate::root::durability::core_audit::stall_limit;
+use crate::root::plane_node::Node;
+use crate::root::store_double::NativeFaults;
+
+fn tail() -> Built {
+    let mut tail = MoneyTail::new();
+    tail.add_cell(
+        CellKey {
+            bucket: "widgets".into(),
+            window: 0,
+            segment: Segment::Requests,
+        },
+        1,
+    )
+    .expect("a small tail");
+    Built {
+        event: TailEvent::Alone,
+        tail: Ok(tail),
+    }
+}
+
+/// The node's money flusher reads its thread's worker-shutdown watch on its first poll
+/// (`run_core_flusher`): the test runs on a thread of its own, so the watch set here dies with it
+/// and never reaches another test.
+#[test]
+fn an_idle_node_with_a_healthy_store_admits_its_next_billable_request_after_three_stall_limits() {
+    std::thread::spawn(|| {
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        busbar_kernel::detached::set_worker_shutdown(stopped);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .expect("a paused runtime")
+            .block_on(idle_then_dead(stop));
+    })
+    .join()
+    .expect("the idle-node pin");
+}
+
+async fn idle_then_dead(stop: tokio::sync::watch::Sender<bool>) {
+    let faults = NativeFaults::open().await;
+    let core = crate::root::real_store::core_over(faults.clone()).await;
+    let latch = crate::root::durability::money_tails::new_latch();
+    let writer = MoneyWriter::open(core, 9300, Arc::clone(&latch))
+        .await
+        .expect("a fresh money node");
+    let node = Node::new();
+    node.tails
+        .bind(writer, Arc::clone(&latch))
+        .expect("bound once");
+    let node = Arc::new(node);
+    assert!(node.lane.get().is_none(), "no journal: money stands alone");
+    // The writer's take of its node row is the last store write before the idle period.
+    faults.clear_observations();
+    let interval = crate::root::durability::money_tails::interval();
+    let limit = latch.limit();
+    // The real money flusher (and its watch), exactly as the node runs it.
+    let flusher = tokio::spawn(Arc::clone(&node).run_core_flusher());
+
+    // IDLE: nothing handed for three stall limits.
+    tokio::time::sleep(stall_limit() * 3).await;
+    assert!(
+        faults.requests.lock().unwrap().is_empty(),
+        "an idle money flusher writes nothing to the store"
+    );
+    assert_eq!(faults.applied(), 0, "nothing applied while idle");
+    assert!(
+        !latch.stalled(),
+        "an idle node with a healthy store is not stalled"
+    );
+    assert!(!node.tails.holds(), "nothing unsaved");
+    // The next billable open is admitted, hands its tail (stamped with the last commit, no clock),
+    // and the open after it is admitted too: the idle ticks kept the last commit current.
+    assert!(
+        node.money_gate(tokio::time::Instant::now()).is_ok(),
+        "the first billable open after three idle stall limits is admitted"
+    );
+    node.tails.hand(tail());
+    assert!(
+        node.money_gate(tokio::time::Instant::now()).is_ok(),
+        "the tail handed after the idle period is not judged as three limits old"
+    );
+    assert_eq!(node.money_refusals(), 0, "nothing refused");
+    // The live flusher commits it within a few intervals, once.
+    tokio::time::sleep(interval * 3).await;
+    assert!(!node.tails.holds(), "the tail committed");
+    assert_eq!(faults.applied(), 1, "applied exactly once");
+
+    // DEAD: the money flusher stops ticking (here through the worker-shutdown watch, the one way
+    // to end it in a test without its watch exiting the process with 70). Its last tick was at
+    // most one interval before `dead_at`.
+    stop.send(true).expect("the flusher's watch is live");
+    flusher.await.expect("the flusher ended");
+    let dead_at = tokio::time::Instant::now();
+    assert!(
+        node.money_gate(tokio::time::Instant::now()).is_ok(),
+        "nothing unsaved: a dead flusher alone refuses nothing"
+    );
+    node.tails.hand(tail());
+    // Under one limit from its last tick: admitted.
+    tokio::time::sleep_until(dead_at + limit - interval * 2).await;
+    assert!(
+        node.money_gate(tokio::time::Instant::now()).is_ok(),
+        "under one limit after the last tick nothing is refused"
+    );
+    // Past one limit from its last tick, nobody running: the gate's own check trips the latch.
+    tokio::time::sleep_until(dead_at + limit + interval).await;
+    let before = node.money_refusals();
+    let refused = node
+        .money_gate(tokio::time::Instant::now())
+        .expect_err("a dead flusher trips the latch one limit after its last tick");
+    assert_eq!(refused.status, 503, "{refused:?}");
+    assert!(latch.stalled(), "the latch is stalled");
+    assert_eq!(node.money_refusals() - before, 1, "the refusal is counted");
+    assert!(node.tails.holds(), "the second tail is unsaved");
+    assert_eq!(faults.applied(), 1, "a dead flusher commits nothing more");
+}
