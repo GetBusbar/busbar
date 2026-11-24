@@ -147,6 +147,18 @@ impl StatedAudits {
     }
 }
 
+impl StatedAudits {
+    /// This limiter, held where the node's stop finds it ([`write_open_counts`]). Not wired yet (red).
+    #[must_use]
+    pub fn register(self) -> Arc<Self> {
+        Arc::new(self)
+    }
+}
+
+/// THE NODE'S STOP: every registered limiter's open counts, written before the stop's last audit flush. Not
+/// wired yet (red).
+pub fn write_open_counts() {}
+
 /// THE CLOSE: the instance's limiter goes with its driver (a reload that retires the instance); the repeats
 /// each gate still holds are written then as one count row per gate, so a burst followed by silence leaves no
 /// count unwritten.
