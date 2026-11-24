@@ -315,8 +315,9 @@ button for each such provider:
   endpoint the provider's settings name: `authorize_base`, `authorization_endpoint`, `authorize_url`
   or `issuer` (`http` only on a loopback IP); no other setting qualifies. An authorization URL the
   plugin answers on any other origin is refused (502) and audited. A redirect provider whose
-  settings name no authorization endpoint is refused at boot. Each source may begin
-  `auth.login_limits.per_source.max_submissions_per_minute` redirect sign-ins a minute (429 past it).
+  settings name no authorization endpoint is refused at boot. Redirect sign-in starts draw from the
+  same per-source budget as credential form submissions,
+  `auth.login_limits.per_source.max_submissions_per_minute` a minute across both (429 past it).
 - **LDAP signs in through a credential form.** Busbar serves a username and password form and
   forwards only those two fields to the plugin. The [login attempt limits](configuration.md#login-attempt-limits)
   apply.
@@ -324,7 +325,7 @@ button for each such provider:
 Hosted sign-in needs top-level `public_url` set to an absolute `https` URL (`http` only for a
 loopback host) with no user info, and an `auth.signing_key`; startup and reload are refused without
 either. A provider with `browser_login` whose plugin declares no login, or a redirect provider whose
-settings name no `https` origin, is refused at startup and reload, with a message naming
+settings name no authorization endpoint, is refused at startup and reload, with a message naming
 `identity-providers.<name>.browser_login`. The signed-in identity is mapped through
 `auth.role_bindings` like any other; Busbar applies its own mint policy and issues the key.
 
