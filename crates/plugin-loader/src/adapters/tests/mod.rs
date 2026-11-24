@@ -8,6 +8,7 @@ mod formats;
 mod growth_describe;
 mod head_read;
 mod head_span;
+mod interface_move_plane;
 mod metric_labels;
 mod mount;
 mod pull_scopes;
