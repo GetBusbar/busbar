@@ -199,21 +199,22 @@ pub fn default_max_hops() -> usize {
     DEFAULT_FAILOVER_CAP
 }
 
-/// The structured key that names a fallback member set: `fallback_` followed by the member-set noun
-/// the plane declares for its sets (so each plane's customers write their own word).
-const FALLBACK_KEY_PREFIX: &str = "fallback_";
-
-/// The one structured fallback key (`fallback_set`, core's kind word; the 1.5.5 spelling is
-/// moved to it once by the migrator's key-move data, never read here).
+/// Core's kind word inside [`FALLBACK_KEY`], used to word the reader's refusals.
 const FALLBACK_KEY_WORD: &str = "set";
 
-/// A member set's STRUCTURED `on_exhausted:` (a keyword stays bare, a reference is structured).
-/// `<set>` below is the member-set noun the plane declares:
+/// THE ONE structured key that names a fallback member set: `fallback_` followed by core's kind
+/// word, the same on every plane (it is NOT derived from a plane's declared member-set noun; the
+/// 1.5.5 spelling is moved to it once by the migrator's key-move data, never read here). The
+/// reader below, the request-admission walker and the admin schema generator all name this one
+/// constant, so the served schema cannot accept a key the reader refuses, or refuse one it accepts.
+pub const FALLBACK_KEY: &str = "fallback_set";
+
+/// A member set's STRUCTURED `on_exhausted:` (a keyword stays bare, a reference is structured):
 ///
 /// ```yaml
 /// on_exhausted: reject                       # 503 + Retry-After (the default)
 /// on_exhausted: least_bad                    # degraded: soonest-recovering member
-/// on_exhausted: { fallback_<set>: cold }     # route to another member set
+/// on_exhausted: { fallback_set: cold }       # route to another member set
 /// on_exhausted: { queue: { max_ms: 250 } }   # bounded wait for a freed permit, then reject
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,7 +258,7 @@ impl<'de> Deserialize<'de> for OnExhaustedCfg {
         }
 
         let noun = FALLBACK_KEY_WORD;
-        let fallback_key = format!("{FALLBACK_KEY_PREFIX}{noun}");
+        let fallback_key = FALLBACK_KEY;
         let shapes = format!(
             "on_exhausted is `reject`, `least_bad`, `{{ {fallback_key}: <{noun}> }}`, or \
              `{{ queue: {{ max_ms: <ms> }} }}`"
@@ -294,9 +295,8 @@ impl<'de> Deserialize<'de> for OnExhaustedCfg {
                         let target: String = busbar_contract::yaml::from_value(target.clone())
                             .map_err(serde::de::Error::custom)?;
                         if target.trim().is_empty() {
-                            let word = key.strip_prefix(FALLBACK_KEY_PREFIX).unwrap_or(noun);
                             return Err(serde::de::Error::custom(format!(
-                                "on_exhausted: {{ {key}: … }} must name a non-empty {word}"
+                                "on_exhausted: {{ {key}: … }} must name a non-empty {noun}"
                             )));
                         }
                         Ok(OnExhaustedCfg::FallbackMemberSet(target))
