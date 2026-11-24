@@ -238,11 +238,11 @@ pub const COUNTER: &str = "counter";
 /// host's metric validator allows it (a first-party family a plane adds samples to).
 pub const RESERVED_METRIC_PREFIX: &str = "busbar_";
 
-/// A `request` answer the host refused because its projection passed a cap: a CONVERSATION stated twice
-/// (its size is held by the request body limit), a CONTENT over 4 MiB or stated twice, a PROJECT_FIELD
-/// key stated twice, or a projection fact id stated twice
-/// (label `part`: `conversation`, `content`, `fields`, `facts`). The loader counts it; the kernel
-/// catalogues it.
+/// A `request` answer the host refused because its projection passed a cap: a second document (ONE
+/// CONVERSATION or CONTENT per answer; a CONVERSATION's size is held by the request body limit), a
+/// CONTENT over 4 MiB, a declared PROJECT_FIELD key stated twice (at most 64 keys), or a projection
+/// fact id stated twice (label `part`: `conversation`, `content`, `fields`, `facts`). The loader
+/// counts it; the kernel catalogues it.
 pub const HOOK_PROJECT_OVER_CAP_TOTAL: &str = "busbar_hook_project_over_cap_total";
 
 /// The most label keys one family may declare — the cap the host's metric validator holds every
