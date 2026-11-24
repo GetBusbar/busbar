@@ -2259,15 +2259,16 @@ impl MoneySeam for PlaneMoney {
             let settling = open.settling_grant().cloned();
             // Ledgered: what its running reports published is billed by this end alone.
             let published = std::mem::take(&mut open.published);
+            // An ORDINARY unit (not a held session) still open after its cancel: its tail waits
+            // for its settlement (designer ruling, M10 net at end: one tail per ordinary unit).
+            // Read before the abandoned Open is removed: `open` borrows the map.
+            let holds = !open.abandoned && !open.live;
+            let identity = Arc::clone(&open.identity);
             let removed = if open.abandoned {
                 all.remove(&ctx.key)
             } else {
                 None
             };
-            // An ORDINARY unit (not a held session) still open after its cancel: its tail waits
-            // for its settlement (designer ruling, M10 net at end: one tail per ordinary unit).
-            let holds = removed.is_none() && !open.live;
-            let identity = Arc::clone(&open.identity);
             (
                 money, provider, settling, removed, durable, published, holds, identity,
             )
@@ -2291,15 +2292,20 @@ impl MoneySeam for PlaneMoney {
         let Some(built) = tail.hold() else {
             return;
         };
-        let mut all = self.shard(ctx.key);
-        match all.get_mut(&ctx.key) {
-            Some(open) if Arc::ptr_eq(&open.identity, &identity) => open.held_tail.keep(built),
-            // The unit ended meanwhile: the cancel's tail is its own, at once, never lost.
-            _ => {
-                drop(all);
-                let _end = crate::governance::batch::seam::unit_end(ctx.key.get());
-                crate::governance::batch::seam::add_held(built);
+        let unkept = {
+            let mut all = self.shard(ctx.key);
+            match all.get_mut(&ctx.key) {
+                Some(open) if Arc::ptr_eq(&open.identity, &identity) => {
+                    open.held_tail.keep(built);
+                    None
+                }
+                _ => Some(built),
             }
+        };
+        // The unit ended meanwhile: the cancel's tail is its own, at once, never lost.
+        if let Some(built) = unkept {
+            let _end = crate::governance::batch::seam::unit_end(ctx.key.get());
+            crate::governance::batch::seam::add_held(built);
         }
     }
 
