@@ -24,7 +24,7 @@
 # signed plugin tarball into `/etc/busbar/plugins` yourself (see docs/plugins.md) if you want one.
 #
 # Run (one provider, no plugins):
-#   docker run -d -p 8080:8080 \
+#   docker run -d -p 127.0.0.1:8080:8080 \
 #     -e ANTHROPIC_KEY -e BUSBAR_ADMIN_TOKEN_SHA256 \
 #     getbusbar/busbar
 #

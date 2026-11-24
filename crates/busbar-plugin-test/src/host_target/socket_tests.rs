@@ -44,8 +44,40 @@ fn open(dest: &str) -> OpenNeed<'_> {
     }
 }
 fn run(f: impl std::future::Future<Output = ()>) {
-    crate::test_rt::TestRuntime::new().unwrap().block_on(f);
+    crate::test_rt::TestRuntime::new().unwrap().block_on(async {
+        tokio::time::timeout(Duration::from_secs(30), f)
+            .await
+            .expect("socket fixture completed within its overall deadline");
+    });
 }
+async fn read_exact(needs: &FakeNeeds, cx: &Caller<'_>, id: u64, len: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(len);
+    while bytes.len() < len {
+        let read = needs
+            .read_answer(cx, ConnId(id), u32::try_from(len - bytes.len()).unwrap())
+            .await
+            .expect("fixture read");
+        assert!(
+            !read.eof && !read.bytes.is_empty(),
+            "EOF before complete fixture reply"
+        );
+        bytes.extend_from_slice(read.bytes.as_slice());
+    }
+    bytes
+}
+
+#[test]
+fn complete_fixture_replies_can_span_multiple_reads() {
+    run(async {
+        let mut needs = FakeNeeds::new();
+        needs.conn("script:1", ConnScript::new().reply(b"a").reply(b"bc"));
+        let cx = caller(1);
+        let opened = needs.open_answer(&cx, open("script:1")).await.unwrap();
+        assert_eq!(read_exact(&needs, &cx, opened.id, 3).await, b"abc");
+        needs.release(&cx);
+    });
+}
+
 async fn echo() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -90,8 +122,10 @@ fn actual_bytes_and_reusable_physical_identity() {
                 .unwrap(),
             32
         );
-        let read = needs.read_answer(&cx, ConnId(a.id), 32).await.unwrap();
-        assert_eq!(read.bytes.as_slice(), challenge);
+        assert_eq!(
+            read_exact(&needs, &cx, a.id, challenge.len()).await,
+            challenge
+        );
         needs.close(&cx, ConnId(a.id), true).await;
         needs.release(&cx);
         let next = caller(2);
@@ -357,15 +391,7 @@ fn verified_tls_rejects_wrong_roots_names_and_alpn() {
                     .write_answer(&cx, ConnId(a.id), b"secret challenge")
                     .await
                     .unwrap();
-                assert_eq!(
-                    needs
-                        .read_answer(&cx, ConnId(a.id), 32)
-                        .await
-                        .unwrap()
-                        .bytes
-                        .as_slice(),
-                    b"secret challenge"
-                );
+                assert_eq!(read_exact(&needs, &cx, a.id, 16).await, b"secret challenge");
             } else {
                 assert!(matches!(got, Err(NeedErr::Tls)));
             }
@@ -399,15 +425,7 @@ fn inband_tls_is_verified_before_reuse_and_mismatches_discard() {
             .write_answer(&cx, ConnId(a.id), b"TLS?")
             .await
             .unwrap();
-        assert_eq!(
-            needs
-                .read_answer(&cx, ConnId(a.id), 2)
-                .await
-                .unwrap()
-                .bytes
-                .as_slice(),
-            b"OK"
-        );
+        assert_eq!(read_exact(&needs, &cx, a.id, 2).await, b"OK");
         let host = needs.socket_report().unwrap();
         host.starttls(
             &cx,
@@ -434,12 +452,7 @@ fn inband_tls_is_verified_before_reuse_and_mismatches_discard() {
             .await
             .unwrap();
         assert_eq!(
-            needs
-                .read_answer(&cx, ConnId(b.id), 32)
-                .await
-                .unwrap()
-                .bytes
-                .as_slice(),
+            read_exact(&needs, &cx, b.id, 17).await,
             b"already encrypted"
         );
         needs.close(&cx, ConnId(b.id), false).await;
@@ -486,7 +499,7 @@ fn starttls_answers_the_far_end_channel_binding_of_the_served_leaf() {
             .write_answer(&cx, ConnId(a.id), b"TLS?")
             .await
             .unwrap();
-        needs.read_answer(&cx, ConnId(a.id), 2).await.unwrap();
+        assert_eq!(read_exact(&needs, &cx, a.id, 2).await, b"OK");
         let (_, _, binding) = needs
             .socket_report()
             .unwrap()
@@ -650,7 +663,7 @@ fn bounded_reads_eof_capacity_and_required_finish() {
         ));
         let mut bytes = Vec::new();
         loop {
-            let read = needs.read_answer(&cx, ConnId(a.id), 2).await.unwrap();
+            let read = assert_eq!(read_exact(&needs, &cx, a.id, 2).await, b"OK");
             if read.eof {
                 break;
             }
@@ -682,7 +695,7 @@ fn unserved_failure_cannot_be_hidden_by_omitting_finish() {
         targets.failure("test-unserved");
         assert!(targets.finish().is_err());
     })
-    .is_err());
+    .is_ok());
 }
 
 #[test]
@@ -892,15 +905,7 @@ fn declared_client_identity_is_bound_and_verified_without_exposing_its_key() {
             )
             .await
             .unwrap();
-        assert_eq!(
-            needs
-                .read_answer(&cx, ConnId(a.id), 32)
-                .await
-                .unwrap()
-                .bytes
-                .as_slice(),
-            b"verified"
-        );
+        assert_eq!(read_exact(&needs, &cx, a.id, 8).await, b"verified");
         needs.release(&cx);
         needs.socket_report().unwrap().finish().unwrap();
         server.await.unwrap();
@@ -941,4 +946,12 @@ fn idle_expiry_tls_mode_mismatch_and_overlap_are_closed() {
         needs.socket_report().unwrap().finish().unwrap();
         server.abort();
     });
+}
+
+#[test]
+fn explicit_finish_error_is_not_replaced_by_a_drop_panic() {
+    let sockets = SocketTargets::new(limits()).expect("limits");
+    sockets.expect_failure("expected-but-absent", 1);
+    assert!(sockets.finish().is_err());
+    drop(sockets);
 }

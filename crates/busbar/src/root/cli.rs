@@ -817,6 +817,18 @@ pub(crate) async fn validate_config_command() -> i32 {
 
 const LIST_PLUGINS_HEADER: &str = "FILE                               NAME                     ALIAS        KIND   VERSION   SIGNATURE                STATUS";
 
+struct PluginInventoryRow<'a>([&'a str; 7]);
+
+impl std::fmt::Display for PluginInventoryRow<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let [file, name, alias, kind, version, signature, status] = self.0;
+        write!(
+            f,
+            "{file:<34} {name:<24} {alias:<12} {kind:<6} {version:<9} {signature:<24} {status}"
+        )
+    }
+}
+
 /// `--list-plugins`'s read rules: the document boot runs in place of config.yaml (an unstamped
 /// config's upgrade, planned and held in memory by [`crate::root::migrate::plan_for_validate`]), else
 /// the file. The inventory judges no configuration.
@@ -1010,10 +1022,16 @@ fn list_plugins_command() -> i32 {
         } else {
             row.status.clone()
         };
-        println!(
-            "{:<34} {:<24} {:<12} {:<6} {:<9} {:<24} {status}",
-            row.file, name, alias, kind, version, row.signature
-        );
+        let line = PluginInventoryRow([
+            &row.file,
+            &name,
+            &alias,
+            &kind,
+            &version,
+            &row.signature,
+            &status,
+        ]);
+        println!("{line}");
     }
     EXIT_SUCCESS
 }

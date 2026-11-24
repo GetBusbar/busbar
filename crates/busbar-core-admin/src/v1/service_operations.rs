@@ -852,6 +852,7 @@ impl AdminService {
                     )
                 },
             )?;
+            let rows = rows?;
             if settled == Some(before) {
                 let mut cache = catalog_cache().lock().unwrap();
                 let misses = cache
@@ -877,7 +878,7 @@ impl AdminService {
                 &self.app.plugins_dir,
                 admission,
                 &self.app.plugins_cfg,
-            ));
+            )?);
             Ok(out)
         }
     }
@@ -886,12 +887,12 @@ impl AdminService {
         dir: &Path,
         admission: &dyn PluginAdmission,
         cfg: &busbar_kernel::config::PluginsCfg,
-    ) -> Vec<PluginView> {
+    ) -> Result<Vec<PluginView>, AdminError> {
         let mut rows = Vec::new();
-
-        let Ok(inventory) = admission.inventory(dir, cfg) else {
-            return rows;
-        };
+        let inventory = admission.inventory(dir, cfg).map_err(|error| {
+            tracing::warn!(dir = %dir.display(), %error, "could not read installed plugin inventory");
+            AdminError::Internal
+        })?;
         for row in inventory {
             let bytes = read_archive_bounded(dir, &row.file, admission.max_tarball_bytes()).ok();
             let archive_sha256 = bytes
@@ -940,7 +941,7 @@ impl AdminService {
             view.archive_sha256 = archive_sha256;
             rows.push(view);
         }
-        rows
+        Ok(rows)
     }
 
     /// `POST /api/v1/admin/plugins` — INSTALL a plugin: the caller uploads a SIGNED plugin tarball

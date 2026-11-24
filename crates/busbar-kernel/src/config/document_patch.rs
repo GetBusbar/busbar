@@ -1464,6 +1464,7 @@ mod tests {
         assert!(!doc.as_mapping().unwrap().contains_key("a"));
         assert_eq!(doc.at("b").as_u64(), Some(2));
         assert!(doc.as_mapping().unwrap().contains_key("c"));
+        assert_eq!(*doc.at("c"), Yaml::Null);
         assert_eq!(doc.at("d").as_str(), Some("keep"));
         assert!(first
             .updated(&patch(json!({"set":{"/a/child":1}})))

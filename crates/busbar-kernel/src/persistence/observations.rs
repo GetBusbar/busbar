@@ -603,7 +603,7 @@ impl ObservationStore {
                 observed_at,
                 serving_subject: binding.serving_subject.as_str().to_owned(),
                 rated_subject: subject.name.as_str().to_owned(),
-                counts_delta: difference.clone(),
+                counts_delta: difference,
                 nanos_delta: delta,
                 quarantined: quarantine,
             };
@@ -625,7 +625,7 @@ impl ObservationStore {
                 changes.push((
                     component,
                     encode(&ComponentRow {
-                        observation: observation.owned(),
+                        observation: journal.observation,
                         settlement_id: id.operation,
                         nanos: next_nanos,
                         quarantined: false,
@@ -645,7 +645,7 @@ impl ObservationStore {
                 .map(decode)
                 .transpose()?
                 .unwrap_or_else(|| DatedRecord::empty(binding, subject));
-            for (class, amount) in &difference {
+            for (class, amount) in &journal.counts_delta {
                 let next = total
                     .counts
                     .get(class)
@@ -670,7 +670,7 @@ impl ObservationStore {
                         .ok_or(Error::Overflow)?;
                 }
                 total.spent_nanos = apply_delta(total.spent_nanos, delta)?;
-                for (class, amount) in &difference {
+                for (class, amount) in &journal.counts_delta {
                     let name = binding.classes.get(class).ok_or(Error::Corrupt)?;
                     let units = total
                         .units

@@ -323,6 +323,20 @@ fn retention_bounds_only_settled_handles_and_the_sweep_runs_on_submit() {
 }
 
 #[test]
+fn a_sweep_keeps_its_cleanup_reference_until_deletion_is_acknowledged() {
+    let r = rig();
+    let (handle, reference) = open(&r, 1, b"example");
+    let _ = settle(&r, "inst", Some(1), handle, b"finished");
+    let reference = parse_reference(&reference).unwrap();
+    let book = r.s.work();
+    assert_eq!(book.sweep("inst", u64::MAX, 0), vec![reference]);
+    assert!(book.get("inst", handle).is_none());
+    assert_eq!(book.sweep("inst", u64::MAX, 0), vec![reference]);
+    book.deleted_expired("inst", &reference);
+    assert!(book.sweep("inst", u64::MAX, 0).is_empty());
+}
+
+#[test]
 fn a_sweep_removes_the_swept_rows_from_the_store() {
     let r = rig_over(
         core(),

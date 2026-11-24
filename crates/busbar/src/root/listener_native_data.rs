@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
+use crate::root::port_mount::ClientBatch;
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::Response;
@@ -95,13 +96,17 @@ struct RequestLog {
 /// decision that is not a refusal of the caller (a failure answered as one, a code no row names)
 /// is sealed failed, never as a refusal the caller earned.
 fn refused_outcome(
-    decision: &busbar_kernel::refusal::ClientRefusal,
+    refused: &busbar_kernel::plane_driver::port::Refused,
 ) -> busbar_contract::caps::Outcome {
     use busbar_contract::caps::{Outcome, ReasonCode, StepName};
     use busbar_plugin_abi::fail::refused::{
         R_AUTH_REQUIRED, R_BAD_CREDENTIAL, R_BUDGET, R_DENIED, R_EXPIRED, R_INVALID, R_NOT_FOUND,
         R_NOT_TRUSTED, R_NO_ROUTE, R_POLICY, R_RATE_LIMITED, R_REPLAYED, R_UNSUPPORTED,
     };
+    if refused.failed {
+        return Outcome::Failed(StepName::Admit, ReasonCode::Internal);
+    }
+    let decision = &refused.decision;
     let (step, reason) = match decision.code {
         R_NOT_FOUND | R_NO_ROUTE => (StepName::Route, ReasonCode::NoDestination),
         R_DENIED => (StepName::Approve, ReasonCode::ScopeDenied),
@@ -766,7 +771,8 @@ impl ClientSink for Sink {
                 );
             }
         };
-        while let Some(next) = items.first() {
+        let mut items = ClientBatch::new(items);
+        while let Some(next) = items.front() {
             if matches!(next, ToClient::Body(_) | ToClient::Trailers(_)) {
                 if state.head.is_some() || state.trailers {
                     diag(&state, "a body item after the trailers");
@@ -788,7 +794,7 @@ impl ClientSink for Sink {
                     Poll::Ready(Ok(())) => {}
                 }
             }
-            let item = items.remove(0);
+            let item = items.take_front();
             let kind = match &item {
                 ToClient::Head { .. } => "head",
                 ToClient::Body(_) => "body",
@@ -1142,6 +1148,13 @@ pub(super) async fn prepare_for(
                                     .unwrap_or_else(std::sync::PoisonError::into_inner) = wait;
                                 refusal
                             }
+                            NativeAdmissionError::StorageCapacity => {
+                                super::native_refusals::client(
+                                    busbar_contract::caps::ReasonCode::InFlightCap,
+                                    503,
+                                    "request storage capacity exhausted",
+                                )
+                            }
                             _ => unavailable(),
                         })?;
                     let rollback = callback_billing
@@ -1386,7 +1399,7 @@ pub(super) async fn prepare_for(
                         (response, status, false, None, Some(retirement))
                     }
                     Some((Served::Refused(decided), retirement)) => {
-                        refused = Some(refused_outcome(&decided.decision));
+                        refused = Some(refused_outcome(&decided));
                         let mut response = refusal_response(decided.items, &response_source)?;
                         let wait = *retry_after
                             .lock()

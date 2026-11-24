@@ -31,7 +31,7 @@ impl PlaneMoney {
         let open = all.get_mut(&key)?;
         if let Some(native) = &open.native {
             return Some(Arc::new(UsageView::Partitioned(
-                native.checkpoint().clone(),
+                native.accepted_checkpoint().clone(),
             )));
         }
         let money = &open.money;
@@ -162,16 +162,33 @@ impl PlaneMoney {
             .gov
             .admitted_view(request)
             .map_err(|_| refused("selected budget admission is unavailable"))?;
-        if admitted.session.hard.is_none() && admitted.session.finish.is_none() {
-            return Ok(false);
+        let lanes = projection.billed_by_lane()?;
+        // Unit sums are scoped to their declaring plane. Sum each lane's contribution before
+        // comparing with the one original admission's headroom.
+        let used = |unit| -> RecordStoreResult<Count> {
+            lanes.iter().try_fold(Count::ZERO, |total, (lane, counts)| {
+                let count = used_of(unit, lane, counts)
+                    .map_err(|_| refused("selected unit usage overflow"))?;
+                total
+                    .checked_add(count)
+                    .map_err(|_| refused("selected unit usage overflow"))
+            })
+        };
+        for budget in &admitted.session.units {
+            if let Some(held) = budget.hard {
+                let count = used(budget.unit)?;
+                if !count.is_zero() && count >= held {
+                    return Ok(true);
+                }
+            }
         }
         let priced = || -> RecordStoreResult<u128> {
             let mut tally =
                 busbar_kernel_ledger::cost::Tally::at_rate_card(request.cost().rate_card());
-            for (lane, counts) in projection.billed_by_lane()? {
+            for (lane, counts) in &lanes {
                 tally
                     .row(
-                        &lane,
+                        lane,
                         0,
                         busbar_kernel_ledger::cost::STANDARD_TIER_BP,
                         counts.iter().map(|(class, count)| (class.as_str(), *count)),
@@ -189,12 +206,35 @@ impl PlaneMoney {
         };
         // An unpriceable report refuses the checkpoint of a unit on a hard limit; on finish limits
         // alone it is no overshoot (nothing to cut, nothing priced to record).
-        let micros = match priced() {
-            Ok(micros) => Some(micros),
+        let micros = match (admitted.session.hard.is_some() || admitted.session.finish.is_some())
+            .then(priced)
+            .transpose()
+        {
+            Ok(micros) => micros,
             Err(error) if admitted.session.hard.is_some() => return Err(error),
             Err(_) => None,
         };
-        Ok(self.session_dry(request.unit(), &request.key().id, &admitted.session, micros))
+        if self.session_dry(request.unit(), &request.key().id, &admitted.session, micros) {
+            return Ok(true);
+        }
+        for budget in &admitted.session.units {
+            if let Some((held, limit)) = budget.finish.zip(budget.finish_limit.as_ref()) {
+                if let Ok(count) = used(budget.unit) {
+                    if !count.is_zero() && count >= held {
+                        if let Ok(over) = count.checked_sub(held) {
+                            self.unit_overshot(
+                                request.unit(),
+                                &request.key().id,
+                                limit,
+                                budget.unit,
+                                over,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(false)
     }
 }
 

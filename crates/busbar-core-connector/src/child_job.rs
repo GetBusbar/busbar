@@ -58,9 +58,15 @@ impl ContainedChild {
         command.kill_on_drop(true);
         let mut child = command.spawn().map_err(|_| Error::Spawn)?;
         if let Err(error) = job.attach(&child) {
-            let _ = job.stop();
-            let _ = child.start_kill();
-            let _ = child.wait().await;
+            let stopped = job.stop();
+            let killed = child.start_kill();
+            // Let the job's fallback run before observing/reaping the leader.
+            drop(job);
+            if killed.is_err() && !matches!(child.try_wait(), Ok(Some(_))) {
+                return Err(Error::Cleanup);
+            }
+            child.wait().await.map_err(|_| Error::Cleanup)?;
+            stopped?;
             return Err(error);
         }
         Ok(Self { _job: job, child })
@@ -93,8 +99,13 @@ pub fn run_tied(command: &mut std::process::Command) -> Result<std::process::Exi
     let job = platform::Job::tie(command)?;
     let mut child = command.spawn().map_err(|_| Error::Spawn)?;
     if let Err(error) = job.contain(child.as_raw_handle(), child.id()) {
-        let _ = child.kill();
-        let _ = child.wait();
+        let killed = child.kill();
+        // Closing the job is a fallback when the child was assigned but never resumed.
+        drop(job);
+        if killed.is_err() && !matches!(child.try_wait(), Ok(Some(_))) {
+            return Err(Error::Cleanup);
+        }
+        child.wait().map_err(|_| Error::Cleanup)?;
         return Err(error);
     }
     let status = child.wait().map_err(|_| Error::Observation);

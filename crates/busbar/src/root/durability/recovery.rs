@@ -121,6 +121,18 @@ fn refused(verb: &'static str, why: &str) -> VerbStoreError {
     VerbStoreError::Failed
 }
 
+impl NodeRecovery {
+    fn confirmed(&self, run: &Arc<busbar_kernel::persistence::journal::runtime::StagedRun>) {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if pending.as_ref().is_some_and(|held| Arc::ptr_eq(held, run)) {
+            pending.take();
+        }
+    }
+}
+
 impl busbar_kernel::persistence::recovery_api::Store for NodeRecovery {
     fn chain_break<'a>(
         &'a self,
@@ -157,10 +169,7 @@ impl busbar_kernel::persistence::recovery_api::Store for NodeRecovery {
                 .confirm(&run)
                 .await
                 .map_err(|error| refused("chain_break", &format!("{error:?}")))?;
-            self.pending
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .take();
+            self.confirmed(&run);
             let node_seq = run
                 .records()
                 .last()

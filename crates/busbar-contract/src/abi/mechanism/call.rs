@@ -150,11 +150,10 @@ impl AbiStr {
 
 /// Construct and read an `AbiStr` through its methods rather than its pointer and length fields:
 ///
-///
 /// * [`AbiStr::of`] / [`AbiStr::of_bytes`] — memory that lives for the program (a Statement's
 ///   strings, a row's, a `'static` answer);
-/// * [`AbiStr::lent`] / [`AbiStr::lent_bytes`] — memory that lives at least until the plugin's
-///   next refresh generation;
+/// * [`AbiStr::over`] borrows bytes for one call. Keep the backing slice alive and unchanged
+///   until the call returns.
 /// * [`AbiStr::ABSENT`] — no string (NULL).
 ///
 /// The host and the loader, which lend memory for one call, make one with the `unsafe`
@@ -307,7 +306,7 @@ pub struct Blob {
     pub ptr: *const u8,
     /// Their length.
     pub len: usize,
-    /// [`BLOB_ABSENT`] | [`BLOB_JSON`] | `BLOB_JSONL` | [`BLOB_OCTETS`].
+    /// [`BLOB_ABSENT`] | [`BLOB_JSON`] | [`BLOB_OCTETS`].
     pub fmt: u32,
     /// [`BLOB_SECRET`].
     pub flags: u32,
@@ -359,7 +358,7 @@ impl Blob {
         Self::of(bytes).with_fmt(BLOB_JSON)
     }
 
-    /// The same bytes, stated as `fmt` ([`BLOB_ABSENT`] | [`BLOB_JSON`] | `BLOB_JSONL` |
+    /// The same bytes, tagged with [`BLOB_ABSENT`], [`BLOB_JSON`] or [`BLOB_OCTETS`].
     #[must_use]
     pub const fn with_fmt(mut self, fmt: u32) -> Blob {
         self.fmt = fmt;

@@ -22,7 +22,7 @@ pub fn retry_after_secs(
 ) -> u64 {
     members
         .iter()
-        .filter(|m| breaker.admissible(m.destination))
+        .filter(|m| m.weight != 0 && breaker.admissible(m.destination))
         .map(|m| breaker.cooldown_remaining(set, m.destination, now, token))
         .filter(|remaining| *remaining > 0)
         .min()
@@ -30,7 +30,7 @@ pub fn retry_after_secs(
         .max(1)
 }
 
-/// THE LAST RESORT: the member with the soonest cooldown and a free slot, even though it is
+/// THE LAST RESORT: the member with the soonest cooldown and a free slot, even when its breaker would suppress a normal dispatch.
 pub fn least_bad(
     ports: &WalkPorts<'_>,
     set: &str,
@@ -38,25 +38,28 @@ pub fn least_bad(
     now: u64,
     token: &Pass<Route>,
 ) -> Option<(Member, Permit)> {
-    // The members in order of soonest cooldown, ties in configured order: each round takes the
-    // least `(cooldown, position)` past the last one tried, so nothing is collected or sorted.
-    let mut tried: Option<(u64, usize)> = None;
-    loop {
-        let (rank, member) = members
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| m.weight != 0 && ports.breaker.admissible(m.destination))
-            .map(|(position, m)| {
-                let cooldown = ports
+    let mut ranked: Vec<_> = members
+        .iter()
+        .enumerate()
+        .filter(|(_, member)| member.weight != 0 && ports.breaker.admissible(member.destination))
+        .map(|(index, member)| {
+            (
+                ports
                     .breaker
-                    .cooldown_remaining(set, m.destination, now, token);
-                ((cooldown, position), m)
-            })
-            .filter(|(rank, _)| tried.is_none_or(|last| *rank > last))
-            .min_by_key(|(rank, _)| *rank)?;
-        if let Some(permit) = ports.capacity.try_acquire(member.destination) {
-            return Some((member.clone(), permit));
+                    .cooldown_remaining(set, member.destination, now, token),
+                index,
+            )
+        })
+        .collect();
+    ranked.sort_unstable();
+    ranked.into_iter().find_map(|(_, index)| {
+        let member = &members[index];
+        if !ports.breaker.admissible(member.destination) {
+            return None;
         }
-        tried = Some(rank);
-    }
+        ports
+            .capacity
+            .try_acquire(member.destination)
+            .map(|permit| (member.clone(), permit))
+    })
 }

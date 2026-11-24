@@ -37,15 +37,22 @@ pub(crate) struct Retired(&'static RetiredPlugin);
 /// ASCII case folded. A path is not a name: only its last component is read.
 fn canonical(name: &str) -> String {
     let leaf = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    let stem = leaf
-        .strip_suffix(".so")
-        .or_else(|| leaf.strip_suffix(".dylib"))
-        .or_else(|| leaf.strip_suffix(".dll"))
-        .unwrap_or(leaf);
-    let stem = if stem.len() != leaf.len() {
-        stem.strip_prefix("lib").unwrap_or(stem)
-    } else {
-        stem
+    let stem = match leaf.rsplit_once('.') {
+        Some((stem, ext))
+            if ["so", "dylib", "dll"]
+                .iter()
+                .any(|s| ext.eq_ignore_ascii_case(s)) =>
+        {
+            if stem
+                .get(..3)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("lib"))
+            {
+                &stem[3..]
+            } else {
+                stem
+            }
+        }
+        _ => leaf,
     };
     stem.chars()
         .map(|c| {
@@ -120,6 +127,7 @@ mod tests {
             "/opt/busbar/plugins/libbusbar_transport_old_plugin.so",
             "busbar_transport_old_plugin.dll",
             "Busbar-Transport-OLD",
+            "LIBBusbar_Transport_OLD_Plugin.DLL",
         ] {
             assert_eq!(
                 retired_in(TABLE, name).map(Retired::plugin),

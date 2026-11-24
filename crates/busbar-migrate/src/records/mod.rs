@@ -785,7 +785,9 @@ pub fn run_renamed(
     for tag in 1..=usize::from(summary.last) {
         let [source, emitted, folds, consumed] = summary.tags[tag];
         let [left_folds, left_rows] = found.remaining[tag];
-        if folds + left_folds != source || consumed + left_rows != emitted {
+        if folds.checked_add(left_folds) != Some(source)
+            || consumed.checked_add(left_rows) != Some(emitted)
+        {
             return Err(Refusal::Verify(format!(
                 "R0 table {tag}: the store counted {source} source rows and wrote {emitted} \
                  IMPORT rows, but {folds} + {left_folds} were found ({consumed} + {left_rows} \
@@ -800,7 +802,14 @@ pub fn run_renamed(
     let mut report = Report {
         physical_from: summary.physical_from,
         physical_to: summary.physical_to,
-        headless_cells: summary.headless_cells + found.legacy_headless,
+        rows: std::array::from_fn(|tag| summary.tags[tag][3]),
+        legacy_rows: summary.tags[usize::from(ROW)][3],
+        headless_cells: summary
+            .headless_cells
+            .checked_add(found.legacy_headless)
+            .ok_or_else(|| {
+                Refusal::Verify("headless cell count exceeds the SUMMARY range".into())
+            })?,
         ignored: summary.ignored,
         digest: summary.digest.clone(),
         audit_breaks: found.audit_breaks,
@@ -893,6 +902,9 @@ pub fn run_renamed(
                         report.legacy_rows += 1;
                         taken.insert(other.clone());
                     }
+                    // Commit the headless count with the rows it consumes so recovery
+                    // adds only the unconverted folds on the next run.
+                    next.headless_cells += u64::from(fold.headless());
                     let native = Native::Usage(fold.cell());
                     written.add_native(&native)?;
                     c.records.push(native);

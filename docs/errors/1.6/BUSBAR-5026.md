@@ -10,7 +10,7 @@ slug: docs/1.6/errors/BUSBAR-5026
 
 ## What it means
 
-RETIRED. Nothing emits this code: it came from the boot lane store's single-cell hard-down, which no serving path records into. A definitive auth/billing failure on the native egress walk trips the member hard-down in every pool and reports BUSBAR-5039.
+RETIRED. Nothing emits this code: it came from the boot lane store's single-cell hard-down, which no serving path records into. A definitive auth/billing failure on the native egress walk trips the member hard-down in every member set and reports BUSBAR-5039.
 
 ## How to fix it
 

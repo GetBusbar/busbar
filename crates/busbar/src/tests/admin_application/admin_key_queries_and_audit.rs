@@ -325,8 +325,9 @@ async fn test_admin_v1_key_rotate_and_pagination() {
         .map(|k| k["id"].as_str().unwrap().to_string())
         .collect();
     seen.sort();
-    seen.dedup();
-    assert_eq!(seen.len(), 3, "pages cover every key exactly once");
+    let mut expected = ids.clone();
+    expected.sort();
+    assert_eq!(seen, expected, "pages cover every fixture key exactly once");
 
     let bad = admin(client.get(format!("http://{addr}/api/v1/admin/keys?cursor=notacursor")))
         .send()
@@ -776,13 +777,26 @@ async fn test_admin_v1_list_cursors_are_bound_and_limits_strict() {
     assert_eq!(status, 201, "mint kd: {late}");
     let mut walked = names(&k1, "id");
     let mut cursor = Some(ck);
-    while let Some(c) = cursor {
+    for _ in 0..4 {
+        let Some(c) = cursor.take() else { break };
         let (status, page) = get(&format!("/keys?limit=1&cursor={c}")).await;
         assert_eq!(status, 200, "{page}");
         walked.extend(names(&page, "id"));
         cursor = page["next_cursor"].as_str().map(str::to_string);
-        assert!(walked.len() <= 4, "the walk ends: {walked:?}");
+        assert_ne!(
+            cursor.as_deref(),
+            Some(c.as_str()),
+            "the key cursor advances"
+        );
+        assert!(
+            walked.len() <= 4,
+            "the walk visits at most four keys: {walked:?}"
+        );
     }
+    assert!(
+        cursor.is_none(),
+        "the walk must end within four continuations"
+    );
     let mut unique = walked.clone();
     unique.sort();
     unique.dedup();

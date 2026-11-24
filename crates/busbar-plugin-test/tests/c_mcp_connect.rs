@@ -9,7 +9,7 @@
 //! sends no PKCE); the callback on the configured `redirect_uri` path runs COMPLETE with core's nonce and that
 //! STATE and stores the GRANT (STATUS Ready); a
 //! GRANT_UPDATE replaces it; `invalid_grant` (R_CONNECT_REQUIRED) deletes it (status None); REVOKE deletes it; an
-//! `iss` mismatch is the security-check page; the grant survives a restart and is read by a second replica.
+//! `iss` mismatch is the security-check page; a second connection-service owner reads the persisted grant.
 
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::connections::{pkce, settle_outbound, CallbackAnswer, ConnStatus};
@@ -80,7 +80,7 @@ fn connect_core_arms() {
         Some(b"gho_refresh-token-2".as_slice())
     );
 
-    // A second replica, and a restart, read the same grant.
+    // A second connection-service owner reads the same persisted grant.
     let replica = deployment.connections();
     assert_eq!(
         rt.block_on(replica.status(&who, SUBJECT, CONNECTED)),

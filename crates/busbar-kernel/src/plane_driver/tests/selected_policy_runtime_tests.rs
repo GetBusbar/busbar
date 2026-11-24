@@ -981,3 +981,291 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
 /// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
 /// `prompt_caching`; a pool member owns `reasoning`.
 const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
+
+#[test]
+fn selected_retry_preparation_resizes_the_real_admission_before_staging() {
+    // EgressWalk uses Handle::block_on, like production's blocking Task executor.
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let _entered = rt.enter();
+    let now = crate::store::now();
+    let (gov, authority) = rt.block_on(async {
+        let gov = Arc::new(
+            GovState::new_with_core(
+                crate::real_store::core().await,
+                None,
+                Some(TokenSigner::from_secret_bytes(&[17; 32], DEFAULT_KID)),
+            )
+            .await
+            .unwrap(),
+        );
+        let (_, token) = gov
+            .mint_signed_async(
+                // Key access is deny by default (ARCH-DECISIONS 7): the key is granted the one
+                // pool it walks, the seat's registration walk.
+                NewKeySpec {
+                    name: "selected-original".into(),
+                    group: Some("team".into()),
+                    plane_scopes: Some(vec![busbar_contract::records::ScopeRef::of(
+                        "pool", "seat",
+                    )]),
+                    ..Default::default()
+                },
+                now + 3600,
+                now,
+            )
+            .await
+            .unwrap();
+        let authority = match crate::auth::keys_arm_verdict(
+            Some(&gov),
+            Some(token.expose(&crate::seal::lend())),
+            now,
+            None,
+        ) {
+            ChainVerdict::Identified {
+                signed_authority: Some(authority),
+                ..
+            } => authority,
+            _ => panic!("actual signed verification must retain authority"),
+        };
+        (gov, authority)
+    });
+    let money = Arc::new(PlaneMoney::new(gov.clone(), Arc::new(Posted)));
+    let billing = PortBilling::new(
+        money.clone(),
+        gov.clone(),
+        Arc::new(crate::door::UnitKeyMint::default()),
+        Arc::new(crate::plane_driver::CoreAudit),
+    );
+    let unit = billing.allocate(Arc::from(["tokens".to_owned()]));
+    let core = Arc::new(KernelServices::new());
+    let caller = Caller::for_test(Arc::from("seat"), KindCode::Plane);
+    let _owner = core.admit_native_invocation(&caller).unwrap();
+    assert!(core
+        .units()
+        .pre_admitted_signed_for(unit.ctx.key.get(), &caller, authority, 0));
+    let context = InvocationContext::new(
+        Arc::new(ServingGeneration::try_new(core.clone(), Arc::new(NoChildren)).unwrap()),
+        caller.clone(),
+        unit.ctx.key.get(),
+    )
+    .unwrap();
+    let definition = Arc::new(
+        UpstreamDef::from_config(
+            "up",
+            &busbar_contract::json::json!({"url":"https://example.com"}),
+            &crate::config::min3::UpstreamCfg {
+                resource: Some("configured".into()),
+                ..Default::default()
+            },
+            &crate::plugin_config::upstream_anchor,
+        )
+        .unwrap(),
+    );
+    let upstreams = Arc::new(ConfiguredUpstreams::from_definitions(BTreeMap::from([(
+        "up".into(),
+        definition.clone(),
+    )])));
+    let routes = Arc::new(
+        RequestRoutes::new(
+            "seat",
+            Some(Arc::from("pool")),
+            None,
+            Some(Arc::new(SeatMemberSet::of("seat", &upstreams).unwrap())),
+        )
+        .unwrap(),
+    );
+    let targets = upstream_targets("seat", upstreams);
+    let driver = Arc::new(
+        PortDriver::new(
+            Arc::new(Descriptor {
+                routes: vec![RouteInfo {
+                    route: 1,
+                    methods: 2,
+                    flags: 0,
+                    auth: route_who::PRINCIPAL,
+                    pattern: "/x".into(),
+                    cred_header: None,
+                    resource_kinds: Default::default(),
+                }],
+                classes: classes(),
+                attempt_classes: vec!["tokens".into()],
+            }),
+            core,
+            caller,
+            Arc::new(crate::refusal::CoreRefusals::new()),
+            &|_| None,
+        )
+        .unwrap(),
+    );
+    let seat = PortSeat {
+        public_url: None,
+        image: Arc::new(
+            crate::plane_driver::image_identity::PlaneImageIdentity::new("scripted".into(), None)
+                .unwrap(),
+        ),
+        instance: "seat".into(),
+        lane: PortSeat::instance_lane("seat"),
+        request_routes: routes.clone(),
+        channel_budget: crate::channels::budget::ChannelBudget::new().instance(),
+        driver,
+        audience: None,
+        intents: Arc::new(NoIntents),
+        who: Namespace {
+            plugin: Arc::from("scripted"),
+            name: Arc::from("seat"),
+            instance: 1,
+            slot: 1,
+        },
+        upstream: Some(Arc::new(CurrentTargets(targets.clone()))),
+        carrier: None,
+    };
+    let original = app(&gov, seat.clone(), 2, None);
+    const SUM: &str = "retry_prepared_points";
+    crate::governance::units::install_unit_sums(vec![crate::governance::units::UnitSum {
+        name: SUM.into(),
+        plane: "seat".into(),
+        fallback: false,
+        classes: vec!["tokens".into()].into_boxed_slice(),
+    }])
+    .unwrap();
+    let groups: BTreeMap<String, GroupCfg> = busbar_contract::yaml::from_str(
+        "team:\n  limits:\n    - { budget: 10, of: retry_prepared_points, per: month }",
+    )
+    .unwrap();
+    let original_cost = Arc::new(CostBasis::resolve_parts(None, 0, &groups));
+    let handle = Arc::new(AppHandle::new(original.clone()));
+    let admission = handle.selected_rate_admission();
+    let origin = seat.retain_route(&context, 1).unwrap();
+    let terminal = Arc::new(Mutex::new(None));
+    let terminal_out = terminal.clone();
+    let generation = context.generation().routing_generation().unwrap();
+    let pending = Arc::new(
+        Pending::new_selected(
+            RequestAllocation::new(context.clone(), original_cost.clone(), now).unwrap(),
+            routes,
+            None,
+            move |receipt, declaration| {
+                let selected = billing
+                    .admit_existing_selected(
+                        receipt.begin().unwrap(),
+                        declaration,
+                        generation,
+                        NonZeroU32::new(2).unwrap(),
+                        FeeRefund::CallerStatus,
+                    )
+                    .unwrap();
+                *terminal_out.lock().unwrap() = Some(selected.terminal_receipt().unwrap());
+                let rollback = billing.admission_rollback(selected.request()).unwrap();
+                Ok(AdmittedUnit::selected(unit, selected, rollback).unwrap())
+            },
+        )
+        .with_route(origin)
+        .with_current_rates(admission.clone()),
+    );
+    let effects = OriginalEffects {
+        context: context.clone(),
+        pending: pending.clone(),
+    };
+    let script = Script {
+        facts: FB_ATTEMPT_USAGE,
+        classes: classes(),
+        attempt_classes: vec!["tokens".into()],
+        request: vec![It::Forward, It::Expect("tokens")],
+        upstream_items: Mutex::new(VecDeque::from([
+            vec![
+                It::SelectedResource,
+                It::Prepared(&[(
+                    "tokens",
+                    busbar_plugin_abi::fallback_usage::EstimateValue::Known {
+                        amount: 8,
+                        scale: 0,
+                    },
+                )]),
+                It::UpMethod,
+                It::UpEnd,
+            ],
+            vec![
+                It::SelectedResource,
+                It::Prepared(&[(
+                    "tokens",
+                    busbar_plugin_abi::fallback_usage::EstimateValue::Known {
+                        amount: 11,
+                        scale: 0,
+                    },
+                )]),
+                It::UpMethod,
+                It::UpEnd,
+            ],
+        ])),
+        ..Default::default()
+    };
+    let mut request = req();
+    request.request_id = context.unit();
+    request.auth = busbar_ports::plane::route_who::PRINCIPAL;
+    let kernel = crate::teller::Kernel::new();
+    let route = Pass::mint(kernel.seal());
+    let make = |_: &Wants, _: Option<&RequestMemberSetReceipt>| NoSend;
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &route, &*targets, &verify);
+    let (mut task, prepared, walk) = rt
+        .block_on(prepare_fixture(
+            &script,
+            &request,
+            b"{}",
+            &effects,
+            pending.clone(),
+            walk,
+        ))
+        .unwrap();
+    use crate::plane_driver::port_upstream::Members;
+    let cell = crate::governance::unit_window::CellKey {
+        bucket: Arc::from(crate::cost::group_bucket_id("team", "month", None)),
+        window: crate::governance::budget_window("month", now),
+        unit: Arc::from(SUM),
+    };
+    assert_eq!(
+        gov.unit_windows.reserved(&cell),
+        crate::governance::whole_count(8)
+    );
+    let admitted = pending.admitted().unwrap();
+    let selected = admitted.selected.as_ref().unwrap();
+    selected.no_send(prepared).unwrap();
+    let target = rt.block_on(walk.members().next(&Wants::default())).unwrap();
+    let prepared = task
+        .prepare_selected(&target, 2, "", "", &effects)
+        .unwrap()
+        .unwrap();
+    let selection = walk
+        .sender()
+        .take_selected(&target, prepared.attempt())
+        .unwrap();
+    let prepared = if let Some(data) = task.data() {
+        prepared
+            .bind_resource(&selection, Arc::clone(data))
+            .unwrap()
+    } else {
+        prepared
+    };
+    let before = money
+        .usage_view(busbar_contract::UnitKey::new(context.unit()))
+        .unwrap();
+    assert!(matches!(
+        selected.prepare(selection, prepared),
+        Err(crate::plane_driver::NativeAttemptError::Blocked)
+    ));
+    assert_eq!(
+        gov.unit_windows.reserved(&cell),
+        crate::governance::whole_count(8)
+    );
+    let after = money
+        .usage_view(busbar_contract::UnitKey::new(context.unit()))
+        .unwrap();
+    let (
+        crate::plane_driver::money::UsageView::Partitioned(before),
+        crate::plane_driver::money::UsageView::Partitioned(after),
+    ) = (before.as_ref(), after.as_ref())
+    else {
+        panic!("selected checkpoints");
+    };
+    assert_eq!(before, after, "refused retry must not stage an attempt");
+}

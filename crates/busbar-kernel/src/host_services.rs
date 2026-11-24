@@ -18,6 +18,7 @@ use busbar_contract::services::{
 
 #[path = "host_observations.rs"]
 mod observations_runtime;
+pub(crate) use observations_runtime::UnitObservations;
 
 #[path = "host_recovery.rs"]
 mod recovery_runtime;
@@ -3943,10 +3944,16 @@ impl KernelServices {
                     let now_ms = wall_ms();
                     for gone in book.sweep(&writer.instance, now_ms, bounds.retain_ms) {
                         if let Ok(empty) = RecordBytes::new(Vec::new()) {
+                            let book = Arc::clone(&book);
+                            let instance = Arc::clone(&writer.instance);
                             writer.put(
                                 crate::host_records::WriteKey::Reference(gone),
                                 empty,
-                                Box::new(|_| {}),
+                                Box::new(move |result| {
+                                    if result.is_ok() {
+                                        book.deleted_expired(&instance, &gone);
+                                    }
+                                }),
                             );
                         }
                     }

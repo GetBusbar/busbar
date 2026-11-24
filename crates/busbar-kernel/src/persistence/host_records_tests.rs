@@ -506,6 +506,7 @@ async fn native_write_queue_cancellation_requeues_exact_request_and_callback_aft
 
 #[tokio::test]
 async fn native_chain_queue_appends_and_drops_atomically_with_legacy_framing() {
+    use crate::audit::ChainedRecord;
     use crate::host_records::{Owed, PendingRecords, Write, WriteBehind};
     use busbar_contract::{
         abi::plane::{RecordChain, CHAIN_PIPE_SEPARATED},
@@ -524,7 +525,16 @@ async fn native_chain_queue_appends_and_drops_atomically_with_legacy_framing() {
         ..RecordChain::ZERO
     })
     .unwrap();
-    for value in [b"first".to_vec(), b"second".to_vec(), Vec::new()] {
+    let rows = HostRecords::authorized(
+        &store,
+        "instance",
+        ["schema", crate::host_chains::CHAIN_LIFE_SCHEMA.as_str()],
+    )
+    .unwrap();
+    for (step, value) in [b"first".to_vec(), b"second".to_vec(), Vec::new()]
+        .into_iter()
+        .enumerate()
+    {
         let answers = Arc::new(Mutex::new(Vec::new()));
         let answered = Arc::clone(&answers);
         assert_eq!(
@@ -544,13 +554,29 @@ async fn native_chain_queue_appends_and_drops_atomically_with_legacy_framing() {
         );
         batcher.flush_native(&pending, &store, &chains).await;
         assert_eq!(*answers.lock().unwrap(), vec![Ok(())]);
+        if step == 1 {
+            let page = rows.scan("schema", &raw(b"stream/"), None).await.unwrap();
+            assert!(page.next.is_none());
+            assert_eq!(
+                page.rows.len(),
+                2,
+                "both appends are present before deletion"
+            );
+            let expected = [b"first".as_slice(), b"second".as_slice()];
+            let seal = crate::seal::lend();
+            let mut previous = String::new();
+            for (index, ((key, bytes), content)) in page.rows.iter().zip(expected).enumerate() {
+                let seq = index as u64 + 1;
+                assert_eq!(*key, raw(format!("stream/{seq:020}").as_bytes()));
+                let record = crate::host_chains::decode("stream", bytes.expose(&seal), framing)
+                    .expect("the stored row uses the chain frame");
+                assert_eq!(record.seq(), seq);
+                assert_eq!(record.content.as_slice(), content);
+                assert_eq!(record.prev_hash(), previous);
+                previous = record.hash().to_owned();
+            }
+        }
     }
-    let rows = HostRecords::authorized(
-        &store,
-        "instance",
-        ["schema", crate::host_chains::CHAIN_LIFE_SCHEMA.as_str()],
-    )
-    .unwrap();
     assert!(rows
         .scan("schema", &raw(b"stream/"), None)
         .await
@@ -746,4 +772,28 @@ async fn native_queue_keeps_newer_put_behind_cancelled_older_attempt() {
         rows.get("schema", &raw(b"key")).await.unwrap(),
         Some(Secret::new(vec![2]))
     );
+}
+
+#[tokio::test]
+async fn maintenance_scan_resumes_after_removing_the_continuation_key() {
+    let backend = Arc::new(Backend::default());
+    let store = Arc::new(attach(backend).await);
+    let rows = crate::persistence::scoped::ScopedStore::host_private(store, "instance", ["schema"])
+        .unwrap();
+    for key in [b"a", b"b", b"c", b"d"] {
+        rows.put("schema", key, Secret::new(vec![1])).await.unwrap();
+    }
+    let first = rows.maintenance_page("schema", b"", None).await.unwrap();
+    assert_eq!(first.rows.last().unwrap().0.as_slice(), b"b");
+    let cursor = first.next.as_ref().unwrap();
+    rows.delete("schema", b"b").await.unwrap();
+    assert!(rows.page("schema", b"", Some(cursor)).await.is_err());
+    let second = rows
+        .maintenance_page("schema", b"", Some(cursor))
+        .await
+        .unwrap();
+    assert_ne!(first.generation, second.generation);
+    let keys: Vec<_> = second.rows.iter().map(|(key, _)| key.as_slice()).collect();
+    assert_eq!(keys, [b"c".as_slice(), b"d".as_slice()]);
+    assert!(second.next.is_none());
 }

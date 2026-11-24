@@ -47,7 +47,12 @@ impl Fill {
 type Terms = Arc<Mutex<Vec<(Vec<u8>, Vec<u8>)>>>;
 
 /// The session: ICE terms at start, then new terms for every re-offer read from `io`, until EOF.
-fn spawn_session(mut io: DuplexStream, fill: Option<Arc<Fill>>, terms: Terms) -> JoinHandle<()> {
+fn spawn_session(
+    mut io: DuplexStream,
+    fill: Option<Arc<Fill>>,
+    terms: Terms,
+    ready: Arc<tokio::sync::Notify>,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         let draw = |terms: &Terms| {
             let fill = fill.as_ref().expect("random fill not installed");
@@ -55,6 +60,7 @@ fn spawn_session(mut io: DuplexStream, fill: Option<Arc<Fill>>, terms: Terms) ->
             fill.random_into(&mut u);
             fill.random_into(&mut p);
             terms.lock().unwrap().push((u, p));
+            ready.notify_one();
         };
         draw(&terms);
         let mut raw = [0u8; 64];
@@ -67,11 +73,11 @@ fn spawn_session(mut io: DuplexStream, fill: Option<Arc<Fill>>, terms: Terms) ->
     })
 }
 
-/// Lets the session task run until it parks on its read.
-async fn settle() {
-    for _ in 0..8 {
-        tokio::task::yield_now().await;
-    }
+/// Waits for the session to publish one completed draw pair.
+async fn settle(ready: &tokio::sync::Notify) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), ready.notified())
+        .await
+        .expect("session published its terms");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -79,10 +85,11 @@ async fn a_session_records_every_draw() {
     let fill = Fill::new();
     let terms: Terms = Arc::default();
     let (mut far, near) = tokio::io::duplex(64);
-    let session = spawn_session(near, Some(fill.clone()), terms.clone());
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let session = spawn_session(near, Some(fill.clone()), terms.clone(), ready.clone());
 
     // (a) session start: the terms are bytes of the recorded draws.
-    settle().await;
+    settle(&ready).await;
     let first = terms.lock().unwrap()[0].clone();
     let rec = fill.draws();
     assert_eq!(rec.len(), 2);
@@ -93,7 +100,7 @@ async fn a_session_records_every_draw() {
 
     // (b) a re-offer with new credentials: new terms, drawn from the fill, differing from the old.
     far.write_all(b"re-offer").await.unwrap();
-    settle().await;
+    settle(&ready).await;
     let all = terms.lock().unwrap().clone();
     assert_eq!(all.len(), 2);
     let rec = fill.draws();
@@ -107,7 +114,10 @@ async fn a_session_records_every_draw() {
 
     // The session ends on EOF and nothing was drawn that the record does not hold.
     drop(far);
-    session.await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(10), session)
+        .await
+        .expect("session ended after EOF")
+        .unwrap();
     assert_eq!(fill.draws().len(), 4);
 }
 
@@ -116,7 +126,17 @@ async fn a_session_without_a_fill_panics_and_yields_no_terms() {
     // (c) the fill not installed: the forks panic (the shim's catch is the FAULT), never produce a value.
     let terms: Terms = Arc::default();
     let (_far, near) = tokio::io::duplex(64);
-    let caught = spawn_session(near, None, terms.clone()).await;
+    let caught = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        spawn_session(
+            near,
+            None,
+            terms.clone(),
+            Arc::new(tokio::sync::Notify::new()),
+        ),
+    )
+    .await
+    .expect("missing-fill session ended");
     assert!(caught.is_err_and(|e| e.is_panic()));
     assert!(terms.lock().unwrap().is_empty());
 }

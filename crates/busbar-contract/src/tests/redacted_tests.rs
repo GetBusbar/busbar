@@ -67,9 +67,9 @@ fn clone_and_eq_operate_on_the_secret() {
     assert_ne!(a, Secret::new("w".to_string()));
 }
 
-/// Equality is CONSTANT-TIME: it routes through the crate's `constant_time_eq` over the secret
+/// Equal and different secret values return the corresponding comparison result.
 #[test]
-fn eq_is_constant_time_and_correct() {
+fn equality_distinguishes_secret_values() {
     assert_eq!(
         Secret::new("sk-abc-123".to_string()),
         Secret::new("sk-abc-123".to_string())

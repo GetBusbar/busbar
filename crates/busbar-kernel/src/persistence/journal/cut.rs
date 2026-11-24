@@ -59,6 +59,11 @@ pub(super) struct CutState {
 }
 
 impl CutState {
+    pub(super) fn index_floor(&self) -> Option<(u64, AuditTail)> {
+        self.base
+            .as_ref()
+            .map(|(base, _)| (base.head.sequence, base.tail()))
+    }
     pub(super) fn ephemeral() -> Self {
         Self {
             boundaries: VecDeque::with_capacity(BOUNDARIES),
@@ -177,12 +182,24 @@ impl JournalCut {
     /// below it. A retained attempt is re-driven first, and nothing new is computed until it is
     /// decided.
     pub async fn truncate_through(&mut self, floor: u64) -> CutProgress {
+        self.truncate_with_encoder(floor, Base::encode).await
+    }
+
+    pub(in crate::persistence::journal) async fn truncate_with_encoder(
+        &mut self,
+        floor: u64,
+        encode: impl FnOnce(&Base) -> Result<Secret<Vec<u8>>>,
+    ) -> CutProgress {
         if self.stopped {
             return CutProgress::Stopped;
         }
         if self.attempt.is_none() && self.deleted_through >= self.journal.base_count() {
-            match self.journal.plan_move(floor) {
-                Some(step) => self.attempt = Some(step),
+            match self.journal.plan_move(floor, encode) {
+                Some(Ok(step)) => self.attempt = Some(step),
+                Some(Err(_)) => {
+                    self.failed("base_encode");
+                    return CutProgress::Dropped;
+                }
                 None => return CutProgress::Idle,
             }
         }
@@ -344,7 +361,11 @@ impl RuntimeJournal {
     /// Plan the base move in one `state` critical section, reading no row: the newest boundary at
     /// or below `min(floor, head.count − RETAIN_TAIL, pins.min − 1)` and at least `CUT_BATCH` past
     /// the base. Pins are read under the same lock that `stage_run` inserts them under.
-    fn plan_move(&self, floor: u64) -> Option<Step> {
+    fn plan_move(
+        &self,
+        floor: u64,
+        encode: impl FnOnce(&Base) -> Result<Secret<Vec<u8>>>,
+    ) -> Option<Result<Step>> {
         let state = self.state.lock().ok()?;
         if state.failed.is_some() {
             return None;
@@ -375,12 +396,11 @@ impl RuntimeJournal {
                 .map(Kept::from)
                 .collect(),
         };
-        let encoded = base.encode().ok()?;
-        Some(Step::Move {
+        Some(encode(&base).map(|encoded| Step::Move {
             previous: state.cut.base.as_ref().map(|(_, raw)| raw.clone()),
             base,
             encoded,
-        })
+        }))
     }
 
     /// Step (1) Applied: readers now start at `base`; boundaries at or below it are popped.
@@ -388,7 +408,13 @@ impl RuntimeJournal {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let count = base.count();
         state.cut.boundaries.retain(|b| b.head.count > count);
+        let indices = state.active_indices();
+        let floor = (base.head.sequence, base.tail());
         state.cut.base = Some((base, encoded));
+        drop(state);
+        for index in indices {
+            index.cut(floor.0, floor.1);
+        }
     }
 
     async fn submit_cut(&self, step: &Step) -> Outcome {

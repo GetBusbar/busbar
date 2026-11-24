@@ -16,7 +16,8 @@
 //! call_inline}`, `LoadedDoor`, `rendering_of_raw`, `enter_door`, a
 //! `.plugin(` call and `test_from_raw`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// The one directory whose test-support code may hold `unsafe`: the SDK's reviewed boundary.
@@ -295,15 +296,13 @@ struct Walk {
 }
 
 impl Walk {
-    fn file(&mut self, file: &Path, test: bool, mod_rs: bool) {
-        let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    fn file(&mut self, file: &Path, test: bool, mod_rs: bool) -> io::Result<()> {
+        let file = file.canonicalize().map_err(|e| at_path(file, e))?;
         if self.reached.get(&file).is_some_and(|seen| *seen || !test) {
-            return;
+            return Ok(());
         }
         self.reached.insert(file.clone(), test);
-        let Ok(src) = std::fs::read_to_string(&file) else {
-            return;
-        };
+        let src = std::fs::read_to_string(&file).map_err(|e| at_path(&file, e))?;
         let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
         let base = if mod_rs {
             dir.clone()
@@ -311,11 +310,18 @@ impl Walk {
             dir.join(file.file_stem().unwrap_or_default())
         };
         let toks: Vec<Tok> = lex(&src).into_iter().map(|(t, _)| t).collect();
-        self.items(&toks, &dir, &base, test, false);
+        self.items(&toks, &dir, &base, test, false)
     }
 
     /// The `mod` declarations in `t`, an item list whose children live under `base`.
-    fn items(&mut self, t: &[Tok], dir: &Path, base: &Path, test: bool, inline: bool) {
+    fn items(
+        &mut self,
+        t: &[Tok],
+        dir: &Path,
+        base: &Path,
+        test: bool,
+        inline: bool,
+    ) -> io::Result<()> {
         let mut a = Attrs::default();
         let mut i = 0;
         while i < t.len() {
@@ -350,17 +356,21 @@ impl Walk {
                         Some(Tok::Punct(';')) => {
                             let rel = if inline { base } else { dir };
                             if let Some(p) = &a.path {
-                                self.file(&rel.join(p), gated, true);
+                                self.file(&rel.join(p), gated, true)?;
                             } else {
                                 let one = base.join(format!("{name}.rs"));
-                                if one.is_file() {
-                                    self.file(&one, gated, false);
+                                if one.try_exists().map_err(|e| at_path(&one, e))? {
+                                    self.file(&one, gated, false)?;
                                 } else {
-                                    self.file(&base.join(name).join("mod.rs"), gated, true);
+                                    let other = base.join(name).join("mod.rs");
+                                    // Generated or cfg-selected modules can have no source at either default location.
+                                    if other.try_exists().map_err(|e| at_path(&other, e))? {
+                                        self.file(&other, gated, true)?;
+                                    }
                                 }
                             }
                             if let Some(p) = &a.test_path {
-                                self.file(&rel.join(p), true, true);
+                                self.file(&rel.join(p), true, true)?;
                             }
                             i += 3;
                         }
@@ -368,7 +378,7 @@ impl Walk {
                             let end = close(t, i + 2);
                             let inner = base.join(a.path.as_deref().unwrap_or(name));
                             let body = t.get(i + 3..end).unwrap_or(&[]);
-                            self.items(body, dir, &inner, gated, true);
+                            self.items(body, dir, &inner, gated, true)?;
                             i = end + 1;
                         }
                         _ => i += 2,
@@ -387,13 +397,18 @@ impl Walk {
                 }
             }
         }
+        Ok(())
     }
 }
 
 /// The index of the bracket closing the one at `open`.
 fn close(t: &[Tok], open: usize) -> usize {
+    closing(t.iter(), open, t.len())
+}
+
+fn closing<'a>(tokens: impl Iterator<Item = &'a Tok>, open: usize, len: usize) -> usize {
     let mut depth = 0usize;
-    for (k, x) in t.iter().enumerate().skip(open) {
+    for (k, x) in tokens.enumerate().skip(open) {
         match x {
             Tok::Punct('(' | '[' | '{') => depth += 1,
             Tok::Punct(')' | ']' | '}') => {
@@ -405,30 +420,34 @@ fn close(t: &[Tok], open: usize) -> usize {
             _ => {}
         }
     }
-    t.len()
+    len
 }
 
 /// Every `.rs` file under `dir`, skipping build output and VCS metadata.
-fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for e in entries.flatten() {
+fn sources(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    let entries = std::fs::read_dir(dir).map_err(|e| at_path(dir, e))?;
+    for entry in entries {
+        let e = entry.map_err(|e| at_path(dir, e))?;
         let p = e.path();
         let name = e.file_name();
-        if p.is_dir() {
+        if std::fs::metadata(&p).map_err(|e| at_path(&p, e))?.is_dir() {
             if !matches!(
                 name.to_str(),
                 // `.cargo-home` / `.cargo`: a repository-local CARGO_HOME (CI caches it inside the
                 // checkout), whose registry and git checkouts are third-party sources.
                 Some("target" | ".git" | "vendor" | "node_modules" | ".cargo-home" | ".cargo")
             ) {
-                sources(&p, out);
+                sources(&p, out)?;
             }
         } else if p.extension().is_some_and(|x| x == "rs") {
             out.push(p);
         }
     }
+    Ok(())
+}
+
+fn at_path(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
 fn slashed(p: &Path) -> String {
@@ -436,10 +455,17 @@ fn slashed(p: &Path) -> String {
 }
 
 /// The test-reachable files under `root` (a repository or one crate).
+///
+/// # Panics
+/// Panics with the affected path if traversal or reading a source fails.
 #[must_use]
 pub fn test_reachable(root: &Path) -> Vec<PathBuf> {
+    reachable(root).unwrap_or_else(|error| panic!("incomplete test-source scan: {error}"))
+}
+
+fn reachable(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut all = Vec::new();
-    sources(root, &mut all);
+    sources(root, &mut all)?;
     let mut walk = Walk {
         reached: BTreeMap::new(),
     };
@@ -450,10 +476,10 @@ pub fn test_reachable(root: &Path) -> Vec<PathBuf> {
             Some("lib.rs" | "main.rs")
         );
         if in_src && root_file {
-            walk.file(f, false, true);
+            walk.file(f, false, true)?;
         }
     }
-    let mut out: Vec<PathBuf> = walk
+    let mut out: BTreeSet<PathBuf> = walk
         .reached
         .into_iter()
         .filter_map(|(p, test)| test.then_some(p))
@@ -466,13 +492,11 @@ pub fn test_reachable(root: &Path) -> Vec<PathBuf> {
                 Some("tests" | "benches" | "examples")
             )
         });
-        let f = f.canonicalize().unwrap_or(f);
-        if under && !out.contains(&f) {
-            out.push(f);
+        if under {
+            out.insert(f.canonicalize().map_err(|e| at_path(&f, e))?);
         }
     }
-    out.sort();
-    out
+    Ok(out.into_iter().collect())
 }
 
 /// R131's findings in one file's source; `host` exempts the file from (b).
@@ -537,25 +561,31 @@ fn scan(file: &Path, src: &str, host: bool, out: &mut Vec<Finding>) {
 
 /// [`close`] over lexed tokens with lines.
 fn close_at(t: &[(Tok, usize)], open: usize) -> usize {
-    let toks: Vec<Tok> = t.iter().map(|(x, _)| x.clone()).collect();
-    close(&toks, open)
+    closing(t.iter().map(|(token, _)| token), open, t.len())
 }
 
 /// R131 over every test-reachable file under `root`.
+///
+/// # Panics
+/// Panics on incomplete input. Use [`try_r131`] for a fallible scan.
 #[must_use]
 pub fn r131(root: &Path) -> Vec<Finding> {
+    try_r131(root).unwrap_or_else(|error| panic!("incomplete R131 scan: {error}"))
+}
+
+/// Scan test-reachable sources, returning the path of any source traversal or read failure.
+pub fn try_r131(root: &Path) -> io::Result<Vec<Finding>> {
     let mut out = Vec::new();
-    for f in test_reachable(root) {
+    for f in reachable(root)? {
         let s = slashed(&f);
         if s.contains(BOUNDARY) {
             continue;
         }
-        if let Ok(src) = std::fs::read_to_string(&f) {
-            scan(&f, &src, s.ends_with(HOST), &mut out);
-        }
+        let src = std::fs::read_to_string(&f).map_err(|e| at_path(&f, e))?;
+        scan(&f, &src, s.ends_with(HOST), &mut out);
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

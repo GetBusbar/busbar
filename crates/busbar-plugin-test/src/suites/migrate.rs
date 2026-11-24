@@ -334,7 +334,7 @@ fn fixed_point_case(harness: &Harness, canonical: &[u8], limits: InstanceLimits)
 }
 
 /// The canonical settings with their version marker raised above anything the plugin knows, or None when the
-/// settings carry no conventional numeric version key.
+/// settings carry no conventional numeric version key with a representable successor.
 fn newer_of(canonical: &[u8]) -> Option<Vec<u8>> {
     let mut doc: Value = facade::parse_typed(canonical).ok()?;
     if !doc.is_object() {
@@ -343,7 +343,9 @@ fn newer_of(canonical: &[u8]) -> Option<Vec<u8>> {
     let key = VERSION_KEYS
         .into_iter()
         .find(|k| doc.get(*k).is_some_and(|v| v.is_u64()))?;
-    *doc.get_mut(key)? = Value::from(NEWER);
+    let current = doc.get(key)?.as_u64()?;
+    let newer = current.checked_add(1)?.max(NEWER);
+    *doc.get_mut(key)? = Value::from(newer);
     facade::to_vec(&doc).ok()
 }
 
@@ -481,6 +483,24 @@ mod tests {
         let doc: Value = facade::parse_typed(&newer).expect("json");
         assert_eq!(doc.get("v").and_then(|v| v.as_u64()), Some(NEWER));
         assert_eq!(doc.get("timeout").and_then(|v| v.as_u64()), Some(5));
+    }
+
+    #[test]
+    fn newer_never_preserves_or_lowers_an_already_large_version() {
+        for current in [NEWER, NEWER + 1, u64::MAX - 1] {
+            let input = format!(r#"{{"version":{current}}}"#);
+            let newer = newer_of(input.as_bytes()).expect("a numeric version");
+            let doc: Value = facade::parse_typed(&newer).expect("json");
+            assert_eq!(
+                doc.get("version").and_then(Value::as_u64),
+                Some(current + 1)
+            );
+        }
+    }
+
+    #[test]
+    fn the_largest_version_has_no_representable_newer_case() {
+        assert!(newer_of(br#"{"v":18446744073709551615}"#).is_none());
     }
 
     #[test]

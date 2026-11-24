@@ -1355,8 +1355,7 @@ async fn an_operator_egress_reaches_only_the_one_named_member_an_operator_may_re
         .member_sets
         .get_mut("p")
         .unwrap()
-        .members[0]
-        .passthrough = true;
+        .edit_members(|members| members[0].passthrough = true);
     let walk = walk_over(&rig);
     let far = walk.operator_far_end("m0", &wants);
     assert!(

@@ -81,7 +81,7 @@ const TOOLS: &[&str] = &[
     "gzip",
     "find",
     "mkdir",
-    "install",
+    "ln",
     "cp",
     "chmod",
     "mv",
@@ -115,10 +115,11 @@ fn run(tag: &str, tamper: bool) -> (bool, String, Option<String>) {
         std::fs::create_dir_all(d).unwrap();
     }
     std::fs::write(root.join("arch/busbar"), "#!/bin/sh\necho busbar 1.6.0\n").unwrap();
+    std::fs::write(root.join("arch/providers.yaml"), CATALOG).unwrap();
     let asset = "busbar-x86_64-apple-darwin.tar.gz";
     sh(
         &root,
-        &format!("chmod 755 arch/busbar && tar -czf host/busbar/v1.6.0/{asset} -C arch busbar"),
+        &format!("chmod 755 arch/busbar && tar -czf host/busbar/v1.6.0/{asset} -C arch busbar providers.yaml"),
     );
     sh(&root, "openssl ecparam -name prime256v1 -genkey -noout -out k.pem && openssl ec -in k.pem -pubout -out k.pub 2>/dev/null");
     sh(
@@ -135,7 +136,6 @@ fn run(tag: &str, tamper: bool) -> (bool, String, Option<String>) {
         );
     }
     std::fs::write(root.join("host/busbar/latest.json"), "{\n  \"schema\": 1,\n  \"name\": \"busbar\",\n  \"version\": \"1.6.0\",\n  \"tag\": \"v1.6.0\"\n}\n").unwrap();
-    std::fs::write(root.join("host/providers.yaml"), "providers: {}\n").unwrap();
     std::fs::write(
         root.join("bin/uname"),
         "#!/bin/sh\ncase \"$1\" in -s) echo Darwin;; -m) echo x86_64;; esac\n",
@@ -220,6 +220,15 @@ struct StageResult {
 
 impl StageFixture {
     fn new(name: &str, archived_catalog: Option<&str>, sidecar: bool) -> Self {
+        Self::with_reported_version(name, archived_catalog, sidecar, None)
+    }
+
+    fn with_reported_version(
+        name: &str,
+        archived_catalog: Option<&str>,
+        sidecar: bool,
+        reported_version: Option<&str>,
+    ) -> Self {
         let root = std::env::temp_dir().join(format!(
             "busbar-install-stage-{name}-{}",
             std::process::id()
@@ -235,15 +244,13 @@ impl StageFixture {
             std::fs::create_dir_all(root.join(&rel)).unwrap();
             std::fs::write(
                 root.join("arch/busbar"),
-                format!("#!/bin/sh\necho busbar {version}\n"),
+                format!(
+                    "#!/bin/sh\necho busbar {}\n",
+                    reported_version.unwrap_or(version)
+                ),
             )
             .unwrap();
-            let catalog = if host == "getbusbar.com" {
-                Some(CATALOG)
-            } else {
-                archived_catalog
-            };
-            let members = if let Some(contents) = catalog {
+            let members = if let Some(contents) = archived_catalog {
                 std::fs::write(root.join("arch/providers.yaml"), contents).unwrap();
                 "busbar providers.yaml"
             } else {
@@ -255,7 +262,7 @@ impl StageFixture {
                     "chmod 755 arch/busbar && tar -czf {rel}/{INSTALL_ASSET} -C arch {members}"
                 ),
             );
-            let sums = if sidecar && host == "getbusbar.qa" {
+            let sums = if sidecar {
                 std::fs::write(root.join(&rel).join("providers.yaml"), CATALOG).unwrap();
                 format!("{INSTALL_ASSET} providers.yaml")
             } else {
@@ -291,6 +298,10 @@ for a in "$@"; do
 done
 printf '%s\n' "$url" >> "$REQUESTS"
 case "$url" in
+  https://raw.githubusercontent.com/GetBusbar/busbar/*)
+    f="$HOST/${url#https://}"
+    if [ -f "$f" ]; then cp "$f" "$out"; printf 200; else printf 404; fi
+    exit 0;;
   https://getbusbar.com/*|https://getbusbar.qa/*) f="$HOST/${url#https://}";;
   *) exit 6;;
 esac
@@ -335,6 +346,7 @@ cp "$f" "$out"
             .env("PATH", self.root.join("bin"))
             .env("HOST", self.root.join("host"))
             .env("REQUESTS", self.root.join("requests"))
+            .env("RENAME_INJECTED", self.root.join("rename-injected"))
             .env("BUSBAR_INSTALL_DIR", self.root.join("installed"))
             .env_remove("BUSBAR_STAGE")
             .env_remove("BUSBAR_VERSION");
@@ -521,5 +533,113 @@ fn install_sh_production_defaults_to_latest_final_and_rejects_rcs() {
     assert_eq!(
         out.requests,
         ["https://getbusbar.com/download/busbar/latest.json"]
+    );
+}
+
+#[test]
+fn production_prefers_a_signed_catalog_and_refuses_a_bad_signed_sidecar() {
+    let fixture = StageFixture::new("main-sidecar", None, true);
+    let result = fixture.run(None, Some("1.6.0"));
+    assert!(result.ok, "{}", result.output);
+    assert_eq!(result.catalog, CATALOG);
+    assert!(result
+        .requests
+        .contains(&"https://getbusbar.com/download/busbar/v1.6.0/providers.yaml".into()));
+
+    std::fs::write(
+        fixture
+            .root
+            .join("host/getbusbar.com/download/busbar/v1.6.0/providers.yaml"),
+        "wrong catalog",
+    )
+    .unwrap();
+    let result = fixture.run(None, Some("1.6.0"));
+    assert!(!result.ok);
+    assert!(result.output.contains("checksum mismatch"));
+    assert!(result
+        .requests
+        .iter()
+        .all(|url| url.starts_with("https://getbusbar.com/download/")));
+}
+
+#[test]
+fn binary_only_releases_prefer_the_embedded_source_commit_then_the_legacy_tag() {
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let receipt = format!("1.6.0\necho build: source-clean=true source-commit={commit}");
+    for (name, version, reference) in [
+        ("source-commit", Some(receipt.as_str()), commit),
+        ("source-tag", None, "refs/tags/v1.6.0"),
+    ] {
+        let fixture = StageFixture::with_reported_version(name, None, false, version);
+        let raw = format!("raw.githubusercontent.com/GetBusbar/busbar/{reference}");
+        let dir = fixture.root.join("host").join(&raw);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("providers.yaml"), "source catalog").unwrap();
+        let result = fixture.run(None, Some("1.6.0"));
+        assert!(result.ok, "{}", result.output);
+        assert_eq!(result.catalog, "source catalog");
+        assert_eq!(
+            result.requests.last().unwrap(),
+            &format!("https://{raw}/providers.yaml")
+        );
+        assert!(result.output.contains("no separate release checksum"));
+    }
+}
+
+#[test]
+fn only_a_missing_legacy_tag_catalog_uses_the_site_wide_copy() {
+    let fixture = StageFixture::new("main-legacy-catalog", None, false);
+    let result = fixture.run(None, Some("1.6.0"));
+    assert!(result.ok, "{}", result.output);
+    assert_eq!(
+        result.requests.last().unwrap(),
+        "https://getbusbar.com/providers.yaml"
+    );
+    assert!(result.output.contains("legacy site-wide HTTPS catalog"));
+
+    let fixture = StageFixture::new("main-missing-catalog", None, false);
+    std::fs::remove_file(fixture.root.join("host/getbusbar.com/providers.yaml")).unwrap();
+    assert_refused(&fixture.run(None, Some("1.6.0")));
+}
+
+#[test]
+fn an_explicit_pin_must_match_the_version_reported_by_the_signed_binary() {
+    let fixture =
+        StageFixture::with_reported_version("wrong-version", Some(CATALOG), false, Some("1.6.1"));
+    let result = fixture.run(None, Some("1.6.0"));
+    assert_refused(&result);
+    assert!(
+        result.output.contains("expected busbar 1.6.0"),
+        "{}",
+        result.output
+    );
+}
+
+#[test]
+fn a_failed_binary_rename_restores_the_previous_catalog() {
+    let fixture = StageFixture::new("rename-error", Some(CATALOG), false);
+    let mv = fixture.root.join("bin/mv");
+    std::fs::rename(&mv, fixture.root.join("bin/real-mv")).unwrap();
+    std::fs::write(
+        &mv,
+        r#"#!/bin/sh
+case "$3" in */installed/busbar) printf '%s\n' binary-rename-injected > "$RENAME_INJECTED"; exit 1 ;; esac
+exec real-mv "$@"
+"#,
+    )
+    .unwrap();
+    sh(&fixture.root, "chmod 755 bin/mv");
+    let result = fixture.run(None, Some("1.6.0"));
+    assert_refused(&result);
+    assert!(
+        result.output.contains("could not install busbar"),
+        "{}",
+        result.output
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("rename-injected"))
+            .unwrap()
+            .trim(),
+        "binary-rename-injected"
     );
 }

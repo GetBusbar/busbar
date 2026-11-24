@@ -257,6 +257,18 @@ async fn generation_etag_moves_on_write_and_if_match_guards() {
         .await
         .unwrap();
     assert_eq!(unquoted.status().as_u16(), 400);
+    let unchanged = s.get("/groups").send().await.unwrap();
+    assert_eq!(unchanged.status().as_u16(), 200);
+    assert_eq!(unchanged.headers()["etag"].to_str().unwrap(), moved);
+    let groups = json::parse_value(&unchanged.bytes().await.unwrap()).unwrap();
+    assert!(
+        groups["items"]
+            .as_array()
+            .expect("the group listing contains items")
+            .iter()
+            .any(|group| group["name"] == "user:ann"),
+        "neither refused deletion removes the API-created group"
+    );
     s.finish();
     println!("{WITNESS}");
 }

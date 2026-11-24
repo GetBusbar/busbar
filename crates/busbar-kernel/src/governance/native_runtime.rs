@@ -117,18 +117,19 @@ pub(crate) fn sum_counts(
         if !units::is_sum(name) {
             return;
         }
-        let total =
+        let total = cell.checked_unit_total(name).and_then(|settled| {
             observed
                 .units
                 .iter()
-                .try_fold(cell.unit_total(name), |total, (lane, classes)| {
+                .try_fold(settled, |total, (lane, classes)| {
                     let lane_total = units::total_of(
                         name,
                         lane,
                         classes.iter().map(|(class, n)| (class.as_str(), *n)),
                     )?;
                     total.checked_add(lane_total)
-                });
+                })
+        });
         match total {
             Ok(total) => counts.push((name, total)),
             Err(_) => overflow = true,
@@ -190,10 +191,9 @@ impl GovState {
         if !store.has_accounting().await.map_err(|e| store_error(&e))? {
             return Ok(BudgetTotal::default());
         }
-        let total = store
-            .budget(&crate::plane_driver::observation_budget_id(bucket, window))
-            .await
-            .map_err(|e| store_error(&e))?;
+        let id = crate::plane_driver::observation_budget_id(bucket, window);
+        let _claim = self.observation_claims.claim_async(id.clone()).await;
+        let total = store.budget(&id).await.map_err(|e| store_error(&e))?;
         self.cache_observation_total(bucket, window, total.clone());
         Ok(total)
     }

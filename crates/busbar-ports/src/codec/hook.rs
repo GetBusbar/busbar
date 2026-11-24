@@ -6,7 +6,7 @@
 use busbar_plugin_abi::kinds::hook::hook::{
     self as abi, tag, BudgetRec, CostTermRec, Points, B_HAS_SPEND, COST_UNPRICED,
 };
-use busbar_plugin_abi::records::{Full, RecErr, Records, Reply, Writer};
+use busbar_plugin_abi::records::{Full, RecErr, Records, Writer};
 
 use crate::hook::{BudgetIn, CandidateIn, CostTermIn, HookView};
 use crate::FactRef;
@@ -119,21 +119,20 @@ pub fn encode_view(w: &mut impl Writer, v: &HookView<'_>) -> Result<(), Full> {
 }
 
 fn candidate(w: &mut impl Writer, c: &CandidateIn<'_>) -> Result<(), Full> {
-    // The tail is nested records after the Pod: a Pod head cannot ride `put_nested`.
-    let mut tail = Reply::new();
-    // The member.s name, the generic view.s record.
-    tail.put_text(tag::C_MEMBER, c.model)?;
-    tail.put_text(tag::C_PROVIDER, c.provider)?;
-    if let Some(t) = c.tier {
-        tail.put_text(tag::C_TIER, t)?;
-    }
-    for t in c.tags {
-        tail.put_text(tag::C_TAG, t)?;
-    }
-    for t in c.cost_terms {
-        cost_term(&mut tail, t)?;
-    }
-    w.put_pod_tail(tag::CANDIDATE, &c.rec, tail.as_bytes())
+    w.put_pod_nested(tag::CANDIDATE, &c.rec, |tail| {
+        tail.put_text(tag::C_MEMBER, c.model)?;
+        tail.put_text(tag::C_PROVIDER, c.provider)?;
+        if let Some(t) = c.tier {
+            tail.put_text(tag::C_TIER, t)?;
+        }
+        for t in c.tags {
+            tail.put_text(tag::C_TAG, t)?;
+        }
+        for t in c.cost_terms {
+            cost_term(tail, t)?;
+        }
+        Ok(())
+    })
 }
 
 fn cost_term(w: &mut impl Writer, t: &CostTermIn<'_>) -> Result<(), Full> {
@@ -162,13 +161,14 @@ fn budget(w: &mut impl Writer, b: &BudgetIn<'_>) -> Result<(), Full> {
         },
         _r: 0,
     };
-    let mut tail = Reply::new();
-    tail.put_text(tag::B_ID, b.id)?;
-    tail.put_text(tag::B_PERIOD, b.period)?;
-    if let Some(g) = b.group {
-        tail.put_text(tag::B_GROUP, g)?;
-    }
-    w.put_pod_tail(tag::BUDGET, &rec, tail.as_bytes())
+    w.put_pod_nested(tag::BUDGET, &rec, |tail| {
+        tail.put_text(tag::B_ID, b.id)?;
+        tail.put_text(tag::B_PERIOD, b.period)?;
+        if let Some(g) = b.group {
+            tail.put_text(tag::B_GROUP, g)?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]

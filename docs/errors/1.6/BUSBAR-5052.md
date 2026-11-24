@@ -8,11 +8,11 @@ slug: docs/1.6/errors/BUSBAR-5052
 
 ## What it means
 
-The engine's local outbound framer could not render the request before any answer. The log identifies the pool, member and framing fault. The request is refused as an internal error without charging member health.
+The engine's local outbound framer could not render the request before any answer. The log identifies the member set, member and framing fault. The request is refused as an internal error without charging member health.
 
 ## How to fix it
 
-Inspect the framing fault and the named pool and member in the log. Report a reproducible local framing failure with the engine version and request shape, excluding credentials and secret content.
+Inspect the framing fault and the named member set and member in the log. Report a reproducible local framing failure with the engine version and request shape, excluding credentials and secret content.
 
 ---
 

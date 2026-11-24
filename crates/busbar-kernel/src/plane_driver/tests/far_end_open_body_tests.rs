@@ -84,6 +84,8 @@ async fn an_open_body_opens_without_its_end_and_its_writes_before_and_after_the_
         "after the head a write is more of the body (E_BODY)"
     );
     assert_eq!(ends(&r), 0, "no write so far ended the body");
+    assert!(far.next(&t).await.expect("response completion").last);
+    assert!(far.write(&t, more(b"after response")).await);
 
     assert!(
         far.close(&t, true).await,
@@ -94,6 +96,7 @@ async fn an_open_body_opens_without_its_end_and_its_writes_before_and_after_the_
         [
             (1, b"queued".to_vec(), true),
             (1, b"later".to_vec(), true),
+            (1, b"after response".to_vec(), true),
             (1, Vec::new(), true),
         ],
         "in plane order, then E_END once"
@@ -121,9 +124,15 @@ async fn a_cut_shuts_an_open_body_without_its_end() {
     let head = far.next(&t).await.expect("the answer's head");
     assert_eq!(head.status, Some((200, 1)));
     assert!(far.write(&t, more(b"one")).await);
+    assert_eq!(r.table.closed.load(Ordering::SeqCst), 0);
     assert!(
         !far.close(&t, false).await,
         "a cut (UP_CUT, FINISH without UP_END, an error) writes nothing"
+    );
+    assert_eq!(
+        r.table.closed.load(Ordering::SeqCst),
+        1,
+        "cut closes the active connector immediately"
     );
     assert!(
         !far.write(&t, more(b"two")).await,
@@ -238,6 +247,28 @@ async fn an_open_body_on_a_session_that_does_not_multiplex_is_unsent_open_refuse
     assert_eq!(*r.table.open_bodies.lock().unwrap(), [true, false]);
 }
 
+#[tokio::test]
+async fn a_lazy_nonmultiplex_refusal_on_a_queued_write_or_end_is_unsent() {
+    for close in [false, true] {
+        let r = rig(
+            &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+            OnExhausted::Status503,
+            None,
+        );
+        let t = token();
+        let far = r.egress.unit(route());
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        assert!(far.send(&t, open_request(b"opening")).await);
+        if close {
+            assert!(!far.close(&t, true).await);
+        } else {
+            assert!(!far.write(&t, more(b"queued")).await);
+        }
+        assert_eq!(far.unsent(&t), Some(RefusalCode::UnsentOpenRefused));
+        assert_eq!(ends(&r), 0);
+    }
+}
+
 /// Member m0 bound to a native per-request style over `port`, the table secured.
 fn native_member(r: &mut Rig, port: &Arc<crate::auth_bindings::native_tests::NativePort>) {
     use crate::auth_bindings::native::{NativeRouteBindings, SelectedCredential};
@@ -305,4 +336,47 @@ async fn a_header_style_on_an_open_body_passes_and_is_handed_no_body_hash() {
         "no O_BODY_SHA256 for an open body"
     );
     assert_eq!(r.table.opened.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_queued_open_body_write_resumes_until_every_byte_is_accepted() {
+    let r = multiplexing(Script::Answer(200, None, vec![b"ok"]));
+    r.table.write_chunk.store(3, Ordering::SeqCst);
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(far.send(&t, open_request(b"opening")).await);
+    assert!(far.write(&t, more(b"queued")).await);
+    assert_eq!(
+        written(&r),
+        [(1, b"que".to_vec(), true), (1, b"ued".to_vec(), true)]
+    );
+    assert_eq!(far.next(&t).await.unwrap().status, Some((200, 1)));
+}
+
+#[tokio::test]
+async fn a_deferred_open_refusal_cannot_erase_an_earlier_sent_attempt() {
+    let r = rig(
+        &[
+            ("a.test", Script::Answer(503, None, vec![b"busy"])),
+            ("b.test", Script::Answer(200, None, vec![b"ok"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    r.table.multiplexes.store(true, Ordering::SeqCst);
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "m0"));
+    assert!(far.send(&t, open_request(b"opening")).await);
+    assert!(far.next(&t).await.unwrap().fail_over);
+    r.table.multiplexes.store(false, Ordering::SeqCst);
+    assert!(matches!(far.member(&t, 2).await, Pick::Member { name, .. } if name == "m1"));
+    assert!(far.send(&t, open_request(b"opening")).await);
+    assert!(far.next(&t).await.unwrap().fail_over);
+    assert_eq!(
+        far.unsent(&t),
+        None,
+        "the first attempt sent bytes on this walk"
+    );
 }

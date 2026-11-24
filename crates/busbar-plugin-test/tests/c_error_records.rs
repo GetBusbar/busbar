@@ -91,9 +91,10 @@ fn the_shim_writes_error_only_when_the_number_is_set() {
 #[test]
 fn the_c_helpers_write_the_same_bytes_and_arguments_as_the_rust_shim() {
     let driver = crate::c_header::cc::cc("c_fixture_driver", &["fixture.c", "driver.c"], true);
-    let run = std::process::Command::new(&driver)
-        .output()
-        .expect("the driver runs");
+    let run = crate::arena_rig::output_with_deadline(
+        &mut std::process::Command::new(&driver),
+        std::time::Duration::from_secs(30),
+    );
     assert!(run.status.success(), "driver exit {:?}", run.status);
     let seen = String::from_utf8(run.stdout).expect("UTF-8 lines");
     let lines: Vec<Vec<&str>> = seen.lines().map(|l| l.split(' ').collect()).collect();

@@ -1713,6 +1713,15 @@ fn plugins_fetch_refusal<S: AsRef<str>>(errors: &[S]) -> String {
     out
 }
 
+fn warn_plugin_fetch_reload_miss(url: &str, error: &str) {
+    diag_warn!(
+        PLUGINS_FETCH_RELOAD_MISS,
+        url,
+        error,
+        "plugins.fetch: miss on reload"
+    );
+}
+
 fn fetch_config_plugins(
     plugins: &config::PluginsCfg,
     cfg: &config::RootCfg,
@@ -1723,7 +1732,7 @@ fn fetch_config_plugins(
 
 /// A reload-class read's phase 1 fetch (SECRET-SHORTHAND-BOOT §3.14): `plugins.fetch` downloaded
 /// into `plugins.dir` before the read scans it, so a reload can use a newly fetched module's word.
-/// A miss keeps the current artifact (warned), as the build's own reload fetch does. The caller runs
+/// A fetch miss is a warning, as in the build's own reload fetch. The caller runs
 /// the authority pre-check first, and runs this outside the plugin scan gate.
 pub fn fetch_for_read(
     plugins: &config::PluginsCfg,
@@ -1761,12 +1770,9 @@ fn fetch_plugins(
             crate::preflight::Fetched::Fetched { filename } => {
                 tracing::info!(filename, "plugins.fetch: downloaded + verified")
             }
-            crate::preflight::Fetched::Warned { url, error } => diag_warn!(
-                PLUGINS_FETCH_RELOAD_MISS,
-                url,
-                error,
-                "plugins.fetch: miss on reload; keeping current artifact"
-            ),
+            crate::preflight::Fetched::Warned { url, error } => {
+                warn_plugin_fetch_reload_miss(&url, &error);
+            }
         }
     }
     Ok(())
@@ -2080,12 +2086,7 @@ async fn build_app_native(
                     tracing::info!(filename, "plugins.fetch: downloaded + verified")
                 }
                 crate::preflight::Fetched::Warned { url, error } => {
-                    diag_warn!(
-                        PLUGINS_FETCH_RELOAD_MISS,
-                        url,
-                        error,
-                        "plugins.fetch: miss on reload; keeping current artifact"
-                    )
+                    warn_plugin_fetch_reload_miss(url, error);
                 }
             }
         }
@@ -2836,8 +2837,7 @@ async fn build_app_native(
     app.boot_restart_root = prior.and_then(|app| app.boot_restart_root.clone());
     app.boot_restart_source = prior.and_then(|app| app.boot_restart_source.clone());
     if let Some(boot) = &app.boot_restart_root {
-        app.config_pending_restart
-            .extend(restart_candidate.changed(boot));
+        restart_candidate.update_pending(boot, &mut app.config_pending_restart);
     } else {
         app.boot_restart_root = Some(Arc::new(restart_candidate));
     }

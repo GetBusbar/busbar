@@ -334,8 +334,10 @@ static INSTALLED: OnceLock<SchemeTable> = OnceLock::new();
 /// # Errors
 /// The table already installed differs.
 pub fn install(table: SchemeTable) -> Result<(), String> {
-    let held = INSTALLED.get_or_init(|| table.clone());
-    if *held == table {
+    let Err(candidate) = INSTALLED.set(table) else {
+        return Ok(());
+    };
+    if INSTALLED.get() == Some(&candidate) {
         Ok(())
     } else {
         Err(

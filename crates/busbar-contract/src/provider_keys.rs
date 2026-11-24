@@ -34,9 +34,7 @@
 //! The loader reads this into `PlaneRegistration::provider_keys`; the kernel parses plane-owned
 //! provider values against these neutral shapes and carries the resulting values unread.
 
-use crate::json::{
-    JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Map, Value,
-};
+use crate::json::{JsonContainerTrait as _, JsonValueTrait as _, Map, Value};
 
 /// THE STATEMENT-EXTENSIONS KEY a plane states its provider-key descriptor under
 pub const EXT_PROVIDER_KEYS: &str = "provider_keys";
@@ -140,6 +138,7 @@ pub fn decode(bytes: &[u8]) -> Result<ProviderKeys, String> {
         &doc,
         "the provider keys",
         &["catalog", "deployment", "entry"],
+        None,
     )?;
     Ok(ProviderKeys {
         catalog: table_of(doc[0], "catalog")?,
@@ -197,11 +196,20 @@ fn shape_value(s: &Shape) -> Value {
 }
 
 /// The members `names` of the object `v`, in that order: every one present, no other.
-fn members<'a>(v: &'a Value, at: &str, names: &[&str]) -> Result<Vec<&'a Value>, String> {
+fn members<'a>(
+    v: &'a Value,
+    at: &str,
+    names: &[&str],
+    optional: Option<&str>,
+) -> Result<Vec<&'a Value>, String> {
     let Some(m) = v.as_object() else {
         return Err(format!("`{at}` is not an object"));
     };
-    if let Some(other) = m.iter().map(|(k, _)| k).find(|k| !names.contains(k)) {
+    if let Some(other) = m
+        .iter()
+        .map(|(k, _)| k)
+        .find(|k| Some(*k) != optional && !names.contains(k))
+    {
         return Err(format!(
             "`{at}` states `{other}`, which is not one of {names:?}"
         ));
@@ -221,15 +229,14 @@ fn bool_of(v: &Value, at: &str) -> Result<bool, String> {
 }
 
 fn table_of(v: &Value, at: &str) -> Result<Table, String> {
-    let mut base = v.clone();
-    let name = match base.as_object_mut().and_then(|m| m.remove(&"name")) {
+    let name = match v.get("name") {
         Some(name) if name.as_str().is_some_and(|name| !name.is_empty()) => {
             name.as_str().map(str::to_owned)
         }
         Some(_) => return Err(format!("`{at}.name` is not a non-empty string")),
         None => None,
     };
-    let m = members(&base, at, &["deny_unknown", "keys"])?;
+    let m = members(v, at, &["deny_unknown", "keys"], Some("name"))?;
     let Some(list) = m[1].as_array() else {
         return Err(format!("`{at}.keys` is not a list"));
     };
@@ -249,12 +256,11 @@ fn table_of(v: &Value, at: &str) -> Result<Table, String> {
 }
 
 fn key_of(v: &Value, at: &str) -> Result<Key, String> {
-    let mut base = v.clone();
-    let nullable = match base.as_object_mut().and_then(|m| m.remove(&"nullable")) {
-        Some(value) => Some(bool_of(&value, &format!("{at}.nullable"))?),
+    let nullable = match v.get("nullable") {
+        Some(value) => Some(bool_of(value, &format!("{at}.nullable"))?),
         None => None,
     };
-    let m = members(&base, at, &["name", "shape", "required"])?;
+    let m = members(v, at, &["name", "shape", "required"], Some("nullable"))?;
     let name = m[0]
         .as_str()
         .filter(|n| !n.is_empty())
@@ -305,7 +311,7 @@ fn one_of(v: &Value, at: &str) -> Result<Vec<String>, String> {
     let Some(list) = v.as_array() else {
         return Err(format!("`{at}.{}` is not a list", SHAPE_ONE_OF));
     };
-    let mut words: Vec<String> = Vec::with_capacity(list.len());
+    let mut words = indexmap::IndexSet::with_capacity(list.len());
     for w in list {
         let w = w.as_str().filter(|w| !w.is_empty()).ok_or_else(|| {
             format!(
@@ -313,15 +319,14 @@ fn one_of(v: &Value, at: &str) -> Result<Vec<String>, String> {
                 SHAPE_ONE_OF
             )
         })?;
-        if words.iter().any(|seen| seen == w) {
+        if !words.insert(w) {
             return Err(format!("`{at}.{}` lists `{w}` twice", SHAPE_ONE_OF));
         }
-        words.push(w.to_string());
     }
     if words.is_empty() {
         return Err(format!("`{at}.{}` lists no word", SHAPE_ONE_OF));
     }
-    Ok(words)
+    Ok(words.into_iter().map(str::to_owned).collect())
 }
 
 #[cfg(test)]

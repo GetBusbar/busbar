@@ -446,6 +446,11 @@ pub(crate) async fn priced_keys(
 
 #[async_trait::async_trait]
 pub(crate) trait AuditView: Send + Sync {
+    /// An authoritative audit-position floor when the journal publishes its cut.
+    fn retained_from(&self) -> Option<u64> {
+        None
+    }
+
     fn read(&self, take: &mut dyn FnMut(&AuditChain, Option<&[AuditRecord]>));
 
     async fn read_window(
@@ -515,6 +520,15 @@ impl NodeAudit {
 
 #[async_trait::async_trait]
 impl AuditView for NodeAudit {
+    fn retained_from(&self) -> Option<u64> {
+        Some(
+            self.lock()
+                .runtime_journal()
+                .base_tail()
+                .map_or(1, |base| base.chain_seq.saturating_add(1)),
+        )
+    }
+
     fn read(&self, take: &mut dyn FnMut(&AuditChain, Option<&[AuditRecord]>)) {
         let durability = self.lock();
         take(&durability.record, Some(durability.audit_records()));

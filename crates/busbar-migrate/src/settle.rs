@@ -936,6 +936,48 @@ fn file_trust_approval(
     Ok(())
 }
 
+fn secret_exists(secret: &SecretFile) -> Result<bool, Refusal> {
+    let shown = secret.path.display();
+    match std::fs::read(&secret.path) {
+        Ok(mut held) => {
+            let same = held.as_slice() == secret.bytes();
+            held.zeroize();
+            if same {
+                return Ok(true);
+            }
+            return Err(Refusal::Config(format!(
+                "{shown} exists and holds other bytes than the secret this upgrade lifts; move \
+                     it aside, then boot again; nothing was written"
+            )));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(Refusal::Config(format!(
+                "cannot read {shown}: {error}; nothing was written"
+            )))
+        }
+    }
+    Ok(false)
+}
+
+/// Check existing destinations and collisions between the two sources of lifted secrets.
+pub(crate) fn check_secrets(first: &[SecretFile], second: &[SecretFile]) -> Result<(), Refusal> {
+    let mut seen = std::collections::BTreeMap::new();
+    for secret in first.iter().chain(second) {
+        if seen
+            .insert(&secret.path, secret.bytes())
+            .is_some_and(|previous| previous != secret.bytes())
+        {
+            return Err(Refusal::Config(format!(
+                "conflicting lifted secrets name {}",
+                secret.path.display()
+            )));
+        }
+        secret_exists(secret)?;
+    }
+    Ok(())
+}
+
 /// 5a: write each planned secret file (`O_EXCL`, 0600, fsynced). A file already there with the same
 /// bytes (an interrupted upgrade's) is kept; one with other bytes is refused, nothing overwritten.
 ///
@@ -946,24 +988,8 @@ fn file_trust_approval(
 pub fn write_secrets(secrets: &[SecretFile]) -> Result<(), Refusal> {
     for secret in secrets {
         let shown = secret.path.display();
-        match std::fs::read(&secret.path) {
-            Ok(mut held) => {
-                let same = held.as_slice() == secret.bytes();
-                held.zeroize();
-                if same {
-                    continue;
-                }
-                return Err(Refusal::Config(format!(
-                    "{shown} exists and holds other bytes than the secret this upgrade lifts; move \
-                     it aside, then boot again; nothing was written"
-                )));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(Refusal::Config(format!(
-                    "cannot read {shown}: {error}; nothing was written"
-                )))
-            }
+        if secret_exists(secret)? {
+            continue;
         }
         // 0600 on Unix. On Windows the file takes the inheritable ACEs of config.yaml's directory:
         // readable by no one who could not already read config.yaml, which held the literal.

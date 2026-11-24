@@ -11,6 +11,7 @@ use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
+use std::time::Duration;
 
 use busbar_contract::crypto::{testing::rcgen, tls};
 use busbar_contract::transport::wire::{ConnectionSecurity, SecuredIo};
@@ -65,15 +66,13 @@ async fn accept(
     let raw = server_io.compat();
     let storage = budget.connection_storage(AdmissionClass::Data);
     let connector = tokio_rustls::TlsConnector::from(client.clone());
-    let (server, client) = tokio::join!(
+    tokio::try_join!(
         security.wrap(crate::raw_progress::test_io(raw, storage)),
         connector.connect(
             rustls_pki_types::ServerName::try_from("localhost").unwrap(),
             client_io
         ),
-    );
-    let server = server?;
-    Ok((server, client?))
+    )
 }
 
 /// What the wrap charges for the handshake's facts it keeps (ALPN, SNI, the peer's leaf).
@@ -101,6 +100,12 @@ async fn rest(server: &mut Server) {
 
 #[tokio::test]
 async fn idle_tls_connections_hold_only_the_fixed_output_part_and_all_are_admitted() {
+    tokio::time::timeout(Duration::from_secs(10), assert_idle_tls_funding())
+        .await
+        .expect("the in-memory TLS funding fixture must complete");
+}
+
+async fn assert_idle_tls_funding() {
     let (server_config, client_config) = configs();
     let plan = tls::write_progress::server_plan(&server_config).unwrap();
     let whole = plan.requested_bytes();

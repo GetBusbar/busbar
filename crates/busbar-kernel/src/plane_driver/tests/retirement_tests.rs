@@ -79,6 +79,7 @@ impl Probe {
     fn assert_effects(&self, expected: &[&'static str]) {
         let seen = self.seen.lock().unwrap();
         assert!(seen.iter().all(|(_, available)| *available), "{seen:?}");
+        assert_eq!(seen.len(), expected.len(), "{seen:?}");
         for expected in expected {
             assert_eq!(
                 seen.iter().filter(|(effect, _)| effect == expected).count(),

@@ -269,7 +269,7 @@ fn a_resumed_listener_rejoins_its_reuseport_group() {
         let port = first.local_addr().port();
         let mut second =
             Listening::bind_stream(&format!("127.0.0.1:{port}"), AcceptLimits::default()).unwrap();
-        let stop = first.stopper();
+        let stop = first.stopper().unwrap();
         stop.stop();
         let mut cx = Context::from_waker(std::task::Waker::noop());
         assert!(first.poll_accept_stream(&mut cx).is_pending());
@@ -299,6 +299,29 @@ fn a_resumed_listener_rejoins_its_reuseport_group() {
     });
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_stop_supersedes_a_resume_the_worker_has_not_taken() {
+    worker().block_on(async {
+        let mut listener = Listening::bind_stream("127.0.0.1:0", AcceptLimits::default()).unwrap();
+        let stop = listener.stopper().unwrap();
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+
+        stop.stop();
+        stop.resume();
+        stop.stop();
+        assert!(listener.poll_accept_stream(&mut cx).is_pending());
+        assert!(
+            stop.is_stopped(),
+            "the queued resume predates the latest stop"
+        );
+
+        stop.resume();
+        assert!(listener.poll_accept_stream(&mut cx).is_pending());
+        assert!(!stop.is_stopped(), "a new resume rejoins the listener");
+    });
+}
+
 /// A stopped stream listener leaves its `SO_REUSEPORT` group: with two listeners on one port and the first stopped
 /// from another thread (as the core watch stops a hung core's door), every new connection reaches the second.
 #[cfg(target_os = "linux")]
@@ -309,7 +332,7 @@ fn a_stopped_listener_leaves_its_reuseport_group() {
         let port = first.local_addr().port();
         let mut second =
             Listening::bind_stream(&format!("127.0.0.1:{port}"), AcceptLimits::default()).unwrap();
-        let stop = first.stopper();
+        let stop = first.stopper().unwrap();
         std::thread::spawn(move || stop.stop()).join().unwrap();
         let clients: Vec<_> = (0..32)
             .map(|_| std::net::TcpStream::connect(("127.0.0.1", port)).unwrap())

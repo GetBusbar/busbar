@@ -231,6 +231,37 @@ async fn get_group_usage_splits_window_pool_buckets_and_derives_remaining() {
     assert_eq!(frontier.budget_cap, Some(500));
     assert_eq!(frontier.budget_remaining_cents, Some(400));
 
+    let config_list = client
+        .get(format!("http://{addr}/api/v1/admin/groups"))
+        .header("authorization", "Bearer admintok")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(config_list.status().as_u16(), 200);
+    let generation = config_list.headers()[reqwest::header::ETAG].clone();
+    let unchanged = client
+        .get(format!("http://{addr}/api/v1/admin/groups"))
+        .header("authorization", "Bearer admintok")
+        .header(reqwest::header::IF_NONE_MATCH, generation.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unchanged.status().as_u16(), 304);
+    for path in ["/groups/acme/usage", "/groups?include=%75sage"] {
+        let live = client
+            .get(format!("http://{addr}/api/v1/admin{path}"))
+            .header("authorization", "Bearer admintok")
+            .header(reqwest::header::IF_NONE_MATCH, generation.clone())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(live.status().as_u16(), 200, "{path}");
+        assert!(live.headers()[reqwest::header::ETAG]
+            .to_str()
+            .unwrap()
+            .starts_with("W/"));
+    }
+
     // `GET /groups?include=usage`: each row carries exactly its `GET /groups/{name}/usage` body
     // (all but the read instant `as_of`), and a plain list carries no `usage` at all.
     let read = |path: String| {

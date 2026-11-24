@@ -23,6 +23,7 @@ use tracing::Instrument as _;
 
 use crate::channels::line_carriers::{CarrierSink, LineCarriers};
 use crate::host_services::{KernelServices, RecoveryWork};
+use crate::limits::process_admission::{OwnedInput, RequestLease};
 
 use super::port_auth::{
     admit, catalog, refuse, Admitted, Credentials, IssuedFor, Principal, Subject, TicketDoor,
@@ -54,6 +55,8 @@ const TICK_GRACE: Duration = Duration::from_secs(30);
 pub enum LineRefused {
     /// The plane declares no `ROUTE_LINE` route.
     NoLineRoute,
+    /// The process account could not retain the complete response line.
+    Capacity,
     /// The plane refused, failed or faulted, or broke a once rule, or answered with an item a later slice drives.
     Session(SessionError),
     /// The line's task was cancelled.
@@ -82,7 +85,9 @@ struct ServeEffects<'a> {
     /// (`DataAuthorization::issues_as_itself`): a credential may be issued for it. A DATA request's is
     /// its `data`'s; a line's and a recovery poll's never.
     own_seat: bool,
+    delegated: bool,
     admission: Option<Arc<super::port_admission::Pending>>,
+    request: Option<&'a crate::limits::process_admission::RequestLease>,
     lines: LineEffects<'a>,
     client: Option<Arc<dyn ClientSink>>,
     invocation: Option<crate::host_services::InvocationContext>,
@@ -115,6 +120,9 @@ impl ServeEffects<'_> {
 }
 
 impl Effects for ServeEffects<'_> {
+    fn render_request(&self) -> Option<&crate::limits::process_admission::RequestLease> {
+        self.request
+    }
     fn admission_owner(&self) -> Option<&Arc<super::port_admission::Pending>> {
         self.admission.as_ref()
     }
@@ -144,22 +152,62 @@ impl Effects for ServeEffects<'_> {
     }
 }
 
-/// The response line without its terminator: the to-client BODY bytes. RESPOND's status, the head and the end
-/// carry nothing on a line; empty writes nothing. A message item has no line form.
-fn line_of(items: Vec<ToClient>) -> Result<Vec<u8>, LineRefused> {
-    // The first BODY's own buffer becomes the line; a later BODY is appended to it.
-    let mut line: Option<Vec<u8>> = None;
-    for item in items {
-        match item {
-            ToClient::Body(bytes) => match &mut line {
-                None => line = Some(bytes),
-                Some(line) => line.extend_from_slice(&bytes),
-            },
-            ToClient::Msg { .. } => return Err(LineRefused::Session(SessionError::NotDriven)),
-            ToClient::Head { .. } | ToClient::Trailers(_) | ToClient::End => {}
+/// The stdio listener supplies the original request lease. Its output credit
+/// follows the completed bytes through the writer queue.
+enum LineBody {
+    Owned(OwnedInput),
+    Plain(Vec<u8>),
+}
+
+impl LineBody {
+    fn empty(request: Option<&RequestLease>) -> Result<Self, LineRefused> {
+        match request {
+            Some(request) => request
+                .adopt_input(Vec::new())
+                .map(Self::Owned)
+                .map_err(|_| LineRefused::Capacity),
+            None => Ok(Self::Plain(Vec::new())),
         }
     }
-    Ok(line.unwrap_or_default())
+
+    fn append(&mut self, bytes: Vec<u8>) -> Result<(), LineRefused> {
+        match self {
+            Self::Owned(owned) => {
+                let next = owned
+                    .request()
+                    .adopt_input(bytes)
+                    .map_err(|_| LineRefused::Capacity)?;
+                owned.try_append(next).map_err(|_| LineRefused::Capacity)
+            }
+            Self::Plain(line) => {
+                if line.is_empty() {
+                    *line = bytes;
+                } else {
+                    line.extend_from_slice(&bytes);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn finish(self, items: Vec<ToClient>) -> Result<bytes::Bytes, LineRefused> {
+        let mut line = self;
+        for item in items {
+            match item {
+                ToClient::Body(bytes) => line.append(bytes)?,
+                ToClient::Msg { .. } => return Err(LineRefused::Session(SessionError::NotDriven)),
+                ToClient::Head { .. } | ToClient::Trailers(_) | ToClient::End => {}
+            }
+        }
+        Ok(line.into_bytes())
+    }
+
+    fn into_bytes(self) -> bytes::Bytes {
+        match self {
+            Self::Owned(owned) => owned.into_bytes(),
+            Self::Plain(bytes) => bytes.into(),
+        }
+    }
 }
 
 /// A line's client side (IF §12.23 rule 3): the response line is handed to the carrier's writer at the response's
@@ -171,22 +219,19 @@ struct LineAnswer {
 
 struct LineAnswerState {
     /// The BODY bytes so far: the first BODY's own buffer, later ones appended.
-    line: Option<Vec<u8>>,
+    line: Option<Result<LineBody, LineRefused>>,
     /// Where the line goes at END; `None` once it went, or once the session ended.
-    ready: Option<tokio::sync::oneshot::Sender<Vec<u8>>>,
-    /// The plane answered with a message item, which has no line form.
-    foreign: bool,
+    ready: Option<tokio::sync::oneshot::Sender<bytes::Bytes>>,
     /// The line went to the writer at its END.
     answered: bool,
 }
 
 impl LineAnswer {
-    fn new(ready: tokio::sync::oneshot::Sender<Vec<u8>>) -> Self {
+    fn new(ready: tokio::sync::oneshot::Sender<bytes::Bytes>, line: LineBody) -> Self {
         Self {
             state: std::sync::Mutex::new(LineAnswerState {
-                line: None,
+                line: Some(Ok(line)),
                 ready: Some(ready),
-                foreign: false,
                 answered: false,
             }),
         }
@@ -198,18 +243,23 @@ impl LineAnswer {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// A replacement refusal needs the storage held by the unpublished response.
+    fn discard_unpublished(&self) {
+        let mut state = self.lock();
+        if let Some(Ok(body)) = &mut state.line {
+            *body = LineBody::Plain(Vec::new());
+        }
+    }
+
     /// The session ended: the writer waits no longer. `None`: the line was answered at its END, and nothing more is
     /// owed under its id. Else what was written with no END after it is the line still owed.
-    fn close(&self) -> Option<Result<Vec<u8>, LineRefused>> {
+    fn close(&self) -> Option<Result<LineBody, LineRefused>> {
         let mut state = self.lock();
         if state.answered {
             return None;
         }
         state.ready = None;
-        if state.foreign {
-            return Some(Err(LineRefused::Session(SessionError::NotDriven)));
-        }
-        Some(Ok(state.line.take().unwrap_or_default()))
+        state.line.take()
     }
 }
 
@@ -217,20 +267,28 @@ impl ClientSink for LineAnswer {
     fn poll_items(&self, _cx: &mut Context<'_>, items: &mut Vec<ToClient>) -> Poll<bool> {
         let mut guard = self.lock();
         let state = &mut *guard;
+        if matches!(state.line, Some(Err(_))) {
+            return Poll::Ready(false);
+        }
         for item in items.drain(..) {
             match item {
-                ToClient::Body(bytes) => match &mut state.line {
-                    None => state.line = Some(bytes),
-                    Some(line) => line.extend_from_slice(&bytes),
-                },
+                ToClient::Body(bytes) => {
+                    if let Some(Ok(line)) = state.line.as_mut() {
+                        if let Err(error) = line.append(bytes) {
+                            state.line = Some(Err(error));
+                            state.ready = None;
+                            return Poll::Ready(false);
+                        }
+                    }
+                }
                 ToClient::Msg { .. } => {
-                    state.foreign = true;
-                    state.line = None;
+                    state.line = Some(Err(LineRefused::Session(SessionError::NotDriven)));
+                    state.ready = None;
                     return Poll::Ready(false);
                 }
                 ToClient::End => {
-                    let line = state.line.take().unwrap_or_default();
-                    if let Some(ready) = state.ready.take() {
+                    if let (Some(ready), Some(Ok(line))) = (state.ready.take(), state.line.take()) {
+                        let line = line.into_bytes();
                         state.answered = true;
                         // The caller's writer has gone only when the line's task has: nothing to answer.
                         let _ = ready.send(line);
@@ -363,12 +421,11 @@ impl PortSeat {
         let Some(period) = self.driver.tick_s().filter(|s| *s > 0) else {
             return;
         };
-        let mut every = tokio::time::interval(Duration::from_secs(period));
-        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // The first tick of an interval is immediate: the plane has just opened, its first period starts now.
-        every.tick().await;
-        loop {
-            every.tick().await;
+        let period = Duration::from_secs(period);
+        let mut started = tokio::time::Instant::now();
+        while let Some(deadline) = started.checked_add(period) {
+            tokio::time::sleep_until(deadline).await;
+            started = tokio::time::Instant::now();
             // The node's monotonic clock, read once as this tick fires: the deadline is set from
             // it and the plane is handed it.
             let mono_ns = crate::store::monotonic_ns();
@@ -593,7 +650,7 @@ impl PortDriver {
         let Some(authorization) = owner.authorization() else {
             return Box::pin(self.serve_inner(input, None)).await;
         };
-        let admitted = match authorization.ticket_record() {
+        let mut admitted = match authorization.ticket_record() {
             Some(record) => {
                 if !authorization.made_on(self, input.route) {
                     return Err(ServeError::Invocation(
@@ -617,6 +674,7 @@ impl PortDriver {
                 Admitted::verified(class, authorization.identity().clone())
             }
         };
+        admitted.delegated = authorization.delegate().is_some();
         Box::pin(self.serve_as(
             input,
             None,
@@ -806,7 +864,6 @@ impl PortDriver {
         };
         // The count owner is held for the whole session, including when the HTTP body is empty; dropping this
         // future between two crossings cancels the plugin session and releases it at once.
-        let _request = request;
         // A panic in the session (core's side of a crossing; a plugin's own panic is a FAULT from busbar-ffi) ends
         // this one request as `Cancelled`, as it did when the session ran on a blocking thread, and the core's
         // task goes on: one `catch_unwind` frame per poll, no allocation.
@@ -821,6 +878,7 @@ impl PortDriver {
                 owner: self.caller.incarnation(),
             },
             Serving {
+                request,
                 route,
                 admission,
                 admitted_key,
@@ -1054,6 +1112,43 @@ pub struct LineCaller {
     pub admitted: Option<Arc<busbar_contract::records::VirtualKey>>,
 }
 
+/// The caller and credential class verified when a stdio session opened.
+#[derive(Clone, Debug)]
+pub struct AdmittedLineCaller {
+    pub(crate) caller: LineCaller,
+    pub(crate) delegated: bool,
+}
+
+impl AdmittedLineCaller {
+    /// The identity used for the carrier and its group limits.
+    #[must_use]
+    pub fn caller(&self) -> &LineCaller {
+        &self.caller
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LineAuthority<'a> {
+    Caller(&'a LineCaller),
+    Admitted(&'a AdmittedLineCaller),
+}
+
+impl<'a> LineAuthority<'a> {
+    fn caller(self) -> &'a LineCaller {
+        match self {
+            Self::Caller(caller) => caller,
+            Self::Admitted(from) => from.caller(),
+        }
+    }
+
+    fn project(self, mut admission: Admitted) -> Admitted {
+        if let Self::Admitted(from) = self {
+            admission.delegated = from.delegated;
+        }
+        admission
+    }
+}
+
 /// A line's admission (IF §12.11): the carrier's principal is the one credential a line has, so a PRINCIPAL route
 /// takes it as the identity (ID_SUBJECT), OPTIONAL takes it when the carrier is authenticated, PUBLIC takes none.
 /// A line carries no bearer, so an issued credential never applies: PRINCIPAL beside TICKET runs PRINCIPAL.
@@ -1100,41 +1195,44 @@ fn selected_refusal(
     route: u32,
     failure: &super::port_egress::SelectedFailure,
     refusals: &dyn RefusalMap,
-) -> ClientRefusal {
+) -> (ClientRefusal, bool) {
     use super::port_egress::SelectedFailure;
     use crate::governance::selected_policy::SelectedPolicyRefusal;
     use busbar_contract::caps::ReasonCode;
     use busbar_plugin_abi::fail::refused::{R_NO_ROUTE, R_POLICY, R_RATE_LIMITED};
 
     match failure {
-        SelectedFailure::Quota => return refusals.for_core(route, R_RATE_LIMITED),
+        SelectedFailure::Quota => return (refusals.for_core(route, R_RATE_LIMITED), false),
         SelectedFailure::NoSend
         | SelectedFailure::Policy(SelectedPolicyRefusal::StalePolicyTarget) => {
-            return refusals.for_core(route, R_NO_ROUTE);
+            return (refusals.for_core(route, R_NO_ROUTE), false);
         }
         SelectedFailure::Policy(SelectedPolicyRefusal::CurrentAuthority(reason)) => {
             if let Some(code) = reason.auth_code() {
-                return refusals.for_auth(route, code);
+                return (refusals.for_auth(route, code), false);
             }
         }
         SelectedFailure::Policy(SelectedPolicyRefusal::CurrentGroup(
             ReasonCode::ScopeDenied | ReasonCode::GroupFrozen,
-        )) => return refusals.for_core(route, R_POLICY),
+        )) => return (refusals.for_core(route, R_POLICY), false),
         _ => {}
     }
-    refusals.for_port(
-        route,
-        &PortError::Failed {
-            code: if matches!(failure, SelectedFailure::Backend) {
-                busbar_plugin_abi::fail::failed::F_UNAVAILABLE
-            } else {
-                busbar_plugin_abi::fail::failed::F_INTERNAL
+    (
+        refusals.for_port(
+            route,
+            &PortError::Failed {
+                code: if matches!(failure, SelectedFailure::Backend) {
+                    busbar_plugin_abi::fail::failed::F_UNAVAILABLE
+                } else {
+                    busbar_plugin_abi::fail::failed::F_INTERNAL
+                },
+                text: "".into(),
+                retry_after_s: None,
+                backend_status: None,
+                error: None,
             },
-            text: "".into(),
-            retry_after_s: None,
-            backend_status: None,
-            error: None,
-        },
+        ),
+        true,
     )
 }
 
@@ -1168,6 +1266,8 @@ impl Seated<'_> {
             data: None,
             admitted_key: None,
             own_seat: false,
+            delegated: false,
+            request: None,
             admission: None,
             lines: LineEffects {
                 carriers: self.services.line_carriers(),
@@ -1205,6 +1305,7 @@ impl Seated<'_> {
 pub enum RecoverRefused {
     /// The work target lies on none of the instance's ROUTE_RECOVERY routes.
     NoRecoveryRoute,
+    Refused(ClientRefusal),
     Session(ServeError),
 }
 
@@ -1244,6 +1345,79 @@ impl PortSeat {
         Answered: FnOnce(Vec<u8>) -> Written,
         Written: std::future::Future<Output = ()>,
     {
+        self.answer_line_inner(
+            carrier,
+            request_id,
+            &line.bytes,
+            None,
+            LineAuthority::Caller(from),
+            |bytes| answered(bytes.to_vec()),
+        )
+        .await
+        .map(|body| body.to_vec())
+    }
+
+    /// Serve a stdio line with the process byte credit of its admitted request.
+    pub async fn answer_owned_line<Answered, Written>(
+        &self,
+        carrier: NonZeroU64,
+        request_id: u64,
+        line: OwnedInput,
+        from: &LineCaller,
+        answered: Answered,
+    ) -> Result<bytes::Bytes, LineRefused>
+    where
+        Answered: FnOnce(bytes::Bytes) -> Written,
+        Written: std::future::Future<Output = ()>,
+    {
+        self.answer_line_inner(
+            carrier,
+            request_id,
+            line.as_ref(),
+            Some(line.request()),
+            LineAuthority::Caller(from),
+            answered,
+        )
+        .await
+    }
+
+    /// Serve a stdio line under the authority verified for its carrier.
+    pub async fn answer_admitted_line<Answered, Written>(
+        &self,
+        carrier: NonZeroU64,
+        request_id: u64,
+        line: OwnedInput,
+        from: &AdmittedLineCaller,
+        answered: Answered,
+    ) -> Result<bytes::Bytes, LineRefused>
+    where
+        Answered: FnOnce(bytes::Bytes) -> Written,
+        Written: std::future::Future<Output = ()>,
+    {
+        self.answer_line_inner(
+            carrier,
+            request_id,
+            line.as_ref(),
+            Some(line.request()),
+            LineAuthority::Admitted(from),
+            answered,
+        )
+        .await
+    }
+
+    async fn answer_line_inner<Answered, Written>(
+        &self,
+        carrier: NonZeroU64,
+        request_id: u64,
+        line: &[u8],
+        request: Option<&RequestLease>,
+        from: LineAuthority<'_>,
+        answered: Answered,
+    ) -> Result<bytes::Bytes, LineRefused>
+    where
+        Answered: FnOnce(bytes::Bytes) -> Written,
+        Written: std::future::Future<Output = ()>,
+    {
         let route = self
             .driver
             .routes
@@ -1258,18 +1432,25 @@ impl PortSeat {
         {
             return Err(LineRefused::Session(SessionError::HookPrerequisite));
         }
-        let admission =
-            admit_line(route.route, route.effective, from, &*self.driver.refusals).await;
+        let admission = admit_line(
+            route.route,
+            route.effective,
+            from.caller(),
+            &*self.driver.refusals,
+        )
+        .await
+        .map(|admitted| from.project(admitted));
         let seated = self.seated();
         // The complete input owner, custody included, is held for the whole session.
         line_session(
             &seated,
             &route,
             admission,
-            from,
+            from.caller(),
             carrier.get(),
             request_id,
-            &line.bytes,
+            line,
+            request,
             answered,
         )
         .await
@@ -1289,6 +1470,40 @@ impl PortSeat {
         from: &LineCaller,
         refusal: ClientRefusal,
     ) -> Result<Vec<u8>, LineRefused> {
+        self.refuse_line_inner(carrier, request_id, &line.bytes, None, from, refusal)
+            .await
+            .map(|body| body.to_vec())
+    }
+
+    /// Refuse a stdio line using its admitted request's output storage.
+    pub async fn refuse_owned_line(
+        &self,
+        carrier: NonZeroU64,
+        request_id: u64,
+        line: OwnedInput,
+        from: &LineCaller,
+        refusal: ClientRefusal,
+    ) -> Result<bytes::Bytes, LineRefused> {
+        self.refuse_line_inner(
+            carrier,
+            request_id,
+            line.as_ref(),
+            Some(line.request()),
+            from,
+            refusal,
+        )
+        .await
+    }
+
+    async fn refuse_line_inner(
+        &self,
+        carrier: NonZeroU64,
+        request_id: u64,
+        line: &[u8],
+        request: Option<&RequestLease>,
+        from: &LineCaller,
+        refusal: ClientRefusal,
+    ) -> Result<bytes::Bytes, LineRefused> {
         let route = self
             .driver
             .routes
@@ -1303,8 +1518,9 @@ impl PortSeat {
             from,
             carrier.get(),
             request_id,
-            &line.bytes,
-            |_: Vec<u8>| async {},
+            line,
+            request,
+            |_: bytes::Bytes| async {},
         ))
         .await
     }
@@ -1345,7 +1561,6 @@ impl PortSeat {
             request_id,
         ))
         .await
-        .map_err(RecoverRefused::Session)
     }
 }
 
@@ -1359,10 +1574,11 @@ async fn line_session<Answered, Written>(
     carrier: u64,
     request_id: u64,
     line: &[u8],
+    request: Option<&RequestLease>,
     answered: Answered,
-) -> Result<Vec<u8>, LineRefused>
+) -> Result<bytes::Bytes, LineRefused>
 where
-    Answered: FnOnce(Vec<u8>) -> Written,
+    Answered: FnOnce(bytes::Bytes) -> Written,
     Written: std::future::Future<Output = ()>,
 {
     // Caller-scoped records, WORK and audit rows take a verified principal only.
@@ -1370,6 +1586,7 @@ where
     let mut effects = seated.effects();
     // ENTITLE judges every line by the key the session admission admitted its principal as.
     effects.line_key = from.admitted.as_ref();
+    effects.request = request;
     let build = one_lifetime(|auth, identity, ticket_record| PlaneIn {
         route: route.route,
         flags: 0,
@@ -1389,7 +1606,13 @@ where
         Err(refusal) => {
             let lowest = route.effective & route.effective.wrapping_neg();
             let req = build(lowest, &[], &[]);
-            return line_of(refuse(seated.port, &req, &refusal, &effects));
+            return LineBody::empty(request)?.finish(super::port_auth::refuse_request(
+                seated.port,
+                &req,
+                line,
+                &refusal,
+                &effects,
+            ));
         }
     };
     let req = build(
@@ -1397,8 +1620,9 @@ where
         admitted.identity_records(),
         admitted.ticket_record(),
     );
+    effects.delegated = admitted.delegated;
     let (ready, answer) = tokio::sync::oneshot::channel();
-    let sink = Arc::new(LineAnswer::new(ready));
+    let sink = Arc::new(LineAnswer::new(ready, LineBody::empty(request)?));
     effects.client = Some(Arc::clone(&sink) as Arc<dyn ClientSink>);
     let session = async {
         let served = Box::pin(drive_session(
@@ -1408,6 +1632,7 @@ where
             line,
             principal,
             None,
+            Some(&sink),
         ))
         .await;
         // The session ended: a line not yet answered at an END is no longer waited for.
@@ -1415,13 +1640,7 @@ where
         (served, owed)
     };
     // The answer line goes out at its END while a held session goes on (a `subscriptions/listen` watcher).
-    let deliver = async {
-        if let Ok(line) = answer.await {
-            if !line.is_empty() {
-                answered(line).await;
-            }
-        }
-    };
+    let deliver = deliver_line(answer, answered);
     let ((served, owed), ()) = tokio::join!(session, deliver);
     let Some(owed) = owed else {
         // The caller holds this line's answer: a held session ending later, however it ends, answers its id
@@ -1429,24 +1648,31 @@ where
         if let Err(error) = served {
             tracing::debug!(?error, "a line's held session ended after its answer");
         }
-        return Ok(Vec::new());
+        return Ok(bytes::Bytes::new());
     };
     match served {
         // What the sink holds with no END after it, then any item never handed to it, is the line owed.
-        Ok(Served::Ran(ran)) => {
-            let mut owed = owed?;
-            let rest = line_of(ran.client)?;
-            if owed.is_empty() {
-                return Ok(rest);
-            }
-            owed.extend_from_slice(&rest);
-            Ok(owed)
+        Ok(Served::Ran(ran)) => owed?.finish(ran.client),
+        Ok(Served::Refused(refused)) => {
+            drop(owed);
+            LineBody::empty(request)?.finish(refused.items)
         }
-        Ok(Served::Refused(refused)) => line_of(refused.items),
         Err(ServeError::Session(error)) => Err(LineRefused::Session(error)),
         Err(ServeError::NoRoute) => Err(LineRefused::NoLineRoute),
         Err(ServeError::Cancelled) => Err(LineRefused::Cancelled),
         Err(ServeError::Invocation(_)) => Err(LineRefused::Session(SessionError::HookPrerequisite)),
+    }
+}
+
+async fn deliver_line<Answered, Written>(
+    answer: tokio::sync::oneshot::Receiver<bytes::Bytes>,
+    answered: Answered,
+) where
+    Answered: FnOnce(bytes::Bytes) -> Written,
+    Written: std::future::Future<Output = ()>,
+{
+    if let Ok(line) = answer.await {
+        answered(line).await;
     }
 }
 
@@ -1458,20 +1684,33 @@ async fn recover_session(
     subject: &str,
     target: &str,
     request_id: u64,
-) -> Result<(), ServeError> {
-    let effects = seated.effects();
+) -> Result<(), RecoverRefused> {
+    struct Discard;
+    impl ClientSink for Discard {
+        fn poll_items(&self, _: &mut Context<'_>, items: &mut Vec<ToClient>) -> Poll<bool> {
+            items.clear();
+            Poll::Ready(true)
+        }
+    }
+    let mut effects = seated.effects();
+    effects.client = Some(Arc::new(Discard));
     let identity = busbar_ports::auth::Identity::of_subject(subject);
     let req = recovery_request(route, work, identity.identity_records(), target, request_id);
-    Box::pin(drive_session(
+    match Box::pin(drive_session(
         &seated.driving(&effects),
         route.route,
         &req,
         &[],
         Some(subject),
         None,
+        None,
     ))
     .await
-    .map(|_| ())
+    .map_err(RecoverRefused::Session)?
+    {
+        Served::Ran(_) => Ok(()),
+        Served::Refused(refused) => Err(RecoverRefused::Refused(refused.decision)),
+    }
 }
 
 /// One request of a mounted route, as the route layer read it. Its head is held as it arrived, never copied to be
@@ -1851,6 +2090,8 @@ pub enum Served {
 /// The decision and the very items rendered for that decision remain together.
 pub struct Refused {
     pub decision: ClientRefusal,
+    /// A FAILED decision uses a different code vocabulary from REFUSED.
+    pub failed: bool,
     pub items: Vec<ToClient>,
 }
 
@@ -1933,8 +2174,19 @@ enum ServingAdmission {
     Data(Arc<crate::auth::native_data::NativeDataPending>),
 }
 
+impl ServingAdmission {
+    fn delegated(&self) -> bool {
+        match self {
+            Self::Data(data) => data.delegated(),
+            Self::Credentials(Ok(admitted)) => admitted.delegated,
+            Self::Credentials(Err(_)) => false,
+        }
+    }
+}
+
 /// One request's owned inputs, held by its session.
 struct Serving {
+    request: crate::limits::process_admission::RequestLease,
     route: Arc<Mounted>,
     admission: ServingAdmission,
     admitted_key: Option<Arc<busbar_contract::records::VirtualKey>>,
@@ -1968,6 +2220,7 @@ async fn serve_session(
     serving: Serving,
 ) -> Result<Served, ServeError> {
     let Serving {
+        request,
         route,
         admission,
         admitted_key,
@@ -2056,8 +2309,10 @@ async fn serve_session(
     })
     .map(Box::from);
     let effects = ServeEffects {
+        request: Some(&request),
         admitted_key,
         own_seat,
+        delegated: admission.delegated(),
         data: match &admission {
             ServingAdmission::Data(data) => Some(Arc::clone(data)),
             ServingAdmission::Credentials(_) => None,
@@ -2130,6 +2385,7 @@ async fn serve_session(
             return Ok(Served::Refused(Refused {
                 items: refuse(port, &req, refusal, &effects),
                 decision: refusal.clone(),
+                failed: false,
             }));
         }
     };
@@ -2145,6 +2401,16 @@ async fn serve_session(
                 Ok(Served::Ran(Ran {
                     client,
                     ..Ran::default()
+                }))
+            }
+            Err(SessionError::Port(error)) => {
+                let decision = refusal_of(route.route, &error, refusals);
+                Ok(Served::Refused(Refused {
+                    items: super::port_auth::refuse_request(
+                        port, &req, &http.body, &decision, &effects,
+                    ),
+                    decision,
+                    failed: !matches!(error, PortError::Refused { .. }),
                 }))
             }
             Err(error) => Err(ServeError::Session(error)),
@@ -2166,6 +2432,7 @@ async fn serve_session(
         &http.body,
         principal.as_ref().map(Subject::as_str),
         unit.as_ref(),
+        None,
     ))
     .await
 }
@@ -2195,6 +2462,7 @@ async fn drive_session(
     body: &[u8],
     principal: Option<&str>,
     unit: Option<&Unit>,
+    line_answer: Option<&LineAnswer>,
 ) -> Result<Served, ServeError> {
     let Driving {
         port,
@@ -2227,12 +2495,7 @@ async fn drive_session(
     )
     // A principal admitted on a delegated token opens no recoverable work (its subject names
     // the root, whose row a recovery binding is captured from).
-    .with_delegated(
-        effects
-            .data
-            .as_deref()
-            .is_some_and(crate::auth::native_data::NativeDataPending::delegated),
-    )
+    .with_delegated(effects.delegated)
     // A credential is issued only for a request holding its own seat at the instance's ticket desk:
     // a DATA request's, or an unbilled native admission's; never a line's, a recovery poll's, or
     // one a ticket admitted, whoever else of its subject is served.
@@ -2318,9 +2581,7 @@ async fn drive_session(
             // The admission key is plane-qualified (`<plane>\x1f<member set>`); the span carries the
             // member set as the operator named it.
             let qualified = admitted.request.member_set();
-            let member_set = qualified
-                .split_once(crate::telemetry::KEY_SEP)
-                .map_or(qualified, |(_, member_set)| member_set);
+            let member_set = member_set_name(qualified);
             if !member_set.is_empty() {
                 super::timing::record_member_set(&forward, member_set);
             }
@@ -2328,24 +2589,32 @@ async fn drive_session(
     }
     // How the session ended, read for the summary before the end is rendered.
     let ending = summary.map(|_| session_ending(&ran));
+    if ran.is_err() {
+        if let Some(line) = line_answer {
+            line.discard_unpublished();
+        }
+    }
     let served = match ran {
         Ok(ran) => Ok(Served::Ran(ran)),
         Err(SessionError::CoreRefused(code)) => {
             let refusal = refusals.for_core(req.route, code);
             Ok(Served::Refused(Refused {
                 items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
+                failed: false,
                 decision: refusal,
             }))
         }
         Err(SessionError::SelectedRefused(error)) => {
-            let refusal = selected_refusal(req.route, &error.0, refusals);
+            let (refusal, failed) = selected_refusal(req.route, &error.0, refusals);
             Ok(Served::Refused(Refused {
                 items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
+                failed,
                 decision: refusal,
             }))
         }
         Err(SessionError::HookRefused(refusal)) => Ok(Served::Refused(Refused {
             items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
+            failed: false,
             decision: refusal,
         })),
         Err(SessionError::AdmissionRefused(refusal)) => {
@@ -2353,6 +2622,7 @@ async fn drive_session(
             super::port_admission::challenge_scope_refusal(&refusal, &mut items);
             Ok(Served::Refused(Refused {
                 items,
+                failed: false,
                 decision: refusal,
             }))
         }
@@ -2360,6 +2630,7 @@ async fn drive_session(
             let refusal = refusal_of(route, &error, refusals);
             Ok(Served::Refused(Refused {
                 items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
+                failed: !matches!(error, PortError::Refused { .. }),
                 decision: refusal,
             }))
         }
@@ -2393,6 +2664,7 @@ async fn drive_session(
             );
             Ok(Served::Refused(Refused {
                 items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
+                failed: true,
                 decision: refusal,
             }))
         }
@@ -2419,9 +2691,15 @@ async fn drive_session(
 /// admission refused it.
 fn session_ending(ran: &Result<Ran, SessionError>) -> SessionEnding {
     use super::timing::Reason;
-    use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
     let (outcome, reason) = match ran {
-        Ok(ran) if ran.exhausted => ("failed", Some(Reason::Refused(R_NO_ROUTE))),
+        Ok(Ran {
+            walk_refusal: Some(code),
+            exhausted,
+            ..
+        }) => (
+            if *exhausted { "failed" } else { "refused" },
+            Some(Reason::Refused(*code)),
+        ),
         // The unit's output gates refused what its member answered (pm/OUTPUT-GATE-DESIGN.md section 3).
         Ok(Ran {
             rejected_by_gate: Some(code),
@@ -2454,6 +2732,12 @@ struct SessionEnding {
     outcome: &'static str,
     reason: Option<super::timing::Reason>,
     admission_refused: bool,
+}
+
+fn member_set_name(qualified: &str) -> &str {
+    qualified
+        .split_once(crate::telemetry::KEY_SEP)
+        .map_or(qualified, |(_, name)| name)
 }
 
 /// The status of the first head among `items`.
@@ -2505,6 +2789,7 @@ fn summarize(
             first_status(&refused.items).or(Some(refused.decision.status)),
             None,
             match ending.reason {
+                None if refused.failed => Some(Reason::Failed(refused.decision.code)),
                 None if ending.outcome == "refused" => Some(Reason::Refused(refused.decision.code)),
                 reason => reason,
             },
@@ -2517,13 +2802,17 @@ fn summarize(
             unit_id: unit.map(|key| key.get()),
             requested: admitted.and_then(|request| request.requested()),
             member_set: admitted
-                .map(|request| request.member_set())
+                .map(|request| member_set_name(request.member_set()))
                 .filter(|member_set| !member_set.is_empty()),
             key_id: admitted.map(|request| request.key().id.as_str()),
             governance,
             downgraded_to: admitted.and_then(|request| request.downgraded()),
             walk,
-            outcome: ending.outcome,
+            outcome: if matches!(served, Ok(Served::Refused(refused)) if refused.failed) {
+                "failed"
+            } else {
+                ending.outcome
+            },
             reason,
             status,
         });
@@ -2600,6 +2889,7 @@ mod forward_span {
     /// A plane with one public route, the entry span it states for it (if any), the head-field
     /// rules it states and the fact keys it declares; it refuses every request, which it renders.
     struct Stub {
+        refusal_budget: Option<Arc<ProcessAdmission>>,
         routes: [RouteInfo; 1],
         span: Option<Box<str>>,
         heads: Vec<HeadSpan>,
@@ -2609,6 +2899,7 @@ mod forward_span {
     impl Stub {
         fn on(pattern: &str) -> Self {
             Self {
+                refusal_budget: None,
                 routes: [RouteInfo {
                     route: 1,
                     methods: 1,
@@ -2666,10 +2957,19 @@ mod forward_span {
         fn charge(&self, _: FaultReason) {}
         fn request(
             &self,
-            _: &PlaneIn<'_>,
+            req: &PlaneIn<'_>,
             _: &[u8],
             _: &mut dyn FnMut(PlaneOut<'_>),
         ) -> Result<PlaneSession, PortError> {
+            if req.flags & busbar_plugin_abi::plane::RQ_RECOVERY != 0 {
+                return Err(PortError::Failed {
+                    code: busbar_plugin_abi::fail::failed::F_UNAVAILABLE,
+                    text: "unavailable".into(),
+                    retry_after_s: None,
+                    backend_status: None,
+                    error: None,
+                });
+            }
             Err(refused())
         }
         fn upstream(
@@ -2710,6 +3010,14 @@ mod forward_span {
             sink: &mut dyn FnMut(PlaneOut<'_>),
         ) -> Result<(), PortError> {
             sink(PlaneOut::Respond { status: 503 });
+            if let Some(budget) = &self.refusal_budget {
+                assert_eq!(
+                    budget.used(),
+                    (0, 0),
+                    "unpublished bytes retired before render"
+                );
+                sink(PlaneOut::Body(b"replacement refusal"));
+            }
             sink(PlaneOut::End);
             Ok(())
         }
@@ -2821,6 +3129,102 @@ mod forward_span {
         .unwrap()
     }
 
+    #[tokio::test]
+    async fn a_failed_recovery_poll_reports_undelivered_work() {
+        let driver = driver_of(Arc::new(Stub::on("/work")));
+        let seated = super::Seated {
+            port: &*driver.port,
+            spans: &driver.spans,
+            refusals: &*driver.refusals,
+            audit: &*driver.audit,
+            services: &driver.services,
+            owner: driver.caller.incarnation(),
+            intents: &NoIntents,
+            upstream: None,
+            carrier: None,
+        };
+        let result =
+            super::recover_session(&seated, &driver.mounted[&1], "work", "owner", "/work", 7).await;
+        let Err(super::RecoverRefused::Refused(decision)) = result else {
+            panic!("a poll refused by the plane was reported as delivered");
+        };
+        assert_eq!(
+            (decision.status, decision.code),
+            (502, busbar_plugin_abi::fail::failed::F_UNAVAILABLE)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_line_retires_its_partial_answer_before_rendering_a_replacement() {
+        use crate::plane_driver::port_session::{ClientSink, ToClient};
+
+        let budget = ProcessAdmission::with_limits(2, 64, 8);
+        let request = budget.try_enter(AdmissionClass::Data).unwrap();
+        let mut stub = Stub::on("/line");
+        stub.refusal_budget = Some(budget.clone());
+        let driver = driver_of(Arc::new(stub));
+        let seated = super::Seated {
+            port: &*driver.port,
+            spans: &driver.spans,
+            refusals: &*driver.refusals,
+            audit: &*driver.audit,
+            services: &driver.services,
+            owner: driver.caller.incarnation(),
+            intents: &NoIntents,
+            upstream: None,
+            carrier: None,
+        };
+        let mut effects = seated.effects();
+        effects.request = Some(&request);
+        let (ready, receiver) = tokio::sync::oneshot::channel();
+        let sink = Arc::new(super::LineAnswer::new(
+            ready,
+            super::LineBody::empty(Some(&request)).unwrap(),
+        ));
+        effects.client = Some(sink.clone());
+        let mut partial = vec![ToClient::Body(vec![b'p'; 48])];
+        assert!(std::future::poll_fn(|cx| sink.poll_items(cx, &mut partial)).await);
+        assert_eq!(budget.used(), (48, 48));
+        let req = PlaneIn {
+            route: 1,
+            flags: 0,
+            auth: CALLER_PUBLIC,
+            method: "POST",
+            path: "/line",
+            query: "",
+            headers: &[],
+            identity: &[],
+            request_id: 7,
+            carrier: 1,
+            work: "",
+            ticket_record: &[],
+        };
+        let served = super::drive_session(
+            &seated.driving(&effects),
+            1,
+            &req,
+            b"input",
+            None,
+            None,
+            Some(&sink),
+        )
+        .await;
+        let Ok(super::Served::Refused(refused)) = served else {
+            panic!("expected a replacement refusal");
+        };
+        let owed = sink.close().unwrap().unwrap();
+        assert!(
+            receiver.await.is_err(),
+            "the partial line was not published"
+        );
+        drop(owed);
+        let line = super::LineBody::empty(Some(&request))
+            .unwrap()
+            .finish(refused.items)
+            .unwrap();
+        assert_eq!(line.as_ref(), b"replacement refusal");
+    }
+
     /// Serves one public request (`request_id` 7) to `path` on route 1 of `plane` with `seen` the
     /// default subscriber, on one current-thread core as the data listener runs it.
     fn serve_seen(plane: Arc<dyn PlanePort>, path: &str, seen: &Seen) {
@@ -2843,7 +3247,8 @@ mod forward_span {
         path: &str,
         headers: &[(&str, &str)],
         subscriber: S,
-    ) where
+    ) -> super::Served
+    where
         S: tracing::Subscriber + Send + Sync + 'static,
     {
         let driver = driver_of(plane);
@@ -2884,8 +3289,8 @@ mod forward_span {
         };
         tracing::subscriber::with_default(subscriber, || {
             let core = crate::rt::current_thread().enable_all().build().unwrap();
-            assert!(core.block_on(driver.serve(input)).is_ok());
-        });
+            core.block_on(driver.serve(input)).unwrap()
+        })
     }
 
     /// The closed spans named `name`.
@@ -3196,7 +3601,7 @@ mod forward_span {
     #[test]
     fn request_summary_a_refused_unit_states_one_summary_with_its_outcome_and_reason() {
         let summaries = Summaries::default();
-        serve_under(
+        let served = serve_under(
             Arc::new(Stub::on("/forward")),
             "/forward",
             &[],
@@ -3232,7 +3637,10 @@ mod forward_span {
         let status: u16 = field("status")
             .and_then(|status| status.parse().ok())
             .unwrap_or_else(|| panic!("the status the caller was answered with: {fields:?}"));
-        assert!(status >= 400, "a refusal's status: {fields:?}");
+        let super::Served::Refused(refused) = served else {
+            panic!("expected the plane's refusal");
+        };
+        assert_eq!(Some(status), super::first_status(&refused.items));
         let latency_us: u64 = field("latency_us").unwrap().parse().unwrap();
         let latency_ms: u64 = field("latency_ms").unwrap().parse().unwrap();
         assert_eq!(latency_ms, latency_us / 1000, "{fields:?}");

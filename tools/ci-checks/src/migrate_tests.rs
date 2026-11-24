@@ -98,3 +98,20 @@ fn a_planted_root_host_is_found_and_test_code_is_not() {
     assert_eq!(root_host_sites(source), vec![1, 2, 3]);
     assert!(root_host_sites("fn fine() {}\n").is_empty());
 }
+
+#[test]
+fn retired_words_reports_manifest_read_failures() {
+    let root =
+        std::env::temp_dir().join(format!("busbar-retired-manifests-{}", std::process::id()));
+    let dir = root.join("crates/example");
+    std::fs::create_dir_all(&dir).expect("fixture crate");
+    std::fs::create_dir_all(root.join("dist/default")).expect("fixture distribution");
+    std::fs::write(root.join("dist/default/Cargo.toml"), "").expect("distribution manifest");
+    assert!(retired_words(&root)
+        .expect("directory without package is optional")
+        .is_empty());
+    std::fs::write(dir.join("Cargo.toml"), [0xff]).expect("fixture manifest");
+    let error = retired_words(&root).expect_err("invalid UTF-8 is reported");
+    std::fs::remove_dir_all(root).expect("remove fixture");
+    assert!(error.contains("crates/example/Cargo.toml"), "{error}");
+}

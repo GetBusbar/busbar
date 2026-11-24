@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use busbar_contract::crypto::PublicKey;
 use busbar_kernel::persistence::journal::runtime::StagedRun;
+use busbar_kernel::persistence::journal::RuntimeError;
 use busbar_kernel_audit::notary_key::NotaryKeyRecord;
 use busbar_kernel_audit::{AuditChain, BreakNotice, Fingerprint, Stamp};
-use busbar_kernel_wal::{Entry, RecordClass};
 
 use super::signer::{Seal, SignFailure, SignerHandle, JOB_DEADLINE};
 use super::Durability;
@@ -89,6 +89,7 @@ impl BootPreparation {
                     self.failures = 0;
                 }
                 Err(BootFailure::SignerGone) => return Err("bootstrap_signer_panic".into()),
+                Err(BootFailure::Halt(reason)) => return Err(reason),
                 Err(BootFailure::Retry(reason)) => {
                     self.failures = self.failures.saturating_add(1);
                     if self.failures == ALERT_AFTER {
@@ -113,12 +114,14 @@ impl BootPreparation {
         tokio::time::timeout(JOB_DEADLINE, journal.confirm(run))
             .await
             .map_err(|_| BootFailure::Retry("boot original confirmation deadline".into()))?
-            .map_err(|error| BootFailure::Retry(format!("boot original confirmation: {error:?}")))
+            .map_err(|error| {
+                journal_failure(JournalOperation::Confirmation, error, journal.failed())
+            })
     }
 
     async fn step(&mut self) -> Result<(), BootFailure> {
         if let Some(job) = self.pending.front().cloned() {
-            let body = match job {
+            let entry = match job {
                 PendingBootJob::Staged(run) => {
                     self.confirm(&run).await?;
                     self.pending.pop_front();
@@ -130,7 +133,7 @@ impl BootPreparation {
                         .submit_restart(stamp)
                         .await
                         .map_err(BootFailure::from)?;
-                    busbar_kernel_audit::stamp_body(&signed)
+                    super::restart_seal::restart_entry(&signed)
                 }
                 PendingBootJob::Break(notice) => {
                     let signed = self
@@ -138,19 +141,19 @@ impl BootPreparation {
                         .submit_break(notice)
                         .await
                         .map_err(BootFailure::from)?;
-                    busbar_kernel_audit::break_body(&signed)
+                    super::restart_seal::break_entry(&signed)
                 }
             }
-            .map_err(|error| BootFailure::Retry(error.to_string()))?;
+            .map_err(|error| BootFailure::Halt(error.into()))?;
             let journal = self
                 .book
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .journal
                 .clone();
-            let run = journal
-                .stage_run(&[Entry::new(RecordClass::Transaction, body)])
-                .map_err(|error| BootFailure::Retry(format!("boot original stage: {error:?}")))?;
+            let run = journal.stage_run(&[entry]).map_err(|error| {
+                journal_failure(JournalOperation::Stage, error, journal.failed())
+            })?;
             if let Some(first) = self.pending.front_mut() {
                 *first = PendingBootJob::Staged(run);
             }
@@ -220,6 +223,7 @@ impl BootPreparation {
 
 enum BootFailure {
     SignerGone,
+    Halt(String),
     Retry(String),
 }
 
@@ -229,5 +233,78 @@ impl From<SignFailure> for BootFailure {
             SignFailure::Gone => Self::SignerGone,
             other => Self::Retry(other.to_string()),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum JournalOperation {
+    Stage,
+    Confirmation,
+}
+
+fn journal_failure(
+    operation: JournalOperation,
+    error: RuntimeError,
+    sticky: Option<RuntimeError>,
+) -> BootFailure {
+    use busbar_contract::persistence::Failure;
+    let cause = sticky.unwrap_or(error);
+    let message = format!("boot original {operation:?}: {cause:?}");
+    match cause {
+        RuntimeError::Budget
+            if matches!(operation, JournalOperation::Stage) && sticky.is_none() =>
+        {
+            BootFailure::Retry(message)
+        }
+        RuntimeError::Pending
+        | RuntimeError::Backend(
+            Failure::Unknown | Failure::Overloaded | Failure::Unavailable | Failure::StaleScan,
+        ) if sticky.is_none() => BootFailure::Retry(message),
+        _ => BootFailure::Halt(message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmation_retries_only_recoverable_errors_on_a_live_journal() {
+        assert!(matches!(
+            journal_failure(JournalOperation::Stage, RuntimeError::Budget, None),
+            BootFailure::Retry(_)
+        ));
+        assert!(matches!(
+            journal_failure(JournalOperation::Stage, RuntimeError::Closed, None),
+            BootFailure::Halt(_)
+        ));
+        assert!(matches!(
+            journal_failure(
+                JournalOperation::Stage,
+                RuntimeError::Budget,
+                Some(RuntimeError::Reconcile)
+            ),
+            BootFailure::Halt(_)
+        ));
+        assert!(matches!(
+            journal_failure(JournalOperation::Confirmation, RuntimeError::Pending, None),
+            BootFailure::Retry(_)
+        ));
+        assert!(matches!(
+            journal_failure(
+                JournalOperation::Confirmation,
+                RuntimeError::Reconcile,
+                None
+            ),
+            BootFailure::Halt(_)
+        ));
+        assert!(matches!(
+            journal_failure(
+                JournalOperation::Confirmation,
+                RuntimeError::Pending,
+                Some(RuntimeError::Reconcile)
+            ),
+            BootFailure::Halt(_)
+        ));
     }
 }

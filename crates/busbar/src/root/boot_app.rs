@@ -762,6 +762,19 @@ fn check_live(candidate: &ReadyCandidate) -> Result<(), ValidationError> {
     Ok(())
 }
 
+fn price_observation_failure(
+    error: busbar_kernel::governance::persistence::prices::Error,
+) -> ValidationError {
+    use busbar_contract::persistence::Failure;
+    use busbar_kernel::governance::persistence::prices::Error;
+    match error {
+        Error::Backend(
+            Failure::Unknown | Failure::Unavailable | Failure::Overloaded | Failure::StaleScan,
+        ) => ValidationError::Retryable("candidate price verification remains pending"),
+        _ => ValidationError::Permanent("candidate price verification refused"),
+    }
+}
+
 async fn validate(candidate: &mut ReadyCandidate) -> Result<Readiness, ValidationError> {
     use ValidationError::Permanent;
     check_owners(candidate)?;
@@ -788,10 +801,13 @@ async fn validate(candidate: &mut ReadyCandidate) -> Result<Readiness, Validatio
         .retry_pending()
         .await
         .map_err(|_| Permanent("candidate price recovery refused"))?;
-    prices
-        .rescan(None)
-        .await
-        .map_err(|_| Permanent("candidate price observation refused"))?;
+    prices.observe().await.map_err(|error| {
+        use busbar_kernel::governance::persistence::prices::runtime::ObservationError;
+        match error {
+            ObservationError::Store(cause) => price_observation_failure(cause),
+            ObservationError::Conflict(_) => Permanent("candidate price observation refused"),
+        }
+    })?;
     candidate
         .app
         .demotion_record
@@ -834,16 +850,13 @@ async fn validate(candidate: &mut ReadyCandidate) -> Result<Readiness, Validatio
         .snapshot()
         .await
         .map_err(|_| Permanent("candidate identity observation refused"))?;
-    let price_snapshot = candidate.core.prices().snapshot().await.map_err(|error| {
-        use busbar_contract::persistence::Failure;
-        use busbar_kernel::governance::persistence::prices::Error;
-        match error {
-            Error::Backend(
-                Failure::Unknown | Failure::Unavailable | Failure::Overloaded | Failure::StaleScan,
-            ) => ValidationError::Retryable("candidate price verification remains pending"),
-            _ => Permanent("candidate price verification refused"),
-        }
-    })?;
+    let price_head = candidate
+        .core
+        .prices()
+        .snapshot()
+        .await
+        .map_err(price_observation_failure)?
+        .head;
     let now = busbar_kernel::store::now();
     for credential in &identity.credentials {
         if !credential.meta.is_live(now)
@@ -880,7 +893,7 @@ async fn validate(candidate: &mut ReadyCandidate) -> Result<Readiness, Validatio
     proof.update(&authority.writer_epoch.to_le_bytes());
     proof.update(&authority.execution_epoch.to_le_bytes());
     proof.update(&identity.revision.to_le_bytes());
-    if let Some(head) = price_snapshot.head {
+    if let Some(head) = price_head {
         proof.update(head.to_string().as_bytes());
     }
     for record in records {
@@ -897,6 +910,28 @@ async fn validate(candidate: &mut ReadyCandidate) -> Result<Readiness, Validatio
 #[cfg(test)]
 mod awaiting_restart_tests {
     use super::BootedPlanes;
+
+    #[test]
+    fn candidate_price_observation_retries_transient_storage_errors() {
+        use super::{price_observation_failure, ValidationError};
+        use busbar_contract::persistence::Failure;
+        use busbar_kernel::governance::persistence::prices::Error;
+        for transient in [
+            Failure::Unknown,
+            Failure::Unavailable,
+            Failure::Overloaded,
+            Failure::StaleScan,
+        ] {
+            assert!(matches!(
+                price_observation_failure(Error::Backend(transient)),
+                ValidationError::Retryable(_)
+            ));
+        }
+        assert!(matches!(
+            price_observation_failure(Error::Conflict),
+            ValidationError::Permanent(_)
+        ));
+    }
     use std::collections::BTreeSet;
 
     const DECLS: [(&str, bool); 3] = [("pools", true), ("tools", false), ("agents", false)];

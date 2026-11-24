@@ -233,3 +233,26 @@ impl core::fmt::Display for Refusal {
         Ok(())
     }
 }
+
+/// Printable, bounded text for an input label in an operator diagnostic.
+pub(crate) fn diagnostic_label(label: &str) -> String {
+    let mut chars = label.chars().flat_map(char::escape_default);
+    let mut shown: String = chars.by_ref().take(96).collect();
+    if chars.next().is_some() {
+        shown.push_str("...");
+    }
+    shown
+}
+
+#[cfg(test)]
+mod diagnostic_label_tests {
+    #[test]
+    fn archive_and_publisher_labels_stay_on_one_line_and_fit_the_display_limit() {
+        assert_eq!(super::diagnostic_label("example"), "example");
+        assert_eq!(super::diagnostic_label("two\nlines"), "two\\nlines");
+        assert_eq!(
+            super::diagnostic_label(&"x".repeat(100)),
+            "x".repeat(96) + "..."
+        );
+    }
+}

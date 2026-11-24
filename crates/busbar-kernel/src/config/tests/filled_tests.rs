@@ -8,7 +8,7 @@ use busbar_contract::secret_ref::{SecretRef, Sugars};
 use serde_json::json;
 
 use super::plane_bound_with_sources;
-use crate::config::{interpolate_env_with, EnvSubst};
+use crate::config::{interpolate_env_lookup, EnvSubst};
 
 const ENV: &str = busbar_contract::conn::PROGRAM_KEYS[2];
 
@@ -39,11 +39,12 @@ fn plane_bound(prefix: &[&str], value: serde_json::Value) -> serde_json::Value {
 }
 
 fn interpolated(template: &str, vars: &[(&str, &str)]) -> busbar_contract::yaml::Value {
-    for (k, v) in vars {
-        std::env::set_var(k, v);
-    }
-    let text =
-        interpolate_env_with(template, EnvSubst::Strict, &mut Vec::new()).expect("interpolates");
+    let text = interpolate_env_lookup(template, EnvSubst::Strict, &mut Vec::new(), |name| {
+        vars.iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| (*value).to_owned())
+    })
+    .expect("interpolates");
     busbar_contract::yaml::from_str(&text).expect("parses")
 }
 

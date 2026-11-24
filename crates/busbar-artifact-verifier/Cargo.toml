@@ -18,7 +18,6 @@ busbar-plugin-abi = { path = "../busbar-plugin-abi", default-features = false }
 serde = { workspace = true }
 hex = { workspace = true }
 time = { workspace = true, features = ["macros", "parsing"] }
-# Existing release-document canonical formatter, not a second JSON parser.
 tar = { workspace = true }
 flate2 = { workspace = true }
 

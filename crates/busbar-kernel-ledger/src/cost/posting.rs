@@ -91,7 +91,8 @@ pub struct Priced {
     pub rate_card_seq: EntryKey,
     /// Every priced line, in the order the posting carried them, with the fee line last.
     pub lines: Vec<PricedLine>,
-    /// The sum over every line, including the fee line, in nano-units, before the tier.
+    /// The exact pre-tier charges, including the fee, summed before rounding to whole nanos.
+    /// Individual displayed line amounts round separately and can sum to a different total.
     pub pre_tier_nanos: u128,
     /// The pre-tier amount through the tier multiplier: what the posting actually charges.
     pub priced_nanos: u128,

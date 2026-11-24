@@ -33,6 +33,7 @@ fn token() -> Pass<Route> {
 /// A far end whose picks and replies are scripted, and which names `failure` as why it failed over.
 #[derive(Default)]
 struct Scripted {
+    installed: Mutex<Option<crate::plane_driver::hooks::Constraint>>,
     picks: Mutex<VecDeque<Pick>>,
     pieces: Mutex<VecDeque<FarPiece>>,
     failure: Option<&'static str>,
@@ -57,6 +58,29 @@ impl FarEnd for Scripted {
 
     async fn next(&self, _: &Pass<Route>) -> Option<FarPiece> {
         self.pieces.lock().unwrap().pop_front()
+    }
+
+    fn candidates(
+        &self,
+        _: &Pass<Route>,
+        each: &mut dyn FnMut(
+            crate::plane_driver::hooks::CandidateFacts,
+            &busbar_contract::kept::Text,
+        ),
+    ) -> bool {
+        let lane: busbar_contract::kept::Text = "east".into();
+        each(
+            crate::plane_driver::hooks::CandidateFacts {
+                wire_name: lane.clone(),
+                ..Default::default()
+            },
+            &lane,
+        );
+        true
+    }
+
+    fn constrain(&self, _: &Pass<Route>, constraint: crate::plane_driver::hooks::Constraint) {
+        *self.installed.lock().unwrap() = Some(constraint);
     }
 
     fn failure(&self, _: &Pass<Route>) -> Option<&'static str> {
@@ -470,4 +494,56 @@ fn the_summary_note_takes_the_first_status_and_the_failover_reason() {
             || v.contains("grpc-status")),
         "no body, no header: {summary:?}"
     );
+}
+
+#[test]
+fn the_summary_keeps_the_installed_policy_and_terminal_walk_detail() {
+    let seen = Seen::default();
+    tracing::subscriber::with_default(tracing_subscriber::registry().with(seen.clone()), || {
+        let unit = UnitSummary::start(&Arc::from("plane")).unwrap();
+        let token = token();
+        let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| {
+            let far = Scripted::default();
+            far.picks.lock().unwrap().push_back(Pick::Exhausted {
+                status: 503,
+                retry_after: None,
+                detail: "no healthy members",
+            });
+            far
+        };
+        let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+        let walk =
+            EgressWalk::new(&make, &token, &targets, &verify).log(Some(Arc::clone(unit.log())));
+        let mut members = walk.members();
+        let wants = Wants::default();
+        assert!(members.hook_constrain(
+            &wants,
+            crate::plane_driver::hooks::Constraint {
+                order: Some(vec![0]),
+                policy: Some(Arc::from("rank-by-cost")),
+                ..Default::default()
+            }
+        ));
+        assert_eq!(
+            walk.far()
+                .unwrap()
+                .installed
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .policy
+                .as_deref(),
+            Some("rank-by-cost")
+        );
+        assert!(finish(members.next(&wants)).is_none());
+        unit.finish(&UnitEnd {
+            walk: Some("exhausted"),
+            ..UnitEnd::default()
+        });
+    });
+    let summaries = seen.summaries.lock().unwrap();
+    assert_eq!(summaries.len(), 1);
+    assert_eq!(summaries[0]["route_policy"], "rank-by-cost");
+    assert_eq!(summaries[0]["walk_detail"], "no healthy members");
 }

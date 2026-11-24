@@ -193,3 +193,27 @@ fn the_committed_admin_document_differs_from_itself_by_nothing() {
     let document = json::parse_value(&text).expect("it parses");
     assert_eq!(breaking_changes(&document, &document), Vec::<String>::new());
 }
+
+#[test]
+fn removed_id_and_newly_required_body_are_reported() {
+    let old = r#"{"paths":{"/x":{"post":{"operationId":"PostX"}}}}"#;
+    let new = r#"{"paths":{"/x":{"post":{"requestBody":{"required":true}}}}}"#;
+    assert_eq!(changes(old, new).len(), 2);
+    assert!(changes(new, old).is_empty());
+}
+
+#[test]
+fn request_combinator_suffixes_respect_direction() {
+    for (kind, narrower) in [("anyOf", false), ("oneOf", false), ("allOf", true)] {
+        let schema = |extra: &str| {
+            BASE.replace(
+                r#""note":{"type":"string"}"#,
+                &format!(r#""note":{{"{kind}":[{{"type":"string"}}{extra}]}}"#),
+            )
+        };
+        let one = schema("");
+        let two = schema(r#",{"type":"integer"}"#);
+        assert_eq!(changes(&one, &two).is_empty(), !narrower);
+        assert_eq!(changes(&two, &one).is_empty(), narrower);
+    }
+}

@@ -18,6 +18,7 @@
 //! `B_RECORD_WRITE_BATCH` (default 64). The record bytes of a batch are made before its timer
 //! starts: a write is handed its bytes. Same allocator as the shipped binary (jemalloc).
 
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -143,10 +144,19 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[at.min(sorted.len() - 1)]
 }
 
-fn main() {
+fn main() -> ExitCode {
     let runs: usize = env_or("B_RECORD_WRITE_RUNS", 5);
     let samples: usize = env_or("B_RECORD_WRITE_SAMPLES", 400);
     let batch: usize = env_or("B_RECORD_WRITE_BATCH", 64);
+    for (name, count) in [
+        ("B_RECORD_WRITE_SAMPLES", samples),
+        ("B_RECORD_WRITE_BATCH", batch),
+    ] {
+        if count == 0 {
+            eprintln!("{name} must be greater than zero");
+            return ExitCode::FAILURE;
+        }
+    }
     let framing = ChainFraming::of(&RecordChain {
         framing: CHAIN_LENGTH_PREFIXED,
         ..RecordChain::ZERO
@@ -195,4 +205,5 @@ fn main() {
             }
         }
     }
+    ExitCode::SUCCESS
 }

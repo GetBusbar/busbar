@@ -162,18 +162,53 @@ pub struct AuditPosition {
     pub at_ms: u64,
     pub chain: String,
     pub seq: u64,
+    /// Distinguishes retained rows sharing this position.
+    pub fork_hash: Option<String>,
+    /// Fleet expiry acknowledged by a scoped restart cursor. Row positions omit it.
+    pub fleet_resume: Option<Box<AuditPosition>>,
 }
 
 impl AuditPosition {
     /// The cursor key: `<at_ms>.<chain>.<seq>`, the numbers zero-padded to 20 digits.
     #[must_use]
     pub fn key(&self) -> String {
-        format!("{:020}.{}.{:020}", self.at_ms, self.chain, self.seq)
+        let key = self.row_key();
+        match &self.fleet_resume {
+            Some(fleet) => format!("v3:{}:{}", hex::encode(key), hex::encode(fleet.row_key())),
+            None => key,
+        }
+    }
+
+    fn row_key(&self) -> String {
+        let key = format!("{:020}.{}.{:020}", self.at_ms, self.chain, self.seq);
+        match &self.fork_hash {
+            Some(hash) => format!("v2:{key}:{}", hex::encode(hash)),
+            None => key,
+        }
     }
 
     /// The position a [`Self::key`] names; `None` for anything else.
     #[must_use]
     pub fn parse(key: &str) -> Option<Self> {
+        if let Some(compound) = key.strip_prefix("v3:") {
+            let (scoped, fleet) = compound.split_once(':')?;
+            let scoped = String::from_utf8(hex::decode(scoped).ok()?).ok()?;
+            let fleet = String::from_utf8(hex::decode(fleet).ok()?).ok()?;
+            let mut position = Self::parse_row_key(&scoped)?;
+            position.fleet_resume = Some(Box::new(Self::parse_row_key(&fleet)?));
+            return Some(position);
+        }
+        Self::parse_row_key(key)
+    }
+
+    fn parse_row_key(key: &str) -> Option<Self> {
+        let (key, fork_hash) = match key.strip_prefix("v2:") {
+            Some(key) => {
+                let (base, hash) = key.rsplit_once(':')?;
+                (base, Some(String::from_utf8(hex::decode(hash).ok()?).ok()?))
+            }
+            None => (key, None),
+        };
         let (at_ms, rest) = key.split_once('.')?;
         let (chain, seq) = rest.rsplit_once('.')?;
         let digits = |s: &str| s.len() == 20 && s.bytes().all(|b| b.is_ascii_digit());
@@ -184,6 +219,8 @@ impl AuditPosition {
             at_ms: at_ms.parse().ok()?,
             chain: chain.to_owned(),
             seq: seq.parse().ok()?,
+            fork_hash,
+            fleet_resume: None,
         })
     }
 
@@ -193,6 +230,8 @@ impl AuditPosition {
     pub fn before(&self) -> Self {
         Self {
             seq: self.seq.saturating_sub(1),
+            fork_hash: None,
+            fleet_resume: None,
             ..self.clone()
         }
     }

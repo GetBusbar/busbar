@@ -43,10 +43,17 @@ pub fn handoff(extensions: &[u8], claims: &[&str]) -> Result<Vec<Option<Arc<str>
     if rows.len() > claims.len() {
         return Err("handoff-status contains too many records".into());
     }
+    if rows.is_empty() {
+        return Ok(result);
+    }
+    let mut positions = std::collections::HashMap::with_capacity(claims.len());
+    for (index, &claim) in claims.iter().enumerate() {
+        positions.entry(claim).or_insert(index);
+    }
     for row in rows {
-        let index = claims
-            .iter()
-            .position(|claim| *claim == row.claim)
+        let index = positions
+            .get(row.claim.as_str())
+            .copied()
             .ok_or("handoff-status names an undeclared claim")?;
         if result[index].is_some() {
             return Err("handoff-status repeats a claim".into());

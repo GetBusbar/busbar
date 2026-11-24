@@ -7,10 +7,10 @@
 use std::path::{Path, PathBuf};
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
+    let entries =
+        std::fs::read_dir(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
         let path = entry.path();
         let name = entry.file_name();
         if path.is_dir() {
@@ -34,16 +34,25 @@ fn export_stream_has_exactly_one_definition_in_export_stream_rs() {
     }
     let mut found: Vec<String> = files
         .iter()
-        .filter(|p| {
-            std::fs::read_to_string(p)
-                .map(|t| t.lines().any(|l| l.trim_start().starts_with(&needle)))
-                .unwrap_or(false)
-        })
-        .map(|p| {
-            p.strip_prefix(&root)
+        .flat_map(|p| {
+            let text = std::fs::read_to_string(p)
+                .unwrap_or_else(|error| panic!("{}: {error}", p.display()));
+            let count = text
+                .lines()
+                .filter(|line| {
+                    line.trim_start().strip_prefix(&needle).is_some_and(|rest| {
+                        rest.chars()
+                            .next()
+                            .is_none_or(|c| !c.is_alphanumeric() && c != '_')
+                    })
+                })
+                .count();
+            let path = p
+                .strip_prefix(&root)
                 .unwrap_or(p)
                 .to_string_lossy()
-                .replace('\\', "/")
+                .replace('\\', "/");
+            std::iter::repeat_n(path, count)
         })
         .collect();
     found.sort();

@@ -604,15 +604,10 @@ async fn test_admin_v1_config_settings_put_refuses_retired_persist_without_store
 
     let admin = |r: reqwest::RequestBuilder| r.header("authorization", "Bearer admintok");
 
-    let before = json::to_value(
-        &busbar_kernel::config::overlay::read_async(&overlay)
-            .await
-            .map(|doc| {
-                json::to_value(&doc.authoring(&busbar_kernel::seal::acquire()))
-                    .expect("the overlay authoring view serializes")
-            }),
-    )
-    .unwrap();
+    let before = overlay
+        .read_bytes_async()
+        .await
+        .expect("the initial Store overlay can be read");
     for value in [
         json::json!(true),
         json::json!(false),
@@ -630,15 +625,10 @@ async fn test_admin_v1_config_settings_put_refuses_retired_persist_without_store
                 .unwrap();
             assert_eq!(put.status().as_u16(), 400, "{:?}", put.text().await);
             assert_eq!(
-                json::to_value(
-                    &busbar_kernel::config::overlay::read_async(&overlay)
-                        .await
-                        .map(
-                            |doc| json::to_value(&doc.authoring(&busbar_kernel::seal::acquire()))
-                                .expect("the overlay authoring view serializes")
-                        )
-                )
-                .unwrap(),
+                overlay
+                    .read_bytes_async()
+                    .await
+                    .expect("the Store overlay can be read"),
                 before,
                 "a retired request field must be refused before any Store mutation"
             );

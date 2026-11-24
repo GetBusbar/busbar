@@ -117,11 +117,20 @@ impl PendingRecords {
 
     pub fn acked(&self, instance: &str, kind: &str, key: &[u8], seq: u64) {
         let mut map = self.lock();
-        let Some(keys) = map.get_mut(instance).and_then(|kinds| kinds.get_mut(kind)) else {
+        let Some(kinds) = map.get_mut(instance) else {
+            return;
+        };
+        let Some(keys) = kinds.get_mut(kind) else {
             return;
         };
         if keys.get(key).is_some_and(|(queued, _)| *queued == seq) {
             keys.remove(key);
+            if keys.is_empty() {
+                kinds.remove(kind);
+            }
+            if kinds.is_empty() {
+                map.remove(instance);
+            }
         }
     }
 

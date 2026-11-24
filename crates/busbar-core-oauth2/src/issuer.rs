@@ -173,8 +173,9 @@ pub(crate) fn seam_protects(handle: Option<&IssuerHandle>, audience: &str) -> bo
         .is_some_and(|(resources, _)| resources.iter().any(|resource| **resource == *audience))
 }
 
-/// The serving issuer of `handle`: `None` while it is dormant or unsettled (or the handle is not
-/// this owner's), and every path then answers as no route.
+/// The issuer of a settled, serving generation. Returns `None` for a dormant or unsettled
+/// generation, or for another owner’s handle. Use [`answering`] to look up a public route,
+/// including metadata and JWKS published before settlement.
 pub(crate) fn serving(handle: &IssuerHandle) -> Option<&Issuer> {
     generation_of(handle)?.serving.as_ref()
 }
@@ -1187,13 +1188,13 @@ async fn sweep_once(server: &AsServer, now: std::time::SystemTime) {
                 diag_warn!(
                     ISSUER_SWEEP_FAILED,
                     error = %e,
-                    "core issuer: sweeping expired records failed; retrying on the next tick"
+                    "core issuer: sweeping expired records failed; retrying at the next scheduled sweep"
                 );
             } else {
                 diag_debug!(
                     ISSUER_SWEEP_FAILED,
                     error = %e,
-                    "core issuer: sweeping expired records failed; retrying on the next tick"
+                    "core issuer: sweeping expired records failed; retrying at the next scheduled sweep"
                 );
             }
         }

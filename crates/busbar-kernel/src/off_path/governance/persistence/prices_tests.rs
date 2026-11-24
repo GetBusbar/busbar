@@ -29,6 +29,7 @@ pub(crate) struct Backend {
     lose_call: std::sync::atomic::AtomicUsize,
     /// Full PRICES snapshot passes (first scan page of the namespace).
     prices_scans: std::sync::atomic::AtomicUsize,
+    delay_price_scan: AtomicBool,
     /// Reads that probe a namespace generation (guards_hold).
     generation_reads: std::sync::atomic::AtomicUsize,
     /// Fail this many generation probes with Unavailable.
@@ -110,6 +111,9 @@ impl PersistenceBackend for Backend {
         Box::pin(async move {
             if request.namespace == PRICES && request.after.is_none() {
                 self.prices_scans.fetch_add(1, Ordering::SeqCst);
+                if self.delay_price_scan.load(Ordering::SeqCst) {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                }
             }
             let state = self.state.lock().unwrap();
             let generation = state
@@ -259,7 +263,7 @@ async fn attach_writer(backend: Arc<Backend>, writer: [u8; 16]) -> CoreStore {
 fn key(time: u64) -> EntryKey {
     EntryKey::new(time, [5; 8], 0)
 }
-fn entry(time: u64, base: Option<EntryKey>) -> StoredEntry {
+pub(super) fn entry(time: u64, base: Option<EntryKey>) -> StoredEntry {
     StoredEntry {
         key: key(time),
         effective_from: if base.is_none() { 0 } else { time },
@@ -756,7 +760,9 @@ async fn void_is_future_only_and_retains_audit_without_deleting_entry() {
 fn runtime_rates(card: &RateCardFields) -> RateCard {
     RateCard::absent(card.per_request_fee)
 }
-async fn runtime_book(backend: Arc<Backend>) -> (Arc<CoreStore>, Arc<runtime::PriceTableStore>) {
+pub(super) async fn runtime_book(
+    backend: Arc<Backend>,
+) -> (Arc<CoreStore>, Arc<runtime::PriceTableStore>) {
     let store = Arc::new(attach(backend).await);
     let book = runtime::PriceTableStore::new(store.clone(), 42, runtime_rates).unwrap();
     book.boot(
@@ -1071,6 +1077,41 @@ async fn foreign_future_entry(store: &CoreStore, time: u64, base: EntryKey) -> E
     )
     .await;
     key
+}
+
+#[tokio::test(start_paused = true)]
+async fn price_rescan_deadline_preserves_the_published_history_for_retry() {
+    let backend = Arc::new(Backend::default());
+    let (store, book) = runtime_book(backend.clone()).await;
+    book.stop_background().await.unwrap();
+    let base = book.own().unwrap().0;
+    let at = crate::store::now_ms() + 60_000;
+    let foreign = foreign_future_entry(&store, at, base).await;
+    let published = book.history().unwrap();
+
+    let before = counts(&backend);
+    let expired = tokio::time::Instant::now().into_std();
+    assert_eq!(
+        book.rescan(Some(expired)).await.unwrap_err(),
+        "price history rescan timed out"
+    );
+    assert_eq!(counts(&backend), before, "an expired scan starts no I/O");
+
+    backend.delay_price_scan.store(true, Ordering::SeqCst);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+    assert_eq!(
+        book.rescan(Some(deadline.into_std())).await.unwrap_err(),
+        "price history rescan timed out"
+    );
+    assert!(tokio::time::Instant::now() < deadline + std::time::Duration::from_secs(1));
+    assert_eq!(counts(&backend).0, before.0 + 1, "the Store scan started");
+    assert!(Arc::ptr_eq(&book.history().unwrap(), &published));
+    assert!(book.entry(&foreign).is_none());
+
+    backend.delay_price_scan.store(false, Ordering::SeqCst);
+    assert!(book.rescan(None).await.unwrap());
+    assert!(book.entry(&foreign).is_some());
+    assert_eq!(book.rate_card_at(at).unwrap().0, foreign);
 }
 
 #[tokio::test]

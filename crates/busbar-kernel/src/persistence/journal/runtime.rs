@@ -184,7 +184,18 @@ struct PendingRun {
     /// The audit line this run carries, if it is one (§3.9: the boundary's audit tail).
     line: Option<AuditTail>,
 }
+/// An in-process read index over this owner's verified, Applied rows. Callbacks are
+/// synchronous and may not call back into the journal.
+pub trait RecordIndex: Send + Sync {
+    fn applied(&self, record: &JournalRecord);
+    /// Publish the indexed end only after every original of this Applied group was delivered.
+    fn indexed_through(&self, through: u64);
+    fn invalid(&self);
+    fn cut(&self, through: u64, tail: AuditTail);
+}
+
 struct State {
+    indices: Vec<std::sync::Weak<dyn RecordIndex>>,
     accepting: bool,
     verified: Arc<VerifiedHead>,
     reserved: Head,
@@ -221,6 +232,14 @@ enum Refusal {
 }
 
 impl State {
+    fn active_indices(&mut self) -> Vec<Arc<dyn RecordIndex>> {
+        self.indices.retain(|index| index.strong_count() != 0);
+        self.indices
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect()
+    }
+
     /// The one place every cause of a money refusal lives. The locked report
     /// ([`RuntimeJournal::refuses_money`]) and the request path's flag
     /// ([`RuntimeJournal::admits_money`], mirrored by [`RuntimeJournal::mark`]) both read it,
@@ -275,6 +294,31 @@ pub struct RuntimeJournal {
     #[cfg(test)]
     lane_holds: std::sync::atomic::AtomicU64,
 }
+/// The store already accepted these originals. Index failure invalidates that view alone.
+fn update_indices<'a>(
+    indices: &[Arc<dyn RecordIndex>],
+    originals: impl Iterator<Item = &'a Record>,
+    through: u64,
+) {
+    if indices.is_empty() {
+        return;
+    }
+    for original in originals {
+        let Ok(row) = JournalRecord::decode(&original.body) else {
+            for index in indices {
+                index.invalid();
+            }
+            return;
+        };
+        for index in indices {
+            index.applied(&row);
+        }
+    }
+    for index in indices {
+        index.indexed_through(through);
+    }
+}
+
 impl RuntimeJournal {
     /// Root constructs exactly one shared owner and passes this same Arc to
     /// audit, amendment, recovery and checkpoint services for this node.
@@ -340,6 +384,7 @@ impl RuntimeJournal {
             node,
             budget,
             state: Mutex::new(State {
+                indices: Vec::new(),
                 accepting: true,
                 verified: Arc::new(proof),
                 reserved,
@@ -559,6 +604,64 @@ impl RuntimeJournal {
         budget: BufferBudget,
     ) -> std::result::Result<Vec<JournalRecord>, RuntimeError> {
         self.read_node_records(self.node, budget).await
+    }
+
+    /// Subscribe before the boot replay. Rows that cross both paths have the same
+    /// sequence and digest. A cut observed during the walk supersedes older rows.
+    pub async fn indexed_records(
+        &self,
+        budget: BufferBudget,
+        index: Arc<dyn RecordIndex>,
+    ) -> std::result::Result<Vec<JournalRecord>, RuntimeError> {
+        let floor = {
+            let mut state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;
+            state.indices.retain(|index| index.strong_count() > 0);
+            state.indices.push(Arc::downgrade(&index));
+            state.cut.index_floor()
+        };
+        if let Some((seq, tail)) = floor {
+            index.cut(seq, tail);
+        }
+        let rows = self.read_records(budget).await?;
+        for row in &rows {
+            index.applied(row);
+        }
+        if let Some(last) = rows.last() {
+            index.indexed_through(last.node_seq);
+        }
+        Ok(rows)
+    }
+    /// Read the authoritative retention floor even while a cut notification is being delivered.
+    pub fn index_floor(&self) -> std::result::Result<Option<(u64, AuditTail)>, RuntimeError> {
+        Ok(self
+            .state
+            .lock()
+            .map_err(|_| RuntimeError::Corrupt)?
+            .cut
+            .index_floor())
+    }
+
+    pub async fn confirm_index_owner(&self) -> std::result::Result<(), RuntimeError> {
+        self.confirm_with(&[]).await
+    }
+
+    /// One original by the sequence and chain digest established in the index.
+    pub async fn indexed_record(
+        &self,
+        carried: Carried,
+        expected_bytes: usize,
+    ) -> std::result::Result<JournalRecord, RuntimeError> {
+        let proof = self.live_head()?;
+        let ordinal = self.locate(&proof, carried.seq)?;
+        let journal = StoreJournal::new(&self.store, self.node).map_err(RuntimeError::from)?;
+        let (frame, _) = journal
+            .original_at(ordinal, Some(expected_bytes))
+            .await
+            .map_err(RuntimeError::from)?;
+        if frame.node_seq != carried.seq || frame.hash != carried.hash {
+            return Err(RuntimeError::Corrupt);
+        }
+        Ok(frame)
     }
 
     /// Enumerate the complete registered node inventory. This grants no writer
@@ -1413,6 +1516,7 @@ impl RuntimeJournal {
                         state.records -= run.records.len();
                         state.bytes -= run.bytes;
                     }
+                    let indices = state.active_indices();
                     state.verified = verified;
                     if let Some(heads) = &heads {
                         state.heads = Some(heads.applied());
@@ -1423,6 +1527,12 @@ impl RuntimeJournal {
                         state.cut.applied(head, records_seal, line);
                     }
                     self.publish(&state);
+                    drop(state);
+                    update_indices(
+                        &indices,
+                        group.iter().flat_map(|run| run.records()),
+                        head.sequence,
+                    );
                 }
                 super::super::commit::SubmitResult::Decided(_) => {
                     let mut state = self.state.lock().map_err(|_| RuntimeError::Corrupt)?;

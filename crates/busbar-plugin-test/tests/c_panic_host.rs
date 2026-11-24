@@ -29,24 +29,7 @@ const OWN_PROCESS: &str = "BUSBAR_C_PANIC_HOST_OWN_PROCESS";
 /// process's one (first install wins), so another test's sink must not stand in front of this one. The parent
 /// passes only when that child ran exactly this one test and it passed.
 fn own_process(name: &str, arm: impl FnOnce()) {
-    if std::env::var_os(OWN_PROCESS).is_some_and(|child| child == name) {
-        arm();
-        return;
-    }
-    let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
-        .args(["--exact", name, "--test-threads=1", "--nocapture"])
-        .env(OWN_PROCESS, name)
-        .output()
-        .expect("run this test in its own process");
-    let (stdout, stderr) = (
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-    assert!(
-        out.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed"),
-        "{name} in its own process: {}\n{stdout}\n{stderr}",
-        out.status
-    );
+    crate::arena_rig::own_process(OWN_PROCESS, name, arm);
 }
 
 #[test]
@@ -154,11 +137,13 @@ fn the_uncontained_control_dies_with_sigabrt() {
         HOST.scoped(|ctx| conformance::uncontained_now(ctx));
         unreachable!("an uncontained host panic must abort the process");
     }
-    let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+    let mut command =
+        std::process::Command::new(std::env::current_exe().expect("this test binary"));
+    command
         .args(["--exact", NAME, "--test-threads=1", "--nocapture"])
-        .env(OWN_PROCESS, NAME)
-        .output()
-        .expect("run the control in its own process");
+        .env(OWN_PROCESS, NAME);
+    let out =
+        crate::arena_rig::output_with_deadline(&mut command, std::time::Duration::from_secs(30));
     assert_eq!(
         out.status.signal(),
         Some(SIGABRT),

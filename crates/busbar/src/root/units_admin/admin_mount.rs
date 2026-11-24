@@ -1350,10 +1350,12 @@ pub(crate) fn mount(
                 request.refusal_carrier = refusal_carrier;
                 let unit = request.unit;
 
-                let exit = ExitPath { unit };
+                let exit = Arc::new(ExitPath { unit });
+                let operation_exit = Arc::clone(&exit);
                 // The operation keeps custody through client cancellation, including
                 // publishing its durable replay receipt after a native write.
                 let answer = tokio::spawn(async move {
+                    let _exit = operation_exit;
                     Box::pin(node.answer_with_admission(request, admission, physical)).await
                 })
                 .await

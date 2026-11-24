@@ -240,26 +240,21 @@ fn isolated() -> bool {
             .spawn()
             .unwrap(),
     );
-    // The child's panic is on its stderr: drained while it runs (a full pipe would stall it) and
-    // carried, location first, in the failure this test reports.
-    let mut errors = child.0.stderr.take().unwrap();
-    let errors = std::thread::spawn(move || {
-        use std::io::Read;
-        let mut text = String::new();
-        errors.read_to_string(&mut text).map(|_| text)
-    });
+    // Drain both pipes while the child runs so diagnostics cannot block it.
+    fn drain(
+        mut pipe: impl std::io::Read + Send + 'static,
+    ) -> std::thread::JoinHandle<std::io::Result<String>> {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            pipe.read_to_string(&mut text).map(|_| text)
+        })
+    }
+    let output = drain(child.0.stdout.take().unwrap());
+    let errors = drain(child.0.stderr.take().unwrap());
     let until = std::time::Instant::now() + Duration::from_secs(120);
     loop {
         if let Some(status) = child.0.try_wait().unwrap() {
-            use std::io::Read;
-            let mut output = String::new();
-            child
-                .0
-                .stdout
-                .take()
-                .unwrap()
-                .read_to_string(&mut output)
-                .unwrap();
+            let output = output.join().unwrap().unwrap();
             let errors = errors.join().unwrap().unwrap();
             let panic = errors
                 .split_once("panicked at ")

@@ -30,7 +30,7 @@ pub const EXT_DECLARES: &str = "declares";
 /// The reference-capable, non-secret settings fields' key in a door's `Statement::extensions`.
 pub const EXT_REFERENCE_FIELDS: &str = "reference_fields";
 
-/// The reference-capable paths a Statement's extensions state under [`EXT_REFERENCE_FIELDS`];
+/// Read the reference-capable paths from [`EXT_REFERENCE_FIELDS`], returning an empty list if absent.
 pub fn reference_fields(extensions: &[u8]) -> Result<Vec<String>, String> {
     let Some(value) = get(extensions, EXT_REFERENCE_FIELDS) else {
         return Ok(Vec::new());

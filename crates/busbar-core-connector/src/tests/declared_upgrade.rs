@@ -212,7 +212,16 @@ async fn a_transport_that_declares_nothing_has_the_plane_head_whole() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_message_framing_connection_is_never_reusable() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a far end");
-    let conn = dial(declared(), &listener);
+    let mut conn = dial(declared(), &listener);
+    // Isolate reuse from connection establishment using the existing scripted session.
+    conn.phase = super::Phase::Open;
+    conn.open_deadline = None;
+    conn.framed_by(|_, _| {}).expect("an idle session");
+
+    conn.carrier.messages = false;
+    assert!(conn.reusable(), "the idle byte-stream control is reusable");
+
+    conn.carrier.messages = true;
     assert!(conn.frames_messages(), "the declaration is what core reads");
-    assert!(!conn.session_reusable());
+    assert!(!conn.reusable());
 }

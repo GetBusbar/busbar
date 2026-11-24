@@ -34,7 +34,7 @@ pub(crate) const JOURNAL_TAG_V9: &str = "audit.v9";
 /// The original journal format retained for legacy digest recipes.
 pub(crate) const JOURNAL_TAG_V4: &str = "audit.v4";
 
-/// A text field longer than the body's length prefix can say (more than `u32::MAX` bytes).
+/// The record failed billing validation or exceeded a field or whole-body encoding limit.
 ///
 /// The body is REFUSED whole rather than cut: a field cut to fit — possibly inside a UTF-8
 /// sequence — makes a journalled record that either fails to decode at boot or decodes to a record
@@ -44,7 +44,7 @@ pub struct FieldTooLong;
 
 impl std::fmt::Display for FieldTooLong {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("an audit record field is longer than the journal body's length prefix can say")
+        f.write_str("journal encoding refused the record: invalid billing data or a field or body size limit exceeded")
     }
 }
 
@@ -109,11 +109,7 @@ pub fn journal_body(record: &AuditRecord) -> Result<Vec<u8>, FieldTooLong> {
         if record.recipe.exact_quantities() {
             w.text_fmt(format_args!("{}", line.quantity));
         } else {
-            w.num(
-                line.quantity
-                    .whole_u64()
-                    .expect("legacy recipe has whole quantities"),
-            );
+            w.num(line.quantity.whole_u64().ok_or(FieldTooLong)?);
         }
         write_source(&mut w, &line.source);
         w.num(u64::from(line.estimated));

@@ -403,18 +403,14 @@ impl CostBasis {
         groups_cfg: &std::collections::BTreeMap<String, crate::config::GroupCfg>,
     ) -> (Vec<GroupRuntime>, HashMap<String, usize>) {
         let bridged = bridged_unit();
-        let mut group_names: Vec<&String> = groups_cfg.keys().collect();
-        group_names.sort();
-        let group_idx: HashMap<String, usize> = group_names
-            .iter()
+        let group_idx: HashMap<String, usize> = groups_cfg
+            .keys()
             .enumerate()
-            .map(|(i, n)| ((*n).clone(), i))
+            .map(|(i, name)| (name.clone(), i))
             .collect();
-        let groups: Vec<GroupRuntime> = group_names
+        let groups: Vec<GroupRuntime> = groups_cfg
             .iter()
-            .map(|name| {
-                let g = &groups_cfg[name.as_str()];
-
+            .map(|(name, g)| {
                 let mut buckets: Vec<GroupBucket> = Vec::new();
                 let mut concurrent_cap: Option<u64> = None;
                 for l in &g.limits {
@@ -500,7 +496,7 @@ impl CostBasis {
                 }
                 GroupRuntime {
                     name_text: text(name),
-                    name: (*name).clone(),
+                    name: name.clone(),
                     enabled: g.enabled,
                     concurrent_cap,
                     buckets,
@@ -718,13 +714,16 @@ impl CostBasis {
         if groups.len() > self.groups.len() {
             return false;
         }
-        let mut expected = match key.group.as_deref() {
-            None => return groups.is_empty(),
-            Some(name) => groups
-                .first()
-                .copied()
-                .filter(|&i| self.groups.get(i).is_some_and(|g| g.name == name)),
+        let Some(name) = key.group.as_deref() else {
+            return groups.is_empty();
         };
+        let Some(&first) = groups.first() else {
+            return false;
+        };
+        if self.groups.get(first).is_none_or(|g| g.name != name) {
+            return false;
+        }
+        let mut expected = Some(first);
         for &i in groups {
             if expected != Some(i) {
                 return false;

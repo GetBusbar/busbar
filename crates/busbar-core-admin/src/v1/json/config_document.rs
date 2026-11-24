@@ -370,7 +370,8 @@ pub(super) async fn apply(
                 busbar_kernel::config::overlay::admit_restart_scoped(&store, &own)
                     .map_err(|msg| restart_unreachable("config.document", &own, msg))?;
             }
-            next.config_pending_restart.extend(pending);
+            // Touched document paths govern Store admission. The builder and source
+            // capture have compared the resolved candidate with the boot baseline.
             next.config_pending_restart.extend(busbar_kernel::plugin_routes::paths_awaiting_restart(
                 &next.plugin_routes, &snapshot.plugin_routes, &next.boot_route_paths,
             ));

@@ -54,6 +54,48 @@ fn same_secrets(
         })
 }
 
+/// The established response spelling for the typed settings endpoint.
+fn typed_name(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "/listen" => "listen",
+        "/tls" => "tls",
+        "/admin_listen" => "admin_listen",
+        "/admin_tls" => "admin_tls",
+        "/admin_require_mtls" => "admin_require_mtls",
+        "/store" => "store",
+        "/limits/upstream_request_timeout_secs" => "limits.upstream_request_timeout_secs",
+        "/limits/idle_conns_per_host" => "limits.idle_conns_per_host",
+        "/limits/idle_conn_timeout_secs" => "limits.idle_conn_timeout_secs",
+        "/limits/max_inbound_concurrent" => "limits.max_inbound_concurrent",
+        "/telemetry/response_headers" => "advanced.response_headers",
+        _ => return None,
+    })
+}
+
+fn update_marker(paths: &mut Vec<String>, canonical: &str, changed: bool) {
+    let alias = typed_name(canonical);
+    paths.retain(|path| path != canonical && (changed || Some(path.as_str()) != alias));
+    if changed {
+        paths.push(canonical.to_owned());
+    }
+}
+
+impl crate::state::App {
+    /// Include the typed endpoint's established names for settings still awaiting restart.
+    pub fn include_typed_restart_names(&mut self, touched: &[String]) {
+        for field in touched {
+            if self
+                .config_pending_restart
+                .iter()
+                .any(|path| typed_name(path) == Some(field.as_str()))
+                && !self.config_pending_restart.contains(field)
+            {
+                self.config_pending_restart.push(field.clone());
+            }
+        }
+    }
+}
+
 impl Root {
     pub(crate) fn capture(cfg: &RootCfg, plugins: &PluginsCfg) -> Self {
         Self {
@@ -68,25 +110,18 @@ impl Root {
         }
     }
 
-    pub(crate) fn changed(&self, boot: &Self) -> Vec<String> {
-        let mut paths = Vec::new();
+    pub(crate) fn update_pending(&self, boot: &Self, paths: &mut Vec<String>) {
         macro_rules! changed {
             ($path:literal, $a:expr, $b:expr) => {
-                if $a != $b {
-                    paths.push($path.to_owned());
-                }
+                update_marker(paths, $path, $a != $b);
             };
         }
         changed!("/listen", self.listen, boot.listen);
         changed!("/admin_listen", self.admin_listen, boot.admin_listen);
         changed!("/tls", self.tls, boot.tls);
         changed!("/admin_tls", self.admin_tls, boot.admin_tls);
-        if !same_store(&self.store, &boot.store) {
-            paths.push("/store".to_owned());
-        }
-        if !same_secrets(&self.secrets, &boot.secrets) {
-            paths.push("/secrets".to_owned());
-        }
+        changed!("/store", same_store(&self.store, &boot.store), true);
+        changed!("/secrets", same_secrets(&self.secrets, &boot.secrets), true);
         changed!("/plugins", self.plugins, boot.plugins);
         changed!(
             "/limits/upstream_request_timeout_secs",
@@ -118,6 +153,12 @@ impl Root {
             self.limits.upstream_h2_prior_knowledge,
             boot.limits.upstream_h2_prior_knowledge
         );
+    }
+
+    #[cfg(test)]
+    fn changed(&self, boot: &Self) -> Vec<String> {
+        let mut paths = Vec::new();
+        self.update_pending(boot, &mut paths);
         paths
     }
 }
@@ -126,6 +167,7 @@ impl Root {
 pub(crate) struct Source {
     deregister_delay: std::time::Duration,
     headers: super::ResponseHeadersCfg,
+    records: super::RecordsCfg,
     admin_mtls: bool,
     /// The boot-bound security settings: the destination guard, the login-limit source reader
     /// and the outbound trust store read them once at boot.
@@ -137,10 +179,46 @@ pub(crate) struct Source {
 }
 
 impl Source {
+    const DEREGISTER_DELAY_PATH: &'static str = "/shutdown/deregister_delay";
+    const RESPONSE_HEADERS_PATH: &'static str = "/telemetry/response_headers";
+
+    fn update_pending(&self, boot: &Self, paths: &mut Vec<String>) {
+        let markers = [
+            (
+                Self::DEREGISTER_DELAY_PATH,
+                self.deregister_delay != boot.deregister_delay,
+            ),
+            (Self::RESPONSE_HEADERS_PATH, self.headers != boot.headers),
+            ("/records", self.records != boot.records),
+            ("/admin_require_mtls", self.admin_mtls != boot.admin_mtls),
+            (
+                "/client_address/trusted_proxies",
+                self.trusted_proxies != boot.trusted_proxies,
+            ),
+            (
+                "/client_address/header",
+                self.forwarded_header != boot.forwarded_header,
+            ),
+            (
+                "/outbound/block_private_addresses",
+                self.block_private_addresses != boot.block_private_addresses,
+            ),
+            (
+                "/outbound/proxy_resolution",
+                self.proxy_resolution != boot.proxy_resolution,
+            ),
+            ("/outbound/tls", self.tls != boot.tls),
+        ];
+        for (path, changed) in markers {
+            update_marker(paths, path, changed);
+        }
+    }
+
     fn capture(cfg: &DeployCfg) -> Self {
         Self {
             deregister_delay: cfg.shutdown.delay(),
             headers: cfg.telemetry.response_headers.clone(),
+            records: cfg.records.clone(),
             admin_mtls: cfg.admin_require_mtls,
             trusted_proxies: cfg.client_address.trusted_proxies.clone(),
             forwarded_header: cfg.client_address.header.clone(),
@@ -150,32 +228,10 @@ impl Source {
         }
     }
 
+    #[cfg(test)]
     fn changed(&self, boot: &Self) -> Vec<String> {
         let mut paths = Vec::new();
-        if self.deregister_delay != boot.deregister_delay {
-            paths.push("/shutdown/deregister_delay".to_owned());
-        }
-        if self.headers != boot.headers {
-            paths.push("/telemetry/response_headers".to_owned());
-        }
-        if self.admin_mtls != boot.admin_mtls {
-            paths.push("/admin_require_mtls".to_owned());
-        }
-        if self.trusted_proxies != boot.trusted_proxies {
-            paths.push("/client_address/trusted_proxies".to_owned());
-        }
-        if self.forwarded_header != boot.forwarded_header {
-            paths.push("/client_address/header".to_owned());
-        }
-        if self.block_private_addresses != boot.block_private_addresses {
-            paths.push("/outbound/block_private_addresses".to_owned());
-        }
-        if self.proxy_resolution != boot.proxy_resolution {
-            paths.push("/outbound/proxy_resolution".to_owned());
-        }
-        if self.tls != boot.tls {
-            paths.push("/outbound/tls".to_owned());
-        }
+        self.update_pending(boot, &mut paths);
         paths
     }
 }
@@ -183,7 +239,7 @@ impl Source {
 pub(crate) fn capture_documents(app: &mut crate::state::App, cfg: &DeployCfg) {
     let candidate = Source::capture(cfg);
     if let Some(boot) = &app.boot_restart_source {
-        app.config_pending_restart.extend(candidate.changed(boot));
+        candidate.update_pending(boot, &mut app.config_pending_restart);
         app.config_pending_restart.sort();
         app.config_pending_restart.dedup();
     } else {
@@ -206,6 +262,21 @@ mod tests {
             plugins: PluginsCfg::default(),
             limits: super::super::LimitsResolved::default(),
         }
+    }
+
+    #[test]
+    fn reverted_root_marker_is_removed_without_losing_other_restart_reasons() {
+        let boot = baseline();
+        let mut candidate = boot.clone();
+        candidate.limits.idle_conns_per_host += 1;
+        let mut pending = vec!["/shutdown/deregister_delay".to_owned()];
+        candidate.update_pending(&boot, &mut pending);
+        assert_eq!(
+            pending,
+            ["/shutdown/deregister_delay", "/limits/idle_conns_per_host"]
+        );
+        boot.update_pending(&boot, &mut pending);
+        assert_eq!(pending, ["/shutdown/deregister_delay"]);
     }
 
     #[test]
@@ -295,6 +366,10 @@ mod tests {
                 "/outbound/tls"
             ]
         );
+        let mut pending = next.changed(&boot);
+        pending.push("/listen".to_owned());
+        boot.update_pending(&boot, &mut pending);
+        assert_eq!(pending, ["/listen"]);
         assert!(next.changed(&next).is_empty());
     }
 
@@ -355,9 +430,13 @@ mod shutdown_tests {
             "the next boot consumes the stored value"
         );
         document.shutdown = Default::default();
-        assert!(
-            Source::capture(&document).changed(&boot).is_empty(),
-            "reset removes the pending restart difference"
+        let mut pending = vec!["/limits/idle_conns_per_host".to_owned()];
+        changed.update_pending(&boot, &mut pending);
+        assert_eq!(
+            pending,
+            ["/limits/idle_conns_per_host", "/shutdown/deregister_delay"]
         );
+        Source::capture(&document).update_pending(&boot, &mut pending);
+        assert_eq!(pending, ["/limits/idle_conns_per_host"]);
     }
 }

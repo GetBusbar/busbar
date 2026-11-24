@@ -114,6 +114,7 @@ pub struct Durability {
     amendments_through: Option<u64>,
 
     history_budget: BufferBudget,
+    page_index: Arc<audit_page::PageIndex>,
 
     resumed: bool,
 
@@ -532,14 +533,16 @@ pub(crate) async fn build_on_store(
     if journal.node() != node {
         return Err(native_open_error("journal node identity differs"));
     }
+    let page_index = Arc::new(audit_page::PageIndex::new(history_budget));
     let records = journal
-        .read_records(history_budget)
+        .indexed_records(history_budget, page_index.clone())
         .await
         .map_err(native_open_error)?;
     let mut durability = Durability {
         journal,
         record: AuditChain::new().sealing_as(node),
         audit_ring: AuditRing::new(),
+        page_index,
         audit_findings: Vec::new(),
         incarnation: 0,
         restart_findings: Vec::new(),

@@ -7,6 +7,19 @@ use super::recovery::{RecoveryEvent, RecoveryState};
 use super::unit_checkpoint::UnitCheckpoint;
 use super::*;
 
+fn initial(child: super::recovery::RecoveryChild) -> RecoveryEvent {
+    RecoveryEvent {
+        operation_id: child.operation_id,
+        revision: 0,
+        previous_event: None,
+        kind: child.kind,
+        body_fingerprint: child.body_fingerprint,
+        state: RecoveryState::Intent,
+        first_sent_at_ms: child.first_sent_at_ms,
+        payload: child.payload,
+    }
+}
+
 impl GovState {
     pub(crate) fn unit_terminal_events(
         &self,
@@ -39,16 +52,7 @@ impl GovState {
                     else {
                         return Ok(None);
                     };
-                    self.new_recovery_event(
-                        child.operation_id,
-                        child.kind,
-                        child.body_fingerprint,
-                        RecoveryState::Intent,
-                        child.first_sent_at_ms,
-                        child.payload,
-                    )
-                    .map(Some)
-                    .map_err(crate::governance::store_error)
+                    Ok(Some(initial(child)))
                 }),
         )?;
         let (plane, subject) = busbar_kernel_ledger::cost::split_plane_lane(&snapshot.lane);
@@ -97,11 +101,11 @@ impl GovState {
             .into();
         while !counts.is_zero() {
             let (delta, remaining) = metering_flush::metering_chunk(&key, &counts);
-            events.push(self.metering_recovery_intent(
+            events.push(initial(Self::metering_recovery_child(
                 crate::door::op_id().0,
                 sent_at_ms,
                 &delta,
-            )?);
+            )?));
             counts = remaining;
         }
         Ok(events)
@@ -138,16 +142,6 @@ impl GovState {
         }
         let plain = ExactUsageDelta::of(&cell, false);
         let dated = ExactUsageDelta::of(&cell, true);
-        let initial = |child: super::recovery::RecoveryChild| RecoveryEvent {
-            operation_id: child.operation_id,
-            revision: 0,
-            previous_event: None,
-            kind: child.kind,
-            body_fingerprint: child.body_fingerprint,
-            state: RecoveryState::Intent,
-            first_sent_at_ms: child.first_sent_at_ms,
-            payload: child.payload,
-        };
         let mut emitted = 0usize;
         for target in &snapshot.targets {
             if let Some(child) = Self::usage_recovery_child(
@@ -407,7 +401,61 @@ impl GovState {
                 .get(bucket)
                 .cloned()
                 .unwrap_or_else(|| BudgetCell::fresh(window));
-            if durable && cell.window_start > window {
+            if cell.window_start > window {
+                if !durable {
+                    fn accrue_rolled(
+                        cell: &mut BudgetCell,
+                        window: u64,
+                        lanes: &[(&str, &std::collections::BTreeMap<String, Count>)],
+                        era: BudgetEra,
+                    ) -> Result<(), CountError> {
+                        fn delta(
+                            rows: &mut Vec<(u64, ExactUsageDelta)>,
+                            window: u64,
+                        ) -> &mut ExactUsageDelta {
+                            let i = rows
+                                .iter()
+                                .position(|(at, _)| *at == window)
+                                .unwrap_or_else(|| {
+                                    rows.push((window, ExactUsageDelta::default()));
+                                    rows.len() - 1
+                                });
+                            &mut rows[i].1
+                        }
+                        let plain = delta(&mut cell.rolled, window);
+                        let mut dated = (era != BudgetEra::from(0))
+                            .then(|| delta(&mut cell.rolled_eras, window));
+                        for &(lane, units) in lanes {
+                            let dated_lane = dated.is_some().then(|| cohort_lane(era, lane));
+                            for (unit, n) in units {
+                                if n.is_negative() {
+                                    return Err(CountError::Negative);
+                                }
+                                plain.checked_unit(lane, unit, n.micros())?;
+                                if let (Some(dated), Some(name)) =
+                                    (dated.as_deref_mut(), dated_lane.as_deref())
+                                {
+                                    dated.checked_unit(name, unit, n.micros())?;
+                                }
+                            }
+                        }
+                        cell.dirty = true;
+                        Ok(())
+                    }
+                    accrue_rolled(&mut cell, window, lanes, era)?;
+                    if let Some(branch) = cell.correction.as_mut() {
+                        accrue_rolled(&mut branch.accepted, window, lanes, era)?;
+                    }
+                    cell.mutate(|cell| {
+                        if let Some(group) = target.group() {
+                            if !cell.group_owners.contains(group) {
+                                cell.group_owners.insert(group.into());
+                            }
+                        }
+                        cell.last_touch = cell.last_touch.max(now);
+                    });
+                    changes.push((index, bucket, cell));
+                }
                 continue;
             }
             if cell.window_start < window {
@@ -620,5 +668,46 @@ impl CountTarget for super::unit_checkpoint::UnitTarget {
     }
     fn group(&self) -> Option<&str> {
         self.group.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod historical_count_tests {
+    use super::*;
+    #[tokio::test]
+    async fn a_late_memory_accrual_keeps_the_arrival_window_and_day() {
+        let gov = GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .unwrap();
+        super::super::sharded::put(
+            &mut gov.budget.write("bucket"),
+            "bucket",
+            BudgetCell::fresh(120),
+        );
+        let counts = std::collections::BTreeMap::from([("calls".to_owned(), Count::ONE)]);
+        let era = BudgetEra::at(RawRateEra::legacy(1), 70);
+        gov.accrue_lanes_targets(
+            &[("bucket".to_owned(), 60, None)],
+            &[("lane", &counts)],
+            era,
+            70,
+            false,
+            || Ok(()),
+            || {},
+        )
+        .unwrap();
+        let map = gov.budget.read("bucket");
+        let cell = &map["bucket"];
+        assert!(cell.lanes.is_empty());
+        assert_eq!(cell.rolled[0].0, 60);
+        assert_eq!(
+            cell.rolled[0].1.lanes()[0].usage_units["calls"],
+            Count::ONE.micros()
+        );
+        assert_eq!(cell.rolled_eras[0].0, 60);
+        assert_eq!(
+            cell.rolled_eras[0].1.lanes()[0].lane(),
+            cohort_lane(era, "lane")
+        );
     }
 }

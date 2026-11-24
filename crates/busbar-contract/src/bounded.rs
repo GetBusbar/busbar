@@ -348,10 +348,9 @@ pub enum FactValue<'u> {
     Bool(bool),
 }
 
-/// A scratch-backed bounded map from declared key to fact value.
+/// A fixed-capacity map of borrowed keys and fact values.
 ///
-/// Keys are declared by the plugin up front, the map is pre-sized from that declaration, and
-/// writes are last-write-wins. The map never allocates: it is a fixed array of at most
+/// A write replaces an existing key or occupies a free slot. The map stores at most
 /// [`MAX_KEYS`] entries whose strings and bytes borrow the scratch pad.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Facts<'u> {

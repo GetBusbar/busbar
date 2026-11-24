@@ -102,8 +102,18 @@ impl ExactUsageDelta {
             && crate::off_path::governance::runtime::exact_debt_lanes_zero(self.lanes())
     }
     pub(crate) fn unit(&mut self, lane: &str, unit: &str, change: i128) {
+        self.checked_unit(lane, unit, change)
+            .expect("raw debt exceeds Count range");
+    }
+
+    pub(super) fn checked_unit(
+        &mut self,
+        lane: &str,
+        unit: &str,
+        change: i128,
+    ) -> Result<(), CountError> {
         if change == 0 {
-            return;
+            return Ok(());
         }
         let position =
             crate::off_path::governance::runtime::exact_debt_lane_index(self.lanes(), lane);
@@ -116,9 +126,8 @@ impl ExactUsageDelta {
             }
         };
         let slot = row.usage_units.entry(unit.into()).or_default();
-        *slot = slot
-            .checked_add(change)
-            .expect("raw debt exceeds Count range");
+        *slot = slot.checked_add(change).ok_or(CountError::Overflow)?;
+        Ok(())
     }
     fn subtract_unit(&mut self, lane: &str, unit: &str, count: i128) -> Option<()> {
         if let Some(position) =
@@ -609,19 +618,27 @@ impl GovState {
         bucket: &Text,
         cell: &mut BudgetCell,
         settled: &crate::off_path::governance::raw_recovery::ForeignSettledSnapshot,
+        errors: &mut Vec<String>,
         mut keep: impl FnMut(Arc<BudgetFlushFlight>),
     ) {
         if self.budget_bucket_deleting(bucket) {
             return;
         }
-        let windows = crate::off_path::governance::runtime::exact_debt_flush_windows(
+        let mut windows = crate::off_path::governance::runtime::exact_debt_flush_windows(
             cell.window_start,
             cell.rolled.iter().map(|(window, _)| *window),
             cell.rolled_eras.iter().map(|(window, _)| *window),
         );
+        // A rolled residual can net to zero and disappear from both debt lists.
+        windows.extend(cell.fee_deferred.keys().copied());
         for window in windows {
-            if let Some(flight) = self.capture_budget_flush(bucket, cell, settled, window) {
-                keep(flight);
+            match self.capture_budget_flush(bucket, cell, settled, window) {
+                Ok(Some(flight)) => keep(flight),
+                Ok(None) => {}
+                Err(error) => errors.push(rendered_error(
+                    std::convert::identity,
+                    format_args!("{bucket} window {window}: {error}"),
+                )),
             }
         }
     }
@@ -633,28 +650,24 @@ impl GovState {
         cell: &mut BudgetCell,
         settled: &crate::off_path::governance::raw_recovery::ForeignSettledSnapshot,
         window: u64,
-    ) -> Option<Arc<BudgetFlushFlight>> {
+    ) -> RecordStoreResult<Option<Arc<BudgetFlushFlight>>> {
         let correcting = cell
             .correction
             .as_ref()
             .is_some_and(|branch| branch.window == window);
         if cell.flushing_windows.contains_key(&window) || (correcting && !self.recovery_enabled()) {
-            return None;
+            return Ok(None);
         }
         let original = correcting.then(|| cell.clone());
         let correction_debt = if correcting {
             match Self::take_correction_positives(cell, window) {
                 Ok(Some(debt)) => Some(debt),
-                Ok(None) => return None,
+                Ok(None) => return Ok(None),
                 Err(e) => {
-                    tracing::warn!(
-                        bucket = bucket.as_str(),
-                        window = window,
-                        error = ?e,
-                        "take_correction_positives failed; \
-                         skipping bucket this flush cycle"
-                    );
-                    return None;
+                    if let Some(original) = original {
+                        *cell = original;
+                    }
+                    return Err(e);
                 }
             }
         } else {
@@ -685,9 +698,9 @@ impl GovState {
         if plain.is_zero() && dated.is_zero() {
             if let Some(original) = original {
                 *cell = original;
-                return None;
+                return Ok(None);
             }
-            return self.capture_fee_no_write(bucket, cell, window);
+            return Ok(self.capture_fee_no_write(bucket, cell, window));
         }
         // Freeze the original fee cut with the debt it covers: a later mutation cannot join it.
         let fee = (!correcting && cell.fee_incarnation != 0).then(|| {
@@ -739,11 +752,11 @@ impl GovState {
             };
             match prepared {
                 Ok(flight) => Some(flight),
-                Err(_) => {
+                Err(error) => {
                     if let Some(original) = original {
                         *cell = original;
                     }
-                    return None;
+                    return Err(error);
                 }
             }
         } else {
@@ -813,7 +826,7 @@ impl GovState {
         if let (Some(witness), Some(fee)) = (consumed, flight.fee.as_ref()) {
             witness.defer_to(fee);
         }
-        Some(flight)
+        Ok(Some(flight))
     }
 
     /// FEE-DEBT r1 honest no-write result: observed original mutations whose exact plain and
@@ -825,9 +838,13 @@ impl GovState {
         cell: &mut BudgetCell,
         window: u64,
     ) -> Option<Arc<BudgetFlushFlight>> {
+        let predecessor = cell
+            .fee_deferred
+            .get(&window)
+            .and_then(std::sync::Weak::upgrade);
         if cell.fee_obligations == 0
             || cell.fee_incarnation == 0
-            || cell.fee_sequence <= cell.fee_captured
+            || (cell.fee_sequence <= cell.fee_captured && predecessor.is_none())
         {
             return None;
         }
@@ -839,6 +856,9 @@ impl GovState {
             cell.fee_sequence,
             true,
         );
+        if let Some(predecessor) = predecessor {
+            predecessor.defer_to(&fee);
+        }
         let flight = Arc::new(BudgetFlushFlight {
             bucket: bucket.clone(),
             window,
@@ -857,6 +877,7 @@ impl GovState {
             .unwrap_or_else(|p| p.into_inner())
             .insert((bucket.clone(), window), flight.clone());
         cell.mutate(|cell| {
+            cell.fee_deferred.remove(&window);
             cell.fee_captured = cell.fee_sequence;
             cell.flushing += 1;
             *cell.flushing_windows.entry(window).or_default() += 1;

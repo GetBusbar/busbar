@@ -1680,6 +1680,10 @@ mod ticks {
         }
         assert!(!task.is_finished(), "a ticking plane's task runs on");
         task.abort();
+        assert!(task
+            .await
+            .expect_err("a ticking plane's task must be aborted")
+            .is_cancelled());
 
         for none in [None, Some(0)] {
             let (silent, plane) = seat(none);
@@ -1689,6 +1693,7 @@ mod ticks {
                 task.is_finished(),
                 "a plane declaring {none:?} has no tick task: it returns at once"
             );
+            task.await.expect("a plane without a period exits normally");
             assert_eq!(
                 plane.ticks.load(Ordering::SeqCst),
                 0,
@@ -2099,4 +2104,32 @@ fn a_data_unit_issues_once_after_a_successful_walk_for_its_own_verified_caller_o
         assert!(!once.data_issue(&answer, caller, &rows), "{what}");
         assert_eq!(rows.taken(), [refused_row], "{what}: audited");
     }
+}
+
+#[test]
+fn rounding_audits_only_classes_stated_in_this_answer() {
+    let mut first = super::Answer::default();
+    first.usage.push(super::UsageItem {
+        class: "first".into(),
+        amount: 35,
+        scale: 7,
+        source: busbar_plugin_abi::plane::SRC_REPORTED,
+    });
+    first.audit_session_rounding(1);
+    assert_eq!(first.audits.len(), 1);
+    let mut second = super::Answer::default();
+    second.audit_session_rounding(1);
+    assert!(second.audits.is_empty());
+    second.usage.push(super::UsageItem {
+        class: "second".into(),
+        amount: 25,
+        scale: 7,
+        source: busbar_plugin_abi::plane::SRC_REPORTED,
+    });
+    second.audit_session_rounding(1);
+    assert_eq!(second.audits.len(), 1);
+    assert_eq!(
+        second.audits[0].resource,
+        crate::cold::plane_driver::rounded_class_resource(1, "second")
+    );
 }

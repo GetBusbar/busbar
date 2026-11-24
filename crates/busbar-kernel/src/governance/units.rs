@@ -167,11 +167,16 @@ pub fn is_sum(unit: &str) -> bool {
 /// or a sum of the lane's plane that adds it.
 #[must_use]
 pub fn counts_toward(unit: &str, lane: &str, class: &str) -> bool {
-    declared_sums()
-        .iter()
+    counts_in(declared_sums(), unit, lane, class)
+}
+
+fn counts_in(sums: &[UnitSum], unit: &str, lane: &str, class: &str) -> bool {
+    sums.iter()
         .any(|sum| *sum.name == *unit && sum.owns(lane) && sum.adds(class))
         || bridged(unit, class)
-        || (unit == class && !is_sum(unit))
+        || (unit == class
+            && unit != BRIDGED
+            && !sums.iter().any(|sum| *sum.name == *unit && sum.owns(lane)))
 }
 
 /// `unit` over one lane's class counts: the sum of the counts that count toward it. The same
@@ -182,10 +187,11 @@ pub fn total_of<'a>(
     lane: &str,
     counts: impl IntoIterator<Item = (&'a str, Count)>,
 ) -> Result<Count, CountError> {
+    let sums = declared_sums();
     Count::total(
         counts
             .into_iter()
-            .filter(|(class, _)| counts_toward(unit, lane, class))
+            .filter(|(class, _)| counts_in(sums, unit, lane, class))
             .map(|(_, count)| count),
     )
 }

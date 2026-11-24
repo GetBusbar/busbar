@@ -56,11 +56,6 @@ const FIXED_PREFIXES: [&str; 3] = [
     "busbar::root::migrate::",
     "busbar_kernel::persistence::startup::Manifest::decode",
 ];
-const ANCHOR_SYMBOLS: [&str; 3] = [
-    "busbar_migrate::plan",
-    "busbar::root::migrate::run",
-    "busbar_kernel::persistence::startup::Manifest::decode",
-];
 
 /// Lines counted for the 5,000 figure: crate, seam, and the call path.
 const COUNTED_DIRS: [&str; 1] = ["crates/busbar-migrate/src"];
@@ -342,8 +337,9 @@ pub(crate) fn gateway_bytes(fns: &[(String, u64)], prefixes: &[String]) -> u64 {
 
 /// (3)(3b) Each anchor symbol must be present in the bloat output.
 pub(crate) fn anchors_missing(fns: &[(String, u64)]) -> Vec<String> {
-    ANCHOR_SYMBOLS
+    super::migrate::ANCHORS
         .iter()
+        .map(|anchor| anchor.symbol)
         .filter(|anchor| !fns.iter().any(|(name, _)| names_symbol(name, anchor)))
         .map(|anchor| {
             format!(
@@ -366,93 +362,19 @@ fn names_symbol(name: &str, anchor: &str) -> bool {
 /// `(demangled name, size)` for each object of `cargo bloat --message-format json`'s `functions`
 /// array, in any key order.
 pub(crate) fn parse_bloat(json: &str) -> Result<Vec<(String, u64)>, String> {
-    let chars: Vec<char> = json.chars().collect();
-    let key: Vec<char> = "\"functions\"".chars().collect();
-    let start = (0..chars.len())
-        .find(|&i| chars[i..].starts_with(&key))
-        .ok_or("bloat json has no `functions` array")?;
-    let mut at = start + key.len();
-    while at < chars.len() && chars[at] != '[' {
-        at += 1;
-    }
-    at += 1;
-    let mut out = Vec::new();
-    loop {
-        while at < chars.len() && (chars[at].is_whitespace() || chars[at] == ',') {
-            at += 1;
-        }
-        match chars.get(at) {
-            Some('{') => {
-                at += 1;
-                let (mut name, mut size) = (None, None);
-                loop {
-                    while at < chars.len() && (chars[at].is_whitespace() || chars[at] == ',') {
-                        at += 1;
-                    }
-                    if chars.get(at) == Some(&'}') {
-                        at += 1;
-                        break;
-                    }
-                    let field = read_string(&chars, &mut at)?;
-                    while at < chars.len() && (chars[at].is_whitespace() || chars[at] == ':') {
-                        at += 1;
-                    }
-                    let value = if chars.get(at) == Some(&'"') {
-                        read_string(&chars, &mut at)?
-                    } else {
-                        let from = at;
-                        while at < chars.len() && !matches!(chars[at], ',' | '}') {
-                            at += 1;
-                        }
-                        chars[from..at].iter().collect::<String>().trim().to_owned()
-                    };
-                    match field.as_str() {
-                        "name" => name = Some(value),
-                        "size" => size = value.parse::<u64>().ok(),
-                        _ => {}
-                    }
-                }
-                if let (Some(name), Some(size)) = (name, size) {
-                    out.push((name, size));
-                }
-            }
-            Some(']') | None => return Ok(out),
-            Some(other) => return Err(format!("bloat json: unexpected `{other}` in `functions`")),
-        }
-    }
-}
+    use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
 
-fn read_string(chars: &[char], at: &mut usize) -> Result<String, String> {
-    if chars.get(*at) != Some(&'"') {
-        return Err("bloat json: expected a string".to_owned());
-    }
-    *at += 1;
-    let mut text = String::new();
-    while let Some(&c) = chars.get(*at) {
-        *at += 1;
-        match c {
-            '"' => return Ok(text),
-            '\\' => {
-                let escaped = chars.get(*at).copied().unwrap_or('?');
-                *at += 1;
-                match escaped {
-                    'n' => text.push('\n'),
-                    't' => text.push('\t'),
-                    'u' => {
-                        let hex: String = chars[*at..(*at + 4).min(chars.len())].iter().collect();
-                        *at += 4;
-                        text.push(
-                            u32::from_str_radix(&hex, 16)
-                                .ok()
-                                .and_then(char::from_u32)
-                                .unwrap_or('?'),
-                        );
-                    }
-                    other => text.push(other),
-                }
-            }
-            other => text.push(other),
-        }
-    }
-    Err("bloat json: unterminated string".to_owned())
+    let doc = json::parse_value(json.as_bytes()).map_err(|error| format!("bloat json: {error}"))?;
+    let functions = doc["functions"]
+        .as_array()
+        .ok_or("bloat json has no `functions` array")?;
+    Ok(functions
+        .iter()
+        .filter_map(|row| {
+            let name = row["name"].as_str()?;
+            let size = &row["size"];
+            let size = size.as_u64().or_else(|| size.as_str()?.parse().ok())?;
+            Some((name.to_owned(), size))
+        })
+        .collect())
 }

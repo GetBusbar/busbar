@@ -149,9 +149,9 @@ impl<'a> HostSet<'a> {
             let Ok(mapped) = list_entry_host(entry) else {
                 continue;
             };
-            if judged_host(&mapped).is_err() {
+            let Ok(judged) = judged_host(&mapped) else {
                 continue;
-            }
+            };
             let norm = match mapped {
                 std::borrow::Cow::Borrowed(text) => {
                     std::borrow::Cow::Borrowed(text.trim_end_matches('.'))
@@ -164,9 +164,9 @@ impl<'a> HostSet<'a> {
             if norm.is_empty() {
                 continue;
             }
-            if let Ok(v4) = norm.parse::<std::net::Ipv4Addr>() {
+            if let Ok(v4) = judged.parse::<std::net::Ipv4Addr>() {
                 set.v4.insert(v4);
-            } else if let Ok(v6) = norm.parse::<std::net::Ipv6Addr>() {
+            } else if let Ok(v6) = judged.parse::<std::net::Ipv6Addr>() {
                 set.v6.insert(v6);
             }
             set.names.insert(Folded(norm));
@@ -272,4 +272,14 @@ impl std::fmt::Debug for AddressRefusal {
             Self::NoHost(..) => f.debug_tuple("NoHost").field(&"<redacted>").finish(),
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn equivalent_ipv6_list_entries_share_one_numeric_address() {
+    let entries = [String::from("[2001:db8::1234]")];
+    let addresses = HostSet::parse(&entries);
+    let expected = "2001:db8::1234".parse::<std::net::Ipv6Addr>().unwrap();
+    assert_eq!(addresses.v6.len(), 1);
+    assert!(addresses.v6.contains(&expected));
 }

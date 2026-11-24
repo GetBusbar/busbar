@@ -65,6 +65,27 @@ async fn applied_needs_the_associated_original_capture_to_finish() {
 }
 
 #[tokio::test]
+async fn a_flush_frozen_before_the_first_marker_cannot_supply_its_receipt() {
+    let gov = governance().await;
+    let observer = observed(&gov, &["k"]).await;
+    let earlier = FeeCapture::frozen(&gov.fee_debt, &"k".into(), 5, 0, 1, false);
+    observer.mark(0, "k", 5, 0, 2);
+    associate(&gov, &observer, &earlier);
+    earlier.finish(true, false);
+    observer.mark(0, "k", 5, 0, 3);
+    let neutral = FeeCapture::frozen(&gov.fee_debt, &"k".into(), 5, 0, 3, true);
+    associate(&gov, &observer, &neutral);
+    neutral.finish(true, false);
+    assert_eq!(
+        observer.status(),
+        FeeDebtStatus::Complete(FeeDebtReceipt {
+            applied: 0,
+            cancelled_before_send: 1
+        })
+    );
+}
+
+#[tokio::test]
 async fn neutral_capture_is_cancelled_before_send_never_applied() {
     let gov = governance().await;
     let observer = observed(&gov, &["k"]).await;
@@ -550,5 +571,41 @@ async fn deletion_refuses_while_native_fee_obligations_live() {
             .get(&*bucket)
             .is_some_and(|cell| cell.fee_obligations == 0),
         "dropping the observer releases its exact obligation"
+    );
+}
+
+#[tokio::test]
+async fn a_deferred_witness_follows_the_zero_debt_flight_without_a_new_marker() {
+    let gov = governance().await;
+    let observer = observed(&gov, &["k"]).await;
+    let bucket = busbar_contract::kept::off_path::text("k");
+    observer.mark(0, "k", 5, 0, 1);
+    let first = FeeCapture::frozen(&gov.fee_debt, &bucket, 5, 0, 1, false);
+    associate(&gov, &observer, &first);
+    first.finish(true, true);
+    let mut cell = super::super::BudgetCell::fresh(60);
+    cell.fee_obligations = 1;
+    cell.fee_incarnation = 5;
+    cell.fee_sequence = 1;
+    cell.fee_captured = 1;
+    cell.fee_deferred.insert(0, Arc::downgrade(&first));
+    let mut flights = Vec::new();
+    let mut errors = Vec::new();
+    let settled = gov.capture_foreign_settled_snapshot().await;
+    gov.capture_budget_flushes(&bucket, &mut cell, &settled, &mut errors, |f| {
+        flights.push(f)
+    });
+    assert!(errors.is_empty());
+    assert_eq!(flights.len(), 1);
+    assert!(cell.fee_deferred.is_empty());
+    let (writes, error) = gov.drive_budget_flush_flight(&flights[0], false).await;
+    assert!(error.is_none());
+    assert_eq!(writes, 0);
+    assert_eq!(
+        observer.status(),
+        FeeDebtStatus::Complete(FeeDebtReceipt {
+            applied: 0,
+            cancelled_before_send: 1
+        })
     );
 }

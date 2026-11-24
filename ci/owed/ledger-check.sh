@@ -27,7 +27,10 @@ git grep -h -o -E 'fn [a-z][a-z0-9_]+' "$ref" -- '*.rs' | sed 's/^fn //' | sort 
 
 awk -F '\t' -v names="$names" '
 BEGIN { while ((getline line < names) > 0) have[line] = 1; OFS = "\t" }
-NR == 1 { next }
+NR == 1 {
+  if ($1 != "id" || $5 != "proof" || $6 != "state") bad = 1
+  next
+}
 {
   rows++
   id = $1; proof = $5; state = $6
@@ -54,5 +57,5 @@ NR == 1 { next }
 }
 END {
   printf "open=%d missing=%d rows=%d\n", open + 0, gone + 0, rows + 0
-  exit (open + gone) ? 1 : 0
+  exit (bad || !rows || open + gone) ? 1 : 0
 }' "$ledger"

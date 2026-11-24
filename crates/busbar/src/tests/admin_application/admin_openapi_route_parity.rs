@@ -11,25 +11,6 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
     const CHILD: &str = "BUSBAR_ADMIN_OPENAPI_F1310C32";
     const WITNESS: &str = "actual hook case test_admin_v1_openapi_paths_all_resolve completed";
     if std::env::var_os(CHILD).is_none() {
-        struct Child(std::process::Child);
-        impl Drop for Child {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-            }
-        }
-        let name = std::thread::current()
-            .name()
-            .expect("the test runner names its exact test thread")
-            .to_string();
-        let mut child = Child(
-            std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", &name, "--nocapture"])
-                .env(CHILD, "1")
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .expect("start the isolated actual-root case"),
-        );
         // The bounded child budget must grow with the complete document, not stop a
         // progressing census over the actual Store halfway.
         let document = json::parse_value(
@@ -38,35 +19,18 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
         .expect("the committed administrative document parses");
         let path_count = document["paths"].as_object().expect("document paths").len();
         let budget = std::time::Duration::from_secs(30 + 5 * path_count as u64);
-        let until = std::time::Instant::now() + budget;
-        loop {
-            if let Some(status) = child.0.try_wait().unwrap() {
-                use std::io::Read;
-                let mut output = String::new();
-                child
-                    .0
-                    .stdout
-                    .take()
-                    .unwrap()
-                    .read_to_string(&mut output)
-                    .unwrap();
-                assert!(
-                    status.success(),
-                    "the actual-root child failed: {status}: {output}"
-                );
-                assert!(
-                    output.contains(WITNESS)
-                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
-                    "the exact child did not complete its assertions: {output}"
-                );
-                return;
-            }
-            assert!(
-                std::time::Instant::now() < until,
-                "the actual-root child timed out"
-            );
-            std::thread::park_timeout(std::time::Duration::from_millis(5));
-        }
+        crate::distribution::rig::run_isolated(
+            CHILD,
+            WITNESS,
+            crate::distribution::rig::Isolation {
+                thread: "the test runner names its exact test thread",
+                spawn: "start the isolated actual-root case",
+                timeout: budget,
+                failed: "the actual-root child failed",
+                timed_out: "the actual-root child timed out",
+            },
+        );
+        return;
     }
     // Test-only diagnostic: the listener and the admin unit state on their own log why a request
     // was closed with no answer (`no output authority`, a panicked unit task); show it on stderr.

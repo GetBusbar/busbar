@@ -75,7 +75,12 @@ pub struct PlainSpawn;
 impl ChildSpawn for PlainSpawn {
     fn spawn<'a>(&'a self, command: &'a mut Command) -> BoxFut<'a, Option<Spawned>> {
         Box::pin(async move {
-            let mut child: Child = command.spawn().ok()?;
+            let mut child: Child = command
+                .spawn()
+                .inspect_err(
+                    |error| tracing::warn!(error = %error, "could not start a channel child"),
+                )
+                .ok()?;
             let stdin = child.stdin.take()?;
             let stdout = child.stdout.take()?;
             Some(Spawned {

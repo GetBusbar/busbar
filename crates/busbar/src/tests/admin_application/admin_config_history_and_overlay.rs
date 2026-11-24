@@ -30,6 +30,21 @@ fn child_panic(stderr: std::process::ChildStderr) -> std::sync::mpsc::Receiver<S
     panic
 }
 
+fn child_stdout(
+    stdout: std::process::ChildStdout,
+) -> std::sync::mpsc::Receiver<std::io::Result<String>> {
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut text = String::new();
+        let result = std::io::BufReader::new(stdout)
+            .read_to_string(&mut text)
+            .map(|_| text);
+        let _ = sent.send(result);
+    });
+    received
+}
+
 #[tokio::test]
 async fn test_admin_v1_config_versions_rollback_and_diff() {
     const CHILD: &str = "BUSBAR_ADMIN_HOOK_B9423EB3E455";
@@ -57,18 +72,14 @@ async fn test_admin_v1_config_versions_rollback_and_diff() {
                 .expect("start the isolated actual-root case"),
         );
         let panic = child_panic(child.0.stderr.take().unwrap());
+        let stdout = child_stdout(child.0.stdout.take().unwrap());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
         loop {
             if let Some(status) = child.0.try_wait().unwrap() {
-                use std::io::Read;
-                let mut output = String::new();
-                child
-                    .0
-                    .stdout
-                    .take()
-                    .unwrap()
-                    .read_to_string(&mut output)
-                    .unwrap();
+                let output = stdout
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("the child's stdout closed")
+                    .expect("read the child's stdout");
                 assert!(
                     status.success(),
                     "{} (the actual-root child failed: {status}): {output}",
@@ -291,18 +302,14 @@ async fn test_admin_v1_config_plane_golden_path() {
                 .expect("start the isolated actual-root case"),
         );
         let panic = child_panic(child.0.stderr.take().unwrap());
+        let stdout = child_stdout(child.0.stdout.take().unwrap());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
         loop {
             if let Some(status) = child.0.try_wait().unwrap() {
-                use std::io::Read;
-                let mut output = String::new();
-                child
-                    .0
-                    .stdout
-                    .take()
-                    .unwrap()
-                    .read_to_string(&mut output)
-                    .unwrap();
+                let output = stdout
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("the child's stdout closed")
+                    .expect("read the child's stdout");
                 assert!(
                     status.success(),
                     "{} (the actual-root child failed: {status}): {output}",
@@ -533,18 +540,14 @@ async fn test_admin_v1_config_apply_preserves_the_persisted_overlay() {
                 .expect("start the isolated actual-root case"),
         );
         let panic = child_panic(child.0.stderr.take().unwrap());
+        let stdout = child_stdout(child.0.stdout.take().unwrap());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(90);
         loop {
             if let Some(status) = child.0.try_wait().unwrap() {
-                use std::io::Read;
-                let mut output = String::new();
-                child
-                    .0
-                    .stdout
-                    .take()
-                    .unwrap()
-                    .read_to_string(&mut output)
-                    .unwrap();
+                let output = stdout
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("the child's stdout closed")
+                    .expect("read the child's stdout");
                 assert!(
                     status.success(),
                     "{} (the actual-root child failed: {status}): {output}",

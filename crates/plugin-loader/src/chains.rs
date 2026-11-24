@@ -253,6 +253,17 @@ fn decode_metric(rec: &Rec<'_>, seen: &[MetricInfo]) -> Result<MetricInfo, Refus
         }
         label_keys.push(rec.text().map_err(|_| bad("label key"))?.into());
     }
+    if seen.iter().any(|prior| {
+        busbar_ports::metric::declared_names_overlap((name, head.kind), (&prior.name, prior.kind))
+            && prior.label_keys.len() == label_keys.len()
+            && prior.label_keys.iter().all(|key| label_keys.contains(key))
+    }) {
+        return Err(invalid(
+            "describe.metric",
+            "duplicate exported sample",
+            "distinct sample identities",
+        ));
+    }
     Ok(MetricInfo {
         id: head.id,
         kind: head.kind,
@@ -1451,8 +1462,12 @@ impl Registry {
         scrub: &Scrub,
     ) -> Result<(), OpenError> {
         let fault = |e: RecErr| OpenError::Call(CallError::Fault(FaultReason::BadRecords(e)));
-        let Some(out) = for_purpose(answer.records(), s.purpose == OpenPurpose::ConvertUnstamped)
-            .map_err(|_| {
+        let Some(out) = for_purpose(
+            answer.records(),
+            s.purpose == OpenPurpose::ConvertUnstamped,
+            described.kind == KindCode::Export,
+        )
+        .map_err(|_| {
             plan_error(format!(
                 "{}: open CONFIG or CORE_CFG violates its purpose",
                 s.name
@@ -1733,6 +1748,24 @@ mod tests {
             m.label_keys.iter().map(|k| &**k).collect::<Vec<_>>(),
             ["op"]
         );
+    }
+
+    #[test]
+    fn a_summary_and_scalar_cannot_publish_the_same_sample_identity() {
+        use busbar_plugin_abi::records::metric::{MX_GAUGE, MX_SUMMARY};
+        let mut r = Reply::new();
+        mask(&mut r, tag::D_METHODS, st::REQUIRED);
+        for (id, name, kind) in [(1, "queue_min", MX_GAUGE), (2, "queue", MX_SUMMARY)] {
+            let mut tail = Reply::new();
+            tail.put_text(tag::TEXT, name).unwrap();
+            tail.put_text(tag::TEXT, "queue size").unwrap();
+            r.put_pod_tail(tag::D_METRIC, &MetricDecl { id, kind }, tail.as_bytes())
+                .unwrap();
+        }
+        let refusal = decode_described(KindCode::Store, Records::new(r.as_bytes()))
+            .err()
+            .expect("colliding samples refused");
+        assert_eq!(refusal.code, RefusalCode::DescribeInvalid);
     }
 
     /// IF r29 l.2764 ("core's D_SCHEMA validator"): the describe's D_SCHEMA meets the authoritative-schema rules

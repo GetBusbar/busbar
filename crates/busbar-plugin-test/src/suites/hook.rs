@@ -208,7 +208,7 @@ struct Case {
 
 enum OwnedFact {
     U(u64),
-    Text(&'static str),
+    Text(String),
 }
 
 /// Lend `case` as a `HookView` for the duration of `f`.
@@ -349,13 +349,13 @@ fn all_flags() -> u32 {
 fn base(_point: u32, facts: u64) -> Case {
     Case {
         signals: vec![
-            (S_SET, OwnedFact::Text("default")),
-            (S_INGRESS_PROTOCOL, OwnedFact::Text("alpha-wire")),
+            (S_SET, OwnedFact::Text("default".to_owned())),
+            (S_INGRESS_PROTOCOL, OwnedFact::Text("alpha-wire".to_owned())),
             (S_ATTEMPT, OwnedFact::U(1)),
             (S_REMAINING_CANDIDATES, OwnedFact::U(2)),
-            (S_USER_SUBJECT, OwnedFact::Text("subject-1")),
-            (S_KEY_ID, OwnedFact::Text("key-1")),
-            (S_KEY_NAME, OwnedFact::Text("ci key")),
+            (S_USER_SUBJECT, OwnedFact::Text("subject-1".to_owned())),
+            (S_KEY_ID, OwnedFact::Text("key-1".to_owned())),
+            (S_KEY_NAME, OwnedFact::Text("ci key".to_owned())),
         ],
         candidates: Vec::new(),
         budgets: Vec::new(),
@@ -428,7 +428,8 @@ fn views(words: &[String], point: u32, facts: u64) -> Vec<Case> {
                 candidate(1, all_flags(), true),
                 candidate(2, C_HAS_COST, true),
             ];
-            c.signals.push((S_ROUTING_POLICY, OwnedFact::Text(leak(w))));
+            c.signals
+                .push((S_ROUTING_POLICY, OwnedFact::Text(w.to_owned())));
             out.push(c);
         }
     }
@@ -444,7 +445,8 @@ fn views(words: &[String], point: u32, facts: u64) -> Vec<Case> {
             c.candidates = vec![candidate(0, all_flags(), true)];
             c.signals.push((S_STAGE, OwnedFact::U(stage)));
             if let Some(m) = member {
-                c.signals.push((S_STAGE_MEMBER, OwnedFact::Text(m)));
+                c.signals
+                    .push((S_STAGE_MEMBER, OwnedFact::Text(m.to_owned())));
             }
             c.signals.push((hook::S_OUTCOME, OwnedFact::U(0)));
             c.signals.push((hook::S_STATUS, OwnedFact::U(200)));
@@ -453,10 +455,6 @@ fn views(words: &[String], point: u32, facts: u64) -> Vec<Case> {
         }
     }
     out
-}
-
-fn leak(s: &str) -> &'static str {
-    Box::leak(s.to_owned().into_boxed_str())
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -559,7 +557,7 @@ fn no_sample_member_cases(h: &Harness, port: &dyn HookPort, words: &[String]) {
     sampled.rec.latency_ms = 900;
     c.candidates = vec![no_sample, sampled];
     c.signals
-        .push((S_ROUTING_POLICY, OwnedFact::Text("fastest")));
+        .push((S_ROUTING_POLICY, OwnedFact::Text("fastest".to_owned())));
     let answer = call(h, port, POINT_ROUTE, &c);
     check_answer(POINT_ROUTE, &c, &answer);
     if words.iter().any(|w| w == "fastest") {

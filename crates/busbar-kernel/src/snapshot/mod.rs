@@ -10,6 +10,7 @@ mod money;
 
 pub mod catalogue;
 mod source;
+pub(crate) use source::output::series_labels;
 
 pub(crate) use source::request_store;
 
@@ -503,7 +504,7 @@ fn install(source: &'static source::Source, bucket: Duration) -> Option<&'static
 
             metrics::counter!(BILLING_TRUNCATED_TOTAL).absolute(0);
 
-            spawn_maintenance(bucket);
+            spawn_maintenance(source, bucket);
             Some(source)
         }
         Err(e) => {
@@ -549,7 +550,7 @@ pub fn drain_pending() {
     source.drain();
 }
 
-fn spawn_maintenance(interval: Duration) {
+fn spawn_maintenance(source: &source::Source, interval: Duration) {
     let spawned = std::thread::Builder::new()
         .name("busbar-metrics-drain".into())
         .spawn(move || loop {
@@ -557,11 +558,12 @@ fn spawn_maintenance(interval: Duration) {
             drain_pending();
         });
     if let Err(e) = spawned {
+        source.enable_histogram_fallback();
         diag_warn!(
             METRICS_MAINTENANCE_THREAD_SPAWN_FAILED,
             error = %e,
-            "could not spawn the metrics maintenance thread; buffered observations now drain only \
-             on a /metrics scrape"
+            "could not spawn the metrics maintenance thread; recorder histograms now aggregate on \
+             insertion, and other buffered observations drain on a /metrics scrape"
         );
     }
 }

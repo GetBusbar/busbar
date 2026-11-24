@@ -167,6 +167,7 @@ struct State {
     failures: HashMap<&'static str, usize>,
     expected: HashMap<&'static str, usize>,
     finished: bool,
+    finish_attempted: bool,
 }
 /// A finite, explicitly authorized set of loopback database endpoints.
 pub struct SocketTargets {
@@ -259,6 +260,7 @@ impl SocketTargets {
     }
     pub fn finish(&self) -> Result<(), ConfigError> {
         let mut s = lock(&self.state);
+        s.finish_attempted = true;
         if !s.slots.is_empty()
             || self.count.load(Ordering::Acquire) != s.idle.len()
             || s.failures != s.expected
@@ -444,30 +446,7 @@ impl SocketTargets {
         let deadline = self.deadline(cx, self.limits.connect)?;
         let (key, config) = self.plan(cx, &n)?;
         let owner = (cx.instance, cx.chain, id);
-        let (entry, conn, reused) = {
-            let mut s = lock(&self.state);
-            s.idle
-                .retain(|i| i.since.elapsed() < self.limits.idle_lifetime);
-            if let Some(at) = s.idle.iter().position(|i| i.conn.key == key) {
-                let idle = s.idle.swap_remove(at);
-                (idle.entry, Some(idle.conn), true)
-            } else {
-                if self.count.load(Ordering::Acquire) >= self.limits.live {
-                    return Err(NeedErr::Limit);
-                }
-                self.count.fetch_add(1, Ordering::AcqRel);
-                (
-                    Arc::new(Entry {
-                        revoked: AtomicBool::new(false),
-                        notify: Notify::new(),
-                        shutdown: Mutex::new(None),
-                        count: Arc::clone(&self.count),
-                    }),
-                    None,
-                    false,
-                )
-            }
-        };
+        let (entry, conn, reused) = self.reserve(&key)?;
         let lease = Lease {
             host: self,
             owner,
@@ -503,6 +482,35 @@ impl SocketTargets {
             id,
             pooled,
         })
+    }
+    /// Reserve under the same lock that publishes the finish verdict: a previously planned
+    /// opening cannot acquire a physical reservation after finish succeeds.
+    fn reserve(&self, key: &ConnKey) -> Result<(Arc<Entry>, Option<Connection>, bool), NeedErr> {
+        let mut s = lock(&self.state);
+        if s.finished {
+            return Err(NeedErr::Closed);
+        }
+        s.idle
+            .retain(|i| i.since.elapsed() < self.limits.idle_lifetime);
+        if let Some(at) = s.idle.iter().position(|i| &i.conn.key == key) {
+            let idle = s.idle.swap_remove(at);
+            Ok((idle.entry, Some(idle.conn), true))
+        } else {
+            if self.count.load(Ordering::Acquire) >= self.limits.live {
+                return Err(NeedErr::Limit);
+            }
+            self.count.fetch_add(1, Ordering::AcqRel);
+            Ok((
+                Arc::new(Entry {
+                    revoked: AtomicBool::new(false),
+                    notify: Notify::new(),
+                    shutdown: Mutex::new(None),
+                    count: Arc::clone(&self.count),
+                }),
+                None,
+                false,
+            ))
+        }
     }
     fn take(&self, cx: &Caller<'_>, id: u64) -> Result<Lease<'_>, NeedErr> {
         let owner = (cx.instance, cx.chain, id);
@@ -653,7 +661,7 @@ impl Drop for SocketTargets {
         for slot in s.slots.values() {
             slot.entry.revoke();
         }
-        let fail = !s.finished
+        let fail = !s.finish_attempted
             && (!s.slots.is_empty()
                 || s.failures != s.expected
                 || self.count.load(Ordering::Acquire) > s.idle.len());
@@ -852,7 +860,7 @@ impl Opening<'_> {
                         SocketOutcome::Fresh
                     },
                 };
-                s.events.push(e);
+                record_event(&mut s, e);
             }
         }
         Ok(answer)
@@ -860,14 +868,26 @@ impl Opening<'_> {
 }
 
 fn event(s: &mut State, owner: Owner, slot: &Slot, outcome: SocketOutcome) {
-    s.events.push(SocketEvent {
-        instance: owner.0,
-        chain: owner.1,
-        connection: owner.2,
-        pooled: slot.pooled,
-        destination: slot.destination,
-        outcome,
-    });
+    record_event(
+        s,
+        SocketEvent {
+            instance: owner.0,
+            chain: owner.1,
+            connection: owner.2,
+            pooled: slot.pooled,
+            destination: slot.destination,
+            outcome,
+        },
+    );
+}
+
+const MAX_SOCKET_EVENTS: usize = 16_384;
+fn record_event(s: &mut State, event: SocketEvent) {
+    if s.events.len() == MAX_SOCKET_EVENTS {
+        s.failures.insert("event-history-limit", 1);
+    } else {
+        s.events.push(event);
+    }
 }
 
 #[cfg(test)]
@@ -877,3 +897,57 @@ mod session_tests;
 #[path = "socket_session.rs"]
 mod session;
 pub use session::{SocketCaller, SocketSession};
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    #[test]
+    fn a_planned_open_cannot_reserve_after_finish() {
+        let targets = SocketTargets::new(Limits {
+            connect: Duration::from_secs(1),
+            io: Duration::from_secs(1),
+            live: 1,
+            idle: 1,
+            idle_lifetime: Duration::from_secs(1),
+            read: 64,
+        })
+        .expect("limits");
+        // Planning has produced this value but has not reserved anything yet.
+        let planned = ConnKey {
+            instance: 1,
+            generation: 0,
+            addr: "127.0.0.1:1234".parse().expect("address"),
+            mode: 0,
+            sni: String::new(),
+            alpn: String::new(),
+            trust: 0,
+            cert: None,
+            egress: 0,
+        };
+        targets.finish().expect("no outstanding reservation");
+        assert!(matches!(targets.reserve(&planned), Err(NeedErr::Closed)));
+        assert_eq!(targets.count.load(Ordering::Acquire), 0);
+        assert!(lock(&targets.state).slots.is_empty());
+    }
+
+    #[test]
+    fn event_overflow_is_bounded_and_cannot_silently_pass() {
+        let mut state = State::default();
+        for _ in 0..MAX_SOCKET_EVENTS + 10 {
+            record_event(
+                &mut state,
+                SocketEvent {
+                    instance: 1,
+                    chain: 2,
+                    connection: 3,
+                    pooled: 4,
+                    destination: "127.0.0.1:1234".parse().expect("address"),
+                    outcome: SocketOutcome::Fresh,
+                },
+            );
+        }
+        assert_eq!(state.events.len(), MAX_SOCKET_EVENTS);
+        assert_eq!(state.failures.get("event-history-limit"), Some(&1));
+        assert_ne!(state.failures, state.expected);
+    }
+}

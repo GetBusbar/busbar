@@ -156,8 +156,7 @@ fn providers_file_selects_the_catalog_and_is_pointed_at_the_new_one() {
     );
 }
 
-/// `BUSBAR_PROVIDERS` (relative to the working directory) outranks `providers_file`; 1.6.0 no
-/// longer reads it, so an unchanged selection is captured as an absolute `providers_file`.
+/// `BUSBAR_PROVIDERS` (relative to the working directory) outranks `providers_file`; the migration records it, so an unchanged selection is captured as an absolute `providers_file`.
 #[test]
 fn busbar_providers_selects_the_catalog_and_is_captured() {
     fn env(name: &str) -> Option<String> {
@@ -182,7 +181,7 @@ fn busbar_providers_selects_the_catalog_and_is_captured() {
     assert!(
         report
             .iter()
-            .any(|line| line.starts_with("providers_file: set to")),
+            .any(|line| line.contains("still reads BUSBAR_PROVIDERS")),
         "{report:?}"
     );
 }
@@ -207,4 +206,41 @@ fn a_missing_catalog_is_refused_as_1_5_5_refused_it() {
         "{text}"
     );
     assert_eq!(scratch.names(), ["config.yaml"]);
+}
+
+#[test]
+fn catalog_conflict_after_planning_refuses_before_record_conversion() {
+    let scratch = Scratch::new();
+    let path = scratch.config("listen: x\nstore: {module: sqlite}\n");
+    scratch.file("providers.yaml", CATALOG);
+    let plan = plan(&Inputs::new(&path, &facts(), &crate::scratch::accept)).unwrap();
+    let target = scratch.file(super::FILE, "another catalog");
+    let _held = crate::lock::Held::take(&path).unwrap();
+    let result = crate::write_attempted(&plan, &[], &crate::scratch::accept, None, |_| {
+        panic!("converted after catalog collision")
+    });
+    assert!(result.is_err());
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "another catalog");
+}
+
+#[test]
+fn a_legacy_catalog_at_the_default_destination_stays_available_for_rollback() {
+    let scratch = Scratch::new();
+    let original = scratch.file(super::FILE, CATALOG);
+    let (report, handed) = upgrade(
+        &scratch,
+        "providers_file: ./providers.busbar-1.6.yaml\nstore: {module: sqlite}\n",
+        &facts(),
+    );
+    assert_eq!(handed.as_deref(), Some(CATALOG_1_6));
+    assert_eq!(std::fs::read_to_string(original).unwrap(), CATALOG);
+    let filename = "providers.busbar-1.6.migrated.yaml";
+    assert_eq!(
+        std::fs::read_to_string(scratch.dir().join(filename)).unwrap(),
+        CATALOG_1_6
+    );
+    assert!(std::fs::read_to_string(scratch.dir().join("config.yaml"))
+        .unwrap()
+        .contains(filename));
+    assert!(report.iter().any(|line| line.contains(filename)));
 }

@@ -56,9 +56,9 @@ fn every_shipped_entry_is_judged_by_the_one_linked_plane_declaring_its_word() {
         .collect();
 
     for (name, entry) in catalog.iter() {
-        let Some(entry) = entry.as_object() else {
-            continue;
-        };
+        let entry = entry
+            .as_object()
+            .unwrap_or_else(|| panic!("`{name}` must be a provider entry map"));
         let word = entry
             .get(&"protocol")
             .and_then(|v| v.as_str())

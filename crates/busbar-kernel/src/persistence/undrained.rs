@@ -115,6 +115,17 @@ struct LedgerState {
 }
 
 impl LedgerState {
+    /// Decide under the same lock which registers a new refused or unconfirmed audit.
+    fn stop_retry_if_settled(&mut self) -> bool {
+        if self.retry == Retry::Running && self.record_failed.is_empty() && self.recorded.is_empty()
+        {
+            self.retry = Retry::Idle;
+            true
+        } else {
+            false
+        }
+    }
+
     /// One closer's retained entry for `seen` leaves; the others stay.
     fn release(&mut self, seen: &UndrainedWriter) {
         let target = seen.target();
@@ -326,13 +337,12 @@ impl RecordLedger {
         runtime.spawn(async move {
             loop {
                 tokio::time::sleep(RETRY_EVERY).await;
-                let counts = self.settle_pass(Retrier::Task).await;
+                self.settle_pass(Retrier::Task).await;
                 let mut state = self.lock();
                 if state.retry == Retry::Closed {
                     return;
                 }
-                if counts.clean() {
-                    state.retry = Retry::Idle;
+                if state.stop_retry_if_settled() {
                     let (confirmed, retried) = (state.confirmed, state.retried);
                     drop(state);
                     tracing::info!(confirmed, retried, "drain_incomplete_records settled");

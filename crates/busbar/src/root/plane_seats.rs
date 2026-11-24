@@ -483,7 +483,13 @@ pub(crate) struct ContainedSpawn;
 impl ChildSpawn for ContainedSpawn {
     fn spawn<'a>(&'a self, command: &'a mut Command) -> BoxFut<'a, Option<Spawned>> {
         Box::pin(async move {
-            let mut child = ContainedChild::spawn(command).await.ok()?;
+            let mut child = match ContainedChild::spawn(command).await {
+                Ok(child) => child,
+                Err(error) => {
+                    tracing::warn!(?error, "could not start a contained helper");
+                    return None;
+                }
+            };
             let stdin = child.take_stdin()?;
             let stdout = child.take_stdout()?;
             Some(Spawned {
@@ -901,7 +907,7 @@ fn section_member_sets(
     declared: &DeclaredPaths,
 ) -> Result<BTreeMap<String, ConfiguredSectionGroup>, String> {
     use busbar_contract::member_set::SET_MEMBERS_KEY;
-    use busbar_kernel::config::member_sets::{read_sets, MemberSetDecl, SchemaKeys};
+    use busbar_kernel::config::member_sets::{read_sets_folded, MemberSetDecl, SchemaKeys};
     let groups: Vec<&str> = declared.groups.iter().map(String::as_str).collect();
     let upstreams: Vec<&str> = declared.upstreams.iter().map(String::as_str).collect();
     let want_keys: Vec<&str> = declared.want_keys.iter().map(String::as_str).collect();
@@ -954,7 +960,7 @@ fn section_member_sets(
         words,
         want_keys: &want_keys,
     };
-    let mut sets = read_sets(section, &decl, &owns).map_err(|refused| {
+    let sets = read_sets_folded(section, &decl, &owns).map_err(|refused| {
         refused
             .iter()
             .map(|why| plane_group_invalid(format!("{key}: {why}")))
@@ -962,8 +968,7 @@ fn section_member_sets(
             .join("\n")
     })?;
     let mut refused = Vec::new();
-    for (name, set) in &mut sets {
-        set.fold_members();
+    for (name, set) in &sets {
         // A set's `hooks:` list is read by a catalog plane's hook plan alone: on a section's walk
         // it would change nothing, so it is refused rather than silently ignored.
         if !set.gates.is_empty() || set.base_named {
@@ -1229,10 +1234,11 @@ fn extend_sections(
                 &declared.config,
             )?);
         }
-        let walk = member_set_walk(instance, name, members, &declared.config, &|fallback| {
+        let mut walk = member_set_walk(instance, name, members, &declared.config, &|fallback| {
             // A fallback that walks nothing here sheds instead.
             Ok(walked.contains_key(fallback).then(|| fallback.to_owned()))
         })?;
+        walk.once = true;
         // Keyed by the set's own name: one shared text for both.
         seat.member_sets.insert(walk.name.clone(), walk);
     }
@@ -1501,7 +1507,7 @@ fn probe_targets(seat: &SeatMemberSet) -> Vec<ProbeTarget> {
         .member_sets
         .values()
         .flat_map(|walked| {
-            walked.members.iter().map(|member| ProbeTarget {
+            walked.members().iter().map(|member| ProbeTarget {
                 destination: member.destination,
                 member_set: walked.name.as_str().to_owned(),
                 qualified_member: member.name.as_str().to_owned(),
@@ -1698,7 +1704,7 @@ fn egress_of(
     let names: Vec<(busbar_kernel_egress::ports::DestinationId, String)> = seat
         .member_sets
         .values()
-        .flat_map(|walked| walked.members.iter())
+        .flat_map(|walked| walked.members().iter())
         .map(|member| (member.destination, member.name.as_str().to_owned()))
         .collect();
     let policy = breaker_policy(seat, catalog, sections, facts);
@@ -1733,7 +1739,7 @@ fn egress_of(
         caller: owner,
         conns: Arc::clone(&table.conns),
         breaker: busbar_kernel::plane_driver::fixed_breaker(Arc::new(breaker)),
-        capacity: Arc::new(busbar_kernel_egress::ports::MemberPermits::new(
+        capacity: Arc::new(busbar_kernel_egress::ports::MemberPermits::shared(
             catalog.into_iter().flat_map(|catalog| {
                 catalog
                     .sealed

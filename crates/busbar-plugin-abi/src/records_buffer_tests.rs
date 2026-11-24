@@ -240,3 +240,34 @@ fn prefixed_nested_failure_wipes_header_prefix_records_and_final_padding() {
     assert_eq!(record.body[0], b'x');
     assert_eq!(Records::new(&record.body[1..]).count(), 2);
 }
+
+#[test]
+fn nested_callback_unwind_restores_the_retained_prefix() {
+    let mut sink = Sink::new(64);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = put_prefixed_nested_in(&mut sink, 0x101, &[], |nested| {
+            nested.put_text(tag::TEXT, "ordinary")?;
+            std::panic::panic_any(())
+        });
+    }));
+    assert!(result.is_err());
+    sink.rolled_back();
+}
+
+#[test]
+fn prefixed_nested_callback_error_restores_the_retained_prefix() {
+    let mut sink = Sink::new(64);
+    assert!(
+        put_prefixed_nested_in(
+            &mut sink,
+            0x101,
+            U32Rec { value: 7, _r: 0 }.as_bytes(),
+            |nested| {
+                nested.put_text(tag::TEXT, "ordinary")?;
+                Err(Full)
+            }
+        )
+        .is_err()
+    );
+    sink.rolled_back();
+}

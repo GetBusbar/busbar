@@ -6,6 +6,7 @@ use super::{BudgetEra, DerivedUsage, EntryId, History, MoneyError, RawFeeEras};
 type Priced = Result<DerivedUsage, MoneyError>;
 use foldhash::HashMap;
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -53,6 +54,7 @@ pub(crate) struct MoneyView {
     pub(crate) memo: Mutex<HashMap<String, (Inputs, Priced)>>,
     /// How many times this view has priced. Read by the tests that prove a scrape reprices only
     /// what changed.
+    #[cfg(test)]
     pricings: AtomicU64,
 }
 
@@ -64,6 +66,7 @@ impl MoneyView {
             .map(|(_, usage)| usage.clone())
     }
 
+    #[cfg(test)]
     pub(in crate::governance) fn priced(&self) {
         self.pricings.fetch_add(1, Ordering::Relaxed);
     }

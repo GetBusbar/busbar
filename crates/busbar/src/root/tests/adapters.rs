@@ -425,6 +425,20 @@ fn a_probe_answer_reaches_every_cell_of_the_member() {
 }
 
 #[test]
+fn a_probe_dispatched_before_a_repeated_hard_down_cannot_clear_it() {
+    let breaker = adapter_for("pool");
+    let dest = DestinationId::new(21);
+    let token = route_token();
+    breaker.observe_stated("pool", dest, Outcome::HardDown, Some("first"), 7, &token);
+    let dispatch = ProbeDispatch::begin();
+    breaker.observe_stated("pool", dest, Outcome::HardDown, Some("second"), 7, &token);
+    breaker.probed_after(dest, Outcome::Success, 7, &token, dispatch);
+    assert!(breaker.suppressing(dest, 7));
+    assert!(breaker.reported_hard_down("pool", dest).destination);
+    assert_eq!(breaker.hard_down_reason(dest).as_deref(), Some("second"));
+}
+
+#[test]
 fn a_served_success_on_a_configured_pool_counts_as_ok_on_its_destination() {
     let breaker = adapter_for("pool");
     let dest = DestinationId::new(6);
@@ -694,4 +708,181 @@ fn a_success_without_group_policy_counts_and_returns_an_inherited_probe() {
     ));
     assert_eq!(breaker.unit.lifetime(dest), Some((1, 0)));
     assert!(breaker.try_admit("other", dest, now).is_ok());
+}
+
+fn retained_registration(name: &str) -> RouteIdentity {
+    RouteIdentity::Registration {
+        upstream: name.into(),
+        base_url: String::new(),
+    }
+}
+
+#[test]
+fn retiring_routes_keep_inflight_and_stats_readers_until_the_final_binding_drops() {
+    let registry = RetainedBreaker::new();
+    let live = registry.generation_view();
+    let candidate = registry.generation_view();
+    let pos = DestinationId::new(0);
+    let bind = |view: &RetainedBreaker, name: &str| {
+        view.generation(
+            [(pos, retained_registration(name))],
+            BreakerPolicy::new(),
+            (60, 60),
+            HashMap::default(),
+        )
+        .unwrap()
+    };
+
+    let old = bind(&live, "alpha");
+    let old_id = old.at(pos).unwrap();
+    old.unit.count_ok(old_id);
+    live.name_lanes(&old, [(pos, "alpha")]);
+    let overlap = bind(&candidate, "alpha");
+    assert_eq!(overlap.at(pos), Some(old_id));
+    drop(overlap);
+
+    let staged = bind(&candidate, "beta");
+    let staged_id = staged.at(pos).unwrap();
+    staged.unit.count_ok(staged_id);
+    candidate.name_lanes(&staged, [(pos, "beta")]);
+    assert!(live.read_lane("beta").is_none());
+    assert_eq!(live.read_lane("alpha").unwrap().0, 1);
+    drop((candidate, staged));
+    assert!(registry.unit.lifetime(staged_id).is_none());
+
+    // A request still holding the old adapter can finish after stats moves to the new shape.
+    let replacement = bind(&live, "gamma");
+    live.name_lanes(&replacement, [(pos, "gamma")]);
+    old.unit.count_ok(old_id);
+    assert_eq!(registry.unit.lifetime(old_id), Some((2, 0)));
+    assert!(live.read_lane("alpha").is_none());
+    drop(old);
+    assert!(registry.unit.lifetime(old_id).is_none());
+    let readded = bind(&live, "alpha");
+    assert_ne!(readded.at(pos), Some(old_id));
+    assert_eq!(registry.routes.lock().unwrap().by_identity.len(), 2);
+}
+
+#[test]
+fn rejecting_an_invalid_generation_releases_all_provisional_routes() {
+    let registry = RetainedBreaker::new();
+    let pos = DestinationId::new(0);
+    let result = registry.generation(
+        [
+            (pos, retained_registration("alpha")),
+            (pos, retained_registration("beta")),
+        ],
+        BreakerPolicy::new(),
+        (60, 60),
+        HashMap::default(),
+    );
+    assert!(result.is_err());
+    assert!(registry.routes.lock().unwrap().by_identity.is_empty());
+}
+
+#[test]
+fn overlapping_generations_record_with_their_own_limits_on_shared_destinations() {
+    let registry = RetainedBreaker::new();
+    let dest = DestinationId::new(0);
+    let token = route_token();
+    let make = |limits| {
+        let cfg = BreakerCfg {
+            honor_retry_after: true,
+            base_cooldown_secs: 1,
+            max_cooldown_secs: 1,
+            ..BreakerCfg::default()
+        };
+        registry
+            .generation(
+                [(dest, retained_registration("alpha"))],
+                BreakerPolicy::new()
+                    .with_group("pool", cfg.clone())
+                    .with_default_cell(cfg),
+                limits,
+                HashMap::default(),
+            )
+            .unwrap()
+    };
+    let old = make((10, 20));
+    let new = make((30, 40));
+    let cell = new.unit.cell("pool", new.at(dest).unwrap());
+    for (serving, peer, now, hard_down, max_wait) in
+        [(&old, &new, 100, 10, 20), (&new, &old, 200, 30, 40)]
+    {
+        serving.observe_stated("pool", dest, Outcome::HardDown, Some("hard"), now, &token);
+        assert_eq!(cell.cooldown_until(), now + hard_down);
+        assert_eq!(
+            peer.cooldown_remaining("pool", dest, now, &token),
+            hard_down
+        );
+        serving.probed(
+            dest,
+            Outcome::RateLimit {
+                retry_after: Some(90),
+            },
+            now,
+            &token,
+        );
+        assert_eq!(cell.cooldown_until(), now + max_wait);
+        // Complete a peer observation between policy selection and the served observation.
+        let outcome = Outcome::RateLimit {
+            retry_after: Some(90),
+        };
+        let later = now + 1;
+        serving.with_policy(
+            "pool",
+            dest,
+            AttemptOutcome {
+                outcome,
+                reason: None,
+                probe_epoch: None,
+            },
+            later,
+            |unit, at, cfg| {
+                peer.observe("pool", dest, Outcome::RecordNothing, later, &token);
+                unit.observe("pool", at, outcome, cfg, later, &token)
+            },
+        );
+        assert_eq!(cell.cooldown_until(), later + max_wait);
+    }
+}
+
+#[test]
+fn member_groups_share_one_list_and_lane_lookup_visits_only_serving_seats() {
+    let seat = Arc::new(RetainedBreaker::new());
+    let routes = (0..8).map(|i| {
+        (
+            DestinationId::new(i),
+            RouteIdentity::Member {
+                group: i.to_string(),
+                member: "member".into(),
+                provider: "provider".into(),
+                base_url: "upstream".into(),
+            },
+        )
+    });
+    let breaker = seat
+        .generation(routes, BreakerPolicy::new(), (60, 60), HashMap::default())
+        .unwrap();
+    let group = &breaker.siblings[&breaker.at(DestinationId::new(0)).unwrap()];
+    assert_eq!(group.len(), 8);
+    assert!(breaker
+        .siblings
+        .values()
+        .all(|other| Arc::ptr_eq(group, other)));
+    seat.name_lanes(&breaker, [(DestinationId::new(0), "alpha"); 2]);
+    let unrelated = Arc::new(RetainedBreaker::new());
+    let index = SeatBreakers::new([Arc::clone(&seat), unrelated]);
+    assert_eq!(index.0["alpha"].len(), 1);
+    assert!(Arc::ptr_eq(&index.0["alpha"][0], &seat));
+    assert_eq!(breaker.unit.lifetime_state(group[0]), None);
+    breaker.unit.count_ok(group[0]);
+    let (ok, err) = breaker.unit.lifetime(group[0]).unwrap();
+    assert_eq!(
+        breaker.unit.lifetime_state(group[0]),
+        Some((ok, err, breaker.unit.state(group[0]).unwrap()))
+    );
+    use busbar_kernel::breaker_readout::BreakerReadout;
+    assert_eq!(index.lane("alpha").unwrap().ok, 1);
+    assert!(index.lane("other").is_none());
 }

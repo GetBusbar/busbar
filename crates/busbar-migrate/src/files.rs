@@ -125,17 +125,49 @@ pub(crate) fn probe_in_place(config: &Path) -> Result<(), Refusal> {
 /// 5R's precondition: a backup already present must hold exactly the source bytes (a crash after
 /// 5b's link); one with other bytes is refused, nothing written.
 pub(crate) fn backup_absent_or_equal(backup: &Path, source: &[u8]) -> Result<(), Refusal> {
-    match fs::read(backup) {
-        Ok(bytes) if bytes == source => Ok(()),
-        Ok(_) => Err(Refusal::Config(format!(
-            "{} is present and holds other bytes than config.yaml; it is the 1.5.5 backup this \
-             upgrade keeps. Move it away (it may be an earlier rollback's copy), then boot again; \
-             nothing was written",
-            backup.display()
-        ))),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(io_refusal(backup, "cannot read", &error)),
+    if absent_or_matches(backup, source)
+        .map_err(|error| io_refusal(backup, "cannot read", &error))?
+    {
+        return Ok(());
     }
+    Err(Refusal::Config(format!(
+        "{} is present and holds other bytes than config.yaml; it is the 1.5.5 backup this \
+         upgrade keeps. Move it away (it may be an earlier rollback's copy), then boot again; \
+         nothing was written",
+        backup.display()
+    )))
+}
+
+/// Compare only as far as the first difference or one byte past the bounded source.
+pub(crate) fn absent_or_matches(backup: &Path, source: &[u8]) -> std::io::Result<bool> {
+    let mut file = match File::open(backup) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error),
+    };
+    let mut remaining = source;
+    let mut chunk = [0u8; 8192];
+    loop {
+        // One byte past the source suffices to detect a longer backup.
+        let limit = chunk.len().min(remaining.len().saturating_add(1));
+        let read = match file.read(&mut chunk[..limit]) {
+            Ok(n) => n,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if read == 0 {
+            return Ok(remaining.is_empty());
+        }
+        let Some(tail) = remaining.strip_prefix(&chunk[..read]) else {
+            return Ok(false);
+        };
+        remaining = tail;
+    }
+}
+
+/// The spelling emitted by `std::process::id()` in a migration temporary name.
+pub(crate) fn temporary_pid(text: &str) -> bool {
+    matches!(text.as_bytes().first(), Some(b'1'..=b'9')) && text.parse::<u32>().is_ok()
 }
 
 /// 5b: write `bytes` to `<config>.busbar-new.<pid>` (`O_EXCL`), with config.yaml's permission bits
@@ -207,24 +239,43 @@ pub(crate) fn keep_backup(config: &Path, backup: &Path, bytes: &[u8]) -> Result<
     let _ = fs::remove_file(&copy);
     match backup_link {
         Ok(()) => {}
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            backup_absent_or_equal(backup, bytes)?;
+        }
         Err(error) => return Err(io_refusal(backup, "cannot keep the backup", &error)),
     }
-    sync_dir(config)
+    let dir = directory(backup);
+    sync_directory(&dir).map_err(|error| {
+        Refusal::Config(format!(
+            "backup {} is present, but cannot fsync {}: {error}; backup durability is unconfirmed",
+            backup.display(),
+            dir.display()
+        ))
+    })
 }
 
 /// 5d: rename the new file over config.yaml, then fsync the directory.
 pub(crate) fn replace(fresh: &Path, config: &Path) -> Result<(), Refusal> {
+    replace_and_sync(fresh, config, sync_directory)
+}
+
+fn replace_and_sync(
+    fresh: &Path,
+    config: &Path,
+    sync: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(), Refusal> {
     if let Err(error) = fs::rename(fresh, config) {
         let _ = fs::remove_file(fresh);
         return Err(io_refusal(config, "cannot replace", &error));
     }
-    sync_dir(config)
-}
-
-fn sync_dir(config: &Path) -> Result<(), Refusal> {
     let dir = directory(config);
-    sync_directory(&dir).map_err(|error| io_refusal(&dir, "cannot fsync", &error))
+    sync(&dir).map_err(|error| {
+        Refusal::Config(format!(
+            "{} was replaced, but cannot fsync {}: {error}; replacement durability is unconfirmed",
+            config.display(),
+            dir.display()
+        ))
+    })
 }
 
 /// `O_EXCL` create of a new file for writing, 0600 on Unix. Windows has no mode bits: the file

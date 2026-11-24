@@ -389,3 +389,24 @@ async fn ephemeral_store_never_advertises_observation_capability() {
         Err(Error::UnsupportedStore)
     ));
 }
+
+#[tokio::test]
+async fn batch_refresh_waits_before_reading_a_claimed_observation_cell() {
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend).await);
+    let owner = ObservationStore::open(core.clone()).unwrap();
+    let state = crate::governance::GovState::new_with_core(core, None, None)
+        .await
+        .unwrap();
+    let mut policy = binding();
+    let id = crate::plane_driver::observation_budget_id("group", 1);
+    policy.budgets[0].id = id.clone();
+    owner.create_scope(policy.clone()).await.unwrap();
+    let held = state.observation_claims.claim_async(id).await;
+    let read = state.observation_totals_async(&[("group", 1)]);
+    tokio::pin!(read);
+    assert!(futures::poll!(&mut read).is_pending());
+    owner.create_scope(policy).await.unwrap();
+    drop(held);
+    assert_eq!(read.await.unwrap()[0].reserved_nanos, 2000);
+}

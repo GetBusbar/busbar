@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Phase synchronization for benchmark workers that may fail to start or panic.
+//! Phase synchronization for benchmark workers that may fail to start, return early, or panic.
 
 use std::panic;
 use std::sync::{Condvar, Mutex, PoisonError};
@@ -54,6 +54,12 @@ impl PhaseBarrier {
         (!state.cancelled).then_some(())
     }
 
+    fn cancel(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.cancelled = true;
+        self.changed.notify_all();
+    }
+
     fn cancel_on_panic<T>(&self, run: impl FnOnce() -> T) -> T {
         let _cancel = CancelOnPanic(self);
         run()
@@ -73,9 +79,7 @@ struct CancelOnPanic<'a>(&'a PhaseBarrier);
 impl Drop for CancelOnPanic<'_> {
     fn drop(&mut self) {
         if thread::panicking() {
-            let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
-            state.cancelled = true;
-            self.0.changed.notify_all();
+            self.0.cancel();
         }
     }
 }
@@ -92,7 +96,11 @@ pub fn run_workers<T: Send>(
                 let (phases, worker) = (&phases, &worker);
                 thread::Builder::new()
                     .spawn_scoped(scope, move || {
-                        phases.cancel_on_panic(|| worker(index, phases))
+                        let result = phases.cancel_on_panic(|| worker(index, phases));
+                        if result.is_none() {
+                            phases.cancel();
+                        }
+                        result
                     })
                     .unwrap_or_else(|error| {
                         panic!("could not spawn benchmark worker {index}: {error}")
@@ -156,6 +164,23 @@ mod tests {
                 failure.downcast_ref::<&str>(),
                 Some(&"simulated worker spawn failure")
             );
+        });
+    }
+
+    #[test]
+    fn worker_returning_none_releases_a_waiting_peer() {
+        assert_finishes(|| {
+            let finished = run_workers(2, |index, phases| {
+                phases.wait()?;
+                if index == 1 {
+                    wait_for_arrival(phases);
+                    return None::<()>;
+                }
+                assert!(phases.wait().is_none());
+                assert!(phases.wait().is_none());
+                None
+            });
+            assert!(finished.is_empty());
         });
     }
 

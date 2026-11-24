@@ -4,7 +4,7 @@
 use super::hook_schema_selection;
 
 #[test]
-fn test_admin_v1_plugin_schema_falls_back_to_manifest_when_describe_answers_null() {
+fn archive_hook_reports_manifest_schema_and_provenance() {
     let manifest_schema = serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -13,14 +13,15 @@ fn test_admin_v1_plugin_schema_falls_back_to_manifest_when_describe_answers_null
     let signed_schema = manifest_schema.to_string();
     let got = hook_schema_selection(
         "fallback-hook",
-        (Some(&signed_schema), "manifest"),
+        Some(&signed_schema),
+        false,
         "trusted",
         Some("hook"),
         Some(false),
     );
     assert_eq!(
         got["source"], "manifest",
-        "describe answered null -> falls back to the manifest baseline: {got}"
+        "an archive row supplies the manifest baseline: {got}"
     );
     assert_eq!(
         got["schema"], manifest_schema,
@@ -30,10 +31,11 @@ fn test_admin_v1_plugin_schema_falls_back_to_manifest_when_describe_answers_null
 }
 
 #[test]
-fn linked_hook_fallback_reports_statement_provenance() {
+fn linked_hook_reports_statement_schema_and_provenance() {
     let got = hook_schema_selection(
         "linked",
-        (Some("false"), "statement"),
+        Some("false"),
+        true,
         "trusted",
         Some("hook"),
         Some(false),

@@ -78,3 +78,16 @@ fn no_more_cores_are_stopped_than_hangs_were_reported() {
     // Core 1 ran it a tick later: core 0 is the one.
     assert_eq!(steps[2].stop, [0]);
 }
+
+#[test]
+fn watch_can_skip_beat_reads_only_after_the_hang_has_resolved() {
+    let mut verdicts = super::Verdicts::default();
+    assert!(verdicts.is_idle());
+    assert_eq!(verdicts.check(&[0], 1).nudge, [0]);
+    assert!(!verdicts.is_idle());
+    assert_eq!(verdicts.check(&[0], 1).stop, [0]);
+    assert!(!verdicts.is_idle());
+    assert_eq!(verdicts.check(&[1], 1).resume, [0]);
+    assert!(verdicts.is_idle());
+    assert_eq!(verdicts.check(&[1], 2).nudge, [0]);
+}

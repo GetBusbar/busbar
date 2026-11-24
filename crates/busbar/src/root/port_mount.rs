@@ -416,6 +416,38 @@ fn http_in(ctx: &mut PlaneReqCtx) -> HttpIn {
     )
 }
 
+/// A poll borrows the caller's output batch. Taking an item moves it immediately. Returning
+/// from the poll compacts the untouched suffix once, including on backpressure or unwinding.
+pub(super) struct ClientBatch<'a> {
+    items: &'a mut Vec<ToClient>,
+    taken: usize,
+}
+
+impl<'a> ClientBatch<'a> {
+    pub(super) fn new(items: &'a mut Vec<ToClient>) -> Self {
+        Self { items, taken: 0 }
+    }
+
+    pub(super) fn front(&self) -> Option<&ToClient> {
+        self.items.get(self.taken)
+    }
+
+    /// Take the item just inspected by `front`. The empty placeholder stays behind the cursor.
+    pub(super) fn take_front(&mut self) -> ToClient {
+        let item = std::mem::replace(&mut self.items[self.taken], ToClient::End);
+        self.taken += 1;
+        item
+    }
+}
+
+impl Drop for ClientBatch<'_> {
+    fn drop(&mut self) {
+        if self.taken != 0 {
+            drop(self.items.drain(..self.taken));
+        }
+    }
+}
+
 /// The client's end of a streamed reply: the plane's first head decides the response, every later body or
 /// message item feeds its body as it is written. Trailers and the end mark carry nothing on HTTP/1.
 ///
@@ -438,7 +470,8 @@ impl Pipe {
         items: &mut Vec<ToClient>,
     ) -> std::task::Poll<bool> {
         use std::task::Poll;
-        while let Some(next) = items.first() {
+        let mut items = ClientBatch::new(items);
+        while let Some(next) = items.front() {
             let carries = matches!(
                 next,
                 ToClient::Body(bytes) | ToClient::Msg { bytes, .. } if !bytes.is_empty()
@@ -460,7 +493,7 @@ impl Pipe {
                     Poll::Ready(Ok(())) => {}
                 }
             }
-            match items.remove(0) {
+            match items.take_front() {
                 ToClient::Head { status, fields } => {
                     if let Some(sender) = self.head.take() {
                         if sender.send((status, fields)).is_err() {

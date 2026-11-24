@@ -14,12 +14,15 @@
 use std::path::{Path, PathBuf};
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
+    let entries = std::fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("cannot enumerate {}: {error}", dir.display()));
+    for entry in entries {
+        let entry = entry
+            .unwrap_or_else(|error| panic!("cannot read entry under {}: {error}", dir.display()));
         let path = entry.path();
-        if path.is_dir() {
+        let kind = std::fs::metadata(&path)
+            .unwrap_or_else(|error| panic!("cannot inspect {}: {error}", path.display()));
+        if kind.is_dir() {
             rust_files(&path, out);
         } else if path.extension().is_some_and(|ext| ext == "rs") {
             out.push(path);
@@ -104,4 +107,10 @@ fn no_retired_carrier_literal_in_the_migration_crates_and_no_retire_constant_in_
 #[ignore = "owner: W1-K9; re-checked 2026-11-16: the two behavioural arms need the unstamped-config boot path (busbar-migrate's config chain over a real config.yaml, byte-compared after the refusal; migrate-on-boot is open MR !2404) and a fixture migrate answering CORE_CFG section 5; busbar-migrate is not a dev-dependency of this crate (HOST-LAYERING: boot wiring and crate layering); the source-scan arm runs as no_retired_carrier_literal_in_the_migration_crates_and_no_retire_constant_in_the_abi"]
 fn retired_carrier_words() {
     todo!("owner: W1-K9 (C-RETIRE)")
+}
+
+#[test]
+fn source_scan_refuses_an_unreadable_directory_instead_of_skipping_it() {
+    let regular_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    assert!(std::panic::catch_unwind(|| rust_files(&regular_file, &mut Vec::new())).is_err());
 }

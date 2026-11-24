@@ -291,6 +291,16 @@ pub trait Conns: Send + Sync {
         text: bool,
     ) -> Result<usize, ConnError>;
 
+    /// Write one complete empty data message, preserving its text or binary kind.
+    fn write_empty_message(
+        &self,
+        caller: InstanceId,
+        conn: ConnId,
+        text: bool,
+    ) -> Result<usize, ConnError> {
+        self.write(caller, conn, &[], true, text)
+    }
+
     /// The next piece, its bytes into `buf`; with nothing ready, [`ConnError::Pending`] and interest
     fn read(
         &self,
@@ -345,6 +355,10 @@ pub enum NeedRefusal {
 }
 
 impl NeedRefusal {
+    /// Declaration policy refused the supplied operator trust anchors.
+    pub const TRUST_ANCHORS: Self =
+        Self::Policy("the trust anchors configured for the target could not be loaded");
+
     /// THE ONE RENDERER: the reason in words naming who failed. `scrub` is applied to the dynamic
     /// (`*Unreached`) text only; every policy text is static.
     pub fn render(&self, scrub: impl Fn(&str) -> String) -> String {
@@ -1048,7 +1062,7 @@ pub enum ProgramRefused {
 }
 
 impl Program {
-    /// A REGISTRATION's program ([`crate::section::MEMBER_PROGRAM`]): its `command`, `args`, `cwd`
+    /// A REGISTRATION's program ([`crate::section::MEMBER_PROGRAM`]): its `command`, `args`, environment, and `cwd`.
     pub fn of_member(
         registration: &serde_json::Value,
         sources: &crate::secret_ref::Sugars,
@@ -1145,9 +1159,9 @@ impl Program {
     }
 }
 
-/// THE HOST-SIDE READER'S CONNECTION TABLE: [`Conns`] plus a read that wakes a [`Waker`] instead of
+/// Host-side [`Conns`] with a read that wakes the caller's [`std::task::Waker`].
 pub trait PollConns: Conns {
-    /// [`Conns::read`], for a reader on the host's own side (the kernel's egress walk): with nothing
+    /// [`Conns::read`], for a reader on the host's own side (the kernel's egress walk): returning `Pending` when no piece is ready.
     fn poll_read(
         &self,
         caller: InstanceId,
@@ -1155,6 +1169,20 @@ pub trait PollConns: Conns {
         cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<Result<Piece, ConnError>>;
+
+    /// Read a body prefix into `buf`. The native reader can transfer an already buffered
+    /// atomic head or trailers into `fields` when the block exceeds that slice.
+    /// The caller supplies an empty field buffer for each piece.
+    fn poll_read_fields(
+        &self,
+        caller: InstanceId,
+        conn: ConnId,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+        _fields: &mut crate::secure::SecureVec,
+    ) -> Poll<Result<Piece, ConnError>> {
+        self.poll_read(caller, conn, cx, buf)
+    }
 
     /// Why `caller`'s connection `conn` failed, once it has ([`DeclaredConns::cause`]), for the
     /// host-side reader that must tell the host's own outbound framer fault

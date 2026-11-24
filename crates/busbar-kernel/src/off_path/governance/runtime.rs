@@ -1270,6 +1270,15 @@ pub(crate) async fn native_runtime_observation_totals(
         .map(|(bucket, window)| crate::plane_driver::observation_budget_id(bucket, *window))
         .collect();
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    // Hold every participating cell through the batched read and publication.
+    // Overlapping batches acquire each distinct claim once in a common order.
+    let mut ordered = ids.clone();
+    ordered.sort_unstable();
+    ordered.dedup();
+    let mut claims = Vec::with_capacity(ordered.len());
+    for id in ordered {
+        claims.push(state.observation_claims.claim_async(id.to_owned()).await);
+    }
     let totals = store
         .budgets(&ids)
         .await

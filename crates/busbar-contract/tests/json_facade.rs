@@ -221,6 +221,22 @@ fn json_error_message_drops_the_position() {
     );
 }
 
+#[test]
+fn serde_diagnostics_share_an_input_free_reason() {
+    for error in [
+        <json::Error as serde::de::Error>::custom("test decoder detail"),
+        <json::Error as serde::ser::Error>::custom("test encoder detail"),
+    ] {
+        assert_eq!(error.classify(), json::Category::TypeUnmatched);
+        assert_eq!(
+            error.message(),
+            "JSON value does not match the expected type"
+        );
+        assert_eq!(error.to_string(), error.message());
+        assert_eq!(format!("{error:?}"), error.message());
+    }
+}
+
 /// What a deserializer handed a test-local (foreign) type.
 #[derive(Debug, PartialEq)]
 enum Seen {
@@ -401,6 +417,14 @@ fn schema_check_profile_matches_dev() {
     let standard = SchemaCheck::with_settings_profile(br#"{"type":"integer"}"#).expect("standard");
     assert!(standard.is_valid(b"1.0"));
 
+    // Profile selection uses the final decoded property, including escaped keys.
+    let duplicate = SchemaCheck::with_settings_profile(
+        br#"{"x-busbar-settings-profile":"future","x-busbar-settings-\u0070rofile":"integer-token-v1","type":"integer","x-busbar-integer-token":"unsigned"}"#,
+    )
+    .expect("last profile wins");
+    assert!(duplicate.is_valid(b"1"));
+    assert!(!duplicate.is_valid(b"1.0"));
+
     // Nullable integer unions.
     let profile = SchemaCheck::with_settings_profile(
         br##"{"x-busbar-settings-profile":"integer-token-v1","$defs":{"count":{"type":["integer","null"],"minimum":0,"maximum":18446744073709551615,"x-busbar-integer-token":"unsigned"}},"type":"object","properties":{"count":{"$ref":"#/$defs/count"}},"allOf":[{"if":{"required":["null_only"]},"then":{"properties":{"count":{"type":"null"}}}}]}"##,
@@ -543,4 +567,67 @@ fn a_cut_short_document_is_eof_and_a_malformed_one_is_not() {
     assert!(cut.is_eof(), "{cut}");
     let bad = json::parse_foreign::<IgnoredAny>(br#"{"a":]}"#).expect_err("malformed");
     assert!(!bad.is_eof(), "{bad}");
+}
+
+#[test]
+fn typed_numbers_are_checked_before_duplicate_members_are_replaced() {
+    assert!(json::parse_typed(br#"{"sample":[1e400],"sample":5}"#).is_err());
+    let value = json::parse_typed(br#"{"sample":[1.25],"sample":5}"#).unwrap();
+    assert_eq!(value.get("sample").and_then(|v| v.as_u64()), Some(5));
+}
+
+#[test]
+fn exact_count_round_trips_through_both_json_readers() {
+    let count = busbar_contract::Count::parse("9007199254740993.000001").unwrap();
+    assert_eq!(
+        json::parse_str::<busbar_contract::Count>(&json::to_string(&count).unwrap()).unwrap(),
+        count
+    );
+    assert_eq!(
+        serde_json::from_str::<busbar_contract::Count>(&serde_json::to_string(&count).unwrap())
+            .unwrap(),
+        count
+    );
+}
+
+#[test]
+fn buffered_counts_round_trip_through_both_json_readers() {
+    #[derive(Debug, PartialEq, Deserialize, Serialize)]
+    struct Fields {
+        count: busbar_contract::Count,
+    }
+
+    #[derive(Debug, PartialEq, Deserialize, Serialize)]
+    struct FlattenedCount {
+        #[serde(flatten)]
+        fields: Fields,
+    }
+
+    #[derive(Debug, PartialEq, Deserialize, Serialize)]
+    #[serde(untagged)]
+    enum UntaggedCount {
+        Count(busbar_contract::Count),
+    }
+
+    let count = busbar_contract::Count::parse("9007199254740993.000001").unwrap();
+    let flat = FlattenedCount {
+        fields: Fields { count },
+    };
+    let tagged = UntaggedCount::Count(count);
+    assert_eq!(
+        serde_json::from_str::<FlattenedCount>(&serde_json::to_string(&flat).unwrap()).unwrap(),
+        flat
+    );
+    assert_eq!(
+        json::parse_str::<FlattenedCount>(&json::to_string(&flat).unwrap()).unwrap(),
+        flat
+    );
+    assert_eq!(
+        serde_json::from_str::<UntaggedCount>(&serde_json::to_string(&tagged).unwrap()).unwrap(),
+        tagged
+    );
+    assert_eq!(
+        json::parse_str::<UntaggedCount>(&json::to_string(&tagged).unwrap()).unwrap(),
+        tagged
+    );
 }

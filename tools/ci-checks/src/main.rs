@@ -800,8 +800,9 @@ fn reached(
         let name = package.split(' ').next().unwrap_or_default();
         path.truncate(depth);
         path.push(name);
-        // `(*)`: a repeat of a subtree already listed (and reported) above.
-        if crates.contains(&name) && !package.ends_with("(*)") {
+        // Cargo elides the children of a repeated subtree, but still reports the current edge.
+        if crates.contains(&name) {
+            let package = package.strip_suffix(" (*)").unwrap_or(package);
             let line = format!("{package} is built {outside}: {}", path.join(" -> "));
             let parent = path.len().checked_sub(2).map(|at| path[at]);
             match recorded.get(name) {
@@ -812,6 +813,10 @@ fn reached(
             }
         }
     }
+    let mut seen = std::collections::HashSet::new();
+    findings.retain(|finding| seen.insert(finding.clone()));
+    seen.clear();
+    tracked.retain(|finding| seen.insert(finding.clone()));
     (findings, tracked)
 }
 

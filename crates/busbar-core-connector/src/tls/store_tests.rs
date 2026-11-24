@@ -536,6 +536,37 @@ fn an_anchor_that_expires_at_runtime_is_withdrawn_and_its_destination_refused() 
 
 #[test]
 fn a_changed_anchor_file_is_noticed_once_per_change() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tracing::{field, span, Event, Metadata, Subscriber};
+
+    struct ChangeCount(Arc<AtomicUsize>);
+    impl Subscriber for ChangeCount {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.is_event() && metadata.fields().field("diag").is_some()
+        }
+
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+
+        fn event(&self, event: &Event<'_>) {
+            struct CountDiagnostic<'a>(&'a AtomicUsize);
+            impl field::Visit for CountDiagnostic<'_> {
+                fn record_debug(&mut self, field: &field::Field, value: &dyn std::fmt::Debug) {
+                    if field.name() == "diag" && format!("{value:?}") == "BUSBAR-5049" {
+                        self.0.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            event.record(&mut CountDiagnostic(&self.0));
+        }
+    }
+
     let a = ca("Rotating");
     let b = ca("Rotated");
     let dir = std::env::temp_dir().join(format!("busbar-trust-rot-{}", std::process::id()));
@@ -547,11 +578,20 @@ fn a_changed_anchor_file_is_noticed_once_per_change() {
         path.display()
     ))
     .expect("store");
-    s.sweep(at_2030());
-    assert!(s.changed.lock().expect("changed").is_empty());
-    std::fs::write(&path, b.pem()).expect("rotate");
-    s.sweep(at_2030());
-    assert!(s.changed.lock().expect("changed").contains(&path));
+    let count = Arc::new(AtomicUsize::new(0));
+    tracing::subscriber::with_default(ChangeCount(Arc::clone(&count)), || {
+        s.sweep(at_2030());
+        assert_eq!(count.load(Ordering::Relaxed), 0, "before the file changes");
+        std::fs::write(&path, b.pem()).expect("rotate");
+        s.sweep(at_2030());
+        assert_eq!(count.load(Ordering::Relaxed), 1, "after the file changes");
+        s.sweep(at_2030());
+        assert_eq!(
+            count.load(Ordering::Relaxed),
+            1,
+            "no duplicate notification"
+        );
+    });
     let _ = std::fs::remove_dir_all(&dir);
 }
 

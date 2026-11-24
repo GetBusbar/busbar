@@ -299,7 +299,7 @@ fn credential(cols: &Cols<'_>, seal: Option<Seal<'_>>) -> Result<Row, Refusal> {
     };
     let stored = cols.opt_text(5)?;
     if (form == SecretForm::None) != stored.is_none() {
-        return Err(cols.unknown("secret is NULL exactly when secret_form is not none"));
+        return Err(cols.unknown("secret must be NULL exactly when secret_form is none"));
     }
     let plain_secret = match (form, stored) {
         (SecretForm::Recoverable, Some(s)) => Some(

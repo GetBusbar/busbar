@@ -27,6 +27,7 @@ use busbar_kernel::plane_driver::port_upstream::TargetIdentity;
 use busbar_kernel::plane_driver::provider_catalog::{CatalogPlan, ProviderAuthSelection};
 use busbar_kernel::plane_driver::{MemberRoute, ResponseKeep};
 use busbar_kernel::upstreams::{ConfiguredUpstreams, UpstreamAuth, UpstreamDef};
+use busbar_kernel_egress::ports::MemberSlots;
 use busbar_plugin_abi::auth::{STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE};
 use serde::Serialize;
 use tokio::sync::Semaphore;
@@ -73,7 +74,7 @@ pub(crate) struct StagedCatalog {
     instance: String,
     rows: BTreeMap<(String, String), StagedRow>,
     auth_rows: Vec<SelectedRow>,
-    capacity: BTreeMap<DestinationId, Arc<Semaphore>>,
+    capacity: BTreeMap<DestinationId, Arc<MemberSlots>>,
 }
 
 /// Fully associated routes, still unpublished. Root supplies the exact configured member group policies,
@@ -85,7 +86,7 @@ pub(crate) struct SealedCatalog {
     pub(crate) routes: BTreeMap<DestinationId, MemberRoute>,
     pub(crate) members: Vec<SeatMember>,
     /// One semaphore per logical member, shared by that member's destinations across its member groups.
-    pub(crate) capacity: BTreeMap<DestinationId, Arc<Semaphore>>,
+    pub(crate) capacity: BTreeMap<DestinationId, Arc<MemberSlots>>,
 }
 
 impl StagedCatalog {
@@ -207,7 +208,7 @@ pub(crate) fn prepare(
     let mut names: BTreeSet<Box<str>> = registered_definitions.names().map(Box::from).collect();
     let mut rows = BTreeMap::new();
     let mut auth_rows = Vec::new();
-    let mut member_capacity = BTreeMap::<String, Arc<Semaphore>>::new();
+    let mut member_capacity = BTreeMap::<String, Arc<MemberSlots>>::new();
     let mut capacity = BTreeMap::new();
     // The document's own shorthand grammar and the process's secret custody, read once for every entry.
     let no_sugars = busbar_contract::secret_ref::Sugars::default();
@@ -344,7 +345,8 @@ pub(crate) fn prepare(
             flags: 0,
             params: target.params.clone(),
         };
-        if let Some(limit) = target.max_concurrent {
+        {
+            let limit = target.max_concurrent.unwrap_or(Semaphore::MAX_PERMITS);
             if limit == 0 || limit > Semaphore::MAX_PERMITS {
                 return Err(
                     "catalog concurrency limit is outside the runtime capacity range".into(),
@@ -352,7 +354,7 @@ pub(crate) fn prepare(
             }
             let slots = member_capacity
                 .entry(target.member.clone())
-                .or_insert_with(|| Arc::new(Semaphore::new(limit)));
+                .or_insert_with(|| Arc::new(MemberSlots::new(limit)));
             capacity.insert(allocation.destination, Arc::clone(slots));
         }
         auth_rows.push(SelectedRow {

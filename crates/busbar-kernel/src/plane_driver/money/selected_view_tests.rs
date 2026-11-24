@@ -128,3 +128,43 @@ async fn selected_initial_builder_refuses_missing_admitted_chain_without_fallbac
         .is_err());
     assert!(open.native.is_none());
 }
+
+#[tokio::test]
+async fn rejected_selected_successor_does_not_change_accepted_usage_view() {
+    let r = rig(None, 0).await;
+    let accepted = r.gov.stage_selected_checkpoint(checkpoint(), None).unwrap();
+    let mut native = super::super::native_attempt::NativeMoney::from_accepted(accepted.clone());
+    let mut successor = accepted.as_ref().clone();
+    successor.principal = "wrong-owner".into();
+    assert!(native.publish_incurred(&r.gov, successor).is_err());
+    r.money
+        .shard(UnitKey::new(1))
+        .get_mut(&UnitKey::new(1))
+        .unwrap()
+        .native = Some(native);
+    let view = r.money.usage_view(UnitKey::new(1)).unwrap();
+    assert!(
+        matches!(view.as_ref(), UsageView::Partitioned(snapshot) if Arc::ptr_eq(snapshot, &accepted))
+    );
+}
+
+#[tokio::test]
+async fn selected_serving_requires_the_explicit_final_target() {
+    for target in [None, Some(1)] {
+        let r = rig(None, 0).await;
+        let mut snapshot = checkpoint();
+        snapshot.partitions.as_mut().unwrap().final_target = target;
+        let accepted = r.gov.stage_selected_checkpoint(snapshot, None).unwrap();
+        r.money
+            .shard(UnitKey::new(1))
+            .get_mut(&UnitKey::new(1))
+            .unwrap()
+            .native = Some(super::super::native_attempt::NativeMoney::from_accepted(
+            accepted,
+        ));
+        assert_eq!(
+            r.money.serving(UnitKey::new(1), str::to_owned).as_deref(),
+            target.map(|_| "plane\u{1f}A")
+        );
+    }
+}

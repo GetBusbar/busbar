@@ -647,7 +647,9 @@ impl UsageLedger {
 
     /// Summed count of one reserved tier across every lane — the durable counterpart of the
     fn total_tier(&self, unit: &str) -> i128 {
-        self.total_where(|_, class| class == unit)
+        self.lanes
+            .iter()
+            .fold(0i128, |total, lane| total.saturating_add(lane.tier(unit)))
     }
 
     /// Summed count of every (lane, class) entry the caller's predicate counts, across every lane
@@ -672,8 +674,8 @@ impl UsageLedger {
 
 /// One lane's signed unit delta inside a [`UsageDelta`] — the fleet-additive flush primitive's
 /// per-lane payload. (1.6.0 M1b) The signed twin of [`LaneTokens::usage_units`]: one name-keyed
-/// map carrying the reserved four AND every open unit. `#[serde(default, skip_serializing_if)]` so
-/// an all-zero delta serializes to `{"lane":…}`.
+/// map carrying reserved and open units. An empty map is omitted. Explicit zero entries remain
+/// on the wire, and scaled deltas retain their scale.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct LaneTokensDelta {
     /// Count encoding: absent/zero is legacy whole units; six is exact micro-units.
@@ -989,9 +991,8 @@ impl PlaneRecord {
     }
 }
 
-/// A borrowed [`PlaneRecord`] for core history operations.
-/// as it is, with no copy on the request path. A store that keeps the
-/// record copies it itself (`PlaneRecordRef::to_record`).
+/// A borrowed [`PlaneRecord`] for core history operations. A store retaining this record
+/// must make its own owned copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlaneRecordRef<'a> {
     /// See [`PlaneRecord::kind`].

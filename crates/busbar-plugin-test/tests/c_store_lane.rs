@@ -51,10 +51,16 @@ fn lane_commits_block_no_worker_and_pass_their_declared_ceiling() {
         ))
         .unwrap_or_else(|e| panic!("open failed: {e:?}"));
     let backend = Arc::clone(&store.backend);
-    let polled_on = std::thread::current().id();
+    let polled_on = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let polling_threads = Arc::clone(&polled_on);
     rt.block_on(async move {
         let commit = |b: Arc<dyn busbar_contract::persistence::PersistenceBackend>| {
+            let polling_threads = Arc::clone(&polling_threads);
             tokio::spawn(async move {
+                polling_threads
+                    .lock()
+                    .expect("pollers")
+                    .push(std::thread::current().id());
                 let (init, key) = initialization(&*b);
                 b.commit(init, key)
                     .await
@@ -79,7 +85,9 @@ fn lane_commits_block_no_worker_and_pass_their_declared_ceiling() {
     let seen = counts(id);
     assert_eq!(seen.commits, 2);
     assert!(
-        seen.commit_threads.iter().all(|t| *t != polled_on),
+        seen.commit_threads
+            .iter()
+            .all(|t| !polled_on.lock().expect("pollers").contains(t)),
         "a lane commit runs on a lane thread"
     );
 }

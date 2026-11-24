@@ -156,11 +156,13 @@ fn linked_run(records: &[JournalRecord]) -> (Vec<Amendment>, usize) {
             }
             continue;
         };
-        let (prev, next) = run.last().map_or((String::new(), 1), |a| {
-            (a.hash.clone(), a.seq.saturating_add(1))
-        });
-        let digest = amend::AmendChain::digest_of(&amendment);
-        if amendment.prev_hash == prev && amendment.seq == next && digest == amendment.hash {
+        let (prev, next) = run
+            .last()
+            .map_or(("", 1), |a| (a.hash.as_str(), a.seq.saturating_add(1)));
+        if amendment.prev_hash == prev
+            && amendment.seq == next
+            && amend::AmendChain::digest_of(&amendment) == amendment.hash
+        {
             run.push(amendment);
         } else {
             set_aside += 1;

@@ -149,13 +149,15 @@ fn request_roundtrip(request: Request) {
         assert!(decode_request(&encoded.0[..cut], BOUNDS).is_err());
     }
 }
-fn response_roundtrip(response: Response) {
+fn response_roundtrip(response: Response) -> Response {
     let encoded = encode_response(&Ok(response), BOUNDS).unwrap();
     let decoded = decode_response(&encoded.0, BOUNDS).unwrap();
-    assert_eq!(encoded.0, encode_response(&Ok(decoded), BOUNDS).unwrap().0);
+    let reply = Ok(decoded);
+    assert_eq!(encoded.0, encode_response(&reply, BOUNDS).unwrap().0);
     for cut in 0..encoded.0.len() {
         assert!(decode_response(&encoded.0[..cut], BOUNDS).is_err());
     }
+    reply.unwrap()
 }
 #[test]
 fn request_roundtrips_all_tags_and_receipt_phases() {
@@ -220,7 +222,7 @@ fn finish_roundtrips_the_host_decision_for_both_phases() {
 }
 #[test]
 fn response_roundtrips_preserve_native_bytes_and_metadata() {
-    response_roundtrip(Response::Inspected(Inspection {
+    let decoded = response_roundtrip(Response::Inspected(Inspection {
         state: InspectionState::Legacy(reader()),
         source: Some(source()),
         admission_marker: None,
@@ -234,6 +236,14 @@ fn response_roundtrips_preserve_native_bytes_and_metadata() {
             NativeCapability::PersistentFence,
         ],
     }));
+    let Response::Inspected(decoded) = decoded else {
+        panic!("expected inspection")
+    };
+    assert_eq!(decoded.catalogue.len(), 1);
+    let table = &decoded.catalogue[0];
+    assert_eq!(table.name, "table");
+    assert_eq!(table.columns, ["z", "a"]);
+    assert_eq!(table.native_layout, [255, 0, 1]);
     let mut current = source();
     current.format = None;
     response_roundtrip(Response::Inspected(Inspection {
@@ -266,7 +276,7 @@ fn response_roundtrips_preserve_native_bytes_and_metadata() {
         1024,
     )
     .unwrap();
-    response_roundtrip(Response::SourcePage(SourcePage {
+    let decoded = response_roundtrip(Response::SourcePage(SourcePage {
         snapshot: [1; 16],
         family: [2; 16],
         rows: vec![SourceRow {
@@ -278,6 +288,18 @@ fn response_roundtrips_preserve_native_bytes_and_metadata() {
         source_digest: [3; 32],
         coverage_digest: [4; 32],
     }));
+    let Response::SourcePage(decoded) = decoded else {
+        panic!("expected source page")
+    };
+    assert_eq!(decoded.snapshot, [1; 16]);
+    assert_eq!(decoded.family, [2; 16]);
+    assert_eq!(decoded.rows.len(), 1);
+    assert_eq!(decoded.rows[0].table, 3);
+    assert_eq!(decoded.rows[0].native_key.0, [255, 0]);
+    assert_eq!(decoded.rows[0].value.0, row.0);
+    assert_eq!(decoded.next.unwrap().0, [0, 255]);
+    assert_eq!(decoded.source_digest, [3; 32]);
+    assert_eq!(decoded.coverage_digest, [4; 32]);
     response_roundtrip(Response::Target(TargetBinding {
         upgrade: [1; 16],
         info: info(),

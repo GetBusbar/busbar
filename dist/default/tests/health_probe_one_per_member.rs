@@ -32,15 +32,17 @@ fn an_active_member_is_probed_once_per_tick() {
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
     let log_err = log.try_clone().unwrap();
-    let mut child = Command::new(common::boot::exe())
-        .env("BUSBAR_CONFIG", dir.join("config.yaml"))
-        .env_remove("BUSBAR_PROVIDERS")
-        .env("MOCK_KEY", "x")
-        .env("RUST_LOG", "warn")
-        .stdout(log)
-        .stderr(log_err)
-        .spawn()
-        .expect("spawn busbar");
+    let mut child = common::boot::Reap(
+        Command::new(common::boot::exe())
+            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .env_remove("BUSBAR_PROVIDERS")
+            .env("MOCK_KEY", "x")
+            .env("RUST_LOG", "warn")
+            .stdout(log)
+            .stderr(log_err)
+            .spawn()
+            .expect("spawn busbar"),
+    );
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut booted = false;
@@ -75,7 +77,7 @@ fn an_active_member_is_probed_once_per_tick() {
     let _ = child.wait();
 
     assert!(
-        at_open > 0 && in_window >= 2,
+        at_open > 0 && in_window as u64 >= WINDOW_TICKS.saturating_sub(1),
         "the active member was not probed: {at_open} before the window, {in_window} in it; log:\n{}",
         read_log(&log_path)
     );

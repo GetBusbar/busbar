@@ -201,7 +201,9 @@ fn no_unchecked_count_allocation_or_invalid_variant() {
     let bytes = candidate().encode().unwrap();
     let mut huge = bytes.clone();
     huge[20..28].copy_from_slice(&u64::MAX.to_le_bytes());
-    assert!(Request::decode(&huge).is_err());
+    let (allocations, decoded) = crate::alloc_counter::allocations_with(|| Request::decode(&huge));
+    assert!(decoded.is_err());
+    assert_eq!(allocations, 0);
     let mut request = candidate();
     request.version += 1;
     assert!(request.encode().is_err());

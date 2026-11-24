@@ -1015,7 +1015,7 @@ fn strict_catalog(catalog: Option<&str>) -> Result<(), String> {
             };
             busbar_kernel::config::providers::catalog_from_str(catalog, grammar)
                 .map(drop)
-                .map_err(|error| format!("{}: {error}", busbar_migrate::CATALOG_FILE))
+                .map_err(|error| format!("planned providers catalog: {error}"))
         }
         None => Ok(()),
     }

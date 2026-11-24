@@ -206,23 +206,32 @@ pub(crate) fn telemetry_failover_first(plane: &str, set_label: &str, reason: &'s
     }
 }
 
-/// The member set-depth gauge's first sight of a member set label: register its gauge, set it and keep
-/// the handle (another thread may have kept one since the caller looked: either is the same series).
+/// Retain the series identity on first use. Gauge handles can be evicted while the key stays valid.
 #[cold]
-pub(crate) fn telemetry_member_set_queued_first(plane: &str, set_label: &str, depth: i64) {
+pub(crate) fn telemetry_member_set_queued_key(plane: &str, set_label: &str) -> metrics::Key {
     let words = crate::telemetry::MetricWords::of_plane(plane);
-    let gauge = metrics::gauge!(
+    let key = metrics::Key::from_parts(
         crate::snapshot::MEMBER_SET_QUEUED,
-        crate::telemetry::stated_labels([(words.member_set, set_label)])
+        crate::telemetry::stated_labels([(words.member_set, set_label)]),
     );
-    gauge.set(depth as f64);
     if crate::telemetry::keeps(plane) && crate::snapshot::recorder_installed() {
+        let key = key.to_retained();
         crate::telemetry::UNBANKED_MEMBER_SET_QUEUED
             .write()
             .unwrap_or_else(|p| p.into_inner())
             .entry(Box::from(set_label))
-            .or_insert(gauge);
+            .or_insert_with(|| key.clone());
+        return key;
     }
+    key
+}
+
+/// Look up the current series on every update, including the first update after idle eviction.
+#[inline]
+pub(crate) fn set_member_set_queued(key: &metrics::Key, depth: i64) {
+    const META: metrics::Metadata<'static> =
+        metrics::Metadata::new(module_path!(), metrics::Level::INFO, Some(module_path!()));
+    metrics::with_recorder(|recorder| recorder.register_gauge(key, &META).set(depth as f64));
 }
 
 /// The first unbanked translation for `(from, to)`: register its counter and keep the handle.

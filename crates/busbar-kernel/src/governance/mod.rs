@@ -528,13 +528,17 @@ impl BudgetCell {
     /// classes that count toward it on that row's lane ([`units::counts_toward`]). The generic
     /// twin of the fixed reader above; a unit's name comes from the declarations, never from core.
     pub(crate) fn unit_total(&self, total: &str) -> Count {
+        self.checked_unit_total(total)
+            .expect("validated hot cell totals fit Count")
+    }
+
+    fn checked_unit_total(&self, total: &str) -> Result<Count, CountError> {
         Count::total(self.lanes.iter().flat_map(|m| {
             m.cur
                 .iter()
                 .filter(|(class, _)| units::counts_toward(total, &m.lane, class))
                 .map(|(_, n)| *n)
         }))
-        .expect("total raw counts exceed Count range")
     }
 
     #[cfg(test)]
@@ -972,6 +976,7 @@ pub(crate) struct GovCaches {
 pub(crate) type CredentialIndex = HashMap<(String, String), (Arc<VirtualKey>, CredentialSecret)>;
 
 pub struct GovState {
+    pub(crate) observation_claims: claims::AsyncClaimSet<String>,
     /// The last authoritative observation total per bucket, per window.
     observation_view:
         RwLock<HashMap<String, HashMap<u64, crate::persistence::observations::BudgetTotal>>>,

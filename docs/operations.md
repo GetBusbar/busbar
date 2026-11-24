@@ -190,7 +190,7 @@ posture is written explicitly as `auth: { chain: [anonymous] }` with `auth.role_
 naming what such a caller may reach.
 
 Upstream requests time out after `limits.upstream_request_timeout_secs` (default 300 s), and the
-client pools up to `limits.pool_max_idle_per_host` (default 8192) idle keep-alive connections per
+client pools up to `limits.idle_conns_per_host` (default 8192) idle keep-alive connections per
 upstream host. Both are read at boot.
 
 ### Config mutability (`locked` + `overlay`)
@@ -320,7 +320,7 @@ During a rolling deploy, remove the draining node from rotation when readiness f
 | Status | Meaning | Operator action |
 |---|---|---|
 | 0 | Clean: the writer retired | none |
-| 75 | Spend saved; open streams were cut; the writer was not retired | safe to restart |
+| 75 | Completed spend is durable, but the writer did not retire | safe to restart |
 | 70 | Spend not persisted (`unpersisted` or `in_doubt` non-empty at the cut) | investigate the stderr evidence before restarting; money-loss signal |
 | 143 | Signalled before the listener came up | restart |
 
@@ -608,7 +608,7 @@ no record shows.
 | A lane tripped with a `billing` reason and a sticky cooldown | Upstream wallet/quota; the lane recovers on a successful probe once funded. Consider `health.mode: dead`. |
 | A lane tripped with an `auth` reason and a sticky cooldown | Wrong or expired credential behind the provider's `api_key` reference. |
 | A few `401`s from a lane with an OAuth-minted credential right after startup | The lane's first OAuth token is still being fetched in the background (at boot and on every reload). Clears within about a second; static-key lanes never have this window. |
-| `429` from Busbar itself | A group limit blocked. The body's `error.type` tells the cause: `rate_limit_error` = a requests/tokens/concurrent limit (the message names group, metric and window); `insufficient_quota` = a budget limit (Bedrock ingress answers over-budget with `400`). Check `GET /api/v1/admin/keys/{id}/usage`. |
+| Group limit refusal | The message names the group, metric and window for a rate limit. A budget refusal follows the caller protocol: OpenAI returns 429 `insufficient_quota`, Gemini 429 `RESOURCE_EXHAUSTED`, Anthropic 400 `invalid_request_error`, Bedrock 400 `ServiceQuotaExceededException`, and Cohere 402. Check `GET /api/v1/admin/keys/{id}/usage`. |
 | `403` from Busbar | The key's grants do not include the target (`allowed_pools` and the other `allowed_<term>` lists are deny-by-default), or its group is frozen. |
 | Boot refused: "unset environment variable" | A `${VAR}` (possibly in a comment) is not exported. |
 | Boot refused: "... referenced in config.yaml not found in providers.yaml" | A `config.yaml` provider name is not in the catalog. |

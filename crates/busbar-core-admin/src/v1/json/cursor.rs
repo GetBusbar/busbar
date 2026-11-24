@@ -3,8 +3,9 @@
 
 //! The one pagination parameter (ADMIN-API-1.6 section 7.1).
 //!
-//! A cursor is `k1.<op>.<filter-digest>.<last-sort-key>`: opaque to clients, resuming STRICTLY AFTER
-//! the last key served, so a row deleted or added between pages can neither be skipped nor repeated.
+//! A cursor is `k1.<op>.<filter-digest>.<last-sort-key>`: opaque to clients. The next page starts
+//! strictly after the last key served in the list’s sort order. Inserts or deletions before that
+//! point leave the cursor unchanged. A row inserted before the cursor requires a new traversal.
 //! It is bound to the operation and to the filters that produced it; used anywhere else it is 400
 //! `cursor_mismatch`. The legacy `o:` offset cursor is gone: it is `malformed_cursor`.
 //!

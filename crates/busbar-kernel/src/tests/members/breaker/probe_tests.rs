@@ -47,6 +47,83 @@ fn a_probe_success_recovers_a_tripped_destination_in_every_cell() {
     assert_eq!(unit.cell(POOL, d).outcomes_in_window(NOW, 60), (1, 0));
 }
 
+#[test]
+fn active_probe_recovers_only_suppressions_predating_its_dispatch() {
+    for (first_down, intervening_down, stale) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, true),
+        (true, true, true),
+    ] {
+        let unit = BreakerUnit::new();
+        let d = DestinationId::new(1);
+        let _ = unit.cell(POOL, d);
+        if first_down {
+            unit.hard_down_all(d, NOW);
+        }
+        let dispatch = busbar_kernel_breaker::ProbeDispatch::begin();
+        if intervening_down {
+            unit.hard_down_stated(d, Some("new failure"), NOW);
+        }
+        let _ = unit.cell("late", d);
+        unit.probed_after(
+            d,
+            Outcome::Success,
+            &every_cell(),
+            NOW,
+            &route_token(),
+            dispatch,
+        );
+        for pool in ["", POOL, "late"] {
+            assert_eq!(state(&unit, pool, d) != LaneState::Ready, stale);
+            assert_eq!(unit.reported_hard_down(pool, d).pool, stale);
+            assert_eq!(unit.cell(pool, d).outcomes_in_window(NOW, 60), (1, 0));
+        }
+    }
+}
+
+#[test]
+fn a_background_failure_respects_the_organic_probe_at_dispatch() {
+    for outcome in [
+        Outcome::Transient { retry_after: None },
+        Outcome::RateLimit {
+            retry_after: Some(9),
+        },
+    ] {
+        for held_before_dispatch in [false, true] {
+            let (unit, d) = tripped();
+            let cell = unit.cell(POOL, d);
+            let now = cell.cooldown_until();
+            let admit = || unit.try_admit(POOL, d, now).unwrap().probe_epoch.unwrap();
+            if held_before_dispatch {
+                admit();
+            }
+            let dispatch = busbar_kernel_breaker::ProbeDispatch::begin();
+            if !held_before_dispatch {
+                admit();
+            }
+            unit.probed_after(
+                d,
+                outcome,
+                &|_| {
+                    Some(BreakerCfg {
+                        honor_retry_after: true,
+                        ..BreakerCfg::default()
+                    })
+                },
+                now,
+                &route_token(),
+                dispatch,
+            );
+            assert_eq!(cell.probe_in_flight(), !held_before_dispatch);
+            assert_eq!(cell.outcomes_in_window(now, 60), (1, 1));
+            if matches!(outcome, Outcome::RateLimit { .. }) {
+                assert!(cell.cooldown_until() >= now + 9);
+            }
+        }
+    }
+}
+
 fn probe_n(unit: &BreakerUnit, d: DestinationId, outcome: Outcome, n: usize) {
     for _ in 0..n {
         unit.probed(d, outcome, &every_cell(), NOW, &route_token());

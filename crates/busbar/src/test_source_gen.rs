@@ -135,6 +135,31 @@ impl Owners {
     }
 }
 
+// The same source-owner boundary can mount tests beneath private host modules.
+// Context names are assembly data. Assemblies must account for every mounted context;
+// neutral core builds do not acquire source owners merely by mounting a context.
+pub(crate) fn context_test_sources_source(manifest: &str, owners: &Owners) -> String {
+    let mut out = String::from("// @generated from package.metadata.busbar.test-source-contexts.\nmacro_rules! owner_test_sources {\n");
+    for (context, owner) in
+        crate::metadata_map(manifest, "package.metadata.busbar.test-source-contexts")
+    {
+        identifier(&context);
+        out.push_str(&format!(
+            "    ({context}) => {{ {} }};\n",
+            owners.context(&owner, &context)
+        ));
+    }
+    if crate::metadata_value(manifest, "package.metadata.busbar.core", "dir").is_some() {
+        out.push_str(
+            "    ($context:ident) => { compile_error!(concat!(\"missing assembly test source context: \", stringify!($context))); };\n",
+        );
+    } else {
+        out.push_str("    ($context:ident) => {};\n");
+    }
+    out.push_str("}\n");
+    out
+}
+
 fn source_path(package: &Value, relative: &str) -> PathBuf {
     let relative = Path::new(relative);
     assert!(
@@ -207,6 +232,61 @@ mod tests {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn missing_assembly_context_refuses_compilation_but_neutral_core_stays_independent() {
+        let fixture = Fixture::new("compile");
+        let owners = Owners(BTreeMap::from([(
+            "fixture-owner".into(),
+            fixture.package(),
+        )]));
+        let directory = &fixture.0;
+        let compile = |manifest: &str, invocation: &str| {
+            let input = directory.join("context.rs");
+            std::fs::write(
+                &input,
+                format!(
+                    "{}\n{invocation}\nfn main() {{}}\n",
+                    context_test_sources_source(manifest, &owners)
+                ),
+            )
+            .unwrap();
+            std::process::Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+                .arg("--edition=2021")
+                .arg("--crate-name=source_context")
+                .arg(&input)
+                .arg("-o")
+                .arg(directory.join("context"))
+                .output()
+                .expect("compile the generated test source context")
+        };
+        let assembly = "[package.metadata.busbar.core]\ndir = \"../../crates/busbar\"\n";
+        let missing = compile(assembly, "owner_test_sources!(omitted_context);");
+        let error = String::from_utf8_lossy(&missing.stderr);
+        assert!(
+            !missing.status.success(),
+            "an omitted assembly context compiled"
+        );
+        assert!(
+            error.contains("missing assembly test source context: omitted_context"),
+            "{error}"
+        );
+        let neutral = compile("", "owner_test_sources!(omitted_context);");
+        assert!(
+            neutral.status.success(),
+            "{}",
+            String::from_utf8_lossy(&neutral.stderr)
+        );
+        let declared = compile(
+            &format!("{assembly}[package.metadata.busbar.test-source-contexts]\nhost = \"fixture-owner\"\n"),
+            "owner_test_sources!(host); const _: fn() = fixture;",
+        );
+        assert!(
+            declared.status.success(),
+            "{}",
+            String::from_utf8_lossy(&declared.stderr)
+        );
     }
 
     #[test]

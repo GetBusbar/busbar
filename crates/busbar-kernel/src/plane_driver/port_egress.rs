@@ -34,7 +34,9 @@ use busbar_contract::abi::transport::{
 use busbar_contract::caps::{Pass, Route};
 use busbar_contract::conn::NeedId;
 use busbar_contract::kept::Text;
-use busbar_kernel_egress::ports::{DestinationId, Outcome, ReportedHardDown};
+use busbar_kernel_egress::ports::{
+    Breaker, DestinationId, Outcome, ProbeDispatch, ReportedHardDown,
+};
 use busbar_plugin_abi::host_side::caller::Accept;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{
@@ -775,6 +777,12 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         if !far.candidates(self.0.token, &mut |_, _| {}) {
             return false;
         }
+        if let Some(log) = &self.0.log {
+            let ordered = constraint.order.is_some() || constraint.prioritize.is_some();
+            log.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .route_policy = constraint.policy.as_ref().filter(|_| ordered).cloned();
+        }
         far.constrain(self.0.token, constraint);
         true
     }
@@ -805,7 +813,7 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
             let picked = far.member(s.token, n).await;
             let route_wait =
                 began.map(|began| super::timing::traced_now().saturating_duration_since(began));
-            match picked {
+            let detail = match picked {
                 Pick::Member {
                     name,
                     member_set,
@@ -875,14 +883,29 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     )));
                     return Some(candidate);
                 }
-                Pick::Exhausted { retry_after, .. } => {
+                Pick::Exhausted {
+                    retry_after,
+                    detail,
+                    ..
+                } => {
                     tracing::warn!(picks = n, failure = ?far.failure(s.token), unsent = ?far.unsent(s.token), "the egress walk exhausted its members");
                     s.exhausted_wait.set(retry_after);
-                    return None;
+                    detail
                 }
-                // Vetoed or refused: no member is left.
-                _ => return None,
+                Pick::Vetoed { text, .. } => text,
+                Pick::Refused(reason) => {
+                    if s.log.is_none() {
+                        return None;
+                    }
+                    reason.as_str()
+                }
+            };
+            if let Some(log) = &s.log {
+                log.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .walk_detail = (!detail.is_empty()).then_some(detail);
             }
+            return None;
         }
     }
 
@@ -1099,6 +1122,10 @@ fn ran_out(attempt: Option<&Owned<Option<AttemptTiming>>>) {
 }
 
 impl<F: FarEnd> UpChunks for Chunks<'_, F> {
+    fn response_released(&mut self) {
+        self.far.taken(self.token);
+    }
+
     async fn next(&mut self) -> Result<Option<Chunk>, SendFailed> {
         if let Some(chunk) = self.pending.take() {
             return Ok(Some(chunk));
@@ -1175,8 +1202,12 @@ impl<F: FarEnd> UpChunks for Chunks<'_, F> {
         Ok(None)
     }
 
+    fn open_request_body(&self) -> bool {
+        self.open_body
+    }
+
     async fn write_message(&mut self, flags: u32, bytes: Vec<u8>) -> bool {
-        if self.done {
+        if self.done && !self.open_body {
             return false;
         }
         self.far
@@ -1192,12 +1223,13 @@ impl<F: FarEnd> UpChunks for Chunks<'_, F> {
     }
 
     async fn close(&mut self, orderly: bool) -> bool {
-        if self.done {
+        if self.done && !self.open_body {
             return false;
         }
         let ended = self.far.close(self.token, orderly).await;
         // An open body whose end went out: the far end's answer goes on. Any other close reads nothing more.
-        self.done = !(self.open_body && orderly && ended);
+        self.done |= !(self.open_body && orderly && ended);
+        self.open_body = false;
         !self.done
     }
 
@@ -1746,7 +1778,7 @@ impl PortUpstream for PortEgress {
             .egress
             .member_sets
             .values()
-            .flat_map(|set| set.members.iter())
+            .flat_map(|set| set.members().iter())
         {
             match breaker.suppressed_since(member.destination, now) {
                 None => return Some(LaneHealth::Usable),
@@ -1768,7 +1800,7 @@ impl PortUpstream for PortEgress {
         let breaker = (self.egress.breaker)();
         let token = self.token();
         for (set, walked) in &self.egress.member_sets {
-            for member in &walked.members {
+            for member in walked.members() {
                 let Some(route) = self.egress.routes.get(&member.destination) else {
                     continue;
                 };
@@ -1831,7 +1863,7 @@ impl PortUpstream for PortEgress {
                 .member_sets
                 .get(self.member_set.as_str())
                 .is_some_and(|set| {
-                    set.members
+                    set.members()
                         .iter()
                         .any(|m| operator_name(m.name.as_bytes()) == member.as_bytes())
                 })
@@ -1919,6 +1951,8 @@ pub struct EgressProbes {
 
 /// The probe exchange of one member: a far end built for that destination alone, its reply read whole.
 pub struct ProbeSender {
+    breaker: Arc<dyn Breaker>,
+    dispatch: ProbeDispatch,
     pub(crate) egress: Arc<Egress>,
     kernel: Arc<Kernel>,
     pub(crate) accept: Accept,
@@ -2025,6 +2059,8 @@ impl ProbeFar for EgressProbes {
             timeout,
         )?;
         Some(ProbeSender {
+            breaker: (self.egress.breaker)(),
+            dispatch: ProbeDispatch::begin(),
             egress: Arc::clone(&self.egress),
             kernel: Arc::clone(&self.kernel),
             accept: self.accept,
@@ -2035,10 +2071,26 @@ impl ProbeFar for EgressProbes {
     }
 
     fn reported(&self, member: usize, outcome: ProbeOutcome) {
+        let breaker = (self.egress.breaker)();
+        self.record_probe(member, outcome, &*breaker, ProbeDispatch::begin());
+    }
+
+    fn reported_from(&self, member: usize, outcome: ProbeOutcome, sender: &Self::Sender) {
+        self.record_probe(member, outcome, &*sender.breaker, sender.dispatch);
+    }
+}
+
+impl EgressProbes {
+    fn record_probe(
+        &self,
+        member: usize,
+        outcome: ProbeOutcome,
+        breaker: &dyn Breaker,
+        dispatch: ProbeDispatch,
+    ) {
         let Some(selected) = self.members.get(member) else {
             return;
         };
-        let breaker = (self.egress.breaker)();
         let outcome = match outcome {
             ProbeOutcome::Healthy => Outcome::Success,
             ProbeOutcome::Unhealthy => Outcome::Transient { retry_after: None },
@@ -2063,11 +2115,12 @@ impl ProbeFar for EgressProbes {
             ProbeOutcome::Read(outcome) => outcome,
         };
         let token = Pass::<Route>::mint_bound(self.kernel.seal(), self.kernel.next_call());
-        breaker.probed(
+        breaker.probed_after(
             selected.destination,
             outcome,
             self.egress.clock.now().wall_ns / 1_000_000_000,
             &token,
+            dispatch,
         );
     }
 }

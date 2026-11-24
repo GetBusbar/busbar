@@ -297,7 +297,7 @@ async fn accepted(
             // connection that has sent nothing holds its socket and this wait, nothing of its
             // session. Its opening reading is the accept's, so its first head is due as before.
             None => {
-                let accepted_at = std::time::Instant::now();
+                let accepted_at = admitted.accepted_at;
                 if !native
                     .first_byte(&stream, accepted_at, &mut stopped)
                     .await?
@@ -310,7 +310,8 @@ async fn accepted(
             // is open: the task holds the largest state of this block for the connection's whole
             // life, and an idle connection must not hold the accept's.
             Some(security) => {
-                let mut accepting = Box::pin(native.accepted(stream, Some(security)));
+                let mut accepting =
+                    Box::pin(native.accepted(stream, Some(security), admitted.accepted_at));
                 loop {
                     if *stopped.borrow() {
                         return Ok(());

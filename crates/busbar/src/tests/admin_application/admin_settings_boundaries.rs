@@ -291,8 +291,12 @@ async fn test_admin_v1_config_settings_boot_scoped_observability_flagged_reload_
         status, 200,
         "the route_policy toggle is a known key: {text}"
     );
+    let body = json::parse_value(text.as_bytes()).expect("the settings answer is JSON");
+    let flagged = body["reload_to_apply"].as_array().expect("reload flags");
     assert!(
-        text.contains("advanced.response_headers"),
+        flagged
+            .iter()
+            .any(|field| field.as_str() == Some("advanced.response_headers")),
         "the boot-scoped toggle is flagged reload-to-apply: {text}"
     );
 

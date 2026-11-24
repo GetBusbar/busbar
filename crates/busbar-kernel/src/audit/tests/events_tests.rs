@@ -56,6 +56,11 @@ fn diagnostic_raised_coalesced() {
         "per instance"
     );
     assert_eq!(
+        c.admit("store.disconnected", "1002", 100),
+        Some(0),
+        "per action on the same instance"
+    );
+    assert_eq!(
         c.admit("diagnostic.raised", "1002", 101),
         Some(2),
         "folded ones are counted"

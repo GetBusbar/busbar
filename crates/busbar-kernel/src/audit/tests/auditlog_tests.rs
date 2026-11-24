@@ -767,6 +767,22 @@ fn a_panicking_store_behind_its_door_is_a_queued_fault_not_an_unwind() {
 }
 
 #[test]
+fn dropping_an_unpolled_background_drain_releases_the_queue() {
+    let queue = PendingAuditQueue::new(1);
+    queue.rows.lock().unwrap().draining = true;
+
+    let owner = PendingAuditDrain {
+        queue: &queue,
+        active: true,
+    };
+    let drain = owner.run(std::future::pending());
+    assert!(queue.rows.lock().unwrap().draining);
+    drop(drain);
+
+    assert!(!queue.rows.lock().unwrap().draining);
+}
+
+#[test]
 fn pending_audit_queue_drains_in_fifo_order() {
     let q = PendingAuditQueue::new(8);
     q.enqueue(pending("admin", 1));
@@ -1161,6 +1177,13 @@ async fn a_failed_boot_restore_does_not_fork_the_chain_at_seq_one() {
         .await;
     let h2 = native_over(store).await;
     fail.store(true, Ordering::SeqCst);
+    assert!(
+        matches!(
+            h1.log.list_after_store(&AuditQuery::default()).await,
+            Err(AuditReadError::Unavailable)
+        ),
+        "a failed durable history read cannot establish expiration or completeness from the ring"
+    );
     assert!(h2.restore().await.is_err());
     let queue = PendingAuditQueue::new(1);
     queue.enqueue(pending(ADMIN_LOG, 8));

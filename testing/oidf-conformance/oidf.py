@@ -242,12 +242,16 @@ def capture(argv, cwd=None, env=None):
 
 
 def tail(path, n=12):
+    if n <= 0:
+        return ""
     try:
-        with open(path, errors="replace") as f:
-            lines = [l.rstrip() for l in f if l.strip()]
+        with open(path, "rb") as source:
+            source.seek(0, os.SEEK_END)
+            source.seek(max(0, source.tell() - 64 * 1024))
+            lines = source.read(64 * 1024).decode("utf-8", "replace").splitlines()
+        return " | ".join([line.rstrip() for line in lines if line.strip()][-n:])
     except OSError:
         return ""
-    return " | ".join(lines[-n:])
 
 
 def free_port():
@@ -1131,8 +1135,10 @@ class Suite:
 
     def down(self):
         if self.up:
-            self.compose("logs", "--no-color", "server", log=os.path.join(self.work, "suite-server.log"))
-            self.compose("down", "-v", "--remove-orphans", timeout=300)
+            try:
+                self.compose("logs", "--no-color", "--tail", "200", "server", log=os.path.join(self.work, "suite-server.log"), timeout=30)
+            finally:
+                self.compose("down", "-v", "--remove-orphans", timeout=300)
 
 
 # ---------------------------------------------------------------------------------------------------

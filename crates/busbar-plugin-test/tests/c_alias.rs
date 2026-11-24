@@ -151,3 +151,28 @@ fn described_images_are_available_before_registry_construction() {
     assert_eq!(images.identity_of("fixture-alias-c"), None);
     assert_eq!(images.identity_of(ALIAS_WORDS[0]).as_deref(), Some(ALIAS));
 }
+
+#[test]
+fn generic_open_dispatches_the_selected_image_kind_including_former_names() {
+    use busbar_plugin_test::suites::harness::OpenedPort;
+    let h = Harness::admit_all(
+        &[crate::ref_hook::PLUGIN.plugin(), fx::alias::PLUGIN.plugin()],
+        FakeNeeds::new(),
+    )
+    .expect("different kinds admit together");
+    assert!(matches!(
+        h.open("first-hook", b"{}"),
+        Ok(OpenedPort::Hook(_))
+    ));
+    for (at, word) in [ALIAS, ALIAS_WORDS[0]].into_iter().enumerate() {
+        let name = format!("selected-secret-{at}");
+        let config = format!(r#"{{"tag":"{name}"}}"#);
+        assert!(matches!(
+            h.open_spec(&h.spec_for(word, &name, config.as_bytes())),
+            Ok(OpenedPort::Secret(_))
+        ));
+    }
+    assert!(h
+        .open_spec(&h.spec_for("unadmitted-image", "unknown", b"{}"))
+        .is_err());
+}

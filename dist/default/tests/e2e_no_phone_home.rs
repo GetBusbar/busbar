@@ -906,6 +906,28 @@ async fn drive((data, admin): (u16, u16), n: usize, red: bool) -> Vec<String> {
     failures
 }
 
+/// The sampler's stop/join responsibility survives every assertion unwind in the fixture.
+struct ConnectionSampler {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl ConnectionSampler {
+    fn finish(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            thread.join().expect("connection sampler");
+        }
+    }
+}
+impl Drop for ConnectionSampler {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 fn scenario(tag: &str, opts: &Options, catch_all: &CatchAll, far: &Far) -> Report {
     let dir = work_dir(tag);
     let ports = (common::boot::free_port(), common::boot::free_port());
@@ -936,7 +958,7 @@ fn scenario(tag: &str, opts: &Options, catch_all: &CatchAll, far: &Far) -> Repor
     let stop = Arc::new(AtomicBool::new(false));
     let held: Arc<Mutex<BTreeSet<String>>> = Arc::default();
     let samples = Arc::new(AtomicUsize::new(0));
-    let sampler = opts.sample.then(|| {
+    let sampler_thread = opts.sample.then(|| {
         let (stop, held, samples) = (Arc::clone(&stop), Arc::clone(&held), Arc::clone(&samples));
         let own = [ports.0, ports.1];
         std::thread::spawn(move || {
@@ -948,6 +970,11 @@ fn scenario(tag: &str, opts: &Options, catch_all: &CatchAll, far: &Far) -> Repor
             }
         })
     });
+
+    let mut sampler = ConnectionSampler {
+        stop: Arc::clone(&stop),
+        thread: sampler_thread,
+    };
 
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
@@ -998,10 +1025,7 @@ fn scenario(tag: &str, opts: &Options, catch_all: &CatchAll, far: &Far) -> Repor
                 (false, format!("did not exit within 30 s of SIGTERM: {why}"))
             }
         };
-    stop.store(true, Ordering::SeqCst);
-    if let Some(sampler) = sampler {
-        sampler.join().unwrap();
-    }
+    sampler.finish();
     let report = Report {
         log: read(),
         exit_ok,

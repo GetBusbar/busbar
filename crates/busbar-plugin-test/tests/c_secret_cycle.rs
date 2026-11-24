@@ -136,7 +136,7 @@ impl SecretPort for Plain {
 struct Nested {
     instance: u64,
     handle: u32,
-    custody: Arc<OnceLock<Arc<Custody<Host>>>>,
+    custody: Arc<OnceLock<std::sync::Weak<Custody<Host>>>>,
     inner: Arc<Mutex<Option<CustodyDenied>>>,
     calls: AtomicUsize,
 }
@@ -148,7 +148,12 @@ impl SecretPort for Nested {
         _reference: &'a [u8],
     ) -> BoxFut<'a, Result<SecretAnswer, PortError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        let custody = Arc::clone(self.custody.get().expect("custody is wired"));
+        let custody = self
+            .custody
+            .get()
+            .expect("custody is wired")
+            .upgrade()
+            .expect("fixture custody is live");
         let mut who = caller(self.instance);
         who.stack = cx.stack;
         let handle = self.handle;
@@ -180,7 +185,10 @@ fn a_cycle_is_found_at_the_second_hop_and_depth_5_is_refused() {
         base: Instant::now(),
     }));
     let wired = Arc::new(OnceLock::new());
-    wired.set(Arc::clone(&custody)).ok().expect("wired once");
+    wired
+        .set(Arc::downgrade(&custody))
+        .ok()
+        .expect("wired once");
     let inner = Arc::new(Mutex::new(None));
     // A (instance 1) names B, B (instance 2) names A: A -> B -> A.
     let a = Arc::new(Nested {
@@ -291,6 +299,12 @@ fn a_cycle_is_found_at_the_second_hop_and_depth_5_is_refused() {
     };
     ready(custody.resolve(&shallow, 1)).expect("depth 4 total is allowed");
     assert_eq!(plain.calls.load(Ordering::SeqCst), 1);
+    let owner = Arc::downgrade(&custody);
+    drop(custody);
+    assert!(
+        owner.upgrade().is_none(),
+        "fixture back references must not retain its custody owner"
+    );
 }
 
 /// The fixture C-SECRET-FOREIGN shares: one custody, one instance (id 1) with the given handles bound.

@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! What the directory reports (IF §12.29): audit rows and alerts. The directory names the event; the sink that
-//! boot wires in writes the audit row and raises the alert. No event carries a document, an index value or a
-//! principal.
+//! boot wires in writes the audit row and raises the alert. Guard release names the acting administrator. Events omit provisioned documents,
+//! index values and the affected principal.
 
 /// One directory event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

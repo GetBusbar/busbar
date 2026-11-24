@@ -245,7 +245,18 @@ fn read_bounded(path: &Path, cap: u64, what: &str) -> Result<Vec<u8>, String> {
             path.display()
         ));
     }
-    std::fs::read(path).map_err(|error| format!("{what} {}: {error}", path.display()))
+    use std::io::Read as _;
+
+    let file =
+        std::fs::File::open(path).map_err(|error| format!("{what} {}: {error}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(cap.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("{what} {}: {error}", path.display()))?;
+    if bytes.len() as u64 > cap {
+        return Err(format!("{what} {} exceeds {cap} bytes", path.display()));
+    }
+    Ok(bytes)
 }
 
 /// Unpack and admit the pack: structure, sha256, signature and trust, as the plugins directory

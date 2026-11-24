@@ -38,11 +38,13 @@ pub use fake_needs::{ConnScript, FakeNeeds};
 
 /// A call context for a test: the deadline `within` from now on the host clock, request id 1, an empty
 /// call stack and no clock reading handed to the plugin (`mono_ns` 0, as the engine's own tests set it).
+/// An unrepresentable duration produces an already expired deadline.
 /// Another id: `CallCx { request_id: n, ..call_cx(d) }`.
 #[must_use]
 pub fn call_cx(within: std::time::Duration) -> CallCx {
+    let now = std::time::Instant::now();
     CallCx {
-        deadline: std::time::Instant::now() + within,
+        deadline: now.checked_add(within).unwrap_or(now),
         request_id: 1,
         stack: busbar_plugin_abi::host_side::caller::CallStack::default(),
         mono_ns: 0,
@@ -71,3 +73,12 @@ pub mod store;
 #[cfg(feature = "target-native-stream")]
 #[path = "host_target/native_stream.rs"]
 pub mod native_stream;
+
+#[cfg(test)]
+mod call_context_tests {
+    #[test]
+    fn unrepresentable_deadline_is_expired_instead_of_panicking() {
+        let context = super::call_cx(std::time::Duration::MAX);
+        assert!(context.deadline <= std::time::Instant::now());
+    }
+}

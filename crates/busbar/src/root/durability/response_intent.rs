@@ -333,10 +333,11 @@ impl ResponseScope {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(FinalIntentError::Cancelled);
         }
-        if let Some(reason) = self.watch.cancellation() {
+        let (cancel, snapshot) = self.watch.cancellation_and_snapshot();
+        if let Some(reason) = cancel {
             return Err(reason.into());
         }
-        if self.watch.snapshot().terminal.is_some() {
+        if snapshot.terminal.is_some() {
             return Err(FinalIntentError::Integrity);
         }
         if Instant::now() >= self.deadline {
@@ -380,12 +381,12 @@ pub(crate) struct ResponseFinalizer {
     scope: Arc<ResponseScope>,
 }
 
-struct Waiter {
-    owner: Arc<ResponseScope>,
+struct Waiter<'a> {
+    owner: &'a ResponseScope,
     returned: bool,
 }
 
-impl Drop for Waiter {
+impl Drop for Waiter<'_> {
     fn drop(&mut self) {
         if !self.returned {
             self.owner.stop(ResponseStop::Cancelled);
@@ -421,7 +422,7 @@ impl ResponseFinalizer {
         intent: FinalResponseIntent,
     ) -> Result<ReleasePublication, FinalIntentError> {
         let mut waiter = Waiter {
-            owner: Arc::clone(&self.scope),
+            owner: &self.scope,
             returned: false,
         };
         let result =

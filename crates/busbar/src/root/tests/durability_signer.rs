@@ -101,6 +101,7 @@ async fn boot_jobs_confirm_restart_before_certifying_live_key() {
         restart.sealer = restart.node;
         restart.fingerprint = Fingerprint::from_hex(held.record.head()).unwrap();
     }
+    restart.stamped_ms = 23_456;
     restart.kind = StampKind::AfterRestart;
     restart.key_cert = 0;
     let jobs = vec![PendingBootJob::Restart(restart)];
@@ -119,15 +120,16 @@ async fn boot_jobs_confirm_restart_before_certifying_live_key() {
         })
         .await
         .unwrap();
-    let restart_at = rows
+    let restart_row = rows
         .iter()
         .find(|row| {
             busbar_kernel_audit::stamp_from_journal_body(&row.body)
                 .unwrap()
                 .is_some()
         })
-        .unwrap()
-        .node_seq;
+        .unwrap();
+    assert_eq!(restart_row.wall, 23);
+    let restart_at = restart_row.node_seq;
     let certificate = rows
         .iter()
         .find(|row| {
@@ -272,6 +274,38 @@ async fn live_signs_run_on_the_notary_signer_thread() {
     assert!(
         !rig.signers.live.busy(),
         "the thread clears busy before it replies"
+    );
+}
+
+#[tokio::test]
+async fn a_panicked_live_signer_reports_gone_on_the_next_submission() {
+    let rig = rig(true);
+    // Recording::sign acquires this mutex. Poisoning it makes the delegated signer
+    // unwind on its own thread during the next real submission.
+    let threads = rig.threads.clone();
+    assert!(std::panic::catch_unwind(|| {
+        let _held = threads.lock().unwrap();
+        panic!("fixture signer failure");
+    })
+    .is_err());
+    assert!(rig
+        .signers
+        .live
+        .submit(live_page(1))
+        .unwrap()
+        .await
+        .is_err());
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while !rig.signers.threads.live_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!rig.signers.live.busy());
+    assert_eq!(
+        rig.signers.live.submit(live_page(2)).err(),
+        Some(SignFailure::Gone)
     );
 }
 

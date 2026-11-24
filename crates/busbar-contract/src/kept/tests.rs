@@ -47,7 +47,7 @@ fn text_orders_and_hashes_as_str() {
         let n = n as u8;
         // Both variants, alternating: the variant must not matter.
         let t = if n.is_multiple_of(2) {
-            text(k)
+            Text::fixed(k)
         } else {
             Text::Shared(Arc::from(*k))
         };
@@ -194,12 +194,14 @@ fn window_below_at_and_past_capacity() {
 fn window_hands_back_the_evicted_storage() {
     let mut w: Window<Rec> = window(1);
     let mut first = filled(1, "a name long enough to own a heap buffer of its own");
+    let storage = first.name.as_ptr();
     let cap = first.name.capacity();
     assert!(!w.admit(&mut first));
     let mut second = Rec::default();
     set_text(&mut second.name, "x");
     assert!(w.admit(&mut second));
     // `second` now owns what record 1 owned.
+    assert_eq!(second.name.as_ptr(), storage);
     assert_eq!(second.name.capacity(), cap);
     assert!(second.name.is_empty());
 }

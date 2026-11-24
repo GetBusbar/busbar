@@ -1783,6 +1783,14 @@ fn version_floors_follow_semver_precedence() {
         "1.6.0-rc.99999999999999999999",
         "1.6.0-rc.99999999999999999998"
     ));
+    assert!(!version_at_least(
+        "1.6.0-rc.99999999999999999998",
+        "1.6.0-rc.99999999999999999999"
+    ));
+    assert!(version_at_least(
+        "1.6.0-rc.99999999999999999999",
+        "1.6.0-rc.99999999999999999999"
+    ));
     assert!(version_at_least("1.6.0+b1", "1.6.0+b2"));
     assert!(version_at_least("1.6.0-rc.3", ""));
     assert!(
@@ -1937,4 +1945,36 @@ fn expired_seal_probe_cannot_hide_lost_signature_authority() {
         .evaluate(bytes, &manifest, &policy),
         Err(crate::verification::VerificationError::Unavailable(_))
     ));
+}
+
+#[test]
+fn stated_reference_fields_are_retained_with_the_public_schema() {
+    use busbar_contract::abi::mechanism::rendering::render;
+    use busbar_contract::abi::sdk::door::statement;
+    let st = statement("busbar-store-config", "1.6.0", 4);
+    // SAFETY: this typed SDK fixture contains only static strings and no lists.
+    let bytes = unsafe { render(&st) }.unwrap();
+    let mut stated = busbar_contract::rendering::read(&bytes).unwrap();
+    let key = b"reference_fields";
+    let value = br#"["region","endpoint"]"#;
+    stated.extensions.bytes = Vec::new();
+    stated
+        .extensions
+        .bytes
+        .extend_from_slice(&(key.len() as u16).to_le_bytes());
+    stated.extensions.bytes.extend_from_slice(key);
+    stated
+        .extensions
+        .bytes
+        .extend_from_slice(&(value.len() as u32).to_le_bytes());
+    stated.extensions.bytes.extend_from_slice(value);
+    let mut m = manifest("busbar-store-config", "config", "busbar");
+    m.statement = Some(hex::encode(
+        busbar_artifact_metadata::rendering::write(&stated).unwrap(),
+    ));
+    assert_eq!(
+        m.stated().unwrap().unwrap().reference_fields().unwrap(),
+        vec!["region", "endpoint"]
+    );
+    assert_eq!(m.settings_schema_text().unwrap(), None);
 }

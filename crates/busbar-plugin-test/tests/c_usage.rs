@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! C-USAGE (ABI-MIN3-INTERFACE §14): An undeclared USAGE class is dropped and audited.
+//! C-USAGE mapping arm: an undeclared USAGE class is dropped and named for the audit.
+//! The actual event is asserted by kernel port_money_tests::
+//! a_dropped_class_is_audited_degraded_under_the_principal_once_per_checkpoint.
 //!
 //! W1-K8A: on the kernel's one generic mapping (`plane_driver::usage`, IF §12.4). The mapping names the
 //! dropped class; the plane adapter writes the audit row with it.
@@ -18,7 +20,7 @@ use busbar_ports::plane::UsageClass;
 const TOKENS: MeterClassId = MeterClassId::new("tokens");
 
 #[test]
-fn an_undeclared_usage_class_is_dropped_and_audited() {
+fn an_undeclared_usage_class_is_dropped_and_named_for_the_audit() {
     let declared = DeclaredClasses::new(vec![DeclaredClass {
         class: TOKENS,
         unit: UNIT_COUNT,

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `busbar-core-connector` — THE CONNECTOR (THE DESIGN: connections). The chain is kernel →
+//! Manages core’s outbound connections, from dialing and TLS to framing and reuse.
+//! [`Connector`] owns the connection table.
 
 #![deny(unsafe_code)]
 #![deny(missing_docs)]

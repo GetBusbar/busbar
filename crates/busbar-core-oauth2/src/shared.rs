@@ -237,7 +237,7 @@ fn decode_failed(what: &str, e: &busbar_contract::json::Error) -> StorageError {
 }
 
 pub(crate) fn encode<T: Serialize>(what: &str, value: &T) -> Result<Vec<u8>, StorageError> {
-    busbar_contract::json::to_vec(value).map_err(|e| decode_failed(what, &e))
+    busbar_contract::json::to_vec(value).map_err(|e| super::cold::store_encode_failed(what, &e))
 }
 
 pub(crate) fn decode<T: DeserializeOwned>(what: &str, body: &[u8]) -> Result<T, StorageError> {

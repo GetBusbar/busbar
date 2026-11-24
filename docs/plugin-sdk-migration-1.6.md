@@ -15,14 +15,14 @@ changed or removed; the second when something is added. In 1.6.0:
 
 | Contract | Kind code | First number |
 |---|---|---|
-| core | | 3 |
-| store | 1 | 4 |
-| secret | 2 | 3 |
-| auth | 3 | 4 |
-| hook | 4 | 3 |
-| export | 5 | 4 |
-| plane | 6 | 2 |
-| transport | 7 | 2 |
+| core | | 2 |
+| store | 1 | 3 |
+| secret | 2 | 2 |
+| auth | 3 | 3 |
+| hook | 4 | 2 |
+| export | 5 | 3 |
+| plane | 6 | 1 |
+| transport | 7 | 1 |
 
 The loader reads the image's stamp and admits it only when, for core and then its kind, the first
 number equals the engine's, the second is not above the engine's, and the fingerprint is exactly

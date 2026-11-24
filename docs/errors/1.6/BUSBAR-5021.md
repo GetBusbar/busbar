@@ -12,7 +12,7 @@ A decision gate's restrict left no eligible lane and its `on_empty` policy is re
 
 ## How to fix it
 
-None — self-heals per request; the counters carry the volume. If rejections are unexpected, review the pool membership tags against the restrict's required tags.
+None — self-heals per request; the counters carry the volume. If rejections are unexpected, review the member set's membership tags against the restrict's required tags.
 
 ---
 

@@ -45,7 +45,11 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(3)
 }
 fn run(future: impl Future<Output = ()>) {
-    crate::test_rt::TestRuntime::new().unwrap().block_on(future);
+    crate::test_rt::TestRuntime::new().unwrap().block_on(async {
+        tokio::time::timeout(Duration::from_secs(30), future)
+            .await
+            .expect("socket fixture completed within its overall deadline");
+    });
 }
 
 #[test]
