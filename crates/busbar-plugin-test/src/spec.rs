@@ -295,7 +295,7 @@ pub fn schema(name: &str, bytes: &[u8], pointer: &str) -> Result<SchemaShape, Sp
             Some(DRAFT_4)
         }
         Some(_) => {
-            // A 3.1 file that still writes 3.0's `nullable: true` (OpenAI's does) means what 3.0
+            // A 3.1 file that still writes 3.0's `nullable: true` (a vendor's pinned document does) means what 3.0
             // means by it; a 3.1 field without the keyword is untouched and still refuses `null`.
             nullable_as_type(&mut root);
             discriminated_one_of_as_any_of(&mut root);
@@ -3203,7 +3203,7 @@ mod tests {
         assert!(schema("o.json", OPENAPI_30.as_bytes(), "").is_err());
     }
 
-    /// A 3.1 file that still writes 3.0's `nullable` (OpenAI's pinned document does).
+    /// A 3.1 file that still writes 3.0's `nullable` (a vendor's pinned document does).
     const OPENAPI_31_NULLABLE: &str = r##"{"openapi":"3.1.0","components":{"schemas":{
         "A":{"type":"object","required":["n","s"],"properties":{
         "n":{"type":"string","enum":["stop","length"],"nullable":true},
