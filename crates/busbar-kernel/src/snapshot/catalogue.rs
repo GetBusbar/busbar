@@ -9,8 +9,8 @@
 //!
 //! Core spells no plane's word here (D287, GENERIC-MEMBERS 3.4): a label key a plane states is
 //! written as its `D_METRIC_LABEL` slot (`MEMBER_SET_LABEL`, `MEMBER_LABEL`) and read as the
-//! serving plane's word by [`MetricDecl::label_keys_in`]; a help text writes [`HELP_SET`] /
-//! [`HELP_MEMBER`] where an operator reads the plane's word, and [`MetricDecl::help_in`] puts the
+//! serving plane's word by [`MetricDecl::label_keys_in`]; a help text writes `HELP_SET` /
+//! `HELP_MEMBER` where an operator reads the plane's word, and [`MetricDecl::help_in`] puts the
 //! word in.
 
 use busbar_contract::plane::metric_labels::{MEMBER_LABEL as MEMBER, MEMBER_SET_LABEL as SET};
@@ -61,7 +61,7 @@ pub struct MetricDecl {
     /// series carries with [`Self::label_keys_in`].
     pub labels: &'static [&'static str],
     pub unit: Option<Unit>,
-    /// The help text, with [`HELP_SET`] / [`HELP_MEMBER`] where the plane's word goes: read it
+    /// The help text, with `HELP_SET` / `HELP_MEMBER` where the plane's word goes: read it
     /// with [`Self::help_in`].
     pub help: &'static str,
     /// A plane may emit this family on core's behalf, with exactly [`Self::labels`] (the
@@ -70,9 +70,9 @@ pub struct MetricDecl {
 }
 
 /// Where a help text reads the plane's word for one member set.
-pub const HELP_SET: &str = "{set}";
+const HELP_SET: &str = "{set}";
 /// Where a help text reads the plane's word for one member.
-pub const HELP_MEMBER: &str = "{member}";
+const HELP_MEMBER: &str = "{member}";
 
 impl MetricDecl {
     /// The label keys a series of this family carries for a plane stating `stated` (its
@@ -96,7 +96,7 @@ impl MetricDecl {
             .collect()
     }
 
-    /// The help text with `set` for [`HELP_SET`] and `member` for [`HELP_MEMBER`]: the words the
+    /// The help text with `set` for `HELP_SET` and `member` for `HELP_MEMBER`: the words the
     /// serving plane states.
     #[must_use]
     pub fn help_in(&self, set: &str, member: &str) -> String {

@@ -69,38 +69,6 @@ fn claim_value(expires_at: u64) -> Secret<Vec<u8>> {
     value.extend_from_slice(&expires_at.to_be_bytes());
     Secret::new(value)
 }
-#[cfg(test)]
-type MigrationRows = Vec<(Address, Secret<Vec<u8>>)>;
-
-#[cfg(test)]
-pub(super) fn migration_rows(
-    owner: &str,
-    kind: &str,
-    token: &str,
-    expires_at: u64,
-) -> Result<MigrationRows, Error> {
-    Ok(vec![(
-        claim_address(owner, kind, token)?,
-        claim_value(expires_at),
-    )])
-}
-#[cfg(test)]
-pub(super) fn migration_authorizes(owner: &str, kind: &str, address: &Address) -> bool {
-    let Ok(parts) = keys::components(&address.key, b'C') else {
-        return false;
-    };
-    if parts.len() != 4
-        || parts[0] != OWNER.0
-        || parts[1] != owner.as_bytes()
-        || parts[2] != kind.as_bytes()
-    {
-        return false;
-    }
-    let Ok(token) = std::str::from_utf8(parts[3]) else {
-        return false;
-    };
-    claim_address(owner, kind, token).is_ok_and(|expected| expected == *address)
-}
 
 /// Host-only authority binding. The caller authorizes the owner and claim kind;
 /// neither strings nor physical keys are accepted directly from plugin input.

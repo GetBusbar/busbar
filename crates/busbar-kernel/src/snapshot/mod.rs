@@ -476,30 +476,9 @@ pub const LANE_AVAILABLE_PERMITS: &str = "busbar_lane_available_permits";
 
 /// The member-set queue-depth gauge under its fixed 1.5.5 name. RETIRING (GENERIC-MEMBERS 3.4):
 /// every emitter (`cold::host`, the scrape above) and every test matching on it moves to
-/// [`member_set_queued`] in one change, so one process never emits the gauge under two names, and
+/// the fallback plane's `busbar_<set>_queued` family in one change, so one process never emits the gauge under two names, and
 /// this constant goes with them.
 pub const MEMBER_SET_QUEUED: &str = "busbar_pool_queued";
-
-/// The member-set queue-depth gauge's family name for the fallback plane: `busbar_<set>_queued`,
-/// `<set>` the word it states for one member set (`noun.member_set`, else its member-set label
-/// word, else core's own word), each space or `-` written `_`. Interned once per word.
-#[must_use]
-pub fn member_set_queued() -> &'static str {
-    static NAMES: std::sync::Mutex<Vec<(&'static str, &'static str)>> =
-        std::sync::Mutex::new(Vec::new());
-    let fallback = crate::plane_driver::dispatch::fallback_key();
-    let set = crate::plane_driver::registry::words_of(fallback).set;
-    let mut names = NAMES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(&(_, name)) = names.iter().find(|(word, _)| *word == set) {
-        return name;
-    }
-    let segment = set.replace(|c: char| c == ' ' || c == '-', "_");
-    let name: &'static str = Box::leak(format!("busbar_{segment}_queued").into_boxed_str());
-    names.push((set, name));
-    name
-}
 
 pub fn init_with(buffer: Duration) {
     let bucket = buffer

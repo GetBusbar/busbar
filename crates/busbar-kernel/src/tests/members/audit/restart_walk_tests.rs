@@ -611,7 +611,7 @@ fn certified_journal(bootstrap_seed: &str, between: bool) -> (Vec<TailItem>, Vec
         wal += 1;
         wal
     };
-    let mut certify = |chain: &mut AuditChain, at: u64| {
+    let certify = |chain: &mut AuditChain, at: u64| {
         let seq = chain.next_seq();
         let prev = Fingerprint::from_hex(chain.head()).expect("a linked tail");
         let certificate = bootstrap
