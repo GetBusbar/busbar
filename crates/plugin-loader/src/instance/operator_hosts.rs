@@ -320,6 +320,10 @@ fn fetch_values(
 /// 2A withdrew the join). The first pointer of `settled` naming an authority `operator` does not; None when every
 /// one is the operator's. `operator` None (not JSON) names nothing. Both bags are read by [`fetch_values`], the
 /// one reading the CHECK judgement uses.
+///
+/// Designer 2A-move E2: a secret reference at a `fetch` position counts by its resolved value on the next boot,
+/// so the settled bag may hold one there only when the operator's own bag holds that same reference at one of
+/// the image's `fetch` positions (moved, never new and never another): the pointer of the first one that is not.
 pub(crate) fn settled_unwritten_host(
     operator: Option<&Value>,
     settled: &Value,
@@ -333,10 +337,25 @@ pub(crate) fn settled_unwritten_host(
         .into_iter()
         .map(|(_, host, port)| (host, port))
         .collect();
-    fetch_values(settled, paths, &secret)
+    if let Some(at) = fetch_values(settled, paths, &secret)
         .into_iter()
         .find(|(_, host, port)| !written.iter().any(|(h, p)| h == host && p == port))
         .map(|(at, _, _)| at)
+    {
+        return Some(at);
+    }
+    let is_reference = |node: &Value| matches!(node.get_type(), JsonType::Object);
+    let references: Vec<&Value> = operator
+        .map(|doc| at_fetch_positions(doc, paths))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, node)| node)
+        .filter(|node| is_reference(*node))
+        .collect();
+    at_fetch_positions(settled, paths)
+        .into_iter()
+        .find(|(_, node)| is_reference(*node) && !references.contains(node))
+        .map(|(at, _)| pointer_of(&at))
 }
 
 /// Drop from `open` every endpoint (`host`, `port`) names; the `host:port` of each one dropped.
