@@ -9,6 +9,7 @@
 //! implements [`DatagramCarrier`] and [`DatagramLeg`]; [`Rendezvous`] puts core's rules in front of it.
 
 mod opening;
+pub mod unit;
 
 pub use opening::{resolve, DialOpening, Lines};
 
