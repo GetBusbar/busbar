@@ -393,7 +393,10 @@ impl Default for BufQueueCaps {
 /// live; counted in [`BufQueues::misses`]);
 /// release = zero the prefix, then one push to the buffer's current class, or free the buffer when that queue
 /// is full (counted in [`BufQueues::drops`]). Buffers carry no thread affinity, so a chain that starts on
-/// worker A and ends on worker B returns its buffers to the shared queue. Buffers above 16 MiB are never queued.
+/// worker A and ends on worker B returns its buffers to B. Each thread keeps up to [`LOCAL_BLOCKS`] class-0
+/// blocks of the global queues in front of them ([`Local`], HOT-1 #9), already zeroed by the release, so a chain
+/// that starts and ends on one worker does no CAS on a shared line; retained bytes grow by at most 64 KiB a
+/// thread. Buffers above 16 MiB are never queued.
 pub struct BufQueues {
     queues: [ArrayQueue<OutBuf>; 4],
     misses: AtomicU64,
@@ -503,16 +506,43 @@ impl BufQueues {
         self.push(buf);
     }
 
-    /// One pop from the shared queue of `class` (a CAS on a line every core shares).
+    /// Whether these are the process's global queues (the only ones a thread's free list fronts).
+    fn is_global(&self) -> bool {
+        GLOBAL
+            .get()
+            .is_some_and(|global| core::ptr::eq(global, self))
+    }
+
+    /// A class-0 block of the global queues from this thread's free list, else one pop from the shared queue of
+    /// `class` (a CAS on a line every core shares).
     fn pop(&self, class: usize) -> Option<OutBuf> {
+        if class == 0
+            && self.is_global()
+            && let Some(buf) = Local::pop()
+        {
+            return Some(buf);
+        }
         #[cfg(test)]
         tests::count_shared(true);
         self.queues.get(class).and_then(ArrayQueue::pop)
     }
 
-    /// One push of an all-zero block to the shared queue of its class (a CAS on a line every core shares); a
-    /// full queue, or a block of no class, frees it.
+    /// An all-zero block back: a class-0 block of the global queues to this thread's free list while it has
+    /// room, else one push to the shared queue of its class (a CAS on a line every core shares); a full queue,
+    /// or a block of no class, frees it.
     fn push(&self, buf: OutBuf) {
+        let buf = if buf.cap() == CLASSES[0] && self.is_global() {
+            match Local::push(buf) {
+                None => return,
+                Some(buf) => buf,
+            }
+        } else {
+            buf
+        };
+        self.push_shared(buf);
+    }
+
+    fn push_shared(&self, buf: OutBuf) {
         #[cfg(test)]
         tests::count_shared(false);
         let pushed = match class_of(buf.cap()).and_then(|class| self.queues.get(class)) {
@@ -522,6 +552,70 @@ impl BufQueues {
         if !pushed {
             self.drops.fetch_add(1, Ordering::Relaxed);
         }
+    }
+}
+
+/// How many class-0 blocks of the global queues one thread keeps in front of them (4 KiB each: 64 KiB a thread).
+const LOCAL_BLOCKS: usize = 16;
+
+/// HOT-1 #9: one thread's free list of class-0 blocks of the global queues, so a chain that starts and ends on
+/// one worker takes and returns its blocks with no CAS on a line every core shares. It holds only blocks that
+/// came through [`BufQueues::release`], which zeroed what they exposed before they got here: a block here is all
+/// zero exactly as one in the shared queue is, and no wipe moves (the zeroing stays at `release`, `settle`,
+/// `HostOut::reset` and `HostOut`'s Drop). At thread exit its blocks go back to the shared queue.
+struct Local {
+    blocks: [Option<OutBuf>; LOCAL_BLOCKS],
+    len: usize,
+}
+
+std::thread_local! {
+    static LOCAL: RefCell<Local> = const {
+        RefCell::new(Local { blocks: [const { None }; LOCAL_BLOCKS], len: 0 })
+    };
+}
+
+impl Local {
+    /// A block from this thread's list, if it holds one (none while the thread is exiting).
+    fn pop() -> Option<OutBuf> {
+        LOCAL
+            .try_with(|cell| {
+                let mut local = cell.try_borrow_mut().ok()?;
+                let at = local.len.checked_sub(1)?;
+                let buf = local.blocks.get_mut(at)?.take()?;
+                local.len = at;
+                Some(buf)
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// Keeps an all-zero block in this thread's list; `Some(buf)` back when the list is full or gone.
+    fn push(buf: OutBuf) -> Option<OutBuf> {
+        let mut buf = Some(buf);
+        let _ = LOCAL.try_with(|cell| {
+            if let Ok(mut local) = cell.try_borrow_mut() {
+                let at = local.len;
+                if let Some(slot) = local.blocks.get_mut(at) {
+                    *slot = buf.take();
+                    local.len = at + 1;
+                }
+            }
+        });
+        buf
+    }
+}
+
+impl Drop for Local {
+    /// Thread exit: every block (all zero) back to the shared queue, or freed when it is full.
+    fn drop(&mut self) {
+        if let Some(global) = GLOBAL.get() {
+            for slot in &mut self.blocks {
+                if let Some(buf) = slot.take() {
+                    global.push_shared(buf);
+                }
+            }
+        }
+        self.len = 0;
     }
 }
 
