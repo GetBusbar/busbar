@@ -89,6 +89,9 @@ fn rate() -> crate::config::RateEntryCfg {
 }
 
 fn groups(limits: &[String]) -> BTreeMap<String, GroupCfg> {
+    // The limit grammar refuses an `of:` naming a unit no plane declares, so the fixture sum is
+    // installed before the first limit is parsed (one process per test: nothing else installs it).
+    install_fixture();
     BTreeMap::from([(
         "g".to_string(),
         GroupCfg {
