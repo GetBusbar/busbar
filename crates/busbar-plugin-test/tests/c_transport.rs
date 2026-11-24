@@ -98,10 +98,22 @@ fn admit(plugin: &'static Plugin) -> Harness {
         .unwrap_or_else(|refusal| panic!("the fixture is admitted: {refusal}"))
 }
 
-/// The fixture config that declares `entries` as OPEN endpoints (`<tls> <egress> <dest>`).
+/// The fixture config that declares `entries` as OPEN endpoints (`<tls> <egress> <dest>`). Its `hosts` list
+/// writes each entry's dest, as an operator names the address of their infrastructure in the instance's settings
+/// (OPERATOR-INFRASTRUCTURE R1); the fixture's `check` reads only `open` and `fetch`.
 fn declaring(entries: &[&str]) -> Vec<u8> {
     let quoted: Vec<String> = entries.iter().map(|e| format!("\"{e}\"")).collect();
-    format!("{{\"open\":[{}]}}", quoted.join(",")).into_bytes()
+    let hosts: Vec<String> = entries
+        .iter()
+        .filter_map(|e| e.splitn(3, ' ').nth(2))
+        .map(|dest| format!("\"{dest}\""))
+        .collect();
+    format!(
+        "{{\"open\":[{}],\"hosts\":[{}]}}",
+        quoted.join(","),
+        hosts.join(",")
+    )
+    .into_bytes()
 }
 
 /// `check` of instance `name` under `accept` (the instance's parsed `insecure_transport.accept`), returning the
@@ -476,7 +488,15 @@ fn transport_undeclared_acceptance_kept_at_check() {
 fn endpoint_record_decode() {
     const NAME: &str = "secrets.raw";
     let h = admit(fixture::raw::PLUGIN.plugin());
-    let config_of = |named: &str| format!("{{\"case\":\"{named}\"}}").into_bytes();
+    // The settings name every host the raw image's cases declare (OPERATOR-INFRASTRUCTURE R1): db0-db15.internal
+    // and the 2,048-byte dest's host. The image reads only the case word.
+    let mut hosts: Vec<String> = (0..16)
+        .map(|i| format!("\"db{i}.internal:5432\""))
+        .collect();
+    hosts.push(format!("\"{}:5432\"", "d".repeat(2_048 - ":5432".len())));
+    let hosts = hosts.join(",");
+    let config_of =
+        |named: &str| format!("{{\"case\":\"{named}\",\"hosts\":[{hosts}]}}").into_bytes();
     for (named, why) in [
         ("seventeen", "more than 16"),
         ("long-dest", "dest over 2,048 bytes"),
