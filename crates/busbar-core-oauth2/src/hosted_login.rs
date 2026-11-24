@@ -24,6 +24,10 @@ use busbar_kernel::auth::login_limits::{
     claim_login_state, credential_attempt, ClientSource, CredentialAttempt, CredentialVerdict,
     DoorFuture, LoginGuard, StateClaim,
 };
+use busbar_kernel::diagnostics::{
+    diag_warn, LOGIN_AUTHORIZE_URL_REFUSED, LOGIN_PLUGIN_NOT_RUN, LOGIN_STATE_TOO_LARGE,
+    LOGIN_STATE_UNSEALED,
+};
 use busbar_kernel::state::{App, AppHandle};
 
 use crate::pkce;
@@ -230,7 +234,8 @@ fn begin_outcome(
     match begun {
         Begun::Redirect(RedirectStart { url, sealed_state }) => {
             let Some(location) = allowed_location(&url) else {
-                tracing::warn!(
+                diag_warn!(
+                    LOGIN_AUTHORIZE_URL_REFUSED,
                     method = %method,
                     cause = "authorization URL refused",
                     "sign-in refused (502): the login plugin answered an authorization URL that is \
@@ -239,7 +244,8 @@ fn begin_outcome(
                 return begin_unavailable();
             };
             if sealed_state.is_empty() {
-                tracing::warn!(
+                diag_warn!(
+                    LOGIN_STATE_UNSEALED,
                     method = %method,
                     cause = "no plugin state",
                     "sign-in refused (502): the login plugin's state was not sealed"
@@ -258,7 +264,8 @@ fn begin_outcome(
             .encode(seal);
             let set = set_cookie(&cookie);
             if set.len() > LOGIN_COOKIE_MAX_BYTES {
-                tracing::warn!(
+                diag_warn!(
+                    LOGIN_STATE_TOO_LARGE,
                     method = %method,
                     cause = "plugin state too large",
                     bytes = set.len(),
@@ -508,7 +515,8 @@ async fn redirect_callback(
         // A plugin that broke its contract is a declined sign-in, as a credential one is.
         LoginJudged::Faulted => LoginOutcome::Reject,
         LoginJudged::NotRun => {
-            tracing::warn!(
+            diag_warn!(
+                LOGIN_PLUGIN_NOT_RUN,
                 method = %cookie.method,
                 cause = "login plugin not run",
                 "sign-in refused (503, retryable): the login plugin could not be started"
