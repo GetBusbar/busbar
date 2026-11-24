@@ -447,10 +447,10 @@ fn refuse_unowned_price_table(root: &Pairs) -> Result<(), Refusal> {
     if root.get_key(LEGACY_FEE).is_some_and(|fee| !fee.is_null()) {
         names.push(LEGACY_FEE.to_owned());
     }
-    let has_card = root
+    let has_rate_card = root
         .get_key(RATE_CARD)
         .is_some_and(|table| !table.is_null());
-    if names.is_empty() && !has_card {
+    if names.is_empty() && !has_rate_card {
         return Ok(());
     }
     let named = if names.is_empty() {
