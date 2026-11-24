@@ -2406,6 +2406,12 @@ async fn auth_middleware_held(
         {
             req.extensions_mut().insert(AdminWhoSlot(who));
         }
+        // SEC-01 LOCK 2: what the admin door was presented is Busbar's own credential (an admin key,
+        // an admin token, a session): passthrough never relays it.
+        consumed.caller = consumed
+            .caller
+            .take()
+            .map(CallerCredential::accepted_as_own);
         strike_named(&mut req, &mut consumed, || strips.lines());
         req.extensions_mut().insert(consumed);
 
@@ -2584,6 +2590,15 @@ async fn auth_middleware_held(
         } => signed_authority.clone(),
         _ => None,
     };
+    // SEC-01 LOCK 2: a credential a Busbar verifier accepted as Busbar's own (a virtual key, a
+    // delegated token, a spent ticket, a signed key) is marked so before it is handed on, so the far
+    // end refuses to relay it by passthrough; one Busbar did not verify as its own stays the caller's.
+    if inbound.inner.signed || accepted_as_busbar_own(&verdict, consumed.ticket.is_some()) {
+        consumed.caller = consumed
+            .caller
+            .take()
+            .map(CallerCredential::accepted_as_own);
+    }
     let resolved = match resolve_identity_from_bindings(&app.role_bindings, verdict) {
         Ok(admitted) if inbound.claim_replay().await => Ok(admitted),
         Ok(_) => Err(IdentityRefusal::Denied),
@@ -2681,7 +2696,7 @@ fn admits_ungoverned_under(
 pub mod admit;
 
 pub mod caller_credential;
-use caller_credential::verified_caller_credential;
+use caller_credential::{accepted_as_busbar_own, verified_caller_credential};
 pub use caller_credential::{CallerCredential, ConsumedCredentials};
 
 pub mod audience;

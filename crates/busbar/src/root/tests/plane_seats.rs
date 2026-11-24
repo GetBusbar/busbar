@@ -2001,6 +2001,41 @@ fn a_plane_pools_policy_reaches_its_walk() {
     );
 }
 
+/// SEC-01 LOCK 1 at the root: a section member set is read only on a plane outside the passthrough
+/// predicate (a plane that walks provider-backed members has its sets read by the provider
+/// catalog), so whatever its config says (`upstream_credentials: passthrough`), the root never
+/// marks one of its members passthrough, and the seat's egress is not admitted for it.
+#[test]
+fn a_section_set_stating_passthrough_marks_no_member_passthrough() {
+    // Control first: the set's other words reach its walk.
+    let read = read_pools(
+        "mcp",
+        "pools:\n  search:\n    members: [alpha, beta]\n    upstream_credentials: passthrough\n    \
+         on_exhausted: least_bad\n",
+    )
+    .expect("the set reads: the word is refused at config, not by the walk");
+    let mut seat = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
+    extend_sections("mcp", &mut seat, &read["mcp"]).expect("the set walks");
+    let search = &seat.member_sets["search"];
+    assert_eq!(search.members().len(), 2, "control: both members walk");
+    assert_eq!(
+        search.on_exhausted,
+        busbar_kernel_egress::OnExhausted::LeastBad,
+        "control: the set's policy reaches its walk"
+    );
+    for member in search.members() {
+        assert!(
+            !member.passthrough,
+            "{}: a member of a plane outside the predicate is never marked passthrough",
+            member.name.as_str()
+        );
+    }
+    assert!(
+        !admits_passthrough(None),
+        "a seat with no provider catalog is not admitted for passthrough"
+    );
+}
+
 // ---- Plane section pools: reading, tiers, breaker carry (P095-41; cut-root/TESTS.tsv rows 172, 173,
 // 265-268, 474). ----
 
