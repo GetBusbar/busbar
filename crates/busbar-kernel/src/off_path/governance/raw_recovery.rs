@@ -995,6 +995,89 @@ impl GovState {
         }
     }
 
+    /// RESOLVE-EVIDENCE (audit): the admin audit data of a `landed` verdict that may leave the
+    /// operation's chunk unbilled. That is a usage or metering operation still undecided (Intent
+    /// or LandedUnknown) for which not_landed is unavailable only because the cells cannot prove it
+    /// never applied: receipt absent and every cell it writes holds a row
+    /// ([`LedgerEvidence::Unknown`]). The data names the operation and its counts by class exactly
+    /// as its body states them (usage: bucket, window and delta per cell; metering: each delta),
+    /// under `possibly_unbilled`. Core prices nothing here. `None` for every other verdict.
+    pub(crate) async fn possibly_unbilled_audit(
+        &self,
+        event: &RecoveryEvent,
+        resolution: &RecoveryResolution,
+    ) -> Result<Option<crate::audit_ring::AuditData>, RecoveryError> {
+        #[derive(Serialize)]
+        struct Audit<'a> {
+            possibly_unbilled: Unbilled<'a>,
+        }
+        #[derive(Serialize)]
+        struct Unbilled<'a> {
+            operation_id: String,
+            kind: &'static str,
+            usage: Vec<UnbilledUsage<'a>>,
+            metering: &'a [MeteringDelta],
+        }
+        #[derive(Serialize)]
+        struct UnbilledUsage<'a> {
+            bucket: &'a str,
+            window: u64,
+            delta: &'a UsageDelta,
+        }
+        if resolution.verdict != RecoveryVerdict::Landed
+            || event.kind == RecoveryKind::Correction
+            || !matches!(
+                event.state,
+                RecoveryState::Intent | RecoveryState::LandedUnknown
+            )
+        {
+            return Ok(None);
+        }
+        let unavailable =
+            |error: RecordStoreError| rendered_error(RecoveryError::Unavailable, error);
+        let store = self.core_store().map_err(unavailable)?;
+        let judged = Self::raw_ledger_evidence(store, event)
+            .await
+            .map_err(unavailable)?;
+        if !judged.is_some_and(|judged| judged.evidence == LedgerEvidence::Unknown) {
+            return Ok(None);
+        }
+        let (usage, metering) = match event.kind {
+            RecoveryKind::Usage => (
+                Self::legacy_usage_values(event).map_err(unavailable)?,
+                Vec::new(),
+            ),
+            _ => (
+                Vec::new(),
+                Self::legacy_metering_values(event).map_err(unavailable)?,
+            ),
+        };
+        let audit = Audit {
+            possibly_unbilled: Unbilled {
+                operation_id: hex::encode(event.operation_id),
+                kind: if event.kind == RecoveryKind::Usage {
+                    "usage"
+                } else {
+                    "metering"
+                },
+                usage: usage
+                    .iter()
+                    .map(|(bucket, window, delta)| UnbilledUsage {
+                        bucket,
+                        window: *window,
+                        delta,
+                    })
+                    .collect(),
+                metering: &metering,
+            },
+        };
+        let text = String::from_utf8(encode(&audit).map_err(unavailable)?)
+            .map_err(|_| RecoveryError::Invalid("possibly-unbilled audit is not text".into()))?;
+        crate::audit_ring::AuditData::from_json(&text)
+            .map(Some)
+            .map_err(|_| RecoveryError::Invalid("possibly-unbilled audit is not an object".into()))
+    }
+
     pub(crate) async fn resolve_raw_recovery(
         &self,
         resolution: &RecoveryResolution,
