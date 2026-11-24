@@ -79,11 +79,12 @@ pools:
       provider: anthropic
       max_concurrent: 40
 
-  rate_card:                               # per-model token pricing, micro-units per token
-    claude-sonnet: { input_utok: 3.0, output_utok: 15.0, cache_write_utok: 3.75 }
-    gpt-4o:        { input_utok: 2.5, output_utok: 10.0 }
-    gemini-flash:  { input_utok: 0.15, output_utok: 0.6 }
-    claude-haiku:  { input_utok: 0.8, output_utok: 4.0, cache_write_utok: 1.0 }
+  rate_card:                               # per-model pricing: every unit under `units`, micro-units per unit
+    claude-sonnet: { units: { input: 3, output: 15, cache_read: 0, cache_write: "3.75", ... } }
+    gpt-4o:        { units: { input: "2.5", output: 10, cache_read: 0, cache_write: "2.5", ... } }
+    gemini-flash:  { units: { input: "0.15", output: "0.6", cache_read: 0, cache_write: "0.15", ... } }
+    claude-haiku:  { units: { input: "0.8", output: 4, cache_read: 0, cache_write: 1, ... } }
+                                           # `...`: every other unit the plane declares (`--validate` prints the stub)
   fees: { per_request: 0 }
 
   primary:

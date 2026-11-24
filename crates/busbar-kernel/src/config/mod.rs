@@ -1648,10 +1648,7 @@ pub use busbar_kernel::config::sections::{
     ResponseHeadersCfg, DEFAULT_AUDIT_SEAL_EVERY_MS, DEFAULT_RESPONSE_HEADERS_SERVER_TIMING,
 };
 
-pub use busbar_kernel::config::sections::{
-    rate_entry_per_mtok, zero_cache_write_lanes, ConfigMgmtCfg, ExportDefCfg, ExportDefs,
-    RateEntryCfg,
-};
+pub use busbar_kernel::config::sections::{ConfigMgmtCfg, ExportDefCfg, ExportDefs, RateEntryCfg};
 
 /// The RESOLVED `export:` block: the typed, per-module projection [`resolve_export`] lowers the named
 /// definition map into, and the shape every runtime consumer reads. NOT deserialized from YAML (the

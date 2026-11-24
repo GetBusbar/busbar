@@ -165,17 +165,20 @@ fn key() -> Arc<VirtualKey> {
     })
 }
 
-fn rate(input_utok: f64) -> crate::config::RateEntryCfg {
-    crate::config::RateEntryCfg {
-        input_utok,
-        output_utok: 1.0,
-        ..Default::default()
-    }
+/// `input` at `input_nanos` nano-units per unit, `output` at 1 micro-unit, `cache_read` at 0, `cache_write`
+/// at the input rate.
+fn rate(input_nanos: u64) -> crate::config::RateEntryCfg {
+    crate::config::RateEntryCfg::of([
+        (INPUT, input_nanos),
+        (busbar_contract::test_units::UNIT_OUTPUT, 1_000),
+        (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+        (busbar_contract::test_units::UNIT_CACHE_WRITE, input_nanos),
+    ])
 }
 
-/// A card that prices `lanes` (name, input µ$ per token) for group `g`, with `budget_cents` a month
+/// A card that prices `lanes` (name, input nano-units per unit) for group `g`, with `budget_cents` a month
 /// when given.
-fn card(lanes: &[(&str, f64)], budget_cents: Option<u64>) -> Arc<CostBasis> {
+fn card(lanes: &[(&str, u64)], budget_cents: Option<u64>) -> Arc<CostBasis> {
     let limits = budget_cents
         .map(|amount| {
             vec![LimitCfg {
@@ -241,7 +244,7 @@ async fn rig() -> Rig {
         gov,
         money,
         billing,
-        cost: card(&[(LANE, 1.0)], None),
+        cost: card(&[(LANE, 1_000)], None),
         seam,
         audits,
     }
@@ -274,7 +277,7 @@ async fn usage(r: &Rig) -> (Count, i64, u64) {
         .derived_bucket_usage_async(&r.cost, "k", WINDOW_TOTAL, true, NOW)
         .await
         .expect("usage");
-    (u.tokens, u.spend_cents, u.requests)
+    (u.unit_count("tokens"), u.spend_cents, u.requests)
 }
 
 // ---- the session: a scripted plane, walk and far end --------------------------------------------
@@ -771,7 +774,7 @@ async fn retirement_the_first_checkpoint_prices_its_answer_lane_on_the_admitted_
     const ANSWER: &str = "tool_x";
     const ROUTE_ENTRY: &str = "m";
     let card_of = |expensive: bool| {
-        let (cheap, dear) = (1.0, 100_000.0);
+        let (cheap, dear) = (1_000, 100_000_000);
         card(
             &[
                 (ROUTE_ENTRY, if expensive { cheap } else { dear }),
