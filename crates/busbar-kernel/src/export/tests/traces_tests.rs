@@ -44,17 +44,24 @@ fn field(facts: &[(ExportField, Value)], f: ExportField) -> Option<&Value> {
 fn a_closed_span_becomes_one_record_joined_to_its_trace() {
     let subscriber = tracing_subscriber::registry().with(Producer(capture, no_records));
     tracing::subscriber::with_default(subscriber, || {
-        let outer =
-            tracing::debug_span!("named", pool = "p1", secret = "not-a-field", key_id = "k1");
+        let outer = tracing::debug_span!(
+            "named",
+            member_set = "p1",
+            secret = "not-a-field",
+            key_id = "k1"
+        );
         let _entered = outer.enter();
-        tracing::debug_span!("adhoc", provider = "mock", model = %"m1").in_scope(|| {});
+        tracing::debug_span!("adhoc", provider = "mock", member = %"m1").in_scope(|| {});
     });
     let seen = std::mem::take(&mut *SEEN.lock().unwrap_or_else(|e| e.into_inner()));
     assert_eq!(seen.len(), 2, "one record per closed span: {seen:?}");
     let (inner, outer) = (&seen[0], &seen[1]);
     assert_eq!(field(inner, ExportField::Name), Some(&Value::from("adhoc")));
-    assert_eq!(field(inner, ExportField::Model), Some(&Value::from("m1")));
-    assert_eq!(field(outer, ExportField::Pool), Some(&Value::from("p1")));
+    assert_eq!(field(inner, ExportField::Member), Some(&Value::from("m1")));
+    assert_eq!(
+        field(outer, ExportField::MemberSet),
+        Some(&Value::from("p1"))
+    );
 
     assert!(outer.iter().all(|(_, v)| v != "not-a-field" && v != "k1"));
     assert_eq!(
@@ -79,7 +86,7 @@ fn a_traces_record_is_built_to_the_sinks_projection() {
     let facts = Fields {
         facts: vec![
             (ExportField::TraceId, Fact::Static("01")),
-            (ExportField::Model, Fact::Static("m1")),
+            (ExportField::Member, Fact::Static("m1")),
         ],
         text: String::new(),
     };
@@ -98,7 +105,7 @@ fn a_traces_record_is_built_to_the_sinks_projection() {
         busbar_contract::json::parse_value(&record(sub, &facts, None).line).unwrap();
     assert_eq!(
         granted,
-        busbar_contract::json::json!({"trace_id": "01", "model": "m1"})
+        busbar_contract::json::json!({"trace_id": "01", "member": "m1"})
     );
     let logs_only = crate::export::projection::Projection::for_test(
         &[ExportStream::Logs],
@@ -125,15 +132,15 @@ fn a_value_recorded_after_the_span_opened_is_one_of_its_facts() {
     tracing::subscriber::with_default(subscriber, || {
         let span = tracing::debug_span!(
             "forward",
-            pool = tracing::field::Empty,
+            member_set = tracing::field::Empty,
             ingress = tracing::field::Empty,
             op = tracing::field::Empty,
             lane = tracing::field::Empty,
             request_id = tracing::field::Empty
         );
         span.record("lane", 3_u64);
-        span.record("pool", "first");
-        span.record("pool", "p1");
+        span.record("member_set", "first");
+        span.record("member_set", "p1");
         span.record("ingress", "dialect_a");
         span.record("op", "chat");
         span.record("request_id", 7_u64);
@@ -145,7 +152,10 @@ fn a_value_recorded_after_the_span_opened_is_one_of_its_facts() {
         field(facts, ExportField::Name),
         Some(&Value::from("forward"))
     );
-    assert_eq!(field(facts, ExportField::Pool), Some(&Value::from("p1")));
+    assert_eq!(
+        field(facts, ExportField::MemberSet),
+        Some(&Value::from("p1"))
+    );
     assert_eq!(
         field(facts, ExportField::Ingress),
         Some(&Value::from("dialect_a"))
@@ -159,7 +169,7 @@ fn a_value_recorded_after_the_span_opened_is_one_of_its_facts() {
     assert_eq!(
         facts
             .iter()
-            .filter(|(f, _)| *f == ExportField::Pool)
+            .filter(|(f, _)| *f == ExportField::MemberSet)
             .count(),
         1,
         "a field recorded twice is one fact: {facts:?}"
@@ -190,7 +200,7 @@ fn a_span_record_carries_what_the_previous_exporter_sent() {
             target: "busbar::proxy::engine",
             tracing::Level::DEBUG,
             "forward",
-            pool = "p1",
+            member_set = "p1",
             op = tracing::field::Empty,
             request_id = tracing::field::Empty
         );
@@ -230,7 +240,7 @@ fn a_span_record_carries_what_the_previous_exporter_sent() {
             "thread.id",
             "thread.name",
             "target",
-            "pool",
+            "member_set",
             "request_id",
             "busy_ns",
             "idle_ns"
@@ -238,7 +248,7 @@ fn a_span_record_carries_what_the_previous_exporter_sent() {
     );
     let attributes = &forward["attributes"];
     assert_eq!(value(attributes, "target"), "busbar::proxy::engine");
-    assert_eq!(value(attributes, "pool"), "p1");
+    assert_eq!(value(attributes, "member_set"), "p1");
     assert_eq!(value(attributes, "request_id"), "7", "a u64 is its text");
     assert!(value(attributes, "thread.id").is_i64());
     assert!(value(attributes, "code.line.number").is_i64());
