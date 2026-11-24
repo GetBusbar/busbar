@@ -1262,6 +1262,43 @@ fn native_provider_core_sweep_preserves_metadata_destination_refusal() {
     );
 }
 
+/// P155-05: the base_url+path and base_url+path_base metadata refusals must not tell the operator
+/// to add `allow_metadata_hosts` / `allow_all_metadata`; 1.6 refuses those keys (BUSBAR-3136), so
+/// that advice only produces a second refusal. The remedy matches the base_url refusal.
+#[test]
+fn composed_path_metadata_refusal_names_no_retired_carve_out_key() {
+    let cases: [(&str, fn(&mut config::ProviderCfg)); 2] = [
+        ("base_url+path '", |p| {
+            p.path = Some("/169.254.169.254/latest".into())
+        }),
+        ("base_url+path_base '", |p| {
+            p.path_base = Some("/169.254.169.254/latest".into());
+        }),
+    ];
+    for (label, set) in cases {
+        // `https:/` holds no metadata host on its own; appending the '/'-led suffix composes
+        // `https://169.254.169.254/latest`, which only the composed-URL refusal catches.
+        let mut provider = make_provider("native-only-dialect", "https:/", "KEY_A");
+        set(&mut provider);
+        let cfg = make_root_cfg(HashMap::from([("prov-a".to_string(), provider)]));
+        let mut errors = Vec::new();
+        super::validate_providers_with(&[], &cfg, &[], &mut errors);
+        let refusal = errors
+            .iter()
+            .find(|error| error.contains(label) && error.contains("blocked cloud-metadata host"))
+            .unwrap_or_else(|| panic!("no {label}...' metadata refusal: {errors:?}"));
+        assert!(
+            !refusal.contains("allow_metadata_hosts") && !refusal.contains("allow_all_metadata"),
+            "remedy names a retired 1.5.5 carve-out key that 1.6 refuses: {refusal}"
+        );
+        assert!(
+            refusal.contains("no configuration admits them")
+                && refusal.contains("security.blocked_metadata_hosts"),
+            "remedy must state the 1.6 posture: {refusal}"
+        );
+    }
+}
+
 fn root_with_auth_policy(policy: config::AuthPolicyCfg) -> RootCfg {
     let mut auth = config::AuthCfg::default_none();
     auth.policy = policy;
