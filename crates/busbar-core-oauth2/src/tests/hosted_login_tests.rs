@@ -1542,3 +1542,34 @@ fn a_sealed_state_over_the_cookie_cap_is_refused_with_no_cookie() {
         assert_branded_error_page(&body_of(resp), "Sign-in unavailable");
     }
 }
+
+/// Condition 4, rotated on completion: a completed sign-in (redirect callback or credential
+/// submission) answers through `key_answer`, which clears the spent login cookie on the key page
+/// and on every refusal page alike, and never puts the key in that cookie.
+#[test]
+fn a_completed_sign_in_clears_the_login_cookie() {
+    for (what, issue) in [
+        ("the key page", issued()),
+        ("no grant", SelfKeyIssue::NoGrant),
+        ("mint failed", SelfKeyIssue::Failed),
+    ] {
+        let resp = key_answer("https://busbar.example.com", "idp", issue);
+        let set: Vec<&str> = resp
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(
+            set,
+            [clear_cookie().as_str()],
+            "{what}: one clear, nothing else"
+        );
+        assert!(!set[0].contains(MINTED_KEY), "{what}");
+        assert_eq!(
+            resp.headers()[header::REFERRER_POLICY],
+            "no-referrer",
+            "{what}"
+        );
+    }
+}
