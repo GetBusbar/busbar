@@ -178,6 +178,7 @@ All notable changes to Busbar are documented here. The format is based on
 - An `mcp:` block with an empty `auth.chain` refuses to start.
 - `RUST_LOG` is read strictly: per-target directives such as `busbar=debug,hyper=warn` now work, `off` is honoured, and an invalid value stops boot with `BUSBAR-9007` (1.5.5 silently logged at `info`).
 - The streaming plane declares only its far-end protocols, `openai_realtime` and `gemini_live`: a provider a `streams.models` member names with `protocol: openai` or `gemini` is refused; write `openai_realtime` or `gemini_live`. `twilio_media_streams` is a caller-side word and is refused as a provider protocol. `streams.session.model` must name a `streams.models` member.
+- Two different plane images that declare the same scope kind (for example two images that both walk `pool`) refuse to start, naming the kind and both images: a grant or limit under a kind reaches only the image that declares it. The first-party planes declare disjoint kinds; one image under two aliases still starts.
 
 ### Billing and metering changes
 
