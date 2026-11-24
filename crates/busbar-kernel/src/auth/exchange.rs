@@ -18,6 +18,9 @@ use crate::diagnostics::{diag_error, TOKEN_EXCHANGE_MINT_FAILED};
 
 pub(crate) const AUTH_TOKEN_PATH: &str = "/auth/token";
 
+/// The path a headless self mint's audit row names: the token exchange at [`AUTH_TOKEN_PATH`].
+const TOKEN_EXCHANGE_THROUGH: &str = "token-exchange POST /auth/token";
+
 pub(crate) async fn exchange(
     State(handle): State<Arc<crate::state::AppHandle>>,
     req: Request<Body>,
@@ -150,6 +153,14 @@ pub(crate) async fn exchange(
     let keys = DeterministicEd25519Keys::new(gov, provider, team, granted_scopes, provisioner);
     match issue_key(&keys, principal, ttl, false).await {
         Ok(issued) => {
+            // Audited as a hosted sign-in's key is, through the same admin-log append; the row
+            // takes the subject and group, never the key. A refusal is audited by the self mint.
+            crate::audit_ring::AUDIT.record_row(crate::auth::login::self_key_minted_row(
+                &principal.id,
+                &issued.group,
+                false,
+                TOKEN_EXCHANGE_THROUGH,
+            ));
             let base_url = app.public_url.as_deref().unwrap_or("");
             (
                 StatusCode::OK,

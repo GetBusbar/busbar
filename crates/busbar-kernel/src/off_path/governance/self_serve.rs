@@ -17,7 +17,8 @@ use crate::governance::{
     SELF_KEY_GROUP_PREFIX, VK_ID_PREFIX,
 };
 
-/// The admin-log action of a refused self mint.
+/// The admin-log action of a self mint: its refusals (here) and its issued keys
+/// (`crate::auth::login::self_key_minted_row`).
 pub(crate) const SELF_SERVE_MINT_ACTION: &str = "self_serve.mint";
 
 /// Whether `key` is `user_sub`'s self-serve binding, wherever an admin moved it: a user-bound row

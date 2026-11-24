@@ -649,15 +649,12 @@ fn key_issued_row(method: &str, refresh: bool, issue: &SelfKeyIssue) -> Option<A
     let SelfKeyIssue::Issued { subject, group, .. } = issue else {
         return None;
     };
-    let verb = if refresh { "rotated" } else { "issued" };
-    Some(AuditRowInput {
-        action: "self_serve.mint".into(),
-        resource: format!("subject:{subject}"),
-        outcome: busbar_kernel::audit_ring::OUTCOME_APPLIED.into(),
-        principal: subject.clone(),
-        message: format!("self-serve key {verb} through login:{method} (group {group})"),
-        ..AuditRowInput::default()
-    })
+    Some(busbar_kernel::auth::login::self_key_minted_row(
+        subject,
+        group,
+        refresh,
+        &format!("login:{method}"),
+    ))
 }
 
 fn issue_page(base_url: &str, module_name: &str, issue: SelfKeyIssue) -> Response {
