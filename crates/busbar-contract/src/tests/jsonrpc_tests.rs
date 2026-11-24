@@ -631,7 +631,7 @@ fn fallback_matches_the_compact_json_prefix_and_keeps_an_explicit_message_in_ful
     for error in [
         error,
         Value::from(long.as_str()),
-        Value::from(format!("{}\u{1}", "x".repeat(509))),
+        Value::from(format!("{}\u{1}", "x".repeat(509)).as_str()),
     ] {
         let expected = error.to_string().chars().take(512).collect::<String>();
         let mut body = json::json!({"jsonrpc":"2.0","id":1});

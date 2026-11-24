@@ -284,5 +284,5 @@ impl Plane for WidgetsPlane {
     }
 }
 
-busbar_plugin_abi::plugin!(Plane, WidgetsPlane, name: "widgets-plane");
+busbar_plugin_abi::plugin!(Plane, WidgetsPlane, former_names: "widgetry", name: "widgets-plane");
 busbar_plugin_abi::export!(PLUGIN);
