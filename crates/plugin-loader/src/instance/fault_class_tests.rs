@@ -4,7 +4,7 @@
 //! PLUGIN-FAULT-POLICY v3 N5: a malformed answer or a panic caught at the boundary is a `Transient` failure of
 //! that one call: it is refused, and `consecutive_n` (3) of them in a row open the instance's breaker. Integrity
 //! evidence (a forged or foreign token, an answer outside its buffer, a stale handle) is not the breaker: it latches the
-//! instance STOPPED, and nothing but the operator's reopen (or a restart) undoes it.
+//! instance STOPPED, and only a new lease of a verified image (a restart, or a reload that opens it again) undoes it.
 
 use busbar_plugin_abi::fail::FaultReason;
 
@@ -53,7 +53,7 @@ fn three_grammar_faults_open_one_does_not() {
 }
 
 #[test]
-fn an_integrity_fault_stops_until_reopened() {
+fn an_integrity_fault_stops_and_no_reopen_clears_it() {
     let table = Arc::new(SlotTable::new());
     let lease = leased(&table, "n5-integrity");
     table.fault(lease.slot(), false, FaultReason::BadToken);
@@ -78,24 +78,17 @@ fn an_integrity_fault_stops_until_reopened() {
         table.breaker(lease.slot()).expect("leased").state,
         "stopped"
     );
+    // Designer 2A B3: the operator's reopen never clears an integrity stop in place.
     assert_eq!(
         table.reopen(KindCode::Hook, "n5-integrity"),
-        Reopen::Reopened,
-        "the operator reopens it"
+        Reopen::Stopped,
+        "the operator cannot reopen a stopped instance: only a new lease of a verified image clears it"
     );
-    assert!(lease.is_live(), "reopened: the next call is admitted");
+    assert!(!lease.is_live(), "still stopped: the next call is refused");
     assert_eq!(
         super::health_sink_tests::reports_for("n5-integrity"),
-        vec![
-            ("hook", HealthState::Stopped, HealthCause::Integrity),
-            ("hook", HealthState::Reopened, HealthCause::Operator),
-        ],
-        "the stop and the reopen are one row each"
-    );
-    assert_eq!(
-        table.reopen(KindCode::Hook, "n5-integrity"),
-        Reopen::NotStopped,
-        "only a stopped instance is reopened"
+        vec![("hook", HealthState::Stopped, HealthCause::Integrity)],
+        "the stop is one row; a refused reopen writes none"
     );
     assert_eq!(table.reopen(KindCode::Hook, "n5-nobody"), Reopen::Unknown);
 }
