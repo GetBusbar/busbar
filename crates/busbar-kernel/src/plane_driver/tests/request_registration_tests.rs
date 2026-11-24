@@ -1188,6 +1188,140 @@ fn an_unrelated_same_name_entry_keeps_its_primary_grant_boundary() {
     );
 }
 
+/// RULING NO-DEFAULT-ROUTE-403-OR-404 (2026-11-24): a seat whose provider catalog holds several
+/// walks (`p`, `q`, `m`), so none is its sole default, and whose registration walk `seat`
+/// registers `members` (none: the seat has no configured default).
+fn default_routes(members: &[&str]) -> RequestRoutes {
+    let definitions: Vec<_> = members
+        .iter()
+        .map(|member| definition(member, false))
+        .collect();
+    let registration = Arc::new(SeatMemberSet::of("seat", &table(&definitions)).unwrap());
+    RequestRoutes::new(
+        "seat",
+        Some(Arc::from("pool")),
+        Some(catalog_plan()),
+        Some(registration),
+    )
+    .unwrap()
+}
+
+fn unnamed(routes: &RequestRoutes, unit: u64, key: Arc<VirtualKey>) -> Option<AdmissionError> {
+    let (ctx, _lease) = context_with_key(unit, key);
+    let walk = RequestWalk::new(&ctx).unwrap();
+    allocation(ctx).forward(routes, &walk, None).err()
+}
+
+fn named(
+    routes: &RequestRoutes,
+    unit: u64,
+    key: Arc<VirtualKey>,
+    selector: &str,
+) -> Option<AdmissionError> {
+    let (ctx, _lease) = context_with_key(unit, key);
+    let walk = RequestWalk::new(&ctx).unwrap();
+    allocation(ctx).forward(routes, &walk, Some(selector)).err()
+}
+
+/// The ruling: a verified caller that names nothing on a seat with no configured default has
+/// asked for nothing that exists. The empty registration walk is no default, so the walk is
+/// refused Route (404 `no_destination`, `port_admission::forward_refused`), never Scope (403
+/// "your key does not have permission"), whatever the caller's grants (residual accepted: a
+/// verified key holder can tell "no default configured" from "default not granted").
+#[test]
+fn an_unnamed_request_on_a_seat_with_no_default_is_no_destination() {
+    let routes = default_routes(&[]);
+    assert_eq!(
+        unnamed(&routes, 71, every_scope_key("every")),
+        Some(AdmissionError::Route),
+        "a key granted everything: no default is no destination"
+    );
+    assert_eq!(
+        unnamed(&routes, 72, pool_scoped("scoped", &["p"])),
+        Some(AdmissionError::Route),
+        "a scoped key: no default is no destination"
+    );
+    let bare = RequestRoutes::new(
+        "seat",
+        Some(Arc::from("pool")),
+        None,
+        Some(Arc::new(SeatMemberSet::of("seat", &table(&[])).unwrap())),
+    )
+    .unwrap();
+    assert_eq!(
+        unnamed(&bare, 73, every_scope_key("every")),
+        Some(AdmissionError::Route),
+        "a seat with no catalog and an empty registration walk has no default either"
+    );
+    let crate::plane_driver::port_session::SessionError::AdmissionRefused(refusal) =
+        crate::plane_driver::port_admission::forward_refused(AdmissionError::Route)
+    else {
+        panic!("Route is answered to the caller");
+    };
+    assert_eq!(refusal.status, 404);
+}
+
+/// Binding (1): the no-destination answer is reachable only after the caller is verified. A unit
+/// whose record holds no verified principal cannot open the allocation a walk resolves through,
+/// so no route answer (404 or 403) is ever reached for it: the auth refusal comes first.
+#[test]
+fn an_unverified_caller_never_reaches_the_no_default_answer() {
+    let (ctx, _lease) = context_with_principal(74, None);
+    let opened = RequestAllocation::new(
+        ctx,
+        Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
+        100,
+    );
+    assert_eq!(
+        opened.err(),
+        Some(AdmissionError::Principal),
+        "an unverified unit opens no allocation, so no walk is resolved for it"
+    );
+}
+
+/// Binding (2): a NAMED destination answers exactly as before the ruling, on the same seat with
+/// no default: a name no route serves is Route (404), a held name the key is not granted is Scope
+/// (403), and the empty registration walk named by its own name is Scope (403), as today. Only
+/// the unnamed request moved.
+#[test]
+fn named_destinations_on_a_seat_with_no_default_answer_as_before() {
+    let routes = default_routes(&[]);
+    for (unit, selector, answer) in [
+        (75, "nowhere", AdmissionError::Route),
+        (76, "q", AdmissionError::Scope),
+        (77, "seat", AdmissionError::Scope),
+    ] {
+        assert_eq!(
+            named(&routes, unit, pool_scoped("scoped", &["p"]), selector),
+            Some(answer),
+            "named {selector}"
+        );
+    }
+    assert_eq!(
+        named(&routes, 78, pool_scoped("scoped", &["p"]), "p"),
+        None,
+        "the granted walk still resolves"
+    );
+}
+
+/// Binding (3): a default that exists (the registration walk registers a member) but is not
+/// granted to the caller stays Scope (403); the same default granted resolves.
+#[test]
+fn an_existing_default_not_granted_stays_scope() {
+    let routes = default_routes(&["m1"]);
+    assert_eq!(
+        unnamed(&routes, 79, pool_scoped("scoped", &["p"])),
+        Some(AdmissionError::Scope),
+        "an existing default the key is not granted"
+    );
+    assert_eq!(
+        unnamed(&routes, 80, pool_scoped("holder", &["seat"])),
+        None,
+        "the existing default, granted, resolves"
+    );
+    assert_eq!(unnamed(&routes, 81, every_scope_key("every")), None);
+}
+
 /// ONE-PATH Route: one walk over registered members (ARCH-PLAN E10).
 #[path = "one_walk.rs"]
 mod one_walk;
