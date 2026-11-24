@@ -7,8 +7,10 @@
 //! are the seam a plugin builds against. `HOST-SIDE` modules (`auth`, `auth_calls`, `conn`,
 //! `host_records`, `observation`, `services`) are core's own: a plugin-facing module never names
 //! one, so their types may change without touching the seam. `HOST-SIDE RE-EXPORTS` modules
-//! (`digest`, `extensions`, `measurement`, `observe`, `rendering`, `route`) are core's names for
-//! definitions in `abi/` and hold none of their own. The source rule `seam_surface` holds this.
+//! (`extensions`, `measurement`, `observe`, `rendering`) are core's names for definitions in
+//! `abi/` and hold none of their own. `HOST-SIDE HOME` modules (`digest`, `route`) are core's
+//! names whose definitions have moved out of `abi/` into them; `abi/` re-exports them at the old
+//! path until it is deleted. The source rule `seam_surface` holds this.
 
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
@@ -17,7 +19,7 @@
 #[allow(missing_docs)]
 /// HOST-SIDE: core's own, not part of the plugin interface; a plugin-facing module never names it.
 pub mod auth;
-/// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
+/// HOST-SIDE HOME: core's own, moved out of `abi/`; not part of the plugin interface.
 pub mod digest;
 /// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
 pub mod extensions;
@@ -29,7 +31,7 @@ pub mod observation;
 pub mod observe;
 /// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
 pub mod rendering;
-/// HOST-SIDE RE-EXPORTS: core's names for definitions in `abi/`; holds no definition of its own.
+/// HOST-SIDE HOME: core's own, moved out of `abi/`; not part of the plugin interface.
 pub mod route;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod versions;
@@ -54,6 +56,12 @@ pub mod abi_scan;
 #[cfg(any(test, feature = "test-support"))]
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod canary_scan;
+
+/// The metrics fixtures shared by core and exporter conformance witnesses. Test-only: it rides
+/// `test-support`.
+#[cfg(any(test, feature = "test-support"))]
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
+pub mod test_support;
 
 #[cfg(test)]
 #[path = "tests/allocation_observer.rs"]

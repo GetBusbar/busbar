@@ -4,30 +4,6 @@
 //! THE HOST SERVICES (`BUSBAR-1.6.0.md` THE DESIGN, host services): the answer codes, spans and handles
 //! of the host services a plugin calls beyond the connector, each named by its dotted service name.
 
-use crate::abi::mechanism::call::Span;
-
-/// One named range of a result's bytes: a key and a value, each a [`Span`] into the bytes
-/// written, or absent (`offset` = [`SPAN_ABSENT`](crate::abi::mechanism::check::SPAN_ABSENT), `len` = `0`).
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ItemSpan {
-    /// The key.
-    pub key: Span,
-    /// The value.
-    pub value: Span,
-}
-
-impl ItemSpan {
-    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
-    pub const ZERO: Self = Self {
-        key: Span::ZERO,
-        value: Span::ZERO,
-    };
-}
-
-/// The most spans one result may carry.
-pub const MAX_SPANS: u64 = 1024;
-
 /// The number of each host service.
 pub mod op {
     /// `trust.decide`.
@@ -55,61 +31,8 @@ pub const CLAIM_TAKEN: u64 = 2;
 /// judged, so a misconfigured caller is REFUSED, never UNSERVED.
 pub const REFUSED_UNSERVED: u64 = u64::MAX;
 
-/// [`DestJudgeIn::flags`]: resolve a name and judge every address it answers, and write the
-pub const DEST_RESOLVE: u32 = 1;
-/// [`DestJudgeIn::flags`]: refuse every private address (and loopback name) under this judgement,
-pub const DEST_REFUSE_PRIVATE: u32 = 2;
-/// [`DestJudgeIn::flags`], with [`DEST_RESOLVE`]: on a refusal an address or the resolution
-pub const DEST_EXPLAIN: u32 = 4;
-/// [`DestJudgeIn::flags`] (appended in 1.6.0): judge only THE PLAINTEXT RULE for `dest`, the
-/// destination a plugin is about to reach WITHOUT TLS (a database URL with
-/// TLS disabled, a cache URL, a directory URL without StartTLS): [`DEST_ALLOWED`] only
-/// when an exact `advanced.tls.destinations` entry admits plaintext to that host or IP (no loopback
-/// address or name is exempt), else [`DEST_PLAINTEXT`]. The class and the other flags are not read; the
-/// destination itself is judged again at the dial. A plugin refuses its setting on
-/// [`DEST_PLAINTEXT`] (a dial that went ahead would be refused, BUSBAR-5051 verdict `plaintext`).
-/// A host from before this flag answers FAULT (an unknown flag bit), so a plugin that needs the
-/// answer pins a core that has it.
-pub const DEST_PLAINTEXT_INTENT: u32 = 8;
-
-/// `dest.judge` verdict: admissible.
-pub const DEST_ALLOWED: u64 = 0;
-/// `dest.judge` verdict: not an admitted scheme.
-pub const DEST_SCHEME: u64 = 1;
-/// `dest.judge` verdict: no usable host.
-pub const DEST_NO_HOST: u64 = 2;
-/// `dest.judge` verdict: a cloud metadata host, by name, address or list.
-pub const DEST_METADATA: u64 = 3;
-/// `dest.judge` verdict: an alternate spelling of an address.
-pub const DEST_OBFUSCATED: u64 = 4;
-/// `dest.judge` verdict: an internal host the class does not admit.
-pub const DEST_INTERNAL: u64 = 5;
-/// `dest.judge` verdict: plaintext the class does not admit.
-pub const DEST_PLAINTEXT: u64 = 6;
-/// `dest.judge` verdict: the name did not resolve.
-pub const DEST_UNRESOLVABLE: u64 = 7;
-/// `dest.judge` verdict: the name resolved to nothing.
-pub const DEST_NO_ADDRESSES: u64 = 8;
-
 /// The length of a work handle's reference, in hex digits: 128 bits.
 pub const WORK_REFERENCE_LEN: usize = 32;
-
-/// The most bytes a work handle's record carries (the body lives in the plugin's own records; the
-pub const MAX_WORK_RECORD: usize = 256;
-
-/// `work.find`'s state byte: the handle is live.
-pub const WORK_LIVE: u8 = 1;
-/// `work.find`'s state byte: the handle is settled.
-pub const WORK_SETTLED: u8 = 2;
-
-/// No retained work in the calling instance's namespace; never settlement proof.
-pub const WORK_STATUS_ABSENT: u64 = 0;
-/// The owned work is live.
-pub const WORK_STATUS_LIVE: u64 = 1;
-/// The owned work has a confirmed durable settlement.
-pub const WORK_STATUS_SETTLED: u64 = 2;
-/// A settlement write is in flight and not yet confirmed.
-pub const WORK_STATUS_SETTLING: u64 = 3;
 
 /// `trust.sight` verdict: never seen before.
 pub const TRUST_NEW: u64 = 1;
@@ -135,52 +58,9 @@ pub const DISTRUST_CHANGED: u64 = 5;
 /// The item was never sighted at this counterparty: an unknown item (a 404's case).
 pub const DISTRUST_UNKNOWN_ITEM: u64 = 6;
 
-/// `trust.verify` verdict: a signature verified against the root key.
-pub const SIGNED_VERIFIED: u64 = 0;
-/// `trust.verify` verdict: the document carries no signature.
-pub const SIGNED_NONE: u64 = 1;
-/// `trust.verify` verdict: more signatures than one document needs.
-pub const SIGNED_TOO_MANY: u64 = 2;
-/// `trust.verify` verdict: a protected header that is not an encoded object.
-pub const SIGNED_MALFORMED_HEADER: u64 = 3;
-/// `trust.verify` verdict: a header algorithm other than the root key's; the bytes name it.
-pub const SIGNED_ALGORITHM: u64 = 4;
-/// `trust.verify` verdict: a critical header member this verifier does not implement, named.
-pub const SIGNED_CRITICAL: u64 = 5;
-/// `trust.verify` verdict: a signature that is not one encoded signature of the key's size.
-pub const SIGNED_MALFORMED_SIGNATURE: u64 = 6;
-/// `trust.verify` verdict: well-formed, and no signature is the root key's.
-pub const SIGNED_NOT_BY_ROOT: u64 = 7;
-/// `trust.verify` verdict: the declared root key is not a key this verifier reads.
-pub const SIGNED_MALFORMED_ROOT: u64 = 8;
-
 /// Failed snapshot reads with this value mean the recorder is not installed yet.
 /// Other Failed outcomes retain their failure meaning.
 pub const SNAPSHOT_NOT_READY_VALUE: u64 = 1;
-
-/// [`SnapshotReadIn::scope`]: the host recorder's WHOLE snapshot, in its order (kind, then name),
-pub const SNAPSHOT_SCOPE_WHOLE: u32 = 0;
-/// [`SnapshotReadIn::scope`]: the families the configured hooks REPORT (each hook's own metrics,
-pub const SNAPSHOT_SCOPE_HOOKS: u32 = 1;
-
-/// [`DiskWritten::faults`]: dropping the oldest archive failed (the archive series may exceed the
-pub const DISK_RETENTION_FAILED: u8 = 1;
-/// [`DiskWritten::faults`]: shifting an archive up one slot failed (it was left in place).
-pub const DISK_SHIFT_FAILED: u8 = 2;
-/// [`DiskWritten::faults`]: renaming the live file to its first archive failed (the append went to
-pub const DISK_RENAME_FAILED: u8 = 4;
-/// A FAILED `disk.append`'s `ServiceOut::value`: the file could not be opened for the append.
-pub const DISK_OPEN_FAILED: u64 = 1;
-/// A FAILED `disk.append`'s `ServiceOut::value`: the file opened, and writing the bytes failed.
-pub const DISK_APPEND_FAILED: u64 = 2;
-
-/// [`HeadView::scheme`]: not declared. Refused off the peer point; never read as plain.
-pub const SCHEME_UNDECLARED: u8 = 0;
-
-/// [`UnitRefuseIn::cause`]: an auth call answered stop.
-pub const REFUSE_STOPPED: u32 = 4;
-/// [`UnitRefuseIn::cause`]: `unit.hand_in` answered stop.
-pub const REFUSE_CHECK_FAILED: u32 = 5;
 
 /// A REFUSED `ticket.mint`'s code: no ticket is minted, for a reason the reason text gives.
 pub const TICKET_REFUSED_OTHER: u32 = 0;
@@ -216,14 +96,3 @@ impl TicketRefused {
         }
     }
 }
-
-/// Publish or replace host-held outbound credential custody.
-pub const OUTBOUND_PUBLISH: u32 = 1;
-/// Bind an existing custody revision to the serving unit.
-pub const OUTBOUND_BIND: u32 = 2;
-/// Revoke custody, including a revision-zero tombstone for an absent connection.
-pub const OUTBOUND_REVOKE: u32 = 3;
-/// Prepare a sealed request body for one governed dispatch by the serving unit.
-pub const OUTBOUND_PREPARE: u32 = 4;
-/// Publish a reusable sealed request body in host-held connection custody.
-pub const OUTBOUND_PUBLISH_BODY: u32 = 5;

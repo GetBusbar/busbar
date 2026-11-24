@@ -90,7 +90,7 @@ async fn open_binds_the_principal_governance_captured_and_find_answers_live_with
     assert!(row.live);
     assert_eq!(row.recovery, Some(binding_of("alice", 0).unwrap()));
     assert_eq!(
-        busbar_contract::abi::sdk::recovery::poll_target(&row.record),
+        busbar_contract::host_records::poll_target(&row.record),
         Ok(Some("/jobs/1?cursor=2"))
     );
     let (state, target) = f

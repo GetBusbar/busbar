@@ -23,27 +23,12 @@ pub const ABI_VERSION: u32 = super::versions::TRANSPORT.raw();
 /// THE OFFERED-POINTS RECORD: the key under which a transport's Statement `extensions` states
 pub const EXT_OFFERED_POINTS: &str = "offered-points";
 
-/// Status class: success.
-pub const STATUS_SUCCESS: u8 = 1;
-/// Status class: the caller's fault.
-pub const STATUS_CALLER_FAULT: u8 = 2;
-/// Status class: the far end's fault.
-pub const STATUS_FAR_END_FAULT: u8 = 3;
-/// Status class: other.
-pub const STATUS_OTHER: u8 = 4;
-
-/// Fault reading: none stated — no reading, the status table decides. On a frame piece that table
-pub const FAULT_NONE: u8 = 0;
-/// Fault reading: the caller's own fault. The destination is healthy and nothing is recorded.
-pub const FAULT_CALLER: u8 = 1;
-/// Fault reading: a transient fault of the destination. Its cell counts it toward a trip, and the
-pub const FAULT_TRANSIENT: u8 = 2;
-/// Fault reading: the destination itself is down for every caller (its credential or its account
-pub const FAULT_HARD: u8 = 3;
-/// Fault reading: the destination is HEALTHY. It answered; the breaker records a SUCCESS against
-pub const FAULT_HEALTHY: u8 = 4;
-/// The destination throttled the request: transient health, rate-limit retry policy.
-pub const FAULT_RATE_LIMIT: u8 = 5;
+/// The status classes and fault readings' old path: their definitions live in
+/// [`crate::transport::codes`]. This re-export goes when `abi/` does.
+pub use crate::transport::codes::{
+    FAULT_CALLER, FAULT_HARD, FAULT_HEALTHY, FAULT_NONE, FAULT_RATE_LIMIT, FAULT_TRANSIENT,
+    STATUS_CALLER_FAULT, STATUS_FAR_END_FAULT, STATUS_OTHER, STATUS_SUCCESS,
+};
 
 /// Bounded status namespace declarations, including opening numbering.
 pub mod status;

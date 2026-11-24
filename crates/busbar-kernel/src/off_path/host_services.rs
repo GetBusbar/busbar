@@ -103,7 +103,7 @@ pub(crate) fn recovery_batch<W>(
         let Some(binding) = work.recovery else {
             continue;
         };
-        let Some(target) = busbar_contract::abi::sdk::recovery::poll_target(&work.record)
+        let Some(target) = busbar_contract::host_records::poll_target(&work.record)
             .ok()
             .flatten()
         else {

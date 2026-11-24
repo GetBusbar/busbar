@@ -10,10 +10,12 @@
 
 # W3-D-CONTRACT: the old ABI, its settings, services and lifecycle codecs, and their old-ABI users.
 crates/busbar-contract/src/abi/                                                            # W3-D-CONTRACT
+crates/busbar-contract/src/observation.rs                                                  # W3-D-CONTRACT
 crates/busbar-contract/src/plane_calls.rs                                                  # W3-D-CONTRACT
 crates/busbar-contract/src/plugin_settings.rs                                              # W3-D-CONTRACT
 crates/busbar-contract/src/plugin_settings/owned.rs                                        # W3-D-CONTRACT
 crates/busbar-contract/src/services.rs                                                     # W3-D-CONTRACT
+crates/busbar-contract/src/transport/listener_bindings.rs                                  # W3-D-CONTRACT
 crates/busbar-contract/tests/architecture_surface.rs                                       # W3-D-CONTRACT
 crates/busbar-core-admin/src/keys.rs                                                       # W3-D-CONTRACT
 crates/busbar-core-admin/src/v1/json/contract_metadata.rs                                  # W3-D-CONTRACT

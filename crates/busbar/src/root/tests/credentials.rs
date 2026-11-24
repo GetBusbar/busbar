@@ -4,7 +4,7 @@
 use busbar_contract::json;
 use std::sync::Arc;
 
-use busbar_contract::abi::host::service::{SECRET_LIVE, SECRET_NOT_LIVE};
+use busbar_contract::services::codes::service::{SECRET_LIVE, SECRET_NOT_LIVE};
 use busbar_contract::services::{CredentialRead, Ran, Stored};
 use busbar_kernel::governance::{GovState, NewKeySpec};
 use busbar_kernel::host_services::{KernelServices, NOT_READABLE, NO_CREDENTIAL_SOURCE};
