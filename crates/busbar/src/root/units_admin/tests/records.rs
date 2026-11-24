@@ -445,19 +445,19 @@ fn card(output: f64) -> busbar_kernel_ledger::cost::RateCard {
             "lane",
             [
                 (
-                    busbar_contract::records::UNIT_INPUT,
+                    busbar_contract::test_units::UNIT_INPUT,
                     representable_nano_rate(0.0),
                 ),
                 (
-                    busbar_contract::records::UNIT_OUTPUT,
+                    busbar_contract::test_units::UNIT_OUTPUT,
                     representable_nano_rate(output),
                 ),
                 (
-                    busbar_contract::records::UNIT_CACHE_READ,
+                    busbar_contract::test_units::UNIT_CACHE_READ,
                     representable_nano_rate(0.0),
                 ),
                 (
-                    busbar_contract::records::UNIT_CACHE_WRITE,
+                    busbar_contract::test_units::UNIT_CACHE_WRITE,
                     representable_nano_rate(0.0),
                 ),
             ],
@@ -489,7 +489,7 @@ fn records_price_through_amendments_and_voids() {
     inputs.usage.rate_card_version = Some(original.0);
     inputs.usage.fee_count = 0;
     inputs.usage.lines = vec![busbar_kernel_audit::UsageLine {
-        class: busbar_contract::MeterClassId::new(busbar_contract::records::UNIT_OUTPUT),
+        class: busbar_contract::MeterClassId::new(busbar_contract::test_units::UNIT_OUTPUT),
         quantity: 1_000u64.into(),
         source: busbar_contract::caps::QuantitySource::Count,
         estimated: false,

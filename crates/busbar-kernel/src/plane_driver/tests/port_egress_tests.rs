@@ -1222,10 +1222,10 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
     let plane_card: std::collections::BTreeMap<String, crate::config::RateEntryCfg> = [(
         "priced".to_string(),
         crate::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 2000000),
-            (busbar_contract::records::UNIT_OUTPUT, 8000000),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 2000000),
+            (busbar_contract::test_units::UNIT_INPUT, 2000000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 8000000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 2000000),
         ]),
     )]
     .into();

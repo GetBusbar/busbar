@@ -33,10 +33,10 @@ pub(super) fn token_entry(
     cache_write: u64,
 ) -> busbar_kernel::config::RateEntryCfg {
     busbar_kernel::config::RateEntryCfg::of([
-        (busbar_contract::records::UNIT_INPUT, input),
-        (busbar_contract::records::UNIT_OUTPUT, output),
-        (busbar_contract::records::UNIT_CACHE_READ, cache_read),
-        (busbar_contract::records::UNIT_CACHE_WRITE, cache_write),
+        (busbar_contract::test_units::UNIT_INPUT, input),
+        (busbar_contract::test_units::UNIT_OUTPUT, output),
+        (busbar_contract::test_units::UNIT_CACHE_READ, cache_read),
+        (busbar_contract::test_units::UNIT_CACHE_WRITE, cache_write),
     ])
 }
 

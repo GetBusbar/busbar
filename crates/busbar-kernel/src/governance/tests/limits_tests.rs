@@ -58,10 +58,10 @@ fn model_with_card(groups: &[(&str, GroupCfg)], fee: i64, card: &[(&str, u64, u6
             (
                 m.to_string(),
                 crate::config::RateEntryCfg::of([
-                    (busbar_contract::records::UNIT_INPUT, *i),
-                    (busbar_contract::records::UNIT_OUTPUT, *o),
-                    (busbar_contract::records::UNIT_CACHE_READ, 0),
-                    (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+                    (busbar_contract::test_units::UNIT_INPUT, *i),
+                    (busbar_contract::test_units::UNIT_OUTPUT, *o),
+                    (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                    (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
                 ]),
             )
         })
@@ -241,10 +241,10 @@ fn toks_tiers(
 ) -> std::collections::BTreeMap<String, u64> {
     let mut m = std::collections::BTreeMap::new();
     for (k, v) in [
-        (busbar_contract::records::UNIT_INPUT, input),
-        (busbar_contract::records::UNIT_OUTPUT, output),
-        (busbar_contract::records::UNIT_CACHE_READ, cache_read),
-        (busbar_contract::records::UNIT_CACHE_WRITE, cache_write),
+        (busbar_contract::test_units::UNIT_INPUT, input),
+        (busbar_contract::test_units::UNIT_OUTPUT, output),
+        (busbar_contract::test_units::UNIT_CACHE_READ, cache_read),
+        (busbar_contract::test_units::UNIT_CACHE_WRITE, cache_write),
     ] {
         if v != 0 {
             m.insert(k.to_string(), v);
@@ -1232,7 +1232,7 @@ async fn metered(g: &GovState, key_id: &str, model: &str, n: u64, now: u64) {
 
 #[tokio::test]
 async fn an_adjust_moves_the_key_group_and_metrics_reads_of_the_budget_book() {
-    use busbar_contract::records::UNIT_INPUT;
+    use busbar_contract::test_units::UNIT_INPUT;
     let g = gov().await;
     let day = limit(LimitMetric::Budget, 100_000, Some(LimitWindow::Day));
     let cm = model_with_card(
@@ -1292,7 +1292,7 @@ async fn an_adjust_moves_the_key_group_and_metrics_reads_of_the_budget_book() {
 
 #[tokio::test]
 async fn an_adjust_larger_than_its_segment_is_refused_and_moves_nothing() {
-    use busbar_contract::records::UNIT_INPUT;
+    use busbar_contract::test_units::UNIT_INPUT;
     let g = gov().await;
     let day = limit(LimitMetric::Budget, 100_000, Some(LimitWindow::Day));
     let cm = model_with_card(
@@ -1391,7 +1391,7 @@ async fn an_adjust_larger_than_its_segment_is_refused_and_moves_nothing() {
 }
 
 async fn admit_after_adjust(id: &'static str, recorded: u64, corrected: u64) -> (bool, i64) {
-    use busbar_contract::records::UNIT_INPUT;
+    use busbar_contract::test_units::UNIT_INPUT;
     let g = gov().await;
     let day = limit(LimitMetric::Budget, 300, Some(LimitWindow::Day));
     let group = id.trim_start_matches("vk_");
@@ -1483,7 +1483,7 @@ async fn q64_two_pools(
 }
 
 async fn q64_adjust(g: &GovState, cm: &CostModel, id: &str, now: u64, pool: Option<&str>) {
-    use busbar_contract::records::UNIT_INPUT;
+    use busbar_contract::test_units::UNIT_INPUT;
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -200_000i64)]);
     let adjustment = super::Adjustment {
         key_id: id,
@@ -1519,7 +1519,7 @@ async fn q64_read(
         let gauge = g.bucket_model_tokens_async(&id, "day", now).await.unwrap();
         (
             spend,
-            gauge[0].1[busbar_contract::records::UNIT_INPUT].whole_for_test(),
+            gauge[0].1[busbar_contract::test_units::UNIT_INPUT].whole_for_test(),
         )
     };
     [
@@ -1621,8 +1621,8 @@ async fn minute_row(store: &CoreStore, bucket: &str, at: u64) -> (u64, u64, u64,
     (
         row.requests,
         row.billable_requests,
-        unit(busbar_contract::records::UNIT_INPUT),
-        unit(busbar_contract::records::UNIT_OUTPUT),
+        unit(busbar_contract::test_units::UNIT_INPUT),
+        unit(busbar_contract::test_units::UNIT_OUTPUT),
     )
 }
 

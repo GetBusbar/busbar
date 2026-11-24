@@ -216,19 +216,19 @@ fn price_legacy<'a>(
 fn a_card_edit_mid_window_prices_an_open_class_in_both_eras_and_refuses_neither() {
     let zero = busbar_contract::billing::ClassRates::from_pairs([
         (
-            busbar_contract::records::UNIT_INPUT,
+            busbar_contract::test_units::UNIT_INPUT,
             busbar_kernel_ledger::cost::representable_nano_rate(0.0),
         ),
         (
-            busbar_contract::records::UNIT_OUTPUT,
+            busbar_contract::test_units::UNIT_OUTPUT,
             busbar_kernel_ledger::cost::representable_nano_rate(0.0),
         ),
         (
-            busbar_contract::records::UNIT_CACHE_READ,
+            busbar_contract::test_units::UNIT_CACHE_READ,
             busbar_kernel_ledger::cost::representable_nano_rate(0.0),
         ),
         (
-            busbar_contract::records::UNIT_CACHE_WRITE,
+            busbar_contract::test_units::UNIT_CACHE_WRITE,
             busbar_kernel_ledger::cost::representable_nano_rate(0.0),
         ),
     ]);
@@ -785,19 +785,19 @@ const REBOOT_CHANGED: u64 = 50_000;
 fn tiers(input: f64) -> busbar_contract::billing::ClassRates {
     busbar_contract::billing::ClassRates::from_pairs([
         (
-            busbar_contract::records::UNIT_INPUT,
+            busbar_contract::test_units::UNIT_INPUT,
             busbar_kernel_ledger::cost::representable_nano_rate(input),
         ),
         (
-            busbar_contract::records::UNIT_OUTPUT,
+            busbar_contract::test_units::UNIT_OUTPUT,
             busbar_kernel_ledger::cost::representable_nano_rate(0.0),
         ),
         (
-            busbar_contract::records::UNIT_CACHE_READ,
+            busbar_contract::test_units::UNIT_CACHE_READ,
             busbar_kernel_ledger::cost::representable_nano_rate(0.0),
         ),
         (
-            busbar_contract::records::UNIT_CACHE_WRITE,
+            busbar_contract::test_units::UNIT_CACHE_WRITE,
             busbar_kernel_ledger::cost::representable_nano_rate(0.0),
         ),
     ])
@@ -930,10 +930,10 @@ fn usage_row_micros(holder: &RootHistory, priced_from_ms: u64, input: u64) -> i6
         Some(&std::collections::BTreeMap::from([(
             FLAT_LANE.to_string(),
             busbar_kernel::config::RateEntryCfg::of([
-                (busbar_contract::records::UNIT_INPUT, 1000),
-                (busbar_contract::records::UNIT_OUTPUT, 0),
-                (busbar_contract::records::UNIT_CACHE_READ, 0),
-                (busbar_contract::records::UNIT_CACHE_WRITE, 1000),
+                (busbar_contract::test_units::UNIT_INPUT, 1000),
+                (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
             ]),
         )])),
         0,
@@ -950,7 +950,7 @@ fn usage_row_micros(holder: &RootHistory, priced_from_ms: u64, input: u64) -> i6
             requests: 0,
             spend_micros: 0,
             classes: std::collections::BTreeMap::from([(
-                busbar_contract::records::UNIT_INPUT.to_string(),
+                busbar_contract::test_units::UNIT_INPUT.to_string(),
                 invoice::ClassUsage {
                     count: input.into(),
                     cost: 0,
@@ -1304,7 +1304,7 @@ fn applying_rates_registers_the_classes_a_unit_may_report() {
         },
         0,
     );
-    for class in busbar_contract::records::RESERVED_UNITS {
+    for class in busbar_contract::test_units::RESERVED_UNITS {
         assert!(
             busbar_kernel::Registration::resolve(class).is_some(),
             "{class}"
@@ -1748,7 +1748,7 @@ fn every_unit_a_lane_prices_and_every_cell_over_the_lanes_is_registered() {
 /// are retired, so every cell takes this path).
 #[test]
 fn a_correction_of_a_units_lane_lands_where_the_lane_prices_it() {
-    use busbar_contract::records::{UNIT_INPUT, UNIT_OUTPUT};
+    use busbar_contract::test_units::{UNIT_INPUT, UNIT_OUTPUT};
     use busbar_kernel::config::card::CardFields;
     const WIDGETS: &str = "widgets";
     let lane = busbar_kernel::config::RateEntryCfg::of([

@@ -9,7 +9,7 @@ fn prune_dead_models_drops_only_zero_token_fully_flushed_entries() {
     let tok = |n: u64| -> std::collections::BTreeMap<String, u64> {
         let mut m = std::collections::BTreeMap::new();
         if n != 0 {
-            m.insert(busbar_contract::records::UNIT_INPUT.to_string(), n);
+            m.insert(busbar_contract::test_units::UNIT_INPUT.to_string(), n);
         }
         m
     };
@@ -241,7 +241,7 @@ fn model_cell_new_refuses_only_an_unnamed_lane_with_no_count() {
     let none = std::collections::BTreeMap::new;
     let one = || {
         std::collections::BTreeMap::from([(
-            busbar_contract::records::UNIT_INPUT.to_string(),
+            busbar_contract::test_units::UNIT_INPUT.to_string(),
             Count::ONE,
         )])
     };
@@ -270,7 +270,7 @@ fn model_cell_new_refuses_only_an_unnamed_lane_with_no_count() {
 fn an_all_zero_accrual_interns_no_row() {
     let mut cell = BudgetCell::fresh(0);
     let zero = std::collections::BTreeMap::from([(
-        busbar_contract::records::UNIT_INPUT.to_string(),
+        busbar_contract::test_units::UNIT_INPUT.to_string(),
         Count::ZERO,
     )]);
     cell.accrue_raw("", RawRateEra::legacy(0), &zero).unwrap();

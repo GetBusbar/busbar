@@ -19,10 +19,10 @@ fn cost() -> Arc<busbar_kernel::cost::CostModel> {
     let rates = std::collections::BTreeMap::from([(
         LANE.to_string(),
         busbar_kernel::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 1000),
-            (busbar_contract::records::UNIT_OUTPUT, 0),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
         ]),
     )]);
     Arc::new(busbar_kernel::cost::CostModel::resolve_parts(

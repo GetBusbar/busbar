@@ -163,7 +163,7 @@ async fn unflushed_metering_or_a_dirty_cell_at_the_deadline_exits_70() {
         );
         let now = busbar_kernel::store::now();
         let units: std::collections::BTreeMap<String, u64> =
-            [(busbar_contract::records::UNIT_INPUT.to_owned(), 3)]
+            [(busbar_contract::test_units::UNIT_INPUT.to_owned(), 3)]
                 .into_iter()
                 .collect();
         if budget_cell {

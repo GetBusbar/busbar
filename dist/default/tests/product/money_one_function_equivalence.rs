@@ -903,7 +903,7 @@ mod declared {
                     .pod_tail::<UsageClassRec>()
                     .expect("admission checked the usage-class record");
                 let class = std::str::from_utf8(text).expect("admission checked class text");
-                if !busbar_contract::records::RESERVED_UNITS.contains(&class) {
+                if !busbar_contract::test_units::RESERVED_UNITS.contains(&class) {
                     classes.insert(class.to_owned());
                 }
             }
