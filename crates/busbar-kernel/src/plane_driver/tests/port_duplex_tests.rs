@@ -2181,3 +2181,120 @@ async fn continuously_ready_caller_and_far_end_take_turns() {
         assert_eq!(matches!(event, Event::Client(_)), caller_turn);
     }
 }
+
+/// C9-T3 CARRIER-END-ONCE: every way a committed session ends lets its far end's carrier go at most once:
+/// exactly once where the engine ends it (the plane's UP_END, a FINISH, the caller gone, a plane call that
+/// failed, a breach, a budget cut, the limit, a drain, an output gate's refusal), never where the far end
+/// ended or failed by itself. Counted on the rig's wire (`Wire::closes`), one carrier per session.
+#[test]
+fn every_end_of_a_session_ends_its_carrier_once() {
+    let mut cases: Vec<(&str, Ran, usize)> = Vec::new();
+    cases.push((
+        "the plane's UP_END",
+        Session::new(
+            vec![Step::Caller(ClientEvent::Closed)],
+            vec![commit(), over()],
+        )
+        .run(),
+        1,
+    ));
+    cases.push((
+        "a FINISH without UP_END",
+        Session::new(
+            vec![Step::Caller(ClientEvent::Closed)],
+            vec![commit(), vec![It::End, It::Finish]],
+        )
+        .run(),
+        1,
+    ));
+    cases.push((
+        "the far end closed",
+        Session::new(
+            vec![answers(TEXT, b"bye"), Step::Far(Ok(None))],
+            vec![
+                commit(),
+                vec![It::Msg(TEXT, b"bye")],
+                vec![It::End, It::Finish],
+            ],
+        )
+        .run(),
+        0,
+    ));
+    cases.push((
+        "the far end failed",
+        Session::new(
+            vec![Step::Far(Err(SendFailed))],
+            vec![commit(), vec![It::End, It::Finish]],
+        )
+        .run(),
+        0,
+    ));
+    cases.push((
+        "the caller is gone",
+        Session::new(
+            vec![says(TEXT, b"a"), Step::Caller(ClientEvent::Gone)],
+            vec![commit(), vec![It::UpMsg(TEXT, b"a")], over()],
+        )
+        .run(),
+        1,
+    ));
+    let mut failing = Session::new(
+        vec![says(TEXT, b"a"), says(TEXT, b"b")],
+        vec![commit(), vec![It::UpMsg(TEXT, b"a")]],
+    );
+    failing.plane.fails_at = Some(2);
+    cases.push(("a plane call failed", failing.run(), 1));
+    cases.push((
+        "the plane's breach",
+        Session::new(
+            vec![says(TEXT, b"a")],
+            vec![commit(), vec![It::UpBody(b"not a message")]],
+        )
+        .run(),
+        1,
+    ));
+    let mut cut = Session::new(vec![], vec![commit()]);
+    cut.cut = true;
+    cases.push(("a budget cut", cut.run(), 1));
+    let limited = Session::new(vec![], vec![commit(), vec![It::Msg(TEXT, b"late")]]);
+    *limited.script.until.lock().unwrap() = Some(tokio::time::Instant::now());
+    cases.push(("the session's limit", limited.run(), 1));
+    let (notice, _answered) = DrainNotice::new();
+    cases.push((
+        "a drain",
+        Session::new(
+            vec![
+                Step::Caller(ClientEvent::Draining(notice)),
+                Step::Far(Ok(None)),
+            ],
+            vec![commit(), vec![It::End, It::Finish]],
+        )
+        .run(),
+        1,
+    ));
+    let mut gated = Session::new(
+        vec![says(TEXT, b"hi")],
+        vec![
+            commit(),
+            vec![
+                It::Msg(TEXT, b"transcript: bad words"),
+                It::Output(b"transcript bad words"),
+            ],
+        ],
+    );
+    gated.gate = Some(Gate::rejecting(b"bad"));
+    cases.push(("an output gate's refusal", gated.run(), 1));
+    for (case, ran, ends) in &cases {
+        assert_eq!(
+            closes(ran).len(),
+            *ends,
+            "{case}: the carrier is ended {ends} time(s), never twice: {:?}",
+            closes(ran)
+        );
+        assert_eq!(
+            ran.wire.closed.load(Ordering::SeqCst),
+            *ends,
+            "{case}: one count per close"
+        );
+    }
+}
