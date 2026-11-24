@@ -359,6 +359,26 @@ impl LoginGuard {
         None
     }
 
+    /// THE REDIRECT CALLBACK, PER SOURCE: `Some(retry_after_secs)` when `source` has spent its
+    /// per-source budget and this callback is refused before the single-use claim (a store call)
+    /// and any plugin call; else `None`.
+    #[must_use]
+    pub fn callback_throttled(
+        &self,
+        _method: &str,
+        _source: ClientSource,
+        _now: u64,
+    ) -> Option<u64> {
+        None
+    }
+
+    /// Whether one hosted-login audit row of `action` about `subject` is written: the login audit
+    /// gate's judgement.
+    #[must_use]
+    pub fn admit_audit(&self, _action: &str, _subject: &str, _now: u64) -> bool {
+        true
+    }
+
     /// Log, audit and count one throttled begin; its `Retry-After`.
     fn throttled_begin(
         &self,

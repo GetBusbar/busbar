@@ -19,9 +19,10 @@ use busbar_kernel::auth::login::{
     remember_login_form, LoginJudged, LoginStep, RedirectStart, SelfKeyIssue,
 };
 use busbar_kernel::auth::login_limits::key::StateKey;
+use busbar_kernel::auth::login_limits::source::SourceBucket;
 use busbar_kernel::auth::login_limits::{
-    claim_login_state, credential_attempt, CredentialAttempt, CredentialVerdict, DoorFuture,
-    StateClaim,
+    claim_login_state, credential_attempt, ClientSource, CredentialAttempt, CredentialVerdict,
+    DoorFuture, LoginGuard, StateClaim,
 };
 use busbar_kernel::state::{App, AppHandle};
 
@@ -53,9 +54,10 @@ async fn browser(handle: Arc<AppHandle>, req: Request<Body>) -> Response {
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
     let get = |k: &str| params.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-    // Who begins a sign-in (the redirect BEGIN is limited per source): the socket peer the listener
-    // recorded, under `client_address`. Resolved only for a begin.
-    let source = (get("code").is_none() && get("method").is_some()).then(|| {
+    // Who begins or completes a sign-in (the redirect BEGIN and CALLBACK are limited per source,
+    // and their audit rows are gated per source): the socket peer the listener recorded, under
+    // `client_address`. Resolved only for a begin or a callback.
+    let source = (get("code").is_some() || get("method").is_some()).then(|| {
         app.login_guard()
             .source_of(crate::issuer::peer_of(&req), req.headers())
     });
@@ -66,7 +68,7 @@ async fn browser(handle: Arc<AppHandle>, req: Request<Body>) -> Response {
     }
 
     if get("code").is_some() {
-        return callback(&app, &handle, cookie_raw, &raw_query, get("state")).await;
+        return callback(&app, &handle, cookie_raw, &raw_query, get("state"), source).await;
     }
     match get("method") {
         Some(method) => {
@@ -153,12 +155,16 @@ async fn begin(
                 // The kernel admitted the URL's origin; a URL core still may not send a browser to
                 // (`allowed_location`) is refused below, and audited here.
                 Ok(start) if allowed_location(&start.url).is_none() => {
-                    record_audit(&begin_refused(method, &LoginOutcome::SecurityCheckFailed));
+                    record_gated(
+                        app,
+                        source,
+                        &begin_refused(method, &LoginOutcome::SecurityCheckFailed),
+                    );
                     Begun::Redirect(start)
                 }
                 Ok(start) => Begun::Redirect(start),
                 Err(outcome) => {
-                    record_audit(&begin_refused(method, &outcome));
+                    record_gated(app, source, &begin_refused(method, &outcome));
                     Begun::Refused
                 }
             }
@@ -343,11 +349,12 @@ async fn callback(
     cookie_raw: Option<String>,
     callback_query: &str,
     state: Option<String>,
+    source: Option<ClientSource>,
 ) -> Response {
     let seal = CookieSeal::of(app);
     let redirect_uri = token_redirect_uri(app);
     let (cookie, principal) = match redirect_callback(
-        &AppDoor(app),
+        &AppDoor(app, source),
         &seal,
         cookie_raw,
         callback_query,
@@ -376,12 +383,15 @@ trait CallbackDoor: Sync {
         callback_query: &'a str,
         redirect_uri: &'a str,
     ) -> DoorFuture<'a, LoginJudged>;
-    /// Write one audit row.
+    /// `Some(retry_after_secs)` when the sender has spent its per-source budget: this callback is
+    /// refused before the claim (a store call) and any plugin call.
+    fn throttled(&self, method: &str) -> Option<u64>;
+    /// Write one audit row, through the login audit gate.
     fn audit(&self, row: &LoginAudit);
 }
 
-/// The serving generation.
-struct AppDoor<'a>(&'a App);
+/// The serving generation, and who sent the callback.
+struct AppDoor<'a>(&'a App, Option<ClientSource>);
 
 impl CallbackDoor for AppDoor<'_> {
     fn bound(&self, method: &str) -> bool {
@@ -419,15 +429,24 @@ impl CallbackDoor for AppDoor<'_> {
         })
     }
 
+    fn throttled(&self, method: &str) -> Option<u64> {
+        let source = self.1?;
+        self.0
+            .login_guard()
+            .callback_throttled(method, source, busbar_kernel::store::now())
+    }
+
     fn audit(&self, row: &LoginAudit) {
-        record_audit(row);
+        record_gated(self.0, self.1, row);
     }
 }
 
 /// A redirect login's callback, up to the verified principal. In this order: the cookie (MAC
-/// and age), the constant-time state check, the method still bound, the single-use claim, a
-/// sealed plugin STATE present; only then is the door's COMPLETE called. Every refusal after the
-/// cookie decodes clears it; each one from the state check on writes one audit row.
+/// and age), the sender's per-source budget, the constant-time state check, the method still
+/// bound, the single-use claim, a sealed plugin STATE present; only then is the door's COMPLETE
+/// called. Every refusal after the budget clears the cookie; each one from the state check on
+/// writes one audit row, through the login audit gate (so a replayed cookie writes a bounded
+/// number of rows, its repeats counted in the gate's summary).
 async fn redirect_callback(
     door: &dyn CallbackDoor,
     seal: &CookieSeal,
@@ -439,6 +458,12 @@ async fn redirect_callback(
     let Some(cookie) = cookie_raw.and_then(|raw| LoginCookie::decode(&raw, seal)) else {
         return Err(Box::new(session_expired()));
     };
+    // Every callback with a valid cookie spends the sender's per-source budget, a replayed or
+    // mismatched one included: a cookie replayed for its whole life reaches the claim store at
+    // most that many times a minute.
+    if let Some(retry_after_secs) = door.throttled(&cookie.method) {
+        return Err(Box::new(too_many_attempts(retry_after_secs)));
+    }
     let failed = |reason: FailReason| {
         door.audit(&LoginAudit::Failed {
             method: cookie.method.clone(),
@@ -569,6 +594,44 @@ fn begin_refused(method: &str, outcome: &LoginOutcome) -> LoginAudit {
             LoginOutcome::Outage { .. } => FailReason::Outage,
             _ => FailReason::Declined,
         },
+    }
+}
+
+/// Write `row` to the admin audit log when the login audit gate admits it.
+fn record_gated(app: &App, source: Option<ClientSource>, row: &LoginAudit) {
+    if gate_admits(app.login_guard(), source, row, busbar_kernel::store::now()) {
+        record_audit(row);
+    }
+}
+
+/// THE LOGIN AUDIT GATE, for a hosted-login row: the first row of its action about one subject
+/// in a minute is written, within the node's login audit budget; every other is counted, and the
+/// count is written as one `auth.login_throttled.suppressed` summary row. The subject of a failure
+/// is the method, the reason and the sender's source; of a success, the method and the signed-in
+/// subject.
+fn gate_admits(
+    guard: &LoginGuard,
+    source: Option<ClientSource>,
+    row: &LoginAudit,
+    now: u64,
+) -> bool {
+    let (action, subject) = match row {
+        LoginAudit::Succeeded { method, subject } => {
+            ("auth.login_succeeded", format!("login:{method}:{subject}"))
+        }
+        LoginAudit::Failed { method, reason } => (
+            "auth.login_failed",
+            format!("login:{method}:{}:{}", reason.as_str(), source_key(source)),
+        ),
+    };
+    guard.admit_audit(action, &subject, now)
+}
+
+/// How a sender is named in an audit gate subject: its per-source bucket, or `unattributed`.
+fn source_key(source: Option<ClientSource>) -> String {
+    match source {
+        Some(ClientSource::Known(ip)) => SourceBucket::base(ip).label(),
+        _ => SourceBucket::Shared.label(),
     }
 }
 
