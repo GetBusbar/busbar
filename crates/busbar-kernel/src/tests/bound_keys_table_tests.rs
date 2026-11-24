@@ -67,14 +67,12 @@ fn get(
     keys.get(module, id, &|| roles.iter().copied(), bindings)
 }
 
-/// The principals the table holds now, counted entry by entry.
+/// The principals the table holds now, counted entry by entry (and the table's own count agrees).
 fn entries(keys: &BoundKeys) -> usize {
-    keys.table
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .values()
-        .map(Vec::len)
-        .sum()
+    let table = keys.table.read().unwrap_or_else(PoisonError::into_inner);
+    let counted: usize = table.buckets.values().map(Vec::len).sum();
+    assert_eq!(table.entries, counted, "the table miscounts its principals");
+    counted
 }
 
 /// The key is the principal's own: its id, its marker, byte for byte what synthesis writes.
