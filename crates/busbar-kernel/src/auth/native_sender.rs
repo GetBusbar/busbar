@@ -155,6 +155,7 @@ pub(crate) async fn judge(
     if chain.is_open() {
         return Ok(Sender::Unconstrained(snapshot));
     }
+    busbar_contract::work_count::tally(busbar_contract::work_count::Work::HeaderWalk);
     let presented = crate::issuer::seam::constraint(snapshot.headers(), |name| {
         chain.reads_header(name)
             || cred_header.is_some_and(|header| header.eq_ignore_ascii_case(name))

@@ -369,6 +369,7 @@ impl ChargedRequestSnapshot {
     /// Reservations here never call metrics/recorders: policy may view beneath a publication guard.
     /// The outer admission boundary reports capacity failures after releasing that guard.
     pub fn with_auth_input<R>(&self, f: impl FnOnce(&AuthIn<'_>) -> R) -> Result<R, SnapshotError> {
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::HeaderWalk);
         let extent = self
             .header_count
             .checked_mul(std::mem::size_of::<Pair<'_>>())

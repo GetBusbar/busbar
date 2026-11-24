@@ -383,3 +383,6 @@ async fn the_verdict_facts_of_the_verifying_instance_are_judged_on_the_route() {
         "a verdict whose stated standing has ended is refused"
     );
 }
+
+#[path = "cred_once_tests.rs"]
+mod cred_once;

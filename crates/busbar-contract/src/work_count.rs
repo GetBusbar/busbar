@@ -56,6 +56,11 @@ pub enum Work {
     /// One task spawned for a request on the request path (XRAY principle 7: a request never hops
     /// tasks; 1.5.5 spawned one task per connection and none per request).
     TaskSpawn,
+    /// One walk of a request's frozen head by the credential judges (a `with_auth_input` view
+    /// or the sender-constraint reading): every line of the head read once more.
+    HeaderWalk,
+    /// One decode of a presented bearer's JWT payload (`auth::audience::Bearer::read`).
+    JwtDecode,
 }
 
 #[cfg(feature = "test-support")]
@@ -81,6 +86,17 @@ static PLANE_ANSWER_WALKS: AtomicU64 = AtomicU64::new(0);
 static UPSTREAM_CONNECTS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static TASK_SPAWNS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "test-support")]
+static HEADER_WALKS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "test-support")]
+static JWT_DECODES: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "test-support")]
+thread_local! {
+    /// (header walks, JWT decodes) tallied on this thread: the credential judges run on the one
+    /// task that prepares a request, so a test reads its own request's count here, untouched by
+    /// tests running beside it.
+    static AUTH_READS_HERE: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
 #[cfg(feature = "test-support")]
 static ALLOCATION_SOURCE: std::sync::OnceLock<fn() -> u64> = std::sync::OnceLock::new();
 
@@ -118,6 +134,14 @@ pub fn tally(work: Work) {
             Work::PlaneAnswerWalk => &PLANE_ANSWER_WALKS,
             Work::UpstreamConnect => &UPSTREAM_CONNECTS,
             Work::TaskSpawn => &TASK_SPAWNS,
+            Work::HeaderWalk => {
+                AUTH_READS_HERE.with(|here| here.set((here.get().0 + 1, here.get().1)));
+                &HEADER_WALKS
+            }
+            Work::JwtDecode => {
+                AUTH_READS_HERE.with(|here| here.set((here.get().0, here.get().1 + 1)));
+                &JWT_DECODES
+            }
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
@@ -196,6 +220,22 @@ impl Tally {
                 .wrapping_sub(earlier.upstream_connects),
         }
     }
+}
+
+/// (header walks, JWT decodes) tallied on the calling thread so far ([`Work::HeaderWalk`],
+/// [`Work::JwtDecode`]).
+#[cfg(feature = "test-support")]
+pub fn auth_reads_here() -> (u64, u64) {
+    AUTH_READS_HERE.with(std::cell::Cell::get)
+}
+
+/// (header walks, JWT decodes) tallied process-wide so far.
+#[cfg(feature = "test-support")]
+pub fn auth_reads() -> (u64, u64) {
+    (
+        HEADER_WALKS.load(Ordering::Relaxed),
+        JWT_DECODES.load(Ordering::Relaxed),
+    )
 }
 
 /// Store commits submitted and answered, process-wide ([`Work::StoreCommit`]); take the difference
