@@ -576,7 +576,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             .iter()
             .find_map(|answer| answer.forward.as_ref())
             .map(|forward| Wants::from_facts(&forward.wants))
-            .or_else(|| answers_first_walk(&answers, drive.effects));
+            .or_else(|| answers_first_walk(&answers));
         // A credential issued for one member walks that member alone: refused before the walk
         // resolves, before any hook is shown the request and before anything is charged.
         if let Some(wants) = &wants {
@@ -760,20 +760,21 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
 /// MEDIA-ANSWER-FIRST on a pending admission: a session whose answers accept an offer (RV_ACCEPT) and state no
 /// FORWARD answers its caller before it can forward, yet its unit's one admission (the walk judged, then the
 /// money) is taken before any of its answers is resolved. The walk it may forward after its answer is admitted
-/// with the request, as a deferred FORWARD's is: the route's walk, selected as an issued credential names it
-/// (its member) or unpinned. A later FORWARD must name that same walk or the session refuses it (`Task::checked`,
-/// `accepts_forward`), and an issued credential still walks only its member (`issued_walk`).
-fn answers_first_walk(answers: &[Answer], effects: &dyn Effects) -> Option<Wants> {
-    let accepts = answers.iter().any(|answer| {
-        answer.intents.iter().any(|intent| {
-            matches!(intent, super::port_intents::Intent::Rendezvous { flags, .. }
-                if *flags == busbar_plugin_abi::plane::RV_ACCEPT)
+/// with the request, once: the W_* wants the plane stated beside its accept (INTERFACE-MOVE row 25; the plane's
+/// statement is the one source of the walk's member). The key's grant and the money are judged on that member at
+/// this admission; an issued credential still walks only its member (`issued_walk`, which refuses an accept naming
+/// another or none); a later FORWARD must restate that same walk or the session refuses it (`Task::checked`,
+/// `accepts_forward`). An accept naming no member admits the route's unnamed walk, never a member named later.
+fn answers_first_walk(answers: &[Answer]) -> Option<Wants> {
+    answers
+        .iter()
+        .find(|answer| {
+            answer.intents.iter().any(|intent| {
+                matches!(intent, super::port_intents::Intent::Rendezvous { flags, .. }
+                    if *flags == busbar_plugin_abi::plane::RV_ACCEPT)
+            })
         })
-    });
-    accepts.then(|| Wants {
-        member: effects.issued_member().map(Box::from),
-        ..Wants::default()
-    })
+        .map(|answer| Wants::from_facts(&answer.facts))
 }
 
 /// The end user a plane projected on its request answer (PJ_END_USER), when it stated one.

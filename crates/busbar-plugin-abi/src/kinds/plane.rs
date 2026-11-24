@@ -314,6 +314,13 @@ crate::kind! {
         /// A far-end session description. RV_ACCEPT: a client brought this offer; core creates a media session
         /// accepting it as client exchange `exchange`. RV_REMOTE: the far end's answer for upstream exchange
         /// `exchange` opened with CARRIER_DATAGRAM. Tail = session description text.
+        /// Answer first (MEDIA-ANSWER-FIRST): an RV_ACCEPT in a `request` or `piece(FROM_CORE)` answer of a session
+        /// that has not forwarded may be followed, in the same answer, by the W_* wants (FACT/FACT_TEXT) of the walk
+        /// the session will forward after its answer (W_MEMBER: the member). Core admits that walk with the request,
+        /// once: the key's grant and the money are judged on that member, an issued credential's member must be it,
+        /// and the deferred FORWARD must restate the same walk (else refused). An accept stating no W_MEMBER admits
+        /// the route's unnamed walk; a member named only later is a second admission and is refused. A want before
+        /// the accept, after an RV_REMOTE, or in any other answer with no FORWARD = FAULT. No new tag.
         pub struct RendezvousRec {
             pub exchange: u32,
             pub flags: u32,
