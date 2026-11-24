@@ -476,6 +476,46 @@ async fn a_sum_that_leaves_the_count_range_is_an_error() {
     assert_eq!(read.others(1).unwrap()[&cell], 1);
 }
 
+/// Ruling M10-REFUND-AFTER-CORRECTION: a fleet sum below zero reads as 0 with its deficit, never
+/// refused (B3's journal test of the same rows is not taken: AUDIT-FINAL, MW builds money's own
+/// candidate). Overflow stays an error (above).
+#[tokio::test]
+async fn a_fleet_sum_below_zero_reads_zero_with_its_deficit() {
+    let (_backend, store) = fixture().await;
+    let cell = widgets("acme", WINDOW, "widgets", "");
+    for (node, delta) in [(1u64, 12_000_000i128), (2, -13_000_000)] {
+        let write = node_cell_puts(node, [(&cell, delta)], &BTreeMap::new()).unwrap();
+        assert!(commit(&store, Vec::new(), write.mutations).await.unwrap());
+    }
+    let read = read_bucket(&store, "acme", WINDOW).await.unwrap();
+    assert_eq!(
+        read.own(2)[&cell],
+        -13_000_000,
+        "a negative own row round-trips"
+    );
+    assert_eq!(read.node_sums().unwrap()[&cell], -1_000_000);
+    assert_eq!(read.sum().unwrap()[&cell], 0, "below zero reads as zero");
+    assert_eq!(
+        read.deficits().unwrap(),
+        BTreeMap::from([(cell.clone(), 1_000_000)])
+    );
+    assert_eq!(
+        checked_total(&[10, -3]).unwrap(),
+        Total {
+            value: 7,
+            deficit: 0
+        }
+    );
+    assert_eq!(
+        checked_total(&[2, -3]).unwrap(),
+        Total {
+            value: 0,
+            deficit: 1
+        }
+    );
+    assert!(checked_total(&[i128::MAX, 1]).is_err());
+}
+
 #[tokio::test]
 async fn metering_rows_are_per_node_and_readers_sum_them() {
     let (_backend, store) = fixture().await;

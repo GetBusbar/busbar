@@ -500,12 +500,19 @@ async fn a_negative_own_row_from_a_correction_is_summed_and_only_the_sum_is_chec
         vec![lane(LANE, &[("widgets", 11_000_000)])]
     );
     // Its others are the base and node 1: 14; its own -3; the whole 11.
-    let (others, total) = others_of(&core, bucket, window, 2).await.unwrap();
+    let (others, total, deficits) = others_of(&core, bucket, window, 2).await.unwrap();
     assert_eq!(others[&segment_of(&widgets).unwrap()], 14_000_000);
     assert_eq!(total[&segment_of(&widgets).unwrap()], 11_000_000);
-    // A sum below zero is refused, never clamped.
+    assert!(deficits.is_empty());
+    // A sum below zero reads as zero with its deficit (ruling M10-REFUND-AFTER-CORRECTION;
+    // it was refused before the ruling): node 2's row is now -20, so 10 + 4 - 20 = -6 widgets.
     submit(&core, vec![raw_row(&widgets, 2, -20_000_000)]).await;
-    assert!(bucket_totals(&core, bucket, window).await.is_err());
+    let totals = bucket_totals(&core, bucket, window).await.unwrap();
+    assert_eq!(totals.plain.lanes, vec![lane(LANE, &[("widgets", 0)])]);
+    assert_eq!(
+        totals.deficits,
+        Deficits::from([(usage_at(false, LANE, widgets_unit()), 6_000_000)])
+    );
 }
 
 #[tokio::test]
@@ -808,10 +815,19 @@ async fn a_journal_node_that_already_owns_rows_is_refused() {
     ));
 }
 
-/// JOIN2b ruling: only the TOTAL (the frozen shared base plus every node's rows, per bucket,
-/// window, lane, unit and era; per metering identity and counter) may not be negative; node rows
-/// alone may sum negative. The coded error a negative total is refused with.
-const NEGATIVE_TOTAL: &str = "a ledger total (frozen base plus every node's rows) is below zero";
+/// Ruling M10-REFUND-AFTER-CORRECTION (designer 1; supersedes JOIN2b's refusal): no reader
+/// refuses a total below zero. It reads as 0, and its deficit is returned for the repair row and
+/// the BUSBAR-8033 report.
+fn usage_at(dated: bool, lane: &str, counter: Counter) -> DeficitAt {
+    DeficitAt::Usage {
+        dated,
+        lane: lane.to_owned(),
+        counter,
+    }
+}
+fn widgets_unit() -> Counter {
+    Counter::Unit("widgets".into())
+}
 
 /// A store migrated from 1.5.5 with a frozen shared base of `base` on every counter (whole,
 /// fractional, dated; and metering), then corrections whose node rows sum to -3 of each (one
@@ -988,19 +1004,103 @@ async fn a_frozen_base_of_ten_and_node_rows_summing_to_minus_three_read_seven() 
 }
 
 #[tokio::test]
-async fn a_frozen_base_of_two_and_node_rows_summing_to_minus_three_are_refused_with_the_coded_error(
-) {
+async fn a_frozen_base_of_two_and_node_rows_summing_to_minus_three_read_zero_with_a_deficit_of_one()
+{
     let core = crate::real_store::core().await;
     let window = budget_window("day", NOW);
-    let buckets = frozen_base_then_minus_three(&core, 2).await;
-    for bucket in &buckets {
-        let refused = bucket_totals(&core, bucket, window)
-            .await
-            .expect_err("a total below zero is refused, never clamped");
-        assert_eq!(refused.0, NEGATIVE_TOTAL, "{bucket}");
-    }
-    let refused = metering_totals(&core, crate::governance::metering_bucket(NOW))
+    let day = day_era();
+    let [whole, fraction, dated] = frozen_base_then_minus_three(&core, 2).await;
+
+    let totals = bucket_totals(&core, &whole, window)
         .await
-        .expect_err("a metering total below zero is refused");
-    assert_eq!(refused.0, NEGATIVE_TOTAL);
+        .expect("a total below zero reads as zero, never refused");
+    assert_eq!(totals.plain, ledger(0, 0, Vec::new()));
+    assert_eq!(
+        totals.deficits,
+        Deficits::from([
+            (usage_at(false, "", Counter::Requests), 1),
+            (usage_at(false, "", Counter::BillableRequests), 1),
+        ])
+    );
+
+    let totals = bucket_totals(&core, &fraction, window)
+        .await
+        .expect("2.25 - 3.25 widgets reads as zero");
+    assert_eq!(totals.plain.lanes, vec![lane(LANE, &[("widgets", 0)])]);
+    assert_eq!(
+        totals.deficits,
+        Deficits::from([(usage_at(false, LANE, widgets_unit()), 1_000_000)])
+    );
+
+    let totals = bucket_totals(&core, &dated, window)
+        .await
+        .expect("a dated era's base 2 - 3 reads as zero");
+    assert_eq!(
+        totals.plain,
+        ledger(0, 0, vec![lane(LANE, &[("widgets", 0)])])
+    );
+    assert_eq!(
+        totals.dated,
+        ledger(
+            0,
+            0,
+            vec![
+                lane(&cohort_tag(day), &[(ERA_FEE_UNIT, 0)]),
+                lane(&cohort_lane(day, LANE), &[("widgets", 0)]),
+            ]
+        )
+    );
+    assert_eq!(
+        totals.deficits,
+        Deficits::from([
+            (usage_at(false, "", Counter::BillableRequests), 1),
+            (usage_at(false, LANE, widgets_unit()), 1_000_000),
+            (
+                usage_at(true, &cohort_tag(day), Counter::Unit(ERA_FEE_UNIT.into())),
+                1_000_000
+            ),
+            (
+                usage_at(true, &cohort_lane(day, LANE), widgets_unit()),
+                1_000_000
+            ),
+        ])
+    );
+
+    let metering_day = crate::governance::metering_bucket(NOW);
+    let (rows, deficits) = metering_totals_and_deficits(&core, metering_day)
+        .await
+        .expect("a metering total below zero reads as zero");
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].requests, rows[0].billable_requests), (0, 0));
+    assert_eq!(
+        rows[0].usage_units,
+        BTreeMap::from([("widgets".to_owned(), 0)])
+    );
+    let meter = |counter: Counter| {
+        DeficitAt::Meter(MeterCell {
+            day: metering_day,
+            key_id: KEY.into(),
+            lane: LANE.into(),
+            provider: "widget-works".into(),
+            priced_from_ms: 7,
+            key_group_at_use: GROUP.into(),
+            pricing_version: String::new(),
+            counter,
+        })
+    };
+    assert_eq!(
+        deficits,
+        Deficits::from([
+            (meter(Counter::Requests), 1),
+            (meter(Counter::BillableRequests), 1),
+            (meter(widgets_unit()), 500_000),
+        ])
+    );
+    assert_eq!(
+        metering_totals(&core, metering_day).await.unwrap(),
+        rows,
+        "the plain facade reads the same zeros"
+    );
+    // The report text names BUSBAR-8033.
+    assert!(node_cells::negative_total_report(1).starts_with("BUSBAR-8033: "));
 }
