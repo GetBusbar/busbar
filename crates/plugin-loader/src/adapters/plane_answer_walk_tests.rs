@@ -417,3 +417,136 @@ fn a_late_refusal_leaves_no_side_effect_of_the_earlier_items() {
         );
     }
 }
+
+/// Binding condition 3: an answer of more than `HELD` (32) items takes the two-walk path (judged in one walk,
+/// then decoded again into the sink). At 31, 32 (held, one walk), 33, 34, 64 (two walks) and the most items a
+/// plane answer can carry (the plane's default `max_out`, 32 MiB, filled with the smallest header records), the
+/// sink sees every item exactly once and in answer order, the recorder every METRIC exactly once and in order
+/// (METRICs count toward the hold: they sit at the boundary), and a refusal right after the boundary hands
+/// nothing.
+#[test]
+fn the_hold_boundary_neither_drops_nor_doubles_an_item() {
+    /// One PAIR record `x: <4-byte index>`, as bytes, and where its index sits.
+    fn pair_template() -> (Vec<u8>, usize) {
+        let mut r = Reply::new();
+        r.put_pair(g::PAIR, "x", &[0xA5, 0x5A, 0xC3, 0x3C]).unwrap();
+        let bytes = r.as_bytes().to_vec();
+        let at = bytes
+            .windows(4)
+            .position(|w| w == [0xA5, 0x5A, 0xC3, 0x3C])
+            .expect("the value is in the record");
+        (bytes, at)
+    }
+    /// RESPOND, `pairs` indexed PAIRs, BODY, END; METRIC id 0 first and id 1 last when `metrics`.
+    fn answer(pairs: usize, metrics: bool) -> Vec<u8> {
+        let (template, at) = pair_template();
+        let mut head = Reply::new();
+        if metrics {
+            head.put_metric(0, 1, 1.0, &[]).unwrap();
+        }
+        head.put_pod(
+            t::RESPOND,
+            &p::Respond {
+                status: 200,
+                flags: 0,
+            },
+        )
+        .unwrap();
+        let mut tail = Reply::new();
+        tail.put(t::BODY, b"b").unwrap();
+        tail.put(t::END, b"").unwrap();
+        if metrics {
+            tail.put_metric(1, 1, 1.0, &[]).unwrap();
+        }
+        let mut bytes = Vec::with_capacity(head.len() + pairs * template.len() + tail.len());
+        bytes.extend_from_slice(head.as_bytes());
+        for index in 0..pairs {
+            let start = bytes.len();
+            bytes.extend_from_slice(&template);
+            bytes[start + at..start + at + 4].copy_from_slice(&(index as u32).to_le_bytes());
+        }
+        bytes.extend_from_slice(tail.as_bytes());
+        bytes
+    }
+    /// Judges `bytes`; checks the items arrive as RESPOND, PAIR 0..pairs, BODY, END, each once.
+    fn check(bytes: &[u8], pairs: usize, metrics: bool) {
+        let describe = PlaneDescribe::default();
+        let declaration =
+            Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+        let mut next = 0usize;
+        let mut wrong = None;
+        let mut seen_metrics = Vec::new();
+        let got = judge_recorded(
+            Status::OK,
+            bytes,
+            false,
+            Call::Request,
+            declaration,
+            None,
+            &mut |item| {
+                let fits = match (&item, next) {
+                    (PlaneOut::Respond { status: 200 }, 0) => true,
+                    (PlaneOut::Header("x", value), n) if (1..=pairs).contains(&n) => {
+                        value[..] == ((n - 1) as u32).to_le_bytes()[..]
+                    }
+                    (PlaneOut::Body(b"b"), n) => n == pairs + 1,
+                    (PlaneOut::End, n) => n == pairs + 2,
+                    _ => false,
+                };
+                if !fits && wrong.is_none() {
+                    wrong = Some(next);
+                }
+                next += 1;
+            },
+            &mut |m| seen_metrics.push(m.id),
+        );
+        let held = pairs + 3 + if metrics { 2 } else { 0 };
+        assert_eq!(got, Ok(()), "{held} held items");
+        assert_eq!(
+            wrong, None,
+            "{held} held items: item out of order or doubled"
+        );
+        assert_eq!(next, pairs + 3, "{held} held items: every item once");
+        let want: &[u32] = if metrics { &[0, 1] } else { &[] };
+        assert_eq!(seen_metrics, want, "{held} held items: every METRIC once");
+    }
+    // Held = pairs + 3 (+ 2 METRICs).
+    for held in [31usize, 32, 33, 34, 64] {
+        check(&answer(held - 3, false), held - 3, false);
+        check(&answer(held - 5, true), held - 5, true);
+    }
+    // The most items a plane answer can carry.
+    let max_out = busbar_contract::transport::registry::DEFAULT_REQUEST_BODY_MAX_BYTES;
+    let (template, _) = pair_template();
+    let fixed = answer(0, true).len();
+    let most = (max_out - fixed) / template.len();
+    let bytes = answer(most, true);
+    assert!(bytes.len() <= max_out && bytes.len() + template.len() > max_out);
+    check(&bytes, most, true);
+    // A refusal right after the boundary: nothing at all.
+    for held in [32usize, 33] {
+        let mut bytes = answer(held - 5, true);
+        let mut bad = Reply::new();
+        bad.put(0x4FFF, b"").unwrap();
+        bytes.extend_from_slice(bad.as_bytes());
+        let (mut items, mut metrics) = (0, 0);
+        let describe = PlaneDescribe::default();
+        let declaration =
+            Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+        let got = judge_recorded(
+            Status::OK,
+            &bytes,
+            false,
+            Call::Request,
+            declaration,
+            None,
+            &mut |_| items += 1,
+            &mut |_| metrics += 1,
+        );
+        assert_eq!(
+            (got, items, metrics),
+            (Err(Judged::Decode(FaultReason::UnknownTag(0x4FFF))), 0, 0),
+            "{held} held items then a refusal"
+        );
+    }
+}

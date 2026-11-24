@@ -641,3 +641,63 @@ fn work_tally_a_plane_answer_is_walked_once() {
         );
     });
 }
+
+/// PERF-ANSWER-ONE-WALK, binding condition 3: the hold boundary. An answer of 32 items (all held) is one walk; one
+/// of 33 is judged in one walk and decoded again into the sink: two walks, never three, and still one answer.
+#[test]
+fn work_tally_an_answer_past_the_hold_is_walked_twice_never_three_times() {
+    own_process(
+        "work_tally_an_answer_past_the_hold_is_walked_twice_never_three_times",
+        || {
+            use busbar_plugin_abi::plane::{self as p, tag as t};
+            use busbar_plugin_abi::records::{tag as g, Reply, Writer};
+            use busbar_plugin_abi::types::Status;
+            use busbar_ports::codec::fallback_usage::Declaration;
+
+            use crate::adapters::plane::{judge, Call, PlaneDescribe};
+
+            let describe = PlaneDescribe::default();
+            for (held, walks) in [(32usize, 1u64), (33, 2)] {
+                let mut answer = Reply::new();
+                answer
+                    .put_pod(
+                        t::RESPOND,
+                        &p::Respond {
+                            status: 200,
+                            flags: 0,
+                        },
+                    )
+                    .expect("respond");
+                for at in 0..held - 3 {
+                    answer
+                        .put_pair(g::PAIR, "x-pin", format!("{at}").as_bytes())
+                        .expect("a header");
+                }
+                answer.put(t::BODY, b"{}").expect("body");
+                answer.put(t::END, b"").expect("end");
+                let declaration =
+                    Declaration::new(0, &describe.usage_classes, &describe.attempt_classes)
+                        .expect("no usage declared");
+                let mut items = 0usize;
+                let before = Tally::now();
+                judge(
+                    Status::OK,
+                    answer.as_bytes(),
+                    false,
+                    Call::Request,
+                    declaration,
+                    None,
+                    &mut |_| items += 1,
+                )
+                .expect("a whole answer");
+                let done = Tally::now().since(before);
+                assert_eq!(items, held, "{held}: every item reached the sink once");
+                assert_eq!(
+                    (done.plane_answers, done.plane_answer_walks),
+                    (1, walks),
+                    "{held} items: one plane answer, {walks} walk(s)"
+                );
+            }
+        },
+    );
+}
