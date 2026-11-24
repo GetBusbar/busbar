@@ -2257,6 +2257,10 @@ fn decode_endpoints(answer: &[u8], name: &str) -> Result<Vec<DeclaredEndpoint>, 
             return Err(invalid("dest over 2,048 bytes"));
         }
         let dest = core::str::from_utf8(dest).map_err(|_| invalid("dest not UTF-8"))?;
+        // PLUGIN-URL-CREDENTIAL: refused here, before any judgement that prints the destination.
+        if busbar_contract::net::dest_holds_userinfo(dest) {
+            return Err(invalid(busbar_contract::net::DEST_USERINFO_REFUSED));
+        }
         out.push(DeclaredEndpoint {
             op: head.op,
             flags: head.flags,

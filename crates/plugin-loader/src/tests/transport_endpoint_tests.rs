@@ -308,3 +308,88 @@ fn a_declared_cloud_metadata_endpoint_is_refused_at_open() {
     )
     .is_ok());
 }
+
+/// PLUGIN-URL-CREDENTIAL (core side): what `freeze_check_answer` runs on a CHECK answer, in its order, for every
+/// kind alike: decode the ENDPOINT records, judge them, canonicalize each for the binder. The refusal text, or
+/// `Ok` when the binder would be handed the endpoint.
+fn declare(name: &str, module: &str, op: u32, flags: u32, dest: &str) -> Result<(), String> {
+    let text = |r: Result<(), OpenError>| match r {
+        Err(OpenError::Config { code, text, .. }) => {
+            assert_eq!(code, refused::R_CONFIG);
+            Err(text)
+        }
+        Err(_) => panic!("refused, but not as CONFIG"),
+        Ok(()) => Ok(()),
+    };
+    let declared = match decode_endpoints(&answer(&[(op, flags, dest.as_bytes())]), name) {
+        Ok(d) => d,
+        Err(e) => return text(Err(e)),
+    };
+    text(judge_endpoints(name, module, VERIFIED, &declared))?;
+    for e in &declared {
+        if busbar_ports::binder::NetworkEndpoint::new(e.op, e.flags, &e.dest).is_none() {
+            return Err(format!(
+                "{name}: CHECK declared an invalid network endpoint"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// PLUGIN-URL-CREDENTIAL (core side, binding ruling): a plugin hands core a destination with no userinfo. A
+/// declared destination that holds userinfo, or an '@' after its authority would end, is refused at CHECK for
+/// the named instance, before the binder is handed anything, with the one core text naming the rule and never
+/// echoing the destination or the credential in it. The same destination without them is admitted, and so is a
+/// percent-encoded `%40` in the path.
+fn a_destination_with_userinfo_is_refused_at_check(name: &str, module: &str) {
+    for (op, dest) in [
+        (op::FETCH, "https://CANARY:s3kr1t@vault.example/v1/"),
+        (op::FETCH, "https://CANARY@vault.example/v1/"),
+        (op::FETCH, "https://CANARY/s3kr1t@vault.example/v1/"),
+        (op::FETCH, "https://vault.example?CANARY@s3kr1t.example"),
+        (op::FETCH, "https://vault.example#CANARY@s3kr1t.example"),
+        (op::OPEN, "CANARY:s3kr1t@db.example:5432"),
+    ] {
+        let text = declare(name, module, op, TLS_REQUIRED, dest)
+            .expect_err("a destination with userinfo or a later '@' is refused at CHECK");
+        assert!(text.starts_with(&format!("{name}: ")), "{dest}: {text}");
+        assert!(text.contains("userinfo"), "{dest}: {text}");
+        assert!(
+            !text.contains("CANARY") && !text.contains("s3kr1t") && !text.contains("example"),
+            "{dest}: the refusal echoes the destination: {text}"
+        );
+    }
+    for (op, dest) in [
+        (op::FETCH, "https://vault.example/v1/"),
+        (op::FETCH, "https://vault.example/v1/en%40vault.example/"),
+        (op::FETCH, "https://vault.example/v1?x%40y"),
+        (op::OPEN, "db.example:5432"),
+    ] {
+        assert_eq!(
+            declare(name, module, op, TLS_REQUIRED, dest),
+            Ok(()),
+            "{dest}"
+        );
+    }
+}
+
+/// One test per kind. The loader's CHECK judgement takes no kind (every kind's open and dry run reach it through
+/// `freeze_check_answer`), so each kind is named by an instance of that kind.
+macro_rules! userinfo_refused_per_kind {
+    ($($test:ident: $name:literal, $module:literal;)*) => {$(
+        #[test]
+        fn $test() {
+            a_destination_with_userinfo_is_refused_at_check($name, $module);
+        }
+    )*};
+}
+
+userinfo_refused_per_kind! {
+    store_destination_with_userinfo_is_refused_at_check: "store.main", "postgres";
+    secret_destination_with_userinfo_is_refused_at_check: "secrets.vault", "vault";
+    auth_destination_with_userinfo_is_refused_at_check: "auth.corp", "oauth";
+    hook_destination_with_userinfo_is_refused_at_check: "hooks.wr", "webrequest";
+    export_destination_with_userinfo_is_refused_at_check: "export.otel", "otlp";
+    plane_destination_with_userinfo_is_refused_at_check: "plane.edge", "plane";
+    transport_destination_with_userinfo_is_refused_at_check: "transport.tcp", "tcp";
+}

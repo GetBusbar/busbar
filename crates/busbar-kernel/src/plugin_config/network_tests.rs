@@ -190,3 +190,67 @@ fn conflicting_endpoint_constraints_refuse_the_whole_candidate() {
         "identical duplicates collapse"
     );
 }
+
+/// PLUGIN-URL-CREDENTIAL (core side): the shared endpoint judgement refuses a destination holding userinfo, or an
+/// '@' after its authority would end, for every operation and at every stage: a CHECK row, the frozen set, and a
+/// live intent the binder is asked to admit against an endpoint the instance did declare. A `%40` is admitted.
+#[test]
+fn a_destination_with_userinfo_or_a_later_at_is_never_admitted() {
+    let flags = need_flag::TLS_REQUIRED | (egress::OPERATOR_INFRASTRUCTURE << 16);
+    for (op, dest) in [
+        (op::FETCH, "https://u:p@vault.internal/v1/"),
+        (op::FETCH, "https://tok/en@vault.example/v1/"),
+        (op::FETCH, "https://tok.internal/en@vault.example/v1/"),
+        (op::FETCH, "https://h?x@y"),
+        (op::FETCH, "https://h.internal?x@y.internal"),
+        (op::FETCH, "https://h#a@b"),
+        (op::OPEN, "u:p@db.internal:5432"),
+        (op::OPEN, "u@db.internal:5432"),
+    ] {
+        assert!(NetworkEndpoint::new(op, flags, dest).is_none(), "{dest}");
+        assert!(
+            NetworkEndpoint::from_intent(op, flags, dest).is_none(),
+            "{dest}"
+        );
+        assert!(
+            NetworkEndpoint::canonical_set(&[NetworkEndpoint {
+                op,
+                flags,
+                dest: dest.into(),
+            }])
+            .is_none(),
+            "{dest}"
+        );
+    }
+
+    let b = binder("unused");
+    b.bind(7, b"{}", &[], &[], &[], &[]).unwrap();
+    b.freeze_network(
+        7,
+        &[endpoint(
+            op::FETCH,
+            need_flag::TLS_REQUIRED,
+            egress::OPERATOR_INFRASTRUCTURE,
+            "https://tok.internal/",
+        )],
+    )
+    .unwrap();
+    let live = |dest: &str| NetworkEndpoint {
+        op: op::FETCH,
+        flags,
+        dest: dest.into(),
+    };
+    for dest in [
+        "https://tok.internal/en@vault.example/v1/",
+        "https://tok.internal?x@vault.example",
+        "https://u:p@tok.internal/",
+    ] {
+        assert!(b.admit_network(7, &live(dest)).is_none(), "{dest}");
+    }
+    for dest in [
+        "https://tok.internal/v1/",
+        "https://tok.internal/en%40vault.example/v1/",
+    ] {
+        assert!(b.admit_network(7, &live(dest)).is_some(), "{dest}");
+    }
+}
