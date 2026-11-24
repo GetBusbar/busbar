@@ -359,6 +359,8 @@ pub struct DatagramSession {
     closed: bool,
     dropped: u64,
     unannounced: u64,
+    /// Datagrams from sources with no path past the admission rate (never a path, never delivered).
+    unadmitted: u64,
 }
 
 /// `addr`'s display text, as EV_PATH carries it.
@@ -571,6 +573,7 @@ impl DatagramSession {
             closed: false,
             dropped: 0,
             unannounced: 0,
+            unadmitted: 0,
         };
         session.apply(now, mono_ns, fx);
         session.settle(now, mono_ns, fx);
@@ -625,8 +628,19 @@ impl DatagramSession {
         // PATH_TARGET egress refused (the reflection guard holds what core sends it until it is verified).
         let id = match self.paths.heard(from, now) {
             Some(id) => id,
-            None => match self.paths.make(from, false, now) {
-                Ok(id) => {
+            None => match self.paths.make_heard(from, now) {
+                Ok((id, gone)) => {
+                    // A heard-only path gave way (its id is gone): forget what core kept for it, tell PATH_GONE.
+                    if let Some(gone) = gone {
+                        self.ledgers.retain(|l| l.path != gone.id);
+                        self.budgets.retain(|(p, _)| *p != gone.id);
+                        self.security.retain(|(p, _)| *p != gone.id);
+                        self.events.push_back(Ev::Path {
+                            path: gone.id,
+                            flags: wire::PATH_GONE,
+                            addr: addr_text(gone.addr),
+                        });
+                    }
                     if let Some(at) = self.denied.iter().position(|a| *a == from) {
                         self.denied.remove(at);
                         if !self.heard_audited.contains(&from) {
@@ -642,7 +656,11 @@ impl DatagramSession {
                     });
                     id
                 }
-                Err(_) => {
+                Err(super::paths::HeardRefusal::Throttled) => {
+                    self.unadmitted += 1;
+                    return;
+                }
+                Err(super::paths::HeardRefusal::Full) => {
                     self.dropped += 1;
                     return;
                 }
@@ -821,6 +839,13 @@ impl DatagramSession {
     #[must_use]
     pub fn unannounced(&self) -> u64 {
         self.unannounced
+    }
+
+    /// Datagrams from sources with no path that came past
+    /// [`NEW_SOURCES_PER_SECOND`](super::NEW_SOURCES_PER_SECOND) in one second: dropped, never made a path.
+    #[must_use]
+    pub fn unadmitted(&self) -> u64 {
+        self.unadmitted
     }
 
     /// The ledger of `path`, made (`inbound` or not) when it has none: an existing one keeps what it was.

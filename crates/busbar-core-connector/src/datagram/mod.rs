@@ -45,6 +45,16 @@ pub type PathId = u32;
 /// A further one is refused ([`PathRefusal::Full`]); an attack bound with a red test, not a tuning knob.
 pub const MAX_PATHS: usize = 64;
 
+/// The most of [`MAX_PATHS`] that paths made by hearing alone and not verified may hold: a further heard address
+/// evicts the one heard from longest ago (never a targeted, verified or bound path; the evicted id is gone,
+/// EV_PATH PATH_GONE). Spoofed sources therefore never lock out the real caller, and a PATH_TARGET always finds
+/// room among the other 48. An attack bound with a red test, not a tuning knob.
+pub const HEARD_MAX_PATHS: usize = 16;
+
+/// How many datagrams from sources with no path one session admits (makes heard paths of) per second; the rest
+/// are dropped and counted (`DatagramSession::unadmitted`), never one log line per packet.
+pub const NEW_SOURCES_PER_SECOND: u32 = 50;
+
 /// A bound path that has not been heard from for this long ends the session (liveness, row "liveness").
 pub const SILENCE_LIMIT: Duration = Duration::from_secs(30);
 
