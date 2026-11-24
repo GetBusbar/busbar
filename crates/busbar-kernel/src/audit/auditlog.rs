@@ -375,11 +375,14 @@ fn entry_of(
 /// `action=` matches these names and their nouns (the part before the first dot, or the whole name
 /// when it has none), and `components.x-busbar-audit-actions` publishes it. Sorted by byte order.
 /// `audit_action_catalogue_closed` reads every emitter in the engine's sources and holds this list
-/// equal to what they write. `plugin.health`, `plugin.reloaded`, `store.connected` and
-/// `store.disconnected` are the engine events section 17 writes; they are published ahead of their
-/// emitters. `keyset.rotated` is not: 1.6.0 has no keyset rotation, so nothing could write it
+/// equal to what they write.
+/// `store.disconnected` and `store.connected` are the audit flusher's stall and recovery,
+/// `plugin.health` a plugin instance the host quarantined (section 17 engine events).
+/// `keyset.rotated` is not listed: 1.6.0 has no keyset rotation, so nothing could write it
 /// (DES-I-3-376); nor is `signing_key.report`, whose writer left with `POST /signing-key/rotate`
-/// (#306). Outside the set are the rows a plane names itself: an AUDIT frame's action, a plane admin
+/// (#306); nor `plugin.reloaded`, which no released version wrote (1.5.5 had no such row): every
+/// plugin reload is the operator's `plugin.reload`, `config.reload` or `config.apply` row.
+/// Outside the set are the rows a plane names itself: an AUDIT frame's action, a plane admin
 /// verb's `<audit_kind>.<verb>` and a plane-owned named map's `<admin_noun>.<verb>`, whose nouns the
 /// plane declares.
 pub const AUDIT_ACTIONS: &[&str] = &[
@@ -488,7 +491,6 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "plugin.open",
     "plugin.refusals",
     "plugin.reload",
-    "plugin.reloaded",
     "plugin.remove",
     "plugin.rollback",
     "plugin.trust",
@@ -2467,6 +2469,15 @@ pub async fn flush_pending() -> RecordStoreResult<()> {
     let native = native_owner(KIND_ID_AUDIT)
         .ok_or_else(|| RecordStoreError("native audit owner is not installed".into()))?;
     drain_native(&PENDING_AUDIT, &AUDIT_LOG, native).await
+}
+
+/// The core flusher's tick (`advanced.usage_flush_interval_ms`, and its stop pass): start the
+/// drain of rows queued where no runtime could start one, such as the plugin watchdog's thread
+/// (`plugin.health`, cause `hung`), so such a row is written within one flush interval of being
+/// queued rather than on the next row some runtime thread writes. Nothing queued, or a drain
+/// already running: returns at once. Never awaits, never calls the Store itself.
+pub fn drain_queued_audit() {
+    drain_pending_audit();
 }
 
 /// Recheck after producers have stopped and `flush_pending` has succeeded.

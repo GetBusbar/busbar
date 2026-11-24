@@ -749,8 +749,29 @@ pub(crate) fn process() -> Result<Arc<ProcessResources>, String> {
     static PROCESS: std::sync::OnceLock<Result<Arc<ProcessResources>, String>> =
         std::sync::OnceLock::new();
     PROCESS
-        .get_or_init(|| ProcessResources::new().map(Arc::new))
+        .get_or_init(|| {
+            // Before any instance exists, so every quarantine is audited.
+            busbar_plugin_loader::instance::set_health_sink(plugin_health_row);
+            ProcessResources::new().map(Arc::new)
+        })
         .clone()
+}
+
+/// ADMIN-API-1.6 section 17: a live plugin instance changed health state (today: the host
+/// quarantined it); one `plugin.health` row with the state and cause words (coalesced per
+/// instance like every engine event).
+fn plugin_health_row(
+    kind: &'static str,
+    instance: &str,
+    state: busbar_plugin_loader::instance::HealthState,
+    cause: busbar_plugin_loader::instance::HealthCause,
+) {
+    busbar_kernel::audit::events::engine_event(busbar_kernel::audit::events::plugin_health(
+        kind,
+        instance,
+        state.word(),
+        cause.word(),
+    ));
 }
 
 /// The start stage's native image prepare (WP3 step 2): the configured `plugins:` block's images verified,
