@@ -45,15 +45,6 @@ pub(crate) fn export_custody_first(instance: &str, stream: &'static str, level: 
 
 // --- inbound: refusal text and refusal copies of crate::inbound ---
 
-/// A refused request's target (`path?query`), rendered once into its refusal.
-#[cold]
-pub(crate) fn inbound_path_and_query(target: &str, query: Option<&str>) -> String {
-    match query {
-        Some(query) => format!("{target}?{query}"),
-        None => target.to_owned(),
-    }
-}
-
 /// A refusal response copied once into its owned wire refusal (`Refusal::of`).
 #[cold]
 pub(crate) fn inbound_refusal_of(resp: axum::response::Response) -> crate::inbound::Refusal {
@@ -76,38 +67,6 @@ pub(crate) fn inbound_refusal_of(resp: axum::response::Response) -> crate::inbou
         fields,
         body,
     }
-}
-
-/// A unit refusal's wire refusal: its rendered challenge or producer answer, else a bare `status`
-/// with no fields and no body, moved into the wire refusal. Each field name must be text.
-#[cold]
-pub(crate) fn inbound_unit_refusal(
-    rendered: Option<crate::plane_driver::Rendered>,
-    status: u32,
-) -> Result<crate::inbound::Refusal, &'static str> {
-    let rendered = rendered.unwrap_or_else(|| crate::plane_driver::Rendered {
-        status,
-        fields: Vec::new(),
-        body: Vec::new(),
-    });
-    let crate::plane_driver::Rendered {
-        status,
-        fields: rendered_fields,
-        body,
-    } = rendered;
-    let fields = rendered_fields
-        .into_iter()
-        .map(|(name, value)| {
-            String::from_utf8(name)
-                .map(|name| (name, value))
-                .map_err(|_| "a unit refusal field name is not text")
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(crate::inbound::Refusal {
-        status,
-        fields,
-        body,
-    })
 }
 
 // --- telemetry ---
