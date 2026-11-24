@@ -316,6 +316,7 @@ async fn a_unit_budget_spent_across_the_fleet_is_refused_as_that_budget() {
 /// names the scope to re-admit through, and that scope is outside the scoped budget.
 #[tokio::test]
 async fn a_unit_budget_spent_across_the_fleet_downgrades_when_configured() {
+    crate::tests::bind_llm_plane();
     install_fixture();
     let store = crate::real_store::core().await;
     let (a, b) = (node(&store).await, node(&store).await);
@@ -400,6 +401,7 @@ async fn a_child_is_refused_once_a_unit_budget_is_spent_across_the_fleet() {
 
 /// A scoped `{ budget, ... on_exhaust: downgrade, downgrade_to: b }` limit, in YAML.
 fn downgrading(budget: u64, of: Option<&str>) -> LimitCfg {
+    crate::tests::bind_llm_plane();
     let mut yaml = String::from("{ budget: ");
     yaml.push_str(&budget.to_string());
     if let Some(of) = of {
