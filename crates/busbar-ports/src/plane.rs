@@ -188,26 +188,10 @@ pub enum PlaneOut<'o> {
         action: &'o str,
         resource: &'o str,
     },
-    /// OBS_SCOPE: scope is the 32-byte id for ATTACH/CLOSE; require = the OBS_REQUIRE class texts (nested TEXT).
-    ObsScope {
-        check: u32,
-        op: u32,
-        scope: Option<[u8; 32]>,
-        require: Records<'o>,
-    },
-    /// OBSERVE: counts = the OBS_COUNT records (UsageRec + class), validated by the adapter.
-    Observe {
-        check: u32,
-        state: u32,
-        rated_subject: u32,
-        revision_order: u64,
-        scope: [u8; 32],
-        event: &'o [u8],
-        component: &'o [u8],
-        revision: Option<&'o [u8]>,
-        counts: Records<'o>,
-        evidence: Option<&'o [u8]>,
-    },
+    /// RUN_USAGE (RUN-ONCE, 1.6.0): the USAGE rows of this answer are the final usage of the run whose work
+    /// reference is `run.run` (the WK_REF text core answered its WORK_OPEN with), not the stating request's.
+    /// At most one per answer (a second is BadRecords); USAGE rows without it bill the request as before.
+    RunUsage(RunUsage<'o>),
     Lookup {
         flags: u32,
         limit: u32,
@@ -444,20 +428,6 @@ pub struct UsageClass {
     pub expected_units: Option<f64>,
 }
 
-/// One answer core encodes for P_OBSERVED (§8.8 `encode_observed`), in intent order.
-pub enum ObservedAnswer<'a> {
-    Scope {
-        check: u32,
-        status: u32,
-        scope: Option<[u8; 32]>,
-    },
-    Receipt {
-        check: u32,
-        status: u32,
-        receipt: &'a [u8],
-    },
-}
-
 /// Round 10: one answer core encodes for P_WORK (§8.8 `encode_work_answers`), in intent order. `reference` is
 /// "" when refused; `target` is "" except for FIND.
 pub struct WorkAnswer<'a> {
@@ -466,6 +436,15 @@ pub struct WorkAnswer<'a> {
     pub state: u32,
     pub reference: &'a str,
     pub target: &'a str,
+}
+
+/// RUN_USAGE (RUN-ONCE), as `codec::plane::decode_run_usage` reads it: the run (its WK_REF text, the work core
+/// opened for it) whose final usage the answer's USAGE rows are, and the plane's evidence digest, recorded beside
+/// the run's receipt and never compared (the receipt digest is the run id, class and count only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunUsage<'o> {
+    pub run: &'o str,
+    pub evidence: [u8; 32],
 }
 
 /// One answer core encodes for the member-set health piece P_SET (`encode_set_answers`), in intent order.
