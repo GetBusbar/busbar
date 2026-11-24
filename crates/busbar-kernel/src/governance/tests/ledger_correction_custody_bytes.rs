@@ -16,7 +16,7 @@
 
 use super::*;
 use crate::governance::era_lane;
-use crate::governance::exact_debt::ExactModelDelta;
+use crate::governance::exact_debt::ExactLaneDelta;
 use busbar_kernel_ledger::cost::EntryId;
 
 const WINDOW: u64 = 1_700_000_000;
