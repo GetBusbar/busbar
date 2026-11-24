@@ -847,7 +847,7 @@ impl Open for FixtureStore {
     }
 
     fn describe(d: &mut Describe<'_>) {
-        d.facts(wire::F_BLOCKING_FILE)
+        d.facts(wire::F_BLOCKING_FILE | wire::FB_ATOMIC_COMMIT)
             .schema(SETTINGS_SCHEMA)
             .max_out(OUT_MAX);
     }
