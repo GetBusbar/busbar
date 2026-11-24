@@ -219,12 +219,10 @@ impl Work {
     /// lifetime outside [`run_lifetime_ok`].
     #[must_use]
     pub fn settled_run_row(&self, lifetime_s: u32) -> Option<RecordBytes> {
-        // RED STUB (IX-J): today's settled row (version 1): the run marker is lost.
-        let _ = lifetime_s;
-        if self.live {
+        if !run_lifetime_ok(lifetime_s) || self.live || self.recovery.is_some() {
             return None;
         }
-        self.encode(None)
+        self.encode(Some(lifetime_s))
     }
 
     fn encode(&self, lifetime_s: Option<u32>) -> Option<RecordBytes> {

@@ -1837,7 +1837,7 @@ for them. A plane that declares no member-set path has no member sets.
 | `gates` | The ordered list of gating hooks on a pool. See [Pool `hooks`](#pool-hooks-ordering-and-gates). |
 | `tier` | A pool member's tier, written in a member object (`{name, tier}`). |
 | `repeatable` | The operations a pool may perform twice. |
-| `work` | Bounds on asynchronous work handles: `max_live` and `retain_s`. Busbar's, never part of the plane's settings. |
+| `work` | Bounds on asynchronous work handles: `max_live` and `retain_s`. Busbar's, never part of the plane's settings. `max_live` is fleet-wide for runs: each node counts its own live runs plus the other nodes' live runs its last money tick read, so the fleet can exceed it by at most the runs the other nodes open within one tick interval (`advanced.usage_flush_interval_ms`); a node that has just started counts the other nodes' runs (and its own earlier ones) from its first tick, so until then it can add up to `max_live` more. |
 | `timeout` | A registration's wall-clock bound on one attempt to reach it. |
 | `rate_card` | The plane's rate card, one lane per entry. See [Per-plane rate cards](#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card). |
 | `fees` | The plane's `per_request` and `per_session` fees. |
