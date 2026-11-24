@@ -414,7 +414,7 @@ pub(crate) fn plane_admin_answer(
     body: Vec<u8>,
 ) -> Response {
     if (400..=599).contains(&status) {
-        return plane_admin_refusal(status, &body);
+        return plane_admin_refusal(status, &fields, &body);
     }
     let mut response = Response::new(axum::body::Body::from(body));
     *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -467,22 +467,51 @@ pub(crate) const fn plane_refusal(status: u16) -> PlaneRefusal {
     }
 }
 
-/// The refusal envelope of a plane's 4xx/5xx admin answer.
-fn plane_admin_refusal(status: u16, body: &[u8]) -> Response {
+/// The bidirectional format characters (U+061C, U+200E/F, U+202A-202E, U+2066-2069): an operator
+/// console prints `details.text`, and these reorder what it shows.
+const fn is_bidi_format(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// The longest `Retry-After` core writes from a plane's value, in seconds.
+const PLANE_RETRY_AFTER_MAX_S: u16 = 300;
+
+/// The plane's `Retry-After` as core writes it: a whole number of seconds from 1 to
+/// [`PLANE_RETRY_AFTER_MAX_S`], digits only, no sign, space or leading zero; anything else is none.
+fn plane_retry_after(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<u16> {
+    let (_, value) = fields
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(b"retry-after"))?;
+    let digits = value.len() <= 3 && value.first().is_some_and(|b| (b'1'..=b'9').contains(b));
+    let seconds = std::str::from_utf8(value).ok()?.parse::<u16>().ok()?;
+    (digits && value.iter().all(u8::is_ascii_digit) && seconds <= PLANE_RETRY_AFTER_MAX_S)
+        .then_some(seconds)
+}
+
+/// The refusal envelope of a plane's 4xx/5xx admin answer. The only head field core takes from the
+/// plane is the value of `Retry-After` on a 429 or 503, written by core when it is in bounds.
+fn plane_admin_refusal(status: u16, fields: &[(Vec<u8>, Vec<u8>)], body: &[u8]) -> Response {
     const MAX_CHARS: usize = 512;
     let text: String = String::from_utf8_lossy(body)
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !is_bidi_format(*c))
         .take(MAX_CHARS)
         .collect();
     let (status, code, reason, message) = plane_refusal(status);
-    busbar_kernel::admin::gate::admin_error_envelope_with(
+    let mut response = busbar_kernel::admin::gate::admin_error_envelope_with(
         status,
         code,
         reason,
         message,
         &busbar_contract::json::json!({ "text": text, "plugin_diag": null }),
-    )
+    );
+    if let Some(seconds) = plane_retry_after(fields).filter(|_| matches!(status, 429 | 503)) {
+        response.headers_mut().insert(
+            axum::http::header::RETRY_AFTER,
+            axum::http::HeaderValue::from(seconds),
+        );
+    }
+    response
 }
 
 pub(crate) fn unconfigured_plane(
