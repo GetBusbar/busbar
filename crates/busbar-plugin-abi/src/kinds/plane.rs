@@ -132,10 +132,25 @@ crate::kind! {
         }
         /// A message on any exchange (client side 0, an upstream exchange, or a rendezvous exchange), on
         /// `stream` (0 for single-stream carriers; media/data-channel id for rendezvous). Tail = payload.
+        /// 1.6 growth (media sessions): on a media stream of a rendezvous exchange of a D_ROUTE_MEDIA route (one
+        /// whose STREAM_KIND said SK_MEDIA) flags may hold MSG_FLUSH (alone, tail empty) or MSG_PACED (with
+        /// MSG_TEXT or MSG_BINARY, never MSG_ASK); either anywhere else is FAULT BadRecords. An empty tail
+        /// without MSG_FLUSH is no message and stays refused.
         pub struct ExMsg {
             pub exchange: u32,
             pub flags: u32,
             pub stream: u64,
+        }
+        /// 1.6 growth (media sessions), core-written: what one stream of a rendezvous exchange is, stated once
+        /// per stream, only on a route that states D_ROUTE_MEDIA. Before the stream's first message core
+        /// delivers exactly one P_HEAD piece for it whose bytes are the stream's U64Rec, then one STREAM_KIND
+        /// record, then the transport's own head pairs (PAIR*) unchanged. kind = SK_MEDIA or SK_CHANNEL; line =
+        /// the stream's index in the opening's order (media and channels counted together, from 0); tail = the
+        /// opening's own word for it (the media kind for SK_MEDIA, the channel label for SK_CHANNEL). A message
+        /// on a stream with no such head is never delivered. A plane routes by this record alone.
+        pub struct StreamKindRec {
+            pub kind: u32,
+            pub line: u32,
         }
         /// Tail = key. LK_PREFIX: list up to `limit` keys with that prefix. LK_CALLER: key is scoped to the
         /// request's verified subject (core adds the scope; the plane never sees it). Round 12, LK_CHAIN (not
@@ -521,6 +536,14 @@ crate::kind! {
             pub route: u32,
             pub class: u32,
         }
+        /// 1.6 growth (media sessions), D_ROUTE_MEDIA: the D_ROUTE id that opens media sessions, the most
+        /// RV_ACCEPT one session on it may state (`accepts`, 1..=1), and MS_* flags. `_r` = 0.
+        pub struct RouteMediaRec {
+            pub route: u32,
+            pub accepts: u32,
+            pub flags: u32,
+            pub _r: u32,
+        }
         /// 1.6 growth, HS_ROUTE (nested in D_HEAD_SPAN): a declared route the head rule is read on, and
         /// `own` = 1 when the rule's decision there is the route's own D_ROUTE_SPAN (0: the rule's HS_SPAN).
         pub struct HeadRouteRec {
@@ -776,6 +799,10 @@ crate::kind! {
             RESOURCE_GROUP = 0x017B;
             RESOURCE_PROTOCOL = 0x017C;
             RESOURCE_UPSTREAM_NAME = 0x017D;
+            /// 1.6 growth (media sessions), core-built: StreamKindRec + the opening's word, the first record after
+            /// the stream's U64Rec in a rendezvous stream's one P_HEAD piece on a D_ROUTE_MEDIA route. Never in
+            /// an answer.
+            STREAM_KIND = 0x017E;
             /// The pool-health intent (PoolRec + pool name) and its core-built answer (PoolAns, P_POOL).
             MEMBER_SET_HEALTH = 0x0174;
             MEMBER_SET_HEALTH_ANS = 0x0175;
@@ -977,6 +1004,15 @@ crate::kind! {
             /// carries no permission: every ledgered unit can be priced, limited and budgeted. Core reads no word
             /// of a name. Absent: the plane declares no sum. A describe written without it still loads.
             D_UNIT_SUM = 0x01C8;
+            /// 1.6 growth (media sessions, a declared plane capability), describe: RouteMediaRec, no tail, at
+            /// most one per D_ROUTE id (a declared route). The route opens media sessions: a session on it may
+            /// state RENDEZVOUS RV_ACCEPT at most `accepts` times (1..=1), and RV_REMOTE only with MS_REMOTE,
+            /// after an accept, for an exchange opened CARRIER_DATAGRAM whose opening is `mirror` = that accepted
+            /// client exchange. MS_MIRROR_ONLY: the route's datagram legs open by `mirror` only, never by
+            /// `media`/`channel` lines. MS_REMOTE needs MS_MIRROR_ONLY; any other flag bit, `accepts` outside
+            /// 1..=1 or `_r` != 0 is DescribeInvalid (`describe.route_media`). A route without the item states no
+            /// RENDEZVOUS (default closed), and core states STREAM_KIND only on a route with it.
+            D_ROUTE_MEDIA = 0x01C9;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1142,6 +1178,18 @@ crate::kind! {
             MSG_BINARY: u32 = 2;
             MSG_FIN: u32 = 4;
             MSG_ASK: u32 = 8;
+        /// 1.6 growth (media sessions): MSG_FLUSH (EX_MSG on a media stream of a rendezvous exchange only,
+        /// alone, tail empty; anywhere else FAULT): discard what is queued and not yet sent on this stream.
+        /// Core hands it to the transport as `emit(stream, E_FLUSH)` only toward an image that stated D_FLUSH.
+            MSG_FLUSH: u32 = 16;
+        /// 1.6 growth (media sessions): MSG_PACED (EX_MSG on a media stream of a rendezvous exchange only, with
+        /// MSG_TEXT or MSG_BINARY, never MSG_ASK or MSG_FLUSH; anywhere else FAULT): this frame was produced
+        /// ahead of its media clock, send it at its media time. Core hands it on as E_PACED beside E_BODY only
+        /// toward an image that stated D_PACED. Without it a frame leaves at once.
+            MSG_PACED: u32 = 32;
+        /// 1.6 growth (media sessions): StreamKindRec.kind.
+            SK_MEDIA: u32 = 1;
+            SK_CHANNEL: u32 = 2;
             LK_PREFIX: u32 = 1;
             LK_CALLER: u32 = 2;
             LK_CHAIN: u32 = 4;
@@ -1314,6 +1362,11 @@ crate::kind! {
         /// 1.6.0: PUBLIC = the route reads no credential; a presented one is ignored, never verified
         /// (only on a route that judges no scope and moves no money).
             CALLER_PUBLIC: u32 = 4;
+        /// 1.6 growth (media sessions), RouteMediaRec.flags: MS_REMOTE = the route's session may state RV_REMOTE
+        /// for the datagram leg that mirrors its accepted offer; MS_MIRROR_ONLY = its datagram legs open by
+        /// `mirror` only.
+            MS_REMOTE: u32 = 1;
+            MS_MIRROR_ONLY: u32 = 2;
         /// 1.6 growth, IssueRec.flags, the record bound and the FROM_CORE flag carrying I_ISSUED*.
             ISSUE_ONCE: u32 = 1;
             MAX_ISSUED_RECORD: u64 = 65_536;
