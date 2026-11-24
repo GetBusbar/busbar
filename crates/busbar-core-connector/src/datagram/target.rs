@@ -6,11 +6,12 @@
 //! address policy every other dial meets. A refusal is `Err(PathRefusal::Denied)` and one
 //! `datagram_target_denied` audit row.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use super::{DatagramAudit, PathRefusal, TargetJudge};
-use crate::guard::Guard;
+use crate::conns::{StackText, IP_TEXT};
+use crate::guard::{canonical, Guard};
 
 /// The [`TargetJudge`] over the connector's [`Guard`].
 pub struct EgressTargets {
@@ -35,9 +36,39 @@ impl EgressTargets {
     }
 }
 
+impl EgressTargets {
+    /// The verdict alone, no audit: the datagram rule (a port, one far host), then the guard's address arm as
+    /// every literal dial meets it (metadata, link-local, the operator's private-range policy for the class), then
+    /// the node's own front door in every class.
+    fn admits(&self, route: u32, addr: SocketAddr) -> bool {
+        if addr.port() == 0 || !one_far_host(addr.ip()) {
+            return false;
+        }
+        let class = (self.class_of)(route);
+        let host = StackText::<IP_TEXT>::of(&addr.ip());
+        self.guard
+            .judge_answer(host.as_str(), &[addr.ip()], class)
+            .is_ok()
+            && self.guard.not_the_node(class, addr, true).is_ok()
+    }
+}
+
+/// Whether `ip` names one far host a datagram may go to: never the unspecified address, a broadcast or a
+/// multicast group, whatever the operator's private-range policy (an embedded IPv4 address is read as itself).
+fn one_far_host(ip: IpAddr) -> bool {
+    match canonical(ip) {
+        IpAddr::V4(v4) => !(v4.is_unspecified() || v4.is_broadcast() || v4.is_multicast()),
+        IpAddr::V6(v6) => !(v6.is_unspecified() || v6.is_multicast()),
+    }
+}
+
 impl TargetJudge for EgressTargets {
-    fn judge(&self, _route: u32, _addr: SocketAddr) -> Result<(), PathRefusal> {
-        Ok(())
+    fn judge(&self, route: u32, addr: SocketAddr) -> Result<(), PathRefusal> {
+        if self.admits(route, addr) {
+            return Ok(());
+        }
+        self.audit.target_denied(route, addr);
+        Err(PathRefusal::Denied)
     }
 }
 
@@ -84,7 +115,7 @@ mod tests {
     fn judge(guard: Guard) -> (EgressTargets, Arc<Rows>) {
         let rows = Arc::new(Rows::default());
         let audit: Arc<dyn DatagramAudit> = Arc::clone(&rows) as Arc<dyn DatagramAudit>;
-        let targets = EgressTargets::new(Arc::new(guard), Arc::new(|_| EGRESS_DEFAULT), audit);
+        let targets = EgressTargets::new(Arc::new(guard), Arc::new(|_: u32| EGRESS_DEFAULT), audit);
         (targets, rows)
     }
 
