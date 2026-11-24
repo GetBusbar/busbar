@@ -34,6 +34,9 @@ pub(crate) struct Admitted {
     /// The identities of the secret images that declare module-level settings (a describe
     /// D_SCHEMA for their `secrets.<module>` block), linked and dropped-in alike.
     pub(crate) declaring_schema: BTreeSet<String>,
+    /// The identities of the linked images whose describe states D_RESOLVES_OFFLINE (a dropped-in image stating
+    /// it never reaches here: the loader refuses it at admission).
+    pub(crate) offline: BTreeSet<String>,
 }
 
 /// The opened secret instances and the executor their synchronous readers dispatch onto.

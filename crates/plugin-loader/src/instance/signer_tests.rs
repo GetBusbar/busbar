@@ -88,7 +88,10 @@ fn linked_first_party_and_trusted_are_read_from_one_signer() {
 fn secret_stating_resolves_offline() -> Described {
     Described {
         kind: KindCode::Secret,
-        items: vec![(busbar_plugin_abi::secret::tag::D_RESOLVES_OFFLINE, Vec::new())],
+        items: vec![(
+            busbar_plugin_abi::secret::tag::D_RESOLVES_OFFLINE,
+            Vec::new(),
+        )],
         ..described()
     }
 }
