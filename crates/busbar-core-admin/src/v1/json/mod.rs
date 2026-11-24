@@ -785,9 +785,6 @@ mod operator_file_policy_tests;
 #[path = "tests/hook_attachment_tests.rs"]
 mod hook_attachment_tests;
 
-#[cfg(feature = "test-support")]
-pub use handlers::credential_flush_response_for_test;
-
 #[cfg(test)]
 #[path = "tests/admin_grant_tests.rs"]
 mod admin_grant_tests;
