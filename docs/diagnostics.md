@@ -3245,6 +3245,17 @@ A money step at the end of a governed unit (a native ordinary terminal transfer,
 
 **What to do:** The log line names the site and the unit. A single refusal is retried and needs no action. A sustained rate of busbar_money_results_refused_total means the store or the ledger refuses the write: see the store's own diagnostics.
 
+<a id="money-tail-refused"></a>
+### BUSBAR-8036 — One unit's money tail was refused and its money was not billed
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `money-tail-refused`
+
+The money writer refused one unit's money tail on its own: alone it is larger than the store's commit bound (shown by its encoding, or by the store refusing it for size again after accepting a smaller commit), its counts or the node's total with it leave the exact range, it names a refused kind, or its rows are not a valid commit. The unit was already served: its money is NOT billed and nothing of it is written. Every other tail of the batch commits, and the refusal is counted in the money writer's refused tails. The log line names the node, the unit, the reason, every cell with its signed delta, and every metering row with its key, day, lane, provider, group, pricing version and counts.
+
+**What to do:** Correct the bill from the log line: apply its cells and deltas to the named buckets, and its metering rows under their pricing version. A single refusal needs nothing more. A repeat means one unit's money exceeds the store's commit bound: raise the store's request limit.
+
 <a id="admin-not-found"></a>
 ### BUSBAR-8101 — The admin resource named in the request does not exist
 
