@@ -1286,7 +1286,9 @@ impl PlaneMoney {
         // M10 dark seam: what this end applies is the unit's tail (off until SW).
         let tail = crate::governance::batch::seam::unit_end(key.get());
         let caller_status = end.caller_status;
-        if open.releases_request(end) {
+        // Only the charge's owner releases its request count: a child or reservation shares
+        // the parent's admission (and a copy of its charge) but took no request of its own.
+        if open.fee.owner && open.releases_request(end) {
             self.gov.release_request(&open.money.charge);
         }
         if !open.ledgered {
