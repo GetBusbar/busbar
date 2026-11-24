@@ -1449,11 +1449,15 @@ impl AppHandle {
         origin: &str,
         preparation: RatePreparation,
     ) -> Result<(), String> {
+        #[cfg(any(test, feature = "test-support"))]
+        crate::test_hooks::diag_stall::mark("swap.lock");
         let _application = self.application.lock().await;
         let expected = self.load();
         self.check_candidate_generation(&next)?;
         persist()?;
         let mut publication = UnpublishedOverlay::new(expected.overlay_path.clone());
+        #[cfg(any(test, feature = "test-support"))]
+        crate::test_hooks::diag_stall::mark("swap.prepare_rates");
         let prepared = match preparation {
             RatePreparation::Mutation => limits.prepare_rates_with_origin(origin).await,
             RatePreparation::Reload => limits.prepare_rates_for_reload_with_origin(origin).await,
@@ -1463,8 +1467,14 @@ impl AppHandle {
                 "App generation changed during rate preparation; reload before retrying".into(),
             );
         }
+        #[cfg(any(test, feature = "test-support"))]
+        crate::test_hooks::diag_stall::mark("swap.candidate_generation");
         let generation = self.candidate_generation(&next).await?;
+        #[cfg(any(test, feature = "test-support"))]
+        crate::test_hooks::diag_stall::mark("swap.confirm_activation");
         let confirmed = prepared.confirm_activation().await?;
+        #[cfg(any(test, feature = "test-support"))]
+        crate::test_hooks::diag_stall::mark("swap.swap_with_commit");
         let next = self.swap_with_commit(
             next,
             Some(&expected),
@@ -1472,7 +1482,11 @@ impl AppHandle {
             || Ok(Some(confirmed)),
             &mut publication.published,
         )?;
+        #[cfg(any(test, feature = "test-support"))]
+        crate::test_hooks::diag_stall::mark("swap.finish_apply");
         self.finish_apply(&next).await;
+        #[cfg(any(test, feature = "test-support"))]
+        crate::test_hooks::diag_stall::mark("swap.done");
         Ok(())
     }
 }
