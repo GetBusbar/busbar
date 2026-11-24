@@ -196,8 +196,7 @@ const STAGING_PARENT_STEM: &str = "busbar-plugin-staging";
 pub(crate) fn staging_parent_in(temp_base: &std::path::Path) -> PathBuf {
     #[cfg(unix)]
     {
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        let uid = unsafe { libc::geteuid() };
+        let uid = rustix::process::geteuid().as_raw();
         temp_base.join(format!("{STAGING_PARENT_STEM}-{uid}"))
     }
     #[cfg(not(unix))]
@@ -222,8 +221,7 @@ fn parent_is_trusted(parent: &std::path::Path) -> Result<std::fs::Metadata, Stri
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        let euid = unsafe { libc::geteuid() };
+        let euid = rustix::process::geteuid().as_raw();
         if meta.uid() != euid {
             return Err(format!(
                 "plugin staging parent {} is owned by uid {}, not this process's uid {euid}; \
@@ -510,8 +508,7 @@ fn holds_exactly(mut f: &std::fs::File, bytes: &[u8]) -> std::io::Result<bool> {
 fn verify_pinned(pin: &std::fs::File, path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt as _;
     let held = pin.metadata().map_err(|e| format!("stat: {e}"))?;
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    let euid = unsafe { libc::geteuid() };
+    let euid = rustix::process::geteuid().as_raw();
     if !held.file_type().is_file() {
         return Err("is not a regular file".into());
     }
@@ -586,34 +583,18 @@ pub fn install_native_load_guard(guard: NativeLoadGuard) -> Result<(), &'static 
 /// A memfd holding exactly `bytes`, sealed against every later write, grow and shrink.
 #[cfg(target_os = "linux")]
 pub(crate) fn sealed_memfd(bytes: &[u8]) -> Result<std::os::fd::OwnedFd, String> {
-    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
-    // Raw `syscall(SYS_memfd_create, ...)` rather than the named `libc::memfd_create` wrapper:
-    // the wrapper is only a LINK-time convenience symbol some libc.so/cross-sysroots omit even
-    // though the underlying syscall (present on any real Linux 3.17+ kernel, glibc has offered
-    // the wrapper since 2.27) always exists. Verified: `taiki-e/upload-rust-binary-action`'s
-    // aarch64-unknown-linux-gnu cross toolchain failed to LINK `libc::memfd_create` ("undefined
-    // reference to `memfd_create'") while a native x86_64 build and an independent apt-installed
-    // aarch64 cross toolchain (Ubuntu 24.04, gcc-aarch64-linux-gnu + libc6-dev-arm64-cross) both
-    // linked it fine -- the syscall route sidesteps this stub-symbol gap entirely, on any sysroot.
-    // SAFETY: plain syscall; the name is a debugging label (NUL-terminated, no user input).
-    let raw = unsafe {
-        libc::syscall(
-            libc::SYS_memfd_create,
-            c"busbar-plugin".as_ptr(),
-            libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
-        )
-    };
-    if raw < 0 {
-        return Err(format!(
-            "memfd_create failed: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    // SAFETY: `raw` is a freshly created, owned fd. `libc::syscall` returns `c_long`; a real fd
-    // from a successful memfd_create always fits in `RawFd` (i32) -- checked, not assumed.
-    let raw_fd =
-        i32::try_from(raw).map_err(|_| format!("memfd_create returned out-of-range fd: {raw}"))?;
-    let fd: OwnedFd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+    use rustix::fs::{MemfdFlags, SealFlags};
+    // rustix issues memfd_create as the syscall itself (its linux_raw backend) or, on its libc
+    // backend, through the wrapper looked up at run time with the syscall as fallback; never as a
+    // link-time symbol: some cross sysroots (the aarch64-unknown-linux-gnu
+    // toolchain of `taiki-e/upload-rust-binary-action`) omit the `memfd_create` stub glibc has
+    // offered since 2.27, while the syscall exists on any Linux 3.17+ kernel. The name is a
+    // debugging label (no user input).
+    let fd = rustix::fs::memfd_create(
+        c"busbar-plugin",
+        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+    )
+    .map_err(|e| format!("memfd_create failed: {}", std::io::Error::from(e)))?;
     {
         let mut f = std::fs::File::from(fd.try_clone().map_err(|e| format!("memfd dup: {e}"))?);
         // The dup shares the file offset: rewind it, so a reader of the returned fd (admit's
@@ -626,20 +607,11 @@ pub(crate) fn sealed_memfd(bytes: &[u8]) -> Result<std::os::fd::OwnedFd, String>
     // SEAL before the map: from here the memfd's content can never change again, through this fd,
     // a `/proc/<pid>/fd/N` reopen, or anything else. The bytes `dlopen` maps are the verified
     // bytes, and so is every page of a MAP_PRIVATE mapping not yet copied-on-write.
-    // SAFETY: plain fcntl on an fd we own; no pointers.
-    let sealed = unsafe {
-        libc::fcntl(
-            fd.as_raw_fd(),
-            libc::F_ADD_SEALS,
-            libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL,
-        )
-    };
-    if sealed < 0 {
-        return Err(format!(
-            "memfd seal failed: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
+    rustix::fs::fcntl_add_seals(
+        &fd,
+        SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
+    )
+    .map_err(|e| format!("memfd seal failed: {}", std::io::Error::from(e)))?;
     Ok(fd)
 }
 
@@ -677,12 +649,22 @@ fn name_still_loaded(name: &str) -> bool {
 fn pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        let Ok(pid_i) = i32::try_from(pid) else {
+        // Beyond the platform's pid range: names no process.
+        let Ok(raw) = i32::try_from(pid) else {
             return false;
         };
-        // SAFETY: signal 0 performs error checking only; no signal is delivered.
-        let rc = unsafe { libc::kill(pid_i, 0) };
-        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        // 0 names no single process (the probe would ask about this process's own group): never
+        // read as a dead owner.
+        let Some(pid) = rustix::process::Pid::from_raw(raw) else {
+            return true;
+        };
+        // Signal 0 checks only; nothing is delivered. The sweep deletes on "dead", so only "no
+        // such process" is dead: EPERM (a process this one may not signal) and any other answer
+        // keep the directory.
+        !matches!(
+            rustix::process::test_kill_process(pid),
+            Err(rustix::io::Errno::SRCH)
+        )
     }
     #[cfg(not(unix))]
     {

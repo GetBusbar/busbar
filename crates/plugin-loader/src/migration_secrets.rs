@@ -6,9 +6,9 @@
 
 #[cfg(unix)]
 pub(crate) mod unix {
+    use rustix::fs::{Mode, OFlags};
     use std::ffi::{CStr, CString, OsStr};
     use std::fs::File;
-    use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Component, Path, PathBuf};
 
@@ -22,28 +22,22 @@ pub(crate) mod unix {
         CString::new(value.as_bytes()).map_err(|_| failure("path", "NUL in path"))
     }
 
+    /// Open `name` under `dir`, never following a final symlink and never leaking the descriptor
+    /// across exec. `create_mode` applies only with `OFlags::CREATE`.
     pub(crate) fn open_at(
         dir: &File,
         name: &CStr,
-        flags: libc::c_int,
-        mode: libc::mode_t,
+        flags: OFlags,
+        create_mode: Mode,
     ) -> std::io::Result<File> {
-        // SAFETY: the descriptor and NUL-terminated name remain valid for this call. A
-        // successful open returns a fresh owned descriptor, transferred exactly once to File.
-        let fd = unsafe {
-            libc::openat(
-                dir.as_raw_fd(),
-                name.as_ptr(),
-                flags | libc::O_CLOEXEC | libc::O_NOFOLLOW,
-                mode as libc::c_uint,
-            )
-        };
-        if fd < 0 {
-            Err(std::io::Error::last_os_error())
-        } else {
-            // SAFETY: successful openat returned this fresh descriptor.
-            Ok(unsafe { File::from_raw_fd(fd) })
-        }
+        rustix::fs::openat(
+            dir,
+            name,
+            flags | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            create_mode,
+        )
+        .map(File::from)
+        .map_err(std::io::Error::from)
     }
 
     pub(crate) fn parent_directory(config_path: &Path) -> Result<(PathBuf, File), String> {
@@ -74,8 +68,8 @@ pub(crate) mod unix {
                     opened = open_at(
                         &opened,
                         &name(value)?,
-                        libc::O_RDONLY | libc::O_DIRECTORY,
-                        0,
+                        OFlags::RDONLY | OFlags::DIRECTORY,
+                        Mode::empty(),
                     )
                     .map_err(|error| failure("config directory (symlinks are refused)", error))?;
                 }

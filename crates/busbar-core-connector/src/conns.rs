@@ -6,9 +6,13 @@
 //! request path lives beside it, in `crate::cold` (refusal text) and `crate::off_path` (once per
 //! configuration or process).
 
-#[expect(
-    unsafe_code,
-    reason = "the child job's OS calls (process groups, job objects) are FFI"
+// Unix process groups go through rustix (no unsafe); the Windows job objects and ACLs are FFI.
+#[cfg_attr(
+    windows,
+    expect(
+        unsafe_code,
+        reason = "the child job's Windows OS calls (job objects, ACLs) are FFI"
+    )
 )]
 pub mod child_job;
 pub mod clock;

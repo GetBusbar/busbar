@@ -64,6 +64,7 @@ mod ffi_thread;
 )]
 #[deny(unsafe_code)]
 pub mod highwater;
+#[deny(unsafe_code)]
 pub mod migration_secrets;
 #[deny(unsafe_code)]
 pub mod registry;
