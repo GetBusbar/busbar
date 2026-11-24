@@ -468,6 +468,17 @@ impl CoreStore {
         self.limits
     }
 
+    /// The largest encoded request the attached Store declares it accepts (a plugin store's
+    /// `max_out`), or `None` when it declares none: a thin reader of the ONE store bound,
+    /// [`PersistenceBackend::max_commit_bytes`]. Host [`Limits`] are core's own policy and may
+    /// be larger; commits are sized under this bound by M16's
+    /// `journal::runtime::within_commit_bound` (store-generic: the journal and MW's money
+    /// candidate both call it). Until interface row 12b this is the DECLARED `max_out`, not an
+    /// instance's smaller input budget (AF2 F1).
+    pub(crate) fn request_bound(&self) -> Option<usize> {
+        self.backend.max_commit_bytes()
+    }
+
     /// Allocate an independent attempt identity, never from wall time or a label:
     /// the per-boot `node8 ‖ counter8` of `door::op_id`, unique across restarts,
     /// nodes and every CoreStore in this process.
