@@ -1054,3 +1054,38 @@ async fn a_bound_method_carries_the_public_url_its_bind_checked() {
         "no empty-default redirect address is the generation's own"
     );
 }
+
+/// Review 2B point 6: ONE loopback rule for hosted login's plaintext `http`: a loopback IP
+/// (127.0.0.0/8, `::1`) or `localhost`. `localhost` stays because 1.5.5 shipped it for a
+/// `browser_login`'s `public_url` (v1.5.5 `config_validate::validate_public_url` admitted `http` on
+/// `host_is_private_or_loopback`, which names `localhost`), and the corpus upgrade keeps that
+/// `public_url`. The `public_url` check reads the same rule as the hosted login's `Location` check.
+#[test]
+fn one_loopback_rule_is_the_public_url_checks() {
+    let accepted = ["127.0.0.1", "127.8.9.10", "[::1]", "localhost", "LocalHost"];
+    let refused = [
+        "10.0.0.1",
+        "0.0.0.0",
+        "[::]",
+        "[::ffff:127.0.0.1]",
+        "example.com",
+        "localhost.example",
+        "evil-localhost",
+    ];
+    for host in accepted {
+        assert!(loopback_http_host(host), "{host} is a loopback host");
+        let url = format!("http://{host}:8080");
+        assert!(
+            crate::off_path::auth::login::checked_public_url("corp-sso", Some(&url)).is_ok(),
+            "{url}: the public_url check takes the one rule"
+        );
+    }
+    for host in refused {
+        assert!(!loopback_http_host(host), "{host} is not a loopback host");
+        let url = format!("http://{host}:8080");
+        assert!(
+            crate::off_path::auth::login::checked_public_url("corp-sso", Some(&url)).is_err(),
+            "{url}: the public_url check takes the one rule"
+        );
+    }
+}
