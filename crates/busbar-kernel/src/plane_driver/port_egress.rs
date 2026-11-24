@@ -1748,10 +1748,6 @@ impl PortEgress {
         route.subject.clone_from(&facts.subject);
         if let Some(receipt) = receipt {
             route.native_member_grants = Some(Arc::clone(receipt.shared_member_grants()));
-            route.authorization = facts
-                .pending
-                .as_ref()
-                .map(|pending| Arc::clone(pending.context().generation().core().units()));
         }
         if let Some(member) = bound {
             // The bound member, named by the set's own shared texts: no name is copied.

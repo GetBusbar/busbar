@@ -903,7 +903,6 @@ impl Drop for WorkOpening {
 
 pub struct KernelServices {
     observations: observations_runtime::ObservationRuntime,
-    outbound: crate::host_outbound::Custody,
     pub(crate) wall_ms: WallMs,
 
     instances: Mutex<HashMap<Arc<str>, AdmittedInstance>>,
@@ -1155,7 +1154,6 @@ impl KernelServices {
                 NEST_DEPTH_MAX as usize + 1,
             )),
             sessions: crate::channels::line_carriers::LineCarriers::new(),
-            outbound: crate::host_outbound::Custody::default(),
             tickets: inputs.tickets,
             member_sets: Arc::default(),
         }
@@ -1192,7 +1190,6 @@ impl KernelServices {
                 NEST_DEPTH_MAX as usize + 1,
             )),
             sessions: crate::channels::line_carriers::LineCarriers::new(),
-            outbound: crate::host_outbound::Custody::default(),
             tickets: None,
             member_sets: Arc::default(),
         }
@@ -3026,61 +3023,6 @@ impl KernelServices {
             answer,
             at_ms,
         )
-    }
-
-    /// Publish, bind, revoke or prepare scoped outbound custody. READY is a nonzero scalar revision
-    /// or `1` for preparation; prepared bodies are consumed by one secured governed dispatch.
-    pub fn outbound_authorize(
-        &self,
-        caller: &Caller,
-        unit: Option<u64>,
-        ask: busbar_contract::services::OutboundAuthorization<'_>,
-        _later: Later,
-    ) -> Ran {
-        let refused = || Ran::Now(Stored::refused(crate::host_outbound::REFUSED));
-        if caller.kind() != busbar_contract::kinds::codes::KindCode::Plane {
-            return refused();
-        }
-        let Some(unit) = unit else {
-            return refused();
-        };
-        if !self.units.generic_effects_allowed(unit, caller) {
-            return refused();
-        }
-        let Some(principal) = self.units.get(unit).and_then(|r| r.principal.clone()) else {
-            return refused();
-        };
-        let now = (self.wall_ms)() / 1000;
-        if !principal.enabled
-            || principal.deleted_at.is_some()
-            || principal.expires_at.is_some_and(|at| at <= now)
-        {
-            return refused();
-        }
-        if ask.action == svc::OUTBOUND_PREPARE {
-            let Some(prepared) = crate::host_outbound::Prepared::new(&ask, now) else {
-                return refused();
-            };
-            return if self.units.prepare_outbound(unit, prepared) {
-                Ran::Now(Stored::ready(1))
-            } else {
-                refused()
-            };
-        }
-        match self
-            .outbound
-            .authorize(caller, &principal.id, &ask, (self.wall_ms)() / 1000)
-        {
-            Ok((revision, bound)) => {
-                if let Some(bound) = bound {
-                    if !self.units.bind_outbound(unit, bound) {
-                        return refused();
-                    }
-                }
-                Ran::Now(Stored::ready(revision))
-            }
-            Err(_) => refused(),
-        }
     }
 
     /// `ticket.mint`: mint a ticket for the principal of `unit`.
