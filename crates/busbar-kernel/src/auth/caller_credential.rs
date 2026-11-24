@@ -144,7 +144,7 @@ pub(super) fn verified_caller_credential(
 /// gate spent a Busbar ticket admitting it. A credential no Busbar verifier accepted (an open
 /// door's provider key, a third party's identity token) is the caller's own: passthrough may relay
 /// it, and only that is marked foreign ([`CallerCredential::foreign_to_busbar`]).
-pub(super) fn accepted_as_busbar_own(verdict: &super::ChainVerdict, ticket_spent: bool) -> bool {
+pub(crate) fn accepted_as_busbar_own(verdict: &super::ChainVerdict, ticket_spent: bool) -> bool {
     ticket_spent
         || matches!(
             verdict,
