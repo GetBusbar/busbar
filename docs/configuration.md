@@ -1735,7 +1735,7 @@ plugins:
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `base_cooldown_secs` | integer | the kind's | The cooldown a trip arms. `>= 1`. |
-| `max_cooldown_secs` | integer | `120` | The ceiling the doubling stops at. `>= 1` and `>= base_cooldown_secs`. |
+| `max_cooldown_secs` | integer | `120` | The ceiling the doubling stops at. `>= 1`, `>= base_cooldown_secs` and `<= 3600` (a plugin breaker closes by itself; a longer ceiling is refused, BUSBAR-3110). |
 | `trip.consecutive_n` | integer | `3` | Faults in a row that open the cell. `>= 1`. |
 
 An entry is a partial overlay: every field is optional, and a field it omits keeps the instance's **kind** default (an auth entry that writes only `max_cooldown_secs` keeps the 2 s base, not the 15 s an upstream member set defaults to). The merged value is what is validated, so `base_cooldown_secs: 200` alone is refused against the default 120 s ceiling. A plugin cell always trips on faults in a row, because a plugin's healthy call is not counted, so the upstream keys `trip.mode`, `trip.window_secs`, `trip.threshold` and `trip.min_requests` are not taken: they fail the parse, naming the key, as any unknown key does. An entry whose name no section configures is refused, naming the configured instances; that refusal and an out-of-range value are BUSBAR-3110. All of these refuse at boot, on every apply and at `--validate`. The defaults are starting values, to be tuned from the counters.

@@ -88,6 +88,10 @@ pub const PLUGIN_BASE_COOLDOWN_SECS: u64 = 15;
 /// The cooldown ceiling of every kind: the upstream default.
 pub const PLUGIN_MAX_COOLDOWN_SECS: u64 = 120;
 
+/// The most an operator may raise a plugin cell's cooldown ceiling to (`plugins.breakers.<instance>.max_cooldown_secs`):
+/// one hour. A plugin breaker closes by itself; a ceiling of days would be a quarantine by configuration.
+pub const PLUGIN_COOLDOWN_CEILING_SECS: u64 = 3_600;
+
 /// The base cooldown a plugin instance of `kind` takes when its configuration states none.
 #[must_use]
 pub const fn plugin_base_cooldown_secs(kind: busbar_contract::plugin::Kind) -> u64 {
