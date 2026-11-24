@@ -364,6 +364,7 @@ pub(crate) fn checked(stamp: &Stamp, facts: &CryptoFacts) -> Result<(Agreed, Add
         stamp.kind_revision,
         busbar_plugin_abi::versions::min_revision_of(kind),
         busbar_plugin_abi::versions::revision_of(kind),
+        busbar_plugin_abi::versions::base_of(kind),
         busbar_plugin_abi::versions::added_of(kind),
     )
     .map_err(|no| no.refusal().named(name))?;

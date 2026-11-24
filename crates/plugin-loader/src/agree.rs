@@ -168,13 +168,15 @@ pub fn agree(
 /// The revision half of admission (INTERFACE-MOVE row 24, ABI-CHANGE-FLOW 2 B and C), run after `agree` has
 /// found the kind fingerprint equal: an image built at a revision above `engine` is refused naming both,
 /// one below the kind's `floor` naming the floor (d2A binding c);
-/// otherwise the ADDED items it may receive are assembled here, once, from `added` (its kind's table).
+/// otherwise the set it may receive is assembled here, once, from `base` (its kind's BASE tags) and
+/// `added` (its kind's ADDED table).
 pub fn revised(
     contract: &'static str,
     have: Claim,
     image: u32,
     floor: u32,
     engine: u32,
+    base: &'static [u16],
     added: &'static [busbar_plugin_abi::versions::Added],
 ) -> Result<Additions, Refused> {
     busbar_plugin_abi::versions::admit_revision(image, floor, engine).map_err(|why| Refused {
@@ -183,7 +185,7 @@ pub fn revised(
         have,
         why,
     })?;
-    Ok(Additions::for_image(added, image))
+    Ok(Additions::for_image(base, added, image))
 }
 
 /// How this engine was built. An engine built for release (`release-engine`) accepts released lines
