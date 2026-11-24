@@ -1,80 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use crate::plugin_routes::PluginHttpDispatch;
 use crate::state::App;
-use busbar_contract::kinds::codes::endpoint::*;
-use busbar_contract::services::codes::{SNAPSHOT_SCOPE_HOOKS, SNAPSHOT_SCOPE_WHOLE};
-use busbar_contract::services::Snapshot;
-use std::cell::RefCell;
-use std::sync::Arc;
-
-pub(crate) const NOT_GRANTED: &str = "the snapshot is lent only to the crossing granted it";
-
-const UNKNOWN_SCOPE: &str = "no such snapshot scope";
-
-/// The refusal `/metrics` answers (503, reason `telemetry_disabled`) when the operator set
-/// `telemetry.enabled: false`.
-pub(crate) const TELEMETRY_DISABLED: &str = "telemetry_disabled";
-
-struct Lend {
-    app: Option<Arc<App>>,
-}
-
-thread_local! {
-    /// The snapshot lent to the crossing running on this thread, if one is.
-    static LENT: RefCell<Option<Lend>> = const { RefCell::new(None) };
-}
-
-fn lend<R>(app: Option<Arc<App>>, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<Lend>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let prior = self.0.take();
-            LENT.with(|l| *l.borrow_mut() = prior);
-        }
-    }
-    let prior = LENT.with(|l| l.borrow_mut().replace(Lend { app }));
-    let _restore = Restore(prior);
-    f()
-}
-
-pub(crate) struct Granted(pub(crate) Arc<dyn PluginHttpDispatch>);
-
-impl PluginHttpDispatch for Granted {
-    fn handle_http(&self, req: &EndpointRequest) -> EndpointResponse {
-        lend(None, || self.0.handle_http(req))
-    }
-
-    fn handle_http_with_app(&self, app: &Arc<App>, req: &EndpointRequest) -> EndpointResponse {
-        lend(Some(Arc::clone(app)), || {
-            self.0.handle_http_with_app(app, req)
-        })
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn crossing_is_granted() -> bool {
-    LENT.with(|held| held.borrow().is_some())
-}
-
-/// Capture the crossing's lend synchronously, before the host schedules native work.
-/// No thread-local grant survives an await or migrates to an unrelated request.
-pub(crate) fn read(scope: u32) -> impl std::future::Future<Output = Snapshot> + Send + 'static {
-    let lent = LENT.with(|held| held.borrow().as_ref().map(|lent| lent.app.clone()));
-    async move {
-        let Some(app) = lent else {
-            return Snapshot::Refused(NOT_GRANTED);
-        };
-        match scope {
-            SNAPSHOT_SCOPE_WHOLE => whole(app.as_deref()).await,
-            SNAPSHOT_SCOPE_HOOKS => {
-                Snapshot::Families(app.as_deref().map(hook_families).unwrap_or_default())
-            }
-            _ => Snapshot::Refused(UNKNOWN_SCOPE),
-        }
-    }
-}
 
 /// Why the admin `/metrics` read produced no families.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,8 +73,8 @@ pub fn hook_families_budgeted(
     })
 }
 
-/// The whole-registry families for the admin `/metrics` (the same read the snapshot service gives
-/// an exporter), or why there are none.
+/// The whole-registry families for the admin `/metrics` (the same read the scrape sink's
+/// `/metrics` route renders), or why there are none.
 pub async fn app_families(
     app: &App,
 ) -> Result<Vec<busbar_contract::export_calls::Family>, ScrapeRefusal> {
@@ -165,15 +92,6 @@ pub fn hook_families(app: &App) -> Vec<busbar_contract::export_calls::Family> {
         crate::recorder::Scope::Hooks,
         |instance| app.hook_registry.contains_key(instance),
     )
-}
-
-async fn whole(app: Option<&App>) -> Snapshot {
-    match collect(app).await {
-        Ok(families) => Snapshot::Families(families),
-        Err(ScrapeRefusal::TelemetryDisabled) => Snapshot::Refused(TELEMETRY_DISABLED),
-        Err(ScrapeRefusal::NotReady) => Snapshot::NotReady,
-        Err(ScrapeRefusal::Failed(error)) => Snapshot::Refused(error),
-    }
 }
 
 #[cfg(test)]

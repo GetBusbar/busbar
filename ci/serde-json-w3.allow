@@ -12,7 +12,6 @@
 crates/busbar-contract/src/plane_calls.rs                                                  # W3-D-CONTRACT
 crates/busbar-contract/src/plugin_settings.rs                                              # W3-D-CONTRACT
 crates/busbar-contract/src/plugin_settings/owned.rs                                        # W3-D-CONTRACT
-crates/busbar-contract/src/services.rs                                                     # W3-D-CONTRACT
 crates/busbar-contract/src/transport/listener_bindings.rs                                  # W3-D-CONTRACT
 crates/busbar-contract/tests/architecture_surface.rs                                       # W3-D-CONTRACT
 crates/busbar-core-admin/src/keys.rs                                                       # W3-D-CONTRACT
