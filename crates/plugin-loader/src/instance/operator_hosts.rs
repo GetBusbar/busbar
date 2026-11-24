@@ -620,15 +620,22 @@ fn plain_strings(
 /// ([`host_of`]): a conversion may join the operator's host and port into one URL, never introduce a host. The
 /// port is not compared here; the CHECK judges it against the bag the next boot reads. None: every host
 /// `settled` names is the operator's. `operator` None (not JSON) writes no host. `opaque` are the D_SECRET_PATH
-/// and D_TRUST_PATH pointers, `refs` the D_REF_PATH pointers.
+/// and D_TRUST_PATH pointers, `refs` the D_REF_PATH pointers. `core_written` are (pointer, value) pairs core
+/// itself writes into the bag from the operator's own core settings (a plane's D_PUBLIC_URL_PATH and core's
+/// `public_url`): a settled string naming that value's authority (host and port) AT that pointer adds no
+/// host; the same authority anywhere else, or another authority there, is judged like any other string.
 pub(crate) fn introduced_host(
     operator: Option<&Value>,
     settled: &Value,
     opaque: &[&str],
     refs: &[&str],
-    _core_written: &[(&str, &str)],
+    core_written: &[(&str, &str)],
 ) -> Option<String> {
     let opaque: Vec<Vec<String>> = opaque.iter().filter_map(|p| tokens(p)).collect();
+    let core_written: Vec<(Vec<String>, (Host, Option<u16>))> = core_written
+        .iter()
+        .filter_map(|(pointer, value)| Some((tokens(pointer)?, written_authority(value)?)))
+        .collect();
     let refs: Vec<Vec<String>> = refs.iter().filter_map(|p| tokens(p)).collect();
     let mut written: Vec<Host> = Vec::new();
     if let Some(operator) = operator {
@@ -649,6 +656,14 @@ pub(crate) fn introduced_host(
         &opaque,
         &refs,
         &mut |at, raw| match written_authority(raw) {
+            // Core's own value's authority, at the position core writes it: the operator wrote it.
+            Some(found)
+                if core_written
+                    .iter()
+                    .any(|(pointer, core)| *core == found && names(pointer, at)) =>
+            {
+                true
+            }
             Some((host, _)) if !written.contains(&host) => {
                 introduced = Some(pointer_of(at));
                 false
