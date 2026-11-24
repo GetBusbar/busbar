@@ -218,3 +218,129 @@ fn every_admission_during_reloads_is_judged_under_one_generation_and_never_a_rep
     );
     println!("{WITNESS}");
 }
+
+const STARVATION_CHILD: &str = "BUSBAR_ADMISSION_WRITER_STARVATION_CHILD";
+const STARVATION_WITNESS: &str = "admission writer starvation fixture completed";
+/// Threads admitting continuously while generations are published.
+const ADMITTING: u64 = 32;
+/// Generations published while they admit.
+const PUBLICATIONS: u64 = 16;
+/// The longest one publication may take while the admissions run. A publication that waits for
+/// the gate behind an endless stream of admissions never finishes, so any bound shows it.
+const PUBLICATION_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Condition 3: a publication (a reload, a revocation's config apply) is never starved by
+/// admissions. 32 threads admit continuously, each decision holding the gate shared for a while,
+/// so that some admission is inside the gate at every instant: a gate that lets a new admission in
+/// past a waiting publication would keep the publication out for as long as admissions arrive.
+/// Each of the 16 publications must complete within [`PUBLICATION_BOUND`]. The test is the same on
+/// every target: the preference must be the gate's own, not the platform lock's.
+#[test]
+fn a_publication_completes_within_a_bound_while_32_threads_admit_continuously() {
+    use std::time::{Duration, Instant};
+    if std::env::var_os(STARVATION_CHILD).is_none() {
+        let current = std::thread::current();
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", current.name().expect("test name"), "--nocapture"])
+            .env(STARVATION_CHILD, "1")
+            .output()
+            .expect("run the starvation fixture in its own process");
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains(STARVATION_WITNESS),
+            "writer starvation fixture failed: {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    let base = crate::inbound::native::tests::app();
+    let first = generation(&base, 0);
+    first.publish_limits();
+    let next: Vec<Arc<App>> = (1..=PUBLICATIONS)
+        .map(|tag| generation(&base, tag))
+        .collect();
+    let live = AppHandle::new(first);
+    let done = AtomicBool::new(false);
+    let admitted = AtomicU64::new(0);
+    let (took_tx, took_rx) = std::sync::mpsc::channel::<(u64, Duration)>();
+
+    let outcome = std::thread::scope(|scope| {
+        let (live, done, admitted) = (&live, &done, &admitted);
+        for reader in 0..ADMITTING {
+            scope.spawn(move || {
+                let mut id = reader * 100_000_000 + 1;
+                while !done.load(Ordering::Acquire) {
+                    let held = live.load();
+                    let _ = live.admit_current(&held, invocation(id), |_| {
+                        let until = Instant::now() + Duration::from_micros(200);
+                        while Instant::now() < until {
+                            std::hint::spin_loop();
+                        }
+                        Ok::<(), ()>(())
+                    });
+                    admitted.fetch_add(1, Ordering::Relaxed);
+                    id += 1;
+                }
+            });
+        }
+        scope.spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("the publisher's runtime");
+            runtime.block_on(async {
+                for (tag, next) in (1..=PUBLICATIONS).zip(next) {
+                    // Let the admissions fill the gate before each publication asks for it.
+                    let floor = admitted.load(Ordering::Relaxed);
+                    while admitted.load(Ordering::Relaxed) < floor + ADMITTING
+                        && !done.load(Ordering::Acquire)
+                    {
+                        std::thread::yield_now();
+                    }
+                    let started = Instant::now();
+                    publish(live, next, tag).await;
+                    if took_tx.send((tag, started.elapsed())).is_err() {
+                        return;
+                    }
+                }
+            });
+        });
+        let mut outcome = Ok(Duration::ZERO);
+        for _ in 1..=PUBLICATIONS {
+            match took_rx.recv_timeout(PUBLICATION_BOUND) {
+                Ok((tag, took)) if took > PUBLICATION_BOUND => {
+                    outcome = Err(format!("publication {tag} took {took:?}"));
+                    break;
+                }
+                Ok((_, took)) => {
+                    outcome = outcome.map(|longest: Duration| longest.max(took));
+                }
+                Err(_) => {
+                    outcome = Err(format!(
+                        "a publication did not complete within {PUBLICATION_BOUND:?} while \
+                         {ADMITTING} threads admitted: starved by admissions"
+                    ));
+                    break;
+                }
+            }
+        }
+        // Stop the admissions either way, so a starved publication finishes and the scope joins.
+        done.store(true, Ordering::Release);
+        outcome
+    });
+    let longest = outcome.unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(
+        tag_of(&live.load()),
+        PUBLICATIONS,
+        "every publication landed"
+    );
+    assert!(admitted.load(Ordering::Relaxed) > 0);
+    println!(
+        "admitted={} longest publication={longest:?}",
+        admitted.load(Ordering::Relaxed)
+    );
+    println!("{STARVATION_WITNESS}");
+}
