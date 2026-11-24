@@ -134,6 +134,18 @@ fn planned_entry(entry: &str) -> (RateEntryCfg, Vec<String>) {
     planned_in(entry, dir)
 }
 
+/// The refusal planning `dir` (a copied case) ends in; panics if it plans.
+fn refused_in(what: &str, dir: Dir) -> busbar_migrate::Refusal {
+    let facts = facts();
+    match plan(&Inputs::new(&dir.0.join("config.yaml"), &facts, &accept)) {
+        Ok(planned) => panic!(
+            "`{what}` must refuse the upgrade, never round or drop the rate:\n{}",
+            planned.planned()
+        ),
+        Err(refusal) => refusal,
+    }
+}
+
 fn planned_in(case: &str, dir: Dir) -> (RateEntryCfg, Vec<String>) {
     let facts = facts();
     let planned = plan(&Inputs::new(&dir.0.join("config.yaml"), &facts, &accept))
@@ -291,4 +303,66 @@ fn a_1_5_5_write_rate_converts_to_the_rate_1_5_5_billed_writes_at() {
         );
         assert_eq!(billed(&converted), minor, "`{entry}` bills as 1.5.5 did");
     }
+}
+
+/// PRECISION: a 1.5.5 rate finer than one nano-unit (`0.0005` micro-units per unit is half a
+/// nano-unit; `1.0001` is a tenth of one past a whole micro-unit) is REFUSED by the upgrade, naming
+/// the lane and the field, never rounded to 0 or to 1 nano-unit and never dropped; nothing is
+/// planned. Each of the four fields, written in config.yaml, and the same rate where a 1.5.5
+/// operator's admin-API edit kept it: the overlay file's `root.rate_card`.
+#[test]
+fn a_1_5_5_rate_finer_than_one_nano_unit_refuses_the_upgrade_naming_lane_and_field() {
+    let assert_names = |what: &str, refusal: busbar_migrate::Refusal, field: &str| {
+        let text = refusal.to_string();
+        assert_eq!(refusal.word(), "CONFIG", "`{what}`: {text}");
+        assert!(
+            text.contains(&format!("`rate_card.test-model.{field}`"))
+                && text.contains("cannot hold exactly"),
+            "`{what}`: the refusal names the lane and field: {text}"
+        );
+    };
+    for (entry, field) in [
+        ("{ input_utok: 0.0005, output_utok: 10 }", "input_utok"),
+        ("{ input_utok: 2.5, output_utok: 0.0005 }", "output_utok"),
+        (
+            "{ input_utok: 2.5, output_utok: 10, cache_read_utok: 0.0005 }",
+            "cache_read_utok",
+        ),
+        (
+            "{ input_utok: 2.5, output_utok: 10, cache_write_utok: 0.0005 }",
+            "cache_write_utok",
+        ),
+        (
+            "{ input_utok: 2.5, output_utok: 10, cache_read_utok: 1.0001 }",
+            "cache_read_utok",
+        ),
+    ] {
+        let dir = Dir::of_case("rate_card");
+        let config = dir.0.join("config.yaml");
+        let text = std::fs::read_to_string(&config).expect("the case config");
+        let lane = "test-model: { input_utok: 3.0, output_utok: 15.0 }";
+        assert!(
+            text.contains(lane),
+            "the case still prices its lane as written here"
+        );
+        std::fs::write(&config, text.replace(lane, &format!("test-model: {entry}")))
+            .expect("write the lane");
+        assert_names(entry, refused_in(entry, dir), field);
+    }
+
+    let dir = Dir::of_case("overlay_rate_card");
+    let overlay = dir.0.join("busbar-overlay.json");
+    let text = std::fs::read_to_string(&overlay).expect("the case overlay");
+    let rate = "\"input_utok\": 2.5,";
+    assert!(
+        text.contains(rate),
+        "the case overlay still prices its lane as written here"
+    );
+    std::fs::write(&overlay, text.replace(rate, "\"input_utok\": 0.0005,"))
+        .expect("write the overlay lane");
+    assert_names(
+        "overlay root.rate_card",
+        refused_in("overlay root.rate_card", dir),
+        "input_utok",
+    );
 }
