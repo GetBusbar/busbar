@@ -1155,7 +1155,10 @@ async fn a_run_row_waits_for_its_binding_and_a_create_past_its_deadline_is_refus
         }
     );
     assert!(run_read(&f.core, &reference).await.is_none());
-    assert_eq!(opening.committed(soon()).await, Err(R_UNSUPPORTED));
+    assert_eq!(
+        opening.committed(soon()).await,
+        Err(RunNotRecorded::STALLED)
+    );
     assert_eq!(f.work.book.held(), 0, "a refused create holds no live slot");
     assert_eq!(
         f.work.flush_runs(&bound).await,
@@ -1191,7 +1194,10 @@ async fn a_store_down_at_create_is_refused_at_the_deadline() {
             ..RunFlush::default()
         }
     );
-    assert_eq!(opening.committed(soon()).await, Err(R_UNSUPPORTED));
+    assert_eq!(
+        opening.committed(soon()).await,
+        Err(RunNotRecorded::STALLED)
+    );
     assert_eq!(work.book.held(), 0);
     assert_eq!(
         work.flush_runs(&bound).await,
@@ -1396,4 +1402,281 @@ async fn the_ordinary_open_still_writes_before_it_answers() {
     let (row, lifetime) = run_read(&f.core, &reference).await.unwrap();
     assert!(row.live);
     assert_eq!(lifetime, None);
+}
+
+/// RUN-ONCE C (review point 4): a create whose run is not recorded by its deadline is refused
+/// with the durability stall code and a Retry-After, as a stalled store refuses a metered
+/// request; never "unsupported".
+#[test]
+fn a_run_not_recorded_in_time_is_the_durability_refusal() {
+    assert_eq!(
+        RunNotRecorded::STALLED.code,
+        busbar_contract::caps::ReasonCode::DurabilityUnavailable
+    );
+    assert_eq!(
+        RunNotRecorded::STALLED.retry_after_s,
+        DURABILITY_RETRY_AFTER_S
+    );
+    assert!(DURABILITY_RETRY_AFTER_S > 0);
+}
+
+/// RUN-ONCE C (review point 3): the tick asks the money writer's COMMITTED-set answer (IX-D's
+/// `RunBook::bound(instance, reference)`) and writes no work row while it says no: a binding only
+/// appended, or one whose commit ack was lost (answered false until the writer decides it), keeps
+/// the row unwritten and the create waiting. Once committed, the row is written, and only then
+/// may the create dispatch: it waited on both commits.
+#[tokio::test]
+async fn a_run_row_is_never_written_while_its_binding_is_uncommitted_even_after_a_lost_ack() {
+    use crate::persistence::test_backend::{attach, Backend};
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000));
+    work.set_recovery_ready(true);
+    let who = who();
+    let alice = subject_identity("alice");
+    let opening = work.open_run(&who.caller(), &alice, "/runs/1", 60).unwrap();
+    let run = opening.run();
+    let reference = reference_text(&run);
+    let committed = AtomicBool::new(false);
+    let asked = std::sync::Mutex::new(Vec::new());
+    let book = |instance: &str, reference: &Reference| {
+        asked
+            .lock()
+            .unwrap()
+            .push((instance.to_owned(), *reference));
+        committed.load(Ordering::SeqCst)
+    };
+    let sent = backend.state.lock().unwrap().sent.len();
+    for _ in 0..3 {
+        assert_eq!(
+            work.flush_runs(&book).await,
+            RunFlush {
+                unbound: 1,
+                ..RunFlush::default()
+            }
+        );
+    }
+    assert_eq!(
+        backend.state.lock().unwrap().sent.len(),
+        sent,
+        "no commit while the binding is uncommitted"
+    );
+    assert!(run_read(&core, &reference).await.is_none());
+    assert_eq!(
+        *asked.lock().unwrap(),
+        vec![("models".to_owned(), run); 3],
+        "asked by instance and run id, every tick"
+    );
+    committed.store(true, Ordering::SeqCst);
+    assert_eq!(
+        work.flush_runs(&book).await,
+        RunFlush {
+            written: 1,
+            ..RunFlush::default()
+        }
+    );
+    assert_eq!(&*opening.committed(later()).await.unwrap(), &*reference);
+    assert!(run_read(&core, &reference).await.unwrap().0.live);
+}
+
+/// RUN-ONCE C (review point 5): a create that stops waiting while its run's put is undecided
+/// keeps the live slot (a row may exist). The tick decides the put; the row, never dispatched,
+/// holds its slot like any run, to its ceiling.
+#[tokio::test]
+async fn a_create_that_stops_waiting_while_its_put_is_undecided_keeps_its_slot() {
+    use crate::persistence::test_backend::{attach, Backend};
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000))
+        .with_bounds(WorkBounds {
+            max_live: 1,
+            ..WorkBounds::DEFAULT
+        });
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let opening = work.open_run(&caller, &alice, "/runs/1", 60).unwrap();
+    let reference = reference_text(&opening.run());
+    backend.lose_reply.store(true, Ordering::SeqCst);
+    assert_eq!(
+        work.flush_runs(&bound).await,
+        RunFlush {
+            failed: 1,
+            ..RunFlush::default()
+        }
+    );
+    assert_eq!(
+        opening.committed(soon()).await,
+        Err(RunNotRecorded::STALLED)
+    );
+    assert_eq!(
+        work.book.held(),
+        1,
+        "the put may have applied: the slot is kept"
+    );
+    assert_eq!(
+        work.open_run(&caller, &alice, "/runs/2", 60).err(),
+        Some(R_RATE_LIMITED)
+    );
+    assert_eq!(core.settle_in_doubt(1).await.unwrap(), 1);
+    assert_eq!(
+        work.flush_runs(&bound).await,
+        RunFlush {
+            orphaned: 1,
+            ..RunFlush::default()
+        }
+    );
+    assert!(
+        run_read(&core, &reference).await.unwrap().0.live,
+        "the row exists and was never dispatched"
+    );
+    assert_eq!(
+        work.book.held(),
+        1,
+        "the orphan holds its slot to its ceiling"
+    );
+    assert_eq!(
+        work.open_run(&caller, &alice, "/runs/2", 60).err(),
+        Some(R_RATE_LIMITED)
+    );
+    assert_eq!(
+        work.flush_runs(&bound).await,
+        RunFlush::default(),
+        "decided once"
+    );
+}
+
+/// RUN-ONCE B (review point 6): the tick's refresh feeds the live count with the runs other nodes
+/// hold, so one instance's live runs are bounded fleet-wide (overshoot at most the opens other
+/// nodes admit within one tick interval); a refresh that cannot read keeps the last count.
+#[tokio::test]
+async fn a_peers_live_runs_seen_by_the_tick_count_against_the_live_bound() {
+    use crate::persistence::test_backend::{attach, Backend};
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let node = || {
+        let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000))
+            .with_bounds(WorkBounds {
+                max_live: 2,
+                ..WorkBounds::DEFAULT
+            });
+        work.set_recovery_ready(true);
+        work
+    };
+    let here = node();
+    let peer = node();
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let theirs = peer.open_run(&caller, &alice, "/runs/p", 60).unwrap();
+    let their_run = theirs.run();
+    peer.flush_runs(&bound).await;
+    theirs.committed(later()).await.unwrap();
+
+    let mine = here
+        .open_run(&caller, &alice, "/runs/1", 60)
+        .expect("the peer's run is not seen yet");
+    assert_eq!(
+        here.flush_runs(&bound).await,
+        RunFlush {
+            written: 1,
+            ..RunFlush::default()
+        }
+    );
+    mine.committed(later()).await.unwrap();
+    assert_eq!(
+        here.open_run(&caller, &alice, "/runs/2", 60).err(),
+        Some(R_RATE_LIMITED),
+        "one live run here plus one on the peer"
+    );
+
+    let instance: Arc<str> = Arc::from("models");
+    peer.settle_run(&instance, their_run).await.unwrap();
+    backend.fail_next_scan.store(true, Ordering::SeqCst);
+    assert_eq!(
+        here.flush_runs(&bound).await,
+        RunFlush {
+            quota_unread: 1,
+            ..RunFlush::default()
+        }
+    );
+    assert_eq!(
+        here.open_run(&caller, &alice, "/runs/2", 60).err(),
+        Some(R_RATE_LIMITED),
+        "a refresh that could not read admits no more"
+    );
+    assert_eq!(here.flush_runs(&bound).await, RunFlush::default());
+    here.open_run(&caller, &alice, "/runs/2", 60)
+        .expect("the peer's settled run is seen released");
+}
+
+/// RUN-ONCE D (review point 9): StoreWork hands an expired run out ONCE. A page read before its
+/// receipt settled it (stale live bytes) never hands it out again after the settle.
+#[tokio::test]
+async fn an_expired_run_is_handed_out_once_even_from_a_page_read_before_its_settle() {
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let clock = Arc::clone(&now);
+    let core = crate::real_store::core().await;
+    let work = StoreWork::new(
+        core.clone(),
+        Arc::new(binding_of),
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+    );
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let opening = work.open_run(&caller, &alice, "/runs/1", 1).unwrap();
+    let run = opening.run();
+    work.flush_runs(&bound).await;
+    opening.committed(later()).await.unwrap();
+    let stale = rows(&core)
+        .get(WORK_SCHEMA.as_str(), &run)
+        .await
+        .unwrap()
+        .expect("written");
+    now.store(1_000_000 + 1_000, Ordering::SeqCst);
+    assert!(work.recoverable(&caller).await.unwrap().is_empty());
+    let instance: Arc<str> = Arc::from("models");
+    assert_eq!(
+        work.expired_runs(),
+        [ExpiredRun {
+            instance: Arc::clone(&instance),
+            run
+        }]
+    );
+    work.settle_run(&instance, run).await.unwrap();
+    let mut page = VecDeque::from([(run.to_vec(), stale)]);
+    work.close_expired(&instance, &mut page, 1_000_000 + 1_000);
+    assert!(page.is_empty(), "a run at its ceiling is never polled");
+    assert!(work.expired_runs().is_empty(), "handed out once");
+}
+
+/// RUN-ONCE (design rule 9, review point 11): another caller's GET of a run misses by scope
+/// (404) before anything of the run is read out (no poll target, so no usage is read); its
+/// settle misses the same way and the run stays live.
+#[tokio::test]
+async fn another_callers_get_of_a_run_is_not_found_and_reads_nothing() {
+    let f = fixture().await;
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let bob = subject_identity("bob");
+    let opening = f.work.open_run(&caller, &alice, "/runs/1", 60).unwrap();
+    f.work.flush_runs(&bound).await;
+    let reference = opening.committed(later()).await.unwrap();
+    assert_eq!(
+        f.work.find(&caller, &bob, &reference).await,
+        Err(R_NOT_FOUND)
+    );
+    assert_eq!(
+        f.work.settle(&caller, &bob, &reference).await,
+        Err(R_NOT_FOUND)
+    );
+    assert!(stored(&f.core, &reference).await.unwrap().live);
+    assert_eq!(
+        f.work.find(&caller, &alice, &reference).await,
+        Ok((WORK_LIVE, "/runs/1".into()))
+    );
 }
