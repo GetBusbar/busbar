@@ -1485,6 +1485,12 @@ impl PlaneMoney {
         unread: Option<ReasonCode>,
     ) -> bool {
         if !self.gov.unit_checkpoints_enabled() {
+            // THE SWITCH (designer SWA condition 1, UNW hole 1): no custody carries the
+            // usage-unread mark any more; it rides the unit's money tail (the unit end every
+            // caller opened), and the caller bills the unit itself.
+            if let Some(reason) = unread {
+                crate::governance::batch::seam::add(|tail| tail.mark_unread(reason.as_str()));
+            }
             return false;
         }
         if let Some(mut snapshot) = self.checkpoint_snapshot(key, open, counts, metered) {
@@ -2052,8 +2058,13 @@ impl MoneySeam for PlaneMoney {
                     );
                 }
             } else if !open.ledgered {
-                // Empty abandoned units still retire their last running snapshot.
-                self.finish_checkpoint(ctx.key, &open, &[], false);
+                // Empty abandoned units still retire their last running snapshot. THE SWITCH (B2):
+                // without a sink nothing retires it, so the unit is billed explicitly (zero counts:
+                // the fee stands, the settling grant goes back) and that applied effect is its tail.
+                if !self.finish_checkpoint(ctx.key, &open, &[], false) {
+                    let settling = open.settling_grant().map(Arc::as_ref);
+                    self.bill(&open.money, open.provider.as_deref(), &[], settling, || false);
+                }
             }
 
             drop(open);

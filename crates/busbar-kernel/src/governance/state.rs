@@ -829,12 +829,28 @@ impl GovState {
         self.pending_metering.totals()
     }
 
+    /// THE SWITCH (C3, one-way): the shared metering rows have no writer. Every pending count left
+    /// in a money tail when it was accrued; a write here would sit beside the node rows every
+    /// reader sums (a double count). Kept as a no-op for its callers until D3 deletes the flight.
     pub async fn flush_metering(&self) -> usize {
-        self.flush_metering_deduped(false).await
+        0
     }
 
+    /// See [`Self::flush_metering`].
     pub async fn flush_metering_final(&self) -> usize {
-        self.flush_metering_deduped(true).await
+        0
+    }
+
+    /// THE SWITCH (C3): let go of the pending metering counts (a memory mirror only: their money
+    /// left in tails when accrued). Nothing is written.
+    pub fn release_tailed_metering(&self) -> usize {
+        let mut released = 0usize;
+        for shard in self.pending_metering.shards.iter() {
+            let mut shard = shard.lock().unwrap_or_else(|p| p.into_inner());
+            released = released.saturating_add(shard.len());
+            shard.clear();
+        }
+        released
     }
 
     pub fn rate_headroom(
@@ -1911,12 +1927,16 @@ impl GovState {
                     cell.billable_requests = cell.billable_requests.saturating_add(1);
                     cell.fee_eras.charge(era);
                 }
-                cell.dirty = true;
+                cell.mark_dirty();
                 cell.last_touch = now;
             });
             if let Some(observer) = observer {
                 Self::fee_marker(&self.fee_debt, observer, bi, bucket.bucket_id, cell, true);
             }
+            // THE SWITCH: the charge is in no tail until the unit ends; the cell stays while this
+            // admission lives (`LiveAdmissions`).
+            cell.live.enter();
+            grant.live_cells.push(std::sync::Arc::clone(&cell.live));
 
             let reached = (name, cell.window_start);
             grant.charge.cells.push(reached);
@@ -2246,6 +2266,7 @@ impl GovState {
                 if let Some(observer) = observer {
                     observer.unresolved();
                 }
+                release_without_cell(bucket_id);
                 continue;
             };
             if let Some(observer) = observer {
@@ -2278,7 +2299,7 @@ impl GovState {
                         crate::cold::governance::state::state_refund_debt(lane, charge.era);
                     cell.park_eras(*window, dated);
                     cell.park(*window, plain);
-                    cell.dirty = true;
+                    cell.mark_dirty();
                 }
             });
             if let Some(before) = before {
@@ -2315,6 +2336,7 @@ impl GovState {
                 if let Some(observer) = observer {
                     observer.unresolved();
                 }
+                release_without_cell(bucket_id);
                 continue; // swept: nothing in memory holds the count any more
             };
             // M10 dark seam: the release as applied (a zero count adds nothing; off until SW).
@@ -2326,7 +2348,7 @@ impl GovState {
             cell.mutate(|cell| {
                 if cell.window_start == *window {
                     cell.requests = cell.requests.saturating_sub(1);
-                    cell.dirty = true;
+                    cell.mark_dirty();
                 } else if cell.window_start > *window {
                     cell.park(
                         *window,
@@ -2336,7 +2358,7 @@ impl GovState {
                             lanes: Vec::new(),
                         },
                     );
-                    cell.dirty = true;
+                    cell.mark_dirty();
                 }
             });
             if let Some(before) = before {
@@ -2522,7 +2544,7 @@ impl GovState {
                     if let Some(m) = held {
                         take_one(&mut m.cur, unit);
                     }
-                    cell.dirty = true;
+                    cell.mark_dirty();
                 } else if cell.window_start > window {
                     // Without a charge witness the synchronous compatibility API can return
                     // only a unit still represented in this window's parked balances.
@@ -2567,15 +2589,40 @@ impl GovState {
                         );
                         park_window(&mut cell.rolled, window, plain);
                         park_window(&mut cell.rolled_eras, window, dated);
-                        cell.dirty = true;
+                        cell.mark_dirty();
                     }
                 }
             });
         }
     }
 
+    /// THE SWITCH (C3, one-way): the shared budget cells have no writer (their counts left in
+    /// money tails, committed in this node's rows). Kept as a no-op for its callers until D3
+    /// deletes the flight.
     pub async fn flush_budgets(&self) -> usize {
-        self.flush_budgets_inner(false).await
+        0
+    }
+
+    /// THE SWITCH (C3/C4, RT F3): every cell changed only before the money writer's committed
+    /// generation (`batch::seam::committed_before`) holds nothing uncommitted: its baselines catch
+    /// up and it is clean, so the sweep and a group delete may let it go (if no admission on it is
+    /// live). A cell changed later stays dirty. Nothing is written.
+    pub fn release_tailed_budgets(&self) -> usize {
+        let committed = crate::governance::batch::seam::committed_before();
+        let mut released = 0usize;
+        for mut map in self.budget.sweep_each() {
+            for cell in map.values_mut() {
+                if cell.dirty
+                    && cell.flushing == 0
+                    && cell.correction.is_none()
+                    && cell.dirtied < committed
+                {
+                    cell.acknowledge_tailed();
+                    released = released.saturating_add(1);
+                }
+            }
+        }
+        released
     }
 
     /// The budget tables' housekeeping, run on the usage writer's tick right after its flush:
@@ -2588,8 +2635,9 @@ impl GovState {
         }
     }
 
+    /// See [`Self::flush_budgets`].
     pub async fn flush_budgets_final(&self) -> usize {
-        self.flush_budgets_inner(true).await
+        0
     }
 
     async fn flush_budgets_inner(&self, shutdown: bool) -> usize {
@@ -3125,7 +3173,7 @@ fn refund_in_place(cell: &mut BudgetCell, lane: Option<(&str, &str)>, era: Budge
                 }
             }
         }
-        cell.dirty = true;
+        cell.mark_dirty();
     });
 }
 
@@ -3263,4 +3311,23 @@ mod historical_fee_tests {
         assert!(cell.rolled.is_empty() && cell.rolled_eras.is_empty());
         assert_eq!(cell.lanes[0].cur["fee"], Count::ONE);
     }
+}
+
+/// THE SWITCH TRIPWIRE (designer 1 ruling F2): a key's cell retires only by the entry rule (no
+/// live admission, its last tail committed), so a refund or a release that finds no cell is
+/// impossible. If one happens it is coded and counted, never silent: BUSBAR-8034, site
+/// `release_without_cell`, `busbar_money_results_refused_total{site}`.
+#[cold]
+fn release_without_cell(bucket: &str) {
+    metrics::counter!(
+        crate::snapshot::MONEY_RESULTS_REFUSED_TOTAL,
+        "site" => "release_without_cell"
+    )
+    .increment(1);
+    crate::diag_error!(
+        crate::diagnostics::MONEY_RESULT_REFUSED,
+        site = "release_without_cell",
+        bucket = %bucket,
+        "a refund or request release found no budget cell: its money was not carried"
+    );
 }
