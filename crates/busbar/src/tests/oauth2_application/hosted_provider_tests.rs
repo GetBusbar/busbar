@@ -26,9 +26,13 @@ use busbar_contract::json::{self, JsonValueTrait as _};
 const OPERATOR_SECRET: &str = "hosted-provider-operator";
 
 /// The deployment document: each `(name, button)` is a provider over the fixture verifier image; a
-/// button carries the empty `browser_login` block that asks for hosted login.
+/// button carries the empty `browser_login` block that asks for hosted login, which needs the
+/// signing key the document names.
 fn deployment(methods: &[(&str, bool)], library: &std::path::Path) -> serde_json::Value {
     let module = crate::root::test_plugins::native_image(library).name;
+    let signing_key =
+        crate::root::test_plugins::scratch("hosted-provider-kernel").join("signing-key");
+    std::fs::write(&signing_key, hex::encode([0x5a_u8; 32])).expect("write the signing input");
     let settings = fixture_verifier::settings("oauth-hosted");
     let mut definitions = serde_json::Map::new();
     for (name, button) in methods {
@@ -41,7 +45,8 @@ fn deployment(methods: &[(&str, bool)], library: &std::path::Path) -> serde_json
     }
     serde_json::json!({
         "providers":{},"public_url":"https://busbar.example.com",
-        "identity-providers":definitions,"auth":{"chain":[]},
+        "identity-providers":definitions,
+        "auth":{"chain":[],"signing_key":{"file":signing_key}},
         "advanced":{},
     })
 }
