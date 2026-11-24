@@ -786,7 +786,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         }
         let narrowing = constraint
             .enforce(
-                stage
+                &stage
                     .candidates
                     .iter()
                     .map(|c| (c.facts.idx, &c.facts.tags[..])),
@@ -832,7 +832,7 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
         }
         let narrowing = constraint
             .enforce(
-                stage
+                &stage
                     .candidates
                     .iter()
                     .map(|c| (c.facts.idx, &c.facts.tags[..])),
@@ -928,13 +928,19 @@ fn lend_units(stage: &mut Stage, classes: &Arc<[UsageClass]>, answers: &[Answer]
 /// without surrounding space, the empty ones dropped. A tag is copied only when it has space to
 /// trim off.
 fn restrict_tags(mut tags: Vec<Box<str>>) -> Vec<Box<str>> {
-    tags.retain_mut(|tag| {
+    let mut held = 0;
+    for at in 0..tags.len() {
+        let tag = &mut tags[at];
         let kept = tag.trim();
         if kept.len() != tag.len() {
             *tag = Box::from(kept);
         }
-        !tag.is_empty()
-    });
+        if !tag.is_empty() {
+            tags.swap(held, at);
+            held += 1;
+        }
+    }
+    tags.truncate(held);
     tags
 }
 
@@ -1007,11 +1013,18 @@ fn apply(
             // The hook's own list, moved out of its answer and narrowed in place to the
             // candidates still held.
             let mut order = std::mem::take(&mut answer.order);
-            order.retain(|index| {
-                candidates
+            let mut kept = 0;
+            for at in 0..order.len() {
+                let index = order[at];
+                if candidates
                     .iter()
-                    .any(|candidate| candidate.facts.idx == *index as usize)
-            });
+                    .any(|candidate| candidate.facts.idx == index as usize)
+                {
+                    order.swap(kept, at);
+                    kept += 1;
+                }
+            }
+            order.truncate(kept);
             if !order.is_empty() {
                 if answer.verb == abi::VERB_PREFER {
                     constraint.order = Some(order);
@@ -1052,16 +1065,21 @@ fn rejected(
 fn normalize(answer: &mut busbar_ports::hook::HookAnswer, candidates: &[CandidateView]) {
     if matches!(answer.verb, abi::VERB_PREFER | abi::VERB_PRIORITIZE) {
         let mut seen = smallvec::SmallVec::<[_; 16]>::new();
-        answer.order.retain(|index| {
+        let order = &mut answer.order;
+        let mut kept = 0;
+        for at in 0..order.len() {
+            let index = order[at];
             let valid = candidates
                 .iter()
-                .any(|candidate| candidate.facts.idx == *index as usize)
-                && !seen.contains(index);
+                .any(|candidate| candidate.facts.idx == index as usize)
+                && !seen.contains(&index);
             if valid {
-                seen.push(*index);
+                seen.push(index);
+                order.swap(kept, at);
+                kept += 1;
             }
-            valid
-        });
+        }
+        order.truncate(kept);
         if answer.order.is_empty() {
             answer.verb = abi::VERB_ABSTAIN;
         }
