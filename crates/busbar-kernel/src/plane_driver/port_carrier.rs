@@ -30,8 +30,8 @@ use std::time::{Duration, Instant};
 use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{
-    FROM_CORE, FROM_UPSTREAM, MSG_ASK, P_BODY, P_CLIENT_GONE, P_END, P_ERROR, P_FIN, P_HEAD,
-    P_TEXT, P_TIMER, P_TRAILERS,
+    FROM_CORE, FROM_UPSTREAM, MSG_ASK, MSG_FLUSH, MSG_PACED, P_BODY, P_CLIENT_GONE, P_END, P_ERROR,
+    P_FIN, P_HEAD, P_TEXT, P_TIMER, P_TRAILERS, SK_MEDIA,
 };
 use busbar_plugin_abi::records::Reply;
 use busbar_ports::codec::plane::encode_refusal;
@@ -42,6 +42,7 @@ use super::port_intents::{Detach, Namespace, Resolver};
 use super::port_serve::{absorb, Books, Ran};
 use super::port_session::{
     hand_out, policy_end, screen_out, Answer, Calls, Effects, SessionError, Task, UpExchange,
+    Violation,
 };
 use super::port_upstream::{
     head_piece, trailer_piece, Candidate, Chunk, Failure, Members, UpChunks, UpSend, Wants,
@@ -274,6 +275,18 @@ fn unavailable() -> Reply {
     reply
 }
 
+/// Whether an EX_MSG with `flags` on `stream` may go to what its exchange holds (`held`): MSG_FLUSH and MSG_PACED
+/// only to a held rendezvous on a stream whose head stated SK_MEDIA, MSG_ASK never to a rendezvous.
+fn carried(held: Option<&dyn super::port_channels::Held>, stream: u64, flags: u32) -> bool {
+    let rendezvous = held.filter(|held| held.rendezvous());
+    if flags & (MSG_FLUSH | MSG_PACED) != 0
+        && rendezvous.and_then(|held| held.stream_kind(stream)) != Some(SK_MEDIA)
+    {
+        return false;
+    }
+    flags & MSG_ASK == 0 || rendezvous.is_none()
+}
+
 /// Applies the EX_MSG items of `answers` to the channels the session holds, in answer order. An exchange that holds
 /// nothing is dropped (debug); a write that fails ends that channel and the plane is told (`P_ERROR` on its exchange);
 /// the answers to those pieces are appended to `answers`, after the ones written (their own EX_MSG items are not
@@ -292,8 +305,18 @@ pub(super) async fn write_channels<K: Calls + ?Sized>(
         for item in 0..answers[at].ex_msgs.len() {
             let message = &answers[at].ex_msgs[item];
             let exchange = message.exchange;
+            // D-MEDIA-GENERIC-PATH: a flush or a paced frame names a media stream of a rendezvous exchange (one
+            // whose core-written head stated SK_MEDIA); anywhere else (a channel, nothing held, a stream with no
+            // head or a channel stream of a rendezvous) it is the plane's FAULT. An ask is a channel's only.
+            if !carried(
+                task.held.get(&exchange).map(|held| &**held),
+                message.stream,
+                message.flags,
+            ) {
+                return Err(SessionError::Violation(Violation::BadRecords));
+            }
             let sent = task
-                .send_channel(exchange, &message.bytes, message.flags & MSG_ASK != 0)
+                .carry_channel(exchange, &message.bytes, message.stream, message.flags)
                 .await;
             match sent {
                 Ok(true) => {}
@@ -612,6 +635,13 @@ impl CarrierSession {
                 }
                 Event::Channel(exchange, Some(ChannelMsg::Message(bytes))) => {
                     task.piece(FROM_UPSTREAM, exchange, P_TEXT | P_FIN, &bytes, effects)?
+                }
+                // A rendezvous leg's piece, from the side its holder states. Never on exchange 0 (the client's
+                // and the walk's): a holder there is let go as one that ended.
+                Event::Channel(exchange, Some(ChannelMsg::Piece { from, flags, bytes }))
+                    if exchange != 0 =>
+                {
+                    task.piece(from, exchange, flags, &bytes, effects)?
                 }
                 Event::Channel(exchange, _) => {
                     task.held.remove(&exchange);
