@@ -2211,9 +2211,6 @@ fn price_metering_row(
             },
         );
     }
-    // The reporting view's projected members are derived from the stored classes only; their
-    // declared descendants are never charged again as parent usage.
-    project_reserved_counts(&lane, &classes, &mut row.usage)?;
     Ok(PricedRow {
         rollup: row,
         rate_card: resolved.map(|(seq, _)| seq),
@@ -2245,7 +2242,6 @@ fn price_selected_metering_row(
     }
     let mut rollup = UsageRollup::default();
     rollup.usage.requests = r.requests;
-    project_reserved_counts(&lane, &classes, &mut rollup.usage)?;
     for (class, count) in &classes {
         rollup.usage.classes.insert(
             class.clone(),
@@ -2447,35 +2443,6 @@ mod selected_meter_pricing_tests {
     }
 }
 
-fn project_reserved_counts(
-    lane: &str,
-    raw: &std::collections::BTreeMap<String, Count>,
-    usage: &mut UsageBreakdown,
-) -> Result<(), AdminError> {
-    for (class, count) in [
-        (
-            busbar_contract::records::UNIT_INPUT,
-            &mut usage.tokens_input,
-        ),
-        (
-            busbar_contract::records::UNIT_OUTPUT,
-            &mut usage.tokens_output,
-        ),
-        (
-            busbar_contract::records::UNIT_CACHE_READ,
-            &mut usage.tokens_cache_read,
-        ),
-        (
-            busbar_contract::records::UNIT_CACHE_WRITE,
-            &mut usage.tokens_cache_creation,
-        ),
-    ] {
-        *count = busbar_kernel::governance::class_total(lane, raw, class)
-            .map_err(|_| AdminError::Internal)?;
-    }
-    Ok(())
-}
-
 fn observation_subject(lane: &str) -> &str {
     lane.split_once(busbar_kernel::governance::PLANE_LANE_SEP)
         .map_or(lane, |(_, subject)| subject)
@@ -2519,7 +2486,6 @@ fn observation_rollup(
             },
         );
     }
-    project_reserved_counts(&record.serving_subject, &raw, &mut row.usage)?;
     Ok((row, raw))
 }
 
@@ -2533,22 +2499,6 @@ struct UsageRollup {
 
 impl UsageRollup {
     fn add(&mut self, row: &Self) -> Result<(), AdminError> {
-        for (into, value) in [
-            (&mut self.usage.tokens_input, row.usage.tokens_input),
-            (&mut self.usage.tokens_output, row.usage.tokens_output),
-            (
-                &mut self.usage.tokens_cache_read,
-                row.usage.tokens_cache_read,
-            ),
-            (
-                &mut self.usage.tokens_cache_creation,
-                row.usage.tokens_cache_creation,
-            ),
-        ] {
-            *into = into
-                .checked_add(value)
-                .map_err(|_| rollup_refused("the count rollup left the range"))?;
-        }
         self.usage.requests = self
             .usage
             .requests
