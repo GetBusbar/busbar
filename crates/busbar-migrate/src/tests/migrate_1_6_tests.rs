@@ -404,6 +404,11 @@ fn open_unit_facts() -> Facts {
                 .chain(protocol_rows())
                 .collect(),
             }),
+            reach: Some(crate::LegacyReach {
+                term: TERM.to_owned(),
+                kind: "widget".to_owned(),
+                routed: vec![vec!["models".to_owned()]],
+            }),
             ..crate::Moves::default()
         },
         ..facts()
