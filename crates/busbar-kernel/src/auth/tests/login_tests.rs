@@ -1242,3 +1242,34 @@ async fn post_auth_token_enters_the_credential_form_seam_only_as_assembled() {
         "a router assembled with a bound credential login enters the seam first"
     );
 }
+
+/// R5-FINDINGS 2 / designer 2B (14:50): which handler `GET /auth/token` mounts is decided once, when
+/// the generation's router is assembled after its bind. A router assembled with no bound method
+/// never enters the hosted flow, not even once a method is bound to that same generation after its
+/// router was built: it answers the no-login page it was assembled with. A router assembled with a
+/// bound method serves the flow.
+#[tokio::test]
+async fn get_auth_token_is_the_hosted_flow_only_as_assembled() {
+    install_fake_seam();
+    let app = Arc::new(unbound_app());
+    let assembled_without = crate::router::build_router(Arc::clone(&app));
+    bind_to(&app, RecordingPort::new(FB_LOGIN_REDIRECT));
+    assert!(
+        login_methods(&app).any(|method| method.has_button),
+        "the generation now has a bound method with a button"
+    );
+    let _ = through(&assembled_without, "GET", "get-assembled-without").await;
+    assert!(
+        !seam_entries("get-assembled-without").contains(&"browser"),
+        "a router assembled with no bound method never enters the hosted flow: {:?}",
+        seam_entries("get-assembled-without")
+    );
+
+    let assembled_with = crate::router::build_router(Arc::clone(&app));
+    let _ = through(&assembled_with, "GET", "get-assembled-with").await;
+    assert_eq!(
+        seam_entries("get-assembled-with"),
+        ["browser"],
+        "a router assembled with a bound method serves the hosted flow"
+    );
+}
