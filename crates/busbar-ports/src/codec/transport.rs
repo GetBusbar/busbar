@@ -58,6 +58,7 @@ pub fn decode_declares<'a>(
     let mut owned: Vec<Box<str>> = Vec::new();
     let mut messages = false;
     let mut idle = false;
+    let (mut flush, mut paced) = (false, false);
     let bad = |ok: bool| if ok { Ok(()) } else { Err(RecErr::Size) };
     for (item, bytes) in items {
         match item {
@@ -116,6 +117,14 @@ pub fn decode_declares<'a>(
                 bad(bytes.is_empty() && !idle)?;
                 idle = true;
             }
+            tag::D_FLUSH => {
+                bad(bytes.is_empty() && !flush)?;
+                flush = true;
+            }
+            tag::D_PACED => {
+                bad(bytes.is_empty() && !paced)?;
+                paced = true;
+            }
             _ => {}
         }
     }
@@ -125,6 +134,8 @@ pub fn decode_declares<'a>(
         messages,
         owned_head: owned.into(),
         idle,
+        flush,
+        paced,
     })
 }
 
