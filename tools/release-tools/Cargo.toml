@@ -8,6 +8,7 @@ description = "The release scripts' evidence tools, ported from scripts/release/
 license = "Apache-2.0"
 
 [lib]
+name = "busbar_release_kit"
 path = "src/lib.rs"
 bench = false
 
