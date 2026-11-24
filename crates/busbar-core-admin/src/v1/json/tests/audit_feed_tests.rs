@@ -150,7 +150,8 @@ async fn audit_feed_combines_filters_before_selecting_rows() {
         .await;
         assert_eq!(response.status().as_u16(), 200);
         let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-        let page: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+        let page = busbar_contract::json::parse_value(&body).unwrap();
         let actions: Vec<_> = page["items"]
             .as_array()
             .unwrap()
@@ -158,7 +159,7 @@ async fn audit_feed_combines_filters_before_selecting_rows() {
             .map(|row| row["action"].as_str().unwrap())
             .collect();
         assert_eq!(actions, expected, "action filter {action}");
-        assert!(page["next_cursor"].is_string());
+        assert!(page["next_cursor"].is_str());
     }
 }
 
