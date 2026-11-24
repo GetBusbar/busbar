@@ -198,6 +198,91 @@ fn runtime_plane_facts_match_the_declaration() {
     assert_eq!(facts["fallback"], json!(false));
 }
 
+/// A plane declaring two classes and, through [`install_unit_sums`], one sum over them. Its key is
+/// this test's alone, so no other test's sum lands on its row.
+///
+/// [`install_unit_sums`]: busbar_kernel::governance::units::install_unit_sums
+static SUMS_PLANE: busbar_kernel::plane_driver::registry::PlaneDeclaration =
+    busbar_kernel::plane_driver::registry::PlaneDeclaration {
+        key: "kinds-units-sums-plane",
+        fallback: false,
+        config_section: "examples",
+        scope_kinds: &["example"],
+        subject_noun: "example",
+        admin_noun: "example",
+        audit_kind: "example",
+        signing_domain: None,
+        signing_kid_prefix: None,
+        owned_config_sections: &[],
+        billable_classes: &[
+            busbar_kernel::plane_driver::registry::BillableClass {
+                class: "widgets",
+                family: "count",
+            },
+            busbar_kernel::plane_driver::registry::BillableClass {
+                class: "gadgets",
+                family: "count",
+            },
+        ],
+        class_parents: &[],
+        fee_units: &[],
+        metric_families: &[],
+        served_op_classes: &[],
+        record_attributes: &[],
+        record_kinds: &[],
+        required_config_sections: &[],
+        trust_keys: &[],
+        caller_credential_refusal: None,
+        metric_labels: &[],
+    };
+
+/// GENERIC-UNITS: a plane's facts list the sums it declared, with their member classes, and one
+/// flat `units` list of every name its rate card, limits and budgets accept: its classes, then
+/// its sums. A sum another plane declared is not on this row.
+#[test]
+fn plane_facts_list_the_plane_sums_and_its_units() {
+    busbar_kernel::governance::units::install_unit_sums(vec![
+        busbar_kernel::governance::units::UnitSum {
+            name: "widget_points".into(),
+            plane: SUMS_PLANE.key.into(),
+            fallback: false,
+            classes: vec![Box::<str>::from("widgets"), Box::<str>::from("gadgets")].into(),
+        },
+        busbar_kernel::governance::units::UnitSum {
+            name: "kinds_units_elsewhere".into(),
+            plane: "kinds-units-other-plane".into(),
+            fallback: false,
+            classes: vec![Box::<str>::from("widgets")].into(),
+        },
+    ])
+    .expect("the test's sums install");
+    let facts = plane_facts(&SUMS_PLANE);
+    assert_eq!(
+        facts["billable_classes"],
+        json!([
+            {"class": "widgets", "family": "count"},
+            {"class": "gadgets", "family": "count"}
+        ])
+    );
+    assert_eq!(
+        facts["unit_sums"],
+        json!([{"name": "widget_points", "classes": ["widgets", "gadgets"]}])
+    );
+    assert_eq!(
+        facts["units"],
+        json!(["widgets", "gadgets", "widget_points"])
+    );
+}
+
+/// GENERIC-UNITS: a plane that declared no sum lists none, and its `units` are its classes that
+/// are not fee units.
+#[test]
+fn plane_facts_without_a_sum_list_its_classes_as_units() {
+    let facts = plane_facts(&FACTS_PLANE);
+    assert_eq!(facts["unit_sums"], json!([]));
+    assert_eq!(facts["units"], json!(["calls"]));
+}
+
 /// D110: a plane kind's `/kinds` row names its plane by the registry key, exactly as declared: the
 /// row's `kind` is the key folded to the kind grammar, which a client cannot fold back.
 #[test]
