@@ -4,11 +4,10 @@
 //! THE SHARED ANSWER-VALIDATOR HELPERS: the one [`Fault`] and the field checks every kind's
 //! answer validator uses.
 
-use super::call::{AbiStr, Blob, OutHead, Outcome, RawOutcome};
+use super::call::{AbiStr, Blob, Outcome};
 use super::decl::abi_op;
 use super::door::{
-    MarkWord, Section, MARKS_KNOWN, MARK_WORD_HOOK, MARK_WORD_ISSUED_SECRET_ALPHABET,
-    SECTION_CONSUMED, SECTION_DECLARING, SECTION_REQUIRED, SECTION_SELECTS,
+    Section, SECTION_CONSUMED, SECTION_DECLARING, SECTION_REQUIRED, SECTION_SELECTS,
 };
 
 /// A span with no bytes; its length is then `0`.
@@ -224,14 +223,6 @@ pub fn text(s: AbiStr, field: &'static str) -> Result<(), Fault> {
     listed(s.ptr, s.len, field)
 }
 
-/// Every string of a list, by [`text`].
-pub fn texts(list: &[AbiStr], field: &'static str) -> Result<(), Fault> {
-    for s in list {
-        text(*s, field)?;
-    }
-    Ok(())
-}
-
 /// An index into a list of `len`.
 pub const fn index(i: u32, len: u64, field: &'static str) -> Result<(), Fault> {
     if i as u64 >= len {
@@ -278,14 +269,6 @@ pub const fn range(offset: u64, len: u64, bound: u64, field: &'static str) -> Re
     }
 }
 
-/// A weight: finite and not negative.
-pub fn weight(w: f64, field: &'static str) -> Result<(), Fault> {
-    if !w.is_finite() || w < 0.0 {
-        return Err(fault(Rule::NotFinite, field));
-    }
-    Ok(())
-}
-
 /// The first `n` elements of a host buffer.
 pub fn first<'a, T>(buf: &'a [T], n: u64, field: &'static str) -> Result<&'a [T], Fault> {
     usize::try_from(n)
@@ -305,72 +288,12 @@ pub fn blob(b: &Blob, null: &'static str, over: &'static str) -> Result<(), Faul
     Ok(())
 }
 
-/// A READY answer must hold a nonzero lease exactly when it carries material.
-pub fn lease(
-    outcome: RawOutcome,
-    lease: u64,
-    has_material: bool,
-    missing: &'static str,
-    spurious: &'static str,
-) -> Result<(), Fault> {
-    if outcome.0 != (Outcome::Ready as u8) {
-        return Ok(());
-    }
-    if has_material && lease == 0 {
-        return Err(fault(Rule::Missing, missing));
-    }
-    if !has_material && lease != 0 {
-        return Err(fault(Rule::Contradiction, spurious));
-    }
-    Ok(())
-}
-
-/// Checks header name/value pairs (at most `max_headers` entries), body bounds, and the
-/// READY lease for an answer carrying headers or body bytes.
-pub fn served(
-    head: &OutHead,
-    headers_out: *const AbiStr,
-    headers_out_len: usize,
-    max_headers: u64,
-    body: &Blob,
-) -> Result<(), Fault> {
-    listed(headers_out, headers_out_len, "serve.headers_out")?;
-    if headers_out_len as u64 > max_headers {
-        return Err(fault(Rule::OverMax, "serve.headers_out_len"));
-    }
-    if !headers_out_len.is_multiple_of(2) {
-        return Err(fault(Rule::Contradiction, "serve.headers_out_len"));
-    }
-    blob(body, "serve.body", "serve.body.len")?;
-    lease(
-        head.outcome,
-        head.lease,
-        headers_out_len > 0 || body.len > 0,
-        "serve.lease",
-        "serve.lease_without_material",
-    )
-}
-
 /// A string that must be present: non-empty, and never counted with a NULL pointer.
 pub fn named(s: AbiStr, field: &'static str) -> Result<(), Fault> {
     if s.len == 0 {
         return Err(fault(Rule::Missing, field));
     }
     text(s, field)
-}
-
-/// The marks: only known flag bits; every word mark of a known class, and named.
-pub fn check_marks(marks: u64, words: &[MarkWord]) -> Result<(), Fault> {
-    bits(marks, MARKS_KNOWN, "statement.marks")?;
-    words.iter().try_for_each(check_mark_word)
-}
-
-abi_op! {
-    /// One word mark: a known class, and named.
-    fn check_mark_word(w: &MarkWord) as "mark_word" for w {
-        deny(!matches!(w.class, MARK_WORD_HOOK | MARK_WORD_ISSUED_SECRET_ALPHABET), UnknownCode, "mark_word.class");
-        named(word);
-    }
 }
 
 /// Validates each section’s name and flags and allows at most one declaring section.
