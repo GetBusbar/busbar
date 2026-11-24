@@ -381,33 +381,42 @@ fn audit_exchange_refusal_at(
     crate::diag_debug!(diag, module = %module, reason, "token-exchange refused");
     // Repeats inside a window are counted, never dropped: the count is written when the key is
     // next written, or by the sweep once the window has expired. A key the full table cannot hold
-    // is written unlimited, never skipped.
-    let (suppressed, owed) = {
+    // (after it gave up its expired windows) is counted under its module and reason with no
+    // subject, the same bucket as an unsafe subject: the table grows by at most one key per
+    // (module, reason), so a flood of distinct subjects is never written or warned unlimited.
+    let (suppressed, owed, principal) = {
         let mut windows = windows.lock().unwrap_or_else(|e| e.into_inner());
-        let key = (module.to_string(), principal.to_string(), reason);
-        if let Some((at, count)) = windows.get_mut(&key) {
-            if now.saturating_sub(*at) < REFUSAL_AUDIT_WINDOW_NS {
-                *count = count.saturating_add(1);
-                return;
+        let mut key = (module.to_string(), principal.to_string(), reason);
+        let mut owed = Vec::new();
+        if windows.len() >= REFUSAL_AUDIT_KEYS && !windows.contains_key(&key) {
+            owed = take_expired(&mut windows, now);
+            if windows.len() >= REFUSAL_AUDIT_KEYS {
+                key = (module.to_string(), String::new(), reason);
             }
-            let carried = *count;
-            *at = now;
-            *count = 0;
-            (carried, Vec::new())
-        } else {
-            // A full table first gives up its expired windows, each owed count written below.
-            let owed = if windows.len() >= REFUSAL_AUDIT_KEYS {
-                take_expired(&mut windows, now)
-            } else {
-                Vec::new()
-            };
-            if windows.len() < REFUSAL_AUDIT_KEYS {
-                windows.insert(key, (now, 0));
-            }
-            (0, owed)
         }
+        let suppressed = match windows.get_mut(&key) {
+            Some((at, count)) if now.saturating_sub(*at) < REFUSAL_AUDIT_WINDOW_NS => {
+                *count = count.saturating_add(1);
+                None
+            }
+            Some((at, count)) => {
+                let carried = *count;
+                *at = now;
+                *count = 0;
+                Some(carried)
+            }
+            None => {
+                // Past the cap only the subject-less bucket of a (module, reason) is added.
+                windows.insert(key.clone(), (now, 0));
+                Some(0)
+            }
+        };
+        (suppressed, owed, key.1)
     };
     write_owed(owed);
+    let Some(suppressed) = suppressed else {
+        return;
+    };
     // A second use of a single-use credential can mean a captured one: warned once per window per
     // key, with the row (the caller still gets the one unverified 401).
     if matches!(error, ExchangeError::ReplayLost) {
@@ -418,7 +427,7 @@ fn audit_exchange_refusal_at(
             "token-exchange refused: a single-use credential was presented again"
         );
     }
-    write_refusal_row(module, principal, reason, suppressed);
+    write_refusal_row(module, &principal, reason, suppressed);
 }
 
 /// The one `self_serve.mint` rejected row for (module, principal, reason), with the repeats its
