@@ -276,3 +276,105 @@ async fn a_refusal_after_the_hold_leaks_no_live_count() {
     );
     assert_eq!(gov.admissions().live(), 0, "a limit refusal leaks no count");
 }
+
+/// Counts `busbar_admission_denied_total{gate="custody_full"}` increments; nothing else.
+#[derive(Default)]
+struct CustodyFullCount(Arc<std::sync::atomic::AtomicU64>);
+impl metrics::Recorder for CustodyFullCount {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        let custody_full = key.name() == crate::snapshot::ADMISSION_DENIED_TOTAL
+            && key
+                .labels()
+                .any(|label| label.key() == "gate" && label.value() == CUSTODY_FULL_GATE);
+        if custody_full {
+            metrics::Counter::from_arc(Arc::clone(&self.0))
+        } else {
+            metrics::Counter::noop()
+        }
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// WHO: governed admissions refused because the terminal backlog is at its cap.
+/// DOES: (SETTLE-THROUGHPUT, designer ruling on the 20,000 cap) every refusal at the cap, not only
+/// the episode's first, is counted as `busbar_admission_denied_total{gate="custody_full"}`; an
+/// admission below the cap and a drain refusal are not.
+/// WHY: the cap is a load ceiling until settlement keeps up; it must be visible and alertable per
+/// refusal, under its own reason, not only as one log line per episode.
+#[test]
+fn every_refusal_at_the_custody_cap_is_counted_under_its_own_gate() {
+    let (gate, terminal) = gate(0);
+    gate.set_cap(3);
+    let counted = CustodyFullCount::default();
+    metrics::with_local_recorder(&counted, || {
+        terminal.set(3);
+        for _ in 0..3 {
+            assert!(matches!(
+                gate.enter(),
+                Err(LimitBlocked::CustodyFull { .. })
+            ));
+        }
+        terminal.set(2);
+        drop(gate.enter().expect("below the cap admits"));
+        gate.close();
+        terminal.set(3);
+        assert!(matches!(gate.enter(), Err(LimitBlocked::Draining)));
+    });
+    assert_eq!(
+        counted.0.load(std::sync::atomic::Ordering::Relaxed),
+        3,
+        "three refusals at the cap, each counted; the admission and the drain refusal are not"
+    );
+}
+
+/// WHO: the terminal backlog's age gauge.
+/// DOES: it reads the seconds since the oldest arrival the last settlement pass noted, and 0
+/// while the backlog is empty or no pass has noted an arrival.
+/// WHY: a backlog that only grows older shows settlement falling behind before the cap trips.
+#[test]
+fn the_backlog_age_is_the_oldest_noted_arrival_and_zero_when_empty() {
+    let (gate, terminal) = gate(0);
+    assert_eq!(gate.terminal_oldest_age_secs(1_000), 0, "nothing noted");
+    terminal.set(2);
+    terminal.note_oldest_arrival(Some(940));
+    assert_eq!(gate.terminal_oldest_age_secs(1_000), 60);
+    terminal.note_oldest_arrival(None);
+    assert_eq!(gate.terminal_oldest_age_secs(1_000), 0, "the pass saw none");
+    terminal.note_oldest_arrival(Some(940));
+    terminal.set(0);
+    assert_eq!(
+        gate.terminal_oldest_age_secs(1_000),
+        0,
+        "an empty backlog has no age"
+    );
+}
