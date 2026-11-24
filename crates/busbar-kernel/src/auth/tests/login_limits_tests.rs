@@ -1173,6 +1173,92 @@ fn the_global_begin_ceiling_refuses_past_its_cap_whatever_the_sources() {
     );
 }
 
+static CALLBACK_CEILING_AUDITED: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+
+fn capture_callback_ceiling(action: &str, resource: &str, _: &'static str, principal: &str) {
+    lock(&CALLBACK_CEILING_AUDITED).push((action.into(), resource.into(), principal.into()));
+}
+
+/// THE CALLBACK NODE CEILING: with the per-source limiter OFF, a redirect callback is still never
+/// unlimited. Each callback whose cookie decodes reaches the single-use claim (a store call), so
+/// this node takes at most `begin_ceiling_per_minute()` callbacks a minute, counted apart from the
+/// begins (a begin flood that spent the begin ceiling refuses no honest callback); one login
+/// cookie replayed from one source for its whole life reaches the store at most that many times a
+/// minute, the next is answered 429 before the claim, and the refusal is audited
+/// `auth.login_throttled` under `source:node`, as the begin ceiling's is. A minute later
+/// callbacks resume.
+#[test]
+fn callbacks_take_their_own_node_ceiling_even_with_the_per_source_limiter_off() {
+    let mut policy = LoginLimitsPolicy::default();
+    policy.source.submissions_per_minute = 2;
+    policy.source.enabled = false;
+    let ceiling = policy.begin_ceiling_per_minute();
+    assert_eq!(ceiling, 40);
+    let retry = Some(policy.retry_after_secs("corp-sso"));
+    let source = |i: u32| ClientSource::Known(std::net::IpAddr::V4((0x0c00_0000 + i).into()));
+
+    // A begin flood spends the begin ceiling; the callbacks have a ceiling of their own.
+    let flooded = LoginGuard::with_sink(no_audit);
+    flooded.configure(policy.clone());
+    for i in 0..ceiling {
+        assert_eq!(flooded.begin_throttled("corp-sso", source(i), T0), None);
+    }
+    assert_eq!(
+        flooded.begin_throttled("corp-sso", source(ceiling), T0),
+        retry,
+        "the begin ceiling is spent"
+    );
+    for i in 0..ceiling {
+        assert_eq!(
+            flooded.callback_throttled("corp-sso", source(i), T0),
+            None,
+            "callback {i}: a begin flood never refuses an honest callback"
+        );
+    }
+    assert_eq!(
+        flooded.callback_throttled("corp-sso", source(ceiling), T0 + 1),
+        retry,
+        "past the node's callback ceiling a fresh source's callback is refused"
+    );
+
+    // One cookie replayed from one source, the per-source limiter off.
+    lock(&CALLBACK_CEILING_AUDITED).clear();
+    let replayed = LoginGuard::with_sink(capture_callback_ceiling);
+    replayed.configure(policy.clone());
+    let one = source(7);
+    let admitted = (0..ceiling + 25)
+        .filter(|_| replayed.callback_throttled("corp-sso", one, T0).is_none())
+        .count();
+    assert_eq!(
+        admitted, ceiling as usize,
+        "a replayed cookie reaches the claim store at most the node's callback ceiling a minute"
+    );
+    assert_eq!(
+        replayed.callback_throttled("corp-sso", one, T0 + 1),
+        retry,
+        "and stays refused inside the minute"
+    );
+    let rows = lock(&CALLBACK_CEILING_AUDITED).clone();
+    let throttles: Vec<_> = rows
+        .iter()
+        .filter(|(action, resource, _)| action == "auth.login_throttled" && resource == "corp-sso")
+        .collect();
+    assert_eq!(
+        throttles.len(),
+        1,
+        "the first refusal of the minute is audited: {rows:?}"
+    );
+    assert_eq!(
+        throttles[0].2, "source:node",
+        "under source `node`, like the begin ceiling's refusal: {rows:?}"
+    );
+    assert_eq!(
+        replayed.callback_throttled("corp-sso", one, T0 + 61),
+        None,
+        "a minute later callbacks resume"
+    );
+}
+
 // ---- FINISH-g4 round 3 (6, 7, 10): each limiter warns under its own published code ----------
 
 /// The warns `f` logs on this thread, each its fields by name.
