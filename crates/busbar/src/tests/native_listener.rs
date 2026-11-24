@@ -20,6 +20,12 @@ pub(super) async fn assert_real_http() {
     .expect("the actual declared supplier serves the fixture");
 }
 
+tokio::task_local! {
+    /// Where [`with_real_server`] puts its Store dataset instead of the runner fixture's shared one:
+    /// a node booting over a dataset nothing has ever started.
+    static FRESH_DATASET: std::path::PathBuf;
+}
+
 /// One real admitted native listener, served on a fresh socket per `spawn`, all over the same
 /// App, Node and transport port.
 pub(crate) struct RealServer {
@@ -35,7 +41,7 @@ impl RealServer {
         &self,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-        let listener = Listening::bind_stream("127.0.0.1:0", ROOT_BIND_LIMITS).unwrap();
+        let listener = Listening::bind_stream("127.0.0.1:0", root_bind_limits()).unwrap();
         let addr = listener.local_addr();
         let serving = tokio::spawn(serve_listener(
             listener,
@@ -102,6 +108,16 @@ where
         .expect("the actual admitted images supply the fixture grammar");
     let document = std::fs::read_to_string(directory.join("config.yaml"))
         .expect("the runner supplies a supported native configuration");
+    let document = match FRESH_DATASET.try_with(Clone::clone) {
+        Ok(dataset) => {
+            let mut stated: busbar_contract::json::Value =
+                busbar_contract::yaml::from_str(&document)
+                    .expect("the runner's native configuration is a document");
+            stated["store"]["settings"]["db_path"] = busbar_contract::json::json!(dataset);
+            busbar_contract::json::to_string(&stated).expect("the native configuration re-encodes")
+        }
+        Err(_) => document,
+    };
     let deploy = config::deploy_from_yaml_str(&document, &grammar)
         .expect("the actual native fixture configuration parses");
     let cfg = config::resolve(&deploy, &Default::default())
@@ -216,7 +232,7 @@ where
                 at: "listen".into(),
                 listen: "127.0.0.1:0".parse().unwrap(),
                 tls: None,
-                max_conns: ROOT_BIND_LIMITS.max_conns as u64,
+                max_conns: root_bind_limits().max_conns as u64,
             }],
         },
         &root::min3_framers::NativeFramers::new(suppliers),
@@ -259,10 +275,10 @@ where
             },
             Arc::new(root::serve::native_slot),
             root::listener_native::NativeLimits {
-                max_connections: ROOT_BIND_LIMITS.max_conns,
+                max_connections: root_bind_limits().max_conns,
                 body_bytes: cfg.limits.request_body_max_bytes,
                 stall_ms: None,
-                handshake_timeout: ROOT_BIND_LIMITS.handshake_timeout,
+                handshake_timeout: root_bind_limits().handshake_timeout,
                 request_timeout: Duration::from_secs(cfg.limits.request_body_read_timeout_secs),
                 write_timeout: Duration::from_secs(cfg.limits.upstream_request_timeout_secs),
                 drain_grace: busbar_kernel::detached::DETACHED_DRAIN_GRACE,

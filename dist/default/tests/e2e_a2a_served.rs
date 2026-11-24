@@ -165,10 +165,13 @@ fn call(node: &Node, token: &str) -> (u16, String) {
 fn e2e_a2a_served_register_connect_approve_call() {
     let agent = Agent::start(card());
     let node = boot("a2a-served", &agent);
+    // Keys are deny by default (TABLE-GS6): the caller is granted this agent, so a refusal below
+    // turns only on the operator's approval.
     let token = node
         .mint(&json!({
             "name": "e2e-a2a-served",
             "audience": format!("http://127.0.0.1:{}/a2a", node.data),
+            "allowed_agents": [AGENT],
         }))
         .token;
 

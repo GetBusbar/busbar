@@ -15,7 +15,7 @@ use busbar_plugin_abi::auth::{
     FB_NEEDS_BODY_HASH, STYLE_CALLER, STYLE_FRAME, STYLE_PER_REQUEST, STYLE_SCOPE,
 };
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_ports::auth::{AuthPort, OutboundAnswer, UpstreamIn};
+use busbar_ports::auth::{AuthPort, FrameIn, FrameOut, OutboundAnswer, UpstreamIn};
 use busbar_ports::{CallCx, PortError};
 
 use super::OwnedUpstreamIn;
@@ -94,10 +94,22 @@ impl NativeReport {
         format!("member:{}/{}/{}", self.plane, self.member_set, self.member)
     }
 
+    /// The field key a report names the member set under: the word the binding's plane declares for
+    /// one member set (`noun.member_set`), read when a report is written. A plane that states no
+    /// word gets core's kind word as one key token (`member_set`), never a key with a space in it.
+    fn set_word(&self) -> &'static str {
+        let set = crate::plane_driver::registry::words_of(&self.plane).set;
+        if set == busbar_contract::member_set::MemberSetWords::CORE.set {
+            "member_set"
+        } else {
+            set
+        }
+    }
+
     fn fields(&self, cause: &'static str, code: u32) -> Vec<(&'static str, String)> {
         vec![
             ("plane", self.plane.to_string()),
-            ("pool", self.member_set.to_string()),
+            (self.set_word(), self.member_set.to_string()),
             ("member", self.member.to_string()),
             ("upstream", self.upstream.to_string()),
             ("reference", self.source()),
@@ -180,7 +192,7 @@ impl NativeReport {
             CredOutcome::Recovered => {
                 let fields = vec![
                     ("plane", self.plane.to_string()),
-                    ("pool", self.member_set.to_string()),
+                    (self.set_word(), self.member_set.to_string()),
                     ("member", self.member.to_string()),
                     ("reference", self.source()),
                 ];
@@ -248,6 +260,7 @@ impl NativeBinding {
         // Caller/grant provenance and durable delivery admission are a separately held activation.
         if spec.mode != UpstreamCreds::Own
             || spec.style_flags & STYLE_CALLER != 0
+            || (spec.style_flags & STYLE_FRAME != 0 && spec.style_flags & STYLE_PER_REQUEST == 0)
             || spec.auth_instance == 0
             || spec.credential_namespace == 0
             || spec.key.plane.is_empty()
@@ -280,6 +293,16 @@ impl NativeBinding {
     pub fn needs_body_hash(&self) -> bool {
         self.port.facts() & FB_NEEDS_BODY_HASH != 0
     }
+    pub fn framed(&self) -> bool {
+        self.spec.style_flags & STYLE_FRAME != 0
+    }
+    pub(crate) async fn frame(
+        &self,
+        cx: CallCx,
+        input: &FrameIn<'_>,
+    ) -> Result<FrameOut, PortError> {
+        self.port.frame(cx, input).await
+    }
     pub fn scoped(&self) -> bool {
         self.spec.style_flags & STYLE_SCOPE != 0
     }
@@ -304,14 +327,19 @@ impl NativeBinding {
         cx: CallCx,
         req: &UpstreamIn<'_>,
     ) -> Result<NativeCredential, PortError> {
-        if !req.caller_cred.is_empty() || req.caller_grant.is_some() {
+        if !req.caller_cred.is_empty()
+            || req.caller_grant.is_some()
+            || (self.framed() && !req.framed)
+        {
             return Err(refused());
         }
         let input = UpstreamIn {
             method: req.method,
             url: req.url,
             headers: req.headers,
-            body_sha256: req.body_sha256.filter(|_| self.needs_body_hash()),
+            body_sha256: req
+                .body_sha256
+                .filter(|_| self.needs_body_hash() && !self.framed()),
             caller_cred: &[],
             scope: req.scope.filter(|_| self.scoped()),
             caller_grant: None,

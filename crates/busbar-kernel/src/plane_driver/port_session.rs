@@ -122,8 +122,8 @@ pub trait Calls {
         &[]
     }
 
-    /// The dialects the plane declares (D_DIALECT), in describe order: the only words a translation fact may
-    /// name (F_TRANSLATION_FROM, F_TRANSLATION_TO).
+    /// The protocol words the plane declares (D_PROVIDER_PROTOCOL), in describe order: the only words a
+    /// translation fact may name (F_TRANSLATION_FROM, F_TRANSLATION_TO).
     fn dialects(&self) -> &[Box<str>] {
         &[]
     }
@@ -370,6 +370,9 @@ pub enum SessionError {
     Over,
     /// The answer carries an item a later slice drives.
     NotDriven,
+    /// A DATA unit's answer appends to the caller's own chain (`LK_CALLER | LK_CHAIN`) for a caller
+    /// with no verified subject (the anonymous caller): refused, the session is cancelled.
+    UnverifiedCallerChain,
     /// Core could not encode the call's argument.
     Encode,
 }
@@ -569,6 +572,14 @@ pub trait Effects: Sync {
     fn hooks(&self) -> Option<&super::port_hooks::Invocation> {
         None
     }
+    /// The one member this request's walk may name: the value of the resource a credential core issued
+    /// (I_ISSUE_FOR_RESOURCE) was sealed for, where that credential admitted the request on a HOLDER route and its
+    /// kind is the route's walk kind (`auth::native_ticket::issued_walk_member`). A FORWARD whose walk names any
+    /// other member, or none, is refused before any upstream byte (`port_serve::issued_walk`). `None`: the request's
+    /// admission binds no member. Every wrapper forwards it.
+    fn issued_member(&self) -> Option<&str> {
+        None
+    }
     fn routing(
         &self,
         _attempt: u32,
@@ -584,6 +595,10 @@ pub trait Effects: Sync {
     fn budget_cut(&self) -> bool {
         false
     }
+    /// The session committed a live message session (an upgrade the relay carries): its unit is a
+    /// live session's from here, so a running checkpoint that dries a hard budget limit answers `Cut`
+    /// ([`Self::budget_cut`]), where a request unit finishes. Default: nothing.
+    fn session_live(&self) {}
     /// A member's far end is about to be dialled for this session (the unit has run from here on).
     fn dialled(&self) {}
 
@@ -680,6 +695,9 @@ impl Effects for Buffered<'_> {
     }
     fn admission(&self) -> Option<&super::port_admission::Pending> {
         self.inner.admission()
+    }
+    fn issued_member(&self) -> Option<&str> {
+        self.inner.issued_member()
     }
     fn invocation(&self) -> Option<&crate::host_services::InvocationContext> {
         self.inner.invocation()
@@ -983,9 +1001,40 @@ pub struct Once {
     ended: bool,
     /// The session's translation was counted (`busbar_translations_total`, once per session, STREAMS-P3 s2.9).
     translated: bool,
+    /// A DATA unit's session accepted its one caller offer (RENDEZVOUS RV_ACCEPT, [`Once::data_rendezvous`]).
+    rendezvous_accepted: bool,
+    /// Exchange 0's reply as core fed it to the plane ([`Once::walk_piece`]): what a DATA unit's
+    /// issue after it is judged on.
+    walk: Walk,
+    /// A DATA unit's session issued its one credential ([`Once::data_issue`]).
+    issued: bool,
 }
 
 impl Once {
+    /// Whether a DATA unit drives the RENDEZVOUS intents of one answer (the session's one rendezvous: the
+    /// caller's own offer accepted, then the far end's answer for the side core opened to mirror it). Taken:
+    /// at most one RV_ACCEPT in the whole session, and RV_REMOTE only once that accept was stated (the
+    /// resolver answers RV_FAILED for an exchange holding no bridge of this session). Refused: any other
+    /// flag word, a second RV_ACCEPT, an RV_REMOTE before any accept. An answer stating no RENDEZVOUS is
+    /// untouched. A rendezvous is an opaque write to the pending screen, so it runs only once the unit is
+    /// admitted (`HeldWrites::hold`).
+    fn data_rendezvous(&mut self, intents: &[Intent]) -> bool {
+        use busbar_plugin_abi::plane::{RV_ACCEPT, RV_REMOTE};
+        let mut accepted = self.rendezvous_accepted;
+        for intent in intents {
+            let Intent::Rendezvous { flags, .. } = intent else {
+                continue;
+            };
+            match *flags {
+                RV_ACCEPT if !accepted => accepted = true,
+                RV_REMOTE if accepted => {}
+                _ => return false,
+            }
+        }
+        self.rendezvous_accepted = accepted;
+        true
+    }
+
     fn forward(&mut self, origin: Origin, here: &Answer) -> Result<(), Violation> {
         if !matches!(origin, Origin::Request | Origin::Piece(FROM_CORE)) {
             return Err(Violation::ForwardOutOfPlace(origin));
@@ -1012,6 +1061,124 @@ impl Once {
         }
         self.responded = true;
         Ok(())
+    }
+}
+
+/// Exchange 0's reply as core fed it to the plane ([`Once::walk_piece`]): nothing yet, its head (its
+/// status), its head and then its END, or failed (P_ERROR, or the walk exhausted). A later
+/// attempt's head starts it over.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    #[default]
+    Unanswered,
+    Head(u16),
+    Ended(u16),
+    Failed,
+}
+
+/// The status a far end's head piece states (its H_STATUS); `None` when it states none readable.
+fn head_status(bytes: &[u8]) -> Option<u16> {
+    use busbar_plugin_abi::records::{tag, Records, U32Rec};
+    Records::new(bytes)
+        .filter_map(Result::ok)
+        .find(|rec| rec.tag == tag::H_STATUS)
+        .and_then(|rec| rec.pod::<U32Rec>().ok())
+        .and_then(|status| u16::try_from(status.value).ok())
+}
+
+/// Who a DATA unit's issue is judged for ([`Once::data_issue`]).
+pub(crate) struct IssueCaller<'a> {
+    /// The unit's identity is one its route's chain verified and it holds its own seat at its
+    /// instance's ticket desk: not anonymous, not admitted on a ticket, not delegated
+    /// ([`crate::auth::native_data::NativeDataPending::issues_as_itself`]).
+    pub(crate) own_seat: bool,
+    /// The session is a message session (an upgrade request's).
+    pub(crate) messages: bool,
+    /// The unit's verified subject: what the audit row names.
+    pub(crate) principal: &'a str,
+}
+
+impl Once {
+    /// What core feeds the plane says of exchange 0's reply ([`Walk`]): its head (its status), its
+    /// END, its failure (P_ERROR); the walk exhausted (P_EXHAUSTED from core) fails it. Pieces of
+    /// any other exchange say nothing of it.
+    fn walk_piece(&mut self, from: u32, exchange: u32, flags: u32, bytes: &[u8]) {
+        use busbar_plugin_abi::plane::{P_END, P_ERROR, P_EXHAUSTED, P_HEAD};
+        if from == FROM_CORE {
+            if flags & P_EXHAUSTED != 0 {
+                self.walk = Walk::Failed;
+            }
+            return;
+        }
+        if from != FROM_UPSTREAM || exchange != 0 {
+            return;
+        }
+        if flags & P_ERROR != 0 {
+            self.walk = Walk::Failed;
+            return;
+        }
+        if flags & P_HEAD != 0 {
+            self.walk = head_status(bytes).map_or(Walk::Failed, Walk::Head);
+        }
+        if let (true, Walk::Head(status)) = (flags & P_END != 0, self.walk) {
+            self.walk = Walk::Ended(status);
+        }
+    }
+
+    /// Whether a DATA unit drives the I_ISSUE_FOR_RESOURCE of one answer. An answer stating none is
+    /// untouched. Taken: one issue in the whole session, for a caller its route's chain verified
+    /// that holds its own ticket-desk seat ([`IssueCaller::own_seat`]), on a session that is no
+    /// message session, after the session's FORWARD, once exchange 0's reply answered 2xx and
+    /// ended, in an answer that fails no attempt. Anything else is refused: its audit row and its
+    /// count are written to `audit` ([`super::port_intents::record_issue`], outcome
+    /// `not_trusted`), and the caller is answered core's not-trusted refusal. A taken issue is
+    /// still core's own judgement ([`super::port_intents::Resolver`]: the grant of the very
+    /// resource, the requesting unit's own seat, the issuer key and its ticket quota), recorded
+    /// there.
+    fn data_issue(
+        &mut self,
+        answer: &Answer,
+        caller: &IssueCaller<'_>,
+        audit: &dyn super::AuditSink,
+    ) -> bool {
+        let mut issues = answer.intents.iter().filter_map(|intent| match intent {
+            Intent::Issue { resource, .. } => Some(*resource),
+            _ => None,
+        });
+        let Some(first) = issues.next() else {
+            return true;
+        };
+        let refused = if caller.messages {
+            Some("message_session")
+        } else if !caller.own_seat {
+            Some("unverified_caller")
+        } else if self.issued || issues.next().is_some() {
+            Some("second_issue")
+        } else if !self.forwarded {
+            Some("before_forward")
+        } else if answer.attempt_fails() {
+            Some("failed_upstream")
+        } else {
+            match self.walk {
+                Walk::Ended(status) if (200..300).contains(&status) => None,
+                Walk::Unanswered | Walk::Head(_) => Some("before_outcome"),
+                Walk::Ended(_) | Walk::Failed => Some("failed_upstream"),
+            }
+        };
+        let Some(reason) = refused else {
+            self.issued = true;
+            return true;
+        };
+        super::port_intents::record_issue(
+            audit,
+            &super::port_intents::IssueRecord {
+                resource: answer.lent.text(first),
+                principal: caller.principal,
+                outcome: super::port_intents::ISSUE_NOT_TRUSTED,
+                reason,
+            },
+        );
+        false
     }
 }
 
@@ -1199,8 +1366,8 @@ impl Answer {
                 });
             }
             PlaneOut::Want(key, value) => {
-                // The one want an upstream reply's answer may state is W_NEEDS: the need an
-                // FC_RETRY_ELSEWHERE failure raises for the later members (kept with its facts).
+                // The one want an upstream reply's answer may state is W_NEEDS: the need a failure that
+                // continues the walk raises for the later members (kept with its facts).
                 let raised = key == W_NEEDS && origin == Origin::Piece(FROM_UPSTREAM);
                 if !raised && !matches!(origin, Origin::Request | Origin::Piece(FROM_CORE)) {
                     return Err(Violation::ForwardOutOfPlace(origin));
@@ -1404,30 +1571,6 @@ impl Answer {
                     resource: resource.into(),
                 });
             }
-            PlaneOut::Mint {
-                check,
-                flags,
-                ttl_s,
-                scope,
-                audience,
-                prefix,
-                record,
-            } => {
-                let lent = &mut self.lent;
-                let scope = scope.map(|s| lent.put(s.as_bytes()));
-                let audience = audience.map(|s| lent.put(s.as_bytes()));
-                let prefix = prefix.map(|s| lent.put(s.as_bytes()));
-                let record = record.map(|r| lent.put(r));
-                self.intents.push(Intent::Mint {
-                    check,
-                    flags,
-                    ttl_s,
-                    scope,
-                    audience,
-                    prefix,
-                    record,
-                });
-            }
             PlaneOut::IssueForResource {
                 check,
                 flags,
@@ -1455,21 +1598,6 @@ impl Answer {
                 flags,
                 payload: self.lent.put(payload),
             }),
-            PlaneOut::Connect {
-                check,
-                op,
-                upstream,
-                return_to,
-            } => {
-                let upstream = self.lent.put(upstream.as_bytes());
-                let return_to = return_to.map(|r| self.lent.put(r.as_bytes()));
-                self.intents.push(Intent::Connect {
-                    check,
-                    op,
-                    upstream,
-                    return_to,
-                });
-            }
             PlaneOut::Rendezvous {
                 exchange,
                 flags,
@@ -1610,6 +1738,15 @@ impl Answer {
                     dest: self.lent.put(dest.as_bytes()),
                 });
             }
+            PlaneOut::Credential {
+                check,
+                flags,
+                argument,
+            } => self.intents.push(Intent::Credential {
+                check,
+                flags,
+                argument: self.lent.put(argument),
+            }),
             // The loader holds it to `request` and `piece` answers and a 1..=128-byte name; a DATA unit's answer
             // may not state it (it is no read a DATA unit is allowed, below).
             PlaneOut::PoolHealth { check, pool } => self.intents.push(Intent::PoolHealth {
@@ -1794,17 +1931,16 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         Self::begin_in(calls, req, body, effects, None)
     }
 
-    /// A refusal core decided inside the session (an output gate's, after the member answered), rendered by
-    /// the session's plane in the request's dialect (`render(RENDER_REFUSAL)`), or core's own answer when the
-    /// plane cannot render it.
+    /// Renders an output gate's refusal with the original request body so the plane can identify
+    /// the request in its answer. If the plane cannot render it, core supplies its own answer.
     pub fn render_refusal(
         &self,
         req: &PlaneIn<'_>,
+        body: &[u8],
         refusal: &crate::refusal::ClientRefusal,
         effects: &dyn Effects,
     ) -> Vec<ToClient> {
-        super::port_auth::rendered_refusal(self.calls, req, refusal, effects)
-            .unwrap_or_else(|| super::port_auth::plain_refusal(refusal))
+        super::port_auth::refuse_request(self.calls, req, body, refusal, effects)
     }
 
     /// [`Self::begin`], where a USAGE the first answer states and the session refuses is handed to
@@ -2124,6 +2260,13 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         Ok(())
     }
 
+    /// OUTPUT-GATE: an output gate refused a held window whose client END core then dropped with it,
+    /// so the client never had that END. The plane renders the refusal in-stream and ends the
+    /// response itself; its END is the response's only one.
+    pub(crate) fn end_withheld(&mut self) {
+        self.once.ended = false;
+    }
+
     pub(crate) fn answered_attempt(&mut self) -> Result<(), SessionError> {
         if let Some(attempt) = self.active_attempt.as_mut() {
             attempt.answered().map_err(|_| SessionError::NotDriven)?;
@@ -2236,6 +2379,9 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let buffered = Buffered::new(effects);
         let origin = Origin::Piece(from);
         let calls = self.calls;
+        // What the piece says of the walk is known before the plane answers it: an issue in the
+        // answer to the far end's END is judged on that END.
+        self.once.walk_piece(from, exchange, flags, bytes);
         let once = &mut self.once;
         let session = self.session.as_mut().ok_or(SessionError::Over)?;
         let mut answer = Answer::for_exchange(exchange);
@@ -2379,9 +2525,9 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     }
 
     /// STREAMS-P3 s2.9: the F_TRANSLATION_FROM/F_TRANSLATION_TO pair any answer of the session may state. It counts
-    /// once per session on `busbar_translations_total`, labelled with the plane's own D_DIALECT words (never the
-    /// answer's text), and only when the two differ. One without the other, or a word the plane did not declare, is
-    /// the plane's breach.
+    /// once per session on `busbar_translations_total`, labelled with the plane's own D_PROVIDER_PROTOCOL words
+    /// (never the answer's text), and only when the two differ. One without the other, or a word the plane did
+    /// not declare, is the plane's breach.
     fn translation(&mut self, answer: &Answer) -> Result<(), SessionError> {
         let stated = |key: u32| {
             answer
@@ -2432,7 +2578,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 Some("the answer EMITs to a carrier")
             } else if !answer.ex_msgs.is_empty() {
                 Some("the answer writes messages to another exchange")
-            // DETACH and WAKE_AT are driven for a DATA unit: a held stream (the MCP 2024-11-05
+            // DETACH and WAKE_AT are driven for a DATA unit: a held stream (a legacy
             // HTTP+SSE GET) outlives its response under the unit's own admitted generation, is
             // registered under the verified subject (`PortCarrier::register`), and is woken by the
             // carrier's pump; the admission lease stays owned through it (`Self::invocation`).
@@ -2451,6 +2597,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 // An exchange beyond exchange 0 (UP_NEW) is driven by the attempt walk: it is sent once the
                 // reply in hand has ended (`port_upstream::run_attempts`).
                 Some("the answer writes messages to an exchange")
+            } else if !self.once.data_rendezvous(&answer.intents) {
+                Some("the answer states a rendezvous a DATA unit does not drive")
             // The reads (LOOKUP, ENTITLE, JUDGE, and the destination's verification: TRUST,
             // TRUST_VERIFY), the handle that scopes an anonymous caller (HANDLE), and record writes
             // (STORE, DELETE, COMMIT) whose own flags bind every record to the caller
@@ -2470,6 +2618,14 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                         | Intent::Judge { .. }
                         | Intent::Handle { .. }
                         | Intent::Sight { .. }
+                        | Intent::Credential { .. }
+                        // I_ISSUE_FOR_RESOURCE: only on the narrow rule of `Once::data_issue`
+                        // below (once, for its own verified seat, after a 2xx walk), then judged
+                        // by core itself (`port_intents::issues`); a unit whose route dials a far
+                        // end before it issues is a DATA unit.
+                        | Intent::Issue { .. }
+                        // Already judged by `Once::data_rendezvous` above.
+                        | Intent::Rendezvous { .. }
                 ) && !super::port_intents::verifies_destination(intent)
                     && super::port_intents::caller_scoped_write(intent, &answer.lent) != Some(true)
             }) {
@@ -2482,6 +2638,44 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             if let Some(why) = refused {
                 self.session = None;
                 return Err(not_driven(why));
+            }
+            // An issue outside the DATA unit's narrow rule is core's not-trusted refusal (403),
+            // audited and counted; the session is dropped, so nothing it staged is applied.
+            if let Some(data) = self.data.as_ref() {
+                let caller = IssueCaller {
+                    own_seat: data.issues_as_itself(),
+                    messages,
+                    principal: data.identity().subject(),
+                };
+                if !self.once.data_issue(&answer, &caller, &super::CoreAudit) {
+                    self.session = None;
+                    tracing::warn!(
+                        audit = "credential_not_trusted",
+                        route = data.route(),
+                        "a DATA unit's issue was refused: outside its rule"
+                    );
+                    return Err(SessionError::CoreRefused(
+                        busbar_plugin_abi::fail::refused::R_NOT_TRUSTED,
+                    ));
+                }
+            }
+            // An append to the caller's own chain is driven for a verified subject only: the
+            // anonymous caller's scope is a session handle, shared by whoever presents it.
+            let verified = self.data.as_ref().is_some_and(|data| {
+                data.identity().subject() != crate::auth::native_chain::ANONYMOUS
+            });
+            if !verified
+                && answer
+                    .intents
+                    .iter()
+                    .any(super::port_intents::caller_chain_append)
+            {
+                self.session = None;
+                tracing::warn!(
+                    audit = "caller_chain_unverified",
+                    "a DATA unit's caller chain append was refused: the caller has no verified subject"
+                );
+                return Err(SessionError::UnverifiedCallerChain);
             }
         }
         if let (Some(forward), Some((admitted, routes))) = (&answer.forward, &self.admitted) {
@@ -2502,7 +2696,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // messages: the caller's messages become the body's bytes. Anywhere else it is a broken answer.
         if answer.exchanges.iter().any(|exchange| {
             exchange.open
-                && (!messages || exchange.carrier == busbar_plugin_abi::plane::CARRIER_WEBSOCKET)
+                && (!messages || exchange.carrier == busbar_ports::plane::core_carrier::WEBSOCKET)
         }) {
             self.session = None;
             return Err(SessionError::Violation(Violation::BadRecords));

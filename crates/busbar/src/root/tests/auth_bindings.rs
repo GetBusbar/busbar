@@ -292,29 +292,28 @@ fn the_operator_token_ref_is_checked_by_shape_only() {
 
 /// A pool member core cannot reach refuses the load, naming the member: a model whose provider is not
 /// configured (by the config read), and a member whose provider states no `auth:` while its serving plane's
-/// image declares no presentation for the provider's dialect (by the provider bindings every config read runs
+/// image states no outbound binding (D_PROTOCOL_AUTH) for the provider's protocol (by the provider bindings every config read runs
 /// before any auth instance opens, `min3_provider_plan::capture`). A reachable member binds.
 #[test]
 fn a_member_that_cannot_be_reached_refuses_the_load_naming_it() {
     use busbar_kernel::auth_bindings::{
-        bind_providers, MemberView, ProviderAuth, ProviderPlan, ProviderView,
+        bind_providers, MemberView, ProtocolAuth, ProviderAuth, ProviderPlan, ProviderView,
     };
-    use busbar_ports::codec::plane::{DialectAuthOwned, PresentationOwned};
 
     crate::dist_root_install::install();
     hand_in_the_root_words();
-    // The member is the llm plane's own (ROOT-TERM-CUT): written in its `pools:` block and judged
+    // The member is the widget plane's own (ROOT-TERM-CUT): written in its `pools:` block and judged
     // by the read of the planes' members, which names where it is written.
     let grammar =
         busbar_kernel::config::Grammar::new(Default::default(), Default::default(), Vec::new())
             .with_items(vec![busbar_kernel::config::grammar::Item {
                 kind: busbar_kernel::config::grammar::ItemKind::Section,
-                name: "llm".to_owned(),
-                module: "busbar-plane-llm".to_owned(),
+                name: "widget".to_owned(),
+                module: "busbar-plane-widget".to_owned(),
                 image: "linked".to_owned(),
                 standing: busbar_kernel::config::grammar::Standing::Counts,
             }])
-            .with_section_keys([("pools".to_owned(), "llm".to_owned())]);
+            .with_section_keys([("pools".to_owned(), "widget".to_owned())]);
     let document = serde_json::json!({
         "listen": "127.0.0.1:8080",
         "providers": {},
@@ -328,12 +327,20 @@ fn a_member_that_cannot_be_reached_refuses_the_load_naming_it() {
             &Default::default(),
             &[
                 busbar_kernel::plane_driver::provider_catalog::ProviderPlane {
-                    instance: "llm".into(),
-                    image: "busbar-plane-llm".into(),
-                    dialects: ["openai".to_owned()].into(),
+                    instance: "widget".into(),
+                    image: "busbar-plane-widget".into(),
+                    dialects: ["dialect-a".to_owned()].into(),
                     schema: r#"{"type":"object","additionalProperties":false}"#.into(),
                     member_paths: vec!["/models/*".into()],
                     group_paths: vec!["/*".into()],
+                    words: busbar_contract::member_set::MemberSetWords {
+                        set: "pool",
+                        sets: "pools",
+                        member: "model",
+                        members: "models",
+                    },
+                    want_keys: vec!["context_max".into()],
+                    settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
                 },
             ],
         ) {
@@ -351,23 +358,21 @@ fn a_member_that_cannot_be_reached_refuses_the_load_naming_it() {
     );
 
     let rows = vec![(
-        "llm",
-        vec![DialectAuthOwned {
-            dialect: "openai".into(),
-            present: PresentationOwned::Header {
-                key_header: None,
-                own_header: None,
-                passthrough_header: None,
-                families: Vec::new(),
-            },
+        "widget",
+        vec![ProtocolAuth {
+            word: "dialect-a".into(),
+            style: "bearer".into(),
+            settings: busbar_contract::config::dialect_styles::Settings::Stated(
+                r#"{"own":{},"passthrough":{},"families":[],"protocol":"dialect-a"}"#.into(),
+            ),
         }],
     )];
     let styles: Vec<(&str, Vec<&str>)> = vec![("hdr", vec!["bearer", "api-key"])];
     let bind = |protocol: &str| {
         let members = [MemberView {
             member: "m",
-            plane: "llm",
-            image: "llm",
+            plane: "widget",
+            image: "widget",
             provider: "p",
             wire_format: None,
         }];
@@ -390,13 +395,18 @@ fn a_member_that_cannot_be_reached_refuses_the_load_naming_it() {
         })
         .map(|_| ())
     };
-    let unreached = bind("cohere").expect_err("no presentation reaches the member");
+    let unreached = bind("dialect-b").expect_err("no presentation reaches the member");
     assert!(
         unreached.iter().any(|e| e.contains("member 'm'")
             && e.contains("provider 'p'")
             && e.contains("no `auth:`")
-            && e.contains("'cohere'")),
+            && e.contains("'dialect-b'")),
         "the refusal names the member, its provider and the dialect: {unreached:?}"
     );
-    bind("openai").expect("a member its plane's dialect presentation reaches binds");
+    bind("dialect-a").expect("a member its plane's dialect presentation reaches binds");
 }
+
+/// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
+/// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
+/// `prompt_caching`; a pool member owns `reasoning`.
+const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;

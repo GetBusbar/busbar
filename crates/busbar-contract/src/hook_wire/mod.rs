@@ -129,8 +129,8 @@ pub struct HookUser<'a> {
 }
 
 /// One candidate as seen by the hook. `idx` is the stable handle the hook echoes back in `order`;
-/// the rest are the live signals + operator metadata a policy ranks on. Every ranking is a hook's
-/// (core ranks nothing itself), so the contract projects everything a ranking reads: `weight`
+/// the rest are the live signals + operator metadata a policy ranks on. Every ordering is a hook's
+/// (core ranks nothing itself), so the contract projects everything an ordering reads: `weight`
 /// (SWRR), `provider`, `context_max`, plus the cost/latency/concurrency/headroom live signals.
 #[derive(Serialize)]
 pub struct HookCandidate<'a> {
@@ -177,7 +177,7 @@ pub struct HookContext<'a> {
     /// The request's BUDGET-CHAIN state (the caller key's bucket + every ancestor budget group,
     /// innermost first): `{bucket_id, budget_group?, spend_micros_at_current_rate,
     /// remaining_micros?, window_start, budget_period}` per bucket, derived at the current rate
-    /// card. Omitted when empty (governance off / no key) so pre-cost-model payloads are
+    /// rate card. Omitted when empty (governance off / no key) so pre-cost-model payloads are
     /// byte-identical. The budget-aware-routing READ seam: a hook may downshift on it; busbar
     /// never routes on budget itself.
     #[serde(skip_serializing_if = "<[crate::hooks::BudgetBucketState]>::is_empty")]

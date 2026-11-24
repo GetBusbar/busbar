@@ -13,8 +13,8 @@
 use super::*;
 use crate::config::{PolicyOnError, PromptAccess, UserAccess};
 use crate::host_services::{
-    BlockingPool, InvocationContext, KernelServices, NativeInvocationAdmission, Nest, NestDone,
-    NestRoute, ServingGeneration,
+    InvocationContext, KernelServices, NativeInvocationAdmission, Nest, NestDone, NestRoute,
+    OffloadWorkers, ServingGeneration,
 };
 use crate::plane_driver::native_hook_bindings::Bindings;
 use crate::plane_driver::port_admission::Pending;
@@ -62,10 +62,17 @@ fn request(order: &Order) -> Request {
 
 /// [`request`], whose monetary callback refuses with `refusal`.
 fn request_refused(order: &Order, refusal: fn() -> ClientRefusal) -> Request {
-    let core = Arc::new(KernelServices::new().with_pool(Arc::new(BlockingPool::new(
-        tokio::runtime::Handle::current(),
-        16,
-    ))));
+    request_on(order, refusal, "seat")
+}
+
+/// [`request_refused`], served by the plane instance `instance`.
+fn request_on(order: &Order, refusal: fn() -> ClientRefusal, instance: &str) -> Request {
+    let core = Arc::new(
+        KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(
+            tokio::runtime::Handle::current(),
+            16,
+        ))),
+    );
     let caller = busbar_contract::services::Caller::for_test(
         Arc::from("seat"),
         busbar_contract::kinds::codes::KindCode::Plane,
@@ -92,7 +99,7 @@ fn request_refused(order: &Order, refusal: fn() -> ClientRefusal) -> Request {
     .unwrap();
     let allocation = RequestAllocation::new(
         context,
-        Arc::new(crate::cost::CostModel::resolve_parts(
+        Arc::new(crate::cost::CostBasis::resolve_parts(
             None,
             0,
             &Default::default(),
@@ -103,7 +110,7 @@ fn request_refused(order: &Order, refusal: fn() -> ClientRefusal) -> Request {
     let asked = Arc::clone(order);
     let pending = Pending::new(
         allocation,
-        Arc::new(RequestRoutes::new("seat", None, None, None).unwrap()),
+        Arc::new(RequestRoutes::new(instance, None, None, None).unwrap()),
         None,
         move |_receipt| {
             asked.lock().unwrap().push("money".into());
@@ -228,7 +235,7 @@ fn selecting(
         key: None,
         budget: Vec::new(),
         rate_headroom: None,
-        cost: Arc::new(crate::cost::CostModel::resolve_parts(
+        cost: Arc::new(crate::cost::CostBasis::resolve_parts(
             None,
             0,
             &Default::default(),
@@ -266,13 +273,24 @@ async fn serve_keeping(
     binder: Option<Arc<Bindings>>,
     records: Option<Arc<HookRecords>>,
 ) -> Result<Ran, SessionError> {
+    serve_declaring(plane, request, binder, records, Arc::default()).await
+}
+
+/// [`serve_keeping`], on a seat whose plane declared the usage classes `classes`.
+async fn serve_declaring(
+    plane: &Plane,
+    request: &Request,
+    binder: Option<Arc<Bindings>>,
+    records: Option<Arc<HookRecords>>,
+    classes: Arc<[busbar_ports::plane::UsageClass]>,
+) -> Result<Ran, SessionError> {
     let effects = Admitting {
         pending: &request.pending,
         hooks: binder.map(|binder| Invocation {
             binder,
             principal: None,
             now_s: 1,
-            classes: Arc::default(),
+            classes,
             journal: None,
             unit: UnitKey::new(41),
             records,
@@ -713,7 +731,7 @@ impl IntentHost for Recording {
     fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
 }
 
-/// A native request's record write (the MCP session record an `initialize` stores) is held by the
+/// A native request's record write (the session record an opening message stores) is held by the
 /// pending admission's screen: it is made only once the money admitted the request, so a request
 /// the money refuses never writes. The money is asked first, and the write never follows a refusal.
 #[tokio::test]
@@ -872,10 +890,12 @@ struct Unbilled {
 }
 
 fn unbilled_request(unit: u64) -> Unbilled {
-    let core = Arc::new(KernelServices::new().with_pool(Arc::new(BlockingPool::new(
-        tokio::runtime::Handle::current(),
-        16,
-    ))));
+    let core = Arc::new(
+        KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(
+            tokio::runtime::Handle::current(),
+            16,
+        ))),
+    );
     let caller = busbar_contract::services::Caller::for_test(
         Arc::from("seat"),
         busbar_contract::kinds::codes::KindCode::Plane,
@@ -1093,7 +1113,7 @@ async fn a_request_that_opens_no_unit_can_never_be_charged() {
     assert!(
         RequestAllocation::new(
             request.context.clone(),
-            Arc::new(crate::cost::CostModel::resolve_parts(
+            Arc::new(crate::cost::CostBasis::resolve_parts(
                 None,
                 0,
                 &Default::default(),
@@ -1385,4 +1405,105 @@ async fn gates_screen_the_rewritten_conversation() {
         other => panic!("the gate refuses what would go upstream: {other:?}"),
     }
     assert_eq!(ordered(&order), ["rewrite"], "nothing was charged");
+}
+
+/// A gate that keeps the request fields (P_FIELD) each decision showed it, by name and text, and
+/// abstains.
+#[derive(Default)]
+struct ShowsFields(Mutex<Vec<Vec<(String, String)>>>);
+impl HookPort for ShowsFields {
+    fn points(&self) -> u32 {
+        1 << abi::POINT_ROUTE
+    }
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn on<'a>(&'a self, _: CallCx, _: u32, view: &'a HookView<'a>) -> HookCall<'a> {
+        let shown = view
+            .fields
+            .iter()
+            .map(|(name, value)| {
+                let text = match value {
+                    FactRef::U(n) => n.to_string(),
+                    FactRef::Text(text) => (*text).to_owned(),
+                };
+                ((*name).to_owned(), text)
+            })
+            .collect();
+        self.0.lock().unwrap().push(shown);
+        HookCall::Done(Ok(verdict(abi::VERB_ABSTAIN, None)))
+    }
+}
+
+/// The plane instance of the estimate tests: it declares the fixture sum, and no other test
+/// serves on it.
+const ESTIMATING: &str = "hfacts-estimating-seat";
+
+/// A hook is shown the unit of work's estimate of each unit by name, generically: the plane's
+/// EXPECT of a class (`expected.widgets`), a declared class's default where the plane stated
+/// none (`expected.gadgets`), the sum of its plane that adds them (`expected.widget_points`, the
+/// count `units::total_of` gives the admission), and nothing for a class with neither. Each value
+/// is the count's decimal text, and the hook hears it before the money is asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_is_shown_the_unit_of_works_estimates_and_its_planes_sums_by_name() {
+    crate::governance::units::install_unit_sums(vec![crate::governance::units::UnitSum {
+        name: "widget_points".into(),
+        plane: ESTIMATING.into(),
+        fallback: false,
+        classes: vec!["widgets".into(), "gadgets".into()].into_boxed_slice(),
+    }])
+    .expect("the fixture sum installs");
+    let declared = |class: &str, expected_units| busbar_ports::plane::UsageClass {
+        class: class.into(),
+        unit: 0,
+        expected_units,
+    };
+    let classes: Arc<[busbar_ports::plane::UsageClass]> = Arc::from(vec![
+        declared("widgets", None),
+        declared("gadgets", Some(2.5)),
+        declared("sprockets", None),
+    ]);
+    let plane = Plane {
+        classes: &["widgets", "gadgets", "sprockets"],
+        request: vec![It::Expect("widgets", 7), It::Respond(200), It::End],
+        ..Plane::default()
+    };
+    let order = Order::default();
+    let request = request_on(&order, out_of_budget, ESTIMATING);
+    let shows = Arc::new(ShowsFields::default());
+    let mut gate = configured(
+        Arc::clone(&shows) as Arc<dyn HookPort>,
+        PromptAccess::No,
+        UserAccess::No,
+    );
+    Arc::get_mut(&mut gate).unwrap().name = Arc::from("gate");
+    let selected = selecting(Vec::new(), vec![gate], Vec::new());
+    let result = serve_declaring(
+        &plane,
+        &request,
+        Some(bindings(&selected, gov_state().await)),
+        None,
+        classes,
+    )
+    .await;
+    match result {
+        Err(SessionError::AdmissionRefused(refusal)) => assert_eq!(refusal.status, 402),
+        other => panic!("the money's own answer is the request's: {other:?}"),
+    }
+    let shown = shows.0.lock().unwrap().clone();
+    assert_eq!(shown.len(), 1, "the gate decided once: {shown:?}");
+    let expected: Vec<(&str, &str)> = shown[0]
+        .iter()
+        .filter(|(name, _)| name.starts_with("expected."))
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    assert_eq!(
+        expected,
+        [
+            ("expected.widgets", "7"),
+            ("expected.gadgets", "2.5"),
+            ("expected.widget_points", "9.5"),
+        ],
+        "every estimated class and the sum over them, by name: {shown:?}"
+    );
 }

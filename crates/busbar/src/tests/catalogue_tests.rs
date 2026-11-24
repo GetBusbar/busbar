@@ -421,11 +421,13 @@ mod metric_table {
         let mut out =
             String::from("| Metric | Type | Labels | Unit | Help |\n|---|---|---|---|---|\n");
         for d in rows {
-            let labels = if d.labels.is_empty() {
+            // The label keys and help words a plane states are resolved as the release image states them.
+            let stated = busbar_kernel::test_hooks::metric_words::FALLBACK;
+            let keys = d.label_keys_in(stated);
+            let labels = if keys.is_empty() {
                 "none".to_owned()
             } else {
-                d.labels
-                    .iter()
+                keys.iter()
                     .map(|l| format!("`{l}`"))
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -436,7 +438,14 @@ mod metric_table {
                 d.kind.as_str(),
                 labels,
                 d.unit.map_or("none", |u| u.as_str()),
-                d.help
+                d.help_in(
+                    busbar_kernel::test_hooks::metric_words::stated(
+                        busbar_contract::plane::metric_labels::MEMBER_SET_LABEL
+                    ),
+                    busbar_kernel::test_hooks::metric_words::stated(
+                        busbar_contract::plane::metric_labels::MEMBER_LABEL
+                    ),
+                )
             ));
         }
         out

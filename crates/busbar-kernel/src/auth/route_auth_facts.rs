@@ -12,7 +12,7 @@
 //! by), one entry per chain member:
 //! `{"instance": <name>, "carriers": [{"place": "header"|"query"|"cookie", "field": <name>,
 //! "scheme": <word>?, "proof": true?}], "challenge": <text>?}`. `carriers` are what the member's
-//! image states it reads (D_CARRIER, its D_CRED_HEADER names as whole-value headers), or for core's
+//! image states it reads (its D_CARRIER items), or for core's
 //! own `keys` member the configured key carriers (`authorization` as `Bearer`); `challenge` is the
 //! member's D_CHALLENGE text exactly as its image states it (`{public_url}` and `{mount}` unwritten).
 //! The `anonymous` member reads nothing. No secret, credential, key or setting value is ever in it:
@@ -37,15 +37,13 @@ const KEYS_SCHEME: &str = "Bearer";
 
 /// One route of the plane instance, as its image declares it.
 #[derive(Clone, Copy, Debug)]
-pub struct PlaneRoute<'a> {
+pub struct PlaneRoute {
     /// The D_ROUTE id.
     pub id: u32,
     /// ROUTE_ADMIN: an admin verb, judged by the admin chain.
     pub admin: bool,
     /// D_ROUTE_CALLER `CALLER_SIGNED`: served only once the operator binds it.
     pub signed: bool,
-    /// D_ROUTE_CRED_HEADER, lowercase.
-    pub cred_header: Option<&'a str>,
 }
 
 /// One chain member's stated facts: an opened-to-be auth instance's image describe, or core's own
@@ -54,7 +52,7 @@ pub struct PlaneRoute<'a> {
 pub struct MemberFacts<'a> {
     /// The member's configured name (its `identity-providers` key).
     pub name: &'a str,
-    /// What the member reads (D_CARRIER*, then each D_CRED_HEADER no carrier names).
+    /// What the member reads (its D_CARRIER items).
     pub carriers: Vec<DeclaredCarrier>,
     /// D_CHALLENGE, as the image states it.
     pub challenge: Option<&'a str>,
@@ -77,29 +75,6 @@ pub fn keys_member<'a>(name: &'a str, carriers: &KeyCarriers) -> MemberFacts<'a>
             .collect(),
         challenge: None,
     }
-}
-
-/// An auth image's header names (D_CRED_HEADER) beside its declared carriers: each name no carrier
-/// already states is a header read whole.
-#[must_use]
-pub fn with_cred_headers(
-    mut carriers: Vec<DeclaredCarrier>,
-    cred_headers: &[Box<str>],
-) -> Vec<DeclaredCarrier> {
-    for header in cred_headers {
-        let stated = carriers.iter().any(|carrier| {
-            carrier.place == CarrierPlace::Header && carrier.field.eq_ignore_ascii_case(header)
-        });
-        if !stated {
-            carriers.push(DeclaredCarrier {
-                place: CarrierPlace::Header,
-                field: header.clone(),
-                scheme: None,
-                proof: false,
-            });
-        }
-    }
-    carriers
 }
 
 #[derive(serde::Serialize)]
@@ -130,14 +105,14 @@ fn place_word(place: CarrierPlace) -> &'static str {
 
 /// The object core writes at plane instance `plane`'s D_ROUTE_AUTH_PATH. `configured` = the auth
 /// instances a plane route may be judged by (never one opened for the admin chain alone), in
-/// opening order, with their D_CRED_HEADER names; `data_chain` = `auth.chain`'s names, in order;
+/// opening order; `data_chain` = `auth.chain`'s names, in order;
 /// `members` = the stated facts of every name either may yield (`anonymous` needs none).
 ///
 /// # Errors
 /// A chain member no `members` entry states: the facts would be wrong, so none are written.
 pub fn route_auth_facts(
     plane: &str,
-    routes: &[PlaneRoute<'_>],
+    routes: &[PlaneRoute],
     explicit: &RouteAuthInstances,
     configured: &[ConfiguredAuth<'_>],
     data_chain: &[&str],
@@ -159,13 +134,12 @@ pub fn route_auth_facts(
             RouteAuth {
                 plane,
                 id: &id,
-                cred_header: route.cred_header,
                 auth_instances: bound.map(Vec::as_slice),
             },
             configured,
             data_chain,
         ) else {
-            // Not served (no instance reads its header, or a name the listener refuses): no facts.
+            // Not served (a name the listener refuses): no facts.
             continue;
         };
         if chain.is_empty() {

@@ -107,12 +107,23 @@ fn a_recording_surface(log: Arc<SurfaceLog>) -> axum::Router {
     ))
 }
 
+#[derive(Clone)]
 struct AdminSurface {
     router: axum::Router,
     native: Option<Arc<busbar_kernel::state::AppHandle>>,
     _auth: Option<Arc<crate::root::min3_boot::fixture::auth::AuthFixture>>,
     bare: bool,
     _book: Option<Arc<crate::root::durability::NodeBook>>,
+    /// The mount's door is a test double (a Q71 node's): it holds no native authority, so a
+    /// request the mount serves itself is judged by it alone, while a request the mount hands
+    /// straight to the kernel's router (the audit page, an undeclared path) arrives native, as
+    /// the listener delivers every request, and the kernel's installed admin chain judges it.
+    door_double: bool,
+    /// Where a door double reads the audit page: the kernel's own router over the same App, reached
+    /// native with the live admin door (`the_real_surface_bare_and_mounted`'s reference read). The
+    /// page the kernel serves is the same bytes through the root (proven there); a door double
+    /// holds no native execution the kernel could join a mounted read to.
+    reader: Option<Box<AdminSurface>>,
 }
 
 impl AdminSurface {
@@ -123,7 +134,26 @@ impl AdminSurface {
             _auth: None,
             bare: false,
             _book: None,
+            door_double: false,
+            reader: None,
         }
+    }
+
+    /// Whether a request for `method path` reaches the listener native: always for a surface
+    /// whose door is the live one, and for a door double only when the mount does not serve the
+    /// path itself (the same two questions [`mount`] asks before taking a request into the loop).
+    fn native_for(
+        &self,
+        method: &str,
+        path: &str,
+    ) -> Option<&Arc<busbar_kernel::state::AppHandle>> {
+        let path = path.split('?').next().unwrap_or("");
+        let mount_serves = path.starts_with(busbar_contract::surface::ADMIN_PREFIX)
+            && busbar_core_admin::admin_codec::verbs::resolve(method, path)
+                .is_some_and(|resolved| served_here(&resolved));
+        self.native
+            .as_ref()
+            .filter(|_| self.bare || !self.door_double || !mount_serves)
     }
 
     fn served(
@@ -267,7 +297,10 @@ async fn the_real_surface_bare_and_mounted() -> (AdminSurface, AdminSurface) {
         .admit_serving()
         .await;
     let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        config.clone(),
+        crate::root::test_plugins::plaintext_listeners(
+            busbar_kernel::config::resolve(&deploy, &Default::default())
+                .expect("the real admin deployment resolves"),
+        ),
         plugins,
         None,
         Default::default(),
@@ -387,7 +420,7 @@ async fn send(
         .header(axum::http::header::CONTENT_TYPE, "application/json")
         .body(axum::body::Body::from(body))
         .expect("the request builds");
-    let (request, _physical_owners) = match &router.native {
+    let (request, _physical_owners) = match router.native_for(method, path) {
         Some(handle) => {
             let (request, owners) = native_request(handle, request, router.bare).await;
             (request, Some(owners))
@@ -519,20 +552,52 @@ async fn native_request(
         .begin_completion()
         .expect("the operator's physical owner");
     let snapshot = pending.binding().snapshot().expect("the original snapshot");
+    // The reference read's door verdict, taken before the surface's own projection is funded. The
+    // live door judges a bound request only off the funded HTTP projection of its snapshot
+    // (e2e7c8ce27): a bound request carries no header map of its own, so the reference read
+    // hands the door that projection, as the mount does for a served native request.
+    let verdict = if bare {
+        let projection = busbar_kernel::inbound::http_projection::HttpProjection::from_snapshot(
+            snapshot.clone(),
+        )
+        .expect("the reference read's funded projection");
+        let request = AdminRequest::from_binding(pending.binding().clone(), Some(projection))
+            .expect("the bound reference request");
+        let verdict = (live_admin_door(handle.clone()))(&request).await;
+        drop(request);
+        Some(verdict)
+    } else {
+        None
+    };
     let mut http =
         busbar_kernel::inbound::http_projection::HttpProjection::from_snapshot(snapshot.clone())
             .expect("the original funded projection")
             .into_request(axum::body::Body::from(snapshot.body_bytes()));
-    if bare {
+    if let Some(verdict) = verdict {
         // The reference read enters the surface with the listener's native authority, without
         // the root unit wrapper. It holds the same physical execution the mounted read earns.
-        let request = AdminRequest::from_binding(pending.binding().clone(), None)
-            .expect("the bound reference request");
-        let verdict = (live_admin_door(handle.clone()))(&request).await;
+        let Some(claim) = verdict.claim else {
+            // Test-only diagnostic: why the reference read earned no native claim.
+            let selected = handle.load();
+            let presented: Vec<String> = parts
+                .headers
+                .get_all(axum::http::header::AUTHORIZATION)
+                .iter()
+                .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+                .collect();
+            panic!(
+                "the native operator claim: {} {} presented authorization {presented:?}; \
+                 admin_verdict_for answered door {:?} with no claim; the node's admin chain \
+                 {:?}, native admin authority installed: {}",
+                parts.method,
+                parts.uri,
+                verdict.door,
+                selected.admin_chain,
+                selected.native_admin.is_some(),
+            );
+        };
         let execution = Arc::new(
-            verdict
-                .claim
-                .expect("the native operator claim")
+            claim
                 .complete_admin()
                 .await
                 .expect("the operator execution"),
@@ -560,6 +625,28 @@ async fn the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
         AuthCalls, Verified, VerifyAnswer, VerifyRequest, Verifying,
     };
 
+    /// The probe's verdict, answered at once. The live admin door awaits the position's `verify`
+    /// (5845d420a4: native admin preparation is an awaited one-shot admission), so the double
+    /// answers there what it states: its verdict, or, stating none, a call that answered no verdict.
+    struct Answered(Option<VerifyAnswer>, bool);
+    impl std::future::Future for Answered {
+        type Output = VerifyAnswer;
+        fn poll(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<VerifyAnswer> {
+            std::task::Poll::Ready(self.0.take().unwrap_or_else(|| Verified::Failed.into()))
+        }
+    }
+    impl Verifying for Answered {
+        fn settled(&mut self) -> Option<VerifyAnswer> {
+            self.0.take()
+        }
+        fn faulted(&self) -> bool {
+            self.1
+        }
+    }
+
     struct ProbeDoor(Option<Verified>);
     impl AuthCalls for ProbeDoor {
         fn name(&self) -> &str {
@@ -572,7 +659,10 @@ async fn the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
             self.0.clone().map(Into::into)
         }
         fn verify(&self, _: VerifyRequest) -> Box<dyn Verifying> {
-            panic!("the root refusal must precede the inner awaited middleware")
+            Box::new(match self.0.clone() {
+                Some(verified) => Answered(Some(verified.into()), false),
+                None => Answered(Some(Verified::Failed.into()), true),
+            })
         }
         fn refresh(&self) -> Result<u64, String> {
             Ok(0)
@@ -664,6 +754,11 @@ async fn the_mounted_live_admin_door_keeps_no_verdict_apart_from_bad_credentials
         if let Some(rotate) = rotate {
             rotate.await;
         }
+        // Serving settles the generation's issuer of core credentials before any admin request is
+        // judged (474aa45375); unsettled, it fails closed and every credential would answer 503.
+        crate::root::min3_boot::fixture::auth::settle_issuer(&built)
+            .await
+            .expect("the deployment's issuer settles as serving settles it");
         built.admin_chain = vec!["external".to_string()];
         std::sync::Arc::get_mut(&mut built.admin_modules)
             .expect("the newly built admin chain has one owner")
@@ -750,6 +845,7 @@ async fn a_real_verb_still_answers_end_to_end_over_the_admin_listener() {
 }
 
 async fn audit_rows_for(router: &AdminSurface, resource: &str) -> (u16, Vec<u8>) {
+    let router = router.reader.as_deref().unwrap_or(router);
     let (status, body, _headers) = over(
         router,
         "GET",
@@ -956,7 +1052,10 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
         .admit_serving()
         .await;
     let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        config.clone(),
+        crate::root::test_plugins::plaintext_listeners(
+            busbar_kernel::config::resolve(&deploy, &Default::default())
+                .expect("the real admin deployment resolves"),
+        ),
         plugins,
         None,
         Default::default(),
@@ -1065,6 +1164,12 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
 
 #[tokio::test]
 async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_book() {
+    // Test-only diagnostic: the store and the admin unit state why a recovery verb was refused on
+    // their own log (`durability::recovery::refused`, the unit's 503 paths); show it on stderr.
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
     crate::dist_root_install::install();
     busbar_core_admin::install();
 
@@ -1116,7 +1221,10 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
         .admit_serving()
         .await;
     let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        config.clone(),
+        crate::root::test_plugins::plaintext_listeners(
+            busbar_kernel::config::resolve(&deploy, &Default::default())
+                .expect("the real admin deployment resolves"),
+        ),
         plugins,
         None,
         Default::default(),
@@ -1131,6 +1239,15 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
     .expect("the product builds the actual admin application");
     limits.stage_boot();
 
+    // The boot book publishes the boot generation (`boot_identity::advance_generation`), so the
+    // admin chain is installed after it, at the generation it serves, as `main` orders them.
+    let book = crate::root::boot::book(&built, "test-store")
+        .await
+        .expect("the boot book opens");
+    assert!(
+        book.verb_store.is_some(),
+        "a node with a configured store carries it on its book"
+    );
     let auth = Arc::new(
         serving
             .install_admin(&config, &mut built, &[])
@@ -1138,13 +1255,6 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
             .expect("the configured native admin chain installs"),
     );
     let booted = std::sync::Arc::new(built);
-    let book = crate::root::boot::book(&booted, "test-store")
-        .await
-        .expect("the boot book opens");
-    assert!(
-        book.verb_store.is_some(),
-        "a node with a configured store carries it on its book"
-    );
 
     limits
         .keep()
@@ -1189,11 +1299,13 @@ async fn a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_bo
             503,
         ),
     ] {
-        let (status, _, _) = over(&mounted, "POST", path, body.as_bytes().to_vec()).await;
+        let (status, answer, _) = over(&mounted, "POST", path, body.as_bytes().to_vec()).await;
         assert_eq!(
-            status, answered,
+            status,
+            answered,
             "{verb} reached the configured store: applied, or refused where the store has no such \
-             operation"
+             operation; the answer: {}",
+            String::from_utf8_lossy(&answer)
         );
     }
 }
@@ -1262,7 +1374,10 @@ async fn an_unbound_verb_is_not_served_it_answers_the_unmounted_404_and_seals_no
         .admit_serving()
         .await;
     let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        config.clone(),
+        crate::root::test_plugins::plaintext_listeners(
+            busbar_kernel::config::resolve(&deploy, &Default::default())
+                .expect("the real admin deployment resolves"),
+        ),
         plugins,
         None,
         Default::default(),
@@ -1325,9 +1440,18 @@ async fn an_unbound_verb_is_not_served_it_answers_the_unmounted_404_and_seals_no
     )
     .await;
     assert_eq!(unmounted_status, 404, "the control is the unmounted path");
+    // The answer carries its own `request_id` (docs/admin-api.md, "The error contract"), so the
+    // control and every removed verb are compared as envelopes with it left out.
+    let unmounted = the_envelope(&unmounted);
     assert_eq!(
         unmounted,
-        br#"{"error":{"code":"not_found","message":"resource not found"}}"#.to_vec(),
+        enveloped(
+            "BUSBAR-8101",
+            "not_found",
+            "unknown_resource",
+            "resource not found",
+            false
+        ),
         "the control is the router's generic miss"
     );
     for (method, path) in THE_REMOVED_VERBS {
@@ -1338,8 +1462,8 @@ async fn an_unbound_verb_is_not_served_it_answers_the_unmounted_404_and_seals_no
         };
         let (status, answer, _) = over(&mounted, method, path, body).await;
         assert_eq!(
-            (status, answer.as_slice()),
-            (unmounted_status, unmounted.as_slice()),
+            (status, the_envelope(&answer)),
+            (unmounted_status, unmounted.clone()),
             "{method} {path}: a removed verb answers exactly what an unmounted path answers"
         );
         assert_eq!(
@@ -1437,6 +1561,10 @@ const A_SERVED_PLANE: busbar_contract::plane::PlaneDeclaration =
         record_attributes: &[],
         caller_credential_refusal: None,
         metric_labels: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &[],
     };
 
 async fn a_q71_node(
@@ -1510,15 +1638,30 @@ async fn a_q71_node_replaying(
         .expect("the real admin deployment resolves");
     let rules = std::sync::Arc::new(crate::root::door_steps::Rules::default())
         as std::sync::Arc<dyn busbar_kernel::appbuild::RootRules>;
-    let (built, rotate, limits) = crate::root::real_store::build_app(
-        crate::root::test_plugins::plaintext_listeners(config),
-        crate::root::test_plugins::trusted_config(&directory),
+    // The kernel's router below the mount judges what the mount hands it straight (the audit
+    // page, an undeclared path) with its installed native admin chain, as the served node does
+    // (`the_real_surface_bare_and_mounted`): 1.6 has no other admin verdict.
+    let config = crate::root::test_plugins::plaintext_listeners(config);
+    let plugins = crate::root::test_plugins::trusted_config(&directory);
+    let (opened, serving) = crate::root::min3_boot::fixture::open(&config, &plugins, rules)
+        .await
+        .expect("the admin fixture opens its native images")
+        .admit_serving()
+        .await;
+    let (mut built, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+        crate::root::test_plugins::plaintext_listeners(
+            busbar_kernel::config::resolve(&deploy, &Default::default())
+                .expect("the real admin deployment resolves"),
+        ),
+        plugins,
         None,
         Default::default(),
         Default::default(),
         (None, None),
         None,
-        &rules,
+        &opened.rules,
+        Some(opened.core),
+        false,
     )
     .await
     .expect("the product builds the actual admin application");
@@ -1547,13 +1690,22 @@ async fn a_q71_node_replaying(
     if let Some(rotate) = rotate {
         rotate.await;
     }
+    let auth = Arc::new(
+        serving
+            .install_admin(&config, &mut built, &[])
+            .await
+            .expect("the configured native admin chain installs"),
+    );
     let app = std::sync::Arc::new(built);
     busbar_kernel::audit::auditlog::register_test_audit_stream(&app).await;
-    let (_data, bare, _handle) =
+    let (_data, bare, handle) =
         busbar_kernel::build_split_routers_with_limits(app, 1 << 20, 0, false);
     let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
     let sink = Arc::clone(&kept);
-    let mounted = mounted_over(bare, 1 << 20, door, move |units| {
+    let mut reader =
+        AdminSurface::recording(bare.clone()).served(Arc::clone(&handle), Arc::clone(&auth));
+    reader.bare = true;
+    let mut mounted = mounted_over(bare, 1 << 20, door, move |units| {
         units.admin.planes =
             Arc::new(|key: &str| (key == A_SERVED_PLANE.key).then_some(A_SERVED_PLANE));
         units.admin.records = Some(Arc::new(
@@ -1566,7 +1718,10 @@ async fn a_q71_node_replaying(
         units.admin.trust = trust;
         units.admin.replay_store = replay;
     })
-    .await;
+    .await
+    .served(handle, auth);
+    mounted.door_double = true;
+    mounted.reader = Some(Box::new(reader));
     (mounted, kept)
 }
 
@@ -1605,6 +1760,25 @@ fn envelope_of(body: &serde_json::Value) -> serde_json::Value {
         .expect("the error is an object")
         .remove("request_id");
     error
+}
+
+/// The whole documented 1.6 admin error envelope (docs/admin-api.md, "The error contract") of a
+/// refusal body: its top-level diagnostic `code` and its `error`, the per-request `request_id`
+/// (which must be present) left out.
+fn the_envelope(body: &[u8]) -> serde_json::Value {
+    let body: serde_json::Value = serde_json::from_slice(body).expect("the refusal is JSON");
+    serde_json::json!({ "code": body["code"].clone(), "error": envelope_of(&body) })
+}
+
+/// The documented envelope of a refusal under diagnostic `banner`, as [`the_envelope`] reads it.
+fn enveloped(
+    banner: &str,
+    code: &str,
+    reason: &str,
+    message: &str,
+    retryable: bool,
+) -> serde_json::Value {
+    serde_json::json!({ "code": banner, "error": refusal(code, reason, message, retryable) })
 }
 
 fn refusal(code: &str, reason: &str, message: &str, retryable: bool) -> serde_json::Value {
@@ -1896,14 +2070,19 @@ async fn a_new_verb_past_the_nodes_mutation_budget_is_refused() {
             break;
         }
     }
+    let (status, body) =
+        refused.expect("a call past the node's budget was admitted: the limiter forgot the window");
+    assert_eq!(status, 429);
     assert_eq!(
-        refused,
-        Some((
-            429,
-            r#"{"error":{"code":"rate_limited","message":"admin mutation rate limit exceeded; retry next minute"}}"#
-                .to_string()
-        )),
-        "a call past the node's budget was admitted: the limiter forgot the window"
+        the_envelope(body.as_bytes()),
+        enveloped(
+            "BUSBAR-8108",
+            "rate_limited",
+            "mutation_budget",
+            "admin mutation rate limit exceeded; retry next minute",
+            true,
+        ),
+        "the spent budget is refused in the documented envelope"
     );
 }
 
@@ -2016,47 +2195,47 @@ async fn the_four_q71_verbs_are_served_and_refuse_by_name() {
         );
     }
     assert_eq!(
-        over_as(
-            &node,
-            "POST",
-            "/api/v1/admin/plane-record-write",
-            r#"{"plane":"example","id":"n-1","body":{}}"#,
-            op
-        )
-        .await,
-        (
-            400,
-            r#"{"error":{"code":"invalid_request","message":"kind is required"}}"#.to_string()
-        )
+        refused_as(
+            over_as(
+                &node,
+                "POST",
+                "/api/v1/admin/plane-record-write",
+                r#"{"plane":"example","id":"n-1","body":{}}"#,
+                op
+            )
+            .await
+        ),
+        refusal_of(400, "invalid_request", "kind is required")
     );
     assert_eq!(
-        over_as(
-            &node,
-            "POST",
-            "/api/v1/admin/plane-record-write",
-            r#"{"plane":"nope","kind":"note","id":"n-1","body":{}}"#,
-            op
-        )
-        .await,
-        (
-            404,
-            r#"{"error":{"code":"not_found","message":"plane `nope` not found"}}"#.to_string()
-        )
+        refused_as(
+            over_as(
+                &node,
+                "POST",
+                "/api/v1/admin/plane-record-write",
+                r#"{"plane":"nope","kind":"note","id":"n-1","body":{}}"#,
+                op
+            )
+            .await
+        ),
+        refusal_of(404, "not_found", "plane `nope` not found")
     );
 
     assert_eq!(
-        over_as(
-            &node,
-            "POST",
-            "/api/v1/admin/plane-record-write",
-            r#"{"plane":"example","kind":"task","id":"t-1","body":{}}"#,
-            op
-        )
-        .await,
-        (
+        refused_as(
+            over_as(
+                &node,
+                "POST",
+                "/api/v1/admin/plane-record-write",
+                r#"{"plane":"example","kind":"task","id":"t-1","body":{}}"#,
+                op
+            )
+            .await
+        ),
+        refusal_of(
             403,
-            r#"{"error":{"code":"forbidden","message":"plane `example` may not write record kind `task`"}}"#
-                .to_string()
+            "forbidden",
+            "plane `example` may not write record kind `task`"
         )
     );
     assert_eq!(
@@ -2072,39 +2251,83 @@ async fn the_four_q71_verbs_are_served_and_refuse_by_name() {
     assert_eq!(committed["committed"], super::bound::RUNNING_RELEASE);
     assert_eq!(committed["hash"].as_str().map(str::len), Some(64));
     assert_eq!(
-        over_as(
-            &node,
-            "POST",
-            "/api/v1/admin/commit-upgrade",
-            r#"{"version":"0.0.1"}"#,
-            op
-        )
-        .await,
-        (
+        refused_as(
+            over_as(
+                &node,
+                "POST",
+                "/api/v1/admin/commit-upgrade",
+                r#"{"version":"0.0.1"}"#,
+                op
+            )
+            .await
+        ),
+        refusal_of(
             409,
-            format!(
-                r#"{{"error":{{"code":"conflict","message":"this node runs `{}`; it cannot commit `0.0.1`"}}}}"#,
+            "conflict",
+            &format!(
+                "this node runs `{}`; it cannot commit `0.0.1`",
                 super::bound::RUNNING_RELEASE
             )
         )
     );
 }
 
+/// What a refusal answers, read off the admin error envelope: `(status, error.code,
+/// error.message)`, the pair the 1.5.5 body `{"error":{code, message}}` carried. The 1.6 envelope
+/// (ADMIN-API r5 §1.2; owner decision 2026-11-12) adds the `BUSBAR-81xx` catalog code beside
+/// `error` and the request's id, reason, retryable and details inside it: the catalog code and the
+/// request id are checked here, the rest is the envelope builder's.
+fn refused_as((status, body): (u16, String)) -> (u16, String, String) {
+    let envelope: serde_json::Value = serde_json::from_str(&body)
+        .unwrap_or_else(|_| panic!("the refusal is the admin JSON envelope: {body}"));
+    assert!(
+        envelope["code"]
+            .as_str()
+            .is_some_and(|code| code.starts_with("BUSBAR-81")),
+        "the refusal names its BUSBAR-81xx catalog code: {body}"
+    );
+    assert!(
+        envelope["error"]["request_id"]
+            .as_str()
+            .is_some_and(|id| !id.is_empty()),
+        "the refusal names its request: {body}"
+    );
+    let text = |field: &str| {
+        envelope["error"][field]
+            .as_str()
+            .unwrap_or_else(|| panic!("the refusal carries error.{field}: {body}"))
+            .to_string()
+    };
+    (status, text("code"), text("message"))
+}
+
+fn refusal_of(status: u16, code: &str, message: &str) -> (u16, String, String) {
+    (status, code.to_string(), message.to_string())
+}
+
 #[tokio::test]
 async fn the_four_q71_verbs_refuse_an_unauthorized_caller_by_text() {
     crate::root::test_plugins::bind_operator();
-    const DOOR: &str = r#"{"error":{"code":"unauthorized","message":"missing or invalid admin credential (Bearer)"}}"#;
+    let door = || {
+        refusal_of(
+            401,
+            "unauthorized",
+            "missing or invalid admin credential (Bearer)",
+        )
+    };
     let scope = |needed: &str| {
-        format!(
-            r#"{{"error":{{"code":"forbidden","message":"insufficient scope: this endpoint requires `{needed}`"}}}}"#
+        refusal_of(
+            403,
+            "forbidden",
+            &format!("insufficient scope: this endpoint requires `{needed}`"),
         )
     };
 
     let (node, kept) = a_q71_node(a_door_that_identifies_the_operator()).await;
     for (method, path, body) in the_q71_verbs() {
         assert_eq!(
-            over_as(&node, method, path, &body, None).await,
-            (401, DOOR.to_string()),
+            refused_as(over_as(&node, method, path, &body, None).await),
+            door(),
             "{method} {path}: no credential is the door"
         );
     }
@@ -2114,32 +2337,34 @@ async fn the_four_q71_verbs_refuse_an_unauthorized_caller_by_text() {
     for (method, path, body) in the_q71_verbs() {
         let needed = if method == "GET" { "read-only" } else { "full" };
         assert_eq!(
-            over_as(
-                &tenants_node,
-                method,
-                path,
-                &body,
-                Some(THE_OPERATORS_CREDENTIAL)
-            )
-            .await,
-            (403, scope(needed)),
+            refused_as(
+                over_as(
+                    &tenants_node,
+                    method,
+                    path,
+                    &body,
+                    Some(THE_OPERATORS_CREDENTIAL)
+                )
+                .await
+            ),
+            scope(needed),
             "{method} {path}: an identified caller with no grant is told the scope"
         );
     }
 
     let (plain, _) = a_q71_node(a_door_that_identifies_the_operator()).await;
     let (_, _, commit) = the_q71_verbs()[2].clone();
-    assert_ne!(
-        over_as(
-            &plain,
-            "POST",
-            "/api/v1/admin/commit-upgrade",
-            &commit,
-            Some(THE_OPERATORS_CREDENTIAL)
-        )
-        .await,
-        (403, scope("full")),
-        "commit_upgrade under a full grant was refused with no operator key configured"
+    let (status, body) = over_as(
+        &plain,
+        "POST",
+        "/api/v1/admin/commit-upgrade",
+        &commit,
+        Some(THE_OPERATORS_CREDENTIAL),
+    )
+    .await;
+    assert!(
+        status != 403 || refused_as((status, body.clone())) != scope("full"),
+        "commit_upgrade under a full grant was refused with no operator key configured: {body}"
     );
 
     for sink in [kept, tenants_kept] {
@@ -2169,7 +2394,15 @@ async fn over_with_key(router: &AdminSurface, path: &str, body: &str, key: &str)
 #[tokio::test]
 async fn the_q71_writes_replay_under_an_idempotency_key() {
     crate::root::test_plugins::bind_operator();
-    const MISMATCH: &str = r#"{"error":{"code":"conflict","message":"this Idempotency-Key was already used with a different request body"}}"#;
+    let mismatch = || {
+        enveloped(
+            "BUSBAR-8107",
+            "conflict",
+            "idempotency_mismatch",
+            "this Idempotency-Key was already used with a different request body",
+            false,
+        )
+    };
     let (node, kept) = a_q71_node(a_door_that_identifies_the_operator()).await;
 
     let (_, _, write) = the_q71_verbs()[1].clone();
@@ -2187,9 +2420,10 @@ async fn the_q71_writes_replay_under_an_idempotency_key() {
         "and writes nothing again"
     );
     let other = r#"{"plane":"example","kind":"note","id":"n-2","body":{}}"#;
+    let (status, body) = over_with_key(&node, path, other, "k-write").await;
     assert_eq!(
-        over_with_key(&node, path, other, "k-write").await,
-        (409, MISMATCH.to_string()),
+        (status, the_envelope(body.as_bytes())),
+        (409, mismatch()),
         "the same key with a different body is refused by name"
     );
     assert_eq!(
@@ -2213,10 +2447,8 @@ async fn the_q71_writes_replay_under_an_idempotency_key() {
         first,
         "the retry answers the first commit's seq and hash, sealing nothing again"
     );
-    assert_eq!(
-        over_with_key(&node, path, r#"{"version":"0.0.1"}"#, "k-commit").await,
-        (409, MISMATCH.to_string())
-    );
+    let (status, body) = over_with_key(&node, path, r#"{"version":"0.0.1"}"#, "k-commit").await;
+    assert_eq!((status, the_envelope(body.as_bytes())), (409, mismatch()));
 }
 
 /// The credentials the trust end-to-end tests present: the operator (full), a read-only reader, and

@@ -165,7 +165,7 @@ async fn selected_fixture_with_post(
             ..Default::default()
         },
     )]);
-    let cost = Arc::new(CostModel::resolve_parts(None, 5, &groups));
+    let cost = Arc::new(CostBasis::resolve_parts(None, 5, &groups));
     let routes = RequestRoutes::new("seat", None, None, None).unwrap();
     let request = RequestAllocation::new(context.clone(), cost, 100)
         .unwrap()

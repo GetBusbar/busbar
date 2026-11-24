@@ -701,24 +701,6 @@ impl AdminService {
                 plugins.extend(catalog_rows_of_kind(catalog, kind));
             }
         }
-        if let Ok(admission) = admission(&self.app) {
-            let kind = match plugin_query(ptype)? {
-                PluginQuery::Catalog(kind) => Some(kind),
-                _ => None,
-            };
-            for stated in admission
-                .linked_configuration()
-                .into_iter()
-                .filter(|row| Some(row.kind.as_str()) == kind)
-            {
-                if !plugins
-                    .iter()
-                    .any(|row| row.loader == "compiled-in" && row.name == stated.name)
-                {
-                    plugins.push(linked_configuration_view(stated));
-                }
-            }
-        }
         for view in &mut plugins {
             if let Some(row) = self.app.plugin_registry.resolve(&view.name) {
                 let verdict = match row.trust {
@@ -967,7 +949,7 @@ impl AdminService {
     ///
     /// Verification order (fail-closed, MANIFEST-ONLY — the uploaded code is NEVER `dlopen`ed by
     /// this endpoint, so pushing a plugin over the API cannot execute it and cannot bypass the
-    /// trust model; loading only ever happens through the boot pipeline's same three phases):
+    /// trust scheme; loading only ever happens through the boot pipeline's same three phases):
     /// 1. Filename sanity — a bare `.tar.gz` filename (no path traversal). Storage only; identity
     ///    comes from the signed manifest.
     /// 2. STRUCTURAL — the tarball unpacks in memory; the manifest parses, is complete and
@@ -1005,7 +987,7 @@ impl AdminService {
             verdict,
             &admitted.verification,
         );
-        if admitted.linked_serves {
+        if admitted.already_served {
             return Ok(crate::v1::contract::PluginInstallView {
                 file,
                 name: manifest.name.clone(),
@@ -1649,7 +1631,7 @@ async fn fetch_usage_day(
 
 #[cfg(test)]
 pub(super) fn project_usage_rows(
-    cost: Arc<busbar_kernel::cost::CostModel>,
+    cost: Arc<busbar_kernel::cost::CostBasis>,
     history: Option<Arc<busbar_kernel::cost::History>>,
     snapshot: Option<busbar_kernel::cost::EntryKey>,
     window: UsageWindow,
@@ -1670,7 +1652,7 @@ pub(super) fn project_usage_rows(
 
 #[cfg(test)]
 pub(super) fn project_usage_rows_exact(
-    cost: Arc<busbar_kernel::cost::CostModel>,
+    cost: Arc<busbar_kernel::cost::CostBasis>,
     history: Option<Arc<busbar_kernel::cost::History>>,
     snapshot: Option<busbar_kernel::cost::EntryKey>,
     window: UsageWindow,
@@ -1681,7 +1663,7 @@ pub(super) fn project_usage_rows_exact(
 }
 
 pub(super) fn project_usage_rows_with_observations(
-    cost: Arc<busbar_kernel::cost::CostModel>,
+    cost: Arc<busbar_kernel::cost::CostBasis>,
     history: Option<Arc<busbar_kernel::cost::History>>,
     snapshot: Option<busbar_kernel::cost::EntryKey>,
     window: UsageWindow,
@@ -2007,7 +1989,7 @@ type UsageDay = (u64, (FetchedUsage<Count>, Vec<ObservationRecord>));
 /// requested dimension tuple. An unpriced lane or class makes its cell `priced: false` with a null
 /// spend; it never refuses the read.
 pub(super) fn project_usage_series(
-    cost: Arc<busbar_kernel::cost::CostModel>,
+    cost: Arc<busbar_kernel::cost::CostBasis>,
     history: Option<Arc<busbar_kernel::cost::History>>,
     snapshot: Option<busbar_kernel::cost::EntryKey>,
     now: u64,
@@ -2143,7 +2125,7 @@ struct PricedRow {
 }
 
 fn price_metering_row(
-    cost: &busbar_kernel::cost::CostModel,
+    cost: &busbar_kernel::cost::CostBasis,
     view: Option<&busbar_kernel::cost::HistoryView<'_>>,
     window_start: u64,
     r: &busbar_kernel::governance::MeteringRow,
@@ -2155,10 +2137,6 @@ fn price_metering_row(
     let lane = row_lane(&r.model, &r.provider);
     let mut row = UsageRollup {
         usage: UsageBreakdown {
-            tokens_input: Count::from_micros(r.tokens_input),
-            tokens_output: Count::from_micros(r.tokens_output),
-            tokens_cache_read: Count::from_micros(r.tokens_cache_read),
-            tokens_cache_creation: Count::from_micros(r.tokens_cache_write),
             requests: r.requests,
             ..Default::default()
         },
@@ -2194,8 +2172,8 @@ fn price_metering_row(
         }
     };
     row.exact = price(&row.usage, &classes)?;
-    // Every raw class is served with its own cost, priced alone in the form the row priced it in:
-    // a stored class through the class map, a legacy ledger column through its column.
+    // Every raw class is served with its own cost, priced alone through the class map: the row
+    // carries every count by class, none in a fixed column.
     for (class, count) in &classes {
         let one = std::collections::BTreeMap::from([(class.clone(), *count)]);
         row.class_exact
@@ -2208,31 +2186,9 @@ fn price_metering_row(
             },
         );
     }
-    for (class, column) in column_counts(&row.usage) {
-        if column.is_zero() || classes.contains_key(class) {
-            continue;
-        }
-        let alone = column_alone(&row.usage, class);
-        row.class_exact.insert(
-            class.to_string(),
-            price(&alone, &std::collections::BTreeMap::new())?,
-        );
-        row.usage.classes.insert(
-            class.to_string(),
-            ClassUsage {
-                count: column,
-                cost: 0,
-            },
-        );
-    }
-    // Price the disjoint stored classes first. Reserved usage columns are reporting
-    // views only; their declared descendants must not be charged again as parent usage.
-    let mut raw = classes.clone();
-    for (class, count) in column_counts(&row.usage) {
-        // Named planes carry all raw classes in usage_units; fallback lanes use columns.
-        raw.entry(class.to_string()).or_insert(count);
-    }
-    project_reserved_counts(&lane, &raw, &mut row.usage)?;
+    // The reporting view's projected members are derived from the stored classes only; their
+    // declared descendants are never charged again as parent usage.
+    project_reserved_counts(&lane, &classes, &mut row.usage)?;
     Ok(PricedRow {
         rollup: row,
         rate_card: resolved.map(|(seq, _)| seq),
@@ -2255,15 +2211,7 @@ fn price_selected_metering_row(
         .iter()
         .map(|(class, n)| (class.clone(), Count::from_micros(*n)))
         .collect();
-    let has_units = classes.values().any(|count| !count.is_zero())
-        || [
-            r.tokens_input,
-            r.tokens_output,
-            r.tokens_cache_read,
-            r.tokens_cache_write,
-        ]
-        .into_iter()
-        .any(|n| n != 0);
+    let has_units = classes.values().any(|count| !count.is_zero());
     pricing
         .validate_counts(r.requests, r.billable_requests, has_units)
         .map_err(|_| AdminError::Internal)?;
@@ -2388,10 +2336,6 @@ mod selected_meter_pricing_tests {
             key_id: "principal".into(),
             model: "p\u{1f}display-only".into(),
             provider: "provider".into(),
-            tokens_input: 0,
-            tokens_output: 0,
-            tokens_cache_read: 0,
-            tokens_cache_write: 0,
             requests: 0,
             billable_requests: 0,
             key_group_at_use: "group".into(),
@@ -2505,54 +2449,6 @@ mod selected_meter_pricing_tests {
         )
         .is_err());
     }
-}
-
-/// The four legacy ledger columns of a row, by the unit word each counts.
-fn column_counts(usage: &UsageBreakdown) -> [(&'static str, Count); 4] {
-    [
-        (busbar_contract::records::UNIT_INPUT, usage.tokens_input),
-        (busbar_contract::records::UNIT_OUTPUT, usage.tokens_output),
-        (
-            busbar_contract::records::UNIT_CACHE_READ,
-            usage.tokens_cache_read,
-        ),
-        (
-            busbar_contract::records::UNIT_CACHE_WRITE,
-            usage.tokens_cache_creation,
-        ),
-    ]
-}
-
-/// A row holding only `usage`'s legacy column of unit `keep`, every other count zero.
-fn column_alone(usage: &UsageBreakdown, keep: &str) -> UsageBreakdown {
-    let mut alone = UsageBreakdown::default();
-    for (class, into, from) in [
-        (
-            busbar_contract::records::UNIT_INPUT,
-            &mut alone.tokens_input,
-            usage.tokens_input,
-        ),
-        (
-            busbar_contract::records::UNIT_OUTPUT,
-            &mut alone.tokens_output,
-            usage.tokens_output,
-        ),
-        (
-            busbar_contract::records::UNIT_CACHE_READ,
-            &mut alone.tokens_cache_read,
-            usage.tokens_cache_read,
-        ),
-        (
-            busbar_contract::records::UNIT_CACHE_WRITE,
-            &mut alone.tokens_cache_creation,
-            usage.tokens_cache_creation,
-        ),
-    ] {
-        if class == keep {
-            *into = from;
-        }
-    }
-    alone
 }
 
 fn project_reserved_counts(
@@ -2736,37 +2632,6 @@ pub(super) fn linked_plugin_view(
             ))
         }
     }
-    view
-}
-
-fn linked_configuration_view(stated: Stated) -> PluginView {
-    let kind = match stated.kind.as_str() {
-        "plane" => "plane",
-        "transport" => "transport",
-        _ => "unknown",
-    };
-    let (schema_url, schema_error) =
-        manifest_schema_url_and_error(&stated.name, stated.settings_schema.as_deref());
-    let configuration = crate::v1::plugin_configuration::configuration(
-        &stated.kind,
-        stated.configuration.as_ref(),
-        "linked_statement",
-        true,
-    );
-    let mut view = PluginView::basic(stated.name, kind, "compiled-in", None, None);
-    view.version = Some(stated.version);
-    view.interface_version = Some(stated.abi_version);
-    view.publisher = Some(stated.publisher);
-    view.trust = Some(crate::v1::contract::PluginTrustView::from_verification(
-        false,
-        "trusted",
-        &Default::default(),
-    ));
-    view.valid = Some(true);
-    view.has_schema = schema_url.is_some();
-    view.schema_url = schema_url.map(|url| format!("{url}?source=linked_statement"));
-    view.schema_error = schema_error;
-    view.configuration = Some(configuration);
     view
 }
 

@@ -36,6 +36,8 @@ const RATE_TRACKED_MAX: usize = crate::auth::login_limits::node::MAX_TRACKED;
 /// is the one "delegated_mint disabled" answer everywhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DelegatedMintPolicy {
+    /// Configured plane instances permitted to act for a bound caller.
+    pub instances: std::collections::BTreeSet<String>,
     /// Who may delegate.
     pub principals: DelegatedPrincipalsCfg,
     /// `delegated_mint.max_ttl`, seconds. The mint also honours `auth.policy.max_ttl`.
@@ -62,6 +64,7 @@ impl DelegatedMintPolicy {
         }
         let parse = |s: &str| crate::config::parse::parse_duration_secs(s).ok();
         Some(Self {
+            instances: cfg.instances.keys().cloned().collect(),
             principals: cfg.principals.clone(),
             max_ttl_secs: cfg.max_ttl.as_deref().and_then(parse)?,
             max_depth: cfg.max_depth,
@@ -95,7 +98,7 @@ pub enum CallerOrigin {
     Direct,
     /// A ticket redemption.
     Ticket,
-    /// A nested unit (a sub-agent child).
+    /// A nested unit (a child unit spawned by a parent unit).
     NestedChild,
     /// A hook's child unit.
     HookChild,
@@ -107,7 +110,7 @@ pub struct MintCaller<'a> {
     /// The verified signed credential. `None`: a synthesized principal, which no key backs.
     pub authority: Option<&'a VerifiedKeyAuthority>,
     pub origin: CallerOrigin,
-    /// The credential was presented sender-constrained (DPoP): a bound token never yields a plain
+    /// The credential was presented sender-constrained (proof-of-possession): a bound token never yields a plain
     /// bearer delegate (the `/auth/token` exchange rule).
     pub sender_constrained: bool,
     /// `plugin:<instance>` when a plane mints through the Need op.
@@ -115,7 +118,8 @@ pub struct MintCaller<'a> {
 }
 
 /// What the caller asks for: `POST /auth/delegate`'s body.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DelegateRequest {
     /// Per plane-declared kind, the items asked for: explicit, non-empty, never `*`.
     pub scopes: DelegateScopes,

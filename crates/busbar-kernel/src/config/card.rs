@@ -12,7 +12,7 @@ use super::{PlaneFeesMap, PlaneRateCards, RateEntryCfg, RootCfg};
 /// 1.5.5 journal entry) still reads with. A rate card of a current configuration has no flat rate card and
 /// no flat fee (ROOT-TERM-CUT): its every lane and fee is a plane's.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct CardFields {
+pub struct RateCardFields {
     /// The flat rate card (the member sets plane's), `None` when no `rate_card:` is configured.
     pub rate_card: Option<BTreeMap<String, RateEntryCfg>>,
     /// The flat per-request fee, in minor units.
@@ -30,7 +30,7 @@ pub struct CardFields {
 /// One plane's rate card and fees, as the stored form spells them.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PlaneCardFields {
+pub(crate) struct PlaneRateCardFields {
     /// The plane's rate card, replaced whole when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_card: Option<BTreeMap<String, RateEntryCfg>>,
@@ -67,21 +67,21 @@ impl From<PlaneFeesForm> for busbar_kernel_ledger::cost::PlaneFees {
     }
 }
 
-/// The stored spelling of a [`CardFields`]: JSON, every map ordered, so equal rate cards are equal bytes.
+/// The stored spelling of a rate card's fields: JSON, every map ordered, so equal rate cards are equal bytes.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StoredCard {
+struct StoredRateCard {
     #[serde(default)]
     rate_card: Option<BTreeMap<String, RateEntryCfg>>,
     #[serde(default)]
     per_request_fee: i64,
     #[serde(default)]
-    planes: BTreeMap<String, PlaneCardFields>,
+    planes: BTreeMap<String, PlaneRateCardFields>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     plugin_rate_cards: super::PluginRateCards,
 }
 
-impl CardFields {
+impl RateCardFields {
     #[must_use]
     pub fn of_root(cfg: &RootCfg) -> Self {
         Self::from_composed(cfg.rate_card.as_ref(), 0, cfg.plane_fees.clone())
@@ -145,7 +145,7 @@ impl CardFields {
                 }
             }
         }
-        CardFields {
+        RateCardFields {
             rate_card: flat,
             per_request_fee,
             plane_rate_cards: planes,
@@ -167,7 +167,7 @@ impl CardFields {
     }
 
     #[must_use]
-    pub fn differing_fields(&self, other: &CardFields) -> Vec<String> {
+    pub fn differing_fields(&self, other: &RateCardFields) -> Vec<String> {
         let mut out = Vec::new();
         if self.plugin_rate_cards != other.plugin_rate_cards {
             out.push("plugin_rate_cards".to_string());
@@ -198,14 +198,14 @@ impl CardFields {
 
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut planes: BTreeMap<String, PlaneCardFields> = BTreeMap::new();
-        for (plane, card) in &self.plane_rate_cards {
-            planes.entry(plane.clone()).or_default().rate_card = Some(card.clone());
+        let mut planes: BTreeMap<String, PlaneRateCardFields> = BTreeMap::new();
+        for (plane, rate_card) in &self.plane_rate_cards {
+            planes.entry(plane.clone()).or_default().rate_card = Some(rate_card.clone());
         }
         for (plane, fees) in &self.plane_fees {
             planes.entry(plane.clone()).or_default().fees = Some((*fees).into());
         }
-        let stored = StoredCard {
+        let stored = StoredRateCard {
             rate_card: self.rate_card.clone(),
             per_request_fee: self.per_request_fee,
             planes,
@@ -215,24 +215,24 @@ impl CardFields {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
-        let stored: StoredCard = busbar_contract::json::parse_foreign(bytes)
+        let stored: StoredRateCard = busbar_contract::json::parse_foreign(bytes)
             .map_err(|e| format!("not a stored rate card: {e}"))?;
-        let mut card = CardFields {
+        let mut rate_card = RateCardFields {
             rate_card: stored.rate_card,
             per_request_fee: stored.per_request_fee,
             plugin_rate_cards: stored.plugin_rate_cards,
-            ..CardFields::default()
+            ..RateCardFields::default()
         };
         for (plane, p) in stored.planes {
             if let Some(rc) = p.rate_card {
-                card.plane_rate_cards.insert(plane.clone(), rc);
+                rate_card.plane_rate_cards.insert(plane.clone(), rc);
             }
             if let Some(fees) = p.fees {
-                card.plane_fees.insert(plane, fees.into());
+                rate_card.plane_fees.insert(plane, fees.into());
             }
         }
-        super::measurement_rates::validate(&card.plugin_rate_cards)?;
-        Ok(card)
+        super::measurement_rates::validate(&rate_card.plugin_rate_cards)?;
+        Ok(rate_card)
     }
 
     #[must_use]
@@ -241,18 +241,17 @@ impl CardFields {
     }
 
     #[must_use]
-    pub fn rates(&self) -> CardRates {
+    pub fn rates(&self) -> RateCardRates {
         let composed = busbar_kernel_ledger::cost::compose_plane_rate_cards(
             self.rate_card.as_ref(),
             &self.plane_rate_cards,
         );
-        let (mut lanes, mut units) = (Vec::new(), Vec::new());
-        for (lane, e) in composed.iter().flatten() {
-            lanes.push((lane.clone(), e.raw_tier_rates()));
-            for (class, rate) in &e.units {
-                units.push((lane.clone(), class.clone(), rate.nanos_per_unit()));
-            }
-        }
+        let mut units = Vec::new();
+        let lanes = composed
+            .iter()
+            .flatten()
+            .map(|(lane, e)| (lane.clone(), e.class_rates()))
+            .collect();
         for (kind, instances) in &self.plugin_rate_cards {
             for (namespace, classes) in instances {
                 let lane = busbar_kernel_ledger::cost::measurement_lane(kind, namespace);
@@ -263,7 +262,7 @@ impl CardFields {
                 );
             }
         }
-        CardRates {
+        RateCardRates {
             lanes,
             units,
             flat_minor: self.per_request_fee,
@@ -280,10 +279,10 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
 
 /// A rate card's rates, owned: what [`crate::rate_apply::RawRates`] borrows.
 #[derive(Debug, Clone)]
-pub struct CardRates {
-    /// `(lane, its four tier rates)`.
-    pub lanes: Vec<(String, busbar_contract::billing::RawTierRates)>,
-    /// `(lane, open class, nano-units per unit)`.
+pub struct RateCardRates {
+    /// `(lane, every unit the lane prices)`.
+    pub lanes: Vec<(String, busbar_contract::billing::ClassRates)>,
+    /// `(common measurement lane, unit, nano-units per unit)`.
     pub units: Vec<(String, String, u64)>,
     /// The flat per-request figure.
     pub flat_minor: i64,
@@ -293,7 +292,7 @@ pub struct CardRates {
     pub plane_fees: PlaneFeesMap,
 }
 
-impl CardRates {
+impl RateCardRates {
     #[must_use]
     pub fn raw(&self) -> crate::rate_apply::RawRates<'_> {
         crate::rate_apply::RawRates {

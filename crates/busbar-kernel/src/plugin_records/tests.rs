@@ -148,7 +148,7 @@ fn backing(r: &StoreRecords, who: &Caller<'_>) -> ScopedStore {
 #[tokio::test]
 async fn a_put_reads_back_and_a_missing_key_is_not_found() {
     let r = records().await;
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     assert_eq!(get(&r, &who, Scope::default(), b"task/1").await, None);
     r.put(&who, Scope::default(), b"task/1", b"working", 0)
         .await
@@ -169,7 +169,7 @@ async fn a_put_reads_back_and_a_missing_key_is_not_found() {
 #[tokio::test]
 async fn ttl_zero_never_expires_and_a_ttl_is_clamped_to_the_maximum() {
     let r = records().await;
-    let who = caller("plane-mcp", "tools");
+    let who = caller("plane-b", "tools");
     let s = Scope::default();
     r.put(&who, s, b"forever", b"0", 0).await.expect("put");
     r.put(&who, s, b"ten", b"10", 10).await.expect("put");
@@ -233,10 +233,10 @@ async fn a_claim_wins_once_and_again_after_expiry() {
 #[tokio::test]
 async fn instances_and_scopes_never_share_a_record() {
     let r = records().await;
-    let a = caller("plane-a2a", "east");
-    let b = caller("plane-a2a", "west");
-    let c = caller("plane-mcp", "east");
-    let d = caller("plane-a", "2a/east");
+    let a = caller("plane-a", "east");
+    let b = caller("plane-a", "west");
+    let c = caller("plane-b", "east");
+    let d = caller("plane-c", "2a/east");
     r.put(&a, Scope::default(), b"k", b"a", 0)
         .await
         .expect("put");
@@ -258,7 +258,7 @@ async fn instances_and_scopes_never_share_a_record() {
 #[tokio::test]
 async fn list_answers_live_records_in_key_order_up_to_the_limit() {
     let r = records().await;
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     let s = Scope::default();
     r.put(&who, s, b"k3", b"3", 0).await.expect("put");
     r.put(&who, s, b"k1", b"1", 0).await.expect("put");
@@ -287,7 +287,7 @@ async fn list_answers_live_records_in_key_order_up_to_the_limit() {
 #[tokio::test]
 async fn a_failed_predicate_applies_nothing_and_names_its_op() {
     let r = records().await;
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     let s = Scope::default();
     r.put(&who, s, b"x", b"1", 0).await.expect("put");
     let outcome = r
@@ -354,7 +354,7 @@ async fn a_failed_predicate_applies_nothing_and_names_its_op() {
 #[tokio::test]
 async fn an_expired_record_is_absent_to_the_predicates() {
     let r = records().await;
-    let who = caller("plane-mcp", "tools");
+    let who = caller("plane-b", "tools");
     let s = Scope::default();
     r.put(&who, s, b"lease", b"held", 30).await.expect("put");
     let present = [CommitOp::Present {
@@ -395,7 +395,7 @@ async fn an_expired_record_is_absent_to_the_predicates() {
 #[tokio::test]
 async fn commit_bounds_and_scope_rules() {
     let r = records().await;
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     let s = Scope::default();
     let one = CommitOp::Present {
         key: b"k",
@@ -491,7 +491,7 @@ async fn two_racing_commits_on_one_key_apply_exactly_one() {
             .map(|value| {
                 let r = Arc::clone(&r);
                 tokio::spawn(async move {
-                    let who = caller("plane-a2a", "agents");
+                    let who = caller("plane-a", "agents");
                     let ops = [
                         CommitOp::Absent { key, caller: false },
                         CommitOp::Put {
@@ -514,7 +514,7 @@ async fn two_racing_commits_on_one_key_apply_exactly_one() {
             }
         }
         assert_eq!(applied.len(), 1, "exactly one APPLIED");
-        let who = caller("plane-a2a", "agents");
+        let who = caller("plane-a", "agents");
         assert_eq!(
             get(&*r, &who, Scope::default(), key).await.as_deref(),
             Some(applied[0])
@@ -525,7 +525,7 @@ async fn two_racing_commits_on_one_key_apply_exactly_one() {
 #[tokio::test]
 async fn deleting_a_key_drops_its_record_and_its_chain() {
     let r = records().await;
-    let who = caller("plane-mcp", "tools");
+    let who = caller("plane-b", "tools");
     let s = Scope::default();
     r.put(&who, s, b"principal-1", b"row", 0)
         .await
@@ -552,7 +552,7 @@ async fn deleting_a_key_drops_its_record_and_its_chain() {
 #[tokio::test]
 async fn a_chain_appends_in_order_and_reads_back_in_pages() {
     let r = records().await;
-    let who = caller("plane-mcp", "tools");
+    let who = caller("plane-b", "tools");
     let s = subject(4);
     for n in 1..=250u64 {
         let seq = r
@@ -585,7 +585,7 @@ async fn a_chain_appends_in_order_and_reads_back_in_pages() {
 #[tokio::test]
 async fn stored_frames_are_the_kernel_chain_frames() {
     let r = records().await;
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     let s = Scope::default();
     let entries: [&[u8]; 3] = [b"submitted", b"working", b"completed"];
     for entry in entries {
@@ -618,7 +618,7 @@ async fn stored_frames_are_the_kernel_chain_frames() {
 #[tokio::test]
 async fn a_tampered_entry_breaks_the_chain_there() {
     let r = records().await;
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     let s = Scope::default();
     for n in 1..=10u8 {
         r.append(&who, s, b"task-1", &[n; 16])
@@ -655,7 +655,7 @@ async fn a_tampered_entry_breaks_the_chain_there() {
 #[tokio::test]
 async fn a_missing_tail_entry_breaks_at_len() {
     let r = records().await;
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     let s = Scope::default();
     for n in 1..=10u8 {
         r.append(&who, s, b"task-2", &[n]).await.expect("append");
@@ -676,7 +676,7 @@ async fn a_missing_tail_entry_breaks_at_len() {
 #[tokio::test]
 async fn chain_names_and_entries_are_bounded() {
     let r = records().await;
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     let s = Scope::default();
     for bad in [&b""[..], &[0xff, 0xfe][..], &b"x/00000000000000000001"[..]] {
         assert_eq!(
@@ -701,8 +701,8 @@ async fn chain_names_and_entries_are_bounded() {
 #[tokio::test]
 async fn two_instances_chains_with_one_name_are_separate() {
     let r = records().await;
-    let a = caller("plane-a2a", "east");
-    let b = caller("plane-a2a", "west");
+    let a = caller("plane-a", "east");
+    let b = caller("plane-a", "west");
     let s = Scope::default();
     assert_eq!(r.append(&a, s, b"task", b"a1").await, Ok(1));
     assert_eq!(r.append(&b, s, b"task", b"b1").await, Ok(1));
@@ -712,6 +712,28 @@ async fn two_instances_chains_with_one_name_are_separate() {
     assert_eq!(hits, vec![(1, b"b1".to_vec())]);
 }
 
+/// The DATA-unit guard takes a caller chain append (`LK_CALLER | LK_CHAIN`) because the chain is keyed
+/// by the caller's scope: one caller's chain is never another's, though both name it alike, and
+/// neither touches the instance-wide chain of that name.
+#[tokio::test]
+async fn two_callers_chains_with_one_name_are_separate() {
+    let r = records().await;
+    let who = caller("plane-a", "agents");
+    let chain: &[u8] = b"task_event/7";
+    assert_eq!(r.append(&who, subject(1), chain, b"a1").await, Ok(1));
+    assert_eq!(r.append(&who, subject(2), chain, b"b1").await, Ok(1));
+    assert_eq!(r.append(&who, subject(1), chain, b"a2").await, Ok(2));
+    let (read, hits) = read_chain(&r, &who, subject(2), chain, 0, 10).await;
+    assert_eq!((read.len, read.broken_at), (1, 0));
+    assert_eq!(hits, vec![(1, b"b1".to_vec())]);
+    let (read, _) = read_chain(&r, &who, Scope::default(), chain, 0, 10).await;
+    assert_eq!(
+        read,
+        ChainRead::default(),
+        "the instance-wide chain is untouched"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_appends_take_distinct_sequences() {
     let r = Arc::new(records().await);
@@ -719,7 +741,7 @@ async fn concurrent_appends_take_distinct_sequences() {
         .map(|n| {
             let r = Arc::clone(&r);
             tokio::spawn(async move {
-                let who = caller("plane-mcp", "tools");
+                let who = caller("plane-b", "tools");
                 r.append(&who, Scope::default(), b"log", &[n]).await
             })
         })
@@ -730,7 +752,7 @@ async fn concurrent_appends_take_distinct_sequences() {
     }
     seqs.sort();
     assert_eq!(seqs, (1..=8).collect::<Vec<u64>>());
-    let who = caller("plane-mcp", "tools");
+    let who = caller("plane-b", "tools");
     let (read, hits) = read_chain(&r, &who, Scope::default(), b"log", 0, 100).await;
     assert_eq!((read.len, read.broken_at, hits.len()), (8, 0, 8));
 }
@@ -738,7 +760,7 @@ async fn concurrent_appends_take_distinct_sequences() {
 #[tokio::test]
 async fn the_arc_impl_serves_the_same_namespace() {
     let r = Arc::new(records().await);
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     r.put(&who, Scope::default(), b"k", b"v", 0)
         .await
         .expect("put");
@@ -755,7 +777,7 @@ async fn the_arc_impl_serves_the_same_namespace() {
 #[tokio::test]
 async fn a_sweep_deletes_only_expired_records() {
     let r = records().await;
-    let who = caller("plane-a2a", "agents");
+    let who = caller("plane-a", "agents");
     r.put(&who, Scope::default(), b"old", b"1", 10)
         .await
         .expect("put");

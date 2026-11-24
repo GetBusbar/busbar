@@ -27,9 +27,10 @@ use std::time::{Duration, Instant};
 
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::plane::{
-    CARRIER_HTTP, CARRIER_STDIO, CH_PER_CALLER, CH_SERIAL, DX_BROADCAST, DX_FINAL, DX_OUTSTANDING,
-    DX_RESIGHT, P_SIGNAL, P_TEXT,
+    CARRIER_STDIO, CH_PER_CALLER, CH_SERIAL, DX_BROADCAST, DX_FINAL, DX_OUTSTANDING, DX_RESIGHT,
+    P_SIGNAL, P_TEXT,
 };
+use busbar_ports::plane::core_carrier;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::sync::{mpsc, Notify};
 
@@ -60,7 +61,7 @@ pub struct Wire {
 
 /// Opens the wire of one generation: spawns the child of a CARRIER_STDIO upstream (its argv, resolved env and
 /// working directory, a `LocalProgram` pin checked before the first byte is written) or sends the held request of a
-/// CARRIER_HTTP one (every dial judged by the connector's guard).
+/// held-request (core_carrier::HTTP) one (every dial judged by the connector's guard).
 pub trait Wires: Send + Sync + 'static {
     fn open<'a>(
         &'a self,
@@ -463,7 +464,8 @@ impl UpstreamChannels for ChannelDriver {
                 return Err(RecordsDenied::Invalid);
             }
             let framing = Framing::of(req.framing).ok_or(RecordsDenied::Invalid)?;
-            if !matches!(req.carrier, CARRIER_STDIO | CARRIER_HTTP) || req.key.len() > MAX_KEY {
+            if !matches!(req.carrier, CARRIER_STDIO | core_carrier::HTTP) || req.key.len() > MAX_KEY
+            {
                 return Err(RecordsDenied::Invalid);
             }
             let subject = if req.flags & CH_PER_CALLER != 0 {

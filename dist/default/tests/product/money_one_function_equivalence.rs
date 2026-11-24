@@ -59,7 +59,7 @@ type Rates4 = [f64; 4];
 fn kernel_cost_model(
     rates: Option<&[(&str, Rates4)]>,
     per_request_fee: i64,
-) -> busbar_kernel::cost::CostModel {
+) -> busbar_kernel::cost::CostBasis {
     let card: Option<BTreeMap<String, busbar_kernel::config::RateEntryCfg>> = rates.map(|rows| {
         rows.iter()
             .map(|(model, r)| {
@@ -76,7 +76,7 @@ fn kernel_cost_model(
             })
             .collect()
     });
-    busbar_kernel::cost::CostModel::resolve_parts(card.as_ref(), per_request_fee, &BTreeMap::new())
+    busbar_kernel::cost::CostBasis::resolve_parts(card.as_ref(), per_request_fee, &BTreeMap::new())
 }
 
 fn ledger_card(rates: Option<&[(&str, Rates4)]>, fee: i64) -> RateCard {
@@ -123,13 +123,13 @@ fn admin_row(counts: &[(&'static str, u64)], requests: u64) -> admin::UsageBreak
 
 fn admin_row_at_card(
     card: &RateCard,
-    cost: &busbar_kernel::cost::CostModel,
+    cost: &busbar_kernel::cost::CostBasis,
     model: &str,
     counts: &[(&'static str, u64)],
     requests: u64,
 ) -> Result<i64, MoneyError> {
     let only = History::opening(card.clone(), 0);
-    admin::derive_spend_micros_row_at_card(
+    admin::derive_spend_micros_row_at_rate_card(
         &only.current(),
         0,
         card,
@@ -200,7 +200,7 @@ impl Case {
                 .map(i128::from),
             ),
             (
-                "admin   derive_spend_micros_row_at_card (dated, #79)",
+                "admin   derive_spend_micros_row_at_rate_card (dated, #79)",
                 Some(OPENING_ENTRY),
                 admin_row_at_card(&card, &kernel, self.lane, self.counts, self.fee_count)
                     .map(i128::from),
@@ -676,7 +676,7 @@ async fn d2_an_open_meter_class_is_handed_to_the_one_function_by_the_enforcement
         ))
         .expect("an open class parses under units:");
     let kernel =
-        busbar_kernel::cost::CostModel::resolve_parts(Some(&config_card), 0, &BTreeMap::new());
+        busbar_kernel::cost::CostBasis::resolve_parts(Some(&config_card), 0, &BTreeMap::new());
     let kernel_nanos = kernel.price_usage_nanos(
         LANE,
         &busbar_contract::billing::Usage {
@@ -792,7 +792,7 @@ async fn accrued_on_the_book(
     .expect("a governance book over the actual product store");
     let card: Option<BTreeMap<String, busbar_kernel::config::RateEntryCfg>> =
         card_yaml.map(|yaml| busbar_contract::yaml::from_str(yaml).expect("the card parses"));
-    let cost = busbar_kernel::cost::CostModel::resolve_parts(card.as_ref(), 0, &BTreeMap::new());
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(card.as_ref(), 0, &BTreeMap::new());
     gov.set_signing_key(Some(
         busbar_kernel::governance::signing::TokenSigner::generate(
             busbar_kernel::governance::signing::DEFAULT_KID,

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! D_RETAIN_MAX (PS-8, DECISIONS-LOG 20 Nov 08:40): how many LK_RETAIN records core keeps for one instance of a
-//! plane, across every caller scope (plane-a2a's 4,096 finished tasks, its docs/a2a.md). The loader keeps the
+//! plane, across every caller scope (a plane's 4,096 finished tasks, its docs). The loader keeps the
 //! number as written, refuses 0 and a second statement, and a describe written without it still loads.
 
 use crate::adapters::plane::{decode_describe, DescribeInvalid};
@@ -17,9 +17,17 @@ fn describe(stated: &[u64]) -> Result<Option<u64>, DescribeInvalid> {
         route: 1,
         methods: POST,
         flags: 0,
-        auth: p::AUTH_PRINCIPAL,
+        auth: 0,
     };
     r.put_pod_tail(t::D_ROUTE, &rec, b"/v1/x").unwrap();
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route: 1,
+            class: p::CALLER_HOLDER,
+        },
+    )
+    .unwrap();
     let mut admission = Vec::new();
     for word in [1u32, 2, 2, 1] {
         admission.extend_from_slice(&word.to_le_bytes());

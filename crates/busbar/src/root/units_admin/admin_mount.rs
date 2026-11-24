@@ -1160,6 +1160,8 @@ pub(crate) fn mount(
     let runtime = tokio::runtime::Handle::current();
 
     busbar_core_admin::restart::drain_released_at_exit();
+    // The build's admin API document is installed before this surface serves (set once).
+    crate::install_admin_openapi();
 
     let dispatch: Arc<dyn AdminDispatch> =
         Arc::new(RouterDispatch::new(inner.clone(), &runtime, replays));

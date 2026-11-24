@@ -92,6 +92,6 @@ crates/*/proptest-regressions/
 # produced.
 /.a2a-conformance/
 
-# The served OpenAPI document is gzipped into OUT_DIR by crates/busbar-core-admin/build.rs; a .gz
+# The default distribution's admin API document is gzipped into OUT_DIR by crates/busbar/build.rs; a .gz
 # beside the JSON (as the UPDATE_OPENAPI=1 regeneration path still writes) is a stray copy, never source.
-/crates/busbar-core-admin/src/v1/json/openapi.json.gz
+/dist/default/openapi.json.gz

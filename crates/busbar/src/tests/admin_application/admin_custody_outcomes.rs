@@ -12,8 +12,6 @@ use busbar_kernel::state::AppHandle;
 use tokio::sync::Notify;
 
 use crate::root::test_plugins as plugins;
-use crate::test_common as common;
-
 #[derive(Default)]
 struct Pause {
     entered: Notify,
@@ -306,20 +304,16 @@ async fn app() -> (
     let (module, directory, settings) =
         crate::distribution::rig::actual_store("admin-custody-outcomes");
     assert!(settings.is_object());
-    let oidc_path = common::plugins::token_verifier_cdylib_path().expect("actual OIDC artifact");
-    let oidc_module = plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32])).unwrap();
     let plugin_config = plugins::trusted_config(&directory);
     let operator = native_admin::bind_operator(&plugin_config);
     let document = json!({
         "providers":{},
-        // The identity provider's key set is a loopback JWKS (docs/configuration.md
-        // `outbound.block_private_addresses`).
         "outbound":{"block_private_addresses":false},
         "identity-providers":{
-            "custody-auth":{"module":oidc_module,"max_admin_scope":"full","settings":common::credentials::settings("api://admin-custody")},
+            "custody-auth":{"module":verifier_module,"max_admin_scope":"full","settings":crate::distribution::fixture_verifier::settings("api://admin-custody")},
             (operator):{"module":operator,"settings":{"sha256":plugins::operator_sha256()}}
         },
         "auth":{"chain":[],"admin_auth":["custody-auth",operator],"signing_key":{"file":signing},"role_bindings":{"custody-auth":{"custodians":{"admin_scope":"full"}}}},
@@ -366,7 +360,11 @@ async fn request(
     token: Option<&'static str>,
     value: Value,
 ) -> axum::response::Response {
-    let credential = common::credentials::token_for(actor, &["custodians"], "api://admin-custody");
+    let credential = crate::distribution::fixture_verifier::token_for(
+        actor,
+        &["custodians"],
+        "api://admin-custody",
+    );
     let mut request = router
         .client
         .request(
@@ -428,7 +426,8 @@ fn audit_rows(actor: &str, action: &str, outcome: &str) -> usize {
         )
         .iter()
         .filter(|entry| {
-            entry.principal == common::credentials::principal_id(actor) && entry.outcome == outcome
+            entry.principal == crate::distribution::fixture_verifier::principal_id(actor)
+                && entry.outcome == outcome
         })
         .count()
 }
@@ -483,7 +482,7 @@ async fn abandoned_mint_finishes_replay_and_durable_settlement() {
             )
             .unwrap(),
             &(
-                common::credentials::principal_id("custody:mint"),
+                crate::distribution::fixture_verifier::principal_id("custody:mint"),
                 create_replay_key("mint")
             ),
             busbar_kernel::store::now(),
@@ -878,7 +877,9 @@ async fn committed_mint_publishes_without_refresh_and_same_idempotency_cannot_mi
     let id = answer["id"].as_str().unwrap().to_string();
     assert!(answer["token"].is_str());
     // Applied carries the exact committed rows into governance's cache. A failed
-    // full refresh cannot erase confirmation or manufacture an unknown outcome.
+    // full refresh cannot erase confirmation or manufacture an unknown outcome. The key read
+    // itself lists the key's credential index from the Store, which still refuses every identity
+    // scan here: it answers the retryable 503 `unavailable`, never an internal error.
     let listed = request(
         router.clone(),
         "GET",
@@ -888,7 +889,10 @@ async fn committed_mint_publishes_without_refresh_and_same_idempotency_cannot_mi
         Value::new(),
     )
     .await;
-    assert_eq!(listed.status(), StatusCode::OK);
+    assert_eq!(listed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let unavailable = body(listed).await;
+    assert_eq!(unavailable["error"]["code"], "unavailable");
+    assert_eq!(unavailable["error"]["retryable"], true);
     assert_eq!(
         audit_rows("custody:applied-refresh", "key.create", "applied"),
         1
@@ -900,7 +904,7 @@ async fn committed_mint_publishes_without_refresh_and_same_idempotency_cannot_mi
     assert!(
         matches!(busbar_core_admin::idempotency::durable::claim_held(
         &busbar_core_admin::idempotency::durable::scoped_store(store.core.get().unwrap().clone()).unwrap(),
-        &(common::credentials::principal_id("custody:applied-refresh"), create_replay_key("applied-refresh")),
+        &(crate::distribution::fixture_verifier::principal_id("custody:applied-refresh"), create_replay_key("applied-refresh")),
         busbar_kernel::store::now(),
     ).await, Err(busbar_core_admin::idempotency::durable::Refused::Applied(what)) if what == format!("key:{id}"))
     );
@@ -913,7 +917,7 @@ async fn committed_mint_publishes_without_refresh_and_same_idempotency_cannot_mi
     // it): the retry meets no cached answer, only the durable claim.
     match served.replays().probe(
         (
-            common::credentials::principal_id("custody:applied-refresh"),
+            crate::distribution::fixture_verifier::principal_id("custody:applied-refresh"),
             create_replay_key("applied-refresh"),
         ),
         busbar_kernel::store::now() + busbar_core_admin::idempotency::IDEMPOTENCY_TTL_SECS,
@@ -975,7 +979,7 @@ async fn a_store_error_cannot_spoof_the_typed_committed_mint_outcome() {
             )
             .unwrap(),
             &(
-                common::credentials::principal_id("custody:spoofed-applied"),
+                crate::distribution::fixture_verifier::principal_id("custody:spoofed-applied"),
                 create_replay_key("spoofed-applied")
             ),
             busbar_kernel::store::now(),

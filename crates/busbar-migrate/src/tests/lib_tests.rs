@@ -4,6 +4,7 @@
 //! MIGRATE-ON-BOOT r42 §9 C1 reds (a), (b), (c), (e), (r)(2), (u)(1) and (y)(1) for the config chain.
 
 use std::cell::Cell;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
@@ -209,7 +210,9 @@ fn a_crash_between_backup_and_rename_converges() {
     );
 }
 
-/// (y)(1): the rewritten config.yaml keeps the source's mode, whatever the umask.
+/// (y)(1): the rewritten config.yaml keeps the source's mode, whatever the umask. Unix only:
+/// Windows has no mode bits (the new file takes the directory's inheritable ACEs).
+#[cfg(unix)]
 #[test]
 fn the_rewritten_config_keeps_the_source_mode() {
     for mode in [0o600, 0o640, 0o644] {
@@ -349,11 +352,12 @@ fn settle(text: &str) -> Result<String, Refusal> {
 }
 
 /// 5W: the settled bag is written back in place, under the lock, keeping config.yaml's mode; the
-/// stamp is unchanged and no backup is made.
+/// stamp is unchanged and no backup is made. (The mode leg is Unix-only: Windows has no mode bits.)
 #[test]
 fn a_settled_bag_is_written_back_on_a_stamped_boot() {
     let scratch = Scratch::new();
     let path = scratch.config(STAMPED);
+    #[cfg(unix)]
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
     let seen = digest(STAMPED);
     assert_eq!(write_back(&path, &seen, &settle), Ok(WroteBack::Written));
@@ -361,9 +365,34 @@ fn a_settled_bag_is_written_back_on_a_stamped_boot() {
         std::fs::read_to_string(&path).unwrap(),
         settle(STAMPED).unwrap()
     );
-    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
-    assert_eq!(mode, 0o640);
-    assert_eq!(scratch.names(), ["config.yaml", "config.yaml.busbar-lock"]);
+    #[cfg(unix)]
+    {
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o640);
+    }
+    assert_eq!(scratch.names(), ["config.yaml"]);
+}
+
+/// 5W on Windows: config.yaml is locked (a mandatory `LockFileEx` lock) on the file itself, read
+/// through that handle, and replaced by rename while the lock is held; afterwards the new bytes
+/// read back through the path and the lock is released (another holder takes it at once).
+#[cfg(windows)]
+#[test]
+fn on_windows_a_write_back_renames_over_the_locked_config_and_releases_it() {
+    let scratch = Scratch::new();
+    let path = scratch.config(STAMPED);
+    assert_eq!(
+        write_back(&path, &digest(STAMPED), &settle),
+        Ok(WroteBack::Written)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        settle(STAMPED).unwrap()
+    );
+    assert_eq!(scratch.names(), ["config.yaml"]);
+    let again = lock::Held::take_config_within(&path, std::time::Duration::from_millis(300))
+        .expect("the lock was released");
+    assert_eq!(again.read_config(&path), Ok(settle(STAMPED).unwrap()));
 }
 
 /// 5W: config.yaml changed since step 1 read it (an operator edit): nothing is written.
@@ -378,19 +407,29 @@ fn a_write_back_onto_changed_bytes_writes_nothing() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), edited);
 }
 
-/// 5W: equal bytes are not written (the file is the same inode).
+/// 5W: equal bytes are not written (the file is the same inode; the inode leg is Unix-only, as
+/// std has no inode on Windows: there the bytes and the directory are unchanged).
 #[test]
 fn an_unchanged_write_back_writes_nothing() {
-    use std::os::unix::fs::MetadataExt;
     let scratch = Scratch::new();
     let path = scratch.config(STAMPED);
-    let inode = std::fs::metadata(&path).unwrap().ino();
+    #[cfg(unix)]
+    let inode = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(&path).unwrap().ino()
+    };
     let same = |text: &str| -> Result<String, Refusal> { Ok(text.to_owned()) };
     assert_eq!(
         write_back(&path, &digest(STAMPED), &same),
         Ok(WroteBack::Unchanged)
     );
-    assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), inode);
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), STAMPED);
+    assert_eq!(scratch.names(), ["config.yaml"]);
 }
 
 /// 5W never drops or changes the stamp: such an edit is refused and nothing is written.

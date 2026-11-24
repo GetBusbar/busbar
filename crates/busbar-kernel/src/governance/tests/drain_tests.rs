@@ -207,6 +207,7 @@ async fn a_refusal_after_the_hold_leaks_no_live_count() {
         .expect("native Store constructs");
     let limit = |metric: LimitMetric, amount: u64, per: Option<LimitWindow>| LimitCfg {
         selected: None,
+        of: None,
         metric,
         amount,
         per,
@@ -234,7 +235,7 @@ async fn a_refusal_after_the_hold_leaks_no_live_count() {
             )]),
         ),
     ]);
-    let cost = crate::cost::CostModel::resolve_parts(None, 0, &groups);
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &groups);
     let key = |id: &str, group: &str| crate::governance::VirtualKey {
         id: id.into(),
         generation_hash: format!("h:{id}"),

@@ -748,7 +748,7 @@ pub mod tests {
 
     crate::kind! {
         /// A store-shaped test kind.
-        pub trait TStore: kind = 1, abi = 4 {
+        pub trait TStore: kind = 1, abi = 3 {
             views {}
             pods {
                 /// One row head.
@@ -788,7 +788,7 @@ pub mod tests {
 
     crate::kind! {
         /// A secret-shaped test kind.
-        pub trait TSecret: kind = 2, abi = 3 {
+        pub trait TSecret: kind = 2, abi = 2 {
             views {}
             pods {}
             tags { VALUE = 0x0100; }
@@ -799,7 +799,7 @@ pub mod tests {
 
     crate::kind! {
         /// An auth-shaped test kind.
-        pub trait TAuth: kind = 3, abi = 4 {
+        pub trait TAuth: kind = 3, abi = 3 {
             views {
                 pub struct AuthReq<'a> {
                     pub flags: u32,
@@ -846,7 +846,7 @@ pub mod tests {
 
     crate::kind! {
         /// A hook-shaped test kind.
-        pub trait THook: kind = 4, abi = 3 {
+        pub trait THook: kind = 4, abi = 2 {
             views {}
             pods {}
             tags {}
@@ -864,7 +864,7 @@ pub mod tests {
 
     crate::kind! {
         /// An export-shaped test kind.
-        pub trait TExport: kind = 5, abi = 4 {
+        pub trait TExport: kind = 5, abi = 3 {
             views {}
             pods {}
             tags {}
@@ -888,7 +888,7 @@ pub mod tests {
 
     crate::kind! {
         /// A plane-shaped test kind.
-        pub trait TPlane: kind = 6, abi = 2, session {
+        pub trait TPlane: kind = 6, abi = 1, session {
             views {
                 pub struct PlaneReq<'a> {
                     pub route: u32,
@@ -965,7 +965,7 @@ pub mod tests {
 
     crate::kind! {
         /// A transport-shaped test kind.
-        pub trait TTransport: kind = 7, abi = 2, session {
+        pub trait TTransport: kind = 7, abi = 1, session {
             views {
                 pub struct ConnInfo<'a> {
                     pub role: u32,
@@ -1215,7 +1215,7 @@ pub mod tests {
     // sit at module level so the module is reachable like a real kind's, and its items are not dead code.
     pub mod fp_a {
         crate::kind! {
-            pub trait B: kind = 2, abi = 3 {
+            pub trait B: kind = 2, abi = 2 {
                 views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
                 async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
                     let _ = (h, reference);
@@ -1226,7 +1226,7 @@ pub mod tests {
     }
     pub mod fp_b {
         crate::kind! {
-            pub trait B: kind = 2, abi = 3 {
+            pub trait B: kind = 2, abi = 2 {
                 views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
                 async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
                     let _ = (h, reference);
@@ -1237,7 +1237,7 @@ pub mod tests {
     }
     pub mod fp_c {
         crate::kind! {
-            pub trait B: kind = 2, abi = 3 {
+            pub trait B: kind = 2, abi = 2 {
                 views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
                 /// A doc line does not move the fingerprint.
                 async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {

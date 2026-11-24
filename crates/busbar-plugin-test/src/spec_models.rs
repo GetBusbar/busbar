@@ -42,10 +42,10 @@ fn discovery(shape: &Value) -> Value {
         let mut said = Map::new();
         let mut required = Vec::new();
         for (name, property) in properties.iter() {
-            said.insert(name.to_owned(), discovery(property));
+            said.insert(name, discovery(property));
             let proto = proto_name(name);
             if proto != name {
-                said.insert(proto.clone(), discovery(property));
+                said.insert(&proto, discovery(property));
             }
             if property["required"].as_bool() == Some(true) {
                 // Proto JSON accepts either spelling, including for a required field.
@@ -81,7 +81,7 @@ fn named_shape<'a>(shape: &'a Value, member: &str) -> Result<&'a str, SpecError>
         .ok_or_else(|| SpecError::new(format!("botocore `{member}` does not name its shape")))
 }
 
-fn bounds(shape: &Value, out: &mut Map<String, Value>, minimum: &str, maximum: &str) {
+fn bounds(shape: &Value, out: &mut Map, minimum: &str, maximum: &str) {
     if let Some(n) = shape.get("min") {
         out.insert(minimum, n.clone());
     }
@@ -90,7 +90,7 @@ fn bounds(shape: &Value, out: &mut Map<String, Value>, minimum: &str, maximum: &
     }
 }
 
-fn structure(shape: &Value, out: &mut Map<String, Value>) -> Result<(), SpecError> {
+fn structure(shape: &Value, out: &mut Map) -> Result<(), SpecError> {
     let mut properties = Map::new();
     let mut required = Vec::new();
     if let Some(members) = shape["members"].as_object() {
@@ -104,7 +104,7 @@ fn structure(shape: &Value, out: &mut Map<String, Value>) -> Result<(), SpecErro
             let target = member["shape"].as_str().ok_or_else(|| {
                 SpecError::new(format!("botocore member `{name}` does not name its shape"))
             })?;
-            properties.insert(name.to_owned(), reference(target));
+            properties.insert(name, reference(target));
             if shape["required"]
                 .as_array()
                 .is_some_and(|names| names.iter().any(|n| n.as_str() == Some(name)))
@@ -228,7 +228,7 @@ pub(super) fn read(
         } else {
             smithy(shape)?
         };
-        defs.insert(key.to_owned(), said);
+        defs.insert(key, said);
     }
     let mut root = json!({"$schema": DRAFT_2020_12, "$defs": defs});
     let translated = format!("#/$defs/{target}");

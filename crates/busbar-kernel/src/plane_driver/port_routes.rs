@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! A plane's routes, and where core mounts them (IF §8.6 RouteRec, §12.11, §12.24, §12.27; PLANE-DRIVER.md
-//! slice 8). [`plan`] reads `PlanePort::routes()` once, at open, with the admission and challenge each
-//! route states (`PlanePort::route_admission`, `PlanePort::route_challenge`), and sorts them:
+//! slice 8). [`plan`] reads `PlanePort::routes()` once, at open, with the caller class and admission each
+//! route states (`PlanePort::route_caller`, `PlanePort::route_admission`), and sorts them:
 //!
 //! * `data`: mounted on the data listeners (a `ROUTE_CATALOG` route is answered with `render(RENDER_CATALOG)`);
 //! * `admin`: `ROUTE_ADMIN`, mounted on the admin router under the instance's admin mount, behind the admin scope
@@ -15,21 +15,21 @@
 //!
 //! The adapter already refuses a describe that breaks these rules; the plan re-checks them, because a mount table
 //! is where a wrong flag becomes an exposed route. Each mounted route carries its effective class set (§12.11):
-//! the operator's `routes.<id>.auth` when it lies inside the route's mask, else the lowest bit plus `AUTH_TICKET`
-//! when the mask holds both `AUTH_PRINCIPAL` and `AUTH_TICKET`.
+//! the operator's `routes.<id>.auth` when it lies inside the route's caller set (`route_who`), else the lowest
+//! bit (no class adds `route_who::TICKET`: an issued credential is a step of the HOLDER chain).
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use busbar_plugin_abi::plane::{
-    ADMIN_HYDRATE, AUTH_OPERATOR, AUTH_PRINCIPAL, ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_LINE,
-    ROUTE_RECOVERY, ROUTE_UPGRADE, RQ_RECOVERY,
+    ADMIN_HYDRATE, ROUTE_ADMIN, ROUTE_CATALOG, ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE,
+    RQ_RECOVERY,
 };
-use busbar_ports::plane::{PlaneIn, PlanePort, RouteInfo};
+use busbar_ports::plane::{route_who, PlaneIn, PlanePort, RouteInfo};
 use busbar_ports::{CallCx, PortError};
 
 use super::port_auth::effective_classes;
-use crate::auth::route_record::{wire, PlaneMethods, RecordRefused, RouteRecord};
+use crate::auth::route_record::{wire, PlaneMethods, RecordRefused, RouteRecord, Who};
 
 /// How long the plane has to answer one admin call.
 const ADMIN_GRACE: Duration = Duration::from_secs(30);
@@ -44,13 +44,11 @@ pub struct Mounted {
     /// The class set the route runs under (§12.11).
     pub effective: u32,
     pub pattern: Box<str>,
-    /// D_ROUTE_CRED_HEADER, lowercase.
-    pub cred_header: Option<Box<str>>,
     /// The route's declared resource kinds: the route's own list, shared.
     pub resource_kinds: Arc<[Box<str>]>,
     /// A `ROUTE_CATALOG` route.
     pub catalog: bool,
-    /// The route's record as its plane stated it (D_ROUTE_ADMISSION, D_ROUTE_CHALLENGE), built and
+    /// The route's record as its plane stated it (D_ROUTE_CALLER, D_ROUTE_ADMISSION), built and
     /// validated when the route was mounted ([`plan`]). It is the one source of the route's
     /// admission: a route that states none is not mounted, it refuses its plane.
     pub record: RouteRecord,
@@ -99,9 +97,9 @@ pub enum RouteRefused {
     Classes { route: u32 },
     /// ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY or ROUTE_UPGRADE beside another ROUTE_* bit (CATALOG included).
     Flags { route: u32 },
-    /// A ROUTE_ADMIN route whose auth mask is not exactly AUTH_OPERATOR.
+    /// A ROUTE_ADMIN route whose callers are not exactly `route_who::OPERATOR`.
     AdminAuth { route: u32 },
-    /// A ROUTE_RECOVERY route whose auth mask is not exactly AUTH_PRINCIPAL.
+    /// A ROUTE_RECOVERY route whose callers are not exactly `route_who::PRINCIPAL`.
     RecoveryAuth { route: u32 },
     /// Resource admission requires unambiguous kinds on a principal HTTP data route.
     Resources { route: u32 },
@@ -166,14 +164,19 @@ impl std::fmt::Display for RouteRefused {
 
 impl std::error::Error for RouteRefused {}
 
-/// The record `r` states through its port: the admission, money units and challenge its plane
-/// declared (`PlanePort::route_admission`, `PlanePort::route_charges`, `PlanePort::route_challenge`),
-/// read once, here.
+/// The record `r` states through its port: the admission and money units its plane declared
+/// (`PlanePort::route_admission`, `PlanePort::route_charges`), read once, here. A route states no
+/// credential header and no challenge (1.6.0): its carriers and its 401 challenge come from its
+/// bound auth instances (D_CARRIER, D_CHALLENGE), so the record is built with neither.
 ///
 /// The loader already judged the admission by the contract's load rules against the image's own
-/// methods (`vocab::route1::check`); the mount table sees a port, not a method table, so the three
+/// methods (`vocab::route1::check_caller`); the mount table sees a port, not a method table, so the three
 /// rules that ask what the image implements are the loader's alone and are not asked again here.
-fn stated_record(port: &dyn PlanePort, r: &RouteInfo) -> Result<RouteRecord, RouteRefused> {
+fn stated_record(
+    port: &dyn PlanePort,
+    r: &RouteInfo,
+    auth: u32,
+) -> Result<RouteRecord, RouteRefused> {
     let (scope, money, callers, walk_kind) = port
         .route_admission(r.route)
         .ok_or(RouteRefused::NoAdmission { route: r.route })?;
@@ -188,16 +191,9 @@ fn stated_record(port: &dyn PlanePort, r: &RouteInfo) -> Result<RouteRecord, Rou
         callers,
         walk_kind,
     };
-    let record = RouteRecord::from_wire(
-        r.flags,
-        r.auth,
-        r.cred_header.as_deref(),
-        &r.resource_kinds,
-        &item,
-        port.route_challenge(r.route),
-    )
-    .ok_or_else(|| refused(RecordRefused::Admission))?
-    .with_charges(port.route_charges(r.route));
+    let record = RouteRecord::from_wire(r.flags, auth, None, &r.resource_kinds, &item, None)
+        .ok_or_else(|| refused(RecordRefused::Admission))?
+        .with_charges(port.route_charges(r.route));
     record
         .validate(
             r.methods,
@@ -229,10 +225,23 @@ pub fn plan(
     };
     let mut any_admin = false;
     for r in port.routes() {
+        // The callers the route admits, from the caller class it states (the one derivation,
+        // `Who::of_route`). A port that states no class hands the bits core already derived
+        // (`RouteInfo.auth`, core-internal `route_who`: the loader fills it from the same class and
+        // refuses a plugin's nonzero RouteRec.auth), so no plugin mask is read here.
+        let auth = match port.route_caller(r.route) {
+            Some(class) => Who::of_route(
+                Some(class),
+                r.flags,
+                port.route_admission(r.route)
+                    .map(|(scope, money, callers, _)| (scope, money, callers)),
+            ),
+            None => r.auth,
+        };
         if !r.resource_kinds.is_empty() {
             let mut kinds = std::collections::BTreeSet::new();
             if r.flags != 0
-                || r.auth != AUTH_PRINCIPAL
+                || auth != route_who::PRINCIPAL
                 || r.resource_kinds.len() > 8
                 || r.resource_kinds.iter().any(|kind| {
                     !busbar_plugin_abi::resource_admission::valid_kind(kind) || !kinds.insert(kind)
@@ -246,23 +255,22 @@ pub fn plan(
         if !alone {
             return Err(RouteRefused::Flags { route: r.route });
         }
-        let effective = effective_classes(r.auth, configured(r.route))
+        let effective = effective_classes(auth, configured(r.route))
             .map_err(|_| RouteRefused::Classes { route: r.route })?;
-        if special == ROUTE_ADMIN && r.auth != AUTH_OPERATOR {
+        if special == ROUTE_ADMIN && auth != route_who::OPERATOR {
             return Err(RouteRefused::AdminAuth { route: r.route });
         }
-        if special == ROUTE_RECOVERY && r.auth != AUTH_PRINCIPAL {
+        if special == ROUTE_RECOVERY && auth != route_who::PRINCIPAL {
             return Err(RouteRefused::RecoveryAuth { route: r.route });
         }
         let mounted = Mounted {
-            record: stated_record(port, r)?,
+            record: stated_record(port, r, auth)?,
             route: r.route,
             methods: r.methods,
             flags: r.flags,
-            auth: r.auth,
+            auth,
             effective,
             pattern: r.pattern.clone(),
-            cred_header: r.cred_header.clone(),
             resource_kinds: Arc::clone(&r.resource_kinds),
             catalog: r.flags & ROUTE_CATALOG != 0,
         };
@@ -546,7 +554,7 @@ pub fn declare_described_kinds(
             RouteRecord::from_wire(
                 route.flags,
                 route.auth,
-                route.cred_header.as_deref(),
+                None,
                 &route.resource_kinds,
                 admission,
                 None,
@@ -579,7 +587,8 @@ pub fn kind_stated(kind: &str) -> bool {
 
 /// The request core originates to deliver a durable-work poll (§12.24 step 3): a GET on the recovery route the
 /// WORK_OPEN target matched, with that target's path and query, `RQ_RECOVERY`, `work` = the reference WORK_OPEN
-/// answered, identity = the principal restored from the work row. It has no client; the caller discards the client
+/// answered, identity = the principal restored from the work row, `auth` = `route_who::PRINCIPAL` (a recovery route
+/// admits a holder only, [`RouteRefused::RecoveryAuth`]; the loader tells the plane `CALLER_HOLDER`). It has no client; the caller discards the client
 /// side.
 #[must_use]
 pub fn recovery_request<'a>(
@@ -593,7 +602,7 @@ pub fn recovery_request<'a>(
     PlaneIn {
         route: route.route,
         flags: RQ_RECOVERY,
-        auth: route.effective,
+        auth: route_who::PRINCIPAL,
         method: "GET",
         path,
         query,

@@ -544,7 +544,7 @@ pub(crate) struct AdjustReq {
     /// lands in the budget windows, the card entry and the metering day holding it, never in those
     /// current when it is made, and `entry` must be the entry in force at it.
     #[serde(rename = "card_epoch_ms")]
-    _card_epoch_ms: u64,
+    _rate_card_epoch_ms: u64,
     /// The signed delta per billable class: whole counts, never a money figure. At least one class.
     #[serde(rename = "delta")]
     _delta: BTreeMap<String, i64>,
@@ -572,7 +572,8 @@ pub(crate) struct AdjustView {
     #[schemars(regex(pattern = r"^[0-9a-f]{40}$"))]
     entry: String,
     /// The corrected unit's card epoch, unix milliseconds: where the correction landed.
-    card_epoch_ms: u64,
+    #[serde(rename = "card_epoch_ms")]
+    rate_card_epoch_ms: u64,
     /// The pool the correction names.
     pool: String,
     /// The signed delta applied, per class.
@@ -598,7 +599,7 @@ pub(crate) struct AmendRateHistoryReq {
     /// integer. Never negative.
     #[serde(default, rename = "per_request_fee")]
     _per_request_fee: Option<u64>,
-    /// The plane registry key (e.g. `llm`) whose own request fee (its block's `fees.per_request`)
+    /// The plane registry key (e.g. `<plane>`) whose own request fee (its block's `fees.per_request`)
     /// `per_request_fee` corrects; requires `per_request_fee`. Absent or null: the flat fee, which
     /// only a card with a flat fee holds (1.5.5 history); a card whose request fees are its planes'
     /// refuses a correction naming no plane, and a plane the card holds nothing for is refused.
@@ -1029,7 +1030,9 @@ fn doc_for(
                 instance's own answer; core writes nothing into them), `runtime` (what core \
                 holds about a plugin instance; null for a core instance), `health`, `links`, \
                 `views` and `actions`. A plane instance also carries `provider_protocols`: the \
-                words a provider entry's `protocol` names that plane by, as its image states them."
+                words a provider entry's `protocol` names that plane by, as its image states them. \
+                When that image declares a schema for its keys in a provider entry, the instance \
+                serves it in `provider_schema`."
                 .to_string(),
             success: Success::Json(
                 schema_of(gen.subschema_for::<super::kinds::doc::Describe>()),

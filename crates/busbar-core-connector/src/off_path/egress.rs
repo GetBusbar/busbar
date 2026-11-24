@@ -166,7 +166,7 @@ pub(crate) mod proxy {
 
         const CORPUS: &[&str] = &[
             "https://user:pa55@db.test:5432/app",
-            "postgres://admin:s3cret@10.0.0.5/db?sslmode=require",
+            "alpha://admin:s3cret@10.0.0.5/db?sslmode=require",
             "redis://:onlypass@cache.test:6379",
             "http://host.test/no/userinfo",
             "not a url at all",

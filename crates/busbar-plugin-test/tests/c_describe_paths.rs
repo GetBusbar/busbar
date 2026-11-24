@@ -5,7 +5,7 @@
 //! way a plugin drives them (`busbar_plugin_abi::plugin::Describe`) and judged by what the host did because the
 //! plugin called them: `trust_path` (a PEM CA becomes a trust handle), `ref_path` (a secret reference is resolved
 //! before open), `public_url_path` and `caller_upstreams_path` (core writes its values only there) and
-//! `item_nested` (a nested describe item reaches the registry typed).
+//! `protocol_auth` (a nested binding reaches the registry typed).
 use busbar_plugin_abi::fail::{refused, Fail};
 use busbar_plugin_abi::host::Host;
 use busbar_plugin_abi::need::ChainBytes;
@@ -70,7 +70,6 @@ mod plane_fixture {
     use busbar_contract::json::{self, JsonValueMutTrait, JsonValueTrait};
     use busbar_plugin_abi::plane::{PlaneReq, Target};
     use busbar_plugin_abi::plugin::Describe;
-    use busbar_plugin_abi::records::Writer;
     use busbar_plugin_abi::types::Bytes;
 
     pub const CALLERS: &str = "/plane~1settings/caller~0upstreams";
@@ -115,17 +114,16 @@ mod plane_fixture {
 
         fn describe(d: &mut Describe<'_>) {
             use busbar_plugin_abi::plane::tag as pt;
-            use busbar_plugin_abi::records::tag as rt;
             d.schema(r#"{"type":"object"}"#)
                 .public_url_path("/public_url")
                 .caller_upstreams_path(CALLERS)
                 .facts(busbar_plugin_abi::plane::FB_UPSTREAM_BINDING_FACTS)
-                .item_text(pt::D_DIALECT, "fixture-dialect")
-                .item_nested(pt::D_DIALECT_AUTH, |n| {
-                    n.put_text(rt::TEXT, "fixture-dialect")?;
-                    n.put_text(rt::TEXT, "header")?;
-                    n.put_text(pt::DA_KEY_HEADER, "x-fixture-key")
-                });
+                .item_text(pt::D_PROVIDER_PROTOCOL, "fixture-protocol")
+                .protocol_auth(
+                    "fixture-protocol",
+                    "api-key",
+                    r#"{"header":"x-fixture-key"}"#,
+                );
         }
 
         fn settled(&self, out: &mut Out<'_>) -> Result<(), Full> {
@@ -321,22 +319,33 @@ fn normalization_respects_authored_caller_slots_and_rejects_conflicting_answers(
 
 #[test]
 fn a_nested_describe_item_reaches_the_registry_typed() {
-    use busbar_ports::codec::plane::{DialectAuthOwned, PresentationOwned};
+    use busbar_plugin_abi::plane::tag as pt;
+    use busbar_plugin_abi::records::{tag as rt, Records};
     let h = plane_harness();
-    let rows = h.registry().dialect_auth();
+    let described = h
+        .registry()
+        .described("fixture-describe-plane")
+        .expect("the fixture plane is admitted");
+    let rows: Vec<&Vec<u8>> = described
+        .items
+        .iter()
+        .filter(|(tag, _)| *tag == pt::D_PROTOCOL_AUTH)
+        .map(|(_, body)| body)
+        .collect();
+    assert_eq!(rows.len(), 1, "one D_PROTOCOL_AUTH item for the one word");
+    let mut nested = Records::new(rows[0]);
+    let mut texts = Vec::new();
+    while let Some(rec) = nested.next() {
+        let rec = rec.expect("a well-formed nested record");
+        assert_eq!(rec.tag, rt::TEXT);
+        texts.push(rec.text().expect("utf-8 text").to_owned());
+    }
     assert_eq!(
-        rows,
-        vec![(
-            "fixture-describe-plane",
-            vec![DialectAuthOwned {
-                dialect: "fixture-dialect".into(),
-                present: PresentationOwned::Header {
-                    key_header: Some("x-fixture-key".into()),
-                    own_header: None,
-                    passthrough_header: None,
-                    families: vec![],
-                },
-            }]
-        )]
+        texts,
+        vec![
+            "fixture-protocol".to_owned(),
+            "api-key".to_owned(),
+            r#"{"header":"x-fixture-key"}"#.to_owned(),
+        ]
     );
 }

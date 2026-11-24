@@ -10,7 +10,7 @@ use std::time::Duration;
 use busbar_contract::Count;
 
 use super::*;
-use crate::governance::recovery::{RecoveryError, RecoveryEvent, RecoverySink};
+use crate::governance::recovery::{RecoveryError, RecoveryEvent, RecoveryKind, RecoverySink};
 use crate::governance::{LimitBlocked, VirtualKey};
 
 const AT: u64 = 1_700_000_000;
@@ -92,7 +92,7 @@ fn key(group: &str) -> VirtualKey {
     }
 }
 
-fn cost(groups: &[&str]) -> crate::cost::CostModel {
+fn cost(groups: &[&str]) -> crate::cost::CostBasis {
     use crate::config::groups::{LimitCfg, LimitMetric, LimitWindow};
     let groups = groups
         .iter()
@@ -103,6 +103,7 @@ fn cost(groups: &[&str]) -> crate::cost::CostModel {
                     enabled: true,
                     limits: vec![LimitCfg {
                         selected: None,
+                        of: None,
                         metric: LimitMetric::Budget,
                         amount: u64::MAX / 4,
                         per: Some(LimitWindow::Total),
@@ -116,7 +117,7 @@ fn cost(groups: &[&str]) -> crate::cost::CostModel {
             )
         })
         .collect();
-    crate::cost::CostModel::resolve_parts(None, 0, &groups)
+    crate::cost::CostBasis::resolve_parts(None, 0, &groups)
 }
 
 fn budget_refusal(group: &str) -> LimitBlocked {
@@ -127,6 +128,7 @@ fn budget_refusal(group: &str) -> LimitBlocked {
         scope: None,
         downgrade_to: None,
         retry_after: None,
+        of: None,
     }
 }
 
@@ -163,7 +165,7 @@ type Admit = Result<(), LimitBlocked>;
 /// lock cannot answer until the hold ends, so it fails here instead of hanging.
 fn admit_while_book_held(
     gov: &GovState,
-    cost: &crate::cost::CostModel,
+    cost: &crate::cost::CostBasis,
     keys: &[&VirtualKey],
 ) -> Vec<Admit> {
     let held = gov.hold_unit_checkpoint_book();
@@ -433,13 +435,14 @@ async fn book_mutations_keep_derived_indexes_exact() {
 }
 
 /// `A` and `B` each sit under the same seven ancestors: eight budget buckets per admission.
-fn chain_cost() -> crate::cost::CostModel {
+fn chain_cost() -> crate::cost::CostBasis {
     use crate::config::groups::{LimitCfg, LimitMetric, LimitWindow};
     let group = |parent: Option<&str>| crate::config::GroupCfg {
         parent: parent.map(String::from),
         enabled: true,
         limits: vec![LimitCfg {
             selected: None,
+            of: None,
             metric: LimitMetric::Budget,
             amount: u64::MAX / 4,
             per: Some(LimitWindow::Total),
@@ -457,7 +460,7 @@ fn chain_cost() -> crate::cost::CostModel {
     }
     groups.insert("A".to_string(), group(Some("P7")));
     groups.insert("B".to_string(), group(Some("P7")));
-    crate::cost::CostModel::resolve_parts(None, 0, &groups)
+    crate::cost::CostBasis::resolve_parts(None, 0, &groups)
 }
 
 /// Book visits of one admission of `B` (and of `A`, refused, when a recovered unit blocks it).
@@ -716,4 +719,104 @@ async fn a_replayed_unit_is_counted_once_across_flush_passes_and_its_settlement(
         "a pass after settlement counted the unit again"
     );
     assert_eq!(gov.check_unit_checkpoint_book(), 0);
+}
+
+/// REVISION BOUND (EDGE-b). Every report of a running unit takes the next checkpoint revision,
+/// and the unit's end needs two more: the terminal revision `finish_unit_checkpoint` gives it and
+/// the sealed revision the flusher gives its terminal operations. A unit whose reports reach the
+/// bound keeps its last report, and its end is still counted in its budget cell and handed to
+/// durable custody with its usage and metering operations: never ended without its counts.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_unit_whose_reports_reach_the_revision_bound_is_still_counted_and_billed() {
+    const BUCKET: &str = "group:A@total";
+    let (gov, audit) = gov(Vec::new()).await;
+    let report = |work: u64| UnitCheckpoint {
+        metered: true,
+        ..unit(40, 40, &[(BUCKET, 0)], &[("work", Count::from(work))])
+    };
+    gov.stage_unit_checkpoint(UnitCheckpoint {
+        revision: u64::MAX - 3,
+        ..report(1)
+    });
+    for work in 2..=4 {
+        gov.stage_unit_checkpoint(report(work));
+    }
+    assert!(gov.finish_unit_checkpoint(report(5)));
+    let counted = gov.budget.read(BUCKET).get(BUCKET).and_then(|cell| {
+        cell.models
+            .iter()
+            .find(|row| &*row.model == "m")
+            .and_then(|row| row.cur.get("work").copied())
+    });
+    assert_eq!(
+        counted,
+        Some(Count::from(5u64)),
+        "the ended unit's counts are in its budget cell, where caps and budgets read them"
+    );
+
+    // Removal is held, so the pass ends in an error after the terminal is sealed and persisted.
+    let _ = gov.flush_unit_checkpoints().await;
+    let attempted = audit.attempted.lock().unwrap();
+    let billed = attempted
+        .iter()
+        .find(|held| held.id == id(40) && held.ended && held.terminal.is_some())
+        .expect("the ended unit's sealed terminal reached durable custody");
+    assert_eq!(billed.units.get("work"), Some(&Count::from(5u64)));
+    let kinds: Vec<RecoveryKind> = billed
+        .terminal
+        .iter()
+        .flatten()
+        .map(|event| event.kind)
+        .collect();
+    assert!(
+        kinds.contains(&RecoveryKind::Usage),
+        "the budget usage is billed: {kinds:?}"
+    );
+    assert!(
+        kinds.contains(&RecoveryKind::Metering),
+        "the metering is billed: {kinds:?}"
+    );
+    assert!(gov.unit_checkpoint_pending(&id(40)));
+}
+
+/// REVISION BOUND, fail closed (EDGE-b). A running entry already too close to the bound for its
+/// end to take a terminal and a sealed revision cannot be ended in custody. Its end then posts
+/// nothing it could not bill, keeps the last report in custody, and its targets refuse admission
+/// until that custody resolves, so no cap is passed on usage that was never counted.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_with_no_revision_left_for_its_end_fails_closed() {
+    use super::book::Pending;
+    const BUCKET: &str = "group:B@total";
+    let cost = cost(&["B"]);
+    let b = key("B");
+    for revision in [u64::MAX - 1, u64::MAX] {
+        let (gov, _audit) = gov(Vec::new()).await;
+        gov.unit_checkpoint_book().lock().insert(
+            id(41),
+            Pending::live(UnitCheckpoint {
+                revision,
+                ..unit(41, 41, &[(BUCKET, 0)], &[("work", Count::ONE)])
+            }),
+        );
+        assert_eq!(gov.try_admit(&cost, &b, "", AT).map(drop), Ok(()));
+        let before = hot_cell(&gov, BUCKET);
+        assert!(gov.finish_unit_checkpoint(unit(
+            41,
+            41,
+            &[(BUCKET, 0)],
+            &[("work", Count::from(2u64))]
+        )));
+        assert_eq!(
+            hot_cell(&gov, BUCKET),
+            before,
+            "revision {revision}: no count is posted that durable custody could never bill"
+        );
+        assert!(gov.unit_checkpoint_pending(&id(41)));
+        assert_index_matches(&gov);
+        assert_eq!(
+            gov.try_admit(&cost, &b, "", AT).map(drop),
+            Err(budget_refusal("B")),
+            "revision {revision}: the unit's targets refuse admission while its custody is unresolved"
+        );
+    }
 }

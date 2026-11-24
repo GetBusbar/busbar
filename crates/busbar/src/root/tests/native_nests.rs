@@ -6,7 +6,7 @@ use busbar_contract::route::{METHOD_GET, METHOD_HEAD, METHOD_POST, PATH_EXACT};
 use busbar_kernel::guest::{Line, LineAuth, Route};
 use busbar_kernel::plane_driver::port_routes::Mounted;
 use busbar_kernel::plane_driver::port_routes::PortRoutes;
-use busbar_plugin_abi::plane::AUTH_PRINCIPAL;
+use busbar_ports::plane::route_who::PRINCIPAL as AUTH_PRINCIPAL;
 
 fn routes(entries: &[(u32, &str, u32)]) -> PortRoutes {
     PortRoutes {
@@ -25,7 +25,6 @@ fn routes(entries: &[(u32, &str, u32)]) -> PortRoutes {
                 auth: AUTH_PRINCIPAL,
                 effective: AUTH_PRINCIPAL,
                 pattern: (*pattern).into(),
-                cred_header: None,
                 resource_kinds: Default::default(),
                 catalog: false,
             })
@@ -193,10 +192,10 @@ fn nest_of(parent: &UnitRecord, principal: Option<Arc<VirtualKey>>) -> Nest {
 /// exists for an ordinary child: the parent's key is only the money admission it spends.
 #[tokio::test]
 async fn nested_child_of_a_keyed_parent_is_refused_on_a_principal_route() {
-    use busbar_kernel::plane_driver::port_auth::{admit, NoTickets};
+    use busbar_kernel::plane_driver::port_auth::{admit, IssuedFor};
     use busbar_kernel::refusal::CoreRefusals;
     use busbar_plugin_abi::fail::refused::R_AUTH_REQUIRED;
-    use busbar_plugin_abi::plane::{AUTH_OPTIONAL, AUTH_PUBLIC};
+    use busbar_ports::plane::route_who::{OPTIONAL as AUTH_OPTIONAL, PUBLIC as AUTH_PUBLIC};
     let key = parent_key();
     let parent = UnitRecord {
         principal: Some(Arc::clone(&key)),
@@ -211,14 +210,22 @@ async fn nested_child_of_a_keyed_parent_is_refused_on_a_principal_route() {
     );
     assert!(creds.bearer.is_none(), "no credential is copied to a child");
     let refusals = CoreRefusals::new();
-    let refused = admit(9, AUTH_PRINCIPAL, &creds, &NoTickets, &refusals, "", 1)
-        .await
-        .err()
-        .expect("a principal route refuses a nested child on its parent's key");
+    let refused = admit(
+        9,
+        AUTH_PRINCIPAL,
+        &creds,
+        IssuedFor::nothing(),
+        &refusals,
+        "",
+        1,
+    )
+    .await
+    .err()
+    .expect("a principal route refuses a nested child on its parent's key");
     assert_eq!(refused.status, 401);
     assert_eq!(refused.code, R_AUTH_REQUIRED);
     for open in [AUTH_OPTIONAL, AUTH_PUBLIC] {
-        let admitted = admit(9, open, &creds, &NoTickets, &refusals, "", 1)
+        let admitted = admit(9, open, &creds, IssuedFor::nothing(), &refusals, "", 1)
             .await
             .ok()
             .expect("an open route serves the child");
@@ -273,7 +280,7 @@ mod nest_custody {
 
     use busbar_contract::kinds::codes::KindCode;
     use busbar_contract::services::Caller;
-    use busbar_kernel::cost::CostModel;
+    use busbar_kernel::cost::CostBasis;
     use busbar_kernel::host_services::{
         NativeInvocationAdmission, NestDone, NestRoute, ServingGeneration,
     };
@@ -290,7 +297,7 @@ mod nest_custody {
     use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
     use busbar_plugin_abi::fail::FaultReason;
     use busbar_plugin_abi::host_side::caller::BoxFut;
-    use busbar_plugin_abi::plane::AUTH_PUBLIC;
+    use busbar_ports::plane::route_who::PUBLIC as AUTH_PUBLIC;
     use busbar_ports::plane::{
         PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
     };
@@ -522,7 +529,7 @@ mod nest_custody {
         billing: PortBilling,
         money: Arc<PlaneMoney>,
         gov: Arc<busbar_kernel::governance::GovState>,
-        cost: Arc<CostModel>,
+        cost: Arc<CostBasis>,
         audit: Arc<Audited>,
         _admission: NativeInvocationAdmission,
     }
@@ -535,7 +542,7 @@ mod nest_custody {
         node: Arc<crate::root::plane_node::Node>,
         upstream: Option<Arc<dyn PortUpstream>>,
         auth: u32,
-        cost: Arc<CostModel>,
+        cost: Arc<CostBasis>,
         classes: Vec<UsageClass>,
         billed: bool,
     }
@@ -546,7 +553,7 @@ mod nest_custody {
                 node: crate::root::plane_node::node(),
                 upstream,
                 auth: AUTH_PUBLIC,
-                cost: Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
+                cost: Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
                 classes: Vec::new(),
                 billed: true,
             }
@@ -561,14 +568,14 @@ mod nest_custody {
     fn priced(
         fee_cents: i64,
         groups: std::collections::BTreeMap<String, busbar_kernel::config::groups::GroupCfg>,
-    ) -> Arc<CostModel> {
+    ) -> Arc<CostBasis> {
         let rate = busbar_kernel::config::RateEntryCfg {
             input_utok: 1.0,
             output_utok: 1.0,
             ..Default::default()
         };
         let card = std::collections::BTreeMap::from([("m".to_string(), rate)]);
-        Arc::new(CostModel::resolve_parts(Some(&card), fee_cents, &groups))
+        Arc::new(CostBasis::resolve_parts(Some(&card), fee_cents, &groups))
     }
 
     /// The plane's usage classes `input` and `output` (indices 0 and 1).
@@ -1076,7 +1083,7 @@ mod nest_custody {
     }
 
     /// SECURITY, LEDGER S-R11 (cut-root/TESTS.tsv:283; the v1.5.5 case drove the deleted DoorSteps): a
-    /// child carrying a host grant bound to one target of a pooled llm route, on a seat whose walk
+    /// child carrying a host grant bound to one target of a pooled route, on a seat whose walk
     /// cannot be confined to that target (it forwards nothing: no `PortUpstream`), walks nothing: a
     /// grant bound to a pool member and one bound outside the pool are both refused
     /// CONSTRAINTS_UNAVAILABLE before any plane call, money unit, input reservation or frame opens. The
@@ -1086,7 +1093,7 @@ mod nest_custody {
     async fn child_grant_on_a_pooled_llm_target_walks_only_the_target() {
         use busbar_kernel::hook_child::{Cancellation, Constraints, Grant};
         let key = payer();
-        for binding in ["m-anthropic", "m-other"] {
+        for binding in ["m-example", "m-other"] {
             let rig = seat_rig().await;
             let parent = rig.parent(Some(&key));
             let mut child = nest(parent.id, Some(Arc::clone(&key)));
@@ -1143,6 +1150,7 @@ mod nest_custody {
         members: &'static [&'static str],
         money: std::sync::OnceLock<Arc<PlaneMoney>>,
         walks: Mutex<Vec<PoolWalk>>,
+        credential_denials: AtomicUsize,
     }
 
     impl Pooled {
@@ -1151,7 +1159,48 @@ mod nest_custody {
                 members,
                 money: std::sync::OnceLock::new(),
                 walks: Mutex::new(Vec::new()),
+                credential_denials: AtomicUsize::new(0),
             })
+        }
+
+        async fn serve(&self, run: SessionRun<'_>) -> Result<Ran, SessionError> {
+            if run.body == b"credential" {
+                use busbar_kernel::plane_driver::port_intents::{Intent, Lent};
+                use busbar_plugin_abi::need::{credential, need_status};
+                use busbar_plugin_abi::plane::{self, tag};
+                use busbar_plugin_abi::records::Records;
+                let mut lent = Lent::default();
+                let intent = Intent::Credential {
+                    check: 7,
+                    flags: credential::MINT,
+                    argument: lent.put(br#"{"scopes":{"entry":["read"]},"ttl_secs":60}"#),
+                };
+                let pieces = run
+                    .resolver
+                    .resolve(
+                        &[intent],
+                        &lent,
+                        &mut Default::default(),
+                        &mut Default::default(),
+                    )
+                    .await;
+                assert_eq!(pieces.len(), 1);
+                assert_eq!(
+                    (pieces[0].exchange, pieces[0].flags),
+                    (0, plane::P_CREDENTIAL)
+                );
+                let mut records = Records::new(pieces[0].bytes.as_bytes());
+                let rec = records.next().unwrap().unwrap();
+                assert_eq!(rec.tag, tag::CREDENTIAL_ANS);
+                let (answer, tail) = rec.pod_tail::<plane::CredentialAns>().unwrap();
+                assert_eq!(
+                    (answer.check, answer.status, answer.exp),
+                    (7, need_status::DENIED, 0)
+                );
+                assert!(tail.is_empty() && records.next().is_none());
+                self.credential_denials.fetch_add(1, Ordering::SeqCst);
+            }
+            run.alone().await
         }
 
         fn note(&self, member: Option<&str>, unit: UnitKey) {
@@ -1176,7 +1225,7 @@ mod nest_custody {
             run: SessionRun<'a>,
         ) -> BoxFut<'a, Result<Ran, SessionError>> {
             self.note(None, facts.unit);
-            Box::pin(run.alone())
+            Box::pin(self.serve(run))
         }
         fn bound_walk<'a>(
             &'a self,
@@ -1185,8 +1234,35 @@ mod nest_custody {
             run: SessionRun<'a>,
         ) -> BoxFut<'a, Result<Ran, SessionError>> {
             self.note(Some(member), facts.unit);
-            Box::pin(run.alone())
+            Box::pin(self.serve(run))
         }
+    }
+
+    #[tokio::test]
+    async fn a_nested_child_cannot_mint_under_its_parents_key() {
+        let (rig, pooled) = pooled_rig(AUTH_PUBLIC).await;
+        let key = payer();
+        let parent = rig.parent(Some(&key));
+        let mut child = nest(parent.id, Some(key));
+        child.ask.body = b"credential".to_vec();
+        rig.run_nest(&parent, &child).await;
+        assert_eq!(pooled.credential_denials.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_hook_child_cannot_mint_under_its_parents_key() {
+        let (rig, pooled) = pooled_rig(AUTH_PUBLIC).await;
+        let key = payer();
+        let parent = rig.parent(Some(&key));
+        let mut child = bound_nest(
+            parent.id,
+            &key,
+            grant_of("m-example", 1_000_000),
+            Arc::default(),
+        );
+        child.ask.body = b"credential".to_vec();
+        rig.run_nest(&parent, &child).await;
+        assert_eq!(pooled.credential_denials.load(Ordering::SeqCst), 1);
     }
 
     /// A nest of `parent`'s on `key`, carrying a well formed host grant bound to `binding`.
@@ -1222,7 +1298,7 @@ mod nest_custody {
     #[tokio::test]
     async fn child_grant_on_a_pooled_target_reaches_exactly_that_member_and_is_billed_once() {
         let key = payer();
-        let pooled = Pooled::new(&["m-anthropic", "m-openai"]);
+        let pooled = Pooled::new(&["m-example", "m-example-b"]);
         let rig = seat_rig_walking(
             crate::root::plane_node::node(),
             Some(Arc::clone(&pooled) as Arc<dyn PortUpstream>),
@@ -1231,7 +1307,7 @@ mod nest_custody {
         assert!(pooled.money.set(Arc::clone(&rig.money)).is_ok());
         let parent = rig.parent(Some(&key));
         let served = rig
-            .run_nest(&parent, &granted(parent.id, &key, "m-anthropic"))
+            .run_nest(&parent, &granted(parent.id, &key, "m-example"))
             .await;
         assert_ne!(
             served,
@@ -1240,7 +1316,7 @@ mod nest_custody {
         );
         assert_eq!(
             *pooled.walks.lock().unwrap(),
-            [(Some("m-anthropic".to_owned()), 2, true)],
+            [(Some("m-example".to_owned()), 2, true)],
             "one walk, confined to the granted member alone, under the parent's unit and one capped child unit"
         );
         assert_eq!(
@@ -1256,7 +1332,7 @@ mod nest_custody {
         assert_eq!(rig.frames(), [parent.id], "the child's frame is cleaned up");
         assert_eq!(rig.budget.used(), (0, 0), "the child's input is released");
 
-        let pooled = Pooled::new(&["m-anthropic", "m-openai"]);
+        let pooled = Pooled::new(&["m-example", "m-example-b"]);
         let rig = seat_rig_walking(
             crate::root::plane_node::node(),
             Some(Arc::clone(&pooled) as Arc<dyn PortUpstream>),
@@ -1312,9 +1388,9 @@ mod nest_custody {
         child
     }
 
-    /// The rig over a pooled walk of `m-anthropic` and `m-openai`, its route served `auth`.
+    /// The rig over a pooled walk of `m-example` and `m-example-b`, its route served `auth`.
     async fn pooled_rig(auth: u32) -> (Rig, Arc<Pooled>) {
-        let pooled = Pooled::new(&["m-anthropic", "m-openai"]);
+        let pooled = Pooled::new(&["m-example", "m-example-b"]);
         let rig = seat_rig_set(Setup {
             auth,
             ..Setup::walking(Some(Arc::clone(&pooled) as Arc<dyn PortUpstream>))
@@ -1336,21 +1412,21 @@ mod nest_custody {
                 "another plane",
                 busbar_kernel::hook_child::Grant {
                     plane: "elsewhere".to_string(),
-                    ..grant_of("m-anthropic", 1_000_000)
+                    ..grant_of("m-example", 1_000_000)
                 },
             ),
             (
                 "another operation",
                 busbar_kernel::hook_child::Grant {
                     operation: "PUT".to_string(),
-                    ..grant_of("m-anthropic", 1_000_000)
+                    ..grant_of("m-example", 1_000_000)
                 },
             ),
             (
                 "another target",
                 busbar_kernel::hook_child::Grant {
                     target: "/call/other".to_string(),
-                    ..grant_of("m-anthropic", 1_000_000)
+                    ..grant_of("m-example", 1_000_000)
                 },
             ),
         ] {
@@ -1374,7 +1450,7 @@ mod nest_custody {
     /// child of the same parent is still refused there before its plane runs.
     #[tokio::test]
     async fn a_host_bound_child_is_served_as_its_parent_where_an_ordinary_child_is_refused() {
-        use busbar_kernel::plane_driver::port_auth::{admit, NoTickets};
+        use busbar_kernel::plane_driver::port_auth::{admit, IssuedFor};
         use busbar_kernel::refusal::CoreRefusals;
 
         let key = payer();
@@ -1383,7 +1459,7 @@ mod nest_custody {
             depth: 0,
             delegate: None,
         };
-        let child = bound_nest(1, &key, grant_of("m-anthropic", 1_000_000), Arc::default());
+        let child = bound_nest(1, &key, grant_of("m-example", 1_000_000), Arc::default());
         let (money, creds) = child_admission(&record, &child).expect("admitted");
         assert!(
             Arc::ptr_eq(&money, &key),
@@ -1398,7 +1474,7 @@ mod nest_custody {
             9,
             AUTH_PRINCIPAL,
             &creds,
-            &NoTickets,
+            IssuedFor::nothing(),
             &CoreRefusals::new(),
             "",
             1,
@@ -1421,7 +1497,7 @@ mod nest_custody {
             &bound_nest(
                 parent.id,
                 &key,
-                grant_of("m-anthropic", 1_000_000),
+                grant_of("m-example", 1_000_000),
                 Arc::default(),
             ),
         )
@@ -1433,7 +1509,7 @@ mod nest_custody {
         );
         assert_eq!(
             *pooled.walks.lock().unwrap(),
-            [(Some("m-anthropic".to_owned()), 2, true)],
+            [(Some("m-example".to_owned()), 2, true)],
             "only the host-bound child walked: its one member, its unit capped"
         );
         assert_eq!(rig.money.open_units(), 1, "both children are settled");
@@ -1452,6 +1528,7 @@ mod nest_custody {
             GroupCfg {
                 limits: vec![LimitCfg {
                     selected: None,
+                    of: None,
                     metric: LimitMetric::Budget,
                     amount: 5,
                     per: Some(LimitWindow::Month),
@@ -1463,7 +1540,7 @@ mod nest_custody {
                 ..GroupCfg::default()
             },
         )]);
-        let pooled = Pooled::new(&["m-anthropic", "m-openai"]);
+        let pooled = Pooled::new(&["m-example", "m-example-b"]);
         let rig = seat_rig_set(Setup {
             cost: priced(5, groups),
             ..Setup::walking(Some(Arc::clone(&pooled) as Arc<dyn PortUpstream>))
@@ -1487,7 +1564,7 @@ mod nest_custody {
         let child = bound_nest(
             parent.id,
             &key,
-            grant_of("m-anthropic", 1_000_000),
+            grant_of("m-example", 1_000_000),
             Arc::default(),
         );
         assert_eq!(
@@ -1514,7 +1591,7 @@ mod nest_custody {
 
     impl PortUpstream for Spending {
         fn reaches_member(&self, member: &str) -> bool {
-            member == "m-anthropic"
+            member == "m-example"
         }
         fn walk<'a>(
             &'a self,
@@ -1588,7 +1665,7 @@ mod nest_custody {
         let child = bound_nest(
             parent.id,
             &key,
-            grant_of("m-anthropic", 20_000),
+            grant_of("m-example", 20_000),
             Arc::default(),
         );
         let reply = rig.run_nest(&parent, &child).await;
@@ -1629,7 +1706,7 @@ mod nest_custody {
         let child = bound_nest(
             parent.id,
             &key,
-            grant_of("m-anthropic", 1_000_000),
+            grant_of("m-example", 1_000_000),
             Arc::default(),
         );
         let reply = rig.run_nest(&parent, &child).await;
@@ -1731,7 +1808,7 @@ mod nest_custody {
             &key,
             busbar_kernel::hook_child::Grant {
                 plane: "other".to_string(),
-                ..grant_of("m-anthropic", 1_000_000)
+                ..grant_of("m-example", 1_000_000)
             },
             Arc::default(),
         );
@@ -1755,7 +1832,7 @@ mod nest_custody {
 
     impl PortUpstream for Cancelling {
         fn reaches_member(&self, member: &str) -> bool {
-            member == "m-anthropic"
+            member == "m-example"
         }
         fn walk<'a>(
             &'a self,
@@ -1785,12 +1862,7 @@ mod nest_custody {
         let parent = rig.parent(Some(&key));
         let cancelled = Arc::new(busbar_kernel::hook_child::Cancellation::default());
         cancelled.cancel();
-        let child = bound_nest(
-            parent.id,
-            &key,
-            grant_of("m-anthropic", 1_000_000),
-            cancelled,
-        );
+        let child = bound_nest(parent.id, &key, grant_of("m-example", 1_000_000), cancelled);
         assert_eq!(
             rig.run_nest(&parent, &child).await,
             NestReply::Unserved(NEST_PARENT_GONE)
@@ -1807,7 +1879,7 @@ mod nest_custody {
         let child = bound_nest(
             parent.id,
             &key,
-            grant_of("m-anthropic", 1_000_000),
+            grant_of("m-example", 1_000_000),
             cancellation,
         );
         let ended = tokio::time::timeout(
@@ -2001,6 +2073,7 @@ mod nest_custody {
             GroupCfg {
                 limits: vec![LimitCfg {
                     selected: None,
+                    of: None,
                     metric,
                     amount,
                     per: (metric != LimitMetric::Concurrent).then_some(LimitWindow::Month),
@@ -2024,9 +2097,9 @@ mod nest_custody {
         })
     }
 
-    /// The rig over a pooled walk of `m-anthropic`, its money priced by `cost`.
-    async fn pooled_priced(cost: Arc<CostModel>) -> (Rig, Arc<Pooled>) {
-        let pooled = Pooled::new(&["m-anthropic"]);
+    /// The rig over a pooled walk of `m-example`, its money priced by `cost`.
+    async fn pooled_priced(cost: Arc<CostBasis>) -> (Rig, Arc<Pooled>) {
+        let pooled = Pooled::new(&["m-example"]);
         let rig = seat_rig_set(Setup {
             cost,
             ..Setup::walking(Some(Arc::clone(&pooled) as Arc<dyn PortUpstream>))

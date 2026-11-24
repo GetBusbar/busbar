@@ -80,11 +80,48 @@ pub const WEBHOOK_IMAGE: TestImage = TestImage {
     archive: "export-webhook",
 };
 
+/// The neutral reference pull export (`ref_export_pull_image`, `BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB`): a metrics sink
+/// that declares scopes, the host recorder and the one-instance rule. Core's pull-path tests use it, never a product sink.
+pub const REF_EXPORT_PULL_IMAGE: TestImage = TestImage {
+    kind: "export",
+    variable: "BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB",
+    archive: "ref-export-pull",
+};
+
+/// The neutral reference export (`ref_export_image`, `BUSBAR_TEST_REF_EXPORT_CDYLIB`): a logs sink, optionally POSTing
+/// each line to a `url` setting.
+pub const REF_EXPORT_IMAGE: TestImage = TestImage {
+    kind: "export",
+    variable: "BUSBAR_TEST_REF_EXPORT_CDYLIB",
+    archive: "ref-export",
+};
+
 /// Stage every image in `images` into `directory`, each signed as [`FIXTURE_PUBLISHER`] with the key
 /// [`trusted_config`] trusts, its manifest completed from its stamp and header. Returns each image's
 /// stamped module name, in order. An unset or missing image fails naming its variable: never a skip.
 pub fn stage(directory: &Path, images: &[TestImage]) -> Vec<String> {
-    let signing_key = key(0x5a);
+    stage_signed(directory, images, FIXTURE_PUBLISHER, &key(0x5a))
+}
+
+/// [`stage`] as the release's own images (the first-party publisher, sealed under the release key the
+/// test builds trust, the same key as the fixture publisher's), so each
+/// is admitted first-party as a shipped image is: only a first-party export image is granted the host
+/// recorder `/metrics` renders (#65).
+pub fn stage_release(directory: &Path, images: &[TestImage]) -> Vec<String> {
+    stage_signed(
+        directory,
+        images,
+        busbar_plugin_loader::sign::FIRST_PARTY_PUBLISHER,
+        &key(0x5a),
+    )
+}
+
+fn stage_signed(
+    directory: &Path,
+    images: &[TestImage],
+    publisher: &str,
+    signing_key: &SigningKey,
+) -> Vec<String> {
     images
         .iter()
         .map(|image| {
@@ -100,13 +137,13 @@ pub fn stage(directory: &Path, images: &[TestImage]) -> Vec<String> {
                 image.variable,
                 path.display()
             );
-            let manifest = native_manifest(image.kind, &path, FIXTURE_PUBLISHER);
+            let manifest = native_manifest(image.kind, &path, publisher);
             let module = manifest.name.clone();
             let bytes = std::fs::read(&path)
                 .unwrap_or_else(|e| panic!("{} image reads: {e}", image.variable));
             std::fs::write(
                 directory.join(format!("{}.tar.gz", image.archive)),
-                signed(&signing_key, manifest, &bytes),
+                signed(signing_key, manifest, &bytes),
             )
             .unwrap_or_else(|e| panic!("stage the {} image: {e}", image.variable));
             module
@@ -137,8 +174,8 @@ pub fn config_document(config: &busbar_kernel::config::PluginsCfg) -> busbar_con
             busbar_kernel::config::PluginFetch::Url(value) => {
                 busbar_contract::json::json!({"url": value.url, "sha256": value.sha256})
             }
-            busbar_kernel::config::PluginFetch::Github(value) => {
-                busbar_contract::json::json!({"github": value.github, "sha256": value.sha256})
+            busbar_kernel::config::PluginFetch::Release(value) => {
+                busbar_contract::json::json!({"release": value.release.as_ref().or(value.github.as_ref()), "sha256": value.sha256})
             }
             busbar_kernel::config::PluginFetch::Env(value) => {
                 busbar_contract::json::json!({"env": value.env})
@@ -345,6 +382,31 @@ pub fn native_manifest(kind: &str, path: &Path, publisher: &str) -> Manifest {
         .expect("a native image states its alias among its former_names");
     busbar_plugin_loader::pack_native::complete(&bytes, m, None)
         .expect("the native manifest completes from its stamp and header")
+}
+
+/// A `kind` manifest for a native image whose describe `busbar pack` refuses (the schema bomb): since T107-S2
+/// pack describes the image and signs its Statement rendering, so such an image reaches the host only as a
+/// signer packing by other means delivers it. The manifest carries the stamp's and header's identity and no
+/// statement; the assertion keeps the premise that pack itself refuses the image.
+pub fn native_manifest_pack_refuses(kind: &str, path: &Path, publisher: &str) -> Manifest {
+    let bytes =
+        busbar_plugin_loader::pack_native::read_image(path).expect("the native image reads");
+    let image = native_image(path);
+    let mut m = manifest(kind, &image.name, publisher);
+    m.version = image.version;
+    m.alias = image
+        .former
+        .first()
+        .cloned()
+        .expect("a native image states its alias among its former_names");
+    let refused = busbar_plugin_loader::pack_native::complete(&bytes, m.clone(), None);
+    assert!(
+        refused.is_err(),
+        "pack refuses this image's describe: {refused:?}"
+    );
+    m.former_names = image.former;
+    m.sha256 = sha256_hex(&bytes);
+    m
 }
 
 pub fn manifest(kind: &str, name: &str, publisher: &str) -> Manifest {
@@ -581,4 +643,43 @@ pub(crate) fn plaintext_listeners(
 /// remedy (c1b9b9e234, OPERATOR-FROM-ADMITTED-AUTH r3.1). The SHA-256 of the file's bytes, 64 lower-case hex.
 pub fn operator_sha256_of(path: impl AsRef<std::path::Path>) -> String {
     sha256(&std::fs::read(path).expect("the fixture's operator token file reads"))
+}
+
+/// The neutral reference `kind: auth` fixture image (`ref_auth_image`, the `ref_auth` row of `scripts/test-libs.sh`),
+/// named by `BUSBAR_TEST_REF_AUTH_CDYLIB`. Core tests that need "some real plugin module" use this, never a vendor product.
+#[cfg(test)]
+pub fn ref_auth_cdylib_path() -> Option<PathBuf> {
+    std::env::var_os("BUSBAR_TEST_REF_AUTH_CDYLIB").map(PathBuf::from)
+}
+
+/// The neutral durable fixture Store (`fixture_store_image`, the `fixture-stores` row of `scripts/test-libs.sh`),
+/// named by `BUSBAR_TEST_FIXTURE_STORE_CDYLIB`: a file-backed `kind: store` image that keeps what core commits across a
+/// reopen and a process restart. Core tests that prove core's durability, admin or boot behaviour over *some* real
+/// Store use this, never a vendor product. Unset is a failure naming the variable, never a skip.
+pub fn fixture_store_library() -> PathBuf {
+    fixture_store_image("BUSBAR_TEST_FIXTURE_STORE_CDYLIB")
+}
+
+/// The fixture Store body under its second, distinct identity (`fixture_store_second_image`), named by
+/// `BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB`: the store plugin other than the configured one that an upload or a
+/// rollback test stages.
+pub fn fixture_store_second_library() -> PathBuf {
+    fixture_store_image("BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB")
+}
+
+fn fixture_store_image(variable: &str) -> PathBuf {
+    let path = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
+        panic!("{variable} is unset: it names the fixture Store image (. scripts/test-libs.sh && test_libs); this test never skips")
+    }));
+    assert!(
+        path.is_absolute() && path.is_file(),
+        "{variable} must name an existing image file, got {}",
+        path.display()
+    );
+    path
+}
+
+/// The fixture Store's settings over `directory`: its dataset is the one file `application.store` there.
+pub fn fixture_store_settings(directory: &Path) -> busbar_contract::json::Value {
+    busbar_contract::json::json!({ "path": directory.join("application.store") })
 }

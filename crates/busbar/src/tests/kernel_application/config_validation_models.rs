@@ -7,15 +7,14 @@ use busbar_kernel::config::{self, RootCfg};
 use busbar_kernel::config_validate::validate;
 use std::collections::HashMap;
 
-/// A core-only configuration: core's own sections, no plane block. Models and pools are the llm
-/// plane's (its `pools:` block, ROOT-TERM-CUT); a case that needs them reads a [`Doc`].
+/// A core-only configuration: core's own sections, no plane block. Models and pools are a plane's
+/// (its `pools:` block, ROOT-TERM-CUT); a case that needs them reads a [`Doc`].
 fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> RootCfg {
     crate::dist_root_install::install();
     crate::root::test_plugins::bind_operator();
     config::RootCfg {
         login_limits: Default::default(),
         plane_defs: Default::default(),
-        plane_pools: Default::default(),
         plane_sections: Default::default(),
         grammar: busbar_kernel::config::GrammarField::bound(busbar_kernel::config::Grammar::empty()),
         min3: Default::default(),
@@ -217,8 +216,8 @@ fn test_error_map_context_length_is_a_valid_class() {
     }
 }
 
-// `default_max_tokens: 0` and an empty `upstream_model` (BUSBAR-3102) are the llm plane's refusals of
-// its block: plane-llm `pools_block::the_plane_refuses_what_core_refused` ("model 'claude' has
+// `default_max_tokens: 0` and an empty `upstream_model` (BUSBAR-3102) are a plane's refusals of
+// its block: that plane's `pools_block::the_plane_refuses_what_core_refused` ("model 'claude' has
 // default_max_tokens: 0", "model 'claude' has an empty upstream_model"); its accepted block holds a
 // positive `default_max_tokens` and a written `upstream_model`.
 
@@ -264,8 +263,8 @@ fn test_validate_rejects_pool_name_equals_provider_name() {
     assert!(errs[0].contains("pool name") && errs[0].contains("conflicts with provider name"));
 }
 
-/// The refusal is the llm plane's (plane-llm `pools_block::the_plane_refuses_what_core_refused`,
-/// "pool 'smart' references unknown model 'nope'"). GAP (NEEDS 925): no plane-llm case holds that it
+/// The refusal belongs to a plane (its `pools_block::the_plane_refuses_what_core_refused` case,
+/// "pool 'smart' references unknown model 'nope'"). GAP (NEEDS 925): no plane case holds that it
 /// is the ONE refusal; this case holds it on the path boot and `--validate` take.
 #[test]
 fn test_validate_rejects_unknown_member_ref() {
@@ -285,11 +284,7 @@ fn test_validate_rejects_unknown_member_ref() {
 fn test_validate_token_url_ssrf_and_scheme() {
     let build = |token_url: &str| -> Vec<String> {
         let mut providers = HashMap::new();
-        let mut entra = make_provider(
-            proto_b(),
-            "https://myres.vendor-a.azure.example.com",
-            "API_KEY",
-        );
+        let mut entra = make_provider(proto_b(), "https://myres.vendor-a.example.com", "API_KEY");
         entra.token_url = Some(token_url.to_string());
         entra.scope = Some("api://x/.default".into());
         entra.auth = Some(config::ProviderAuth::named("oauth-client-credentials"));
@@ -299,11 +294,11 @@ fn test_validate_token_url_ssrf_and_scheme() {
     };
 
     assert!(
-        build("https://login.microsoftonline.com/TENANT/oauth2/v2.0/token").is_empty(),
+        build("https://login.example.com/TENANT/oauth2/v2.0/token").is_empty(),
         "a valid https token_url must pass"
     );
 
-    let up = build("HTTPS://login.microsoftonline.com/t/token");
+    let up = build("HTTPS://login.example.com/t/token");
     assert!(
         !up.iter()
             .any(|e| e.contains("token_url") && e.contains("must use")),
@@ -317,7 +312,7 @@ fn test_validate_token_url_ssrf_and_scheme() {
     // `transport_no_loopback_exemption`, `a_declared_cloud_metadata_endpoint_is_refused_at_open`).
 }
 
-/// One refusal is core's (a pool named like a provider), one is the llm plane's (a member naming
+/// One refusal is core's (a pool named like a provider), one is a plane's (a member naming
 /// no model of its block); both are reported, each once.
 #[test]
 fn test_validate_collects_all_errors() {

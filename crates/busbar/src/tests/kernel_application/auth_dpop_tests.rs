@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use crate::root::test_plugins as plugins;
-use crate::test_common as common;
 use busbar_contract::json::JsonValueTrait as _;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -20,7 +19,7 @@ const UNVERIFIABLE: &str = "This deployment does not verify DPoP proofs, so a DP
 /// The public origin of the deployment that also serves as an authorization server.
 const AUTHORIZATION_SERVER: &str = "https://as.auth-dpop.example";
 
-/// The actual product, with an actual OIDC chain and Store, and no authorization server.
+/// The actual product, with a fixture verifier chain and Store, and no authorization server.
 async fn no_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>, NativeAuth) {
     let (app, auth) = deployment(tag, None).await;
     // The linked owner builds a handle on every boot, dormant or serving: with no `oauth_as`
@@ -44,7 +43,7 @@ async fn with_authorization_server(tag: &str) -> (Arc<busbar_kernel::state::App>
     (app, auth)
 }
 
-/// The actual product, with an actual OIDC chain and Store, serving as an authorization server at
+/// The actual product, with a fixture verifier chain and Store, serving as an authorization server at
 /// `authorization_server` when one is named.
 async fn deployment(
     tag: &str,
@@ -71,14 +70,11 @@ async fn deployment(
         settings.is_object(),
         "the actual store settings are an object"
     );
-    let oidc_path = common::plugins::token_verifier_cdylib_path()
-        .expect("the freshly built actual OIDC product is required");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
-    // The start stage over the staged images (the dropped-in OIDC image answers its module word),
+    // The start stage over the staged images (the dropped-in fixture verifier image answers its module word),
     // then the operator's binding, as `main` runs them before any configuration is read. 1.6 has
     // no admin API without a credential (BUSBAR-3115), so the deployment holds the operator row
     // as its default admin chain's credential; it is named nowhere on the data chain.
@@ -89,13 +85,13 @@ async fn deployment(
     std::fs::write(&operator_secret, "admintok").expect("write the actual operator secret");
     let mut document = busbar_contract::json::json!({
         "providers": {},
-        // The battery's identity provider is a loopback JWKS (docs/configuration.md
-        // `outbound.block_private_addresses`).
-        "outbound": { "block_private_addresses": false },
+        // The file a generation is rebuilt from states the plaintext test listener's acceptance,
+        // as the fixtures whose configuration is written to disk do (`admin_kinds`).
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         // The data chain reads a credential from `x-api-key` as well as `authorization`: its
         // `keys` member's configured carriers, the product's one way to name a secondary field.
         "identity-providers": {
-            "corp": { "module": oidc_module, "settings": common::credentials::settings(AUDIENCE) },
+            "corp": { "module": verifier_module, "settings": crate::distribution::fixture_verifier::settings(AUDIENCE) },
             "keys": { "module": "keys", "settings": { "carriers": ["authorization", "x-api-key"] } },
             (operator): {
                 "module": operator,
@@ -128,14 +124,28 @@ async fn deployment(
             },
         });
     }
+    // The deployment is booted from its configuration file, as `main` boots it: a self-serve
+    // exchange provisions the caller's personal group by building a fresh generation over that
+    // file (8df037790e, T193), so a deployment with no file can provision nothing. The file states
+    // the very document served, its plugin policy included.
+    document["plugins"] = crate::root::test_plugins::trusted_config_document(&directory);
+    let config_path = directory.join("config.json");
+    let providers_path = directory.join("providers.json");
+    std::fs::write(
+        &config_path,
+        busbar_contract::json::to_string(&document).expect("the document serializes"),
+    )
+    .expect("write the configuration file");
+    std::fs::write(&providers_path, b"{}").expect("write the providers file");
     // The deployment booted in the production order (`native_admin`): its Store opened once, the
-    // OIDC instance opened by `finish`, and the data chain installed as `App::native_data` by the
+    // fixture verifier instance opened by `finish`, and the data chain installed as `App::native_data` by the
     // native admin authority (BA-F-9). A line session is judged by it.
     let served = crate::distribution::rig::native_admin::serve(
         crate::distribution::rig::native_admin::AdminServing::new(
             document,
             crate::root::test_plugins::trusted_config(&directory),
-        ),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     let app = served.current();
@@ -261,7 +271,7 @@ fn assert_refused_record(text: &str, surface: &str, reason: &str, case: &str) {
 }
 
 fn bound_token(jkt: serde_json::Value) -> String {
-    common::credentials::token_with_claims(
+    crate::distribution::fixture_verifier::structured_token_with_claims(
         "alice",
         &["eng"],
         AUDIENCE,
@@ -272,7 +282,8 @@ fn bound_token(jkt: serde_json::Value) -> String {
 #[tokio::test]
 async fn without_an_authorization_server_a_dpop_presentation_is_refused_and_explained() {
     let (app, _auth) = no_authorization_server("presentation").await;
-    let token = common::credentials::token_for("alice", &["eng"], AUDIENCE);
+    let token =
+        crate::distribution::fixture_verifier::structured_token_for("alice", &["eng"], AUDIENCE);
     let router = busbar_kernel::build_router(Arc::clone(&app));
     let (absent_status, absent_body) = answer(&router, "GET", "/stats", &[]).await;
     assert_eq!(absent_status, 401, "the actual chain requires a credential");
@@ -299,7 +310,7 @@ async fn without_an_authorization_server_a_dpop_presentation_is_refused_and_expl
     assert_refused_record(&buf.take(), "door", "unverifiable", "DPoP scheme");
     assert!(
         admitted_by_the_data_chain(&app, &token).await,
-        "a genuinely signed unbound OIDC bearer is admitted"
+        "a verified unbound bearer is admitted"
     );
     let anonymous = answer(&router, "POST", "/auth/token", &[]).await;
     assert_eq!(
@@ -312,7 +323,8 @@ async fn without_an_authorization_server_a_dpop_presentation_is_refused_and_expl
 async fn without_an_authorization_server_a_dpop_bound_token_is_refused_at_the_door() {
     let (app, _auth) = no_authorization_server("door").await;
     let router = busbar_kernel::build_router(Arc::clone(&app));
-    let unbound = common::credentials::token_for("alice", &["eng"], AUDIENCE);
+    let unbound =
+        crate::distribution::fixture_verifier::structured_token_for("alice", &["eng"], AUDIENCE);
     assert!(
         admitted_by_the_data_chain(&app, &unbound).await,
         "precondition: the data chain admits the unbound credential"
@@ -445,7 +457,8 @@ async fn without_an_authorization_server_a_dpop_bound_token_is_never_exchanged()
             "{case}: no key is minted"
         );
     }
-    let unbound = common::credentials::token_for("alice", &["eng"], AUDIENCE);
+    let unbound =
+        crate::distribution::fixture_verifier::structured_token_for("alice", &["eng"], AUDIENCE);
     let (status, body) = answer(
         &router,
         "POST",
@@ -479,7 +492,8 @@ async fn a_bound_line_session_credential_is_refused(app: Arc<busbar_kernel::stat
     let bound = bound_token(serde_json::json!(
         "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I"
     ));
-    let unbound = common::credentials::token_for("alice", &["eng"], AUDIENCE);
+    let unbound =
+        crate::distribution::fixture_verifier::structured_token_for("alice", &["eng"], AUDIENCE);
     let configured = busbar_kernel::issuer::seam::serves(app.issuer());
     let (buf, guard) = capture();
     let refused = crate::root::serve::lines::session(

@@ -4,7 +4,11 @@ A dev load tool that drives the WHOLE gateway: the real `busbar` binary, its rea
 plane and plugin kind, against in-process mock upstreams. It reports per scenario: rps, latency
 (p50/p90/p99/p999) under load, added latency (gateway minus mock at c=1), gateway CPU µs per
 request, RSS idle/steady/peak/post-load, throughput drift across the load window, and errors by
-status. It is a report, not a gate.
+status. It is a report, not a gate, with one exception: its exit status. A run in which any case
+FAILED (the gateway refused its config, did not boot, or a case could not run) exits 3 after the
+report is written, so a caller that trains on it (the release PGO and BOLT workload,
+`release/pgo-workload.args`) cannot go green on a binary that refuses every scenario. A case
+SKIPPED for a missing input (`--plugins-dir`) is not a failure.
 
 It is one of the two dev perf tools (owner decision 121): `busbar-plugin-bench` measures one plugin
 alone; this measures the product. The onthebench engine stays the source of the website numbers.

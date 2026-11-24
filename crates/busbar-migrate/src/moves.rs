@@ -72,9 +72,15 @@ pub struct Moves {
     pub terms: Vec<String>,
     /// Every legacy root path an installed plane adopts (`D_ADOPTS_ROOT`).
     pub adopted: Vec<Adopted>,
-    /// The one plane that declares legacy names, and its map; `None` while core still reads the
-    /// root rate card (nothing moves).
+    /// The one plane that declares legacy names, and its map; `None` when no installed plane
+    /// declares them (the price table then moves only when [`Self::legacy_required`] is off).
     pub legacy: Option<LegacyPlane>,
+    /// Whether the 1.5.5 price table (root `rate_card:` and `per_request_fee:`) must have the plane
+    /// that declares legacy names. The boot's facts set it: no root rate card is read at run time, so
+    /// with [`Self::legacy`] `None` a 1.5.5 price table refuses CONFIG naming the earlier names it
+    /// prices by (`refuse_unowned_price_table`), never left at the root and never priced under
+    /// classes core holds. Off in [`Moves::default`], which moves nothing.
+    pub legacy_required: bool,
     /// The ordering words admitted hook images declare (`D_WORD`).
     pub strategy_words: Vec<String>,
     /// The keys instance's carriers; `None` while core's key reader has its own.
@@ -89,9 +95,6 @@ pub struct Moves {
     /// Where each installed plane keeps its member groups and its registrations in its block
     /// (`D_GROUP_PATH`, `D_UPSTREAM_PATH`): the groups [`Moves`] writes in the one member shape.
     pub groups: Vec<GroupPaths>,
-    /// The routes the installed planes state a signed-sender caller for (`D_ROUTE_CALLER` of
-    /// `CALLER_SIGNED`): the door a 1.5.5 chain's signature verifier is bound to.
-    pub signed_routes: Vec<crate::SignedRoute>,
 }
 
 /// Where one plane's member groups and registrations sit inside its block (`D_GROUP_PATH`,
@@ -167,6 +170,17 @@ pub struct InstalledExporter {
     pub words: Vec<String>,
 }
 
+/// The 1.5.5 `module:` words of the exporters the 1.x markers name by their telemetry role (data the
+/// distribution states, `[package.metadata.busbar.installed-exporter-roles]`; never a literal here).
+/// Empty words by default: a marker then names no exporter.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExporterRoles {
+    /// The exporter the retired top-level `metrics:` block folded under (its export type key).
+    pub metrics: String,
+    /// The exporter the retired `observability:` trace URL folded into.
+    pub traces: String,
+}
+
 /// The keys instance and the carriers 1.5.5's key reader took a key from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeysCarriers {
@@ -186,6 +200,9 @@ pub(crate) fn run(
     moves: &Moves,
     report: &mut Vec<String>,
 ) -> Result<(), Refusal> {
+    if moves.legacy_required && moves.legacy.is_none() {
+        refuse_unowned_price_table(root)?;
+    }
     for adopted in &moves.adopted {
         // Money: while a plane declares the legacy names, the 1.5.5 root rate card and fee are its
         // price table, converted exactly by `move_rate_card` (every lane field to `units.<class>`, an
@@ -350,6 +367,54 @@ fn adopt(root: &mut Pairs, adopted: &Adopted, report: &mut Vec<String>) -> Resul
         escape_control(&adopted.term)
     ));
     Ok(())
+}
+
+/// The 1.5.5 price table with no installed plane declaring the earlier names it prices by
+/// ([`Moves::legacy_required`] with no [`Moves::legacy`]): CONFIG naming each earlier name the root
+/// `rate_card:` lanes and `per_request_fee:` use, so the operator admits the plane that served the
+/// 1.5.5 lanes. Core holds no class for those names: a price is never moved under one it picked,
+/// never left at the root, never dropped. A document with no price table passes.
+fn refuse_unowned_price_table(root: &Pairs) -> Result<(), Refusal> {
+    let mut names: Vec<String> = Vec::new();
+    if let Some(Value::Map(lanes)) = root.get_key(RATE_CARD) {
+        for (_, entry) in lanes {
+            let Value::Map(fields) = entry else { continue };
+            for (key, _) in fields {
+                let name = escape_control(key.as_str().unwrap_or_default());
+                if name != "units" && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    if root.get_key(LEGACY_FEE).is_some_and(|fee| !fee.is_null()) {
+        names.push(LEGACY_FEE.to_owned());
+    }
+    let has_card = root
+        .get_key(RATE_CARD)
+        .is_some_and(|table| !table.is_null());
+    if names.is_empty() && !has_card {
+        return Ok(());
+    }
+    let named = if names.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " by the earlier names {}",
+            names
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    Err(Refusal::Config(format!(
+        "the 1.5.5 price table (`{RATE_CARD}:`, `{LEGACY_FEE}:`) prices the 1.5.5 lanes{named}, and \
+         no admitted plane declares a class for them (`D_LEGACY_CLASS`): the plane that served the \
+         1.5.5 lanes is not admitted to this binary, so these prices cannot move and are never \
+         dropped or guessed. Admit that plane (a build that links it, or its signed image in the \
+         plugins directory under a current `plugins:` block), then boot again; nothing was written"
+    )))
 }
 
 /// D3a: the 1.5.5 root rate card and fee move into the legacy plane's block.

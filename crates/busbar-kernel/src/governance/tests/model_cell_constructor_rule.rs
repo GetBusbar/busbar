@@ -8,8 +8,9 @@
 
 use std::path::{Path, PathBuf};
 
-/// The type name, assembled so this file holds no literal of the form it scans for.
-const NAME: &str = concat!("Model", "Cell");
+/// The type name, assembled so this file holds no literal of the form it scans for (members-rn renamed
+/// the budget-cell row type to its kind-generic name).
+const NAME: &str = concat!("Lane", "Cell");
 const SEAL_MODULE: &str = concat!("mod ", "model_cell_seal");
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

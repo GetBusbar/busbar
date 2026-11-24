@@ -15,11 +15,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 use busbar_plugin_abi::plane::{
-    ATT_RETRY, CARRIER_WEBSOCKET, FC_SERVER, FROM_CLIENT, FROM_CORE, FROM_UPSTREAM, MSG_BINARY,
-    MSG_FIN, MSG_TEXT, P_BINARY, P_BODY, P_CLIENT_GONE, P_END, P_ERROR, P_FIN, P_HEAD, P_TEXT,
-    P_TIMER, SRC_REPORTED,
+    ATT_RETRY, FC_SERVER, FROM_CLIENT, FROM_CORE, FROM_UPSTREAM, MSG_BINARY, MSG_FIN, MSG_TEXT,
+    P_BINARY, P_BODY, P_CLIENT_GONE, P_END, P_ERROR, P_FIN, P_HEAD, P_TEXT, P_TIMER, SRC_REPORTED,
 };
-use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
+use busbar_ports::plane::{core_carrier, PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
 use super::{
@@ -253,7 +252,10 @@ impl Calls for Plane {
 
 /// The handshake request of a WebSocket far end, as a plane states it.
 fn handshake() -> Vec<It> {
-    vec![It::UpCarrier(CARRIER_WEBSOCKET), It::UpPath("/v1/realtime")]
+    vec![
+        It::UpCarrier(core_carrier::WEBSOCKET),
+        It::UpPath("/v1/duplex"),
+    ]
 }
 
 /// One thing a side does, in the order the test says.
@@ -618,7 +620,7 @@ impl UpSend for Far {
         let status = self.answers.pop_front().unwrap_or(Err(SendFailed))?;
         Ok(UpOpen {
             status,
-            headers: vec![(b"sec-websocket-protocol".to_vec(), b"realtime".to_vec())],
+            headers: vec![(b"sec-websocket-protocol".to_vec(), b"duplex-proto".to_vec())],
             rest: Rest {
                 script: Arc::clone(&self.script),
                 wire: Arc::clone(&self.wire),
@@ -679,7 +681,7 @@ fn req() -> PlaneIn<'static> {
         flags: 0,
         auth: 1,
         method: "GET",
-        path: "/v1/realtime",
+        path: "/v1/duplex",
         query: "",
         headers: &[],
         identity: &[],
@@ -755,7 +757,7 @@ impl Session {
             let result = finish(run_attempts(
                 &mut task,
                 &Wants::default(),
-                "realtime",
+                "duplex-proto",
                 "model",
                 &mut members,
                 &mut far,
@@ -782,7 +784,7 @@ impl Session {
 fn commit() -> Vec<It> {
     vec![
         It::Respond(101),
-        It::Header("sec-websocket-protocol", b"realtime"),
+        It::Header("sec-websocket-protocol", b"duplex-proto"),
     ]
 }
 
@@ -881,7 +883,7 @@ fn the_101_carries_the_planes_own_pairs() {
     assert_eq!(*status, 101);
     assert_eq!(
         fields,
-        &vec![(b"sec-websocket-protocol".to_vec(), b"realtime".to_vec())],
+        &vec![(b"sec-websocket-protocol".to_vec(), b"duplex-proto".to_vec())],
         "the subprotocol the plane chose is what the caller is answered"
     );
 }
@@ -901,7 +903,7 @@ fn a_far_end_that_refuses_the_handshake_is_answered_before_any_101() {
     let result = finish(run_attempts(
         &mut task,
         &Wants::default(),
-        "realtime",
+        "duplex-proto",
         "model",
         &mut members,
         &mut far,
@@ -915,8 +917,16 @@ fn a_far_end_that_refuses_the_handshake_is_answered_before_any_101() {
     assert_eq!(
         far.sent,
         [
-            ("a".to_owned(), CARRIER_WEBSOCKET, "/v1/realtime".to_owned()),
-            ("b".to_owned(), CARRIER_WEBSOCKET, "/v1/realtime".to_owned()),
+            (
+                "a".to_owned(),
+                core_carrier::WEBSOCKET,
+                "/v1/duplex".to_owned()
+            ),
+            (
+                "b".to_owned(),
+                core_carrier::WEBSOCKET,
+                "/v1/duplex".to_owned()
+            ),
         ]
     );
     assert_eq!(members.failed.len(), 2);
@@ -1590,7 +1600,7 @@ fn a_cut_beside_an_end_in_one_answer_is_a_cut() {
     assert_eq!(closes(&ran), [false], "a cut wins over an end");
 }
 
-/// STREAMS-P3 §2.6 (a bridging plane opens its caller with events of its own): the answer that commits
+/// P3 §2.6 (a bridging plane opens its caller with events of its own): the answer that commits
 /// with RESPOND(101) may also carry MSG items. The caller gets the 101 first, then those messages in the
 /// order the plane wrote them, and only then anything the relay hands on.
 #[test]
@@ -1634,7 +1644,7 @@ fn the_messages_of_the_committing_answer_follow_the_101_in_the_order_written() {
     );
 }
 
-/// STREAMS-P3 §2.6 (one WAKE_AT for two deadlines): a session holds one wake time, the plane's last
+/// P3 §2.6 (one WAKE_AT for two deadlines): a session holds one wake time, the plane's last
 /// stated. A WAKE_AT replaces the one before it (an earlier deadline is armed over a later one), and the
 /// plane re-arms on every P_TIMER for its next deadline. A replaced wake time never fires: there is no
 /// second timer.
@@ -1701,7 +1711,10 @@ fn one_wake_time_serves_two_deadlines_rearmed_on_each_timer_piece() {
 fn a_cut_session_hands_its_plane_the_reason_and_writes_its_last_message_before_the_end() {
     let mut session = Session::new(
         vec![],
-        vec![commit(), vec![It::Msg(TEXT, b"budget exhausted")]],
+        vec![
+            [commit(), vec![It::UpMsg(TEXT, b"after budget")]].concat(),
+            vec![It::Msg(TEXT, b"budget exhausted")],
+        ],
     );
     session.plane.ending = true;
     session.cut = true;
@@ -1713,6 +1726,10 @@ fn a_cut_session_hands_its_plane_the_reason_and_writes_its_last_message_before_t
         ),
         "the session ends refused for budget: {:?}",
         ran.result
+    );
+    assert!(
+        ran.wire.written().is_empty(),
+        "nothing more goes to the provider"
     );
     let mut reason = vec![0u8; 16];
     reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED.to_le_bytes());
@@ -2020,7 +2037,7 @@ fn a_draining_engine_hands_a_held_sessions_plane_the_reason_and_answers_after_it
     session.plane.ending = true;
     let ran = session.run();
     assert!(ran.result.is_ok(), "{:?}", ran.result);
-    let mut reason = vec![0u8; 8];
+    let mut reason = vec![0u8; std::mem::size_of::<busbar_plugin_abi::plane::EndingRec>()];
     reason[..4].copy_from_slice(&busbar_plugin_abi::plane::END_DRAINING.to_le_bytes());
     let handed = ran.plane.handed();
     assert_eq!(
@@ -2094,7 +2111,7 @@ fn gated_unit_duplex_message_without_output_never_reaches_the_caller() {
         finish(run_attempts(
             &mut task,
             &Wants::default(),
-            "realtime",
+            "duplex-proto",
             "model",
             &mut members,
             &mut far,

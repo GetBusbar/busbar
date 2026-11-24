@@ -15,9 +15,12 @@ const OAS_OPERATION_STATUSES: &str =
 /// The grant members a key body carries: `allowed_<root term>` (ARCH-DECISIONS 8).
 const PLANE_GRANT_PATTERN: &str = "^allowed_[a-z][a-z0-9_]*$";
 
-/// The document the admin listener serves (pinned to the generator by the drift test).
+/// The generated document (`openapi_doc`), which the drift test pins to the committed file the
+/// default distribution installs and serves. Core-admin's own test binary installs none, so its
+/// served document is the kind-level one.
 fn doc() -> Value {
-    facade::parse_value(super::openapi_json().as_bytes()).expect("the served document parses")
+    let text = super::openapi_doc().to_string();
+    facade::parse_value(text.as_bytes()).expect("the generated document parses")
 }
 
 fn schema<'d>(doc: &'d Value, name: &str) -> &'d Value {

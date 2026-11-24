@@ -13,8 +13,8 @@ pub(crate) fn undeclared_secret_refs(
     // A linked image has no registry row: its declared paths are its admitted describe's.
     check_declared_paths(
         cfg,
-        |module| crate::preflight::declared_slots(registry, module).secret,
-        |module| crate::preflight::declared_slots(registry, module).reference,
+        |module| crate::preflight::declared_slots(registry, module).secret_paths,
+        |module| crate::preflight::declared_slots(registry, module).reference_paths,
     )
 }
 

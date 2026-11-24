@@ -9,7 +9,7 @@ use busbar_contract::persistence::{
 };
 use busbar_contract::records::{MeteringDelta, VirtualKey};
 use busbar_contract::Count;
-use busbar_kernel::cost::{CostModel, RawRateEra};
+use busbar_kernel::cost::{CostBasis, RawRateEra};
 use busbar_kernel::governance::recovery::{RecoveryError, RecoveryEvent, RecoverySink};
 use busbar_kernel::governance::{Adjustment, GovState};
 use busbar_kernel::persistence::facade::CoreStore;
@@ -131,7 +131,7 @@ struct Fixture {
     faults: Arc<FaultStore>,
     active: Arc<RwLock<Arc<GovState>>>,
     journal: Arc<Journal>,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
     adjuster: UsageAdjuster,
     replay: Replay,
     calls: Arc<AtomicUsize>,
@@ -140,6 +140,8 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
+        // The correction names its set under `pool`: a scope kind a bound plane declares.
+        super::tests::bind_pool_kind();
         let backend = crate::root::real_store::native_backend().await;
         let faults = Arc::new(FaultStore {
             inner: backend,
@@ -171,7 +173,7 @@ impl Fixture {
                 ..Default::default()
             },
         )]);
-        let cost = Arc::new(CostModel::resolve_parts(Some(&rates), 0, &BTreeMap::new()));
+        let cost = Arc::new(CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new()));
         let now = busbar_kernel::store::now();
         let era = busbar_kernel::rate_apply::effective_from_at(now * 1000);
         gov.record_usage_served_in_era(
@@ -194,10 +196,6 @@ impl Fixture {
                 bucket: busbar_kernel::governance::metering_bucket(now),
                 model: "lane".into(),
                 provider: String::new(),
-                tokens_input: 0,
-                tokens_output: 0,
-                tokens_cache_read: 0,
-                tokens_cache_write: 0,
                 requests: 1,
                 billable_requests: 1,
                 key_group_at_use: String::new(),

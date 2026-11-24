@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::config::groups::{valid_selected_identifier, LimitMetric};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::plane_driver::port_upstream::TargetIdentity;
 use crate::plane_driver::PreparedRateAttempt;
 use crate::state::App;
@@ -65,14 +65,14 @@ pub(crate) type Availability = BTreeMap<Box<str>, BTreeMap<Box<str>, bool>>;
 /// rate cells.
 pub struct PendingSelectedPolicy {
     pub(crate) groups: BTreeMap<String, Vec<CompiledRule>>,
-    pub(crate) cost: Arc<CostModel>,
+    pub(crate) cost: Arc<CostBasis>,
     pub(crate) available: Arc<Availability>,
     pub(crate) previous: Option<Arc<()>>,
 }
 
 pub struct SelectedPolicy {
     pub(crate) groups: BTreeMap<String, Vec<CompiledRule>>,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
     pub(crate) available: Arc<Availability>,
     revision: u64,
     pub(crate) activated_minute: u64,
@@ -103,7 +103,7 @@ struct CurrentRequest<'a> {
 }
 
 impl SelectedPolicy {
-    pub(crate) fn matches_cost(&self, cost: &Arc<CostModel>) -> bool {
+    pub(crate) fn matches_cost(&self, cost: &Arc<CostBasis>) -> bool {
         Arc::ptr_eq(&self.cost, cost)
     }
 
@@ -137,7 +137,7 @@ impl SelectedPolicy {
             selected.target(),
             selected.definition().ok_or(InvalidBinding)?,
         )?;
-        self.bind_rows(&key, prepared.instance(), prepared.resource())
+        self.bind_rows(&key, prepared.instance(), &seat.lane, prepared.resource())
     }
 
     /// One shared authentication/image check for reservation and read-only headroom.
@@ -188,15 +188,19 @@ impl SelectedPolicy {
         Ok(CurrentRequest { key, seat })
     }
 
+    /// `lane`: the instance's own lane (`PortSeat::lane`), shared into the result: a unit-count
+    /// rule counts only the classes of its unit on that lane's plane.
     fn bind_rows(
         &self,
         key: &busbar_contract::records::VirtualKey,
         instance: &str,
+        lane: &busbar_contract::kept::Text,
         resource: Option<&str>,
     ) -> Result<ResolvedSelectedRules, SelectedPolicyRefusal> {
         Ok(ResolvedSelectedRules {
             key_id: key.id.as_str().into(),
             instance: instance.into(),
+            lane: lane.clone(),
             resource: resource.map(Arc::from),
             rows: self.applicable_rows(key, instance, resource)?,
         })
@@ -231,7 +235,7 @@ impl SelectedPolicy {
                 }
                 let metric = match rule.metric {
                     LimitMetric::Requests => RateMetric::Requests,
-                    LimitMetric::Tokens => RateMetric::Tokens,
+                    LimitMetric::Unit(name) => RateMetric::Unit(name),
                     _ => return Err(InvalidBinding),
                 };
                 rows.push(ResolvedSelectedRule {
@@ -280,8 +284,10 @@ fn check_current_target(
         || target.base_path != original.base_path
         || target.flags != original.flags
         || target.params != original.params
-        || (matches!(original.identity, TargetIdentity::Registration)
-            && target.registered_upstream.as_deref() != Some(original.upstream.as_ref()))
+        || (matches!(
+            original.identity,
+            TargetIdentity::Registration | TargetIdentity::RegistrationDialect(_)
+        ) && target.registered_upstream.as_deref() != Some(original.upstream.as_ref()))
     {
         return Err(StalePolicyTarget);
     }
@@ -357,7 +363,7 @@ fn compatible_definition(
 impl PendingSelectedPolicy {
     pub(crate) fn matches_candidate(
         &self,
-        cost: &Arc<CostModel>,
+        cost: &Arc<CostBasis>,
         previous: Option<&SelectedPolicy>,
     ) -> bool {
         Arc::ptr_eq(&self.cost, cost)
@@ -427,6 +433,8 @@ type ResolvedRows = smallvec::SmallVec<[ResolvedSelectedRule; 8]>;
 pub(crate) struct ResolvedSelectedRules {
     key_id: Arc<str>,
     instance: Arc<str>,
+    /// The instance's own lane, shared with its seat (a handle, never a copy of the text).
+    lane: busbar_contract::kept::Text,
     resource: Option<Arc<str>>,
     rows: ResolvedRows,
 }
@@ -456,6 +464,10 @@ impl ResolvedSelectedRules {
     }
     pub(crate) fn instance_handle(&self) -> &Arc<str> {
         &self.instance
+    }
+    /// The instance's own lane: the plane a unit-count rule's classes are counted on.
+    pub(crate) fn lane(&self) -> &busbar_contract::kept::Text {
+        &self.lane
     }
     pub(crate) fn resource_handle(&self) -> Option<&Arc<str>> {
         self.resource.as_ref()

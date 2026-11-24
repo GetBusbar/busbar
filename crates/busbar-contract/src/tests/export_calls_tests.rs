@@ -123,8 +123,11 @@ fn a_kernel_tree_integer_states_the_recorder_field() {
         retention_seconds: 0,
         key_gauge_limit: 2000,
     };
-    let kernel: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(r#"{"buffer_seconds":60,"key_gauge_limit":7}"#).expect("settings");
+    // The kernel tree serializes each number as its one-member lexeme token.
+    let kernel = crate::json::json!({
+        "buffer_seconds": {"$serde_json::private::Number": "60"},
+        "key_gauge_limit": {"$serde_json::private::Number": "7"},
+    });
     let stated = crate::export_calls::stated_settings(&kernel).expect("carried into the facade");
     assert_eq!(
         declared.with_settings(&marks, &stated),
@@ -133,8 +136,7 @@ fn a_kernel_tree_integer_states_the_recorder_field() {
             key_gauge_limit: 7,
         })
     );
-    let fraction: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(r#"{"buffer_seconds":60.5}"#).expect("settings");
+    let fraction = crate::json::json!({"buffer_seconds": {"$serde_json::private::Number": "60.5"}});
     let stated = crate::export_calls::stated_settings(&fraction).expect("carried into the facade");
     assert!(declared.with_settings(&marks, &stated).is_err());
 }

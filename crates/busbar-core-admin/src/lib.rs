@@ -55,6 +55,15 @@ pub use v1::json::generation::valid_idempotency_key;
 pub use v1::json::trust_inventory;
 pub use v1::service::mark_start;
 
+/// Installs the admin API document `GET /api/v1/admin/openapi.json` serves: `gz` is the
+/// gzip-compressed document the composition embeds, served inflated, byte for byte. Set once, before
+/// the admin listener serves: `true` when `gz` is the served document (installed by this call or
+/// already), `false` when `gz` is empty or another document is already installed.
+#[must_use]
+pub fn install_openapi_document(gz: &'static [u8]) -> bool {
+    v1::json::install_openapi_document_gz(gz)
+}
+
 pub fn install() {
     busbar_kernel::admin::seam::install_admin_mount_seam(
         busbar_kernel::admin::seam::AdminMountSeam {

@@ -23,8 +23,8 @@ fn input(delta: &ExactUsageDelta, model: &str) -> i128 {
 fn net_positive_aggregate_does_not_hide_a_dependent_negative_era() {
     let era_a = RawRateEra::entry(10, EntryId([1; 12]));
     let era_b = RawRateEra::entry(10, EntryId([2; 12]));
-    let a = era_model(era_a, "model");
-    let b = era_model(era_b, "model");
+    let a = era_lane(era_a, "model");
+    let b = era_lane(era_b, "model");
     let mut dated = unit(&a, -3);
     dated.merge(&unit(&b, 5));
     let mut remaining = SegmentedUsage::of(&unit("model", 2), &dated).unwrap();
@@ -98,8 +98,8 @@ fn a_counted_unnamed_lane_keeps_its_source_day_in_custody() {
 
 #[test]
 fn signed_wire_chunks_preserve_era_cancellation_above_i64() {
-    let a = era_model(RawRateEra::legacy(1), "model");
-    let b = era_model(RawRateEra::legacy(2), "model");
+    let a = era_lane(RawRateEra::legacy(1), "model");
+    let b = era_lane(RawRateEra::legacy(2), "model");
     let mut plain = unit("model", 2);
     let mut dated = unit(&a, -i128::from(i64::MAX) - 7);
     dated.merge(&unit(&b, i128::from(i64::MAX) + 9));
@@ -140,7 +140,7 @@ fn signed_wire_preserves_full_range_and_acknowledges_minimum() {
 
 #[test]
 fn full_range_era_segments_stay_paired_in_one_operation() {
-    let era = era_model(RawRateEra::legacy(1), "model");
+    let era = era_lane(RawRateEra::legacy(1), "model");
     for count in [i128::MIN, i128::MAX] {
         let plain = unit("model", count);
         let dated = unit(&era, count);

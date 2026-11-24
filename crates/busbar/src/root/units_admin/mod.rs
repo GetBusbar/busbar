@@ -410,7 +410,7 @@ impl LedgerView for CountsLedger {
 
 pub(crate) async fn priced_keys(
     gov: &busbar_kernel::governance::GovState,
-    cost: &busbar_kernel::cost::CostModel,
+    cost: &busbar_kernel::cost::CostBasis,
     now: u64,
 ) -> Result<PricedLedger, String> {
     let mut keys = gov.all_keys_async().await.map_err(|e| e.to_string())?;
@@ -678,7 +678,7 @@ pub(crate) struct CoreGovernance {
     /// or the admin router the request was dispatched to), so the root seal writes no second row.
     kernel_audited: Arc<std::sync::atomic::AtomicBool>,
     effect: Option<(busbar_kernel::auth::effect::Context, EffectAdmission)>,
-    /// The dated rate-card history `amend-rate-history` corrects: the root's own card.
+    /// The dated rate-card history `amend-rate-history` corrects: the root's own rate card.
     history: &'static crate::root::kernel::RootHistory,
 }
 
@@ -717,7 +717,7 @@ impl CoreGovernance {
         }
     }
 
-    /// A history of the test's own in place of the root card, so a route-level test amends a
+    /// A history of the test's own in place of the root rate card, so a route-level test amends a
     /// history nothing else shares.
     #[cfg(test)]
     #[must_use]
@@ -2244,6 +2244,12 @@ fn record_forbidden(binding: &AdminBinding, walk: &AdminWalk) {
     let Some(actor) = walk.principal.as_ref().map(|p| p.as_str()) else {
         return;
     };
+    // A verb that seals its own row ([`seal_root_only`]) records this refusal there, naming its
+    // principal: one refusal, one row (TRUST-ADMIN-PRODUCER-DESIGN r3 §5.1). The generic
+    // `admin.forbidden` row is for a refusal nothing else records.
+    if walk.verb.as_ref().is_some_and(seals_its_own_row) {
+        return;
+    }
     let path = walk.request.path().split('?').next().unwrap_or("");
     if let busbar_kernel::ratelimit::RateCheck::Denied {
         first_in_window: true,
@@ -2427,6 +2433,12 @@ pub(crate) async fn claim(walk: &mut AdminWalk) -> Result<(), ReasonCode> {
                         ));
                     }
                 }
+                // Diagnostic: the completion refusal that ends the unit 503 / 401.
+                tracing::warn!(
+                    ?error,
+                    expected_refusal = ?walk.expected_refusal,
+                    "native admin claim did not complete"
+                );
                 walk.claim_failure = Some(error);
                 return if walk.expected_refusal.is_some() {
                     Err(ReasonCode::Unauthenticated)
@@ -2749,6 +2761,17 @@ pub(crate) fn audit(walk: &AdminWalk, ended: &Outcome) -> busbar_contract::Audit
         op_class: resolved.op_class(),
         finish: finish_of(ended),
     }
+}
+
+/// Whether a refusal of `resolved` before the kernel ran is recorded by the verb's own row
+/// ([`seal_root_only`]): a root-only mutating verb that declares an audit action.
+fn seals_its_own_row(resolved: &ResolvedVerb) -> bool {
+    !resolved.read_only
+        && kernel_verb(resolved).is_some_and(|v| NEW_VERBS.contains(&v))
+        && kernel_verb(resolved)
+            .and_then(busbar_core_admin::verb::row_of)
+            .and_then(|row| row.audit_action)
+            .is_some()
 }
 
 fn seal_root_only(walk: &AdminWalk, resolved: &ResolvedVerb, applied: bool) {

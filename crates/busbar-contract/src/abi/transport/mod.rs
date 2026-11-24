@@ -1353,7 +1353,7 @@ pub struct RefuseIn {
     /// `1` = a response head already went out on this stream, set by the host, which sent it; the
     /// framer then writes the refusal as closing lines only. `0` = no head went out (and always on
     /// a refusal for the whole connection): the refusal is the whole answer, and the framer writes
-    /// head lines only here, for an answer that is its closing lines alone. Appended (Q128 grpc
+    /// head lines only here, for an answer that is its closing lines alone. Appended (Q128
     /// L1): a framer cannot tell from its own state whether the host answered the head.
     pub head_sent: u32,
     /// Alignment padding.

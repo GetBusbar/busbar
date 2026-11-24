@@ -89,7 +89,7 @@ fn whole_fractional_whole_chain_keeps_v5_bytes_and_verifies_v6() {
             record.unit = busbar_kernel_audit::UnitFacts::default();
             // A v5/v6 line carries no link date: since SF-4 part 2 (4bc8cfec86) `seal` makes a link line,
             // whose `linked_ms` the legacy recipe neither frames nor journals.
-            record.linked_ms = 0;
+            record.chained_ms = 0;
             record.prev_hash = std::mem::take(&mut previous);
             record.hash = AuditChain::digest_of(&record);
             record.signature = Some(legacy.sign_digest(&record.hash));
@@ -285,7 +285,7 @@ fn v7_frames_whole_and_fractional_quantities() {
         .into_iter()
         .map(|mut record| {
             record.recipe = Recipe::V7;
-            record.linked_ms = 0;
+            record.chained_ms = 0;
             record.prev_hash = std::mem::take(&mut previous);
             record.hash = AuditChain::digest_of(&record);
             record.signature = Some(legacy.sign_digest(&record.hash));
@@ -623,7 +623,7 @@ fn the_delivery_tail_is_sealed_only_when_the_verdict_is() {
 #[test]
 fn the_minted_via_tail_is_sealed_journalled_and_digested() {
     use busbar_kernel_audit::record::UnitFacts;
-    use busbar_kernel_audit::{Audit, DeliveryFacts, RecordFacts};
+    use busbar_kernel_audit::{Audit, DeliveryFacts};
     fn text(out: &mut Vec<u8>, value: &str) {
         out.extend_from_slice(&u32::try_from(value.len()).unwrap().to_be_bytes());
         out.extend_from_slice(value.as_bytes());
@@ -837,7 +837,11 @@ fn the_delegate_tail_is_sealed_journalled_digested_and_bound_to_the_mint_row() {
     let plain = seal(None, None);
     let delegated = seal(Some(facts.clone()), None);
 
-    let mut expected = journal_body(&plain).unwrap();
+    // The body's header carries the record's own fingerprint, which seals the tail (asserted
+    // below): beside it, the delegated body is the plain one followed by the tail.
+    let mut header = plain.clone();
+    header.hash = delegated.hash.clone();
+    let mut expected = journal_body(&header).unwrap();
     expected.extend_from_slice(&0u64.to_be_bytes());
     expected.extend_from_slice(&0u64.to_be_bytes());
     text(&mut expected, "delegate");

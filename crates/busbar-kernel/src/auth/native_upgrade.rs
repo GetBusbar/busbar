@@ -16,7 +16,8 @@ use std::time::Instant;
 use busbar_contract::records::VirtualKey;
 use busbar_contract::route::METHOD_GET;
 use busbar_contract::services::Caller;
-use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, ROUTE_UPGRADE};
+use busbar_plugin_abi::plane::ROUTE_UPGRADE;
+use busbar_ports::plane::route_who;
 use busbar_ports::CallCx;
 
 use super::native_chain::{NativeChain, NativePreparedAnswer, PreparedNativeIdentity};
@@ -45,8 +46,8 @@ pub struct NativeUpgradeRoute {
 
 impl NativeUpgradeRoute {
     /// Only what the native path can honour: the plane's own declared ROUTE_UPGRADE route,
-    /// methods exactly GET (§8.6), auth exactly AUTH_PRINCIPAL, and the route's effective chain
-    /// (§12.11: the instances reading its D_ROUTE_CRED_HEADER when it declares one, else the data
+    /// methods exactly GET (§8.6), admission exactly `route_who::PRINCIPAL` (class HOLDER), and the
+    /// route's effective chain (§12.11: its bound `routes.<id>.auth_instances`, else the data
     /// chain), which root resolved into the route token's auth instances.
     /// Whether this path can admit the upgrade route `mounted` on `seat` at all, before any owner
     /// exists: the route-shape half of [`Self::bind`]. Err names what it lacks. A route this path
@@ -55,7 +56,7 @@ impl NativeUpgradeRoute {
         if mounted.flags != ROUTE_UPGRADE || mounted.methods != METHOD_GET || mounted.catalog {
             return Err("the native upgrade path admits a GET upgrade route only");
         }
-        if mounted.auth != AUTH_PRINCIPAL || mounted.effective != AUTH_PRINCIPAL {
+        if mounted.auth != route_who::PRINCIPAL || mounted.effective != route_who::PRINCIPAL {
             return Err("the native upgrade path admits principal routes only");
         }
         if seat.driver.has_hooks(mounted.route) {
@@ -96,7 +97,8 @@ impl NativeUpgradeRoute {
         {
             return Err(DataRefused::Binding);
         }
-        let withheld = withheld_carriers(&chain, mounted.cred_header.as_deref());
+        // The carriers come from the chain's bound auth instances' D_CARRIER only.
+        let withheld = withheld_carriers(&chain);
         Ok(Arc::new(Self {
             caller: target.caller().clone(),
             binding,
@@ -116,13 +118,6 @@ impl NativeUpgradeRoute {
     /// included, and the hand-over's `request`).
     pub fn withheld(&self) -> &Arc<[Box<str>]> {
         &self.withheld
-    }
-
-    fn cred_header(&self) -> Option<&str> {
-        match self.binding.target() {
-            RouteTarget::Plane(target) => target.mounted().cred_header.as_deref(),
-            _ => None,
-        }
     }
 
     /// Consumes the original physical preparation latch before verification. A credential,
@@ -190,13 +185,13 @@ impl NativeUpgradeRoute {
             binding.app(),
             snapshot,
             &self.chain,
-            self.cred_header(),
+            None,
             self.public_url.as_deref().or(self.audience.as_deref()),
             false,
         )
         .await?;
         if proven.is_some()
-            || super::native_keys::issued(binding.app(), &snapshot, &self.chain, self.cred_header())
+            || super::native_keys::issued(binding.app(), &snapshot, &self.chain, None)
                 .await?
                 .is_some()
         {

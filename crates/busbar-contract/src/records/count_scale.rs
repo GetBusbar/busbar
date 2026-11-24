@@ -149,28 +149,16 @@ impl UsageDelta {
 macro_rules! metering {
     ($ty:ty) => {
         impl $ty {
-            /// Normalize quantity columns and open counts atomically; request counters are unscaled.
+            /// Normalize every class count atomically; request counters are unscaled.
             pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
                 let mut row = self.clone();
                 if let Some(pricing) = &row.pricing {
                     pricing.validate_counts(
                         row.requests,
                         row.billable_requests,
-                        [
-                            row.tokens_input,
-                            row.tokens_output,
-                            row.tokens_cache_read,
-                            row.tokens_cache_write,
-                        ]
-                        .into_iter()
-                        .chain(row.usage_units.values().copied())
-                        .any(|n| n != 0),
+                        row.usage_units.values().any(|n| *n != 0),
                     )?;
                 }
-                row.tokens_input = nonnegative(row.tokens_input, row.scale)?;
-                row.tokens_output = nonnegative(row.tokens_output, row.scale)?;
-                row.tokens_cache_read = nonnegative(row.tokens_cache_read, row.scale)?;
-                row.tokens_cache_write = nonnegative(row.tokens_cache_write, row.scale)?;
                 for value in row.usage_units.values_mut() {
                     *value = nonnegative(*value, row.scale)?;
                 }
@@ -199,10 +187,6 @@ impl MeteringRow {
         let add = |a: i128, b: i128| {
             nonnegative(a.checked_add(b).ok_or(CountError::Overflow)?, COUNT_SCALE)
         };
-        row.tokens_input = add(row.tokens_input, delta.tokens_input)?;
-        row.tokens_output = add(row.tokens_output, delta.tokens_output)?;
-        row.tokens_cache_read = add(row.tokens_cache_read, delta.tokens_cache_read)?;
-        row.tokens_cache_write = add(row.tokens_cache_write, delta.tokens_cache_write)?;
         for (class, amount) in delta.usage_units {
             let count = row.usage_units.entry(class).or_default();
             *count = add(*count, amount)?;

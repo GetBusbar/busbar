@@ -471,9 +471,9 @@ identity-providers:
   admin-tokens:
     module: admin-tokens
     settings: {{ sha256: "{admin_sha}" }}
-  # The Bedrock routes state `authorization` as their credential header; a route is mounted only
-  # when an opened instance reads it (admission_table.rs `NoVerifierReadsItsHeader`). `keys`
-  # before it reads a Busbar key there as a Bearer (bedrock_bearer_keys_chain.rs).
+  # The Bedrock routes run `auth.chain` like every route (1.6.0: a route's credential header
+  # chooses no verifier): `aws` verifies SigV4 there, and `keys` before it reads a Busbar key
+  # from `authorization` as a Bearer (bedrock_bearer_keys_chain.rs).
   aws: {{ module: sigv4, issued_kinds: [sigv4] }}
 auth:
   chain: [keys, aws]

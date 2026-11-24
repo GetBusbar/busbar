@@ -48,7 +48,12 @@ fn only_declared_inbound_paths_are_interpreted_and_indices_are_preserved() {
     assert_eq!(claims[0].path, "server.edge");
     let binding = claims[0].binding.as_ref().unwrap();
     assert_eq!(binding.listen, "127.0.0.1:8443".parse().unwrap());
-    assert_eq!(binding.max_conns, DEFAULT_MAX_CONNS);
+    assert_eq!(
+        binding.max_conns,
+        u64::MAX,
+        "an unset max_conns is no fixed number: the host derives the cap from its open-files limit"
+    );
+    assert!(!binding.max_conns_explicit);
     assert!(!format!("{claims:?}").contains("secret-canary"));
 }
 
@@ -73,7 +78,7 @@ fn explicit_cleartext_and_connection_limits_survive_as_policy_metadata() {
     )
     .unwrap();
     let explicit = interpret(
-        &settings(json!({"server":{"listen":"127.0.0.1:8080","tls":null,"max_conns":1024}})),
+        &settings(json!({"server":{"listen":"127.0.0.1:8080","tls":null,"max_conns":20000}})),
         &needs,
     )
     .unwrap();
@@ -81,7 +86,15 @@ fn explicit_cleartext_and_connection_limits_survive_as_policy_metadata() {
     let explicit = explicit[0].binding.as_ref().unwrap();
     assert_eq!(implicit.listen, explicit.listen);
     assert_eq!(implicit.tls, explicit.tls);
-    assert_eq!(implicit.max_conns, explicit.max_conns);
+    assert_eq!(
+        implicit.max_conns,
+        u64::MAX,
+        "unset: the host derives the cap"
+    );
+    assert_eq!(
+        explicit.max_conns, 20_000,
+        "a stated cap is kept as written, above 1,024 too"
+    );
     assert!(!implicit.tls_explicit && !implicit.max_conns_explicit);
     assert!(explicit.tls_explicit && explicit.max_conns_explicit);
 }

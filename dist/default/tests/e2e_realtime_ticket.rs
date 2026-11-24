@@ -20,7 +20,8 @@ mod e2e_support;
 
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
-    bearer, post_json, realtime, realtime_section, send, Deployment, Node, Reply, Scripted,
+    bearer, post_json, realtime, realtime_mint_answer, realtime_section, send, Deployment, Node,
+    Reply, Scripted, PROVIDER_SECRET,
 };
 
 /// A browser's offer: one audio line and one data channel, as an OpenAI Realtime client sends.
@@ -35,11 +36,28 @@ a=ice-ufrag:e2eU\r\na=ice-pwd:e2ePasswordOfTwentyTwoCh\r\n\
 a=fingerprint:sha-256 4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF:3E:5D:49:6B:19:E5:7C:AB:4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF\r\n\
 a=setup:actpass\r\na=mid:1\r\na=sctp-port:5000\r\n";
 
-/// A node whose realtime provider answers every request the same way: what the plane makes of the
-/// provider's answer to a placed call is the plane's own suite's subject, not admission's.
+/// The provider is plaintext on loopback: only the plane's own audited acceptance admits that dial
+/// (configuration.md, "The plaintext rule"; no loopback exemption). The mint dials it (D9105), so
+/// every node here states it.
+const LOOPBACK: &str =
+    "  insecure_transport: { accept: plaintext, reason: \"loopback test provider\" }\n";
+
+/// A realtime provider that answers the mint as a GA provider does ([`realtime_mint_answer`]) until
+/// [`placing`] sets it to answer a placed call: what the plane makes of the provider's answer to a
+/// placed call is the plane's own suite's subject, not admission's.
+fn provider() -> Scripted {
+    Scripted::start(200, &realtime_mint_answer())
+}
+
+/// The provider, its mint done, answers every placed call the same way.
+fn placing(provider: &Scripted) {
+    provider.set(201, &json!({}));
+}
+
+/// A node whose realtime provider is `provider`.
 fn boot(tag: &str, provider: &Scripted) -> Node {
     realtime(Deployment::new(tag), &provider.url(""))
-        .section(&realtime_section(""))
+        .section(&realtime_section(LOOPBACK))
         .boot()
 }
 
@@ -93,9 +111,10 @@ fn call(node: &Node, ticket: &str) -> Reply {
 
 #[test]
 fn a_minted_ticket_admits_one_call() {
-    let provider = Scripted::start(201, &json!({}));
+    let provider = provider();
     let node = boot("ticket-once", &provider);
     let ticket = mint_ticket(&node);
+    placing(&provider);
 
     let placed = call(&node, &ticket);
 
@@ -114,9 +133,10 @@ fn a_minted_ticket_admits_one_call() {
 
 #[test]
 fn a_ticket_presented_a_second_time_is_refused() {
-    let provider = Scripted::start(201, &json!({}));
+    let provider = provider();
     let node = boot("ticket-twice", &provider);
     let ticket = mint_ticket(&node);
+    placing(&provider);
     let first = call(&node, &ticket);
     assert!(
         first.admitted(),
@@ -146,18 +166,15 @@ fn a_ticket_presented_a_second_time_is_refused() {
     );
 }
 
-/// The provider is plaintext on loopback: only the plane's own audited acceptance admits that dial
-/// (configuration.md, "The plaintext rule"; no loopback exemption).
-const LOOPBACK: &str =
-    "  insecure_transport: { accept: plaintext, reason: \"loopback test provider\" }\n";
-
+/// D9105: the mint is the provider's own, made with the deployment's key; the call the ticket
+/// places presents the provider's minted secret on the provider leg, sealed in core's ticket
+/// record, and never the deployment's key, the ticket or the caller's key.
 #[test]
-fn a_placed_call_reaches_the_provider_with_the_deployments_key_and_never_the_ticket() {
-    let provider = Scripted::start(201, &json!({}));
-    let node = realtime(Deployment::new("ticket-far-end"), &provider.url(""))
-        .section(&realtime_section(LOOPBACK))
-        .boot();
+fn a_placed_call_reaches_the_provider_with_its_minted_secret_and_never_the_ticket() {
+    let provider = provider();
+    let node = boot("ticket-far-end", &provider);
     let (key, ticket) = mint_ticket_as(&node, "e2e-far-end");
+    placing(&provider);
 
     let placed = call(&node, &ticket);
 
@@ -167,31 +184,44 @@ fn a_placed_call_reaches_the_provider_with_the_deployments_key_and_never_the_tic
         placed.status,
         placed.text()
     );
+    assert_ne!(
+        ticket, PROVIDER_SECRET,
+        "the caller is handed core's ticket"
+    );
+    let minted = provider.post_heads("/v1/realtime/client_secrets");
+    assert_eq!(
+        minted.len(),
+        1,
+        "the provider is asked to mint once: {minted:?}"
+    );
+    assert_eq!(
+        authorizations(&minted[0]),
+        vec!["Bearer k"],
+        "the provider's mint is asked with the deployment's key"
+    );
     let heads = provider.post_heads("/v1/realtime/calls");
     assert_eq!(heads.len(), 1, "the provider is dialled once: {heads:?}");
     let head = &heads[0];
-    let authorization: Vec<&str> = head
-        .lines()
-        .filter(|line| line.to_ascii_lowercase().starts_with("authorization:"))
-        .collect();
     assert_eq!(
-        authorization.len(),
-        1,
-        "one credential reaches the provider: {head}"
-    );
-    assert_eq!(
-        authorization[0]
-            .split_once(':')
-            .map(|(_, value)| value.trim()),
-        Some("Bearer k"),
-        "the provider is given the deployment's key, never the caller's"
+        authorizations(head),
+        vec![format!("Bearer {PROVIDER_SECRET}")],
+        "the provider is given the secret it minted, never the deployment's key: {head}"
     );
     assert!(
-        !head.contains(&ticket) && !head.contains("ek_"),
-        "a ticket reached the provider: {head}"
+        !head.contains(&ticket),
+        "the ticket reached the provider: {head}"
     );
     assert!(
         !head.contains(&key),
         "the caller's key reached the provider: {head}"
     );
+}
+
+/// The `Authorization` values of a request head, in order.
+fn authorizations(head: &str) -> Vec<String> {
+    head.lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
+        .map(|(_, value)| value.trim().to_owned())
+        .collect()
 }

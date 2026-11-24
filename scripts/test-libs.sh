@@ -66,7 +66,12 @@ test_lib() { # test_lib <name> <variable> <repository>
   test "$(git -C "$source" rev-parse HEAD)" = "$revision" || return 1
   test -z "$(git -C "$source" status --porcelain --untracked-files=no)" || { echo "test-libs: $source is not the pinned source"; return 1; }
   printf '%s  %s\n' "$lock" "$source/Cargo.lock" | sha256sum -c --quiet || { echo "test-libs: $repo lock differs from its pin"; return 1; }
-  test "$(cut -d' ' -f1 "$source/.busbar-ref")" = "$sdk" || { echo "test-libs: $repo source SDK differs from the declared product cohort"; return 1; }
+  # The cohort is the pinned SDK commit, or `candidate`: a plugin source following the engine tag candidate
+  # (the E01 tips) names no commit, and the build below patches every busbar crate to this tree either way.
+  case "$(cut -d' ' -f1 "$source/.busbar-ref")" in
+    "$sdk" | candidate) ;;
+    *) echo "test-libs: $repo source SDK differs from the declared product cohort"; return 1 ;;
+  esac
   contract=$(git -C "$root" rev-parse HEAD) || return 1
   patches=$(test_lib_contract_patches "$root" "$source/Cargo.lock") || { echo "test-libs: $repo names a busbar crate this tree does not carry"; return 1; }
   # The patches re-resolve the busbar rows of the plugin's lock (not --locked); the pinned lock is put
@@ -124,9 +129,27 @@ test_libs() { # test_libs [name...]: the named libraries, or every row of the ta
   if [ "$want" = "  " ] || [ "${want#* recording-plane }" != "$want" ]; then
     test_recording_plane || { echo "test-libs: recording-plane (BUSBAR_TEST_PLANE_RECORDING_CDYLIB) NOT provisioned"; failed=1; }
   fi
+  if [ "$want" = "  " ] || [ "${want#* open-body-fixtures }" != "$want" ]; then
+    test_open_body_fixtures || { echo "test-libs: open-body-fixtures NOT provisioned"; failed=1; }
+  fi
+  # The neutral durable fixture stores are built from this tree: with every row, or when named.
+  if [ "$want" = "  " ] || [ "${want#* fixture-stores }" != "$want" ]; then
+    test_fixture_stores || { echo "test-libs: fixture-stores (BUSBAR_TEST_FIXTURE_STORE_CDYLIB, BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB) NOT provisioned"; failed=1; }
+  fi
+  # The witness plane is built from this tree: with every row, or when named.
+  if [ "$want" = "  " ] || [ "${want#* witness-plane }" != "$want" ]; then
+    test_witness_plane || { echo "test-libs: witness-plane (BUSBAR_TEST_WITNESS_PLANE_CDYLIB) NOT provisioned"; failed=1; }
+  fi
   # The issuer-squat and delegate-squat planes are built from this tree: with every row, or when named.
   if [ "$want" = "  " ] || [ "${want#* issuer-squat-plane }" != "$want" ]; then
     test_issuer_squat_plane || { echo "test-libs: issuer-squat-plane (BUSBAR_TEST_PLANE_ISSUER_SQUAT_CDYLIB, BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB) NOT provisioned"; failed=1; }
+  fi
+  if [ "$want" = "  " ] || [ "${want#* credential-plane }" != "$want" ]; then
+    test_credential_plane || { echo "test-libs: credential-plane NOT provisioned"; failed=1; }
+  fi
+  # The widgets plane is built from this tree: with every row, or when named.
+  if [ "$want" = "  " ] || [ "${want#* widgets-plane }" != "$want" ]; then
+    test_widgets_plane || { echo "test-libs: widgets-plane (BUSBAR_TEST_PLANE_WIDGETS_CDYLIB) NOT provisioned"; failed=1; }
   fi
   # The replacement hook is built from this tree: with every row, or when named.
   if [ "$want" = "  " ] || [ "${want#* replacement-hook }" != "$want" ]; then
@@ -137,6 +160,54 @@ test_libs() { # test_libs [name...]: the named libraries, or every row of the ta
     test_loader_examples || { echo "test-libs: loader-examples NOT provisioned"; failed=1; }
   fi
   return "$failed"
+}
+
+# Test-only images for dist/default's WebSocket to HTTP/2 HMAC chain proof.
+test_open_body_fixtures() {
+  local root out
+  root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
+  out=${TEST_LIBS_OUT:-$root/target/test-libs}/recording-plane
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test \
+    --example open_body_plane --example ref_auth_image --example fixture_verifier_image --example ref_export_image --example ref_export_pull_image --example ref_export_dest_image --example ref_auth_io_image --target-dir "$out" || return 1
+  export BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB=$out/debug/examples/libopen_body_plane.so
+  export BUSBAR_TEST_REF_AUTH_CDYLIB=$out/debug/examples/libref_auth_image.so
+  export BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB=$out/debug/examples/libfixture_verifier_image.so
+  export BUSBAR_TEST_REF_EXPORT_CDYLIB=$out/debug/examples/libref_export_image.so
+  export BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB=$out/debug/examples/libref_export_pull_image.so
+  export BUSBAR_TEST_REF_EXPORT_DEST_CDYLIB=$out/debug/examples/libref_export_dest_image.so
+  export BUSBAR_TEST_REF_AUTH_IO_CDYLIB=$out/debug/examples/libref_auth_io_image.so
+  test -f "$BUSBAR_TEST_OPEN_BODY_PLANE_CDYLIB" && test -f "$BUSBAR_TEST_REF_AUTH_CDYLIB" && test -f "$BUSBAR_TEST_FIXTURE_VERIFIER_CDYLIB" && test -f "$BUSBAR_TEST_REF_EXPORT_CDYLIB" && test -f "$BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB" && test -f "$BUSBAR_TEST_REF_EXPORT_DEST_CDYLIB" && test -f "$BUSBAR_TEST_REF_AUTH_IO_CDYLIB"
+}
+
+# The SDK test kit's neutral durable fixture store (crates/busbar-plugin-test/tests/fixtures/fixture_store.rs) under its
+# two identities: the Store the engine's durability, admin and boot tests configure (a file-backed dataset that survives
+# a reopen and a process restart), and a second, distinct store plugin for the upload and rollback tests. Built from this
+# tree in the debug profile, in the recording plane's target directory (one SDK test kit build). Never a row of
+# dist/default and never a release artifact. Writes BUSBAR_TEST_FIXTURE_STORE_CDYLIB and
+# BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB.
+test_fixture_stores() {
+  local root out
+  root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
+  out=${TEST_LIBS_OUT:-$root/target/test-libs}/recording-plane
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test \
+    --example fixture_store_image --example fixture_store_second_image --target-dir "$out" || return 1
+  export BUSBAR_TEST_FIXTURE_STORE_CDYLIB=$out/debug/examples/libfixture_store_image.so
+  export BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB=$out/debug/examples/libfixture_store_second_image.so
+  test -f "$BUSBAR_TEST_FIXTURE_STORE_CDYLIB" && test -f "$BUSBAR_TEST_FIXTURE_STORE_SECOND_CDYLIB"
+}
+
+# The SDK test kit's witness plane (crates/busbar-plugin-test/tests/fixtures/witness_plane.rs; GENERIC-MEMBERS
+# section 5): a non-LLM plane stating its own member-set words, for dist/default's witness_member_sets test. Built
+# from this tree in the debug profile, in the recording plane's target directory. Never a row of dist/default and
+# never a release artifact. Writes BUSBAR_TEST_WITNESS_PLANE_CDYLIB.
+test_witness_plane() {
+  local root out
+  root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
+  out=${TEST_LIBS_OUT:-$root/target/test-libs}/recording-plane
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test \
+    --example witness_plane --target-dir "$out" || return 1
+  export BUSBAR_TEST_WITNESS_PLANE_CDYLIB=$out/debug/examples/libwitness_plane.so
+  test -f "$BUSBAR_TEST_WITNESS_PLANE_CDYLIB"
 }
 
 # The SDK test kit's replacement hook image (crates/busbar-plugin-test/tests/fixtures/replacement_hook.rs; P095-25):
@@ -195,6 +266,36 @@ test_issuer_squat_plane() {
   export BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB=$delegate
   sha256sum "$delegate" > "$root/ci-reports/house/delegate-squat-plane.sha256"
   echo "test-libs: BUSBAR_TEST_PLANE_DELEGATE_SQUAT_CDYLIB=$delegate (built from this tree; not shipping evidence)"
+}
+
+# Bound credential mint and revoke through a dropped-in plane (A2-HOST-OPS).
+test_credential_plane() {
+  local root out image
+  root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
+  out=${TEST_LIBS_OUT:-$root/target/test-libs}/recording-plane
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test --example credential_plane --target-dir "$out" || return 1
+  image=$out/debug/examples/libcredential_plane.so
+  test -f "$image" || { echo "test-libs: missing $image"; return 1; }
+  export BUSBAR_TEST_PLANE_CREDENTIAL_CDYLIB=$image
+}
+
+# The SDK test kit's widgets plane image (crates/busbar-plugin-test/tests/fixtures/widgets_plane.rs; GENERIC-UNITS f):
+# two made-up count classes and one money walk route charging both, so a distribution test proves a unit core never
+# names is priced, limited and budgeted. Built from this tree in the debug profile, in the recording plane's target
+# directory (one SDK test kit build); the test stages it signed under the fixture publisher. Never a row of
+# dist/default and never a release artifact. Writes BUSBAR_TEST_PLANE_WIDGETS_CDYLIB and its
+# ci-reports/house/widgets-plane.sha256.
+test_widgets_plane() {
+  local root out image
+  root=${CI_PROJECT_DIR:-$(git rev-parse --show-toplevel)} || return 1
+  out=${TEST_LIBS_OUT:-$root/target/test-libs}/recording-plane
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p busbar-plugin-test --example widgets_plane --target-dir "$out" || return 1
+  image=$out/debug/examples/libwidgets_plane.so
+  test -f "$image" || { echo "test-libs: busbar-plugin-test built no $image"; return 1; }
+  export BUSBAR_TEST_PLANE_WIDGETS_CDYLIB=$image
+  mkdir -p "$root/ci-reports/house"
+  sha256sum "$image" > "$root/ci-reports/house/widgets-plane.sha256"
+  echo "test-libs: BUSBAR_TEST_PLANE_WIDGETS_CDYLIB=$image (built from this tree; not shipping evidence)"
 }
 
 # The SDK test kit's recording plane image (crates/busbar-plugin-test/tests/fixtures/recording_plane.rs; OWED-095

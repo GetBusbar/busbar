@@ -31,7 +31,7 @@ impl Fixture {
     fn with_bound(bound: usize) -> Self {
         use crate::host_services::{InvocationContext, KernelServices, ServingGeneration};
         let core = Arc::new(KernelServices::new().with_pool(Arc::new(
-            crate::host_services::BlockingPool::new(tokio::runtime::Handle::current(), bound),
+            crate::host_services::OffloadWorkers::new(tokio::runtime::Handle::current(), bound),
         )));
         let caller = busbar_contract::services::Caller::for_test(
             Arc::from("native-test"),
@@ -52,7 +52,7 @@ impl Fixture {
                 key: None,
                 budget: Vec::new(),
                 rate_headroom: None,
-                cost: Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
+                cost: Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
                 reads: Arc::new(|_, _, _, _| Box::pin(async { Ok(()) })),
                 counters: None,
                 output: Arc::default(),
@@ -364,7 +364,7 @@ async fn a_hook_is_heard_once_the_walk_is_resolved_and_never_before() {
     use crate::host_services::{InvocationContext, KernelServices, ServingGeneration};
     use crate::plane_driver::request_admission::{RequestAllocation, RequestRoutes};
     let core = Arc::new(KernelServices::new().with_pool(Arc::new(
-        crate::host_services::BlockingPool::new(tokio::runtime::Handle::current(), 16),
+        crate::host_services::OffloadWorkers::new(tokio::runtime::Handle::current(), 16),
     )));
     let caller = busbar_contract::services::Caller::for_test(
         Arc::from("seat"),
@@ -408,7 +408,7 @@ async fn a_hook_is_heard_once_the_walk_is_resolved_and_never_before() {
     ));
     let allocation = RequestAllocation::new(
         context.clone(),
-        Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
+        Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
         100,
     )
     .unwrap();
@@ -632,7 +632,7 @@ fn candidates_narrow_in_place_and_copy_only_for_a_live_holder() {
 async fn native_cost_terms_price_exact_lanes_and_keep_unpriced_expectations() {
     let mut fixture = Fixture::new();
     let card=serde_json::from_value(serde_json::json!({"plane/lane-a":{"units":{"units":"0.5"}},"plane/lane-b":{"units":{"units":2}}})).unwrap();
-    fixture.selected.cost = Arc::new(CostModel::resolve_parts(
+    fixture.selected.cost = Arc::new(CostBasis::resolve_parts(
         Some(&card),
         0,
         &Default::default(),
@@ -1241,4 +1241,59 @@ async fn every_hook_call_is_counted_and_timed_and_a_failure_is_named() {
         meter.get("busbar_hook_call_failures_total{hook=configured-name,point=route,reason=port}"),
         1
     );
+}
+
+/// What is left of each unit's budgets is lent as `budget.<unit>.remaining`: the least count left
+/// over the chain's states of that unit, a money row stating none. It is lent to a call granted
+/// nothing, and core's statement replaces a field of the same name a plane stated, so a plane
+/// cannot state a hook its own budget.
+#[test]
+fn each_units_least_remaining_budget_is_lent_by_name_and_no_plane_can_state_it() {
+    use busbar_contract::count::Count;
+    use busbar_contract::hooks::BudgetBucketState;
+    let row = |bucket: &str, unit: Option<&str>, remaining: Option<u64>| BudgetBucketState {
+        bucket_id: bucket.into(),
+        budget_group: Some("g".into()),
+        pool: None,
+        spend_micros_at_current_rate: 0,
+        remaining_micros: unit.is_none().then_some(5),
+        window_start: 0,
+        budget_period: "month".into(),
+        unit: unit.map(String::from),
+        used: remaining.map(|_| Count::from(1u64)),
+        remaining: remaining.map(Count::from),
+    };
+    let budget = [
+        row("group:g@month", None, None),
+        row("group:g@month", Some("widget_points"), Some(40)),
+        row("group:g@day", Some("widget_points"), Some(460)),
+        row("group:g@day", Some("gadgets"), Some(3)),
+    ];
+    let mut answer = Answer::default();
+    answer.fields = vec![("budget.widget_points.remaining".into(), "999".into())];
+    let mut projected = Projection::default();
+    projected.absorb(&answer);
+    lend_unit_facts(
+        &mut projected,
+        &crate::plane_driver::usage::UnitEstimates::default(),
+        "",
+        &budget,
+    );
+    assert_eq!(
+        projected.fields,
+        vec![
+            (
+                Box::<str>::from("budget.widget_points.remaining"),
+                Box::<str>::from("40")
+            ),
+            (
+                Box::<str>::from("budget.gadgets.remaining"),
+                Box::<str>::from("3")
+            ),
+        ]
+    );
+    assert!(projected
+        .fields
+        .iter()
+        .all(|(name, _)| view::lends_field(name, false, false)));
 }

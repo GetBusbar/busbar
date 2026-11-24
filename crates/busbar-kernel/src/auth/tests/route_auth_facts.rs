@@ -12,12 +12,11 @@ use crate::issued::KeyCarriers;
 use busbar_contract::json;
 use busbar_ports::auth::{CarrierPlace, DeclaredCarrier};
 
-fn route(id: u32) -> PlaneRoute<'static> {
+fn route(id: u32) -> PlaneRoute {
     PlaneRoute {
         id,
         admin: false,
         signed: false,
-        cred_header: None,
     }
 }
 
@@ -44,27 +43,24 @@ const CHALLENGE: &str =
 
 #[test]
 fn each_route_states_its_bound_members_carriers_and_challenge() {
-    let oidc_headers: Box<[Box<str>]> = Box::new([]);
-    let hooks_headers: Box<[Box<str>]> = Box::new(["x-signature".into()]);
     let configured = [
-        ConfiguredAuth {
-            name: "oidc",
-            cred_headers: &oidc_headers,
-        },
-        ConfiguredAuth {
-            name: "hooks",
-            cred_headers: &hooks_headers,
-        },
+        ConfiguredAuth { name: "example" },
+        ConfiguredAuth { name: "hooks" },
     ];
     let members = [
         MemberFacts {
-            name: "oidc",
+            name: "example",
             carriers: vec![bearer(), proof()],
             challenge: Some(CHALLENGE),
         },
         MemberFacts {
             name: "hooks",
-            carriers: with_cred_headers(Vec::new(), &hooks_headers),
+            carriers: vec![DeclaredCarrier {
+                place: CarrierPlace::Header,
+                field: "x-signature".into(),
+                scheme: None,
+                proof: false,
+            }],
             challenge: None,
         },
         keys_member(
@@ -89,28 +85,22 @@ fn each_route_states_its_bound_members_carriers_and_challenge() {
             signed: true,
             ..route(4)
         },
-        // 5: a credential header no configured instance reads is not served: no facts.
-        PlaneRoute {
-            cred_header: Some("x-unread"),
-            ..route(5)
-        },
-        // 6: the header's readers, in opening order.
-        PlaneRoute {
-            cred_header: Some("x-signature"),
-            ..route(6)
-        },
+        // 5, 6: unbound routes take the data chain (1.6.0: a route states no credential header, so
+        // nothing but `routes.<id>.auth_instances` chooses another chain).
+        route(5),
+        route(6),
     ];
     let facts = route_auth_facts(
         "agents",
         &routes,
         &explicit,
         &configured,
-        &["oidc", "keys", "anonymous"],
+        &["example", "keys", "anonymous"],
         &members,
     )
     .expect("every chain member states its facts");
-    let oidc = format!(
-        "{{\"instance\":\"oidc\",\"carriers\":[{{\"place\":\"header\",\"field\":\"authorization\",\
+    let example = format!(
+        "{{\"instance\":\"example\",\"carriers\":[{{\"place\":\"header\",\"field\":\"authorization\",\
          \"scheme\":\"Bearer\"}},{{\"place\":\"header\",\"field\":\"dpop\",\"proof\":true}}],\
          \"challenge\":{}}}",
         json::to_string(CHALLENGE).expect("text")
@@ -122,7 +112,8 @@ fn each_route_states_its_bound_members_carriers_and_challenge() {
     let hooks =
         "{\"instance\":\"hooks\",\"carriers\":[{\"place\":\"header\",\"field\":\"x-signature\"}]}";
     // Compared as JSON values: the members of an object are unordered (RFC 8259 §4).
-    let expected = format!("{{\"1\":[{oidc},{keys},{anonymous}],\"2\":[{hooks}],\"6\":[{hooks}]}}");
+    let data = format!("[{example},{keys},{anonymous}]");
+    let expected = format!("{{\"1\":{data},\"2\":[{hooks}],\"5\":{data},\"6\":{data}}}");
     assert_eq!(
         facts,
         json::parse_value(expected.as_bytes()).expect("expected facts")
@@ -136,11 +127,11 @@ fn a_member_with_no_stated_facts_writes_nothing() {
         &[route(1)],
         &RouteAuthInstances::new(),
         &[],
-        &["oidc"],
+        &["example"],
         &[],
     );
     assert!(
-        refused.is_err_and(|why| why.contains("'oidc'")),
+        refused.is_err_and(|why| why.contains("'example'")),
         "a chain member whose facts core does not hold is never written as reading nothing"
     );
 }

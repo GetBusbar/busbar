@@ -12,13 +12,13 @@ use busbar_contract::caps::{Pass, Route};
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::services::Caller;
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, FB_ATTEMPT_USAGE, UNIT_TOKENS};
-use busbar_ports::plane::{PlanePort, PlaneSession, RouteInfo, UsageClass};
+use busbar_plugin_abi::plane::{FB_ATTEMPT_USAGE, UNIT_TOKENS};
+use busbar_ports::plane::{route_who, PlanePort, PlaneSession, RouteInfo, UsageClass};
 use busbar_ports::CallCx;
 
 use crate::auth::ChainVerdict;
 use crate::config::groups::GroupCfg;
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::current_credential::CurrentCredentialRefusal;
 use crate::governance::selected_policy::{
     SelectedPolicy, SelectedPolicyRefusal, SelectedTargetConfig, SelectedTargetKind,
@@ -324,7 +324,7 @@ fn app_for(
     )).unwrap();
     let mut app = crate::inbound::native::tests::app();
     let next = Arc::get_mut(&mut app).unwrap();
-    next.cost = Arc::new(CostModel::resolve_parts(None, 0, &groups));
+    next.cost = Arc::new(CostBasis::resolve_parts(None, 0, &groups));
     next.governance = Some(gov.clone());
     next.port_seats = Arc::from([seat]);
     let pending = SelectedPolicy::compile(&groups, next.cost.clone(), &[target], previous).unwrap();
@@ -442,7 +442,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
                     route: 1,
                     methods: 2,
                     flags: 0,
-                    auth: AUTH_PRINCIPAL,
+                    auth: route_who::PRINCIPAL,
                     pattern: "/x".into(),
                     cred_header: None,
                     resource_kinds: Default::default(),
@@ -529,7 +529,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
     };
     let mut request = req();
     request.request_id = context.unit();
-    request.auth = AUTH_PRINCIPAL;
+    request.auth = busbar_ports::plane::route_who::PRINCIPAL;
     let kernel = crate::teller::Kernel::new();
     let route = Pass::mint(kernel.seal());
     let make = |_: &Wants, _: Option<&RequestMemberSetReceipt>| NoSend;
@@ -555,7 +555,7 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
     rt.block_on(handle.swap(tightened.clone()));
     let prepared = match admission.reserve(prepared) {
         Err(SelectedRateRejected::Rate(rejected)) => {
-            assert_eq!(rejected.reason.kind, RateRefusalKind::Rpm);
+            assert_eq!(rejected.reason.kind, RateRefusalKind::Requests);
             rejected.prepared
         }
         _ => panic!("current threshold must refuse the original preparation"),
@@ -657,6 +657,14 @@ fn catalog_plan() -> crate::plane_driver::provider_catalog::CatalogPlan {
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".into()],
             group_paths: vec!["/*".into()],
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            want_keys: vec!["context_max".into()],
+            settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
         }],
     )
     .unwrap();
@@ -827,7 +835,7 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
                     route: 1,
                     methods: 2,
                     flags: 0,
-                    auth: AUTH_PRINCIPAL,
+                    auth: route_who::PRINCIPAL,
                     pattern: "/x".into(),
                     cred_header: None,
                     resource_kinds: Default::default(),
@@ -926,7 +934,7 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
     };
     let mut request = req();
     request.request_id = context.unit();
-    request.auth = AUTH_PRINCIPAL;
+    request.auth = busbar_ports::plane::route_who::PRINCIPAL;
     let kernel = crate::teller::Kernel::new();
     let route = Pass::mint(kernel.seal());
     let make = {
@@ -966,3 +974,8 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
         );
     }
 }
+
+/// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
+/// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
+/// `prompt_caching`; a pool member owns `reasoning`.
+const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;

@@ -39,6 +39,14 @@ fn configured_resource(resource: Option<&str>) -> (RootCfg, CatalogPlan) {
         schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
         member_paths: vec!["/models/*".to_owned()],
         group_paths: Vec::new(),
+        words: busbar_contract::member_set::MemberSetWords {
+            set: "pool",
+            sets: "pools",
+            member: "model",
+            members: "models",
+        },
+        want_keys: vec!["context_max".into()],
+        settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
     }];
     let mut result = config::resolve_with_provider_planes(&deploy, &defs, &planes).unwrap();
     let plan = result.catalogs.remove("chat").unwrap();
@@ -64,7 +72,6 @@ fn staged_member_policy_keeps_the_resolved_catalog_values() {
     for (key, row) in &staged.rows {
         let target = plan.target(&key.0, &key.1).unwrap();
         assert_eq!(row.attempt_timeout_ms, target.attempt_timeout_ms);
-        assert_eq!(row.context_max, target.context_max);
         assert_eq!(row.credential_mode, target.credential_mode);
     }
     let fast = plan.select("fast").unwrap();
@@ -73,8 +80,10 @@ fn staged_member_policy_keeps_the_resolved_catalog_values() {
         staged.rows[&(fast.into(), "chat\u{1f}m".into())].attempt_timeout_ms,
         Some(37)
     );
+    // The window the member carries under its plane's want key is the resolved target's (and the
+    // walked member's capacity), not a staged row's.
     assert_eq!(
-        staged.rows[&(fast.into(), "chat\u{1f}m".into())].context_max,
+        plan.target(fast, "chat\u{1f}m").unwrap().context_max,
         Some(4096)
     );
     assert_eq!(
@@ -305,3 +314,8 @@ fn catalog_allocations_cannot_reuse_an_actual_registration_destination_or_need()
         matches!(prepare(&cfg,&plan,&allocations,&registrations,&definitions,&ProviderBindings::default(),&BTreeMap::new()), Err(error) if error.contains("upstream name collision"))
     );
 }
+
+/// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
+/// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
+/// `prompt_caching`; a pool member owns `reasoning`.
+const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;

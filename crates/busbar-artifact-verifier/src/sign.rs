@@ -1435,7 +1435,7 @@ fn validate_native_manifest(
 /// describe states none). Name, version, kind and kind ABI are the stamp's; what the native ABI
 /// does not state (sections, claims, needs, families, secret references, extensions, answers) is
 /// rendered empty, never guessed, and `max_inflight` is zero (the host bounds in-flight calls).
-/// The pack tool signs it; validation and admission rebuild it and compare byte for byte.
+/// The pack command signs it; validation and admission rebuild it and compare byte for byte.
 ///
 /// # Errors
 /// A field does not fit the rendering.
@@ -1588,23 +1588,23 @@ pub fn validate_abi(
 /// switch, no config key, and no field a plugin states (a stamp's or manifest's own crypto claim
 /// is never read).
 fn backend_admits_external() -> bool {
-    crypto::EXTERNAL_PLUGINS && !fips_backend_linked()
+    crypto::EXTERNAL_PLUGINS && !fips_backend_selected()
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn fips_backend_linked() -> bool {
+fn fips_backend_selected() -> bool {
     FIPS_BACKEND_GUARDS.with(|active| active.get() != 0)
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
-const fn fips_backend_linked() -> bool {
+const fn fips_backend_selected() -> bool {
     false
 }
 
 /// The linked crypto backend's name (`busbar_crypto::BACKEND`), the one a release attests its
 /// gates for. Under the `FipsBackend` test seam it is the FIPS backend's name, `fips`.
 fn linked_backend() -> &'static str {
-    if fips_backend_linked() {
+    if fips_backend_selected() {
         "fips"
     } else {
         crypto::BACKEND

@@ -28,12 +28,12 @@ use busbar_contract::route::{METHOD_POST, PATH_EXACT};
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::host_side::caller::Caller as AbiCaller;
 use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
-use busbar_plugin_abi::plane::AUTH_PRINCIPAL;
 use busbar_plugin_abi::records::{tag, Records, Reply, U64Rec, Writer};
 use busbar_ports::auth::{
     decode_verify_ok, AuthIn, AuthPort, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut,
     UpstreamIn, Verify, VerifyAnswer, VerifyOk,
 };
+use busbar_ports::plane::route_who;
 use busbar_ports::PortError;
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicUsize;
@@ -330,7 +330,7 @@ fn fixture_editing(
             },
         )]),
     );
-    app.cost = Arc::new(crate::cost::CostModel::resolve_parts(
+    app.cost = Arc::new(crate::cost::CostBasis::resolve_parts(
         None,
         1,
         &BTreeMap::from([(
@@ -365,10 +365,9 @@ fn fixture_editing(
         route: 3,
         methods: METHOD_POST,
         flags: 0,
-        auth: AUTH_PRINCIPAL,
-        effective: AUTH_PRINCIPAL,
+        auth: route_who::PRINCIPAL,
+        effective: route_who::PRINCIPAL,
         pattern: "/resource".into(),
-        cred_header: None,
         catalog: false,
         resource_kinds: if selects {
             vec![Box::<str>::from("pool")].into()
@@ -494,9 +493,10 @@ fn fixture_editing(
     // Assemble only candidate configuration here. Every request proof below uses the public
     // physical factory, real charged selection, concrete verifier, publication and replay.
     let admission = crate::auth::admission_table::admission_of(&record);
-    let withheld = withheld_carriers(&chain, None);
+    let withheld = withheld_carriers(&chain);
     let route = Arc::new(NativeDataRoute {
         ticket: None,
+        root_term: None,
         withheld_names: crate::auth::native_chain::HeaderNames::of(
             withheld.iter().map(|carrier| &**carrier),
         ),
@@ -1106,6 +1106,8 @@ async fn native_data_final_physical_join_refuses_foreign_request() {
 
 #[tokio::test]
 async fn native_data_scans_later_duplicate_bound_carrier_before_verification() {
+    // The DPoP scheme and a key-bound bearer are the issuer owner's to name: link the test owner.
+    crate::issuer::issuer_seam_tests::owner();
     for token in [
         "DPoP opaque",
         "Bearer eyJhbGciOiJub25lIn0.eyJjbmYiOnsiamt0IjoieCJ9fQ.x",
@@ -1130,7 +1132,7 @@ async fn native_data_scans_later_duplicate_bound_carrier_before_verification() {
 }
 
 /// RFC 9449 s4.3 (9): a DPoP proof names the URL the request was received at. On an
-/// audience-bound plane (MCP's `canonical_uri`, RFC 8707) the audience is the resource's name, and
+/// audience-bound plane (a plane's `canonical_uri`, RFC 8707) the audience is the resource's name, and
 /// its origin can differ from core's public URL, where the request actually arrives: the proof's
 /// origin is the public URL. With no public URL configured the plane's own canonical URI is the
 /// only URL the route can state.
@@ -1138,12 +1140,12 @@ async fn native_data_scans_later_duplicate_bound_carrier_before_verification() {
 async fn audience_bound_route_names_the_public_url_in_its_dpop_proof() {
     let mut f = fixture(true);
     let route = Arc::get_mut(&mut f.route).unwrap();
-    route.audience = Some(Arc::from("https://mcp.example.com/mcp"));
+    route.audience = Some(Arc::from("https://api.example.com/plane-a"));
     route.public_url = Some(Arc::from("https://gw.example.com"));
     assert_eq!(f.route.proof_url(), Some("https://gw.example.com"));
     let route = Arc::get_mut(&mut f.route).unwrap();
     route.public_url = None;
-    assert_eq!(f.route.proof_url(), Some("https://mcp.example.com/mcp"));
+    assert_eq!(f.route.proof_url(), Some("https://api.example.com/plane-a"));
 }
 
 #[tokio::test]
@@ -1276,7 +1278,7 @@ fn begin_task<'a>(
                 &busbar_ports::plane::PlaneIn {
                     route: data.route(),
                     flags: 0,
-                    auth: AUTH_PRINCIPAL,
+                    auth: route_who::PRINCIPAL,
                     method: request.method,
                     path: request.path,
                     query: request.query,
@@ -1402,7 +1404,7 @@ async fn native_data_task_refuses_substituted_physical_request_id() {
                 &busbar_ports::plane::PlaneIn {
                     route: pending.route(),
                     flags: 0,
-                    auth: AUTH_PRINCIPAL,
+                    auth: route_who::PRINCIPAL,
                     method: request.method,
                     path: request.path,
                     query: request.query,
@@ -1555,6 +1557,7 @@ async fn native_data_reset_after_money_rolls_back_exact_open_without_starting() 
 fn limit(metric: crate::config::groups::LimitMetric) -> crate::config::groups::LimitCfg {
     crate::config::groups::LimitCfg {
         selected: None,
+        of: None,
         metric,
         amount: 0,
         per: Some(crate::config::groups::LimitWindow::Month),
@@ -1577,7 +1580,7 @@ struct NoSelection {
     pending: Arc<NativeDataPending>,
 }
 
-/// One authenticated request on an llm-shaped route (no resource kinds) under the key's group
+/// One authenticated request on a route with no resource kinds, under the key's group
 /// `limits`, through verification, its unit, the plane's `request` and core's money admission.
 async fn no_selection_request(
     limits: Vec<crate::config::groups::LimitCfg>,
@@ -1926,7 +1929,7 @@ fn the_keys_member_reads_the_configured_carriers_and_withholds_them() {
     assert!(configured.reads_header("x-api-key"));
     assert!(configured.reads_header("X-Api-Key"));
     assert!(!configured.reads_header("x-goog-api-key"));
-    let withheld = super::withheld_carriers(&configured, None);
+    let withheld = super::withheld_carriers(&configured);
     assert!(withheld.iter().any(|name| &**name == "x-api-key"));
 
     let port = Arc::new(Port {
@@ -2029,6 +2032,8 @@ enum Write {
     Delete(u32),
     /// A COMMIT of one REC_PUT carrying these flags.
     Commit(u32),
+    /// One RENDEZVOUS per flag word, in order, each with an SDP description.
+    Rendezvous(&'static [u32]),
 }
 
 /// The fixture plane, answering its request with one record write.
@@ -2073,6 +2078,15 @@ impl crate::plane_driver::port_session::Calls for WritingCalls {
                     check: 1,
                     ops: Records::new(ops.as_bytes()),
                 });
+            }
+            Write::Rendezvous(each) => {
+                for &flags in each {
+                    sink(PlaneOut::Rendezvous {
+                        exchange: 1,
+                        flags,
+                        description: "v=0\r\n",
+                    });
+                }
             }
         }
         sink(PlaneOut::Respond { status: 200 });
@@ -2131,90 +2145,194 @@ impl crate::plane_driver::port_session::Calls for WritingCalls {
     }
 }
 
+/// What a DATA unit's session does with one plane answer: begins it, or ends it as one it does not
+/// drive, or as a caller chain append for a caller with no verified subject.
+#[derive(Debug, PartialEq)]
+enum DataOutcome {
+    Taken,
+    NotDriven,
+    Unverified,
+}
+
 /// A DATA request's record writes are the verified caller's by the kernel's rule: a STORE or DELETE
 /// outside the caller's scope (no `LK_CALLER`, or the instance-wide chain), and a COMMIT of a record
 /// that is not the caller's (no `REC_CALLER`), end the session before anything is admitted; the
-/// caller-scoped forms are taken (and held by the pending screen until admission).
+/// caller-scoped forms are taken (and held by the pending screen until admission). An append to the
+/// caller's own chain (exactly `LK_CALLER | LK_CHAIN`, a message plane's task event chain) is taken;
+/// the instance-wide chain, a caller chain STORE with any further flag, and a chain DELETE are not.
+/// The caller chain append is taken only for a verified subject: the anonymous caller (the open
+/// chain's principal, whose scope is a session handle) is refused with `UnverifiedCallerChain`.
 #[tokio::test]
 async fn native_data_record_writes_must_be_caller_scoped() {
-    use busbar_plugin_abi::plane::{LK_CALLER, LK_CHAIN};
+    use busbar_plugin_abi::plane::{LK_CALLER, LK_CHAIN, LK_PREFIX, LK_RETAIN};
     use busbar_plugin_abi::records::commit::REC_CALLER;
-    for (write, taken) in [
-        (Write::Store(0), false),
-        (Write::Store(LK_CHAIN), false),
-        (Write::Store(LK_CALLER | LK_CHAIN), false),
-        (Write::Delete(0), false),
-        (Write::Commit(0), false),
-        (Write::Store(LK_CALLER), true),
-        (Write::Delete(LK_CALLER), true),
-        (Write::Commit(REC_CALLER), true),
+    const VERIFIED: bool = false;
+    const ANONYMOUS: bool = true;
+    for (write, anonymous, outcome) in [
+        (Write::Store(0), VERIFIED, DataOutcome::NotDriven),
+        (Write::Store(LK_CHAIN), VERIFIED, DataOutcome::NotDriven),
+        (
+            Write::Store(LK_CHAIN | LK_RETAIN),
+            VERIFIED,
+            DataOutcome::NotDriven,
+        ),
+        (
+            Write::Store(LK_CALLER | LK_CHAIN | LK_RETAIN),
+            VERIFIED,
+            DataOutcome::NotDriven,
+        ),
+        (
+            Write::Store(LK_CALLER | LK_CHAIN | LK_PREFIX),
+            VERIFIED,
+            DataOutcome::NotDriven,
+        ),
+        (Write::Delete(LK_CHAIN), VERIFIED, DataOutcome::NotDriven),
+        (
+            Write::Delete(LK_CALLER | LK_CHAIN),
+            VERIFIED,
+            DataOutcome::NotDriven,
+        ),
+        (
+            Write::Store(LK_CALLER | LK_CHAIN),
+            VERIFIED,
+            DataOutcome::Taken,
+        ),
+        (
+            Write::Store(LK_CALLER | LK_CHAIN),
+            ANONYMOUS,
+            DataOutcome::Unverified,
+        ),
+        (
+            Write::Delete(LK_CALLER | LK_CHAIN),
+            ANONYMOUS,
+            DataOutcome::NotDriven,
+        ),
+        (Write::Store(LK_CHAIN), ANONYMOUS, DataOutcome::NotDriven),
+        (Write::Delete(0), VERIFIED, DataOutcome::NotDriven),
+        (Write::Commit(0), VERIFIED, DataOutcome::NotDriven),
+        (Write::Store(LK_CALLER), VERIFIED, DataOutcome::Taken),
+        (Write::Delete(LK_CALLER), VERIFIED, DataOutcome::Taken),
+        (Write::Commit(REC_CALLER), VERIFIED, DataOutcome::Taken),
     ] {
-        // One fixture per request: a replayed request would be refused before the plane is asked.
-        let f = fixture_with(true, false, Vec::new());
-        let (request, wire, cx, _owner) = arrival(&f, 1);
-        let authorized = f
-            .route
-            .prepare_test(request, wire, cx)
-            .await
-            .unwrap()
-            .complete()
-            .await
-            .unwrap();
-        let mut allocation = NativeDataAllocation::register(authorized).unwrap();
-        let audit = audit_custody(&mut allocation);
-        let pending = Arc::new(allocation.into_pending(|_| panic!("no money is asked here")));
-        let calls = WritingCalls(PlaneCalls(AtomicUsize::new(0), false), write);
-        let effects = DataEffects(&pending);
-        let withheld = pending.withheld();
-        let begun = pending
-            .snapshot()
-            .with_auth_input(|request| {
-                let lent: Vec<_> = request
-                    .headers
-                    .iter()
-                    .filter(|field| {
-                        !withheld
-                            .iter()
-                            .any(|carrier| carrier.eq_ignore_ascii_case(field.name.get()))
-                    })
-                    .copied()
-                    .collect();
-                crate::plane_driver::port_session::Task::begin(
-                    &calls,
-                    &busbar_ports::plane::PlaneIn {
-                        route: pending.route(),
-                        flags: 0,
-                        auth: AUTH_PRINCIPAL,
-                        method: request.method,
-                        path: request.path,
-                        query: request.query,
-                        headers: &lent,
-                        identity: pending.identity().identity_records(),
-                        request_id: pending.binding().invocation().request_id().get(),
-                        carrier: 0,
-                        work: "",
-                        ticket_record: &[],
-                    },
-                    request.body,
-                    &effects,
-                )
-                .map(|_| ())
-            })
-            .unwrap();
-        if taken {
-            assert!(begun.is_ok(), "{write:?}: {begun:?}");
-        } else {
-            assert!(
-                matches!(begun, Err(SessionError::NotDriven)),
-                "{write:?} is refused on a DATA unit: {begun:?}"
-            );
-        }
-        assert!(pending.execution().is_none(), "{write:?}: nothing ran");
-        drop(audit);
+        written_on_a_data_unit(write, anonymous, outcome).await;
     }
 }
 
-/// What a plane's forwarded request answer opens beside exchange 0: a further exchange (UP_NEW), and
+/// A DATA request's RENDEZVOUS (the realtime call's SDP door): the caller's one offer (RV_ACCEPT) is
+/// taken and held by the pending screen until admission; an RV_REMOTE with no accept before it, a
+/// second accept, and any other flag word end the session before anything is admitted.
+#[tokio::test]
+async fn native_data_rendezvous_is_one_accepted_offer() {
+    use busbar_plugin_abi::plane::{RV_ACCEPT, RV_REMOTE};
+    const VERIFIED: bool = false;
+    for (write, anonymous, outcome) in [
+        (
+            Write::Rendezvous(&[RV_ACCEPT]),
+            VERIFIED,
+            DataOutcome::Taken,
+        ),
+        (
+            Write::Rendezvous(&[RV_ACCEPT, RV_REMOTE]),
+            VERIFIED,
+            DataOutcome::Taken,
+        ),
+        (
+            Write::Rendezvous(&[RV_REMOTE]),
+            VERIFIED,
+            DataOutcome::NotDriven,
+        ),
+        (
+            Write::Rendezvous(&[RV_ACCEPT, RV_ACCEPT]),
+            VERIFIED,
+            DataOutcome::NotDriven,
+        ),
+        (Write::Rendezvous(&[0]), VERIFIED, DataOutcome::NotDriven),
+        (
+            Write::Rendezvous(&[RV_ACCEPT | RV_REMOTE]),
+            VERIFIED,
+            DataOutcome::NotDriven,
+        ),
+    ] {
+        written_on_a_data_unit(write, anonymous, outcome).await;
+    }
+}
+
+/// One DATA request whose plane answers with `write`, admitted as the anonymous caller when
+/// `anonymous`: the session ends as `outcome` names; either way nothing runs.
+async fn written_on_a_data_unit(write: Write, anonymous: bool, outcome: DataOutcome) {
+    // One fixture per request: a replayed request would be refused before the plane is asked.
+    // `anonymous`: the open chain (`auth.chain: []`) admits the request as the anonymous principal.
+    let f = fixture_of(true, false, Vec::new(), anonymous);
+    let (request, wire, cx, _owner) = arrival(&f, 1);
+    let authorized = f
+        .route
+        .prepare_test(request, wire, cx)
+        .await
+        .unwrap()
+        .complete()
+        .await
+        .unwrap();
+    let mut allocation = NativeDataAllocation::register(authorized).unwrap();
+    let audit = audit_custody(&mut allocation);
+    let pending = Arc::new(allocation.into_pending(|_| panic!("no money is asked here")));
+    let calls = WritingCalls(PlaneCalls(AtomicUsize::new(0), false), write);
+    let effects = DataEffects(&pending);
+    let withheld = pending.withheld();
+    let begun = pending
+        .snapshot()
+        .with_auth_input(|request| {
+            let lent: Vec<_> = request
+                .headers
+                .iter()
+                .filter(|field| {
+                    !withheld
+                        .iter()
+                        .any(|carrier| carrier.eq_ignore_ascii_case(field.name.get()))
+                })
+                .copied()
+                .collect();
+            crate::plane_driver::port_session::Task::begin(
+                &calls,
+                &busbar_ports::plane::PlaneIn {
+                    route: pending.route(),
+                    flags: 0,
+                    auth: route_who::PRINCIPAL,
+                    method: request.method,
+                    path: request.path,
+                    query: request.query,
+                    headers: &lent,
+                    identity: pending.identity().identity_records(),
+                    request_id: pending.binding().invocation().request_id().get(),
+                    carrier: 0,
+                    work: "",
+                    ticket_record: &[],
+                },
+                request.body,
+                &effects,
+            )
+            .map(|_| ())
+        })
+        .unwrap();
+    assert_eq!(
+        pending.identity().subject() == crate::auth::native_chain::ANONYMOUS,
+        anonymous,
+        "{write:?}: the fixture admits the caller it names"
+    );
+    let got = match &begun {
+        Ok(_) => DataOutcome::Taken,
+        Err(SessionError::NotDriven) => DataOutcome::NotDriven,
+        Err(SessionError::UnverifiedCallerChain) => DataOutcome::Unverified,
+        Err(other) => panic!("{write:?} (anonymous: {anonymous}): {other:?}"),
+    };
+    assert_eq!(
+        got, outcome,
+        "{write:?} (anonymous: {anonymous}) on a DATA unit: {begun:?}"
+    );
+    assert!(pending.execution().is_none(), "{write:?}: nothing ran");
+    drop(audit);
+}
+
+/// What a forwarded plane's piece answer opens beside exchange 0: a further exchange (UP_NEW), and
 /// the messages a DATA unit does not drive, on it or on exchange 0.
 #[derive(Clone, Copy, Debug)]
 enum Opening {
@@ -2241,9 +2359,23 @@ impl crate::plane_driver::port_session::Calls for OpeningCalls {
         body: &[u8],
         sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
     ) -> Result<(), PortError> {
-        use busbar_ports::plane::PlaneOut;
         self.0.request(request, body, sink)?;
-        sink(PlaneOut::Forward { stream: false });
+        sink(busbar_ports::plane::PlaneOut::Forward { stream: false });
+        Ok(())
+    }
+    fn piece(
+        &self,
+        session: &mut (),
+        exchange: u32,
+        flags: u32,
+        from: u32,
+        bytes: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        // Upstream items come in piece answers only (`port_session::upstream_placed`): the
+        // plane opens its further exchange as it goes on from a piece.
+        use busbar_ports::plane::PlaneOut;
+        self.0.piece(session, exchange, flags, from, bytes, sink)?;
         let new = PlaneOut::UpNew {
             exchange: 1,
             carrier: 0,
@@ -2278,17 +2410,6 @@ impl crate::plane_driver::port_session::Calls for OpeningCalls {
             Opening::MessageOnExchangeZero => sink(message),
         }
         Ok(())
-    }
-    fn piece(
-        &self,
-        session: &mut (),
-        exchange: u32,
-        flags: u32,
-        from: u32,
-        bytes: &[u8],
-        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
-    ) -> Result<(), PortError> {
-        self.0.piece(session, exchange, flags, from, bytes, sink)
     }
     fn rewrite(
         &self,
@@ -2378,7 +2499,7 @@ async fn native_data_further_exchange_is_driven_and_its_messages_stay_refused() 
                     &busbar_ports::plane::PlaneIn {
                         route: pending.route(),
                         flags: 0,
-                        auth: AUTH_PRINCIPAL,
+                        auth: route_who::PRINCIPAL,
                         method: request.method,
                         path: request.path,
                         query: request.query,
@@ -2392,9 +2513,12 @@ async fn native_data_further_exchange_is_driven_and_its_messages_stay_refused() 
                     request.body,
                     &effects,
                 )
-                .map(|(_, first)| {
-                    first
-                        .exchanges
+                .and_then(|(mut task, _)| {
+                    // The plane goes on from a piece: its answer opens the further exchange.
+                    task.piece(busbar_plugin_abi::plane::FROM_CLIENT, 0, 0, b"", &effects)
+                })
+                .map(|next| {
+                    next.exchanges
                         .iter()
                         .map(|exchange| exchange.id)
                         .collect::<Vec<_>>()
@@ -2557,7 +2681,7 @@ async fn native_data_request_verifies_its_destination_before_admission() {
                 &busbar_ports::plane::PlaneIn {
                     route: pending.route(),
                     flags: 0,
-                    auth: AUTH_PRINCIPAL,
+                    auth: route_who::PRINCIPAL,
                     method: request.method,
                     path: request.path,
                     query: request.query,
@@ -2618,10 +2742,10 @@ fn an_instance_challenge_is_written_for_its_route() {
         super::instance_challenge(
             TEXT,
             Some("https://gw.example.com/"),
-            Some("https://gw.example.com/mcp")
+            Some("https://gw.example.com/plane-a")
         )
         .as_deref(),
-        Some("Bearer resource_metadata=\"https://gw.example.com/.well-known/oauth-protected-resource/mcp\"")
+        Some("Bearer resource_metadata=\"https://gw.example.com/.well-known/oauth-protected-resource/plane-a\"")
     );
     assert_eq!(
         super::instance_challenge(TEXT, Some("https://gw.example.com"), None).as_deref(),
@@ -2636,7 +2760,7 @@ fn an_instance_challenge_is_written_for_its_route() {
         super::instance_challenge(
             TEXT,
             Some("https://gw.example.com"),
-            Some("https://other.example.com/mcp")
+            Some("https://other.example.com/plane-a")
         ),
         None,
         "a seat outside core's base names no mount"

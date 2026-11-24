@@ -69,7 +69,7 @@ fn context_with_key(
 fn allocation(context: InvocationContext) -> RequestAllocation {
     RequestAllocation::new(
         context,
-        Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
+        Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
         100,
     )
     .unwrap()
@@ -81,7 +81,7 @@ fn allocation_is_take_once_and_local_is_explicit() {
     let pending = allocation(context.clone());
     assert!(RequestAllocation::new(
         context.clone(),
-        Arc::new(CostModel::resolve_parts(None, 0, &Default::default())),
+        Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
         100
     )
     .is_err());
@@ -194,6 +194,14 @@ fn catalog_routes_with(scope_kind: Option<Arc<str>>) -> RequestRoutes {
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".into()],
             group_paths: vec!["/*".into()],
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            want_keys: vec!["context_max".into()],
+            settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
         }],
     )
     .unwrap();
@@ -417,7 +425,7 @@ fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
         fn post(&self, _: &UnitCtx, _: Ended) {}
     }
     let group: GroupCfg = busbar_contract::yaml::from_str("limits:\n - {requests: 5, per: total, pool: p}\n - {requests: 9, per: total, pool: q}\n - {budget: 100, per: total}\n").unwrap();
-    let cost = Arc::new(CostModel::resolve_parts(
+    let cost = Arc::new(CostBasis::resolve_parts(
         None,
         0,
         &[("g".into(), group)].into(),
@@ -561,6 +569,9 @@ fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
 #[path = "../money/selected_admission_tests.rs"]
 mod selected_money;
 
+#[path = "../money/selected_reserve_tests.rs"]
+mod selected_reserve;
+
 #[path = "../money/arrival_window_tests.rs"]
 mod arrival_window;
 
@@ -629,3 +640,8 @@ fn command_registration_retains_the_real_definition_without_a_url_walk() {
         .registration(&routes, None, "command")
         .is_err());
 }
+
+/// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
+/// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
+/// `prompt_caching`; a pool member owns `reasoning`.
+const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;

@@ -12,6 +12,77 @@ use crate::{CallCx, FactRef, PortError};
 
 pub type PlaneSession = crate::KindSession<busbar_plugin_abi::host_side::boundary::kind::Plane>;
 
+/// Core's own admission bits of a route (1.6.0): core-internal, never read from plugin bytes. The loader
+/// derives them from the route's caller class ([`route_who_of`]); a plugin's RouteRec.auth is 0 (a nonzero
+/// value is refused at load). The numbers are the retired plane AUTH_* numbers, so every consumer that
+/// held a mask keeps its meaning.
+pub mod route_who {
+    /// A verified principal (an auth instance of the route's chain verified the credential).
+    pub const PRINCIPAL: u32 = 1;
+    /// Verified when a credential is presented (a failing one is refused), else the anonymous principal.
+    pub const OPTIONAL: u32 = 2;
+    /// No credential is read; a presented one is ignored.
+    pub const PUBLIC: u32 = 4;
+    /// A credential core issued for the route's resource.
+    pub const TICKET: u32 = 8;
+    /// A signed sender, verified by the route's bound auth instances (`<term>.routes.<id>.auth_instances`)
+    /// over the bounded body, unbilled.
+    pub const SIGNED_INGRESS: u32 = 16;
+    /// An operator principal (admin routes).
+    pub const OPERATOR: u32 = 32;
+}
+
+/// Core's own carrier numbers (1.6.0) where core names a far-end transport itself (far-end selection,
+/// the held-request channel, framers). A plugin states CARRIER_DEFAULT (+ a T_PROTOCOL word) and the
+/// loader refuses these numbers from it in UP_CARRIER, UP_NEW and CHANNEL.
+pub mod core_carrier {
+    /// Request/reply over HTTP; the held-request channel.
+    pub const HTTP: u32 = 1;
+    /// Framed messages over HTTP/2.
+    pub const GRPC: u32 = 2;
+    /// Duplex messages over an upgraded stream.
+    pub const WEBSOCKET: u32 = 3;
+}
+
+/// The core admission bits ([`route_who`]) of one route, from its caller class (CALLER_*), its
+/// RouteRec.flags and its D_ROUTE_ADMISSION words `(scope, money, callers)`: the one derivation (the
+/// loader fills `RouteInfo.auth` with it; the kernel's `Who::of_route` reads the same rule).
+/// HOLDER: PRINCIPAL, or OPERATOR on a ROUTE_ADMIN route. ANYONE: OPTIONAL. PUBLIC: PUBLIC. SIGNED: on a
+/// data route that judges no scope, moves no money and keeps no per-caller state, SIGNED_INGRESS (the
+/// signed-sender path); elsewhere PRINCIPAL (the billed principal its bound auth instances yield).
+/// Issued-credential admission on a HOLDER route is a step of the HOLDER chain, not a bit here.
+/// `None`: not a caller class.
+pub const fn route_who_of(
+    class: u32,
+    flags: u32,
+    admission: Option<(u32, u32, u32)>,
+) -> Option<u32> {
+    use busbar_plugin_abi::plane::{
+        CALLERS_SHARED, CALLER_ANYONE, CALLER_HOLDER, CALLER_PUBLIC, CALLER_SIGNED, MONEY_NONE,
+        ROUTE_ADMIN, SCOPE_NONE,
+    };
+    Some(match class {
+        CALLER_HOLDER if flags & ROUTE_ADMIN != 0 => route_who::OPERATOR,
+        CALLER_HOLDER => route_who::PRINCIPAL,
+        CALLER_ANYONE => route_who::OPTIONAL,
+        CALLER_PUBLIC => route_who::PUBLIC,
+        CALLER_SIGNED => {
+            let judges_nothing = match admission {
+                Some((scope, money, callers)) => {
+                    scope == SCOPE_NONE && money == MONEY_NONE && callers == CALLERS_SHARED
+                }
+                None => false,
+            };
+            if flags == 0 && judges_nothing {
+                route_who::SIGNED_INGRESS
+            } else {
+                route_who::PRINCIPAL
+            }
+        }
+        _ => return None,
+    })
+}
+
 /// Borrowed output, decoded from the call's OutBuf; valid until the sink returns.
 pub enum PlaneOut<'o> {
     Respond {
@@ -170,16 +241,6 @@ pub enum PlaneOut<'o> {
         flags: u32,
         description: &'o str,
     },
-    /// MINT (§12.11 `TicketMint`): `flags` = MINT_ONCE?, `prefix` = MT_PREFIX, `record` = MT_RECORD.
-    Mint {
-        check: u32,
-        flags: u32,
-        ttl_s: u64,
-        scope: Option<&'o str>,
-        audience: Option<&'o str>,
-        prefix: Option<&'o str>,
-        record: Option<&'o [u8]>,
-    },
     /// 1.6 growth, I_ISSUE_FOR_RESOURCE (BA-E8): core issues, seals and stores a credential for the verified
     /// caller, good only for `resource` (IR_RESOURCE `<kind>:<value>`); `flags` = ISSUE_ONCE?, `ttl_s` is clamped
     /// by core, `record` = IR_RECORD (≤ MAX_ISSUED_RECORD). Answered by I_ISSUED in `piece(FROM_CORE, 0,
@@ -196,17 +257,17 @@ pub enum PlaneOut<'o> {
         flags: u32,
         payload: &'o [u8],
     },
+    /// A credential operation under the original caller's authority.
+    Credential {
+        check: u32,
+        flags: u32,
+        argument: &'o [u8],
+    },
     /// POOL_HEALTH: the live health of `pool` (1..=128 bytes of UTF-8), a pool of this instance's own block, for
     /// the plane's admin views. Answered by POOL_HEALTH_ANS in `piece(FROM_CORE, 0, P_POOL)`.
     PoolHealth {
         check: u32,
         pool: &'o str,
-    },
-    Connect {
-        check: u32,
-        op: u32,
-        upstream: &'o str,
-        return_to: Option<&'o str>,
     },
     /// Raw nested records (H_METHOD, PUSH_URL, PAIR*, BODY); core's push queue copies and owns them.
     Push {
@@ -250,7 +311,7 @@ pub enum PlaneOut<'o> {
         payload: &'o [u8],
         signatures: &'o [u8],
     },
-    /// head = H_METHOD/H_PATH/PAIR* for CARRIER_HTTP channels, empty otherwise.
+    /// head = H_METHOD/H_PATH/PAIR* for a held-request channel (carrier = `core_carrier::HTTP`), empty otherwise.
     Channel {
         exchange: u32,
         carrier: u32,
@@ -332,7 +393,8 @@ pub struct TrustItem<'a> {
     pub sighted: Option<[u8; 32]>,
 }
 
-/// Round 23: `cred_header` = the route's D_ROUTE_CRED_HEADER, lowercase (§8.6, §12.11 "Route credential header").
+/// One declared route. `auth` = the core-internal admission bits ([`route_who`]) the loader derived from
+/// the route's caller class ([`route_who_of`]); a plugin's RouteRec.auth is always 0.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RouteInfo {
     pub route: u32,
@@ -340,6 +402,8 @@ pub struct RouteInfo {
     pub flags: u32,
     pub auth: u32,
     pub pattern: Box<str>,
+    /// 1.6.0: always `None` (the plane route credential header is retired; a route's carriers come from
+    /// its bound auth instances' D_CARRIER). Kept only until its last reader is gone.
     pub cred_header: Option<Box<str>>,
     /// Complete declared generic scope kinds; empty means this route does not opt in. A shared
     /// list: the mount table shares it with the route and copies no kind.
@@ -436,7 +500,8 @@ pub trait PlanePort: Send + Sync + 'static {
         let _ = route;
         false
     }
-    /// The `WWW-Authenticate` text `route` states for its refusal (D_ROUTE_CHALLENGE), if any.
+    /// 1.6.0: always `None` (the plane route challenge is retired; the 401 challenge comes from the
+    /// bound auth instance's D_CHALLENGE). Kept only until its last reader is gone.
     fn route_challenge(&self, route: u32) -> Option<&str> {
         let _ = route;
         None
@@ -484,6 +549,10 @@ pub trait PlanePort: Send + Sync + 'static {
     }
 
     fn dialects(&self) -> &[Box<str>];
+    /// The opened image's JSON schema for its keys in a provider entry (D_PROVIDER_SCHEMA).
+    fn provider_schema(&self) -> Option<&str> {
+        None
+    }
     fn usage_classes(&self) -> &[UsageClass];
     /// Frozen D_ATTEMPT_CLASS subset. An opted-in image cannot use the legacy empty default.
     fn attempt_classes(&self) -> &[Box<str>] {

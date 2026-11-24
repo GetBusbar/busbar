@@ -511,7 +511,7 @@ fn test_unauthorized_body_carries_no_busbar_vocabulary() {
 #[test]
 fn an_all_pass_admin_continuation_retains_the_401_refusal() {
     let verdict = complete_chain(chain_position_verdict(
-        &"slow-oidc".into(),
+        &"slow-example".into(),
         AuthVerdict::Pass,
     ));
     let door = admin_door_from_bindings(
@@ -1372,7 +1372,10 @@ async fn an_admin_identity_refused_for_scope_leaves_its_replay_key_unclaimed() {
 fn declared_carrier_order_selects_only_its_own_header_lines() {
     let carriers = ["x-other-key", "authorization"].map(HeaderName::from_static);
     let mut headers = HeaderMap::new();
-    headers.insert("x-api-key", HeaderValue::from_static("from-x-api-key"));
+    headers.insert(
+        "x-api-key",
+        HeaderValue::from_static("from-undeclared-carrier"),
+    );
     assert_eq!(carried_credential(&carriers, &headers), None);
     headers.insert(
         "authorization",

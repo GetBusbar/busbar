@@ -128,6 +128,8 @@ pub mod kinds;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod media;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
+pub mod member_set;
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod mono_instant;
 
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.

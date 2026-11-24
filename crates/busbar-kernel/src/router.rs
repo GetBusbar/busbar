@@ -62,6 +62,11 @@ pub fn configure_server_timing(enabled: bool) {
     let _ = SERVER_TIMING_ENABLED.set(enabled);
 }
 
+/// Whether `Server-Timing` is on for this process ([`configure_server_timing`]; unset = off).
+pub(crate) fn server_timing_on() -> bool {
+    SERVER_TIMING_ENABLED.get().copied().unwrap_or(false)
+}
+
 /// One request's `Server-Timing: busbar;dur=<ms>` measurement: Busbar's OWN added latency, the
 /// request's wall-clock MINUS the upstream round trip the forward path recorded while it ran
 /// [`ServerTiming::measure`] (`PlaneUnits::attempts`). A request that dispatched no upstream call
@@ -304,6 +309,19 @@ pub(crate) async fn private_not_found(
         busbar_contract::protocol::ERR_TYPE_NOT_FOUND,
         "the requested resource was not found",
     )
+}
+
+/// The admin listener's last resort: a request no route, no nested surface's own fallback and no
+/// plane admin route answered. Under the API root it is the admin envelope's `not_found` (the root
+/// is the admin surface's line, judged by the operator chain); anywhere else the bare 404 it
+/// always was. A router fallback runs only after every mounted route and every nested fallback
+/// missed, so it shadows nothing mounted under `/api`.
+pub(crate) async fn admin_not_found(uri: axum::http::Uri) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    if under_api_root(uri.path()) {
+        return crate::admin::gate::err_json(&crate::admin::gate::ApiError::NotFound);
+    }
+    axum::http::StatusCode::NOT_FOUND.into_response()
 }
 
 pub(crate) const AXUM_BODY_LIMIT_413_MARKER: &[u8] = b"length limit exceeded";
@@ -671,7 +689,7 @@ fn apply_common_layers_for_mounts(
 /// is captured without the default hook printing the same panic a second time.
 ///
 /// WHAT IT COVERS: the handler future and every middleware inside it, from `call` until the
-/// response HEAD is produced. WHAT IT CANNOT COVER: a panic while polling a streaming response
+/// response HEAD is produced. WHAT IT CANNOT COVER: a panic while polling a streamed response
 /// BODY after the head was returned — that is hyper polling the body, outside any service future.
 ///
 /// ENFORCED: `apply_common_layers` is the only place a kernel router becomes servable (the one

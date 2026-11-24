@@ -20,9 +20,15 @@
 //! need plus as much again as this node has consumed on the lease: a busy node's claims grow
 //! with its own traffic (fewer store round trips), an idle node holds little. Once the fleet
 //! answers "exhausted" the lease stays exhausted for its window: admissions wait out the window.
+//!
+//! EVERY NAMED UNIT. A bucket's first named count cap is the ledger's count figure; each further
+//! named cap and each budget of a unit is one more entry of the ledger record ([`Extras`]), leased,
+//! granted, judged and returned by the same rule as the count figure, and refused under its
+//! unit's name. A budget of a unit is judged as the count cap it is (design c3: the hard mode of a
+//! count cap); a unit both capped and budgeted is one entry at the smaller of the two.
 
 use super::{budget_window, whole_count, BudgetCell, GovState};
-use crate::persistence::fleet_caps::{Ask, Caps, Claimed, Figures, FleetCapStore};
+use crate::persistence::fleet_caps::{Ask, Caps, Claimed, Figures, FleetCapStore, UnitFigures};
 use busbar_kernel_ledger::cost::{Money, MICROS_PER_CENT};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +39,11 @@ use std::sync::{Arc, Mutex};
 struct Lease {
     window: u64,
     caps: Caps,
+    /// The name of the unit whose count the lease's count figure holds ([`unit_of`]).
+    unit: &'static str,
+    /// The bucket's further named units and their caps ([`extras_of`]): [`Figures::units`] of
+    /// `base` and `granted` are in this order.
+    extras: Extras,
     /// The bucket cell's figures when the lease opened: consumption is measured from here.
     base: Figures,
     granted: Figures,
@@ -78,7 +89,7 @@ impl FleetCaps {
         bucket: &crate::cost::ChainBucket<'_>,
         cell: Option<&BudgetCell>,
         window: u64,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         fee: i64,
     ) -> Result<(), Short> {
         if !self.enabled() {
@@ -87,22 +98,24 @@ impl FleetCaps {
         let Some(caps) = caps_of(bucket) else {
             return Ok(());
         };
+        let unit = unit_of(bucket);
+        let extras = extras_of(bucket);
         let first = Short {
-            metric: first_metric(&caps),
+            metric: first_metric_with(&caps, unit, &extras),
             exhausted: false,
         };
-        let Some(current) = figures(&caps, cell, window, cost) else {
+        let Some(current) = figures_with(&caps, unit, &extras, cell, window, cost) else {
             return Err(first);
         };
         let leases = self.leases();
         let Some(lease) = leases
             .get(bucket.bucket_id)
-            .filter(|lease| lease.window == window && lease.caps == caps)
+            .filter(|lease| lease.serves(window, caps, unit, &extras))
         else {
             return Err(first);
         };
-        let need = demand(&caps, current.less(lease.base), fee);
-        match short_metric(&caps, need, lease.granted) {
+        let need = demand(&caps, &extras, &current.less(&lease.base), fee);
+        match short_metric(&caps, unit, &extras, &need, &lease.granted) {
             None => Ok(()),
             Some(metric) => Err(Short {
                 metric,
@@ -120,7 +133,7 @@ impl FleetCaps {
         bucket: &crate::cost::ChainBucket<'_>,
         cell: Option<&BudgetCell>,
         window: u64,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
     ) -> bool {
         if !self.enabled() || bucket.budget_cap.is_none() {
             return false;
@@ -128,17 +141,73 @@ impl FleetCaps {
         let Some(caps) = caps_of(bucket) else {
             return false;
         };
-        let Some(current) = figures(&caps, cell, window, cost) else {
+        let unit = unit_of(bucket);
+        let extras = extras_of(bucket);
+        let Some(current) = figures_with(&caps, unit, &extras, cell, window, cost) else {
             return true;
         };
         let leases = self.leases();
         let Some(lease) = leases
             .get(bucket.bucket_id)
-            .filter(|lease| lease.window == window && lease.caps == caps)
+            .filter(|lease| lease.serves(window, caps, unit, &extras))
         else {
             return false;
         };
-        lease.exhausted && current.less(lease.base).spend >= lease.granted.spend
+        lease.exhausted && current.spend.saturating_sub(lease.base.spend) >= lease.granted.spend
+    }
+
+    /// [`Self::budget_spent`] for the bucket's budgets of a unit: the first budget (in the
+    /// bucket's order) whose fleet credit is spent, read off the same lease by the same rule
+    /// (the fleet answered this node "no more credit" and its own credit on the unit is used up).
+    /// A unit both capped and budgeted is one ledger entry at the smaller cap; it reads as the
+    /// budget only when the budget's cap is that entry's cap (no named cap of the unit is
+    /// smaller), as a child is never refused on a named cap. A spend that cannot be derived is
+    /// the money budget's to refuse ([`Self::budget_spent`]), never a budget of a unit's.
+    pub(crate) fn unit_budget_spent(
+        &self,
+        bucket: &crate::cost::ChainBucket<'_>,
+        cell: Option<&BudgetCell>,
+        window: u64,
+        cost: &crate::cost::CostBasis,
+    ) -> Option<&'static str> {
+        if !self.enabled() || bucket.unit_budgets.is_empty() {
+            return None;
+        }
+        let caps = caps_of(bucket)?;
+        let unit = unit_of(bucket);
+        let extras = extras_of(bucket);
+        let current = figures_with(&caps, unit, &extras, cell, window, cost)?;
+        let leases = self.leases();
+        let lease = leases
+            .get(bucket.bucket_id)
+            .filter(|lease| lease.serves(window, caps, unit, &extras))?;
+        if !lease.exhausted {
+            return None;
+        }
+        let used = current.less(&lease.base);
+        let spent = |name: &str| {
+            if name == unit {
+                return used.tokens_micros >= lease.granted.tokens_micros;
+            }
+            extras
+                .iter()
+                .position(|&(have, _)| have == name)
+                .is_some_and(|at| {
+                    let figure = |figures: &Figures| figures.units.get(at).copied().unwrap_or(0);
+                    figure(&used) >= figure(&lease.granted)
+                })
+        };
+        bucket
+            .unit_budgets
+            .iter()
+            .find(|budget| {
+                bucket
+                    .unit_caps
+                    .iter()
+                    .all(|&(name, cap)| name != budget.unit || budget.cap <= cap)
+                    && spent(budget.unit)
+            })
+            .map(|budget| budget.unit)
     }
 
     /// A live session's read (SESSION-BUDGET-CUT): the most this node can still spend on the
@@ -151,20 +220,22 @@ impl FleetCaps {
         bucket: &crate::cost::ChainBucket<'_>,
         cell: Option<&BudgetCell>,
         window: u64,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
     ) -> Option<i64> {
         let caps = caps_of(bucket)?;
-        let Some(current) = figures(&caps, cell, window, cost) else {
+        let unit = unit_of(bucket);
+        let extras = extras_of(bucket);
+        let Some(current) = figures_with(&caps, unit, &extras, cell, window, cost) else {
             return Some(0);
         };
         let leases = self.leases();
         let lease = leases
             .get(bucket.bucket_id)
-            .filter(|lease| lease.window == window && lease.caps == caps)?;
+            .filter(|lease| lease.serves(window, caps, unit, &extras))?;
         let left = lease
             .granted
             .spend
-            .saturating_sub(current.less(lease.base).spend)
+            .saturating_sub(current.spend.saturating_sub(lease.base.spend))
             .saturating_add(lease.room_spend?);
         Some(i64::try_from(left).map_or(i64::MAX, |cents| cents.saturating_mul(MICROS_PER_CENT)))
     }
@@ -181,7 +252,7 @@ impl GovState {
     /// node's credit left plus the fleet's room as of its last claim); `None` when it sets none.
     pub(crate) fn fleet_session_room_micros(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         bucket: &crate::cost::ChainBucket<'_>,
         window: u64,
     ) -> Option<i64> {
@@ -205,7 +276,7 @@ impl GovState {
     /// ([`FleetCaps::check`]) decides, so a failed top-up can only make admission refuse.
     pub async fn prepare_fleet_caps(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &busbar_contract::records::VirtualKey,
         plane: &str,
         now: u64,
@@ -217,7 +288,7 @@ impl GovState {
     /// after admission (or cancellation) lets the next request prepare against the new usage.
     pub(crate) async fn prepare_fleet_admission(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         key: &busbar_contract::records::VirtualKey,
         plane: &str,
         now: u64,
@@ -227,7 +298,7 @@ impl GovState {
         }
         // The unit's member set may be qualified by its plane or not: cover the larger of the two fees.
         let fee = cost.request_fee_on(plane).max(cost.request_fee_on(""));
-        // The capped buckets are read straight off the cost model's chain: their ids are the
+        // The capped buckets are read straight off the cost scheme's chain: their ids are the
         // model's, borrowed for the whole top-up, never copied for it. The walk is a plain slice
         // loop: no closure-typed iterator is held across the awaits below, so the future stays
         // `Send` for every caller's lifetimes.
@@ -243,11 +314,13 @@ impl GovState {
             let Some(caps) = caps_of(bucket) else {
                 continue;
             };
+            let unit = unit_of(bucket);
+            let extras = extras_of(bucket);
             let bucket_id = bucket.bucket_id;
             let window = budget_window(bucket.window, now);
             let current = {
                 let cells = self.budget.read(bucket_id);
-                figures(&caps, cells.get(bucket_id), window, cost)
+                figures_with(&caps, unit, &extras, cells.get(bucket_id), window, cost)
             };
             // A spend that cannot be derived is refused at admission; there is nothing to claim.
             let Some(current) = current else {
@@ -256,19 +329,26 @@ impl GovState {
             let (base, granted) = {
                 let mut leases = self.fleet.leases();
                 // A lease is looked up by the borrowed id; only a bucket's first lease keys the
-                // map with its own copy of the id (the map outlives the cost model it came from).
+                // map with its own copy of the id (the map outlives the cost scheme it came from).
                 let (base, granted, exhausted) = match leases.get_mut(bucket_id) {
                     Some(lease) => {
-                        if lease.window != window || lease.caps != caps {
+                        if !lease.serves(window, caps, unit, &extras) {
                             // A new window, or a changed cap: credit restarts from here. What
                             // the old lease left unspent stays counted against the fleet.
-                            *lease = Lease::open(window, caps, current);
+                            *lease = Lease::open_with(
+                                window,
+                                caps,
+                                unit,
+                                extras.clone(),
+                                current.clone(),
+                            );
                         }
-                        (lease.base, lease.granted, lease.exhausted)
+                        (lease.base.clone(), lease.granted.clone(), lease.exhausted)
                     }
                     None => {
-                        let lease = Lease::open(window, caps, current);
-                        let opened = (lease.base, lease.granted, lease.exhausted);
+                        let lease =
+                            Lease::open_with(window, caps, unit, extras.clone(), current.clone());
+                        let opened = (lease.base.clone(), lease.granted.clone(), lease.exhausted);
                         leases.insert(bucket_id.to_owned(), lease);
                         opened
                     }
@@ -278,22 +358,23 @@ impl GovState {
                 }
                 (base, granted)
             };
-            let used = mask(&caps, current.less(base));
-            let need_total = demand(&caps, used, fee);
-            if short_metric(&caps, need_total, granted).is_none() {
+            let used = mask(&caps, &extras, &current.less(&base));
+            let need_total = demand(&caps, &extras, &used, fee);
+            if short_metric(&caps, unit, &extras, &need_total, &granted).is_none() {
                 continue;
             }
-            let need = mask(&caps, need_total.less(granted));
+            let need = mask(&caps, &extras, &need_total.less(&granted));
             let ask = Ask {
+                want: need.plus(&used),
                 need,
-                want: need.plus(used),
             };
-            // Only an absent record reads its floor; a node already holding credit has one.
-            let floor = if granted == Figures::default() {
+            // Only an absent record reads its floor; a node already holding credit has one. An
+            // entry the record lacks opens at the same floor.
+            let floor = if granted.is_zero() {
                 match self.stored_cell_async(bucket_id, window).await {
-                    Ok(stored) => figures(&caps, Some(&stored), window, cost)
-                        .unwrap_or(current)
-                        .max(base),
+                    Ok(stored) => figures_with(&caps, unit, &extras, Some(&stored), window, cost)
+                        .unwrap_or_else(|| current.clone())
+                        .max(&base),
                     Err(error) => {
                         tracing::warn!(bucket = %bucket_id, %error, "fleet cap: the store's spend for this window could not be read; no credit claimed");
                         continue;
@@ -303,18 +384,18 @@ impl GovState {
                 base
             };
             let claimed = ledger
-                .claim_with_room(bucket_id, window, caps, ask, floor)
+                .claim_units(bucket_id, window, caps, &extras, &ask, &floor)
                 .await;
             let mut leases = self.fleet.leases();
             let Some(lease) = leases
                 .get_mut(bucket_id)
-                .filter(|lease| lease.window == window && lease.caps == caps)
+                .filter(|lease| lease.serves(window, caps, unit, &extras))
             else {
                 continue;
             };
             match claimed {
                 Ok((Claimed::Granted(more), room)) => {
-                    lease.granted = lease.granted.plus(more);
+                    lease.granted = lease.granted.plus(&more);
                     lease.exhausted = false;
                     lease.room_spend = Some(room.spend);
                 }
@@ -332,7 +413,7 @@ impl GovState {
 
     /// Return every lease's unspent credit to the fleet ledger (graceful shutdown), so the other
     /// nodes can spend it. A failed return leaves it counted: the fleet admits less, never more.
-    pub async fn release_fleet_caps(&self, cost: &crate::cost::CostModel) {
+    pub async fn release_fleet_caps(&self, cost: &crate::cost::CostBasis) {
         if !self.fleet.enabled() {
             return;
         }
@@ -342,8 +423,10 @@ impl GovState {
         for (bucket_id, lease) in leases {
             let current = {
                 let cells = self.budget.read(&bucket_id);
-                figures(
+                figures_with(
                     &lease.caps,
+                    lease.unit,
+                    &lease.extras,
                     cells.get(bucket_id.as_str()),
                     lease.window,
                     cost,
@@ -352,8 +435,11 @@ impl GovState {
             let Some(current) = current else {
                 continue;
             };
-            let unused = lease.granted.less(current.less(lease.base));
-            if let Err(error) = ledger.release(&bucket_id, lease.window, unused).await {
+            let unused = lease.granted.less(&current.less(&lease.base));
+            if let Err(error) = ledger
+                .release_units(&bucket_id, lease.window, &lease.extras, &unused)
+                .await
+            {
                 tracing::warn!(bucket = %bucket_id, %error, "fleet cap: unspent credit not returned; it stays counted until the window rolls");
             }
         }
@@ -361,61 +447,181 @@ impl GovState {
 }
 
 impl Lease {
-    fn open(window: u64, caps: Caps, base: Figures) -> Self {
+    #[cfg(test)]
+    fn open(window: u64, caps: Caps, unit: &'static str, base: Figures) -> Self {
+        Self::open_with(window, caps, unit, Extras::new(), base)
+    }
+
+    fn open_with(
+        window: u64,
+        caps: Caps,
+        unit: &'static str,
+        extras: Extras,
+        base: Figures,
+    ) -> Self {
         Self {
             window,
             caps,
+            unit,
+            extras,
             base,
             granted: Figures::default(),
             exhausted: false,
             room_spend: None,
         }
     }
+
+    /// Whether this lease is the credit for `window` under exactly these caps on exactly these
+    /// units: anything else restarts the lease.
+    fn serves(&self, window: u64, caps: Caps, unit: &str, extras: &[(&'static str, u128)]) -> bool {
+        self.window == window && self.caps == caps && self.unit == unit && *self.extras == *extras
+    }
 }
 
-/// The bucket's hard caps in ledger units; `None` when it caps nothing.
+/// A bucket's further named units beyond its first count cap, as (unit name, cap in
+/// micro-units): every named cap after the first, then every budget of a unit, one entry per
+/// name at the smallest cap naming it.
+type Extras = smallvec::SmallVec<[(&'static str, u128); 2]>;
+
+/// The count cap the fleet ledger carries for the bucket as its count figure, as (unit name,
+/// cap): the first of the bucket's named count caps. Every further named unit is an entry of
+/// [`extras_of`].
+fn count_cap(bucket: &crate::cost::ChainBucket<'_>) -> Option<(&'static str, u64)> {
+    bucket.unit_caps.first().copied()
+}
+
+/// The name of the unit the bucket's count figure counts; empty when it caps no count (the
+/// count figure is then never judged).
+fn unit_of(bucket: &crate::cost::ChainBucket<'_>) -> &'static str {
+    count_cap(bucket).map_or("", |(name, _)| name)
+}
+
+/// A whole-unit cap in the ledger's micro-units.
+fn cap_micros(cap: u64) -> u128 {
+    u128::try_from(whole_count(cap).micros()).unwrap_or(0)
+}
+
+/// The bucket's further named units ([`Extras`]). A budget of the first count cap's unit is
+/// folded into that cap by [`caps_of`], never listed here.
+fn extras_of(bucket: &crate::cost::ChainBucket<'_>) -> Extras {
+    let first = unit_of(bucket);
+    let mut extras = Extras::new();
+    let named = bucket.unit_caps.iter().skip(1).copied();
+    let budgets = bucket
+        .unit_budgets
+        .iter()
+        .map(|budget| (budget.unit, budget.cap));
+    for (name, cap) in named.chain(budgets) {
+        if name == first {
+            continue;
+        }
+        let cap = cap_micros(cap);
+        match extras.iter_mut().find(|(have, _)| *have == name) {
+            Some((_, have)) => *have = (*have).min(cap),
+            None => extras.push((name, cap)),
+        }
+    }
+    extras
+}
+
+/// The bucket's hard caps in ledger units; `None` when it caps nothing. The count cap is the
+/// smaller of the first named cap and a budget of the same unit.
 fn caps_of(bucket: &crate::cost::ChainBucket<'_>) -> Option<Caps> {
-    if bucket.requests_cap.is_none() && bucket.tokens_cap.is_none() && bucket.budget_cap.is_none() {
+    if bucket.requests_cap.is_none()
+        && bucket.unit_caps.is_empty()
+        && bucket.unit_budgets.is_empty()
+        && bucket.budget_cap.is_none()
+    {
         return None;
     }
+    let count = count_cap(bucket).map(|(name, cap)| {
+        let budget = bucket
+            .unit_budgets
+            .iter()
+            .find(|budget| budget.unit == name);
+        cap_micros(budget.map_or(cap, |budget| budget.cap.min(cap)))
+    });
     Some(Caps {
         requests: bucket.requests_cap,
-        tokens_micros: bucket
-            .tokens_cap
-            .map(|cap| u128::try_from(whole_count(cap).micros()).unwrap_or(0)),
+        tokens_micros: count,
         spend: bucket
             .budget_cap
             .map(|cap| u128::try_from(cap).unwrap_or(0)),
     })
 }
 
-fn first_metric(caps: &Caps) -> &'static str {
+/// The first capped metric's word; a count cap's word is its unit's name.
+fn first_metric(caps: &Caps, unit: &'static str) -> &'static str {
     if caps.requests.is_some() {
         "requests"
     } else if caps.tokens_micros.is_some() {
-        "tokens"
+        unit
     } else {
         "budget"
     }
 }
 
-/// The cell's figures for `window`, read the way admission reads them (a pending correction
-/// counts at its larger branch); a cell of an older window is all zeros. `None`: the spend of a
-/// budget-capped bucket cannot be derived.
+/// [`first_metric`] over every capped metric in the order [`short_metric`] judges them: a
+/// bucket capping only further named units answers with the first one's name.
+fn first_metric_with(
+    caps: &Caps,
+    unit: &'static str,
+    extras: &[(&'static str, u128)],
+) -> &'static str {
+    match extras.first() {
+        Some(&(name, _)) if caps.requests.is_none() && caps.tokens_micros.is_none() => name,
+        _ => first_metric(caps, unit),
+    }
+}
+
+/// A unit's count on `cell`, the larger of its own and its pending correction branch's.
+fn count_on(cell: &BudgetCell, name: &str) -> busbar_contract::count::Count {
+    let own = cell.unit_total(name);
+    cell.correction
+        .as_ref()
+        .map_or(own, |branch| own.max(branch.accepted.unit_total(name)))
+}
+
+/// [`figures_with`] for a bucket with no further named unit.
+#[cfg(test)]
 fn figures(
     caps: &Caps,
+    unit: &str,
     cell: Option<&BudgetCell>,
     window: u64,
-    cost: &crate::cost::CostModel,
+    cost: &crate::cost::CostBasis,
+) -> Option<Figures> {
+    figures_with(caps, unit, &[], cell, window, cost)
+}
+
+/// The cell's figures for `window`, read the way admission reads them (a pending correction
+/// counts at its larger branch); a cell of an older window is all zeros. The count figure is the
+/// cell's count of `unit`, and each further named unit's figure its count of that unit. `None`:
+/// the spend of a budget-capped bucket cannot be derived.
+fn figures_with(
+    caps: &Caps,
+    unit: &str,
+    extras: &[(&'static str, u128)],
+    cell: Option<&BudgetCell>,
+    window: u64,
+    cost: &crate::cost::CostBasis,
 ) -> Option<Figures> {
     let Some(cell) = cell.filter(|cell| cell.window_start >= window) else {
-        return Some(Figures::default());
+        return Some(Figures {
+            units: UnitFigures::from_elem(0, extras.len()),
+            ..Figures::default()
+        });
     };
     let accepted = cell.correction.as_ref().map(|branch| &branch.accepted);
     let requests = accepted.map_or(cell.requests, |a| cell.requests.max(a.requests));
-    let tokens = {
-        let own = cell.total_tokens();
-        accepted.map_or(own, |a| own.max(a.total_tokens()))
+    // A bucket with no named count cap keeps the figure it always held (the bridged total), so
+    // a record opened before a count cap appears already holds the window's ledgered count.
+    let count = match caps.tokens_micros {
+        None => {
+            let own = cell.total_tokens();
+            accepted.map_or(own, |a| own.max(a.total_tokens()))
+        }
+        Some(_) => count_on(cell, unit),
     };
     let spend = match caps.spend {
         None => 0,
@@ -427,43 +633,72 @@ fn figures(
             }
         }
     };
+    let mut units = UnitFigures::new();
+    for &(name, _) in extras {
+        units.push(u128::try_from(count_on(cell, name).micros()).unwrap_or(0));
+    }
     Some(Figures {
         requests,
-        tokens_micros: u128::try_from(tokens.micros()).unwrap_or(0),
+        tokens_micros: u128::try_from(count.micros()).unwrap_or(0),
         spend: u128::try_from(spend).unwrap_or(0),
+        units,
     })
 }
 
-/// What a lease must hold for one more admission after `used`: one more request; tokens under
-/// the cap (`used < granted`); spend with room for the fee and, as on one node, not already at
-/// the cap. Only capped metrics are meaningful.
-fn demand(caps: &Caps, used: Figures, fee: i64) -> Figures {
+/// What a lease must hold for one more admission after `used`: one more request; each count
+/// under its cap (`used < granted`); spend with room for the fee and, as on one node, not
+/// already at the cap. Only capped metrics are meaningful.
+fn demand(caps: &Caps, extras: &[(&'static str, u128)], used: &Figures, fee: i64) -> Figures {
     let fee = u128::try_from(fee).unwrap_or(0).max(1);
+    let mut units = UnitFigures::new();
+    for at in 0..extras.len() {
+        units.push(used.units.get(at).copied().unwrap_or(0).saturating_add(1));
+    }
     mask(
         caps,
-        Figures {
+        extras,
+        &Figures {
             requests: used.requests.saturating_add(1),
             tokens_micros: used.tokens_micros.saturating_add(1),
             spend: used.spend.saturating_add(fee),
+            units,
         },
     )
 }
 
-/// The first capped metric whose `need` exceeds `granted`.
-fn short_metric(caps: &Caps, need: Figures, granted: Figures) -> Option<&'static str> {
+/// The first capped metric whose `need` exceeds `granted`, in the order requests, the count
+/// cap, each further named unit, the budget; a count cap answers with its unit's name.
+fn short_metric(
+    caps: &Caps,
+    unit: &'static str,
+    extras: &[(&'static str, u128)],
+    need: &Figures,
+    granted: &Figures,
+) -> Option<&'static str> {
     if caps.requests.is_some() && need.requests > granted.requests {
-        Some("requests")
-    } else if caps.tokens_micros.is_some() && need.tokens_micros > granted.tokens_micros {
-        Some("tokens")
-    } else if caps.spend.is_some() && need.spend > granted.spend {
-        Some("budget")
-    } else {
-        None
+        return Some("requests");
     }
+    if caps.tokens_micros.is_some() && need.tokens_micros > granted.tokens_micros {
+        return Some(unit);
+    }
+    for (at, &(name, _)) in extras.iter().enumerate() {
+        let figure = |figures: &Figures| figures.units.get(at).copied().unwrap_or(0);
+        if figure(need) > figure(granted) {
+            return Some(name);
+        }
+    }
+    if caps.spend.is_some() && need.spend > granted.spend {
+        return Some("budget");
+    }
+    None
 }
 
-/// Zero every metric the bucket does not cap.
-fn mask(caps: &Caps, figures: Figures) -> Figures {
+/// Zero every metric the bucket does not cap; one figure per further named unit.
+fn mask(caps: &Caps, extras: &[(&'static str, u128)], figures: &Figures) -> Figures {
+    let mut units = UnitFigures::new();
+    for at in 0..extras.len() {
+        units.push(figures.units.get(at).copied().unwrap_or(0));
+    }
     Figures {
         requests: if caps.requests.is_some() {
             figures.requests
@@ -480,5 +715,14 @@ fn mask(caps: &Caps, figures: Figures) -> Figures {
         } else {
             0
         },
+        units,
     }
 }
+
+#[cfg(test)]
+#[path = "tests/fleet_cap_unit_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "tests/fleet_cap_named_units_cases.rs"]
+mod named_units_cases;

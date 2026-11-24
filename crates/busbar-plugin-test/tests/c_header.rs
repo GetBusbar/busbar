@@ -18,7 +18,7 @@ pub(crate) mod cc;
 /// header under `cc -std=c11 -Wall -Werror`; so does the C fixture, built from the header alone.
 #[test]
 fn the_static_asserts_compile_with_the_header() {
-    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("c_header_asserts.c");
+    let file = cc::scratch().join("c_header_asserts.c");
     std::fs::write(&file, asserts::generate()).expect("the assert file is written");
     cc::cc(
         "c_header_asserts.o",
@@ -37,8 +37,7 @@ pub(crate) fn fixture_library() -> std::path::PathBuf {
     let target = busbar_plugin_abi::stamp::target_now();
     let end = target.iter().position(|&b| b == 0).unwrap_or(target.len());
     let target = std::str::from_utf8(&target[..end]).expect("an ASCII target");
-    let out =
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("libbusbar_secret_c_fixture.so");
+    let out = cc::scratch().join("libbusbar_secret_c_fixture.so");
     let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
     let run = std::process::Command::new(&compiler)
         .args(["-std=c11", "-Wall", "-Werror", "-shared", "-fPIC", "-I"])

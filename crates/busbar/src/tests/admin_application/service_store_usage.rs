@@ -116,6 +116,7 @@ async fn serve_recorded(
 fn usage_group_cfg() -> GroupCfg {
     let limit = |metric, amount, per, pool: Option<&str>| LimitCfg {
         selected: None,
+        of: None,
         metric,
         amount,
         per: Some(per),

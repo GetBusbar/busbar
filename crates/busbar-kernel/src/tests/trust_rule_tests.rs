@@ -6,7 +6,7 @@ use std::sync::Arc;
 use busbar_contract::services::codes::service as svc;
 use busbar_contract::services::{Caller, Later, Ran, Stored, TrustKeyRef};
 
-use super::{BlockingPool, InstanceFacts, KernelServices, TrustDecisionAuthority};
+use super::{InstanceFacts, KernelServices, OffloadWorkers, TrustDecisionAuthority};
 use crate::trust::book::{Distrust, Reviewed, Ruling, TrustFacts};
 use crate::trust::reverify::Policy;
 use crate::trust::section::TrustEntry;
@@ -35,7 +35,7 @@ fn entry() -> TrustEntry {
 /// (TRUST-ADMIN-PRODUCER-DESIGN r3 §6, condition A-C1).
 async fn kernel_with(trust: Vec<(String, TrustEntry)>) -> KernelServices {
     let k = KernelServices::new()
-        .with_pool(Arc::new(BlockingPool::new(
+        .with_pool(Arc::new(OffloadWorkers::new(
             tokio::runtime::Handle::current(),
             8,
         )))

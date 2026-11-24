@@ -2068,7 +2068,10 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
         "the store holds the one model's counts"
     );
     let model = &stored.models[0];
-    assert_eq!(model.model, "m");
+    assert_eq!(
+        model.model, lane,
+        "the row is keyed by the plane-qualified lane it was recorded on"
+    );
     assert_eq!(
         model.scale,
         busbar_contract::count::COUNT_SCALE,
@@ -3091,6 +3094,7 @@ fn every_1_6_0_row_names_a_kernel_verb_and_no_name_is_empty() {
 #[tokio::test]
 async fn the_one_document_describes_the_ledger_views() {
     // The ledger no longer has a document path of its own (#304): the one document is `GET /openapi.json`.
+    crate::install_admin_openapi();
     let served = busbar_core_admin::v1::json::openapi_document();
     let document: json::Value = json::parse_value(served.as_bytes()).expect("it is JSON");
     let paths = document["paths"].as_object().expect("it declares paths");
@@ -3386,7 +3390,7 @@ fn a_correction_body() -> Vec<u8> {
 #[tokio::test]
 async fn amend_rate_history_reports_a_durable_base_change_as_conflict() {
     use busbar_kernel::{
-        config::{card::CardFields, RateEntryCfg},
+        config::{card::RateCardFields, RateEntryCfg},
         governance::persistence::prices::{EntryAuthor, Outcome},
     };
     use busbar_kernel_ledger::cost::EntryKey;
@@ -3394,7 +3398,7 @@ async fn amend_rate_history_reports_a_durable_base_change_as_conflict() {
     let core = crate::root::real_store::core().await;
     let history = crate::root::kernel::RootHistory::default();
     history.keep_in_store(Arc::clone(&core), 7).unwrap();
-    let card = CardFields {
+    let card = RateCardFields {
         rate_card: Some(std::collections::BTreeMap::from([(
             "gpt".into(),
             RateEntryCfg {
@@ -3402,7 +3406,7 @@ async fn amend_rate_history_reports_a_durable_base_change_as_conflict() {
                 ..RateEntryCfg::default()
             },
         )])),
-        ..CardFields::default()
+        ..RateCardFields::default()
     };
     history.rate_card_applied(&card, "fixture boot");
     history.boot_in_store(None).await.unwrap();

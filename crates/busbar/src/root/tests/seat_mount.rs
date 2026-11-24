@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! D6: a plane that states its mount (D_MOUNT) is one protected resource, `<public_url><mount>`, and core
-//! binds the seat to it with no route challenge stated (CF8-A2A-AUDIENCE; the A2A plane's documented
-//! `<public_url>/a2a`, docs/a2a.md "The audience"). Without a public URL to name the resource, a route of
+//! binds the seat to it with no route challenge stated (CF8 audience binding; the resource a plane's mount
+//! names under `<public_url>`). Without a public URL to name the resource, a route of
 //! that plane that reads a caller's credential is not mounted: it is never served unbound (a plain key, or a
 //! token minted for another resource, admitted). The plane here is a kind-neutral fake that states routes and
 //! a mount; every judgement under test is core's.
@@ -19,8 +19,8 @@ use busbar_kernel::plane_driver::port_intents::{IntentHost, Looked, Namespace};
 use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
 use busbar_plugin_abi::fail::FaultReason;
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, AUTH_PUBLIC};
 use busbar_ports::plane::{
+    route_who::{PRINCIPAL, PUBLIC},
     PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
 };
 use busbar_ports::{CallCx, PortError};
@@ -28,8 +28,8 @@ use busbar_ports::{CallCx, PortError};
 use super::seat_audience;
 
 const PUBLIC_URL: &str = "https://gw.example";
-const MOUNT: &str = "/a2a";
-const RESOURCE: &str = "https://gw.example/a2a";
+const MOUNT: &str = "/example";
+const RESOURCE: &str = "https://gw.example/example";
 /// The plane's one route that reads no credential.
 const PUBLIC_ROUTE: u32 = 3;
 
@@ -37,10 +37,9 @@ fn refused() -> PortError {
     PortError::Call(busbar_plugin_abi::fail::CallError::NotDeclared)
 }
 
-/// A plane that states routes, optionally one route challenge and a mount, and serves nothing.
+/// A plane that states routes, optionally a mount, and serves nothing.
 struct Mounted {
     routes: Vec<RouteInfo>,
-    challenge: Option<&'static str>,
     mount: Option<&'static str>,
 }
 
@@ -54,10 +53,6 @@ impl PlanePort for Mounted {
             MONEY_UNIT
         };
         Some((SCOPE_NONE, money, CALLERS_SHARED, ""))
-    }
-    // A route that never answers 401 (the public one) states no challenge: core refuses one there.
-    fn route_challenge(&self, route: u32) -> Option<&str> {
-        self.challenge.filter(|_| route != PUBLIC_ROUTE)
     }
     fn mount(&self) -> Option<&str> {
         self.mount
@@ -211,21 +206,20 @@ fn route(route: u32, auth: u32, pattern: &str) -> RouteInfo {
     }
 }
 
-/// The A2A shape: a credential route under the mount, one beside it (a gRPC service path), and a public
+/// The fake plane's shape: a credential route under the mount, one beside it (a service path), and a public
 /// route, all of one instance.
 fn routes() -> Vec<RouteInfo> {
     vec![
-        route(1, AUTH_PRINCIPAL, "/a2a/agents/{agent_id}"),
-        route(2, AUTH_PRINCIPAL, "/svc.v1.Service/{*method}"),
-        route(PUBLIC_ROUTE, AUTH_PUBLIC, "/.well-known/card.json"),
+        route(1, PRINCIPAL, "/example/agents/{agent_id}"),
+        route(2, PRINCIPAL, "/alpha.v1.Service/{*method}"),
+        route(PUBLIC_ROUTE, PUBLIC, "/.well-known/card.json"),
     ]
 }
 
-fn driver(challenge: Option<&'static str>, mount: Option<&'static str>) -> PortDriver {
+fn driver(mount: Option<&'static str>) -> PortDriver {
     PortDriver::new(
         Arc::new(Mounted {
             routes: routes(),
-            challenge,
             mount,
         }),
         Arc::new(KernelServices::new()),
@@ -283,7 +277,7 @@ fn seat(driver: PortDriver, public_url: Option<&str>, written: Option<&str>) -> 
 #[test]
 fn a_stated_mount_binds_the_seat_to_its_resource_without_a_challenge() {
     for public_url in [PUBLIC_URL, "https://gw.example/"] {
-        let driver = driver(None, Some(MOUNT));
+        let driver = driver(Some(MOUNT));
         assert_eq!(
             seat_audience(
                 None,
@@ -296,7 +290,7 @@ fn a_stated_mount_binds_the_seat_to_its_resource_without_a_challenge() {
             "{public_url}"
         );
     }
-    let driver = driver(None, Some(MOUNT));
+    let driver = driver(Some(MOUNT));
     assert_eq!(
         seat_audience(
             Some("https://gw.example/agents-prod"),
@@ -314,8 +308,8 @@ fn a_stated_mount_binds_the_seat_to_its_resource_without_a_challenge() {
         seat_audience(None, driver.port().mount(), driver.routes(), None).unwrap(),
         None
     );
-    // A plane that states neither a mount nor a challenge states no resource.
-    let unmounted = self::driver(None, None);
+    // A plane that states no mount states no resource.
+    let unmounted = self::driver(None);
     assert_eq!(
         seat_audience(
             None,
@@ -328,35 +322,13 @@ fn a_stated_mount_binds_the_seat_to_its_resource_without_a_challenge() {
     );
 }
 
-/// A route challenge naming the mount's own resource agrees with it; one naming another resource refuses
-/// the instance (one seat, one audience), never serves one of them unbound.
-#[test]
-fn a_challenge_naming_another_resource_than_the_mount_refuses_the_instance() {
-    let same = driver(
-        Some("Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource/a2a\""),
-        Some(MOUNT),
-    );
-    assert_eq!(
-        seat_audience(None, same.port().mount(), same.routes(), Some(PUBLIC_URL)).unwrap(),
-        Some(RESOURCE.to_owned())
-    );
-    let other = driver(
-        Some("Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource/mcp\""),
-        Some(MOUNT),
-    );
-    assert!(
-        seat_audience(None, other.port().mount(), other.routes(), Some(PUBLIC_URL)).is_err(),
-        "two resources for one seat refuse the instance"
-    );
-}
-
 /// Bound to its resource, every route of the mounted plane is mounted. With no public URL (so no resource),
 /// a route that reads a caller's credential is not mounted under a chain that reads one; the public route
 /// still is, and a chain that never reads a credential (`[anonymous]` alone) mounts them all.
 #[tokio::test]
 async fn a_credential_route_of_a_mounted_plane_is_never_served_unbound() {
     let app = crate::root::min3_auth::tests::physical_app().await;
-    let bound = seat(driver(None, Some(MOUNT)), Some(PUBLIC_URL), None);
+    let bound = seat(driver(Some(MOUNT)), Some(PUBLIC_URL), None);
     assert_eq!(bound.audience.as_deref(), Some(RESOURCE));
     for mounted in &bound.driver.routes().data {
         assert_eq!(
@@ -366,7 +338,7 @@ async fn a_credential_route_of_a_mounted_plane_is_never_served_unbound() {
             mounted.route
         );
     }
-    let unbound = seat(driver(None, Some(MOUNT)), None, None);
+    let unbound = seat(driver(Some(MOUNT)), None, None);
     assert_eq!(unbound.audience, None);
     for mounted in &unbound.driver.routes().data {
         let admitted = NativeDataRoute::admits(&app, &unbound, mounted, false);
@@ -387,7 +359,7 @@ async fn a_credential_route_of_a_mounted_plane_is_never_served_unbound() {
         );
     }
     // The operator's written audience binds it without a public URL.
-    let written = seat(driver(None, Some(MOUNT)), None, Some(RESOURCE));
+    let written = seat(driver(Some(MOUNT)), None, Some(RESOURCE));
     for mounted in &written.driver.routes().data {
         assert_eq!(
             NativeDataRoute::admits(&app, &written, mounted, false),
@@ -402,19 +374,19 @@ async fn a_credential_route_of_a_mounted_plane_is_never_served_unbound() {
 #[tokio::test]
 async fn a_route_whose_effective_auth_is_not_its_own_is_not_mounted() {
     let app = crate::root::min3_auth::tests::physical_app().await;
-    let bound = seat(driver(None, Some(MOUNT)), Some(PUBLIC_URL), None);
+    let bound = seat(driver(Some(MOUNT)), Some(PUBLIC_URL), None);
     let own = bound
         .driver
         .routes()
         .data
         .iter()
-        .find(|mounted| mounted.auth == AUTH_PRINCIPAL)
+        .find(|mounted| mounted.auth == PRINCIPAL)
         .expect("a principal route")
         .clone();
     assert_eq!(own.effective, own.auth);
     assert_eq!(NativeDataRoute::admits(&app, &bound, &own, false), Ok(()));
     let mut changed = own;
-    changed.effective = AUTH_PUBLIC;
+    changed.effective = PUBLIC;
     assert_eq!(
         NativeDataRoute::admits(&app, &bound, &changed, false),
         Err("the operator's auth choice for this route is not the route's own")
@@ -429,11 +401,11 @@ async fn a_route_whose_effective_auth_is_not_its_own_is_not_mounted() {
 async fn core_publishes_the_metadata_document_of_a_stated_mount() {
     use crate::root::resource_metadata_mount::{published, route_lines, Published};
     use busbar_contract::route::{RouteAuth, RouteMethod};
-    const METADATA: &str = "/.well-known/oauth-protected-resource/a2a";
+    const METADATA: &str = "/.well-known/oauth-protected-resource/example";
 
     let app = crate::root::min3_auth::tests::physical_app().await;
     let served = crate::root::serve::Served {
-        ports: vec![seat(driver(None, Some(MOUNT)), Some(PUBLIC_URL), None)],
+        ports: vec![seat(driver(Some(MOUNT)), Some(PUBLIC_URL), None)],
         ..Default::default()
     };
     assert_eq!(
@@ -465,7 +437,7 @@ async fn core_publishes_the_metadata_document_of_a_stated_mount() {
     );
 
     let unbound = crate::root::serve::Served {
-        ports: vec![seat(driver(None, Some(MOUNT)), None, None)],
+        ports: vec![seat(driver(Some(MOUNT)), None, None)],
         ..Default::default()
     };
     assert!(

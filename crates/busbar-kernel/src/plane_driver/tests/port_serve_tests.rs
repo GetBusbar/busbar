@@ -70,6 +70,8 @@ enum It {
     UpPath(&'static str),
     UpEnd,
     Usage(&'static str, u64),
+    /// The plane's EXPECT of a class, in whole units.
+    Expect(&'static str, u64),
     Audit(&'static str),
     Fact(u32, &'static str),
     /// The request's projected conversation (`PlaneOut::Conversation`), as a hook sees it.
@@ -112,6 +114,11 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 scale: 0,
                 source: SRC_REPORTED,
             },
+            It::Expect(class, amount) => PlaneOut::Expect {
+                class,
+                amount: *amount,
+                scale: 0,
+            },
             It::Fact(k, v) => PlaneOut::Fact(*k, FactRef::Text(v)),
             It::Conversation(bytes) => PlaneOut::Conversation(bytes),
             It::Output(bytes) => PlaneOut::Output {
@@ -145,6 +152,7 @@ struct Plane {
     end: Vec<It>,
     fault_pieces: bool,
     piece_log: PieceLog,
+    render_log: Mutex<Vec<(u32, Vec<u8>)>>,
     /// The conversations the plane rewrote its request to, one entry per applied rewrite.
     rewrites: Mutex<Vec<Vec<u8>>>,
     /// `rewrite` answers R_INVALID: the hook's rewrite does not fit this request (IF 8.6), and the
@@ -246,10 +254,11 @@ impl Calls for Plane {
     fn render(
         &self,
         _: &PlaneIn<'_>,
-        _: u32,
-        _: &[u8],
+        what: u32,
+        arg: &[u8],
         _: &mut dyn FnMut(PlaneOut<'_>),
     ) -> Result<(), PortError> {
+        self.render_log.lock().unwrap().push((what, arg.to_vec()));
         Err(nope())
     }
 
@@ -543,7 +552,7 @@ fn pending_money_refusal(usage_facts: u64) {
     .unwrap();
     let allocation = RequestAllocation::new(
         context,
-        Arc::new(crate::cost::CostModel::resolve_parts(
+        Arc::new(crate::cost::CostBasis::resolve_parts(
             None,
             0,
             &Default::default(),
@@ -723,6 +732,54 @@ fn gated_unit_local_answer_without_output_never_reaches_the_client() {
         ran.rejected_by_gate,
         Some(busbar_plugin_abi::fail::refused::R_POLICY)
     );
+}
+
+#[test]
+fn a_first_window_refusal_lends_the_renderer_the_original_request_with_its_rpc_id() {
+    use busbar_plugin_abi::plane::{tag, RENDER_REFUSAL};
+    use busbar_plugin_abi::records::Records;
+
+    let body = br#"{"jsonrpc":"2.0","id":"call-42","method":"tools/list"}"#;
+    let local = Plane {
+        request: vec![It::Respond(200), It::Body(b"local answer"), It::End],
+        ..Plane::default()
+    };
+    for plane in [local, forwarding()] {
+        let mut walk = Walk {
+            queue: VecDeque::from([candidate()]),
+            ..Walk::default()
+        };
+        let ran = run_walked(
+            &plane,
+            &req(),
+            body,
+            Drive {
+                resolver: &Resolver::new(&Store, Some([1; 32])),
+                members: Some(&mut walk),
+                send: Some(&mut Far),
+                dialect: "mcp",
+                refusals: &CoreRefusals::new(),
+                effects: &Gated::default(),
+                books: &Log::default(),
+                carrier: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            ran.rejected_by_gate,
+            Some(busbar_plugin_abi::fail::refused::R_POLICY)
+        );
+        let renders = plane.render_log.lock().unwrap();
+        let [(what, arg)] = renders.as_slice() else {
+            panic!("expected one refusal rendering");
+        };
+        assert_eq!(*what, RENDER_REFUSAL);
+        let mut records = Records::new(arg);
+        assert_eq!(records.next().unwrap().unwrap().tag, tag::REFUSAL);
+        let lent = records.next().expect("original request body").unwrap();
+        assert_eq!((lent.tag, lent.body), (tag::BODY, body.as_slice()));
+        assert!(records.next().is_none());
+    }
 }
 
 /// OUTPUT-GATE-COVERAGE: the session's END answer is screened like every other answer: content it hands the
@@ -1049,6 +1106,136 @@ fn a_forward_with_no_upstream_to_walk_is_not_driven() {
     assert!(matches!(err, SessionError::NotDriven));
 }
 
+/// The effects of a request a credential core issued for one member of the route's walk kind admitted
+/// (`Effects::issued_member`); `None`: a principal's request.
+struct Issued(Option<&'static str>);
+
+impl Effects for Issued {
+    fn issued_member(&self) -> Option<&str> {
+        self.0
+    }
+    fn emit(&self, _: u64, _: &[u8]) {}
+}
+
+/// A far end that counts its dials.
+#[derive(Default)]
+struct CountingFar(usize);
+
+impl UpSend for CountingFar {
+    type Rest<'a> = Whole;
+
+    async fn open<'a>(
+        &'a mut self,
+        _: &'a Candidate,
+        _: crate::plane_driver::port_session::UpExchange,
+    ) -> Result<UpOpen<Whole>, SendFailed> {
+        self.0 += 1;
+        Ok(UpReply {
+            status: 200,
+            headers: Vec::new(),
+            body: b"ok".to_vec(),
+        }
+        .opened())
+    }
+}
+
+/// A session whose plane FORWARDs naming `member` (W_MEMBER; `None`: it names none), driven under `issued`; the
+/// answer, the dials the far end took, and the pieces the plane was fed.
+fn run_issued(
+    member: Option<&'static str>,
+    issued: &Issued,
+) -> (Result<super::Ran, SessionError>, usize, usize, Vec<String>) {
+    use busbar_plugin_abi::plane::W_MEMBER;
+    let mut plane = forwarding();
+    plane.request = match member {
+        Some(member) => vec![It::Forward, It::Want(W_MEMBER, member)],
+        None => vec![It::Forward],
+    };
+    let mut walk = Walk {
+        queue: VecDeque::from([candidate()]),
+        ..Walk::default()
+    };
+    let store = Store;
+    let resolver = Resolver::new(&store, Some([1; 32]));
+    let refusals = CoreRefusals::new();
+    let books = Log::default();
+    let mut far = CountingFar::default();
+    let ran = run_walked(
+        &plane,
+        &req(),
+        b"{}",
+        Drive {
+            resolver: &resolver,
+            members: Some(&mut walk),
+            send: Some(&mut far),
+            dialect: "openai",
+            refusals: &refusals,
+            effects: issued,
+            books: &books,
+            carrier: None,
+        },
+    );
+    let fed = plane.piece_log.lock().unwrap().len();
+    (ran, far.0, fed, walk.served)
+}
+
+#[test]
+fn a_credential_issued_for_a_member_serves_a_request_that_walks_that_member() {
+    let (ran, dials, fed, served) = run_issued(Some("room-1"), &Issued(Some("room-1")));
+    let ran = ran.expect("the member it was issued for is served");
+    assert_eq!(statuses(&ran.client), ["head 200", "body hi", "end"]);
+    assert_eq!(dials, 1);
+    assert!(fed > 0);
+    assert_eq!(served, ["m1"]);
+}
+
+#[test]
+fn a_credential_issued_for_one_member_never_walks_another_of_its_kind() {
+    use busbar_plugin_abi::fail::refused::R_BAD_CREDENTIAL;
+    // Issued for `room-1`; the request names `room-2` of the same kind: the one 401 a credential issued for
+    // another resource gets, before the walk is taken: no dial, no upstream byte, no member served.
+    let (ran, dials, fed, served) = run_issued(Some("room-2"), &Issued(Some("room-1")));
+    assert!(
+        matches!(ran, Err(SessionError::CoreRefused(code)) if code == R_BAD_CREDENTIAL),
+        "{ran:?}"
+    );
+    assert_eq!(dials, 0, "no member was dialled");
+    assert_eq!(fed, 0, "the plane was fed no upstream piece");
+    assert!(served.is_empty());
+    // A FORWARD that names no member walks the registration default, which is not the member it was issued for.
+    let (ran, dials, fed, _) = run_issued(None, &Issued(Some("room-1")));
+    assert!(
+        matches!(ran, Err(SessionError::CoreRefused(code)) if code == R_BAD_CREDENTIAL),
+        "{ran:?}"
+    );
+    assert_eq!((dials, fed), (0, 0));
+}
+
+#[test]
+fn a_principals_request_walks_whatever_member_it_names() {
+    // No issued credential admitted it: its walk is judged by its grants as before, never by this check.
+    let (ran, dials, _, served) = run_issued(Some("room-2"), &Issued(None));
+    ran.expect("a principal's walk is untouched");
+    assert_eq!(dials, 1);
+    assert_eq!(served, ["m1"]);
+}
+
+#[test]
+fn the_issued_member_bound_reaches_the_walk_through_every_wrapper() {
+    // Buffered, Metered and Observed forward it; a wrapper that dropped it would let any member be walked.
+    let issued = Issued(Some("room-1"));
+    let buffered = crate::plane_driver::port_session::Buffered::new(&issued);
+    assert_eq!(buffered.issued_member(), Some("room-1"));
+    let books = Log::default();
+    let metered = super::Metered {
+        inner: &buffered,
+        books: &books,
+        taken: Mutex::new(None),
+        cut: std::sync::atomic::AtomicBool::new(false),
+    };
+    assert_eq!(metered.issued_member(), Some("room-1"));
+}
+
 #[test]
 fn a_plane_fault_after_the_session_began_is_billed_as_failed() {
     let plane = Plane {
@@ -1104,7 +1291,7 @@ async fn the_ticket_gate_asks_the_ticket_store_as_the_plane_instance() {
     let gate = TicketGate::new(
         Arc::clone(&press) as Arc<dyn Tickets>,
         Namespace {
-            plugin: "plane-x".into(),
+            plugin: "plane-a".into(),
             name: "front".into(),
             instance: 3,
             slot: 0,
@@ -1117,7 +1304,7 @@ async fn the_ticket_gate_asks_the_ticket_store_as_the_plane_instance() {
     assert_eq!(
         *press.asked.lock().unwrap(),
         vec![(
-            "plane-x".to_owned(),
+            "plane-a".to_owned(),
             "front".to_owned(),
             "aud".to_owned(),
             "bbt1.abc".to_owned()
@@ -1215,7 +1402,7 @@ fn the_unit_books_post_the_end_through_the_unit_and_write_audit_rows_under_the_p
         .starts_with("cancelled"));
 }
 
-/// A unit served under plane `plane-x`, member `b`: what the books passed on, in order.
+/// A unit served under a plane, member `b`: what the books passed on, in order.
 #[derive(Default)]
 struct Laned(Mutex<Vec<String>>);
 
@@ -1242,7 +1429,7 @@ impl MoneySeam for Laned {
         true
     }
     fn lane(&self, _: &UnitCtx) -> Option<String> {
-        Some(format!("plane-x{}b", crate::governance::PLANE_LANE_SEP))
+        Some(format!("plane-a{}b", crate::governance::PLANE_LANE_SEP))
     }
     fn abandoned(&self, _: &UnitCtx, _: Ended) {}
 }
@@ -1359,8 +1546,8 @@ fn usage_class_undeclared_is_refused_and_audited_once_with_the_plane_and_class()
     assert_eq!(
         audited,
         [
-            "usage_class_undeclared unit:9 plane:plane-x class:images rejected".to_string(),
-            format!("plane-usage-unread unit:9 lane:plane-x{sep}b reason:unpriced refused:class degraded"),
+            "usage_class_undeclared unit:9 plane:plane-a class:images rejected".to_string(),
+            format!("plane-usage-unread unit:9 lane:plane-a{sep}b reason:unpriced refused:class degraded"),
         ],
         "one undeclared row naming the plane and the class, then the unread row"
     );
@@ -1401,8 +1588,8 @@ fn usage_class_undeclared_in_the_first_answer_is_audited_once() {
     assert_eq!(
         audited,
         [
-            "usage_class_undeclared unit:9 plane:plane-x class:images rejected".to_string(),
-            format!("plane-usage-unread unit:9 lane:plane-x{sep}b reason:unpriced refused:class degraded"),
+            "usage_class_undeclared unit:9 plane:plane-a class:images rejected".to_string(),
+            format!("plane-usage-unread unit:9 lane:plane-a{sep}b reason:unpriced refused:class degraded"),
         ],
         "one undeclared row naming the plane and the class, then the unread row"
     );
@@ -1429,7 +1616,7 @@ fn usage_class_undeclared_flood_is_audited_once_and_the_class_is_cut_to_the_name
     assert_eq!(
         undeclared,
         [&format!(
-            "usage_class_undeclared unit:9 plane:plane-x class:{} rejected",
+            "usage_class_undeclared unit:9 plane:plane-a class:{} rejected",
             "x".repeat(64)
         )],
         "audited once, the class cut to 64 bytes, no later class named"
@@ -1442,7 +1629,7 @@ async fn a_ticket_gate_asks_the_ticket_store_as_its_instance() {
     let gate = TicketGate::new(
         Arc::clone(&press) as Arc<dyn Tickets>,
         Namespace {
-            plugin: "plane-x".into(),
+            plugin: "plane-a".into(),
             name: "front".into(),
             instance: 3,
             slot: 0,
@@ -1574,7 +1761,7 @@ fn a_native_hook_cannot_run_without_its_admitted_invocation() {
         key: None,
         budget: Vec::new(),
         rate_headroom: None,
-        cost: Arc::new(crate::cost::CostModel::resolve_parts(
+        cost: Arc::new(crate::cost::CostBasis::resolve_parts(
             None,
             0,
             &Default::default(),
@@ -2127,6 +2314,14 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
                 schema: r#"{"type":"object","additionalProperties":false}"#.into(),
                 member_paths: vec!["/models/*".into()],
                 group_paths: vec!["/*".into()],
+                words: busbar_contract::member_set::MemberSetWords {
+                    set: "pool",
+                    sets: "pools",
+                    member: "model",
+                    members: "models",
+                },
+                want_keys: vec!["context_max".into()],
+                settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
             }],
         )
         .unwrap();
@@ -2140,7 +2335,7 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
     };
     let allocation = RequestAllocation::new(
         context,
-        Arc::new(crate::cost::CostModel::resolve_parts(
+        Arc::new(crate::cost::CostBasis::resolve_parts(
             None,
             0,
             &Default::default(),
@@ -2264,3 +2459,8 @@ mod money_hooks;
 
 #[path = "authenticated_route_tests.rs"]
 mod authenticated_route;
+
+/// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
+/// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
+/// `prompt_caching`; a pool member owns `reasoning`.
+const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;

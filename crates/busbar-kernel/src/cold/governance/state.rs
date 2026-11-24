@@ -43,11 +43,18 @@ pub(crate) fn state_per_request_one() -> BTreeMap<String, Count> {
 }
 
 /// `state`: the key's own budget bucket named by the key's id, made shared text: the one name a
-/// refusal or a first charge names that the cost model does not hold (a key's id is the key's own
+/// refusal or a first charge names that the cost scheme does not hold (a key's id is the key's own
 /// plain string).
 #[cold]
 pub(crate) fn state_key_bucket_name(id: &str) -> Text {
     Text::from(Arc::<str>::from(id))
+}
+
+/// `state`: a capped window's bucket named by a fixed word rather than the resolved rates' shared
+/// name (no resolved bucket is): its handle is made here.
+#[cold]
+pub(crate) fn state_shared_name(word: &str) -> Arc<str> {
+    Arc::from(word)
 }
 
 /// `state`: a bucket learns an owning group once, the first time it is charged through it.

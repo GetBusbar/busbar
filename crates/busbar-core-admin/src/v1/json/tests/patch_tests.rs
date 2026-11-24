@@ -46,6 +46,7 @@ fn removed_pre_release_limits_and_drain_keys_are_refused_at_the_settings_door() 
 fn budget(cents: u64) -> LimitCfg {
     LimitCfg {
         selected: None,
+        of: None,
         metric: LimitMetric::Budget,
         amount: cents,
         per: Some(LimitWindow::Month),
@@ -219,4 +220,114 @@ fn hook_admin_writes_require_canonical_module_and_phase() {
             .is_err()
         );
     }
+}
+
+/// A group holding a budget of a unit, `{ budget: 50, of: <unit>, per: month }`, round-trips
+/// through the admin write and read paths: the published Group form accepts it (and refuses `of`
+/// beside any other metric, as the parser does), the POST, PUT and PATCH bodies parse it to one
+/// group, the stored form reads back the same, the group view names the unit beside the budget,
+/// and the view's limit written back in the compact form is the same group. It runs in a child
+/// process: the made-up sum it installs joins that process's one list of units, which the
+/// generated forms read, and never reaches the document the other tests generate.
+#[test]
+fn a_budget_of_a_unit_round_trips_through_the_admin_write_and_read_paths() {
+    use serde_json::json;
+    const CHILD: &str = "BUSBAR_ADMIN_BUDGET_OF_UNIT_ROUND_TRIP";
+    if std::env::var_os(CHILD).is_none() {
+        let full = concat!(
+            module_path!(),
+            "::a_budget_of_a_unit_round_trips_through_the_admin_write_and_read_paths"
+        );
+        let (_, name) = full.split_once("::").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    /// The plane declaring the made-up sum: unique to this test.
+    const PLANE: &str = "admin-budget-of-unit";
+    const SUM: &str = "admin_widget_points";
+    busbar_kernel::governance::units::install_unit_sums(vec![
+        busbar_kernel::governance::units::UnitSum {
+            name: SUM.into(),
+            plane: PLANE.into(),
+            fallback: false,
+            classes: vec![Box::<str>::from("widgets"), Box::<str>::from("gadgets")].into(),
+        },
+    ])
+    .expect("the fixture sum installs");
+
+    let limit = json!({"budget":50,"of":SUM,"per":"month"});
+    let config = json!({"limits":[limit]});
+
+    // The accepted form: the published Group form takes the budget of the unit, and refuses `of`
+    // beside a metric that is not a budget, exactly as the parser does.
+    let defs = super::super::config_forms::schema_document()["$defs"].clone();
+    let form = super::super::config_forms::validator(&json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "x-busbar-settings-profile":"integer-token-v1",
+        "$defs":defs,
+        "$ref":"#/$defs/Group"
+    }));
+    assert!(form.is_valid(&config), "the Group form accepts {config}");
+    for wrong in [
+        json!({"limits":[{"requests":50,"of":SUM,"per":"month"}]}),
+        json!({"limits":[{"budget":50,"of":"admin_no_such_unit","per":"month"}]}),
+    ] {
+        assert!(!form.is_valid(&wrong), "the Group form refuses {wrong}");
+        assert!(serde_json::from_value::<GroupCfg>(wrong).is_err());
+    }
+
+    // Write: the POST, PUT and PATCH bodies all parse it to one group.
+    let posted: super::RegisterGroupReq =
+        serde_json::from_value(json!({"name":"team","config":config})).expect("POST body parses");
+    let put: super::PutGroupReq =
+        serde_json::from_value(json!({"config":config})).expect("PUT body parses");
+    assert_eq!(posted.name, "team");
+    assert_eq!(posted.config, put.config);
+    let patch: super::GroupPatchReq =
+        serde_json::from_value(json!({"limits":[limit]})).expect("PATCH body parses");
+    assert_eq!(
+        patch.apply(GroupCfg::default()).unwrap().limits,
+        put.config.limits
+    );
+    let written = &posted.config.limits[0];
+    assert_eq!(
+        (written.metric, written.amount, written.of, written.per),
+        (LimitMetric::Budget, 50, Some(SUM), Some(LimitWindow::Month))
+    );
+
+    // Stored and loaded again: the overlay keeps the group's own serialized form.
+    let stored: GroupCfg =
+        serde_json::from_str(&serde_json::to_string(&posted.config).unwrap()).unwrap();
+    assert_eq!(stored, posted.config);
+
+    // Read: the group view names the unit beside the budget.
+    let view =
+        serde_json::to_value(crate::v1::contract::GroupView::from_cfg("team", &stored)).unwrap();
+    assert_eq!(
+        view["limits"],
+        json!([{"metric":"budget","amount":50,"of":SUM,"per":"month"}])
+    );
+
+    // And back: the view's limit, written in the compact form, is the same group.
+    let shown = &view["limits"][0];
+    let mut again = serde_json::Map::new();
+    again.insert(
+        shown["metric"].as_str().unwrap().to_owned(),
+        shown["amount"].clone(),
+    );
+    again.insert("of".to_owned(), shown["of"].clone());
+    again.insert("per".to_owned(), shown["per"].clone());
+    let rewritten: super::PutGroupReq =
+        serde_json::from_value(json!({"config":{"limits":[again]}})).expect("PUT body parses");
+    assert_eq!(rewritten.config, stored);
 }

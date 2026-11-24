@@ -745,18 +745,25 @@ async fn a_malformed_idempotency_key_is_refused_before_any_mint_or_rotate() {
 }
 
 #[tokio::test]
-async fn a_mint_refuses_the_retired_aws_flag_and_an_undeclared_issued_kind_and_reads_carry_no_secret(
-) {
+async fn a_mint_refuses_the_retired_flag_and_an_undeclared_issued_kind_and_reads_carry_no_secret() {
     const CHILD: &str = "BUSBAR_ADMIN_BOOT_F7E3EDC8E09B";
-    const WITNESS: &str = "actual root case a_mint_refuses_the_retired_aws_flag_and_an_undeclared_issued_kind_and_reads_carry_no_secret completed";
+    const WITNESS: &str = "actual root case a_mint_refuses_the_retired_flag_and_an_undeclared_issued_kind_and_reads_carry_no_secret completed";
     isolated!(CHILD, WITNESS);
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
     let (module, directory, settings) = crate::distribution::rig::actual_store(
-        "a_mint_refuses_the_retired_aws_flag_and_an_undeclared_issued_kind_and_reads_carry_no_secret-actual-store",
+        "a_mint_refuses_the_retired_flag_and_an_undeclared_issued_kind_and_reads_carry_no_secret-actual-store",
     );
     assert!(
         settings.is_object(),
         "the actual Store settings are an object"
+    );
+    // The reference I/O auth image (BUSBAR_TEST_REF_AUTH_IO_CDYLIB) is the admitted auth image that
+    // declares the issued kind `ref-io-key` with its shape (20-character public id `RIO...`, 32-character
+    // secret); core mints by that declared shape, whatever image declares it.
+    let _issuer = crate::root::test_plugins::stage_dropped_in(
+        &directory,
+        "auth",
+        "BUSBAR_TEST_REF_AUTH_IO_CDYLIB",
     );
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
@@ -804,25 +811,25 @@ async fn a_mint_refuses_the_retired_aws_flag_and_an_undeclared_issued_kind_and_r
         "{body}"
     );
 
-    // The sigv4 kind is declared by the admitted sigv4 image: the mint answers the pair once.
+    // The fixture kind is declared by the admitted fixture auth image: the mint answers the pair once.
     let created = client
         .post(format!("http://{addr}/api/v1/admin/keys"))
         .header("authorization", "Bearer admintok")
-        .json(&json::json!({"name": "acme-sigv4", "issue": ["sigv4"]}))
+        .json(&json::json!({"name": "acme-issued", "issue": ["ref-io-key"]}))
         .send()
         .await
         .unwrap();
     assert_eq!(created.status().as_u16(), 201);
     let body = json::parse_value(&created.bytes().await.unwrap()).unwrap();
     let issued = &body["issued"][0];
-    assert_eq!(issued["kind"].as_str(), Some("sigv4"), "{body}");
+    assert_eq!(issued["kind"].as_str(), Some("ref-io-key"), "{body}");
     assert!(
         issued["public_id"]
             .as_str()
-            .is_some_and(|s| s.starts_with("AKIA") && s.len() == 20),
+            .is_some_and(|s| s.starts_with("RIO") && s.len() == 20),
         "{body}"
     );
-    assert_eq!(issued["secret"].as_str().map(str::len), Some(40), "{body}");
+    assert_eq!(issued["secret"].as_str().map(str::len), Some(32), "{body}");
 
     let plain = json::parse_value(
         &client

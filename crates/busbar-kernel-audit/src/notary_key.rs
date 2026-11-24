@@ -96,7 +96,7 @@ pub struct NotaryKeyRecord {
     /// Chain sequence, distinct from the enclosing WAL row position.
     pub seq: u64,
     /// Time of linking in milliseconds.
-    pub linked_ms: u64,
+    pub chained_ms: u64,
     /// The preceding linked record's fingerprint.
     pub prev_link: Fingerprint,
     /// This record's fingerprint, including its certificate signature.
@@ -158,7 +158,7 @@ impl crate::AuditChain {
     pub fn link_notary_key(
         &self,
         prepared: PreparedNotaryKey,
-        linked_ms: u64,
+        chained_ms: u64,
         _token: &busbar_contract::caps::Pass<busbar_contract::caps::Audit>,
     ) -> Result<LinkedNotaryKey, crypto::Error> {
         if prepared.node == 0
@@ -172,7 +172,7 @@ impl crate::AuditChain {
         let mut record = NotaryKeyRecord {
             node: prepared.node,
             seq: prepared.seq,
-            linked_ms,
+            chained_ms,
             prev_link: prepared.prev_link,
             fingerprint: Fingerprint::ZERO,
             certificate: prepared.certificate,
@@ -251,7 +251,7 @@ impl NotaryKeyRecord {
             self.certificate.public_key.as_slice(),
             self.certificate.signed_by.as_bytes(),
             self.certificate.signature.as_slice(),
-            self.linked_ms.to_be_bytes().as_slice(),
+            self.chained_ms.to_be_bytes().as_slice(),
             self.seq.to_be_bytes().as_slice(),
             self.prev_link.0.as_slice(),
         ] {
@@ -290,7 +290,7 @@ pub fn notary_key_body(record: &NotaryKeyRecord) -> Result<Vec<u8>, FieldTooLong
     w.num(record.seq);
     w.bytes(&record.prev_link.0);
     w.bytes(&record.fingerprint.0);
-    w.num(record.linked_ms);
+    w.num(record.chained_ms);
     w.num(record.node);
     w.text(&record.certificate.key_id);
     w.text(&record.certificate.sig_alg);
@@ -318,7 +318,7 @@ pub fn notary_key_from_journal_body(bytes: &[u8]) -> Result<Option<NotaryKeyReco
     let seq = r.num().ok_or_else(bad)?;
     let prev_link = r.fingerprint().ok_or_else(bad)?;
     let fingerprint = r.fingerprint().ok_or_else(bad)?;
-    let linked_ms = r.num().ok_or_else(bad)?;
+    let chained_ms = r.num().ok_or_else(bad)?;
     let node = r.num().ok_or_else(bad)?;
     let key_id = r.text().ok_or_else(bad)?;
     let sig_alg = r.text().ok_or_else(bad)?;
@@ -354,7 +354,7 @@ pub fn notary_key_from_journal_body(bytes: &[u8]) -> Result<Option<NotaryKeyReco
     Ok(Some(NotaryKeyRecord {
         node,
         seq,
-        linked_ms,
+        chained_ms,
         prev_link,
         fingerprint,
         certificate,

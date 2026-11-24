@@ -73,6 +73,11 @@ async fn served_admin(
         "providers": {},
         "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
         "store": { "module": module, "settings": settings },
+        // The plugin policy the deployment boots under, stated in the document itself: the file a
+        // reload rebuilds from must admit the same modules, or its plugins: block names the default
+        // directory, which admits nothing this process staged, and the reload is refused 400
+        // `invalid_config` ("the modules this configuration's plugins: block admits cannot be judged").
+        "plugins": crate::root::test_plugins::config_document(&plugins),
         "advanced": {  },
         "identity-providers": {},
     });
@@ -82,15 +87,29 @@ async fn served_admin(
     if native_keys {
         document["auth"]["admin_auth"] = json::json!([operator, "keys"]);
     }
+    // The file is the whole configuration a reload rebuilds from, so it carries the deliberate
+    // plaintext acceptance every fixture listener carries (BUSBAR-3172).
+    let mut file_document = document.clone();
+    file_document["listen_insecure_transport"] =
+        json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
+    // The fixture serves the empty data chain as the anonymous caller with no grant (the boot
+    // refuses an empty chain); the file a rebuild reads states that same posture.
+    file_document["auth"]["chain"] = json::json!(["anonymous"]);
     let config_path = directory.join("config.yaml");
     std::fs::write(
         &config_path,
-        json::to_vec_pretty(&document).expect("the document serializes"),
+        json::to_vec_pretty(&file_document).expect("the document serializes"),
     )
     .expect("write the served configuration");
+    // A process started from a config file always has its provider catalog's location (the boot
+    // reads it beside config.yaml, absent = empty); a reload rebuilds from both, and a node with no
+    // catalog location is the ephemeral one, refused `no_disk_base`. The deployment configures no
+    // provider, so its catalog is the empty one.
+    let providers_path = directory.join("providers.json");
+    std::fs::write(&providers_path, "{}").expect("write the served provider catalog");
     let served = crate::distribution::rig::native_admin::serve(
         crate::distribution::rig::native_admin::AdminServing::new(document, plugins)
-            .config_paths(Some(config_path), None),
+            .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     (served, Scratch(directory))
@@ -174,10 +193,12 @@ async fn info_process_generation_is_available_without_metrics_and_changes_on_res
         .send()
         .await
         .unwrap();
+    let reload_status = reload.status();
     assert_eq!(
-        reload.status(),
+        reload_status,
         200,
-        "a real reload publishes the next generation"
+        "a real reload publishes the next generation: {:?}",
+        reload.text().await
     );
     assert!(
         !Arc::ptr_eq(&before, &handle.load()),

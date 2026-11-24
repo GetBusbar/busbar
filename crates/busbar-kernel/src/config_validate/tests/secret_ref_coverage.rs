@@ -441,10 +441,10 @@ listen: "127.0.0.1:8080"
 public_url: "https://busbar.example.com"
 providers: {}
 identity-providers:
-  corp-oidc:
-    module: oidc
+  corp-idp:
+    module: idp-ref
     browser_login:
-      client_secret: { module: fixture-source, settings: { slot: BUSBAR_TEST_OIDC_CLIENT_SECRET } }
+      client_secret: { module: fixture-source, settings: { slot: BUSBAR_TEST_IDP_CLIENT_SECRET } }
 auth:
   chain: []
 "#;
@@ -494,8 +494,8 @@ identity-providers:
   OPERATOR:
     module: OPERATOR
     token: { module: fixture-source, settings: { slot: BUSBAR_TEST_ADMIN_TOKEN } }
-  corp-oidc:
-    module: oidc
+  corp-idp:
+    module: idp-ref
     browser_login: {}
 auth:
   chain: [keys]
@@ -511,7 +511,7 @@ auth:
         .into_iter()
         .map(|name| {
             let def: crate::config::ProviderDef = busbar_contract::yaml::from_str(&format!(
-                "protocol: {}\nbase_url: \"https://api.vendor-a.test\"\n",
+                "protocol: {}\nbase_url: \"https://api.example.com\"\n",
                 // Only secret-field enumeration and keyless host validation are exercised.
                 // This inert dialect word does not register executable plane behavior.
                 "secret-field-metadata"

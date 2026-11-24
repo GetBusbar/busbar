@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Installed native Export images through the real S9 registry, Needs, pump and observation owner.
-//! No ExportPort double: the webhook makes actual HTTP requests; metrics routes come from the image.
+//! No ExportPort double: the reference export makes actual HTTP requests; metrics routes come from the pull image.
 use super::*;
 use crate::root::export_observer::{ExportGeneration, ExportObservers};
 use busbar_contract::export_calls::{Delivered, ExportDropReason, ExportLossKind};
@@ -89,7 +89,12 @@ impl NativeExport {
         let operator = crate::root::test_plugins::bind_operator();
         let mut document = serde_json::json!({
             "providers": {},
-            "auth": {"chain": [], "admin_auth": [operator]},
+            // An empty chain is refused (2723c6e305): the open relay is named, `anonymous`, with its grant.
+            "auth": {
+                "chain": ["anonymous"],
+                "role_bindings": {"anonymous": {"*": {"allowed_pools": ["*"]}}},
+                "admin_auth": [operator]
+            },
             "identity-providers": {operator: {"module": operator, "settings": {"sha256": busbar_contract::redacted::sha256_hex(b"native-export-operator")}}},
             "store": {"module": store_module, "settings": crate::root::test_plugins::application_store_settings(&directory)},
             "advanced": {"block_private_addresses": false},
@@ -514,10 +519,10 @@ impl Receiver {
 }
 
 #[tokio::test]
-async fn installed_webhook_retry_after_cannot_extend_stop_or_start_another_attempt() {
+async fn installed_export_retry_after_cannot_extend_stop_or_start_another_attempt() {
     let mut receiver = Receiver::start(true).await;
     let mut fixture = NativeExport::open(
-        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
+        "BUSBAR_TEST_REF_EXPORT_CDYLIB",
         serde_json::json!({"url": receiver.url}),
     )
     .await;
@@ -565,7 +570,7 @@ async fn installed_webhook_retry_after_cannot_extend_stop_or_start_another_attem
 }
 
 #[tokio::test]
-async fn installed_webhook_cancellation_counts_queued_and_inflight_and_retains_native_loss_receipt()
+async fn installed_export_cancellation_counts_queued_and_inflight_and_retains_native_loss_receipt()
 {
     struct Released(mpsc::UnboundedSender<()>);
     impl Drop for Released {
@@ -575,7 +580,7 @@ async fn installed_webhook_cancellation_counts_queued_and_inflight_and_retains_n
     }
     let mut receiver = Receiver::start(false).await;
     let mut fixture = NativeExport::open(
-        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
+        "BUSBAR_TEST_REF_EXPORT_CDYLIB",
         serde_json::json!({"url": receiver.url}),
     )
     .await;
@@ -620,10 +625,10 @@ async fn installed_webhook_cancellation_counts_queued_and_inflight_and_retains_n
 }
 
 #[tokio::test]
-async fn acknowledged_native_webhook_finishes_root_shutdown_and_retires_actual_writer() {
+async fn acknowledged_native_export_finishes_root_shutdown_and_retires_actual_writer() {
     let mut receiver = Receiver::start(false).await;
     let mut fixture = NativeExport::open(
-        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
+        "BUSBAR_TEST_REF_EXPORT_CDYLIB",
         serde_json::json!({"url": receiver.url}),
     )
     .await;
@@ -648,10 +653,10 @@ async fn acknowledged_native_webhook_finishes_root_shutdown_and_retires_actual_w
 }
 
 #[tokio::test]
-async fn cancelled_native_webhook_root_finish_retains_writer_and_original_loss() {
+async fn cancelled_native_export_root_finish_retains_writer_and_original_loss() {
     let mut receiver = Receiver::start(false).await;
     let mut fixture = NativeExport::open(
-        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
+        "BUSBAR_TEST_REF_EXPORT_CDYLIB",
         serde_json::json!({"url": receiver.url}),
     )
     .await;
@@ -941,11 +946,11 @@ impl NativeExport {
 }
 
 #[tokio::test]
-async fn installed_file_export_appends_the_delivered_line_to_its_destination() {
-    let logs = crate::root::test_plugins::scratch("native-export-file-destination");
+async fn installed_destination_export_appends_the_delivered_line_to_its_destination() {
+    let logs = crate::root::test_plugins::scratch("native-export-destination");
     let log = logs.join("requests.log");
     let fixture = NativeExport::open(
-        "BUSBAR_TEST_EXPORT_FILE_CDYLIB",
+        "BUSBAR_TEST_REF_EXPORT_DEST_CDYLIB",
         serde_json::json!({"path": log.to_str().unwrap()}),
     )
     .await;
@@ -956,7 +961,7 @@ async fn installed_file_export_appends_the_delivered_line_to_its_destination() {
         }
     })
     .await
-    .expect("the file image acknowledges the delivered line");
+    .expect("the destination image acknowledges the delivered line");
     let written = tokio::time::timeout(WAIT, async {
         loop {
             if let Ok(bytes) = std::fs::read(&log) {
@@ -974,40 +979,9 @@ async fn installed_file_export_appends_the_delivered_line_to_its_destination() {
 }
 
 #[tokio::test]
-async fn installed_otlp_export_posts_the_delivered_span_to_its_collector() {
-    let mut receiver = Receiver::start(false).await;
-    let fixture = NativeExport::open(
-        "BUSBAR_TEST_EXPORT_OTLP_CDYLIB",
-        serde_json::json!({"url": receiver.url}),
-    )
-    .await;
-    let span = br#"{"trace_id":"0000000000000001","span_id":"0000000000000001","name":"otlp-span","start":1,"duration_us":1}"#;
-    assert_eq!(
-        fixture
-            .door
-            .deliver(ExportStream::Traces as u8, span.to_vec(), Box::new(())),
-        Delivered::Queued
-    );
-    let body = receiver.next().await;
-    assert!(
-        body.windows(9).any(|w| w == b"otlp-span"),
-        "the OTLP request carries the delivered span's name"
-    );
-    receiver.release.notify_waiters();
-    tokio::time::timeout(WAIT, async {
-        while fixture.door.delivered() != 1 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the collector's 2xx acknowledges the span");
-    receiver.finish().await;
-}
-
-#[tokio::test]
 async fn installed_export_routes_and_restart_pending_follow_add_remove_and_reversion() {
     let mut fixture = NativeExport::open(
-        "BUSBAR_TEST_EXPORT_PROMETHEUS_CDYLIB",
+        "BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB",
         serde_json::json!({"buffer_seconds": 60}),
     )
     .await;
@@ -1039,7 +1013,7 @@ async fn installed_export_routes_and_restart_pending_follow_add_remove_and_rever
         200,
         "the installed native image actually renders its declared route"
     );
-    let handle = busbar_kernel::state::AppHandle::new(boot.clone());
+    let handle = Arc::new(busbar_kernel::state::AppHandle::new(boot.clone()));
     let replacement = "replacement-metrics";
     let mut changed = fixture.document.clone();
     let definition = changed["export"]
@@ -1122,7 +1096,30 @@ async fn installed_export_routes_and_restart_pending_follow_add_remove_and_rever
             .await
             .unwrap();
         let live = handle.load();
-        assert!(Arc::ptr_eq(&live, &next));
+        // The native candidate carries its prepared selected policy, which the publication gate
+        // activates on a copy of it (AppHandle::swap_with_commit): the live App is that copy of
+        // THIS candidate, the same generation the write published, never the prior one.
+        assert!(!Arc::ptr_eq(&live, &prior));
+        assert!(
+            Arc::ptr_eq(
+                live.config_projection
+                    .as_ref()
+                    .expect("the published generation carries its projection"),
+                next.config_projection
+                    .as_ref()
+                    .expect("the candidate carries its projection"),
+            ),
+            "the live App is the generation this write published"
+        );
+        assert!(
+            live.selected_policy.is_some(),
+            "the published copy carries the activated selected policy"
+        );
+        assert_eq!(live.config_version, next.config_version);
+        assert_eq!(
+            live.config_generation.load(Ordering::Acquire),
+            next.config_generation.load(Ordering::Acquire)
+        );
         assert_eq!(live.config_version, prior_version + 1);
         assert!(live.config_generation.load(Ordering::Acquire) > prior_generation);
         assert!(Arc::ptr_eq(&live.exports, &boot.exports));

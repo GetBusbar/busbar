@@ -4,10 +4,10 @@
 //! PROOF-058 / LEDGER S-C8: what a route's principal need does with an anonymous caller (one that
 //! presents no credential, on a chain that does not name the built-in member `anonymous`).
 //!
-//! - required (`AUTH_PRINCIPAL`): the anonymous caller is refused 401 `R_AUTH_REQUIRED`, before any
+//! - required (`route_who::PRINCIPAL`): the anonymous caller is refused 401 `R_AUTH_REQUIRED`, before any
 //!   plugin code runs, and the refusal's row is an audited one that records "no credential was
 //!   presented"; a verified caller is admitted and the plane is handed its identity.
-//! - none (`AUTH_PUBLIC`) and optional (`AUTH_OPTIONAL`): the anonymous caller is admitted with no
+//! - none (`route_who::PUBLIC`) and optional (`route_who::OPTIONAL`): the anonymous caller is admitted with no
 //!   identity, and no verifier runs for it.
 //!
 //! Both of core's decisions are asserted: the inbound admission table (`admission_table::decide`,
@@ -20,11 +20,11 @@ use busbar_kernel::auth::admission_table::{
 use busbar_kernel::auth::core_answer;
 use busbar_kernel::auth::route_record::{Money, RouteClass, RouteRecord, Scope, Who};
 use busbar_kernel::plane_driver::port_auth::{
-    admit, Admitted, Credentials, NoTickets, Principal, Subject,
+    admit, Admitted, Credentials, IssuedFor, Principal, Subject,
 };
 use busbar_kernel::refusal::{ClientRefusal, CoreRefusals};
 use busbar_plugin_abi::fail::refused::{R_AUTH_REQUIRED, R_BAD_CREDENTIAL};
-use busbar_plugin_abi::plane::{AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC};
+use busbar_ports::plane::route_who;
 
 const ROUTE: u32 = 7;
 
@@ -53,7 +53,7 @@ async fn port_admit(effective: u32, creds: Credentials<'_>) -> Result<Admitted, 
         ROUTE,
         effective,
         &creds,
-        &NoTickets,
+        IssuedFor::nothing(),
         &CoreRefusals::new(),
         "",
         0,
@@ -148,7 +148,9 @@ fn principal_required_refuses_an_anonymous_caller_with_an_audited_row() {
 
 #[tokio::test]
 async fn principal_required_port_refuses_an_anonymous_caller_and_hands_the_plane_nothing() {
-    let refused = port_admit(AUTH_PRINCIPAL, anonymous()).await.unwrap_err();
+    let refused = port_admit(route_who::PRINCIPAL, anonymous())
+        .await
+        .unwrap_err();
     assert_eq!((refused.status, refused.code), (401, R_AUTH_REQUIRED));
 }
 
@@ -159,8 +161,10 @@ async fn principal_required_admits_a_verified_caller_with_its_identity() {
     assert_eq!(decision, Decision::Serve(Authority::Unbilled));
     assert_eq!(asked, vec![Step::Verify, Step::Policy, Step::Body]);
 
-    let admitted = port_admit(AUTH_PRINCIPAL, verified("ada")).await.unwrap();
-    assert_eq!(admitted.auth, AUTH_PRINCIPAL);
+    let admitted = port_admit(route_who::PRINCIPAL, verified("ada"))
+        .await
+        .unwrap();
+    assert_eq!(admitted.auth, route_who::PRINCIPAL);
     let identity = admitted
         .identity
         .as_ref()
@@ -172,8 +176,8 @@ async fn principal_required_admits_a_verified_caller_with_its_identity() {
 #[tokio::test]
 async fn principal_required_is_not_what_none_and_optional_ask_they_admit_an_anonymous_caller() {
     for (who, class, serves) in [
-        (Who::PUBLIC, AUTH_PUBLIC, Authority::Public),
-        (Who::OPTIONAL, AUTH_OPTIONAL, Authority::Unbilled),
+        (Who::PUBLIC, route_who::PUBLIC, Authority::Public),
+        (Who::OPTIONAL, route_who::OPTIONAL, Authority::Unbilled),
     ] {
         let (decision, asked) = walk(&record(who), Facts::arrived(false, false), chain_denies);
         assert_eq!(

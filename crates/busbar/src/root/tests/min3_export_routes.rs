@@ -590,13 +590,13 @@ async fn in_own_process(name: &str) -> bool {
     false
 }
 
-/// OWED-095 P095-19 E:44 (cut-root/TESTS.tsv:127), SECURITY. The two dropped-in export images a
-/// 1.5.5 deployment's otlp and request-log-webhook sinks become declare, to the registry the
-/// configuration is validated against (the root's registry build over the operator's `plugins:`,
-/// once the start stage described them and before any instance opens), exactly the reference positions their describes state: otlp `url`
-/// reference-capable and nothing secret; request-log-webhook `auth_header.value` (and its
-/// two-element spelling `auth_header.1`) secret and `url` reference-capable. So a 1.5.5 `{env: …}`
-/// at those positions is resolved as a secret or a reference, and one anywhere else stays refused.
+/// OWED-095 P095-19 E:44 (cut-root/TESTS.tsv:127), SECURITY. A dropped-in export image declares, to the
+/// registry the configuration is validated against (the root's registry build over the operator's `plugins:`,
+/// once the start stage described them and before any instance opens), exactly the reference and secret positions
+/// its describe states: the reference export states `url` (reference-capable) and `auth_header.value` (and its
+/// two-element spelling `auth_header.1`) as secret; the pull export states none. So a `{env: …}` at a declared
+/// position is resolved as a secret or a reference, and one anywhere else stays refused. The registry's answer is
+/// core's; the images are neutral fixtures (the positions each product sink declares are its own repository's).
 #[tokio::test]
 async fn the_export_sinks_declare_url_reference_capable_and_the_auth_header_value_secret() {
     use busbar_contract::plugin_rows::PluginRows as _;
@@ -609,15 +609,15 @@ async fn the_export_sinks_declare_url_reference_capable_and_the_auth_header_valu
     }
     crate::dist_root_install::install();
     let directory = crate::root::test_plugins::scratch("export-sink-declarations");
-    let otlp = crate::root::test_plugins::stage_dropped_in(
+    let declaring = crate::root::test_plugins::stage_dropped_in(
         &directory,
         "export",
-        "BUSBAR_TEST_EXPORT_OTLP_CDYLIB",
+        "BUSBAR_TEST_REF_EXPORT_CDYLIB",
     );
-    let webhook = crate::root::test_plugins::stage_dropped_in(
+    let silent = crate::root::test_plugins::stage_dropped_in(
         &directory,
         "export",
-        "BUSBAR_TEST_EXPORT_WEBHOOK_CDYLIB",
+        "BUSBAR_TEST_REF_EXPORT_PULL_CDYLIB",
     );
     let plugins = crate::root::test_plugins::trusted_config(&directory);
     // The start stage describes the operator's images before any configuration is read
@@ -646,16 +646,16 @@ async fn the_export_sinks_declare_url_reference_capable_and_the_auth_header_valu
         )
     };
     assert_eq!(
-        declared(&otlp),
-        (Vec::<String>::new(), vec!["url".to_owned()]),
-        "otlp: `url` reference-capable, nothing secret"
-    );
-    assert_eq!(
-        declared(&webhook),
+        declared(&declaring),
         (
             vec!["auth_header.value".to_owned(), "auth_header.1".to_owned()],
             vec!["url".to_owned()]
         ),
-        "request-log-webhook: `auth_header.value` secret, `url` reference-capable"
+        "the declaring export: `auth_header.value` secret, `url` reference-capable"
+    );
+    assert_eq!(
+        declared(&silent),
+        (Vec::<String>::new(), Vec::<String>::new()),
+        "an export that states no position declares none"
     );
 }

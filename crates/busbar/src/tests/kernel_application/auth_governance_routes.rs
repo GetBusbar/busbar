@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::root::test_plugins as plugins;
-use crate::test_common as common;
 use busbar_contract::json::JsonValueTrait as _;
 
 fn in_isolated_root() -> bool {
@@ -201,7 +200,7 @@ async fn keys_chain_preserves_carriers_disable_revoke_and_metering_controls() {
         enabled_id
     );
 
-    // A request is the llm plane's: its pool is qualified by the plane, so it charges that
+    // A request is a plane's: its pool is qualified by the plane, so it charges that
     // plane's own `fees.per_request` (the `pools:` block above), not the flat card fee.
     let pool = format!("llm{}pa", busbar_kernel::governance::PLANE_LANE_SEP);
     drop(
@@ -466,22 +465,17 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
     std::fs::write(&operator_secret, "admintok").expect("normal configured operator secret");
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([7u8; 32])).expect("normal configured signing key");
-    let oidc_path = common::plugins::token_verifier_cdylib_path().expect("actual OIDC library");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
-    // The start stage over the staged images (the dropped-in OIDC image answers its module word),
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    // The start stage over the staged images (the dropped-in fixture verifier image answers its module word),
     // then the operator's binding, as `main` runs them before any configuration is read.
     let operator = crate::distribution::rig::native_admin::bind_operator(
         &crate::root::test_plugins::trusted_config(&directory),
     );
     let document = busbar_contract::json::json!({
         "providers": {},
-        // The battery's identity provider is a loopback JWKS (docs/configuration.md
-        // `outbound.block_private_addresses`).
-        "outbound": { "block_private_addresses": false },
-        "identity-providers": busbar_contract::json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}, (operator):{"module":operator,"settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) }}}),
-        "auth": { "chain": ["ordinary-oidc"], "admin_auth": [operator], "signing_key": {"file": signing},
-            "role_bindings": {"ordinary-oidc":{"bound":{}}} },
+        "identity-providers": busbar_contract::json::json!({"ordinary-idp":{"module":verifier_module,"settings":crate::distribution::fixture_verifier::settings(AUDIENCE)}, (operator):{"module":operator,"settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) }}}),
+        "auth": { "chain": ["ordinary-idp"], "admin_auth": [operator], "signing_key": {"file": signing},
+            "role_bindings": {"ordinary-idp":{"bound":{}}} },
         "pools": { "fees": { "per_request": 1 } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -490,20 +484,22 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
 
     let gov = app.governance.as_ref().expect("actual Store governance");
     let (persisted_id, persisted) = mint(gov, "persisted-keys-do-not-override-chain").await;
-    let token = common::credentials::token_for("static-chain", &["bound"], AUDIENCE);
+    let token =
+        crate::distribution::fixture_verifier::token_for("static-chain", &["bound"], AUDIENCE);
     let (principal, context) = session(app.clone(), Some(&token)).await.unwrap();
     assert_eq!(
         principal.actor_id(),
-        common::credentials::principal_id("static-chain")
+        crate::distribution::fixture_verifier::principal_id("static-chain")
     );
     let key = context
         .key()
-        .expect("the bound OIDC role supplies a governed key");
+        .expect("the bound verified role supplies a governed key");
     assert_ne!(
         key.id, persisted_id,
         "the stored key must not override this principal"
     );
-    let unbound = common::credentials::token_for("unbound", &["unbound"], AUDIENCE);
+    let unbound =
+        crate::distribution::fixture_verifier::token_for("unbound", &["unbound"], AUDIENCE);
     for token in ["not-the-token", persisted.as_str(), unbound.as_str()] {
         assert!(session(app.clone(), Some(token)).await.is_err());
     }
@@ -518,7 +514,7 @@ async fn ordinary_oidc_chain_keeps_grants_carriers_and_native_refusals() {
 /// The deployment `document` booted in the production order over its staged images in
 /// `directory` (`native_admin`: one Store open, every auth instance opened by `finish`, the data
 /// chain installed as `App::native_data` by the native admin authority, BA-F-9), and the App it
-/// serves. A dropped-in OIDC image is not a legacy door plugin: only this boot opens it.
+/// serves. A dropped-in verifier image is not a legacy door plugin: only this boot opens it.
 async fn served_session_deployment(
     document: busbar_contract::json::Value,
     directory: &std::path::Path,
@@ -567,22 +563,17 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
     );
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([7u8; 32])).expect("normal configured signing key");
-    let oidc_path = common::plugins::token_verifier_cdylib_path().expect("actual OIDC library");
-    let oidc_module = crate::root::test_plugins::native_image(&oidc_path).name;
-    common::credentials::install_auth_plugin(&directory, &oidc_module, true);
-    // The start stage over the staged images (the dropped-in OIDC image answers its module word)
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    // The start stage over the staged images (the dropped-in fixture verifier image answers its module word)
     // runs in `native_admin`'s boot, as `main` runs it before any configuration is read.
     let document = busbar_contract::json::json!({
         "providers": {},
-        // The battery's identity provider is a loopback JWKS (docs/configuration.md
-        // `outbound.block_private_addresses`).
-        "outbound": { "block_private_addresses": false },
-        "identity-providers": busbar_contract::json::json!({"ordinary-oidc":{"module":oidc_module,"settings":common::credentials::settings(AUDIENCE)}}),
+        "identity-providers": busbar_contract::json::json!({"ordinary-idp":{"module":verifier_module,"settings":crate::distribution::fixture_verifier::settings(AUDIENCE)}}),
         // No operator credential is configured: the deployment names no operator-backed
-        // provider, and lists its admin providers explicitly (the same ordinary OIDC provider),
+        // provider, and lists its admin providers explicitly (the same ordinary verifier provider),
         // since leaving auth.admin_auth unset would take the default [<operator>, keys] chain.
-        "auth": { "chain": ["ordinary-oidc"], "admin_auth": ["ordinary-oidc"], "signing_key": {"file": signing},
-            "role_bindings": {"ordinary-oidc":{"bound":{}}} },
+        "auth": { "chain": ["ordinary-idp"], "admin_auth": ["ordinary-idp"], "signing_key": {"file": signing},
+            "role_bindings": {"ordinary-idp":{"bound":{}}} },
         "pools": { "fees": { "per_request": 1 } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
@@ -591,20 +582,22 @@ async fn ordinary_oidc_chain_without_operator_ignores_persisted_keys() {
 
     let gov = app.governance.as_ref().expect("actual Store governance");
     let (persisted_id, persisted) = mint(gov, "persisted-keys-do-not-override-chain").await;
-    let token = common::credentials::token_for("static-chain", &["bound"], AUDIENCE);
+    let token =
+        crate::distribution::fixture_verifier::token_for("static-chain", &["bound"], AUDIENCE);
     let (principal, context) = session(app.clone(), Some(&token)).await.unwrap();
     assert_eq!(
         principal.actor_id(),
-        common::credentials::principal_id("static-chain")
+        crate::distribution::fixture_verifier::principal_id("static-chain")
     );
     let key = context
         .key()
-        .expect("the bound OIDC role supplies a governed key");
+        .expect("the bound verified role supplies a governed key");
     assert_ne!(
         key.id, persisted_id,
         "the stored key must not override this principal"
     );
-    let unbound = common::credentials::token_for("unbound", &["unbound"], AUDIENCE);
+    let unbound =
+        crate::distribution::fixture_verifier::token_for("unbound", &["unbound"], AUDIENCE);
     for token in ["not-the-token", persisted.as_str(), unbound.as_str()] {
         assert!(session(app.clone(), Some(token)).await.is_err());
     }

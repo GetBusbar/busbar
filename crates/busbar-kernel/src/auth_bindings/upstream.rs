@@ -279,10 +279,14 @@ fn resolve_upstreams(
             }
         };
         let mask = flags(&module, &style);
-        // 1.6 growth (A1): until core frames held streams (A1-CORE-FRAME) a STYLE_FRAME style binds nowhere: fail closed.
-        if mask & STYLE_FRAME != 0 {
+        if mask & STYLE_FRAME != 0
+            && (u
+                .upstream_credentials
+                .is_some_and(|mode| mode != UpstreamCreds::Own)
+                || mask & STYLE_CALLER != 0)
+        {
             refused.push(format!(
-                "`upstreams.{}.auth` names the frame style `{style}` (STYLE_FRAME); this engine does not frame held streams yet",
+                "`upstreams.{}.auth` names the frame style `{style}` (STYLE_FRAME); a frame style requires own member credentials",
                 u.name
             ));
             continue;
@@ -309,6 +313,7 @@ fn resolve_upstreams(
                 caller,
                 scoped: mask & STYLE_SCOPE != 0,
                 per_request: mask & STYLE_PER_REQUEST != 0,
+                framed: mask & STYLE_FRAME != 0,
             }),
         });
     }

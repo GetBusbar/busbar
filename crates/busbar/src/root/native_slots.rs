@@ -6,7 +6,7 @@
 //! Config validation polices every secret reference in a module's settings by the paths its image declares
 //! (`config_validate::undeclared_secret_refs`). A dropped-in image's registry row answers them by its archive
 //! digest; a linked image has no archive and no registry row, so without these a reference at the field it
-//! declares secret (`busbar-auth-header`'s `credential`) was refused as undeclared (BUSBAR-9007). The start
+//! declares secret (the header auth plugin's `credential`) was refused as undeclared (BUSBAR-9007). The start
 //! stage's image prepare publishes each admitted image's D_SECRET_PATH and D_REF_PATH positions under every
 //! name it answers to, beside its operator claims.
 
@@ -45,8 +45,8 @@ pub(crate) fn publish(
             Declared {
                 names,
                 slots: DeclaredSlots {
-                    secret: images.declared_paths(identity, tag::D_SECRET_PATH),
-                    reference: images.declared_paths(identity, tag::D_REF_PATH),
+                    secret_paths: images.declared_paths(identity, tag::D_SECRET_PATH),
+                    reference_paths: images.declared_paths(identity, tag::D_REF_PATH),
                 },
             }
         })

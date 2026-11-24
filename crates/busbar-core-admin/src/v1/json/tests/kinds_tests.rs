@@ -175,6 +175,10 @@ static FACTS_PLANE: busbar_kernel::plane_driver::registry::PlaneDeclaration =
         trust_keys: &[],
         caller_credential_refusal: None,
         metric_labels: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &[],
     };
 
 #[test]
@@ -215,14 +219,14 @@ fn a_plane_kind_row_carries_its_registry_key() {
 }
 
 // DD-5: a plane instance's describe serves the words a provider entry's `protocol` names it by, as
-// the plane's own image stated them (its D_DIALECT items, in describe order). The lists below are
+// the plane's own image stated them (its D_PROVIDER_PROTOCOL items, in describe order). The lists below are
 // the planes' own describe lists (plane-decisions `tail::DIALECTS`, plane-streaming `DIALECTS`, the
 // LLM plane's codec dialects): core names none of them.
-const DECISIONS_WORDS: [&str; 4] = ["jev", "nanojev", "gemini-decisions", "openai-decisions"];
+const DECISIONS_WORDS: [&str; 4] = ["jev", "nanojev", "beta-decisions", "openai-decisions"];
 const STREAMING_WORDS: [&str; 5] = [
     "openai-realtime",
     "gemini-live",
-    "twilio-media-streams",
+    "delta-media-streams",
     "openai",
     "gemini",
 ];
@@ -291,7 +295,7 @@ fn provider_protocols_each_word_once_door_words_after_the_image() {
 }
 
 #[test]
-fn provider_protocols_core_alone_serves_no_list() {
+fn core_instances_omit_plane_provider_members() {
     let core = Instance {
         category: "core",
         kind: "core".to_owned(),
@@ -300,12 +304,125 @@ fn provider_protocols_core_alone_serves_no_list() {
         config: Value::from(Map::new()),
         plane: None,
     };
-    assert!(
-        provider_protocols(&[], &core).is_none(),
-        "an instance that is not a plane carries no provider_protocols member"
-    );
+    let mut members = Map::new();
+    add_provider_members(&mut members, &[], &core);
+    assert!(members.get(&"provider_protocols").is_none());
+    assert!(members.get(&"provider_schema").is_none());
     assert!(
         plane_protocols("models", std::iter::empty(), &[]).is_empty(),
         "with no plane loaded no word is served"
     );
+}
+
+#[test]
+fn provider_schema_serves_only_the_selected_instances_declaration() {
+    let schema =
+        r#"{"type":"object","properties":{"mode":{"enum":["auto","manual"]}},"required":["mode"]}"#;
+    let seats = [
+        ("first", Some("{}")),
+        ("silent", None),
+        ("second", Some(schema)),
+    ];
+    assert_eq!(
+        plane_provider_schema("second", seats.into_iter()),
+        Some(
+            json!({"type":"object","properties":{"mode":{"enum":["auto","manual"]}},"required":["mode"]})
+        )
+    );
+    assert_eq!(
+        plane_provider_schema("first", seats.into_iter()),
+        Some(json!({}))
+    );
+    assert!(plane_provider_schema("silent", seats.into_iter()).is_none());
+    assert!(plane_provider_schema("unseated", seats.into_iter()).is_none());
+}
+
+#[cfg(feature = "openapi-schema")]
+#[test]
+fn describe_documents_the_provider_schema_as_an_optional_object() {
+    let schema = <doc::Describe as schemars::JsonSchema>::json_schema(
+        &mut schemars::SchemaGenerator::default(),
+    );
+    let schema = schema.as_value();
+    assert_eq!(schema["properties"]["provider_schema"]["type"], "object");
+    assert!(!schema["required"]
+        .as_array()
+        .expect("required describe members")
+        .iter()
+        .any(|member| member == "provider_schema"));
+}
+
+#[cfg(feature = "openapi-schema")]
+#[test]
+fn provider_deployment_schema_publishes_operator_consent_grammar() {
+    let mut schema = super::super::config_forms::schema_document();
+    schema["$ref"] = "#/$defs/ProviderDeployment".into();
+    let properties = &schema["$defs"]["ProviderDeployment"]["properties"];
+    assert_eq!(properties["allow_private"]["type"], "boolean");
+    assert_eq!(
+        properties["insecure_transport"]["anyOf"][0]["$ref"],
+        "#/$defs/InsecureTransport"
+    );
+    let validator = super::super::config_forms::validator(&schema);
+    for case in [
+        r#"{"api_key":"none","allow_private":true}"#,
+        r#"{"api_key":"none","allow_private":false}"#,
+        r#"{"api_key":"none","insecure_transport":null}"#,
+        r#"{"api_key":"none","insecure_transport":{"accept":"plaintext","reason":"local service"}}"#,
+        r#"{"api_key":"none","insecure_transport":{"accept":["plaintext","unverified_tls"],"reason":"test lab"}}"#,
+    ] {
+        // Read as the validator reads a document (the type is the validator's own).
+        let case = busbar_contract::json::parse_foreign(case.as_bytes()).expect("a JSON case");
+        assert!(validator.is_valid(&case), "valid operator consent: {case}");
+    }
+    for case in [
+        r#"{"api_key":"none","allow_private":"yes"}"#,
+        r#"{"api_key":"none","allow_private":null}"#,
+        r#"{"api_key":"none","insecure_transport":true}"#,
+        r#"{"api_key":"none","insecure_transport":{"accept":"anything"}}"#,
+        r#"{"api_key":"none","insecure_transport":{"reason":"missing acceptance"}}"#,
+        r#"{"api_key":"none","insecure_transport":{"accept":"plaintext","reason":42}}"#,
+    ] {
+        let case = busbar_contract::json::parse_foreign(case.as_bytes()).expect("a JSON case");
+        assert!(
+            !validator.is_valid(&case),
+            "invalid operator consent: {case}"
+        );
+    }
+    let catalog = &schema["$defs"]["ProviderCatalogEntry"]["properties"];
+    assert!(catalog.get("allow_private").is_none());
+    assert!(catalog.get("insecure_transport").is_none());
+}
+
+/// The `core/routing` member view is named by the routing (fallback) plane's declared words, never
+/// core's literal: the llm plane's image keeps `pools`, `Pool members` and the `pool` field; with
+/// no plane admitted, core's kind words name a still-valid view.
+#[test]
+fn the_routing_view_reads_the_fallback_plane_s_words() {
+    use busbar_kernel::test_hooks::member_sets::{bind, Described};
+    bind(&[]);
+    let core = views::validate(&routing_descriptor()).expect("core's words make a valid view");
+    assert_eq!(core.view, "member_sets");
+    bind(&[Described {
+        key: "routing-words",
+        fallback: true,
+        root_term: "pools",
+        words: busbar_contract::member_set::MemberSetWords {
+            set: "pool",
+            sets: "pools",
+            member: "model",
+            members: "models",
+        },
+        scope_kinds: &["pool"],
+        member_paths: &["/models/*"],
+        member_set_paths: &["/*"],
+    }]);
+    let descriptor = routing_descriptor();
+    assert!(views::validate(&descriptor).is_ok(), "{descriptor}");
+    assert_eq!(descriptor["view"], "pools");
+    assert_eq!(descriptor["title"], "Pool members");
+    assert_eq!(descriptor["fields"][0]["name"], "pool");
+    assert_eq!(descriptor["fields"][0]["label"], "Pool");
+    assert_eq!(descriptor["default_sort"], "pool");
+    assert_eq!(descriptor["filters"], json!(["pool", "model"]));
 }

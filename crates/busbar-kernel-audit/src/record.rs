@@ -337,7 +337,7 @@ pub struct UnitFacts {
 /// Opaque texts, as the issuer states them: core reads no meaning into either.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MintedVia {
-    /// The issuing provider's name (`oauth_as` for core's own issuer).
+    /// The issuing provider's name (the reserved name for core's own issuer).
     pub issuer: String,
     /// The client reference the credential was issued to.
     pub client: String,
@@ -565,7 +565,7 @@ pub struct AuditRecord {
     /// WHEN THIS LINE WAS LINKED INTO THE CHAIN, in milliseconds since the epoch, read under the
     /// caller's lock just before [`AuditChain::link`] (SEALING-FIX §3.1). The date every sealing rule
     /// uses; never the arrival `wall`. Digested by the link recipe only; 0 on every older recipe.
-    pub linked_ms: u64,
+    pub chained_ms: u64,
     /// WHERE this record sits in the chain, counting from one.
     ///
     /// The link alone says a record's neighbour is the one it names; it cannot say that the record
@@ -1000,7 +1000,7 @@ impl AuditChain {
                 .as_deref()
                 .map(|label| crate::digest::sha256_hex(label.as_bytes())),
             unit: inputs.unit,
-            linked_ms: 0,
+            chained_ms: 0,
             seq: self.next_seq,
             prev_hash: std::mem::take(&mut self.tail_hash),
             recipe,
@@ -1038,9 +1038,9 @@ impl Audit for AuditChain {
         inputs: AuditInputs,
         token: &busbar_contract::caps::Pass<busbar_contract::caps::Audit>,
     ) -> AuditRecord {
-        let linked_ms = inputs.wall.saturating_mul(1000);
+        let chained_ms = inputs.wall.saturating_mul(1000);
         let prepared = AuditChain::prepare(inputs, self.node);
-        let linked = self.link(prepared, linked_ms, token);
+        let linked = self.link(prepared, chained_ms, token);
         self.advance(&linked);
         linked.into_record()
     }

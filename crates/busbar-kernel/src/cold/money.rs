@@ -32,3 +32,16 @@ pub(crate) fn unread_resource(unit: u64, lane: &str, reason: &str) -> String {
 pub(crate) fn budget_overshoot_resource(unit: u64, limit: &str, overshoot_micros: u64) -> String {
     format!("unit:{unit} limit:{limit} overshoot_micros:{overshoot_micros}")
 }
+
+/// `plane_driver::money`: the audited resource of a live session that ran past an
+/// `on_exhaustion: finish` budget of a unit: `unit:<unit> limit:<limit> of:<name>
+/// overshoot:<count>`, the overshoot in the unit's own count, exact decimal.
+#[cold]
+pub(crate) fn unit_budget_overshoot_resource(
+    unit: u64,
+    limit: &str,
+    of: &str,
+    overshoot: busbar_contract::Count,
+) -> String {
+    format!("unit:{unit} limit:{limit} of:{of} overshoot:{overshoot}")
+}

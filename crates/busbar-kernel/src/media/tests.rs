@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! W1-K11: core's side of C-WEBRTC-DIAL (IF §12.13, §14). The case file's arms run end to end in
+//! W1-K11: core's side of the transport dial case (IF §12.13, §14). The case file's arms run end to end in
 //! busbar-plugin-test (owner W1-K8A, WBS rule 10); these pin the rules core alone decides, over a fake carrier.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -95,12 +95,12 @@ fn media(carrier: Carrier) -> Rendezvous<Carrier> {
     Rendezvous::new(carrier)
 }
 
-/// C-WEBRTC-DIAL (a), core part: the accepted caller leg (one audio line, channel `oai-events`) gives exactly
-/// `media`=`audio`, `channel`=`oai-events`, and the dial hands those bytes on unchanged as `ConnInfo.head`.
+/// Transport dial case (a), core part: the accepted caller leg (one audio line, channel `alpha-events`) gives exactly
+/// `media`=`audio`, `channel`=`alpha-events`, and the dial hands those bytes on unchanged as `ConnInfo.head`.
 #[test]
 fn accepted_leg_opening_is_its_lines_then_channels_and_dials_unchanged() {
     let core = media(Carrier {
-        caller: Some(lines(&["audio"], &["oai-events"])),
+        caller: Some(lines(&["audio"], &["alpha-events"])),
         ..Carrier::default()
     });
     let (answer, caller) = block_on(core.accept(3, "caller-offer")).unwrap();
@@ -118,7 +118,7 @@ fn accepted_leg_opening_is_its_lines_then_channels_and_dials_unchanged() {
         read,
         [
             ("media".to_owned(), b"audio".to_vec()),
-            ("channel".to_owned(), b"oai-events".to_vec())
+            ("channel".to_owned(), b"alpha-events".to_vec())
         ]
     );
     let (offer, _upstream) = block_on(core.dial(9, &opening)).unwrap();
@@ -152,23 +152,23 @@ fn each_bridge_answers_only_its_own_side() {
     assert_eq!(block_on(dialled.opening()), Err(RecordsDenied::Invalid));
 }
 
-/// C-WEBRTC-DIAL (b), core part: an answered leg that does not mirror the opening closes the dialled session,
+/// Transport dial case (b), core part: an answered leg that does not mirror the opening closes the dialled session,
 /// `remote` is `Invalid`, and the refusal carries `mirrored`'s text (count, kind, or a missing channel).
 #[test]
 fn a_non_mirroring_answer_closes_the_dial_with_mirrored_text() {
-    let opening = pairs(&[("media", "audio"), ("channel", "oai-events")]);
+    let opening = pairs(&[("media", "audio"), ("channel", "alpha-events")]);
     for (answered, text) in [
         (
-            lines(&["video"], &["oai-events"]),
+            lines(&["video"], &["alpha-events"]),
             "line 0 is `audio` on the caller's leg and `video` upstream",
         ),
         (
-            lines(&["audio", "audio"], &["oai-events"]),
+            lines(&["audio", "audio"], &["alpha-events"]),
             "the upstream leg carries 2 line(s), the caller's 1",
         ),
         (
             lines(&["audio"], &[]),
-            "the upstream leg carries no channel `oai-events`",
+            "the upstream leg carries no channel `alpha-events`",
         ),
     ] {
         let core = media(Carrier {
@@ -185,29 +185,29 @@ fn a_non_mirroring_answer_closes_the_dial_with_mirrored_text() {
     }
 }
 
-/// C-WEBRTC-DIAL (c), core part: a mirroring answer (extra channels the far end opened are its own) opens the
+/// Transport dial case (c), core part: a mirroring answer (extra channels the far end opened are its own) opens the
 /// bridge and nothing is closed.
 #[test]
 fn a_mirroring_answer_opens_the_bridge() {
     let core = media(Carrier {
-        answered: lines(&["audio"], &["oai-events", "far-own"]),
+        answered: lines(&["audio"], &["alpha-events", "far-own"]),
         ..Carrier::default()
     });
-    let opening = pairs(&[("media", "audio"), ("channel", "oai-events")]);
+    let opening = pairs(&[("media", "audio"), ("channel", "alpha-events")]);
     let (_, mut bridge) = block_on(core.dial(2, &opening)).unwrap();
     assert_eq!(block_on(bridge.remote("answer-sdp")), Ok(()));
     assert!(!core.carrier.closed.load(Ordering::SeqCst));
     assert_eq!(bridge.refusal(), None);
 }
 
-/// C-WEBRTC-DIAL (d), core part: an opening that is empty, names anything but `media`/`channel`, puts a
+/// Transport dial case (d), core part: an opening that is empty, names anything but `media`/`channel`, puts a
 /// `channel` before a `media`, carries an empty or multi-line value, or holds a record that is no PAIR is
 /// `Invalid`, and the carrier is never reached.
 #[test]
 fn a_dial_with_an_opening_it_cannot_state_is_never_dialled() {
     let mut bad = vec![
         Vec::new(),
-        pairs(&[("channel", "oai-events"), ("media", "audio")]),
+        pairs(&[("channel", "alpha-events"), ("media", "audio")]),
         pairs(&[("mirror", "1")]),
         pairs(&[("media", "")]),
         pairs(&[("media", "audio\r\nm=video")]),
@@ -241,8 +241,8 @@ fn up_new_pairs_resolve_to_one_mirror_or_valid_lines() {
     }
     assert_eq!(p(&[("mirror", "1")]), Ok(DialOpening::Mirror(1)));
     assert_eq!(
-        p(&[("media", "audio"), ("channel", "oai-events")]),
-        Ok(DialOpening::Lines(lines(&["audio"], &["oai-events"])))
+        p(&[("media", "audio"), ("channel", "alpha-events")]),
+        Ok(DialOpening::Lines(lines(&["audio"], &["alpha-events"])))
     );
     let bad: [&[(&str, &str)]; 10] = [
         &[],

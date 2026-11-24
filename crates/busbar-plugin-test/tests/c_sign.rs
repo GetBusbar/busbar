@@ -8,7 +8,7 @@
 //! payload under the host key (core picks alg and kid), verifiable with the host's public key.
 
 use busbar_contract::crypto::ed25519::SigningKey;
-use busbar_plugin_abi::plane::{tag, SignedRec, CONNECT_STATUS, P_SIGNED};
+use busbar_plugin_abi::plane::{tag, SignedRec, P_SIGNED};
 
 use crate::k10_rig::{if_order, order, piece, records_of, resolve, runtime, Deployment};
 
@@ -37,7 +37,7 @@ fn sign_results_arrive_first_in_order() {
     let rt = runtime();
     let deployment = rt.block_on(Deployment::new());
     let host = deployment.intents(std::sync::Arc::new(deployment.connections()));
-    let pieces = resolve(&rt, &host, CONNECT_STATUS);
+    let pieces = resolve(&rt, &host);
     assert_eq!(order(&pieces), if_order());
     let signed = records_of::<SignedRec>(piece(&pieces, P_SIGNED), tag::SIGNED);
     assert_eq!(signed.len(), 1);

@@ -2546,7 +2546,17 @@ async fn auth_middleware_held(
                         busbar_contract::caps::ReasonCode::RateLimited,
                     );
                 }
-                return Err(rate_limited_response());
+                // A native request's claim was completed above (its pending owner is spent, so
+                // no denial return rides this answer): the 429 is answered under that physical
+                // execution, as an admitted request's answer is. Dropped here, the execution
+                // would leave the 429 with no output authority and the native listener would
+                // close the request with nothing written.
+                return Err(match physical_execution {
+                    Some(physical) => {
+                        native_admin::retain_physical_response(rate_limited_response(), physical)
+                    }
+                    None => rate_limited_response(),
+                });
             }
         }
         req.extensions_mut().insert(AuthPrincipal(Some(principal)));

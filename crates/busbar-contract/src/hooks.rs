@@ -3,7 +3,7 @@
 
 //! The HOOK contract: the request view a hook reads and the answer shapes it writes
 
-/// A read-only, cheaply-constructed projection of the request for routing decisions. Built ONCE per
+/// A read-only, cheaply-constructed projection of the request for routing choices. Built ONCE per
 /// request from the NORMALIZED IR — the same representation the request that goes upstream is built
 /// from — BEFORE the failover loop, and ONLY for non-default pools. Borrows where possible; owns
 /// only small derived scalars. A policy never touches the mutable IR or engine state.
@@ -22,7 +22,7 @@ pub struct RoutingRequest<'a> {
     /// no reader yet.
     pub requested_model: Option<&'a str>,
     pub message_count: usize,
-    /// Number of tool definitions on the request. RESERVED for the hook seam (no reader yet).
+    /// Number of function definitions on the request. RESERVED for the hook seam (no reader yet).
     pub tool_count: usize,
     pub has_tools: bool,
     /// Sum of all text-block chars across system + messages. A v1 SIZE signal (NOT a token count).
@@ -58,7 +58,7 @@ pub struct RoutingRequest<'a> {
 /// The prompt content projection (the hook's `prompt: ro|rw` grant), read from the normalized IR.
 ///
 /// Text only: every content block that carries screenable text is flattened, including reasoning
-/// text, tool-call arguments and tool-result content. Content busbar cannot read (provider-encrypted
+/// text, function-call arguments and function-result content. Content busbar cannot read (provider-encrypted
 /// reasoning, in any of the wire shapes that carry it) is replaced by a fixed non-content marker
 /// rather than shown or silently dropped — the correct read of that marker is *"there is content
 /// here I cannot screen"*, never *"this turn is empty"* and never *"this is genuine ciphertext"*.
@@ -190,6 +190,19 @@ pub struct BudgetBucketState {
     pub window_start: u64,
     /// This bucket's own window kind: `minute` | `hour` | `day` | `month` | `total` (nouns).
     pub budget_period: String,
+    /// For the state of a budget of a UNIT (`{ budget: N, of: <unit> }`): the unit's name, as the
+    /// plane that ledgers it declared it. `None` on a money row. Additive: absent on the wire reads
+    /// as `None`, and a money row serializes without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// For the state of a budget of a unit: the unit's count used so far this window, exact
+    /// decimal. `None` on a money row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<crate::count::Count>,
+    /// For the state of a budget of a unit: the count of the unit remaining under the budget's
+    /// cap this window, exact decimal, never below zero. `None` on a money row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<crate::count::Count>,
 }
 
 /// Read-only context a policy may consult beyond the request + candidates themselves.
@@ -215,7 +228,7 @@ pub enum RoutingDecision {
     /// broken policy never strands a healthy lane. Duplicates and unknown idxs are ignored.
     Prefer(Vec<usize>),
     /// Prefer this unordered set, then fall back to all other eligible candidates. The ordinary
-    /// ranking or weighted policy still selects within each group. Existing session affinity
+    /// an ordering hook or weighted policy still selects within each group. Existing session affinity
     /// keeps precedence, so this does not migrate a pinned session.
     Prioritize(Vec<usize>),
     /// "No preference" — fall back to the pool's default (weighted/SWRR). Identical to the policy not
@@ -256,7 +269,7 @@ impl RoutingDecision {
     }
 }
 
-/// Replacement request messages and injected tools from a hook's `rewrite` reply.
+/// Replacement request messages and injected function definitions from a hook's `rewrite` reply.
 /// The target protocol renders these dialect-agnostic JSON arrays.
 ///
 /// The legacy [`parse_rewrite`](crate::hook_wire::reply::parse_rewrite) returns `None`

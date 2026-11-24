@@ -156,7 +156,6 @@ fn host(mac: UnitMac) -> Arc<Inbound> {
         limits: Default::default(),
         session_store: Arc::new(crate::session::SessionStore::new(1024, None)),
         incremental_scan: Default::default(),
-        plane_pools: Default::default(),
         auth: Arc::new(crate::auth::AuthMiddleware::inbound_reader_fixture(
             reader,
             SIGNED_LINE,
@@ -189,7 +188,7 @@ fn host(mac: UnitMac) -> Arc<Inbound> {
         max_auto_provisioned_groups: Default::default(),
         governance: None,
         secret_resolver,
-        cost: Arc::new(crate::cost::CostModel::flat(1)),
+        cost: Arc::new(crate::cost::CostBasis::flat(1)),
         plugins_dir: Default::default(),
         plugins_cfg: Default::default(),
         plugin_admission: Default::default(),

@@ -23,8 +23,8 @@ pub(crate) fn adjustment_slot(key_id: &str, lane: &str, era: impl Into<RawRateEr
     format!("{key_id}{SLOT_SEP}{lane}{SLOT_SEP}{era_tag}")
 }
 
-/// `ledger_adjust`: the metering lane a row of `model` served by `provider` is recorded under: a
-/// named plane's lane is `plane SEP model`; any other row is its model name, borrowed. Off the
+/// `ledger_adjust`: the metering lane a row of `member` served by `provider` is recorded under: a
+/// named plane's lane is `plane SEP member`; any other row is its member name, borrowed. Off the
 /// request path: read by the operator usage adjustments and the admin usage view.
 ///
 /// The exact inverse of the writer (`GovState::meter_classes`): a unit on a plane-qualified lane
@@ -33,17 +33,17 @@ pub(crate) fn adjustment_slot(key_id: &str, lane: &str, era: impl Into<RawRateEr
 /// priced under its own key like any plane's, so reading its rows as unqualified lanes priced them
 /// against no rate card (a silent 0, #42). A row on an unqualified lane carries its upstream provider.
 #[must_use]
-pub fn metering_lane<'a>(model: &'a str, provider: &str) -> std::borrow::Cow<'a, str> {
-    if model.contains(crate::governance::PLANE_LANE_SEP) {
-        return std::borrow::Cow::Borrowed(model);
+pub fn metering_lane<'a>(member: &'a str, provider: &str) -> std::borrow::Cow<'a, str> {
+    if member.contains(crate::governance::PLANE_LANE_SEP) {
+        return std::borrow::Cow::Borrowed(member);
     }
     match crate::plane_driver::registry::plane_decl_for(provider) {
         Some(decl) => std::borrow::Cow::Owned(format!(
-            "{}{}{model}",
+            "{}{}{member}",
             decl.key,
             crate::governance::PLANE_LANE_SEP
         )),
-        _ => std::borrow::Cow::Borrowed(model),
+        _ => std::borrow::Cow::Borrowed(member),
     }
 }
 
@@ -52,7 +52,7 @@ impl crate::governance::GovState {
     /// request path: an operator-issued control-plane correction.
     pub async fn adjust_usage_async(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         adj: &crate::governance::Adjustment<'_>,
     ) -> RecordStoreResult<Result<(), crate::governance::AdjustRefused>> {
         let delta: BTreeMap<String, Count> = adj
@@ -123,15 +123,15 @@ pub(crate) fn ledger_adjust_net_adjustments(
 ) -> RecordStoreResult<Vec<UsageAdjustment<Count>>> {
     let mut net: BTreeMap<String, BTreeMap<String, i128>> = BTreeMap::new();
     for (row, sign) in [(up, 1i128), (down, -1i128)] {
-        for model in row.models {
-            for (class, count) in model.usage_units {
-                let count = Count::from_stored(count, model.scale)
+        for lane in row.models {
+            for (class, count) in lane.usage_units {
+                let count = Count::from_stored(count, lane.scale)
                     .map_err(crate::governance::store_error)?;
                 if count.is_negative() {
                     return Err(RecordStoreError("negative adjustment magnitude".into()));
                 }
                 let slot = net
-                    .entry(model.model.clone())
+                    .entry(lane.model.clone())
                     .or_default()
                     .entry(class)
                     .or_default();
@@ -257,7 +257,7 @@ pub(crate) fn ledger_correction_release_window<T>(windows: &mut Vec<(u64, T)>, w
     windows.retain(|(at, _)| *at != window);
 }
 
-/// `ledger_correction`: the flush baselines (plain and dated) of a model a correction cut adds to a
+/// `ledger_correction`: the flush baselines (plain and dated) of a lane a correction cut adds to a
 /// cell: both start at the cut's counts.
 pub(crate) fn ledger_correction_baselines(
     cur: &BTreeMap<String, Count>,
@@ -265,7 +265,7 @@ pub(crate) fn ledger_correction_baselines(
     (cur.clone(), cur.clone())
 }
 
-/// `ledger_correction`: a new raw model's unit counts, holding one unit.
+/// `ledger_correction`: a new raw lane's unit counts, holding one unit.
 pub(crate) fn ledger_correction_unit_map(unit: &str, count: i128) -> BTreeMap<String, i128> {
     let mut units = BTreeMap::new();
     units.insert(unit.into(), count);
@@ -325,7 +325,7 @@ impl RawEra {
     }
 }
 
-/// One model of a custody cell.
+/// One lane of a custody cell.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RawModel {
@@ -348,20 +348,20 @@ pub(crate) struct RawDebt {
 }
 
 impl RawDebt {
-    /// A debt's custody record from its signed totals and per-model unit counts (exact micros),
-    /// or `None` when a model repeats.
+    /// A debt's custody record from its signed totals and per-lane unit counts (exact micros),
+    /// or `None` when a lane repeats.
     pub(crate) fn of_models<'a>(
         requests: i128,
         billable_requests: i128,
-        models: impl Iterator<Item = (&'a str, &'a BTreeMap<String, i128>)>,
+        lanes: impl Iterator<Item = (&'a str, &'a BTreeMap<String, i128>)>,
     ) -> Option<Self> {
         let mut rows = BTreeMap::new();
-        for (model, usage_units) in models {
+        for (lane, usage_units) in lanes {
             let units = usage_units
                 .iter()
                 .map(|(unit, count)| (unit.clone(), count.to_string()))
                 .collect();
-            if rows.insert(model.to_owned(), units).is_some() {
+            if rows.insert(lane.to_owned(), units).is_some() {
                 return None;
             }
         }
@@ -373,12 +373,12 @@ impl RawDebt {
         })
     }
 
-    /// The debt read back: its signed totals and one `model(name, units)` per model (exact
+    /// The debt read back: its signed totals and one `lane(name, units)` per lane (exact
     /// micros), or `invalid`'s error for the first count that does not parse or scale.
     pub(crate) fn restore_with<M, E>(
         self,
         invalid: impl Fn(&dyn std::fmt::Display) -> E,
-        model: impl Fn(String, BTreeMap<String, i128>) -> M,
+        lane: impl Fn(String, BTreeMap<String, i128>) -> M,
     ) -> Result<(i128, i128, Vec<M>), E> {
         let signed = |count: &str| {
             count
@@ -388,7 +388,7 @@ impl RawDebt {
         let requests = signed(&self.requests)?;
         let billable_requests = signed(&self.billable_requests)?;
         let scale = self.scale;
-        let models = self
+        let lanes = self
             .models
             .into_iter()
             .map(|(name, units)| {
@@ -403,10 +403,10 @@ impl RawDebt {
                         ))
                     })
                     .collect::<Result<_, E>>()?;
-                Ok(model(name, usage_units))
+                Ok(lane(name, usage_units))
             })
             .collect::<Result<_, E>>()?;
-        Ok((requests, billable_requests, models))
+        Ok((requests, billable_requests, lanes))
     }
 }
 

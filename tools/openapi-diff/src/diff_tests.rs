@@ -187,8 +187,8 @@ fn a_recursive_schema_terminates() {
 
 #[test]
 fn the_committed_admin_document_differs_from_itself_by_nothing() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../crates/busbar-core-admin/src/v1/json/openapi.json");
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/default/openapi.json");
     let text = std::fs::read(&path).expect("the committed document");
     let document = json::parse_value(&text).expect("it parses");
     assert_eq!(breaking_changes(&document, &document), Vec::<String>::new());

@@ -1,44 +1,33 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-use super::{
-    application_with_resource_auth_at,
-    browser::{
-        answer_consent, encode_component, location, path_of, percent_decode, query_param, send, Jar,
-    },
-};
+use super::browser::{answer_consent, encode_component, location, path_of, query_param, send, Jar};
 use base64::Engine as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
 use busbar_core_oauth2::config::OauthAsCfg;
-use std::sync::Arc;
 
 const REDIRECT_URI: &str = "http://127.0.0.1:9999/cb";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const SCOPE: &str = "read";
+/// The operator credential the deployment's admin chain admits (1.6 has no open admin posture): the
+/// operator's browser presents it to the consent page on the admin listener.
+const OPERATOR: &str = super::NATIVE_OPERATOR;
 
-async fn serve() -> (String, Arc<busbar_kernel::state::App>) {
+async fn serve() -> (String, super::NativeIssuer) {
     serve_with_scopes(&[SCOPE]).await
 }
 
-async fn serve_with_scopes(scopes: &[&str]) -> (String, Arc<busbar_kernel::state::App>) {
-    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let (admin_listener, admin_listen) = super::bind_admin().await;
-    let origin = format!("https://{}", listener.local_addr().unwrap());
+/// The issuer and its protected resource, booted as the binary boots them: the consent page is
+/// an admin page the native admin listener judges with the operator credential (D135). Returns
+/// the issuer's origin and the deployment, held for as long as the test runs.
+async fn serve_with_scopes(scopes: &[&str]) -> (String, super::NativeIssuer) {
     let config = OauthAsCfg {
         default_grant: scopes.iter().map(|scope| (*scope).into()).collect(),
         ..Default::default()
     };
-    let deployment = super::AsDeployment {
-        public_url: &origin,
-        block: &config,
-    };
-    let app = application_with_resource_auth_at(Some(deployment), true, &admin_listen).await;
-    super::serve_split(Arc::clone(&app), listener, admin_listener, true);
-    (origin, app)
+    let issuer = super::serve_native_issuer("oauth-code-flow", &config).await;
+    (issuer.origin.clone(), issuer)
 }
 
 async fn register_client(origin: &str) -> String {
@@ -59,32 +48,38 @@ async fn register_client_with_scope(origin: &str, scope: &str) -> String {
         .to_owned()
 }
 
-pub(super) async fn verified_claims(app: &busbar_kernel::state::App, access: &str) -> json::Value {
-    let calls = app
-        .auth
-        .position_calls("oauth-resource")
-        .expect("the actual OIDC product is configured");
-    let mut request = busbar_contract::auth_calls::VerifyRequest::default();
-    request.credential = Some(busbar_contract::redacted::Secret::new(
-        access.as_bytes().to_vec(),
-    ));
-    request.timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let answer = calls.verify(request).await;
-    assert!(
-        matches!(
-            answer.verified,
-            busbar_contract::auth_calls::Verified::Identity(_)
-        ),
-        "the actual verifier admits the freshly minted token: {answer:?}"
-    );
+/// The claims of `access`, once the deployment's protected resource has admitted it: on the native
+/// data path a token this deployment's issuer minted is admitted by core alone, at a route bound
+/// to the audience it names (`native_keys::admit_issued`; no chain instance is handed it), so the
+/// freshly minted token is presented there, as `fapi2_tests::resource` presents one.
+///
+/// A token that grants a scope is served (200). A token whose grant is empty is verified and
+/// holds no grant: its scopes bind no role under `role_bindings.oauth_as`, so the resource answers
+/// the verified caller's 403, never the unverified caller's 401 (`native_data::governed_key`,
+/// owner rule 42).
+pub(super) async fn verified_claims(issuer: &super::NativeIssuer, access: &str) -> json::Value {
+    let response = super::client()
+        .post(format!("{}/mcp", issuer.base))
+        .json(super::RESOURCE_REQUEST)
+        .header("authorization", format!("Bearer {access}"))
+        .send()
+        .await
+        .expect("the protected resource answers");
+    let status = response.status().as_u16();
+    let body = response.text().await.expect("the resource answer reads");
     let encoded = access.split('.').nth(1).expect("actual JWT claims");
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(encoded)
         .unwrap();
-    json::parse_value(&bytes).expect("verified claims JSON")
+    let claims = json::parse_value(&bytes).expect("verified claims JSON");
+    let grants_nothing = claims["scope"].as_str().unwrap_or("").trim().is_empty();
+    let expected = if grants_nothing { 403 } else { 200 };
+    assert_eq!(
+        status, expected,
+        "the protected resource admits the freshly minted token (a verified token granting \
+         no scope is the verified caller's 403): {body}"
+    );
+    claims
 }
 
 #[tokio::test]
@@ -93,7 +88,7 @@ async fn the_authorization_code_flow_mints_and_exchanges_a_code() {
     let client_id = register_client(&origin).await;
     let client = super::client();
 
-    let mut jar = Jar::new(true);
+    let mut jar = Jar::operator(true, OPERATOR);
 
     let authorize = format!(
         "{origin}/authorize?response_type=code&client_id={client_id}\
@@ -209,7 +204,7 @@ async fn the_authorization_code_flow_mints_and_exchanges_a_code() {
 
 async fn mint_access_token(origin: &str, client_id: &str) -> String {
     let client = super::client();
-    let mut jar = Jar::new(true);
+    let mut jar = Jar::operator(true, OPERATOR);
 
     let authorize = format!(
         "{origin}/authorize?response_type=code&client_id={}\
@@ -308,12 +303,12 @@ fn requesting(page: &str) -> String {
 
 async fn shown_and_granted(
     origin: &str,
-    app: &busbar_kernel::state::App,
+    app: &super::NativeIssuer,
     client_id: &str,
     scope_param: &str,
 ) -> (String, String) {
     let client = super::client();
-    let mut jar = Jar::new(true);
+    let mut jar = Jar::operator(true, OPERATOR);
     let authorize = format!(
         "{origin}/authorize?response_type=code&client_id={}\
          &redirect_uri=http%3A%2F%2F127.0.0.1%3A9999%2Fcb&state=s1{scope_param}\
@@ -388,7 +383,7 @@ async fn the_consent_screen_names_a_requested_scope_and_an_empty_grant() {
 
 async fn public_client_code(origin: &str, client_id: &str) -> String {
     let client = super::client();
-    let mut jar = Jar::new(true);
+    let mut jar = Jar::operator(true, OPERATOR);
     let authorize = format!(
         "{origin}/authorize?response_type=code&client_id={client_id}&redirect_uri={}&scope={SCOPE}&code_challenge={CHALLENGE}&code_challenge_method=S256",
         encode_component(REDIRECT_URI),
@@ -397,18 +392,12 @@ async fn public_client_code(origin: &str, client_id: &str) -> String {
         send(&client, &mut jar, reqwest::Method::GET, &authorize, None).await;
     assert_eq!(status, 302, "{body}");
     let consent = location(&headers, origin);
-    let (status, _, body) = send(&client, &mut jar, reqwest::Method::GET, &consent, None).await;
-    assert_eq!(status, 200, "{body}");
-    let return_to =
-        percent_decode(&query_param(&consent, "return").expect("pending authorization"));
-    let (status, headers, body) = send(
-        &client,
-        &mut jar,
-        reqwest::Method::POST,
-        &format!("{origin}/consent"),
-        Some(&[("return", &return_to), ("answer", "approve")]),
-    )
-    .await;
+    let (status, _, page) = send(&client, &mut jar, reqwest::Method::GET, &consent, None).await;
+    assert_eq!(status, 200, "{page}");
+    // The consent screen is an admin page on the admin listener (D135): the answer is posted
+    // there, with the screen's form token, as the operator's browser posts it.
+    let (status, headers, body) =
+        answer_consent(&client, &mut jar, &consent, &page, "approve").await;
     assert_eq!(status, 302, "{body}");
     let back = location(&headers, origin);
     let (status, headers, body) = send(&client, &mut jar, reqwest::Method::GET, &back, None).await;
@@ -422,7 +411,7 @@ async fn public_client_code(origin: &str, client_id: &str) -> String {
 async fn the_default_profile_binds_public_codes_to_client_redirect_and_pkce() {
     use busbar_contract::json::JsonValueTrait as _;
 
-    let (origin, _) = serve().await;
+    let (origin, _issuer) = serve().await;
     let owner = register_client(&origin).await;
     let other = register_client(&origin).await;
     for (case, verifier, redirect, client_id, expected) in [
@@ -483,7 +472,7 @@ async fn the_default_profile_binds_public_codes_to_client_redirect_and_pkce() {
 async fn default_profile_code_reuse_revokes_the_previously_admitted_token() {
     use busbar_contract::json::JsonValueTrait as _;
 
-    let (origin, _) = serve().await;
+    let (origin, issuer) = serve().await;
     let client_id = register_client(&origin).await;
     let code = public_client_code(&origin, &client_id).await;
     let form = [
@@ -505,16 +494,23 @@ async fn default_profile_code_reuse_revokes_the_previously_admitted_token() {
     assert_eq!(status, 200, "{body}");
     let token = busbar_contract::json::parse_value(body.as_bytes()).unwrap();
     let access = token["access_token"].as_str().expect("access token");
-    let resource = format!("{origin}/stats");
-    assert_eq!(
+    // The protected resource the token is issued for: POST /mcp on the data listener, the route
+    // bound to the token's audience. A token this deployment's issuer minted is admitted only
+    // there (`native_keys::admit_issued`): `/stats` is a core route bound to no audience, and the
+    // issuer's TLS front serves the App's bare router, which admits no data request the native
+    // chain did not (BA-F-9), so either answers 401 whatever the token.
+    let resource = format!("{}/mcp", issuer.base);
+    let present = || {
         client
-            .get(&resource)
+            .post(&resource)
+            .json(super::RESOURCE_REQUEST)
             .bearer_auth(access)
             .send()
-            .await
-            .unwrap()
-            .status(),
-        200
+    };
+    assert_eq!(
+        present().await.unwrap().status(),
+        200,
+        "the first redemption's token is admitted"
     );
     let replay = client
         .post(format!("{origin}/token"))
@@ -528,13 +524,8 @@ async fn default_profile_code_reuse_revokes_the_previously_admitted_token() {
     let error = busbar_contract::json::parse_value(body.as_bytes()).unwrap();
     assert_eq!(error["error"].as_str(), Some("invalid_grant"), "{body}");
     assert_eq!(
-        client
-            .get(&resource)
-            .bearer_auth(access)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        401
+        present().await.unwrap().status(),
+        401,
+        "the token the reused code minted is revoked at the resource"
     );
 }

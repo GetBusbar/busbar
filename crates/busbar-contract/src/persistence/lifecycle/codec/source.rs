@@ -504,7 +504,7 @@ mod tests {
             HistoricalFact::UsageUnit {
                 bucket: "test".into(),
                 window: u64::MAX,
-                model: "model".into(),
+                model: "lane".into(),
                 unit: "unit".into(),
                 count: i128::MAX,
                 role: AccountingRole::Exact,

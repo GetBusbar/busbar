@@ -216,7 +216,7 @@ fn every_unreserved_key_reaches_the_plane_unchanged_and_in_order() {
 
 #[test]
 fn the_term_pools_receives_its_plane_keys_with_models_and_limits() {
-    // D1a/D1b: the llm plane states `pools`; `models` and its limits are keys inside that block.
+    // D1a/D1b: a plane states `pools`; `models` and its limits are keys inside that block.
     let block = format!("{PLANE_KEYS}main:\n  members: [m1]\n");
     let text = format!("pools:\n{}", indented(&block));
     let deploy = deploy_from_yaml_str(&text, &grammar(&["pools"]))
@@ -266,6 +266,14 @@ fn provider_plane(
         schema: r#"{"type":"object","properties":{},"additionalProperties":false}"#.into(),
         member_paths: member_paths.iter().map(|p| (*p).to_owned()).collect(),
         group_paths: group_paths.iter().map(|p| (*p).to_owned()).collect(),
+        words: busbar_contract::member_set::MemberSetWords {
+            set: "pool",
+            sets: "pools",
+            member: "model",
+            members: "models",
+        },
+        want_keys: vec!["context_max".into()],
+        settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
     }
 }
 
@@ -365,3 +373,8 @@ fn a_word_tier_is_a_label_and_never_a_refusal() {
         "an integer tier is the member's rung; a word is none"
     );
 }
+
+/// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
+/// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
+/// `prompt_caching`; a pool member owns `reasoning`.
+const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;

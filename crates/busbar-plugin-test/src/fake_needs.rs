@@ -166,7 +166,7 @@ pub struct Seen {
     pub egress: u32,
 }
 
-/// The kernel answers a plane suite scripts (FROM_CORE results of ENTITLE, MINT/SIGN, CONNECT, rendezvous and
+/// The kernel answers a plane suite scripts (FROM_CORE results of ENTITLE, ISSUE_FOR_RESOURCE/SIGN, rendezvous and
 /// trust intents, the shared channels and the observation custody's statuses), in the order they were added.
 #[derive(Clone, Debug, Default)]
 pub struct Kernel {
@@ -403,7 +403,7 @@ impl FakeNeeds {
             .map(|(_, value)| value.as_slice().to_vec())
     }
 
-    /// Scripted kernel answers for plane intents (ENTITLE grants, MINT/SIGN outputs, CONNECT states, rendezvous).
+    /// Scripted kernel answers for plane intents (ENTITLE grants, ISSUE_FOR_RESOURCE/SIGN outputs, rendezvous).
     pub fn grant(&mut self, subject: &str, grant: &str) -> &mut Self {
         self.state()
             .kernel

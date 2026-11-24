@@ -42,7 +42,7 @@ async fn put(addr: std::net::SocketAddr, fee: i64) -> reqwest::Response {
 }
 /// The per-request fee a card charges for the LLM plane; a card that states no plane fees charges
 /// none.
-fn llm_fee(card: &busbar_kernel::config::card::CardFields) -> i64 {
+fn llm_fee(card: &busbar_kernel::config::card::RateCardFields) -> i64 {
     card.plane_fees.get(LLM).map_or(0, |fees| fees.per_request)
 }
 async fn reload(addr: std::net::SocketAddr) -> reqwest::Response {
@@ -251,7 +251,7 @@ async fn reload_refuses_a_root_yaml_zero_cache_write() {
             ..Default::default()
         },
     )]);
-    app.cost = Arc::new(busbar_kernel::cost::CostModel::resolve_parts(
+    app.cost = Arc::new(busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&running),
         0,
         &Default::default(),
@@ -731,12 +731,11 @@ async fn settings_refuses_unconfirmed_prices_then_reload_confirms_the_exact_cand
                 .count(),
             1
         );
+        // The PUT is the operator's (`operator_client`), judged by the native admin authority:
+        // the candidate's origin names that operator, as its audit row does.
         assert_eq!(
             confirmed_entry.actor,
-            format!(
-                "config/settings document patch by {}",
-                busbar_kernel::auth::AuthPrincipal(None).actor_id()
-            )
+            "config/settings document patch by admin"
         );
         assert!(persist_root_async(Some(&overlay), &RootSettings::default())
             .await

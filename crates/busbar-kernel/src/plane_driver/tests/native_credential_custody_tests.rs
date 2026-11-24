@@ -267,7 +267,7 @@ async fn one_unit(port: Arc<SourcePort>, report: &'static Reported) -> (CallerVi
 
 /// The operator's words about where each source keeps the value: none may reach the caller.
 const OPERATOR_TEXT: [&str; 2] = [
-    "env OPENAI_API_KEY is not set in the process environment",
+    "env EXAMPLE_API_KEY is not set in the process environment",
     "file /etc/busbar/secrets/provider.key does not exist",
 ];
 
@@ -326,7 +326,7 @@ async fn an_unresolvable_credential_fails_closed_and_names_the_member() {
         lines
             .iter()
             .any(|line| line.contains("(\"member\", \"m0\")")
-                && line.contains("(\"pool\", \"p\")")
+                && line.contains("(\"member_set\", \"p\")")
                 && line.contains("(\"plane\", \"plane\")")),
         "the operator's report names the member whose credential failed: {lines:?}"
     );

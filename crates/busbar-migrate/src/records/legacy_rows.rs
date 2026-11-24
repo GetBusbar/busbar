@@ -35,7 +35,8 @@ pub(super) struct Head {
 /// The roles a head may state: the R0 tags whose records 1.5.5 held as tables.
 const ROLES: [u8; 3] = [table::KEY, table::USAGE, table::METERING];
 
-/// The columns core reads itself, by role, by their 1.5.5 reference names. Every other column of a
+/// The columns core reads itself, by role, by their reference names (a 1.5.5 name core renamed in
+/// 1.6.0 is read under its new name: [`rename_columns`]). Every other column of a
 /// usage or metering table is a plane's count, named only by the plane's `D_LEGACY_CLASS` map.
 const KEY_COLUMNS: [&str; 12] = [
     "id",
@@ -57,7 +58,7 @@ const USAGE_COLUMNS: [&str; 6] = [
     "window_start",
     "bucket_id",
     "bucket_scope",
-    "model",
+    "lane",
     "requests",
     "billable_requests",
 ];
@@ -65,7 +66,7 @@ const METERING_COLUMNS: [&str; 8] = [
     "bucket",
     "key_id",
     "provider",
-    "model",
+    "lane",
     "key_group_at_use",
     "pricing_version",
     "requests",
@@ -122,6 +123,7 @@ pub(super) fn head(key: &[u8], value: &[u8]) -> Result<(String, Head), Refusal> 
         }
         names.push((*name).to_owned());
     }
+    rename_columns(id, role, &mut names)?;
     Ok((
         id.to_owned(),
         Head {
@@ -130,6 +132,38 @@ pub(super) fn head(key: &[u8], value: &[u8]) -> Result<(String, Head), Refusal> 
             names,
         },
     ))
+}
+
+/// The record kind a head's role states, as core's key-move data names it
+/// (`crate::key_moves::RECORD_SCOPES`, in role order: key, usage, metering).
+fn record_kind(role: u8) -> &'static str {
+    let [key, usage, metering] = crate::key_moves::RECORD_SCOPES;
+    match role {
+        table::KEY => key,
+        table::USAGE => usage,
+        _ => metering,
+    }
+}
+
+/// A head's column names, read under core's 1.6.0 spellings: each `record` row of
+/// formats/1.5.5/key-moves.tsv for the head's kind renames its 1.5.5 column before any row of the
+/// table is read. Pure and repeated on every read, so a resumed boot reads the heads exactly as the
+/// first did and no half-renamed head is ever stored.
+///
+/// # Errors
+/// BOUNDS naming the table when its head names both spellings of one column; UNSUPPORTED when the
+/// embedded data is malformed (the crate's tests fail first).
+fn rename_columns(id: &str, role: u8, names: &mut [String]) -> Result<(), Refusal> {
+    let rows = crate::key_moves::shipped().map_err(|text| {
+        Refusal::Unsupported(format!(
+            "this busbar's own key-move data is malformed ({text}); nothing imported"
+        ))
+    })?;
+    crate::key_moves::rename_columns(record_kind(role), names, rows).map_err(|text| {
+        Refusal::Bounds(format!(
+            "the head of legacy table `{id}` {text}; nothing imported"
+        ))
+    })
 }
 
 /// A count above what 1.6.0 stores, naming the table id and the column.
@@ -375,7 +409,7 @@ pub(super) fn read(
                     bucket: day_bucket(&named)?,
                     key_id: named.text("key_id")?.to_owned(),
                     provider: named.text("provider")?.to_owned(),
-                    lane: named.text("model")?.to_owned(),
+                    lane: named.text("lane")?.to_owned(),
                     key_group_at_use: named.text("key_group_at_use")?.to_owned(),
                     pricing_version: named.text("pricing_version")?.to_owned(),
                     units: Units {
@@ -416,8 +450,8 @@ fn usage_part(named: &Named<'_>, legacy: &LegacyColumns<'_>) -> Result<Part, Ref
     if named.has("bucket_scope") {
         named.text("bucket_scope")?;
     }
-    let lane = if named.has("model") {
-        Some(named.text("model")?).filter(|lane| !lane.is_empty())
+    let lane = if named.has("lane") {
+        Some(named.text("lane")?).filter(|lane| !lane.is_empty())
     } else {
         None
     };
@@ -616,7 +650,7 @@ fn named_key(
     named: &Named<'_>,
     self_id: Option<SelfId<'_>>,
 ) -> Result<(VirtualKey, bool), Refusal> {
-    let pools = named
+    let granted = named
         .opt_text("allowed_pools")?
         .map(|json| {
             busbar_contract::json::parse_str::<Vec<String>>(json)
@@ -637,7 +671,7 @@ fn named_key(
             .opt_text("key_group")?
             .filter(|group| !group.is_empty())
             .map(str::to_owned),
-        allowed_scopes: pools.map(|names| names.into_iter().map(ScopeRef::pool).collect()),
+        allowed_scopes: granted.map(|names| names.into_iter().map(ScopeRef::pool).collect()),
         labels,
         enabled,
         generation_hash: named.text("generation_hash")?.to_owned(),

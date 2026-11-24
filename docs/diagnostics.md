@@ -723,9 +723,9 @@ Inside a section that registers named entries (`<kind>s:` — the root term each
 - **Since:** 1.6.0
 - **Slug:** `config-model-invalid`
 
-RETIRED. Core no longer emits this code: it does not judge a model's values. The llm plane refuses its own block (an unknown provider, a `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` two pools declare differently) and names the model and the field in its own message.
+RETIRED. Core no longer emits this code: it does not judge a model's values. The plane that owns the block refuses it (an unknown provider, a `default_max_tokens`, `max_concurrent` or `max_requests` of 0, an `attempt_timeout_ms` of 0 or above the 30-year ceiling, an empty `upstream_model`, or a `context_max` two pools declare differently) and names the model and the field in its own message.
 
-**What to do:** Fix the model field the llm plane's message names, then run `busbar --validate`.
+**What to do:** Fix the model field the owning plane's message names, then run `busbar --validate`.
 
 <a id="config-name-reserved-route"></a>
 ### BUSBAR-3103 — A model, pool or provider is named after a reserved route prefix
@@ -1277,6 +1277,17 @@ The data listener (`listen`) or the admin listener (`admin_listen`) is not bound
 
 **What to do:** Add `tls:` (or `admin_tls:`) with a certificate and key, bind the listener to a loopback address, or, to serve it to the network in the clear deliberately, write `listen_insecure_transport: { accept: [plaintext], reason: "..." }` (or `admin_listen_insecure_transport:`) with your real reason in config.yaml. A listener that has TLS takes no acceptance. An acceptance the upgrade wrote keeps 1.5.5's behaviour: replace it with TLS.
 
+<a id="config-hook-fails-open-default-deadline"></a>
+### BUSBAR-3173 — A gate hook fails open under the default 1 ms deadline
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `config-hook-fails-open-default-deadline`
+
+A gate hook names no `on_error`, its prompt grant is not `rw`, and its `timeout_ms` is the 1 ms default (left out, or written as 1). It therefore runs under the defaults: a failure or a missed deadline lets the request through (`on_error: nothing`), and the deadline is 1 ms. A hook that does real work, or a host under load, misses a 1 ms deadline, so a slow security gate silently drops out and requests pass unchecked. The configuration is admitted and the defaults are unchanged; this is a warning, once per hook at boot and under `--validate`.
+
+**What to do:** On every gate that must not be skipped, set `on_error: reject` and a `timeout_ms` the hook can meet under load. Set `on_error: nothing` explicitly where letting the request through is the intent; the warning then stops.
+
 <a id="migrate-path-missing"></a>
 ### BUSBAR-3401 — The retired migration command was given no file to migrate — RETIRED *(retired)*
 
@@ -1328,9 +1339,9 @@ RETIRED. Nothing emits this code: the retired migration command is gone in 1.6.0
 - **Since:** 1.6.0
 - **Slug:** `migrate-refresh-ttl-meaning-changed`
 
-RETIRED. Nothing emits this code: the 1.6 migration in core does not rewrite an MCP server's `refresh_ttl` into `verify_ttl`. MCP tool-listing settings belong to the MCP plane plugin, which reports its own settings under its own `BUSBAR-<plugin>-NNNN` codes.
+RETIRED. Nothing emits this code: the 1.6 migration in core does not rewrite a plane registration's `refresh_ttl` into `verify_ttl`. Those settings belong to the plane that owns the registration, which reports its own settings under its own `BUSBAR-<plugin>-NNNN` codes.
 
-**What to do:** Nothing emits this code. Set the MCP plane's settings as its own documentation describes.
+**What to do:** Nothing emits this code. Set the owning plane's settings as its own documentation describes.
 
 <a id="migrate-admin-scope-widened"></a>
 ### BUSBAR-3406 — Migration widened a retired delegated admin scope to full — RETIRED *(retired)*
@@ -1731,15 +1742,15 @@ An update_key request body did not parse as valid JSON, so busbar returns a gene
 **What to do:** None — self-heals; the client must send well-formed JSON. Persistent volume from one caller indicates a broken client worth fixing.
 
 <a id="auth-sender-constraint-refused"></a>
-### BUSBAR-4032 — Sender-constrained (DPoP) credential refused
+### BUSBAR-4032 — Sender-constrained credential refused
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `auth-sender-constraint-refused`
 
-A DPoP-bound token or DPoP presentation was refused because its sender constraint was not met or cannot be verified here
+A key-bound token or a proof-of-possession presentation was refused because its sender constraint was not met or cannot be verified here
 
-**What to do:** Have the client present a DPoP proof (with `oauth_as` configured) or an unbound token; if the IdP binds tokens for bearer-only clients, change the IdP client
+**What to do:** Have the client present its key-bound token with the proof of possession the refusal names (an issuer that verifies such proofs must be configured) or an unbound token; if the IdP binds tokens for bearer-only clients, change the IdP client
 
 <a id="login-throttled-source"></a>
 ### BUSBAR-4033 — Credential sign-in throttled: the client's source spent its budget
@@ -1884,6 +1895,160 @@ A hosted credential sign-in (`POST /auth/token` with a login cookie) named an ac
 
 **What to do:** None for a single burst: it expires on its own. Repeated refusals for one account are a targeted attack or a user who forgot a password: see BUSBAR-4041. Keep `browser_login.max_failures` x ceil(directory reset window / failure window) below the directory's lockout threshold.
 
+<a id="delegate-mint-disabled"></a>
+### BUSBAR-4046 — Delegated mint refused: delegated_mint is disabled
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `delegate-mint-disabled`
+
+A verified caller asked `POST /auth/delegate` for a delegated token, but `auth.policy.delegated_mint.enabled` is false, so nothing may delegate. Live delegated tokens stay valid until their expiry.
+
+**What to do:** Enable `auth.policy.delegated_mint` if this deployment delegates credentials.
+
+<a id="delegate-principal-not-allowed"></a>
+### BUSBAR-4047 — Delegated mint refused: the key is not an allowed principal
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `delegate-principal-not-allowed`
+
+The caller's root key is not listed by id, group or labels in `auth.policy.delegated_mint.principals`.
+
+**What to do:** Add the key, its group or its labels to `delegated_mint.principals`, or mint with an allowed key.
+
+<a id="delegate-caller-refused"></a>
+### BUSBAR-4048 — Delegated mint refused: this kind of caller cannot delegate
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `delegate-caller-refused`
+
+Only a verified stored key (`bbk_`) or a delegated token (`bbd_`) may delegate. A synthesized principal, a ticket, a nested or hook child unit, an admin key and a credential verified under another governance are refused.
+
+**What to do:** Mint with a stored data-plane key.
+
+<a id="delegate-sender-constrained"></a>
+### BUSBAR-4049 — Delegated mint refused: a sender-constrained presentation
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `delegate-sender-constrained`
+
+A sender-constrained (DPoP) presentation never yields a plain bearer delegate, the same rule `/auth/token` applies.
+
+**What to do:** Present the key as a plain bearer credential.
+
+<a id="delegate-subject-held"></a>
+### BUSBAR-4050 — Delegated mint refused: the key's subject is held
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `delegate-subject-held`
+
+The root key's linked identity is held (a self-serve hold or an offboarding hold of its identity provider), so it may not delegate.
+
+**What to do:** Release the hold if the subject is active.
+
+<a id="delegate-scope-refused"></a>
+### BUSBAR-4051 — Delegated mint refused: a scope is invalid or not held
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `delegate-scope-refused`
+
+Every kind must be a plane-declared grant kind with an explicit, non-empty list, never `*`, and each scope must be one the caller holds.
+
+**What to do:** Ask for a subset of the caller's own scopes.
+
+<a id="delegate-audience-refused"></a>
+### BUSBAR-4052 — Delegated mint refused: the audience differs from the caller's
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `delegate-audience-refused`
+
+A delegate keeps its caller's audience. A stated `audience` other than the caller's own is refused.
+
+**What to do:** Omit `audience`, or state the caller's own.
+
+<a id="delegate-ttl-refused"></a>
+### BUSBAR-4053 — Delegated mint refused: the TTL is not allowed
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `delegate-ttl-refused`
+
+`ttl_secs` must be above zero and at most min(`delegated_mint.max_ttl`, `auth.policy.max_ttl`); the expiry is also clamped to the caller's own, and a caller with no time left is refused.
+
+**What to do:** Ask for a shorter TTL.
+
+<a id="delegate-depth-exceeded"></a>
+### BUSBAR-4054 — Delegated mint refused: delegation depth exceeded
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `delegate-depth-exceeded`
+
+A delegate of a delegate counts one level per ancestor; the chain may not exceed `delegated_mint.max_depth` (at most 3).
+
+**What to do:** Mint from a shallower credential, or raise `max_depth`.
+
+<a id="delegate-ceiling-refused"></a>
+### BUSBAR-4055 — Delegated mint refused: spend ceiling refused
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `delegate-ceiling-refused`
+
+The spend ceiling asked for (or required by `require_ceiling`) is not allowed: zero, above `max_ceiling_micros`, or not enforced by this build.
+
+**What to do:** Omit or lower `spend_ceiling_micros`.
+
+<a id="delegate-rate-limited"></a>
+### BUSBAR-4056 — Delegated mint or revoke refused: rate limited
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `delegate-rate-limited`
+
+Mints and revokes are counted per root key, per node, in memory, against `delegated_mint.rate`; the window is spent.
+
+**What to do:** Retry after the window.
+
+<a id="delegate-token-too-large"></a>
+### BUSBAR-4057 — Delegated mint refused: the token would be too large
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `delegate-token-too-large`
+
+An encoded delegated token above 4096 bytes is refused at mint.
+
+**What to do:** Ask for fewer scopes.
+
+<a id="delegate-signer-unavailable"></a>
+### BUSBAR-4058 — Delegated credential refused: no delegate signer
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `delegate-signer-unavailable`
+
+No `auth.signing_key` is configured or the delegate keyset could not sign, so no delegated token can be minted or verified.
+
+**What to do:** Configure `auth.signing_key`.
+
+<a id="delegate-revoke-store-unavailable"></a>
+### BUSBAR-4059 — Delegated token revoke refused: the store is unavailable
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `delegate-revoke-store-unavailable`
+
+A revoke writes one entry to the identity store; the store did not take it, so the token is not revoked.
+
+**What to do:** Restore the core store and retry the revoke.
+
 ## 5xxx — Proxy & routing
 
 <a id="routing-policy-failed-on-error-fallback"></a>
@@ -2008,15 +2173,15 @@ A routing policy's restrict left no eligible lane and its `on_empty` is reject (
 **What to do:** None — self-heals per request. If unexpected, review pool membership tags against the restrict's required tags.
 
 <a id="lane-hard-down"></a>
-### BUSBAR-5026 — Lane hard-down (breaker trip)
+### BUSBAR-5026 — Lane hard-down (breaker trip) — RETIRED *(retired)*
 
 - **Severity:** benign_recurring
 - **Since:** 1.6.0
 - **Slug:** `lane-hard-down`
 
-A lane's circuit breaker is hard-down (tripped) and this is the FRESH logical trip, so busbar fails over and stops routing to the lane until its cooldown allows a recovery probe. Recurring still-down probes log at debug. Emitted once per logical trip.
+RETIRED. Nothing emits this code: it came from the boot lane store's single-cell hard-down, which no serving path records into. A definitive auth/billing failure on the native egress walk trips the member hard-down in every pool and reports BUSBAR-5039.
 
-**What to do:** Traffic fails over automatically. Investigate the named upstream's health if a lane stays hard-down.
+**What to do:** Nothing emits this code. See BUSBAR-5039.
 
 <a id="usage-tap-decode-failed"></a>
 ### BUSBAR-5029 — Usage tap: read_response failed to decode a same-protocol 2xx body
@@ -2102,7 +2267,7 @@ During a /metrics scrape, reading a group budget bucket's ledger from the store 
 - **Since:** 1.6.0
 - **Slug:** `plane-breaker-tripped`
 
-A plane target's circuit breaker (a pool member: a model lane, an MCP server, an A2A agent) transitioned Closed→Open because the upstream target is failing, so further dispatches to it in that pool fast-fail or fail over until the half-open probe recovers it. The line names the pool and the target, so the operator learns WHICH server is down. Emitted once per logical trip, not per failure.
+A plane target's circuit breaker (a pool member: an upstream target a plane routes to) transitioned Closed→Open because the upstream target is failing, so further dispatches to it in that pool fast-fail or fail over until the half-open probe recovers it. The line names the pool and the target, so the operator learns WHICH server is down. Emitted once per logical trip, not per failure.
 
 **What to do:** Investigate the named plane target's health (the upstream it fronts). Traffic to it fast-fails until the breaker's half-open probe finds it healthy again.
 
@@ -2113,7 +2278,7 @@ A plane target's circuit breaker (a pool member: a model lane, an MCP server, an
 - **Since:** 1.6.0
 - **Slug:** `plane-breaker-hard-down`
 
-A plane target (a pool member: a model lane, an MCP server, an A2A agent) answered a DEFINITIVE failure (auth/billing) on busbar's own credential, so busbar trips its breaker hard-down in every pool: dispatches fast-fail for a sticky cooldown rather than keep retrying a target that will keep rejecting. Emitted once per logical hard-down (the target was Closed), naming the pool and target; a caller's own rejected credential never trips it.
+A plane target (a pool member: an upstream target a plane routes to) answered a DEFINITIVE failure (auth/billing) on busbar's own credential, so busbar trips its breaker hard-down in every pool: dispatches fast-fail for a sticky cooldown rather than keep retrying a target that will keep rejecting. Emitted once per logical hard-down (the target was Closed), naming the pool and target; a caller's own rejected credential never trips it.
 
 **What to do:** Fix the named target's credentials or billing/quota with its provider — a hard-down is a definitive rejection, not a transient blip. It recovers via the half-open probe once the underlying auth/billing fault is resolved.
 
@@ -2445,7 +2610,7 @@ RETIRED. Nothing emits this code: the 1.6.0 plugin ABI has no `UPGRADE_VERIFY_OF
 - **Since:** 1.6.0
 - **Slug:** `plugin-declares-retired-abi-value`
 
-A plugin declared an operator-infrastructure need over a framed transport (`http`, `grpc`) that names no config-declared target (`target_from`), a shape the 1.6.0 ABI retired. The operator-infrastructure class is a property of a target the operator configured, never a plugin's choice. The need is refused, naming the transport; the first refusal per instance is logged and audited.
+A plugin declared an operator-infrastructure need over a framed transport that names no config-declared target (`target_from`), a shape the 1.6.0 ABI retired. The operator-infrastructure class is a property of a target the operator configured, never a plugin's choice. The need is refused, naming the transport; the first refusal per instance is logged and audited.
 
 **What to do:** Upgrade the plugin to a release built against busbar 1.6.0. A plugin author declares `target_from` on an operator-infrastructure need.
 

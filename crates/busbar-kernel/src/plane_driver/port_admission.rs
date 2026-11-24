@@ -144,6 +144,15 @@ pub(crate) struct ResolvedWalk {
     declaration: RequestDeclaration,
 }
 
+impl ResolvedWalk {
+    /// The unit of work's estimates, as its plane stated them before its money is asked (design
+    /// d): the money reserves them on every budget of a unit they reach.
+    pub(crate) fn estimated(mut self, estimates: super::usage::UnitEstimates) -> Self {
+        self.receipt.estimate(estimates);
+        self
+    }
+}
+
 /// Root owns the exact allocation and callback. Neither plugin facts nor a numeric unit can construct it.
 pub struct Pending {
     context: InvocationContext,
@@ -486,6 +495,11 @@ impl Books for Pending {
     fn dialled(&self) {
         if let Some(books) = self.ordinary_books() {
             books.dialled();
+        }
+    }
+    fn live(&self) {
+        if let Some(books) = self.ordinary_books() {
+            books.live();
         }
     }
     fn audit(&self, row: &super::port_money::AuditRow) {

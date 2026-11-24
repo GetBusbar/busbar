@@ -279,7 +279,7 @@ fn plane_config(sections: &Map, decl: &PlaneDecl) -> Value {
 /// core (RULES D.1: a plane's block is handed over whole; core has no section of a plane's own).
 pub(crate) fn plane_configs(
     app: &App,
-) -> Result<std::collections::BTreeMap<String, serde_json::Value>, AdminError> {
+) -> Result<std::collections::BTreeMap<String, Value>, AdminError> {
     let sections = super::config_tree::under_rule(app, |rule| {
         super::config_tree::projected_sections(app, rule)
     });
@@ -290,10 +290,51 @@ pub(crate) fn plane_configs(
         .map(|decl| {
             let bytes = busbar_contract::json::to_vec(&plane_config(&sections, decl))
                 .map_err(|_| AdminError::Internal)?;
-            let config = serde_json::from_slice(&bytes).map_err(|_| AdminError::Internal)?;
+            // Read back as `GET /config` has always read it: the last of duplicate keys kept, each
+            // number as its lexeme, then spelled as that read spells it.
+            let mut config =
+                busbar_contract::json::parse_value(&bytes).map_err(|_| AdminError::Internal)?;
+            config_numbers(&mut config)?;
             Ok((decl.key.to_owned(), config))
         })
         .collect()
+}
+
+/// Spell every number of a plane's `config` in `GET /config` as that read has always spelled it:
+/// an integer `-0` as `0`, and an exponent with a lower-case `e` and an explicit sign (`1E5` is
+/// `1e+5`). Every other lexeme is kept byte for byte.
+fn config_numbers(value: &mut Value) -> Result<(), AdminError> {
+    use busbar_contract::json::JsonValueMutTrait;
+    if let Some(items) = value.as_array_mut() {
+        return items.iter_mut().try_for_each(config_numbers);
+    }
+    if let Some(members) = value.as_object_mut() {
+        return members
+            .iter_mut()
+            .try_for_each(|(_, member)| config_numbers(member));
+    }
+    let Some(spelled) = busbar_contract::json::number_text(value).and_then(|t| config_number(&t))
+    else {
+        return Ok(());
+    };
+    *value =
+        busbar_contract::json::parse_value(spelled.as_bytes()).map_err(|_| AdminError::Internal)?;
+    Ok(())
+}
+
+/// The `GET /config` spelling of one number lexeme, `None` when it is the lexeme itself.
+fn config_number(lexeme: &str) -> Option<String> {
+    if lexeme == "-0" {
+        return Some("0".to_owned());
+    }
+    let at = lexeme.find(['e', 'E'])?;
+    let (mantissa, exponent) = (&lexeme[..at], &lexeme[at + 1..]);
+    let signed = exponent.starts_with(['+', '-']);
+    if signed && lexeme.as_bytes()[at] == b'e' {
+        return None;
+    }
+    let sign = if signed { "" } else { "+" };
+    Some(format!("{mantissa}e{sign}{exponent}"))
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -432,13 +473,47 @@ fn nodes_descriptor() -> Value {
     })
 }
 
+/// The words of the plane whose member sets core's routing subsystem serves (the fallback plane:
+/// its route tables are the ones `list_routing_detailed` reads), as that plane declares them;
+/// core's own when no admitted plane is the fallback.
+fn routing_words() -> busbar_contract::member_set::MemberSetWords {
+    busbar_kernel::plane_driver::registry::plane_decls()
+        .iter()
+        .find(|decl| decl.fallback)
+        .map_or(busbar_contract::member_set::MemberSetWords::CORE, |decl| {
+            decl.declaration.words
+        })
+}
+
+/// The routing view's id and its member-set field name: the routing plane's words (`sets`, `set`),
+/// each folded to an id so a word with a space still names a view. The member field is the routing
+/// row's own key (`PoolMemberStatusView`), so it is not renamed here: the row would not carry it.
+fn routing_ids() -> (String, String) {
+    let words = routing_words();
+    (plane_kind(words.sets), plane_kind(words.set))
+}
+
+/// `word` with its first letter upper-cased: a field label read off a declared word.
+fn capitalized(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// The `core/routing` member view: every member of every member set of the routing plane, its
+/// view id, title and member-set field read off that plane's declared words.
 fn routing_descriptor() -> Value {
+    let words = routing_words();
+    let (view, set) = routing_ids();
+    let title = format!("{} members", capitalized(words.set));
+    let set_label = capitalized(words.set);
     busbar_contract::json::json!({
-        "view": "pools",
-        "title": "Pool members",
+        "view": view,
+        "title": title,
         "shape": "table",
         "fields": [
-            {"name": "pool", "label": "Pool", "type": "string", "unit": null, "format": null, "role": "dimension"},
+            {"name": set, "label": set_label, "type": "string", "unit": null, "format": null, "role": "dimension"},
             {"name": "model", "label": "Model", "type": "string", "unit": null, "format": null, "role": "id"},
             {"name": "provider", "label": "Provider", "type": "string", "unit": null, "format": null, "role": "dimension"},
             {"name": "weight", "label": "Weight", "type": "int", "unit": "count", "format": null, "role": "measure"},
@@ -453,8 +528,8 @@ fn routing_descriptor() -> Value {
             {"name": "trip_count", "label": "Trips", "type": "int", "unit": "count", "format": null, "role": "measure"},
             {"name": "last_trip_at", "label": "Last trip", "type": "time", "unit": null, "format": null, "role": "time"}
         ],
-        "default_sort": "pool",
-        "filters": ["pool", "model"],
+        "default_sort": set,
+        "filters": [set, "model"],
         "time": null,
         "step_options": []
     })
@@ -504,7 +579,8 @@ async fn view_items(
             })
             .collect());
     }
-    if instance.category == "core" && instance.id == "routing" && view == "pools" {
+    let (routing_view, set_field) = routing_ids();
+    if instance.category == "core" && instance.id == "routing" && view == routing_view {
         let detailed = crate::v1::service::AdminService::new(app)
             .list_routing_detailed()
             .await
@@ -520,7 +596,7 @@ async fn view_items(
                 .unwrap_or_default()
             {
                 let mut row = member.into_object().unwrap_or_default();
-                row.insert("pool", name.clone());
+                row.insert(&set_field, name.clone());
                 if let Some(at) = row.get(&"last_trip_at").and_then(|t| t.as_u64()) {
                     row.insert("last_trip_at", Value::from(at.saturating_mul(1000)));
                 }
@@ -749,8 +825,9 @@ fn walk_links(schema: &Value, config: &Value, out: &mut Vec<Value>) {
 /// instance's served seat and the refresh report: its declaration (`facts`), the ROUTE_ADMIN routes
 /// the plane's seats mount (`routes`, [`plane_routes`], the same table `GET /openapi.json` reads
 /// their fragments off), its declared data and upgrade routes (`data_routes`, the engine's own route
-/// listing, ARCH-DECISIONS 3: empty when no seat of the instance is served; a declared route the
-/// listener plan withholds is still listed, and the boot log names each withheld route) and its
+/// listing, ARCH-DECISIONS 3: empty when no seat of the instance is served; only the routes the
+/// listener plan mounts are listed, PM D-ENGINE-OWNER-Q-2, and the boot log names each one it
+/// withholds) and its
 /// last provider refresh. Nothing is served that core never fills (the door-era `collisions`,
 /// `claims` and `egress` lists are gone).
 pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
@@ -759,7 +836,11 @@ pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
         .port_seats
         .iter()
         .find(|seat| seat.instance == decl.key)
-        .map(|seat| declared_routes(seat.driver.routes()))
+        .map(|seat| {
+            declared_routes(seat.driver.routes(), |route| {
+                seat.driver.route_mounted(route)
+            })
+        })
         .unwrap_or_default();
     let refresh = app
         .plane_refresh
@@ -781,12 +862,18 @@ pub(crate) fn plane_runtime(app: &App, decl: &PlaneDecl) -> Value {
 /// ROUTE_UPGRADE routes (`surface`), each with the HTTP methods it declares, its path pattern as
 /// the plane declared it and the auth classes it runs under (§12.11). Admin, line and recovery
 /// routes are not on the data listeners and are not listed here.
-fn declared_routes(routes: &busbar_kernel::plane_driver::port_routes::PortRoutes) -> Vec<Value> {
+fn declared_routes(
+    routes: &busbar_kernel::plane_driver::port_routes::PortRoutes,
+    mounted_route: impl Fn(u32) -> bool,
+) -> Vec<Value> {
     use busbar_contract::route::{
         METHOD_DELETE, METHOD_GET, METHOD_PATCH, METHOD_POST, METHOD_PUT,
     };
-    use busbar_plugin_abi::plane::{
-        AUTH_OPERATOR, AUTH_OPTIONAL, AUTH_PRINCIPAL, AUTH_PUBLIC, AUTH_SIGNED_INGRESS, AUTH_TICKET,
+    // Core-derived admission bits (the route class decides them; no plugin states a mask).
+    use busbar_plugin_abi::vocab::route1::{
+        WHO_OPERATOR as AUTH_OPERATOR, WHO_OPTIONAL as AUTH_OPTIONAL,
+        WHO_PRINCIPAL as AUTH_PRINCIPAL, WHO_PUBLIC as AUTH_PUBLIC,
+        WHO_SIGNED_INGRESS as AUTH_SIGNED_INGRESS, WHO_TICKET as AUTH_TICKET,
     };
     // The five verbs a data route is mounted on (the root's `port_mount::methods_of`).
     const METHODS: [(u32, &str); 5] = [
@@ -818,6 +905,7 @@ fn declared_routes(routes: &busbar_kernel::plane_driver::port_routes::PortRoutes
         .iter()
         .map(|mounted| ("data", mounted))
         .chain(routes.upgrade.iter().map(|mounted| ("upgrade", mounted)))
+        .filter(|(_, mounted)| mounted_route(mounted.route))
         .map(|(surface, mounted)| {
             let mut row = Map::new();
             row.insert("route", Value::from(mounted.route));
@@ -951,29 +1039,45 @@ fn runtime_of(app: &App, instance: &Instance) -> Value {
     Value::from(runtime)
 }
 
-/// `provider_protocols` (DD-5): for a plane instance, the words a provider entry's `protocol` names
-/// it by, as the plane itself stated them, so a client can group the provider library by plane
-/// with no type field. Core names no word and reads none: it serves the `D_DIALECT` items of the
-/// image the instance's seat runs, in describe order, then any word its door row flags for
-/// providers, each once. A word two planes state is served on both. An image that states none
-/// serves `[]`; an instance that is not a plane carries no member (`None`).
-fn provider_protocols(
+/// A plane's provider protocols (DD-5) and the provider-entry schema its seated image declares.
+/// The door can supply additional protocol words. Only the opened image supplies the schema.
+fn add_provider_members(
+    members: &mut Map,
     seats: &[busbar_kernel::plane_driver::port::PortSeat],
     instance: &Instance,
-) -> Option<Value> {
-    let decl = instance.plane?;
+) {
+    let Some(decl) = instance.plane else { return };
     let ports: Vec<_> = seats
         .iter()
         .map(|seat| (seat.instance.as_str(), seat.driver.port()))
         .collect();
     let words = plane_protocols(
-        decl.key,
+        &instance.id,
         ports.iter().map(|(name, port)| (*name, port.dialects())),
         (decl.provider_dialects)(decl),
     );
-    Some(Value::from(
-        words.into_iter().map(Value::from).collect::<Vec<_>>(),
-    ))
+    members.insert(
+        "provider_protocols",
+        Value::from(words.into_iter().map(Value::from).collect::<Vec<_>>()),
+    );
+    if let Some(schema) = plane_provider_schema(
+        &instance.id,
+        ports
+            .iter()
+            .map(|(name, port)| (*name, port.provider_schema())),
+    ) {
+        members.insert("provider_schema", schema);
+    }
+}
+
+fn plane_provider_schema<'a>(
+    key: &str,
+    mut seats: impl Iterator<Item = (&'a str, Option<&'a str>)>,
+) -> Option<Value> {
+    let (_, schema) = seats.find(|(instance, _)| *instance == key)?;
+    busbar_contract::json::parse_value(schema?.as_bytes())
+        .ok()
+        .filter(|value| value.is_object())
 }
 
 /// The words of plane instance `key`: what every seat of `key` states, in its order, then `door`;
@@ -1053,11 +1157,14 @@ fn durability_state(app: &App) -> Value {
     Value::from(state)
 }
 
-/// One component schema of the embedded `openapi.json`, with its `$ref`s to other components
-/// inlined so a Describe `state_schema` stands alone (r5 §5.5); `null` when the embedded document
-/// does not carry it.
+/// One component schema of the installed `openapi.json`, with its `$ref`s to other components
+/// inlined so a Describe `state_schema` stands alone (r5 §5.5); `null` when no document is
+/// installed or the installed document does not carry it.
 fn embedded_schema(name: &str) -> Value {
     static COMPONENTS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    if !super::handlers::openapi_installed() {
+        return Value::new_null();
+    }
     let components = COMPONENTS.get_or_init(|| {
         busbar_contract::json::parse_value(super::handlers::openapi_json().as_bytes())
             .ok()
@@ -1134,9 +1241,7 @@ pub(crate) fn describe_of(app: &App, trust: Option<&TrustReadout>, instance: &In
         members.insert("state_schema", Value::new_null());
     }
     members.insert("runtime", runtime_of(app, instance));
-    if let Some(words) = provider_protocols(&app.port_seats, instance) {
-        members.insert("provider_protocols", words);
-    }
+    add_provider_members(&mut members, &app.port_seats, instance);
     members.insert("health", Value::from(health_of(app, trust, instance)));
     members.insert(
         "views",
@@ -1674,10 +1779,11 @@ pub(crate) mod doc {
                 "plane": {
                     "type": ["object", "null"],
                     "description": "A plane instance: what core holds about it; null on any other instance",
-                    "required": ["facts", "routes", "last_refresh"],
+                    "required": ["facts", "routes", "data_routes", "last_refresh"],
                     "properties": {
                         "facts": plane_facts_schema(),
                         "routes": plane_routes_schema(),
+                        "data_routes": plane_data_routes_schema(),
                         "last_refresh": {"type": ["object", "null"], "description": "Its last provider-catalog refresh report; null before one"}
                     }
                 }
@@ -1697,6 +1803,25 @@ pub(crate) mod doc {
                     "route": {"type": "integer", "minimum": 0},
                     "path": {"type": "string"},
                     "methods": {"type": "array", "items": {"type": "string"}}
+                }
+            }
+        })
+    }
+
+    /// `runtime.plane.data_routes`: the rows [`super::plane_runtime`] serves (`declared_routes`).
+    fn plane_data_routes_schema() -> busbar_contract::json::Value {
+        busbar_contract::json::json!({
+            "type": "array",
+            "description": "The data and upgrade routes it declares for the data listeners: the route id, its surface, the methods it declares, its path pattern as declared and the auth classes it runs under; empty when no seat of the instance is served",
+            "items": {
+                "type": "object",
+                "required": ["route", "surface", "methods", "path", "auth"],
+                "properties": {
+                    "route": {"type": "integer", "minimum": 0},
+                    "surface": {"type": "string", "enum": ["data", "upgrade"]},
+                    "methods": {"type": "array", "items": {"type": "string"}},
+                    "path": {"type": "string"},
+                    "auth": {"type": "array", "items": {"type": "string"}}
                 }
             }
         })
@@ -1768,6 +1893,7 @@ pub(crate) mod doc {
             "state_schema": {"type": ["object", "null"]},
             "runtime": runtime_schema(),
             "provider_protocols": {"type": "array", "items": {"type": "string"}, "description": "A plane instance only: the words a provider entry's `protocol` names this plane by, as the plane's image states them (its dialects, in describe order), each once; empty when it states none. A word two planes state is listed on both. Absent on any other instance"},
+            "provider_schema": {"type": "object", "additionalProperties": true, "description": "The JSON schema the running plane image declares for its keys in a provider entry. Omitted when the instance has no such declaration."},
             "health": health_schema(),
             "links": {"type": "array", "items": {"type": "object", "required": ["kind", "id"], "properties": {"kind": {"type": "string"}, "id": {"type": "string"}}}},
             "views": {"type": "array", "items": {"type": "object"}},

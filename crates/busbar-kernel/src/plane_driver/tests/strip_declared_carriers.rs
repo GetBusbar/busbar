@@ -60,7 +60,7 @@ fn strip_declared_carriers_withholds_an_instance_declared_carrier_from_every_pla
         assert!(is_client_credential(field), "{field} is always withheld");
     }
 
-    // An auth instance declares `x-strip-declared-corp-key` (its D_CRED_HEADER) when admitted.
+    // An auth instance declares `x-strip-declared-corp-key` (its D_CARRIER) when admitted.
     declare_carriers([CORP]);
 
     assert!(
@@ -75,8 +75,8 @@ fn strip_declared_carriers_withholds_an_instance_declared_carrier_from_every_pla
     );
 }
 
-/// An auth image that states its carriers only as `D_CARRIER` (1.6; `D_CRED_HEADER` retires in phase 2), no
-/// `D_CRED_HEADER`. It answers no call: only what it declares is read.
+/// An auth image that states its carriers only as `D_CARRIER` (`D_CRED_HEADER` is retired). It states no
+/// legacy header names and answers no call: only what it declares is read.
 struct CarrierOnly {
     carriers: Box<[DeclaredCarrier]>,
 }

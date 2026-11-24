@@ -57,14 +57,14 @@ serde = { workspace = true }
 # The deployment keyset (spec #82(a); BUSBAR-1.6.0.md THE DESIGN, §2, PB-13): `root::keyset` mints the one
 # ed25519 seed that signs the audit chain and the ledger's checkpoints from the OS CSPRNG.
 # THE LLM PLANE, through its memory-ABI door: the edge `plane-llm` carries through its door row
-# (`plane-llm-door`, see that feature). Every llm arrival is served through the plane driver.
-busbar-plane-llm = { workspace = true }
+# (`plane-models-door`, see that feature). Every llm arrival is served through the plane driver.
+busbar-plane-models = { workspace = true }
 # THE MCP PLANE, through its memory-ABI door: the edge `plane-mcp` carries through its door row
-# (`plane-mcp-door`, see that feature).
-busbar-plane-mcp = { workspace = true }
+# (`plane-tools-door`, see that feature).
+busbar-plane-tools = { workspace = true }
 # THE A2A PLANE, through its memory-ABI door: the edge `plane-a2a` carries through its door row
-# (`plane-a2a-door`, see that feature).
-busbar-plane-a2a = { workspace = true }
+# (`plane-agents-door`, see that feature).
+busbar-plane-agents = { workspace = true }
 # Boot-time plugin listing (`--plugins`) reads the registry the loader builds.
 busbar-plugin-loader = { path = "../../crates/plugin-loader" }
 busbar-plugin-abi = { path = "../../crates/busbar-plugin-abi", features = ["host"] }
@@ -88,9 +88,9 @@ busbar-kernel-wal = { path = "../../crates/busbar-kernel-wal" }
 busbar-kernel-audit = { path = "../../crates/busbar-kernel-audit" }
 # The pure planes reach the boot seal through their host's linked entry (`PLANE` + `CLAIMS` on the
 # `claims` axis), so the root names none of them. The streaming plane's edge is the crate the
-# `plane-streaming` switch's `plane-door` row names: its memory-ABI door, served through the loader's
+# `plane-streams` switch's `plane-door` row names: its memory-ABI door, served through the loader's
 # one load like every dropped-in plane door (FLIP-STREAMING).
-busbar-plane-streaming = { workspace = true }
+busbar-plane-streams = { workspace = true }
 # THE DECISIONS PLANE (jev), #48's fifth: the edge the `plane-decisions` switch's `plane-door` row
 # names. The plane is served through its memory-ABI door (`busbar_plane_decisions::door`),
 # loaded through the loader's one load like every dropped-in plane door (FLIP-DECISIONS), so its
@@ -207,15 +207,22 @@ loom-model = ["busbar-kernel/loom-model"]
 # The secret-crossing canary's witness (tests/abi_crossings.rs): the loader records every credential crossing. Off by default; it must NEVER be in a release build.
 crossing-witness = ["busbar-plugin-loader/crossing-witness"]
 
+# THE ADMIN API DOCUMENT this distribution publishes: the OpenAPI document its admin listener serves at
+# `GET /api/v1/admin/openapi.json`, describing the planes linked here. The build script gzips it into the
+# binary and `main` installs it into the admin service before the admin listener serves; core alone
+# declares none and serves only its kind-level document. Path relative to this manifest.
+[package.metadata.busbar.admin-openapi]
+document = "openapi.json"
+
 [package.metadata.busbar.always-on]
 transport-webrtc = "busbar-transport-webrtc"
-plane-llm-door = "busbar-plane-llm"
+plane-models-door = "busbar-plane-models"
 store-memory = "busbar-store-memory"
 secret-env = "busbar-secret-env"
 secret-file = "busbar-secret-file"
-plane-mcp-door = "busbar-plane-mcp"
-plane-a2a-door = "busbar-plane-a2a"
-plane-streaming = "busbar-plane-streaming"
+plane-tools-door = "busbar-plane-tools"
+plane-agents-door = "busbar-plane-agents"
+plane-streams = "busbar-plane-streams"
 plane-decisions = "busbar-plane-decisions"
 auth-admin-tokens = "busbar-auth-admin-tokens"
 auth-header = "busbar-auth-header"
@@ -264,10 +271,10 @@ transport-http = "busbar-transport-http"
 transport-webrtc = "busbar-transport-webrtc"
 # THE PLANES: MIN-3 images.
 plane-decisions = "busbar-plane-decisions"
-plane-llm-door = "busbar-plane-llm"
-plane-mcp-door = "busbar-plane-mcp"
-plane-streaming = "busbar-plane-streaming"
-plane-a2a-door = "busbar-plane-a2a"
+plane-models-door = "busbar-plane-models"
+plane-tools-door = "busbar-plane-tools"
+plane-streams = "busbar-plane-streams"
+plane-agents-door = "busbar-plane-agents"
 # THE RANKING STRATEGIES (`cheapest`, `fastest`, `least_busy`, `usage`): the ranking hook, a MIN-3 image (its logic
 # crate's `PLUGIN` header) linked in every build on `min3-images`, the same image a dropped-in hook-ranking admits.
 # 044034749a dropped its door-era row with the `hooks` axis and nothing replaced it, so the default binary admitted
@@ -294,10 +301,10 @@ transport-http = "min3-images"
 transport-webrtc = "min3-images"
 plane-decisions = "min3-images"
 # MIN-3 planes register their PLUGIN header; open describes their dialects and routes.
-plane-llm-door = "min3-images"
-plane-mcp-door = "min3-images"
-plane-streaming = "min3-images"
-plane-a2a-door = "min3-images"
+plane-models-door = "min3-images"
+plane-tools-door = "min3-images"
+plane-streams = "min3-images"
+plane-agents-door = "min3-images"
 # MIN-3 secret sources register their PLUGIN header; describe declares their source shorthand.
 secret-env = "min3-images"
 secret-file = "min3-images"
@@ -312,31 +319,31 @@ busbar-auth-header = "busbar_auth_header"
 busbar-auth-sigv4 = "busbar_auth_sigv4"
 busbar-auth-oauth = "busbar_auth_oauth"
 plane-decisions = "busbar_plane_decisions"
-plane-llm-door = "busbar_plane_llm"
-plane-mcp-door = "busbar_plane_mcp"
-plane-a2a-door = "busbar_plane_a2a"
-plane-streaming = "busbar_plane_streaming"
+plane-models-door = "busbar_plane_models"
+plane-tools-door = "busbar_plane_tools"
+plane-agents-door = "busbar_plane_agents"
+plane-streams = "busbar_plane_streams"
 
 # Each linked plane's DECLARING section (the one its Statement flags `SECTION_DECLARING`): the
 # build sets `linked_section_<section>` when the row's feature is on, so a test that needs "the plane
 # that declares this section is linked" gates on the section rather than on a feature that spells one
 # plugin. Held to each door's own Statement by `root::linked`'s tests.
 [package.metadata.busbar.linked-section]
-plane-llm-door = "pools"
-plane-mcp-door = "tools"
-plane-a2a-door = "agents"
+plane-models-door = "pools"
+plane-tools-door = "tools"
+plane-agents-door = "agents"
 plane-decisions = "decisions"
-plane-streaming = "streams"
+plane-streams = "streams"
 
 # The key an `auths` row answers on the auth axis — the name its signed tarball's manifest states.
 # A `hooks` row's is the name the admin surface prints for it (`build.hook_plugins`, the hooks
 # catalogue): plugins.yaml's alias, the name 1.5.5 printed. The admin crate names no hook.
 [package.metadata.busbar.linked-name]
-plane-llm-door = "llm"
-plane-mcp-door = "mcp"
-plane-a2a-door = "a2a"
+plane-models-door = "llm"
+plane-tools-door = "mcp"
+plane-agents-door = "a2a"
 plane-decisions = "decisions"
-plane-streaming = "streaming"
+plane-streams = "streaming"
 store-memory = "memory"
 auth-admin-tokens = "admin-tokens"
 auth-header = "busbar-auth-header"
@@ -440,7 +447,20 @@ busbar-export-otlp = "otlp"
 busbar-export-webhook = "request-log-webhook"
 busbar-export-file = "request-log-file"
 
+# THE 1.5.5 TELEMETRY ROLES OF THOSE EXPORTERS: packaging data, read by src/linked_gen.rs
+# `installed_exporter_role_rows` into `INSTALLED_EXPORTER_ROLES` (root/migrate.rs and busbar-migrate name no
+# plugin). Each key is a role the 1.x markers (the configs 1.5.5's own boot refused) name an exporter by, its
+# value that exporter's 1.5.5 `module:` word, a word of `installed-exporters` above: `metrics` took the retired
+# top-level `metrics:` block (plugins.yaml `migration.metrics_type_key`), `traces` the retired `observability:`
+# trace URL (`migration.export_trace_module`). Verbatim v1.5.5:crates/busbar/src/config/migrate.rs
+# detect_legacy_markers and config/mod.rs RETIRED_CONFIG_KEYS_1_5_3. No `#` or `=` in a value.
+[package.metadata.busbar.installed-exporter-roles]
+metrics = "prometheus"
+traces = "otlp"
+
 [build-dependencies]
+# Gzips the admin API document the manifest declares (`[package.metadata.busbar.admin-openapi]`).
+flate2 = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
@@ -472,9 +492,9 @@ http = { workspace = true }
 # hook policy trait, so their test impls need the macro.
 async-trait = { workspace = true }
 # The planes, linked in every build's tests whatever plane features the build enables.
-busbar-plane-llm = { workspace = true }
-busbar-plane-mcp = { workspace = true }
-busbar-plane-a2a = { workspace = true }
+busbar-plane-models = { workspace = true }
+busbar-plane-tools = { workspace = true }
+busbar-plane-agents = { workspace = true }
 # The bin's own unit tests (src/tests/tests.rs, the ~14 boot/CLI helpers) build App fixtures
 # through the kernel's test_support, exposed to dependents only behind this feature.
 busbar-kernel = { path = "../../crates/busbar-kernel", features = ["test-support"] }
@@ -629,10 +649,13 @@ busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-stor
 # `pools`, its legacy classes (D_LEGACY_CLASS), adopted roots and its member and group paths (NEEDS 780).
 # d158580 (card/T33-S1) states the section it requires, `providers` (D_REQUIRES_SECTION).
 # 409b1da (card/R167) merges dev's XD-2 xdialect table and codec fixes into it (e2e_xdialect_llm reads the table).
-busbar-plane-llm = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "409b1da1dfce5f962b59bdee473b067ebc3420b8" }
+# 2fa0fc7 (forge tag engine-pin-2fa0fc7f: integration head f6afc88 + the E01 phase-2 plane commits) over 409b1da: its logic crate is busbar-plane-models (PLANE-RENAME-NOUNS;
+# the alias llm and identity busbar-plane-llm stay former_names; root term still `pools`). It carries the 1.5.5
+# reserved-name sentences, D_METRIC_LABEL pool/lane words and the boot narration (D295). The instance name stays `llm`.
+busbar-plane-models = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "fb2ffafbc817351cdf113ab98d19aaef044e8f8a" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
-busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
-busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "ae496297e158b3b8314f1a76fe2de9abc7f8e7e1" }
+busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "216543c0f3f440bda8da73c7cca0ee962a9259d0" }
+busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "216543c0f3f440bda8da73c7cca0ee962a9259d0" }
 # THE SECRET SOURCES (THE DESIGN, "Plugins"; ARCHITECT 2026-10-02 WIRE-SECRET): `busbar` links each logic
 # crate's door on the secret axis; kernel tests answer the axis with the external testkit's
 # double (`busbar_kernel_testkit::test_support::secrets`), naming neither. One rev each.
@@ -650,7 +673,9 @@ busbar-secret-file = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-
 # queue for a one-piece body; the stream table is searched by number, no hash per lookup.
 # 55661d5b94 (SPEED-CONNMEM-S1, on the forge; the GitHub mirror lacks it): an accepted conn that did not
 # negotiate h2 makes hyper's connection at its first byte, so an accepted idle conn holds none.
-busbar-transport-http = { git = "https://git.getbusbar.dev/GetBusbar/busbar-transport-http", rev = "55661d5b94735225c4f9d31db10ed209309be328" }
+# 9f38add153 (integration head): hyper's own HTTP/1.1 and HTTP/2 servers (hyper-util dropped), a cut HTTP/2 body
+# sends RST_STREAM CANCEL also after a finished answer, and a sized HTTP/2 body's one DATA carries END_STREAM.
+busbar-transport-http = { git = "https://git.getbusbar.dev/GetBusbar/busbar-transport-http", rev = "9f38add1535d6e162a8e862c938a4f7a07ec4c73" }
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).
@@ -668,14 +693,14 @@ busbar-auth-header = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-he
 # advanced.allow_destinations names it, as BUSBAR-3025 says. Its `open` judges the credential as the
 # mint reads it (P077, LEDGER S-R38, line/all 89aabbb5c8): a malformed `client_id:client_secret` pair or
 # service account is refused at boot and at `--validate`, as 1.5.5 refused it.
-busbar-auth-oauth = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth", rev = "67a61dc70a01babf2cf8ca0b92b6b5bf347fe0e2" }
+busbar-auth-oauth = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth", rev = "5d3c414504a681343553785fad44a8f3791a3003" }
 # THE SIGV4 STYLE (kind: auth): outbound signing and the inbound SigV4 verify, linked on the root's
 # `auths` axis (row `auth-sigv4`; P2 D1: the kernel's own SigV4 copies are deleted). One pin. The
 # pin carries the sealed-Secret port (#1021, Part 2 #54): its signing secret and session token are a
 # private `Held<Zeroizing<String>>` (busbar-auth-sigv4 #20; secret-hygiene check1, #1192).
 # On that pin, the signer logs the region warning 1.5.5 logged on every signature scoped to a
 # region defaulted at seal (`region_unread`), with the host (busbar-auth-sigv4 pin-1809-region-warn, merged onto the dev pin).
-busbar-auth-sigv4 = { git = "https://github.com/GetBusbar/busbar-auth-sigv4", rev = "e5f634068f0cd1bfdfd3a2709fa720bce00453eb" }
+busbar-auth-sigv4 = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-sigv4", rev = "4dcb8845ca9ef3223f2f5a09d34d38fd8a8b7e6e" }
 # THE RANKING HOOK (kind: hook), pulled at a pinned rev: the logic crate the root links on its hooks
 # axis (row `hooks-ranking`). The root alone takes it: kernel tests link the external testkit's
 # R-FIX3 double (`busbar_kernel_testkit::test_support::ranking_double`) instead, and the root's
@@ -700,27 +725,33 @@ busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport
 # a parented upserted plane record is keyed on its own id, so get/delete by (kind, id) reach it.
 # Explicit usage cleanup preserves billing; unsigned expiry cells retain permanent node claims.
 busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory", rev = "9325a2fda51411ff2773af17fb89c8981fc0fc6e" }
-# Published MIN-3 MCP implementation, linked through its PLUGIN header. 4aa7094 combines T37 and A3 F1;
-# it retains W_SIGHT on its connect FORWARD and implicit core-upstream; its 1.5.x conversion writes a key pin on an
-# http:// registration as `unpinned` (no key a plaintext connection could present).
-busbar-plane-mcp = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "4aa70948a304cfe951d4eba015e7eca8f7d9e9f9" }
+# Published MIN-3 MCP implementation, linked through its PLUGIN header. 6e52b0f is on the plane's integration branch,
+# containing 4aa7094 (with 787d702), D_ROUTE_EMPTY_WALK and drift re-verify-on-call: its logic crate is busbar-plane-tools (PLANE-RENAME-NOUNS; the old alias mcp and
+# identity busbar-plane-mcp stay former_names). It names busbar-contract and busbar-plugin-abi at core ea50447
+# by the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `mcp`.
+# Pinned at 8a03a12 (tag engine-pin-8a03a12): 28e3f87 without 570f306/6d87cdf, the /*/env/* secret
+# declaration for a 1.5.x tools: shape that 1.5.5 never had (V155-TRUTH).
+busbar-plane-tools = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "8a03a12b36db7a60d15b16e6a9301954095f3fb7" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
-busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "6ff67db7813d9edcd0d38a2740b654c4b853ce89" }
-# Published MIN-3 A2A implementation, linked through its PLUGIN header. 0332e5b combines ca9ad12's
-# D_DIALECT a2a and W_SIGHT connect FORWARD with 2b4edad's authored provider-reference schema: an agent
-# may name its providers: entry without a url, and core judges its trust against that entry's TLS policy.
-busbar-plane-a2a = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "0332e5bf3ecbee374a2d29bc0d682dbea3135733" }
+# 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
+# route's dialect (D311).
+busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "4dba8788a83007b781358872a689018adc94521e" }
+# Published MIN-3 A2A implementation, linked through its PLUGIN header. c83fd75 (ARCH-E01 phase 2 over 31815b9),
+# 128 commits over 0332e5b (which it contains): its logic crate is busbar-plane-agents (PLANE-RENAME-NOUNS; the
+# alias a2a and identity busbar-plane-a2a stay former_names). It names busbar-contract and busbar-plugin-abi by
+# the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `a2a`.
+busbar-plane-agents = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "b130b02f047098727d963d9f5b81c2f62ea6a60d" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 632c0a4 adds the
 # xdialect deploy correction (upstream_model) to 8f49dba: its far-end words (openai_realtime, gemini_live:
 # A3-STREAMS-OWN-WORDS) and session.model membership refusal (PV-7) are unchanged.
-busbar-plane-streaming = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "632c0a4c15ce8dee454b5aa8275d138c8603afb0" }
+busbar-plane-streams = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "406abe45ffb3420b86ab6d49767c1c53cfb4e399" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
-# (`cargo build -p busbar-plane-streaming-plugin`), so the dropped door is compiled against the host's
+# (`cargo build -p busbar-plane-streams-plugin`), so the dropped door is compiled against the host's
 # busbar-contract through the [patch] below, exactly as the linked row is. Built from the plane's own
 # lock it carried the plane repo's busbar pin, whose plane ops table is not the host's, and every
 # leg's dropped half was refused at load (TableSlots { door: 16, host: 17 }).
-busbar-plane-streaming-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "632c0a4c15ce8dee454b5aa8275d138c8603afb0" }
+busbar-plane-streams-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "406abe45ffb3420b86ab6d49767c1c53cfb4e399" }
 arc-swap = "1"
 foldhash = "0.2"
 async-trait = "0.1"

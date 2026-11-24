@@ -2,15 +2,16 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! IF §12.19 (PLANE-CARRIER): the production wires. A CARRIER_STDIO generation is a real child process (POSIX
-//! `env` and `cat`); a CARRIER_HTTP one is a held request sent through the connector's seam.
+//! `env` and `cat`); a core-carrier HTTP one is a held request sent through the connector's seam.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use busbar_contract::secret_ref::SecretRef;
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{CARRIER_HTTP, CARRIER_STDIO, CH_FRAME_NDJSON, CH_FRAME_SSE};
+use busbar_plugin_abi::plane::{CARRIER_STDIO, CH_FRAME_NDJSON, CH_FRAME_SSE};
 use busbar_plugin_abi::records::{tag, Records, Reply, Writer};
+use busbar_ports::plane::core_carrier;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
@@ -292,7 +293,7 @@ async fn a_held_request_is_sent_through_the_connectors_seam_with_the_head_the_pl
     );
     let up = upstream(&["/bin/cat"], Vec::new(), None, ProgramPin::Unpinned);
     let bytes = head("GET", "/sse?x=1");
-    let wire = open(&wires, &up, req(CARRIER_HTTP, CH_FRAME_SSE, &bytes))
+    let wire = open(&wires, &up, req(core_carrier::HTTP, CH_FRAME_SSE, &bytes))
         .await
         .unwrap();
     assert!(wire.write.is_none(), "a held GET takes no writes");
@@ -316,12 +317,12 @@ async fn a_held_request_needs_its_method_and_path_and_a_connector_to_send_it() {
     );
     let up = upstream(&["/bin/cat"], Vec::new(), None, ProgramPin::Unpinned);
     assert!(matches!(
-        open(&with, &up, req(CARRIER_HTTP, CH_FRAME_SSE, &[])).await,
+        open(&with, &up, req(core_carrier::HTTP, CH_FRAME_SSE, &[])).await,
         Err(RecordsDenied::Invalid)
     ));
     let bytes = head("GET", "/s");
     assert!(matches!(
-        open(&local(), &up, req(CARRIER_HTTP, CH_FRAME_SSE, &bytes)).await,
+        open(&local(), &up, req(core_carrier::HTTP, CH_FRAME_SSE, &bytes)).await,
         Err(RecordsDenied::Unavailable)
     ));
     assert!(seen.requests.lock().unwrap().is_empty());

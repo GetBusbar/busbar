@@ -41,7 +41,6 @@ use crate::refusal::{Refusal, RefusalCode};
 use busbar_ffi::kind as k;
 use busbar_ports::auth::{AuthPort, IssuedShape};
 use busbar_ports::binder::{ConfigBinder, RefSource};
-use busbar_ports::codec::plane;
 use busbar_ports::export::ExportPort;
 use busbar_ports::hook::HookPort;
 use busbar_ports::plane::PlanePort;
@@ -199,7 +198,6 @@ impl ImagesBuilder {
             ceilings: row.row,
             header: None,
             image: None,
-            dialect_auth: Vec::new(),
         });
         Ok(())
     }
@@ -268,7 +266,6 @@ impl ImagesBuilder {
             }
             entry.header = Some(header);
             entry.image = Some(Arc::clone(&admitted.image));
-            entry.dialect_auth = kind_items.dialect_auth;
         }
         self.sugars.extend(kind_items.sugars);
         self.issued.extend(kind_items.issued);
@@ -376,14 +373,14 @@ impl Images {
             .unwrap_or(0)
     }
 
-    /// Round 12: the identities of admitted **compiled-in** (`Image::Linked`) store images whose describe facts
-    /// carry `store::FB_EPHEMERAL`, in admission order. Read only by K9's absent-store rule (§12.10 item 1;
-    /// MIGRATE-ON-BOOT r15 §3 1d); drop-ins are never listed.
+    /// Round 12: the identities of admitted **first-party** (`Signer::first_party`) store images whose describe
+    /// facts carry `store::FB_EPHEMERAL`, in admission order. Read only by K9's absent-store rule (§12.10 item 1;
+    /// MIGRATE-ON-BOOT r15 §3 1d); an image busbar does not vouch for is never listed, however it arrived.
     pub fn ephemeral_stores(&self) -> Vec<&str> {
         self.entries
             .iter()
             .filter(|e| {
-                matches!(e.signer, crate::admit::Signer::Linked)
+                e.signer.first_party()
                     && e.described.kind == KindCode::Store
                     && e.described.facts & busbar_plugin_abi::kinds::store::store::FB_EPHEMERAL != 0
             })
@@ -416,16 +413,6 @@ impl Images {
         .into_iter()
         .filter_map(|(identity, texts)| texts.first().map(|schema| (identity, *schema)))
         .collect()
-    }
-
-    /// Round 14 (round 15: typed): per admitted plane image, its identity and its D_DIALECT_AUTH rows, decoded at
-    /// `add` (`plane::decode_dialect_auth`, owned copies). Read only by K6's binding materialisation (§12.18).
-    pub fn dialect_auth(&self) -> Vec<(&str, Vec<plane::DialectAuthOwned>)> {
-        self.entries
-            .iter()
-            .filter(|e| e.described.kind == KindCode::Plane)
-            .map(|e| (&*e.identity, e.dialect_auth.clone()))
-            .collect()
     }
 
     /// The image entry the generic `module:` match resolves: identity first, then `former_names` words.
@@ -463,7 +450,8 @@ impl Images {
 
     /// Whether the image with this identity is compiled into this build. False for an unknown identity.
     pub fn linked(&self, identity: &str) -> bool {
-        matches!(self.signer(identity), Some(crate::admit::Signer::Linked))
+        self.signer(identity)
+            .is_some_and(crate::admit::Signer::compiled_in)
     }
 
     /// Whether the image with this identity is linked or verified against an embedded release key. False for
@@ -539,8 +527,6 @@ pub(crate) struct ImageEntry {
     /// The header and image `add` admitted (None only for an entry a unit test built by hand).
     pub(crate) header: Option<busbar_ffi::image::Admitted>,
     pub(crate) image: Option<Arc<Image>>,
-    /// D_DIALECT_AUTH rows of a plane image, decoded and copied at `add`.
-    dialect_auth: Vec<plane::DialectAuthOwned>,
 }
 
 /// The factory of the kernel seal the store adapter installs (one seal per `StoreAdapter::new`).
@@ -835,15 +821,15 @@ impl Registry {
             .unwrap_or(0)
     }
 
-    /// Round 12: the identities of admitted **compiled-in** (`Image::Linked`) store images whose describe facts
-    /// carry `store::FB_EPHEMERAL`, in admission order. Read only by K9's absent-store rule (§12.10 item 1;
-    /// MIGRATE-ON-BOOT r15 §3 1d); drop-ins are never listed.
+    /// Round 12: the identities of admitted **first-party** (`Signer::first_party`) store images whose describe
+    /// facts carry `store::FB_EPHEMERAL`, in admission order. Read only by K9's absent-store rule (§12.10 item 1;
+    /// MIGRATE-ON-BOOT r15 §3 1d); an image busbar does not vouch for is never listed, however it arrived.
     pub fn ephemeral_stores(&self) -> Vec<&str> {
         self.images
             .entries
             .iter()
             .filter(|e| {
-                matches!(e.signer, crate::admit::Signer::Linked)
+                e.signer.first_party()
                     && e.described.kind == KindCode::Store
                     && e.described.facts & busbar_plugin_abi::kinds::store::store::FB_EPHEMERAL != 0
             })
@@ -877,17 +863,6 @@ impl Registry {
         .into_iter()
         .filter_map(|(identity, texts)| texts.first().map(|schema| (identity, *schema)))
         .collect()
-    }
-
-    /// Round 14 (round 15: typed): per admitted plane image, its identity and its D_DIALECT_AUTH rows, decoded at
-    /// `add` (`plane::decode_dialect_auth`, owned copies). Read only by K6's binding materialisation (§12.18).
-    pub fn dialect_auth(&self) -> Vec<(&str, Vec<plane::DialectAuthOwned>)> {
-        self.images
-            .entries
-            .iter()
-            .filter(|e| e.described.kind == KindCode::Plane)
-            .map(|e| (&*e.identity, e.dialect_auth.clone()))
-            .collect()
     }
 
     /// Allocate the instance id and watchdog slot (the slot record carries (kind, configured name, a fresh
@@ -1799,11 +1774,25 @@ impl Described {
             .filter(move |_| walks_members)
     }
 
-    /// The catalog reads this plane's members: it states dialect words (D_DIALECT) and the provider
+    /// Where this image keeps its member sets in its block: its D_GROUP_PATH pointers, in image
+    /// order, whatever else it states.
+    pub fn set_paths(&self) -> impl Iterator<Item = &str> {
+        self.paths(busbar_plugin_abi::plane::tag::D_GROUP_PATH)
+    }
+
+    /// Where this image keeps its members in its block: its D_UPSTREAM_PATH pointers, in image
+    /// order, whatever else it states (unlike [`Self::member_paths`], which asks two more
+    /// statements of it).
+    pub fn all_member_paths(&self) -> impl Iterator<Item = &str> {
+        self.paths(busbar_plugin_abi::plane::tag::D_UPSTREAM_PATH)
+    }
+
+    /// The catalog reads this plane's members: it states protocol words (D_PROVIDER_PROTOCOL) and the provider
     /// schema (D_PROVIDER_SCHEMA) the catalog judges a member's plane-owned keys by.
     fn walks_provider_members(&self) -> bool {
-        use busbar_plugin_abi::plane::tag::{D_DIALECT, D_PROVIDER_SCHEMA};
-        self.paths(D_DIALECT).next().is_some() && self.paths(D_PROVIDER_SCHEMA).next().is_some()
+        use busbar_plugin_abi::plane::tag::{D_PROVIDER_PROTOCOL, D_PROVIDER_SCHEMA};
+        self.paths(D_PROVIDER_PROTOCOL).next().is_some()
+            && self.paths(D_PROVIDER_SCHEMA).next().is_some()
     }
 
     /// The values core hands an instance in its bag (§12.7 core values): `public_url` at each
@@ -1893,10 +1882,7 @@ impl Described {
         let describe = Records::new(&frame);
         let carriers = crate::adapters::auth::decode_carriers(describe).ok()?;
         let challenge = crate::adapters::auth::decode_challenge(describe).ok()?;
-        let cred_headers = crate::adapters::auth::header_carriers(
-            crate::adapters::auth::decode_cred_headers(describe).ok()?,
-            &carriers,
-        );
+        let cred_headers = crate::adapters::auth::header_carriers(&carriers);
         Some(AuthStated {
             cred_headers,
             carriers,
@@ -1907,8 +1893,8 @@ impl Described {
 
 /// What an auth image states about the credentials it reads ([`Described::auth_stated`]).
 pub struct AuthStated {
-    /// The header fields it reads a credential from (`AuthPort::cred_headers`): its D_CRED_HEADER names, then
-    /// each header D_CARRIER field, once each.
+    /// The header fields it reads a credential from (`AuthPort::cred_headers`): the DC_FIELD of
+    /// each header D_CARRIER, once each.
     pub cred_headers: Box<[Box<str>]>,
     /// D_CARRIER*.
     pub carriers: Box<[busbar_ports::auth::DeclaredCarrier]>,
@@ -2795,7 +2781,6 @@ mod l2_tests {
 pub(crate) struct KindItems {
     sugars: Vec<SugarDecl>,
     issued: Vec<(Box<str>, IssuedShape)>,
-    dialect_auth: Vec<plane::DialectAuthOwned>,
 }
 
 fn decode_kind_items(
@@ -2814,7 +2799,6 @@ fn decode_kind_items(
     let mut out = KindItems {
         sugars: Vec::new(),
         issued: Vec::new(),
-        dialect_auth: Vec::new(),
     };
     match described.kind {
         KindCode::Secret => {
@@ -2844,11 +2828,6 @@ fn decode_kind_items(
                     "the plane describe grammar",
                 )
             })?;
-            out.dialect_auth = plane::decode_dialect_auth(describe)
-                .map_err(|e| bad("describe.dialect_auth", e))?
-                .iter()
-                .map(plane::DialectAuth::to_owned)
-                .collect();
         }
         KindCode::Hook => {
             busbar_ports::codec::hook::decode_words(describe)

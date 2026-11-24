@@ -311,6 +311,7 @@ dependencies = [
  "bytes",
  "close_fds",
  "core_affinity",
+ "flate2",
  "foldhash",
  "hex",
  "http-body",

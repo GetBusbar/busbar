@@ -36,6 +36,14 @@ const PLAIN_CONNECTIONS: u64 = 500;
 /// Idle TLS connections held (perf-bar's `hold` count).
 const TLS_CONNECTIONS: usize = 2000;
 
+/// Idle plain connections held at once with no `max_conns` set: what v1.5.5 held (perf-bar
+/// `hold`, 10,000 connections, `PT2-BASELINE.md`).
+const HELD_CONNECTIONS: usize = 10_000;
+
+/// Of the [`HELD_CONNECTIONS`], every this-many-th one (and the last) is asked one request once all
+/// are held: one past any per-listener cap is closed unanswered or never admitted.
+const HELD_PROBE_EVERY: usize = 100;
+
 /// v1.5.5's resident bytes per idle plain connection (perf-bar `hold`, 2,000 connections).
 const V155_PLAIN_IDLE: u64 = 1986;
 
@@ -64,7 +72,7 @@ const TLS_IDLE: Duration = Duration::from_secs(2);
 const WARM_REQUESTS: usize = 200;
 
 /// The open-files limit the child asks for: two descriptors per connection (client and node) and room.
-const OPEN_FILES: u64 = 16_384;
+const OPEN_FILES: u64 = 32_768;
 
 /// The node's allocator configuration (jemalloc, prefixed `_RJEM_`): freed pages go back at once.
 /// At its exit the allocator states what it allocated (`stats_print`): its totals (allocated,
@@ -96,10 +104,12 @@ const ADMIN_TOKEN_SHA256: &str = "fedf2a2125e6a9e22b46439590e96f5d7cfc26d513b398
 
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
+// PERF-CAP: resident bytes per idle plain connection (ci/perf-cap-tests.txt).
 #[test]
 fn e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held() {
     in_child(
         "e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held",
+        TLS_CONNECTIONS,
         plain_idle_connections,
     );
 }
@@ -108,13 +118,25 @@ fn e2e_idle_connection_memory_plain_idle_connection_holds_what_v155_held() {
 fn e2e_idle_connection_memory_tls_idle_connections_are_held_and_answer() {
     in_child(
         "e2e_idle_connection_memory_tls_idle_connections_are_held_and_answer",
+        TLS_CONNECTIONS,
         tls_idle_connections,
+    );
+}
+
+// PERF-3: an unset max_conns holds what v1.5.5 held (10,000 idle keep-alive connections), past
+// 1.6.0's former fixed cap of 1,024 per listener.
+#[test]
+fn e2e_idle_connection_memory_ten_thousand_idle_connections_are_held_and_answer() {
+    in_child(
+        "e2e_idle_connection_memory_ten_thousand_idle_connections_are_held_and_answer",
+        HELD_CONNECTIONS,
+        many_idle_connections,
     );
 }
 
 /// Run `body` in a child of this test binary under a raised open-files limit; the parent states the
 /// child's output past the harness's capture, so a passing run states its readings too.
-fn in_child(name: &str, body: fn()) {
+fn in_child(name: &str, connections: usize, body: fn()) {
     if std::env::var(CHILD).is_ok_and(|case| case == name) {
         body();
         return;
@@ -127,7 +149,7 @@ fn in_child(name: &str, body: fn()) {
            echo \"e2e_idle_connection_memory: this host allows $n open files, the case needs {need}\" >&2; exit 3; \
          fi; \
          exec \"$0\" --exact {name} --nocapture",
-        need = TLS_CONNECTIONS * 2 + 512
+        need = connections * 2 + 512
     );
     let out = Command::new("sh")
         .arg("-c")
@@ -217,6 +239,58 @@ fn plain_idle_connections() {
          {PER_IDLE_CONNECTION_BOUND} B (v1.5.5: {V155_PLAIN_IDLE} B): it keeps request or answer \
          storage while idle (at accept, before any request: {per_accepted} B); {readings}"
     );
+}
+
+/// [`HELD_CONNECTIONS`] plain kept-alive connections held at once on a listener with no `max_conns`:
+/// every one is admitted (none is closed past a cap), and a sample of them, the last included,
+/// answers one `GET /healthz` 200.
+fn many_idle_connections() {
+    let node = Node::boot(false);
+    let mut held = Vec::with_capacity(HELD_CONNECTIONS);
+    for n in 0..HELD_CONNECTIONS {
+        match TcpStream::connect((LOOPBACK, node.data)) {
+            Ok(conn) => held.push(conn),
+            Err(error) => panic!("connection {n} of {HELD_CONNECTIONS} could not connect: {error}"),
+        }
+    }
+    // The node accepts each connection on its own time: give it that before asking.
+    std::thread::sleep(Duration::from_secs(1));
+    let mut probes: Vec<usize> = (0..HELD_CONNECTIONS).step_by(HELD_PROBE_EVERY).collect();
+    probes.push(HELD_CONNECTIONS - 1);
+    let mut unanswered = Vec::new();
+    for &n in &probes {
+        let conn = &mut held[n];
+        conn.set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("a read timeout");
+        let asked = conn.write_all(HEALTHZ).map(|()| try_answer(conn));
+        match asked {
+            Ok(Ok(200)) => {}
+            Ok(Ok(status)) => unanswered.push((n, format!("answered {status}"))),
+            Ok(Err(error)) | Err(error) => unanswered.push((n, error.to_string())),
+        }
+        // A capped listener fails every probe past its cap: five say it, the rest only take time.
+        if unanswered.len() >= 5 {
+            break;
+        }
+    }
+    let log = node.log();
+    let capped = log
+        .lines()
+        .filter(|line| line.contains("past the listener's cap"))
+        .count();
+    let _ = writeln!(
+        std::io::stderr(),
+        "e2e_idle_connection_memory held: {HELD_CONNECTIONS} connections, {} probes, unanswered \
+         {unanswered:?}, {capped} cap lines in the node's log",
+        probes.len()
+    );
+    assert!(
+        unanswered.is_empty() && capped == 0,
+        "of {HELD_CONNECTIONS} idle connections held at once (v1.5.5 held them all) the probes \
+         {unanswered:?} were not answered and the node said {capped} times that it closed one \
+         past its cap"
+    );
+    drop(held);
 }
 
 /// 2,000 TLS connections, handshaken and left idle for 2 s: every one is still open and answers one

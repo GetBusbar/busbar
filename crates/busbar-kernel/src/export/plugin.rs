@@ -16,7 +16,7 @@ use super::projection::resolve_projection;
 #[cfg(test)]
 use crate::config::ExportCfg;
 pub(crate) use crate::off_path::export::{
-    check, check_one_instance, configured_instance, linked_modules, one_instance, probe,
+    check, check_one_instance, configured_instance, installed_modules, one_instance, probe,
     queue_refresh, refresh_pending, scrape_instance,
 };
 #[cfg(test)]
@@ -443,6 +443,28 @@ pub fn assemble_routes(
     // Two seated planes stating one admin route: neither is published.
     crate::plane_driver::port_admin::admin_conflict(&seats)?;
     let routes = crate::off_path::export::project_routes(cfg, &exports.sinks);
+    // One line per export instance at its setup: whether it is the scrape sink, whether it holds the
+    // host recorder, whether its projection takes the metrics stream, and the paths it mounts. Names
+    // and paths only, never a setting.
+    for instance in &cfg.plugins {
+        let mounted: Vec<&str> = routes
+            .iter()
+            .filter(|decl| decl.source_instance == instance.name)
+            .map(|decl| decl.route.path.as_str())
+            .collect();
+        tracing::info!(
+            instance = %instance.name,
+            module = %instance.def.module.trim(),
+            scrape_sink = instance.scrape,
+            recorder = instance.scrape && cfg.recorder.is_some(),
+            metrics_stream = instance
+                .projection
+                .wants_stream(busbar_contract::export_stream::ExportStream::Metrics),
+            opened = exports.sinks.iter().any(|sink| sink.name == instance.name),
+            mounted = ?mounted,
+            "export instance set up"
+        );
+    }
     let routes = app.plugin_routes.with_export_routes(routes)?;
     app.boot_route_paths = Arc::new(routes.paths());
     app.plugin_routes = Arc::new(routes);

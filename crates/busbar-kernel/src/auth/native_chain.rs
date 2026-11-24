@@ -230,7 +230,7 @@ pub const TICKET: &str = "ticket";
 
 /// The reserved provider name of a credential core's issuer issued (DESIGN-REFINE R22): its scopes
 /// are the roles it asserts under this name, granted exactly as a provider's roles are, through
-/// `auth.role_bindings.oauth_as.<scope>`. It is not a chain member and no identity provider may
+/// `auth.role_bindings.<issuer>.<scope>`. It is not a chain member and no identity provider may
 /// answer to it: only the built-in member `keys` admits such a credential.
 pub const ISSUED: &str = "oauth_as";
 
@@ -351,7 +351,7 @@ impl NativeChain {
                 || !ids.insert(opened.who.instance)
                 || !names.insert(opened.who.name.as_ref())
                 || opened.methods
-                    & busbar_plugin_abi::auth::M_VERIFY
+                    & (busbar_plugin_abi::auth::M_VERIFY | busbar_plugin_abi::auth::M_VERIFY_IO)
                     == 0
             {
                 return Err("native data chain has an unsupported or duplicate reservation");
@@ -459,6 +459,7 @@ impl NativeChain {
             origin: Origin::Ticket {
                 key: Arc::clone(verified.key()),
                 record: busbar_contract::secure::SecureVec::from(verified.ticket_record()),
+                issued_for: verified.issued_for().map(Box::from),
             },
         })
     }
@@ -559,15 +560,16 @@ impl NativeChain {
             .and_then(|instance| instance.opened.port.challenge())
     }
 
-    /// Every D_CRED_HEADER its instances declare, in chain order (duplicates possible).
+    /// Every header field its instances read a credential from (their header D_CARRIERs), in chain order
+    /// (duplicates possible).
     pub fn carriers(&self) -> impl Iterator<Item = &str> {
         self.instances
             .iter()
             .flat_map(|instance| instance.opened.port.cred_headers().iter().map(|h| &**h))
     }
 
-    /// Whether every member of the chain states the header its credential arrives in (a
-    /// D_CRED_HEADER). Only then does a head carrying none of the chain's carriers prove that no
+    /// Whether every member of the chain states the header its credential arrives in (a header
+    /// D_CARRIER). Only then does a head carrying none of the chain's carriers prove that no
     /// member could verify it: a member that states no header may verify by something a head's
     /// fields do not show (a client certificate, the peer), and nothing is concluded for it.
     pub fn reads_only_declared_headers(&self) -> bool {
@@ -575,7 +577,7 @@ impl NativeChain {
     }
 
     /// Whether the chain reads a credential from header `name`: one its instances declare
-    /// (D_CRED_HEADER), or a field its `keys` member reads a key from (its configured carriers).
+    /// (header D_CARRIER), or a field its `keys` member reads a key from (its configured carriers).
     /// Every scan of a head's credentials (presented, audience, sender constraint, core's own
     /// keys) reads exactly these, so a credential is never admitted by moving it to a field one
     /// scan skips.
@@ -785,6 +787,10 @@ enum Origin {
         /// The record the plane stored at the mint (empty when it stored none), with nothing of
         /// the issuer binding: what `PlaneReq.ticket_record` is.
         record: busbar_contract::secure::SecureVec,
+        /// The resource (`<kind>:<value>`) the credential was issued for, where it was admitted as
+        /// a step of a holder route's chain (`TicketVerified::issued_for`): the session binds the
+        /// request's walk to its member. `None` for a ticket a ticket route admitted.
+        issued_for: Option<Box<str>>,
     },
 }
 
@@ -903,9 +909,26 @@ impl PreparedNativeIdentity {
             Origin::Instance | Origin::Anonymous | Origin::Keys | Origin::Issued(_) => None,
         }
     }
+    /// The resource (`<kind>:<value>`) the credential that admitted this request was issued for,
+    /// where a holder route admitted it as a step of its chain; `None` for every other identity.
+    pub(crate) fn issued_for(&self) -> Option<&str> {
+        match &self.origin {
+            Origin::Ticket { issued_for, .. } => issued_for.as_deref(),
+            Origin::Instance | Origin::Anonymous | Origin::Keys | Origin::Issued(_) => None,
+        }
+    }
     /// The core-signed token the built-in member `keys` verified for this identity, if it is one.
     pub(crate) fn core_key(&self) -> Option<&super::native_keys::CoreKey> {
         self.core.as_ref()
+    }
+    /// Only the built-in keys verifier can supply a bearer for a credential intent.
+    pub(crate) fn credential_key(&self) -> Option<&super::native_keys::CoreKey> {
+        match self.origin {
+            Origin::Keys => self.core_key(),
+            Origin::Anonymous | Origin::Ticket { .. } | Origin::Instance | Origin::Issued(_) => {
+                None
+            }
+        }
     }
     /// The claims of the delegated token that admitted this identity, when one did.
     pub(crate) fn delegate(&self) -> Option<&crate::governance::delegate_token::DelegateClaims> {
@@ -919,6 +942,22 @@ impl PreparedNativeIdentity {
             Origin::Issued(issued) => Some(issued),
             Origin::Instance | Origin::Anonymous | Origin::Keys | Origin::Ticket { .. } => None,
         }
+    }
+    /// The issued kind of the credential that admitted this identity, when the chain instance
+    /// that verified it declares that kind and the operator grants it to the instance
+    /// (an identity source's `issued_kinds`): the identity's subject is then
+    /// the public id of a credential core issued to a governed key.
+    pub(crate) fn issued_kind(&self) -> Option<&str> {
+        let instance = match (&self.origin, &self.instance) {
+            (Origin::Instance, Some(instance)) => instance,
+            _ => return None,
+        };
+        let kind = instance.opened.port.issued_kind()?;
+        self.chain
+            .owners
+            .issued
+            .granted(instance.opened.who.instance, kind)
+            .then_some(kind)
     }
     /// When the standing of `key`, the governed key this identity earned, ends (Unix seconds;
     /// `None` = no expiry): the row's `expires_at`, or the expiry of the core-signed token or of

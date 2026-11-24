@@ -312,6 +312,7 @@ pub struct Deployment {
     dir: PathBuf,
     pub data: u16,
     pub admin: u16,
+    pub upstream_request_timeout_secs: Option<u64>,
     providers: Vec<(String, String, String)>,
     /// Providers that take no credential (`api_key: none`), by name.
     keyless: Vec<String>,
@@ -352,6 +353,7 @@ impl Deployment {
             dir,
             data: common::boot::free_port(),
             admin: common::boot::free_port(),
+            upstream_request_timeout_secs: None,
             providers: Vec::new(),
             keyless: Vec::new(),
             non_llm: Vec::new(),
@@ -587,6 +589,41 @@ impl Deployment {
         )
     }
 
+    /// Write the deployment and start the real binary on it, as [`Deployment::boot`] would, for a boot
+    /// it must refuse: its exit status and everything it printed. Panics if it ever serves both
+    /// listeners, or neither exits nor serves within the boot deadline.
+    pub fn refused(self) -> (std::process::ExitStatus, String) {
+        let config = self.write();
+        let log = self.dir.join("node.log");
+        let out = std::fs::File::create(&log).expect("the node's log");
+        let mut command = self.command(&config);
+        command
+            .stdout(out.try_clone().expect("the node's log, twice"))
+            .stderr(out);
+        let mut child = common::boot::Reap(command.spawn().expect("spawn busbar"));
+        let printed = || std::fs::read_to_string(&log).unwrap_or_default();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                break status;
+            }
+            assert!(
+                !common::boot::log_shows_data_and_admin_listening(&printed()),
+                "busbar served a deployment it must refuse:\n{}",
+                printed()
+            );
+            assert!(
+                Instant::now() < deadline,
+                "busbar neither refused nor served:\n{}",
+                printed()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        let printed = printed();
+        let _ = std::fs::remove_dir_all(&self.dir);
+        (status, printed)
+    }
+
     /// The real binary on this deployment's `config`, with the environment it runs in.
     fn command(&self, config: &std::path::Path) -> Command {
         let mut command = Command::new(common::boot::exe());
@@ -676,7 +713,7 @@ store: {{module: memory}}
 public_url: "{public_url}"
 limits:
   request_body_max_bytes: {BODY_CAP}
-{plugins}identity-providers:
+{upstream_timeout}{plugins}identity-providers:
   admin-tokens:
     module: admin-tokens
     settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
@@ -687,6 +724,11 @@ limits:
 {role_bindings}{providers}{sections}"#,
                 data = self.data,
                 admin = self.admin,
+                upstream_timeout = self
+                    .upstream_request_timeout_secs
+                    .map_or_else(String::new, |secs| format!(
+                        "  upstream_request_timeout_secs: {secs}\n"
+                    )),
                 public_url = self.public_url(),
                 identities = self.identities,
                 signing = signing.display(),
@@ -778,7 +820,9 @@ impl Node {
         );
         self.child = self.command.spawn().expect("spawn busbar again");
         let deadline = Instant::now() + Duration::from_secs(60);
-        while !(common::boot::healthz_answers(self.data) && common::boot::healthz_answers(self.admin)) {
+        while !(common::boot::healthz_answers(self.data)
+            && common::boot::healthz_answers(self.admin))
+        {
             if let Some(status) = self.child.try_wait().expect("try_wait") {
                 panic!("busbar exited before serving again ({status:?})");
             }
@@ -966,7 +1010,7 @@ pub fn reject(status: u16, message: &str) -> Value {
     json!({ "reject": { "status": status, "message": message } })
 }
 
-/// The streaming plane's own word for an OpenAI Realtime far end (its D_DIALECT). `openai` is the
+/// The streaming plane's own word for an OpenAI Realtime far end (its D_PROVIDER_PROTOCOL). `openai` is the
 /// llm plane's word: an entry belongs to the plane declaring its protocol, so a streams member on an
 /// `openai` provider is refused (A3 F2).
 pub const REALTIME_PROTOCOL: &str = "openai_realtime";
@@ -1020,11 +1064,36 @@ pub fn realtime_section(extra: &str) -> String {
     streams_section(&["test-model"], extra)
 }
 
+/// The secret a realtime provider scripted with [`realtime_mint_answer`] mints: the one the
+/// redeemed call presents on the provider leg, never handed to a caller.
+pub const PROVIDER_SECRET: &str = "ek_e2e_provider_secret";
+
+/// A realtime provider's answer to a GA client-secret mint (`POST /v1/realtime/client_secrets`),
+/// as the streaming plane reads one: its own secret as the top-level `value`, an expiry ten
+/// minutes from now, and the native session it made (an `id` and an `object`, no nested
+/// `client_secret`). The plane mints there for real once the caller's grant is judged, keeps the
+/// session and the expiry, and seals the secret in core's ticket.
+pub fn realtime_mint_answer() -> Value {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    json!({
+        "value": PROVIDER_SECRET,
+        "expires_at": now + 600,
+        "session": {
+            "id": "sess_e2e",
+            "object": "realtime.session",
+            "type": "realtime",
+            "model": "test-model"
+        }
+    })
+}
+
 /// The streaming plane's one Gemini Live provider `gm` at `base_url`, which only that plane
 /// reaches; the model `test-gemini` the Gemini door's sessions dial is the plane's own member,
 /// written in its section by [`gemini_section`].
 pub fn gemini_live(deployment: Deployment, base_url: &str) -> Deployment {
-    deployment.non_llm_provider("gm", "gemini", base_url)
+    deployment.non_llm_provider("gm", "gemini_live", base_url)
 }
 
 /// The streaming plane's section for the Gemini Live door: its one member, `test-gemini` on the

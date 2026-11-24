@@ -1,4 +1,3 @@
-| `output_window_bytes` | integer | `4194304` | Output gates only: how many bytes of a streamed answer are held back and screened at a time (1 to 4194304). Several output gates on one request hold the smallest. Stated on any other hook, it is refused at startup. See [output gates](hooks.md#output-gates). |
 # Configuration reference
 
 Busbar reads **two YAML files** at startup:
@@ -211,7 +210,9 @@ While busbar runs, every secret a plugin reads through its secret handle is re-r
 seconds (a leased value renews at its lease end instead): a rotated `{ file: }` secret reaches the
 plugin's next read with no reload, and the value it replaced stays masked in the plugin's logs. A
 re-read that fails keeps the old value and reports
-[BUSBAR-8028](diagnostics.md#plugin-credential-rotation-failed).
+[BUSBAR-8028](diagnostics.md#plugin-credential-rotation-failed). A source that answers not found or
+permission denied twice, a second apart (a deleted secret file), revokes the value: it is dropped, the
+plugin's next read is refused, and an upstream credential built from it lapses (BUSBAR-8027).
 
 ### Error cases
 
@@ -461,7 +462,7 @@ agents:
   agents:
     planner:
       provider: planner-a2a
-      pin: { mechanism: jws_issuer_key }
+      pin: jws_issuer_key
 trust:
   agents:
     planner:
@@ -521,7 +522,7 @@ providers:
 | `cohere` | `X-Client-Name` |
 
 - Header names match without regard to case. Query names match exactly.
-- Any other key that is not one of busbar's provider keys fails startup and `--validate`. The one catalog-level exception is `model_capabilities`, a list of per-model capability rules judged by the LLM plane (see [Providers: lane capabilities](providers.md#lane-capabilities)). The
+- Any other key that is not one of busbar's provider keys fails startup and `--validate`. The one catalog-level exception is `model_capabilities`, a list of per-model capability rules judged by the models plane (see [Providers: lane capabilities](providers.md#lane-capabilities)). The
   error names the key and lists the names the provider's dialect accepts.
 - Credential and auth fields (`Authorization`, `x-api-key`, `api-key`, `x-goog-api-key`, `key`,
   `X-Amz-*`, ...) can't be set this way. Use `api_key` and `auth`. Hop-by-hop fields
@@ -539,7 +540,7 @@ providers:
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
-| `protocol` | string | **yes** (catalog) | n/a | The wire protocol (dialect) the provider speaks, one of the words the loaded planes declare (the LLM plane: `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere`, `bedrock-invoke`; the decisions plane: `jev`, `nanojev`, `gemini-decisions`, `openai-decisions`; the streaming plane: `openai_realtime`, `gemini_live`; `twilio_media_streams` is a caller-side word, not a provider protocol). The word names the one plane that owns the entry, and a reference never restates it. Required in the catalog unless the owning plane declares exactly one word (`mcp`, `a2a`); there is no default. In a `config.yaml` provider entry an omitted `protocol` falls back to the catalog's value. A word no loaded plane declares leaves the entry inert, and refuses boot once a registration references it. |
+| `protocol` | string | **yes** (catalog) | n/a | The wire protocol (dialect) the provider speaks, one of the words the loaded planes declare (the models plane: `anthropic`, `openai`, `gemini`, `bedrock`, `responses`, `cohere`, `bedrock-invoke`; the decisions plane: `jev`, `nanojev`, `gemini-decisions`, `openai-decisions`; the streams plane: `openai_realtime`, `gemini_live`; `twilio_media_streams` is a caller-side word, not a provider protocol). The word names the one plane that owns the entry, and a reference never restates it. Required in the catalog unless the owning plane declares exactly one word (`mcp`, `a2a`); there is no default. In a `config.yaml` provider entry an omitted `protocol` falls back to the catalog's value. A word no loaded plane declares leaves the entry inert, and refuses boot once a registration references it. |
 | `base_url` | string | **yes** | n/a | Scheme + host (+ optional path prefix). Must start with `https://` for external endpoints. An `http://` URL in the catalog is not blocked at parse time but will be rejected by the SSRF guard on deployment use. Trailing slash is trimmed. |
 | `error_map` | map<string, string> | no | `{}` | Maps a provider-specific error **code string** (from the JSON error body) to a canonical disposition class. Valid values: `rate_limit`, `overloaded`, `server_error`, `timeout`, `network`, `auth`, `billing`, `client_error`, `context_length`. An unrecognized class value is a startup error. HTTP-status classification (401→auth, 429→rate_limit, 5xx→server_error, etc.) applies automatically without an `error_map`; this field is only for provider-specific JSON codes. |
 | `path` | string | no | Protocol's standard path | Overrides the upstream request path appended to `base_url`. Must begin with `/`. Static, ignores the per-request model. Use when the API version is in `base_url` and the endpoint path differs from the protocol default (e.g. `/chat/completions` without `/v1`). |
@@ -660,14 +661,19 @@ listen: "0.0.0.0:8080"
 
 The value is passed directly to `tokio::net::TcpListener::bind`. An invalid or already-bound address is a fatal startup error.
 
-**Connection cap (new in 1.6.0).** `listen` is served by one listener per data worker (each binds the
-address with `SO_REUSEPORT`), and each of them holds at most 1024 connections at once; `admin_listen`
-is one listener with the same cap. The cap is not a setting. A worker that holds 1024 connections
-accepts no more until one ends, so later arrivals wait in the kernel's accept backlog. A connection
-accepted past the cap is closed without a byte, logged as a warning (the listener, the peer and the
-cap), and the listener backs off before it accepts again (5 ms, doubling to 250 ms; an admitted
-connection starts the sequence over). v1.5.5 had no connection cap on `listen`: it bounded requests
-only (`limits.max_inbound_concurrent`, 8192, excess shed with 503), which 1.6.0 keeps.
+**Connection cap.** `listen` is served by one listener per data worker (each binds the address with
+`SO_REUSEPORT`); together they hold at most one cap of connections at once, and `admin_listen` (one
+listener) holds its own. The cap is not a setting: it is half of what the process open-files limit
+(soft `RLIMIT_NOFILE`, `ulimit -n` / systemd `LimitNOFILE`) leaves past the descriptors open at boot
+(each connection may hold one upstream socket while it is proxied); with no open-files limit there is
+no cap. Raise the open-files limit to hold more. At the cap later arrivals wait in the kernel's
+accept backlog. A connection accepted past the cap is closed without a byte, counted in
+`busbar_listener_cap_refusals_total`, logged as a warning (the listener, the peer and the cap), and
+the listener backs off before it accepts again (5 ms, doubling to 250 ms; an admitted connection
+starts the sequence over). v1.5.5 had no connection cap on `listen` (it held 10,000 idle keep-alive
+connections): it bounded requests only (`limits.max_inbound_concurrent`, 8192, excess shed with
+503), which 1.6.0 keeps.
+
 
 ---
 
@@ -838,6 +844,17 @@ and nothing lists state across anonymous callers.
 access key (the secret shown once). Busbar verifies the inbound SigV4 signature natively
 (including body-hash integrity), then applies the key's group limits and pool ACL.
 
+#### Browser origins and auth responders
+
+A responder installed as `cors` can run on the data chain alongside the key verifier. The following fragment assumes that such a responder has been installed and configured to allow the application's exact origin:
+
+```yaml
+auth:
+  chain: [cors, keys]
+```
+
+The responder supplies headers or answers the browser's OPTIONS preflight. It confers no identity or grant. On a plane route, the actual response needs the allowed origin even for a missing key (401) or a rate refusal (429), so browser JavaScript can read the status. An origin outside the allowlist gets no CORS permission. Core's reserved credential routes are outside this response handling: mint a browser delegate on the application backend. The integration build provides this interface for installed responders. It does not bundle a CORS plugin.
+
 #### `auth.policy.delegated_mint`: delegated credentials
 
 Lets a principal delegate a strict subset of its own authority as a Busbar-signed, short-lived, self-contained token (`bbd_...`). A delegate is a signed token, never a stored key: minting writes nothing, so nothing here counts live delegates. This block is the policy only; `enabled` gates the delegation endpoint and the host ops. Off by default.
@@ -848,8 +865,8 @@ Lets a principal delegate a strict subset of its own authority as a Busbar-signe
 | `principals` | `{groups, labels, ids}` | empty | Who may delegate. Empty with `enabled: true` is refused at load (nobody could delegate). |
 | `max_ttl` | duration | none | Longest delegate TTL. Required when `enabled`; above `24h` is refused at load; also clamped by `auth.policy.max_ttl`. |
 | `max_depth` | integer | `1` | Longest chain. `1` means a delegate cannot delegate; `1` to `3`, else refused at load. |
-| `require_ceiling` | bool | `false` | A delegate must carry a spend ceiling. |
-| `max_ceiling_micros` | integer | none | Upper bound on a delegate's spend ceiling (above zero). |
+| `require_ceiling` | bool | `false` | If enabled, mint refuses every request in this build because token-specific ceilings cannot be enforced. |
+| `max_ceiling_micros` | integer | none | Accepts a positive policy bound. Mint currently refuses every requested token ceiling. Use the root key's budget group for a per-run limit. |
 | `rate` | `{max, window}` | `{max: 10, window: 1m}` | Mints per principal per window, counted per node; `window` is a duration. |
 | `instances` | map | empty | Host-op callers, each key a loaded plane instance (else refused at load). No per-instance keys exist yet; any key under an instance is refused. Absent: no plane may mint. |
 
@@ -1067,6 +1084,8 @@ is `finish` (omit the key to cut, the default); any other value, `null`, or the 
 with a hint naming `on_exhaustion`. 1.5.5 had no `on_exhaustion` key and no session units. The
 admin group read (`GET /api/v1/admin/groups/{name}`) returns the key on the limits that set it.
 
+When a live unit first crosses a `finish` limit, the engine records `budget_overshoot`. Later checkpoints add the additional priced usage to `busbar_budget_overshoot_micros_total` for that limit. A low-balance notice exists in the plane interface, but this build exposes no configurable `warn_at_percent` threshold. Use the usage records for balance alerts.
+
 **Auto-provisioned children (`child_default`).** A group may carry a limit template for children
 created under it at runtime (e.g. a per-user `user:<sub>` leaf provisioned on first self-mint):
 
@@ -1099,10 +1118,10 @@ Each plane declares its billable units and records a count per unit; core prices
 
 #### Per-plane rate cards (`tools.rate_card`, `agents.rate_card`, `streams.rate_card`, `decisions.rate_card`)
 
-The reserved `rate_card` key is also accepted, core-owned, under every non-LLM plane's own section —
+The reserved `rate_card` key is also accepted, core-owned, under every non-models plane's own section —
 `tools:`, `agents:`, `streams:`, `decisions:` — one card per plane, resolved independently of the
 `pools.rate_card` card and of every other plane's card (there is no root `rate_card:` in 1.6.0). Each entry is the same `{ *_utok fields,
-units: {...} }` shape (a non-LLM plane's classes are all OPEN, so only `units:` is meaningful for
+units: {...} }` shape (a non-models plane's classes are all OPEN, so only `units:` is meaningful for
 it); the field-by-field grammar for each is documented in
 [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) (`tools.rate_card`, keyed by tool name — prices `tool_calls` and `bytes`),
 [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) (`agents.rate_card`, keyed `agent:<id>` — prices `bytes`, the request + response
@@ -1342,6 +1361,7 @@ with a pool's own value differently, by TYPE:
 | `groups` | list<string> | `[]` (every caller) | SCOPE: the caller groups this hook fires for. A USER is a leaf group (e.g. `user:bob`); membership walks the [`groups:`](#groups) tree, matching the caller's own group or any ancestor. |
 | `phase` | list<string> | all four stages | The pipeline stages this hook fires at: `request` \| `candidate` \| `routing` \| `response`. A **LIST**. Omitting `phase:` means exactly those four core stages. `output` makes the hook an [output gate](hooks.md#output-gates): a gate whose only phase is `output`; it is never part of the omitted default. |
 | `kind` | `tap` \| `gate` | `gate` | `gate` = fire-and-wait (may rank/reject/restrict/rewrite); `tap` = fire-and-forget observation. |
+| `output_window_bytes` | integer | `4194304` | Output gates only: how many bytes of a streamed answer are held back and screened at a time (1 to 4194304). Several output gates on one request hold the smallest. Stated on any other hook, it is refused at startup. See [output gates](hooks.md#output-gates). |
 | `timeout_ms` | integer | `1` | Hard wall-clock deadline for a gate decision. Raise it when the hook does I/O. On timeout the decision is coerced to `on_error`. An output gate must state its own; at the default it is refused at startup. |
 | `on_error` | keyword or ref | `nothing` | `reject` for a `prompt: rw` hook and an output gate (which accepts no other value); otherwise `nothing`. Fallback when a gate times out / errors / saturates: a bare terminal (`nothing` \| `weighted` \| `reject` \| `first`) or a structured hook reference `{ hook: <name> }` (a chain, proven terminating at boot). A gate's deliberate `reject` reply is a decision, not a failure. |
 | `on_empty` | string | `reject` | A restrict gate's empty-intersection behavior: `reject` (fail closed, 503) or `weighted` (advisory escape). |
@@ -1360,15 +1380,15 @@ no response header names them.
 
 #### `breaker`
 
-Circuit-breaker tuning for one target. On the LLM plane a target is a `(pool, lane)` cell, and the state is independent per pool: a lane open in pool A can be closed in pool B. Lane-global state (hard-down, lifetime budget, concurrency semaphore) is shared across all pools.
+Circuit-breaker tuning for one target. On the models plane a target is a `(pool, lane)` cell, and the state is independent per pool: a lane open in pool A can be closed in pool B. Lane-global state (hard-down, lifetime budget, concurrency semaphore) is shared across all pools.
 
-**This block is accepted on a pool, and only on a pool.** On the LLM plane that is an entry of the top-level `pools:` map. MCP and A2A failover pools are NOT in the top-level `pools:` map: each plane's pools live under the reserved `pools` sub-key of that plane's own section (`tools.pools.<name>`, `agents.pools.<name>`), and the section a pool is written in is its plane. Such a pool takes `members:` (at least two bare registration names from the same section; a member from another section, or one the section does not define, fails boot), `on_exhausted:` only as `{ fallback_pool: <name> }`, a boolean `member_granted:`, and the same `breaker:` block with the same keys, validation and defaults as below; any other field (`repeatable`, `hooks`, `failover`, `affinity`, `weights`, `tier`, ...) is refused (BUSBAR-3127). A plane pool written in the top-level `pools:` is read as an LLM pool, so its members are refused as unknown models; the first-boot migration moves such pools under their section. A `breaker:` on a registration itself (`tools.<server>.breaker:`, `agents.<agent>.breaker:`) is not accepted: `tools:` and `agents:` entries reject unknown keys, so it fails at boot rather than running with the block ignored. The complete MCP and A2A grammar, with every boot refusal, is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md). The fourth plane noun, `streams:` (live voice), is a singular section rather than a named-definition registry, so it has no pools and no `breaker:` block of its own; its complete grammar is in [voice.md](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md). The same is true of the `sampling_bounds` block of a `tools` registration, the per-upstream bounds on a server-initiated `sampling/createMessage` ask (`max_messages`, `max_prompt_bytes`, `max_stop_sequences`, `max_stop_sequence_bytes`, `temperature_min_milli`/`temperature_max_milli`, `max_input_response_bytes`): each defaults to a shipped ceiling and an ask past a bound is refused by name, never relayed; the full grammar is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md).
+**This block is accepted on a pool, and only on a pool.** On the models plane that is an entry of the top-level `pools:` map. MCP and A2A failover pools are NOT in the top-level `pools:` map: each plane's pools live under the reserved `pools` sub-key of that plane's own section (`tools.pools.<name>`, `agents.pools.<name>`), and the section a pool is written in is its plane. Such a pool takes `members:` (registration names from the same section; a member from another section, or one the section does not define, fails boot) and every other member-set word a models pool takes (`weights`, `tier`, `attempt_timeout_ms`, `failover`, `on_exhausted`, `affinity`, `upstream_credentials`, `repeatable`, `member_granted`), with the same `breaker:` block with the same keys, validation and defaults as below; its `hooks:` list is refused (BUSBAR-3127). A plane pool written in the top-level `pools:` is read as an LLM pool, so its members are refused as unknown models; the first-boot migration moves such pools under their section. A `breaker:` on a registration itself (`tools.<server>.breaker:`, `agents.<agent>.breaker:`) is not accepted: `tools:` and `agents:` entries reject unknown keys, so it fails at boot rather than running with the block ignored. The complete MCP and A2A grammar, with every boot refusal, is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) and [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md). The fourth plane noun, `streams:` (live voice), is a singular section rather than a named-definition registry, so it has no pools and no `breaker:` block of its own; its complete grammar is in [voice.md](https://github.com/GetBusbar/busbar-plane-streaming/blob/main/docs/voice.md). The same is true of the `sampling_bounds` block of a `tools` registration, the per-upstream bounds on a server-initiated `sampling/createMessage` ask (`max_messages`, `max_prompt_bytes`, `max_stop_sequences`, `max_stop_sequence_bytes`, `temperature_min_milli`/`temperature_max_milli`, `max_input_response_bytes`): each defaults to a shipped ceiling and an ask past a bound is refused by name, never relayed; the full grammar is in [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md).
 
 ```yaml
 tools:
   search-eu: { url: "https://eu.example/mcp", pin: { mechanism: unpinned } }
   search-us: { url: "https://us.example/mcp", pin: { mechanism: unpinned } }
-  pools:                                   # the MCP plane's failover pools
+  pools:                                   # the tools plane's failover pools
     search:
       members: [search-eu, search-us]      # first = primary
       breaker:
@@ -1651,7 +1671,7 @@ plugins:
   min_versions:                 # extra anti-downgrade floors, keyed by manifest name (every
     acme-store-dynamo: "2.0.0"  # trusted publisher also tracks its own accepted high-water mark)
   fetch:                        # tarballs Busbar downloads into `dir` before preflight
-    - { github: "org/repo@v1.2.3", sha256: "<64-hex>" }
+    - { release: "org/repo@v1.2.3", sha256: "<64-hex>" }
 ```
 
 | Field | Type | Required | Default | Notes |
@@ -1660,7 +1680,7 @@ plugins:
 | `dir` | string | no | `plugins` | Directory holding the signed plugin tarballs (`*.tar.gz`), relative to the working directory. Filenames are irrelevant: identity comes from each tarball's signed manifest. |
 | `trust.publishers` | list | no | empty | Entries contain `name`, a nonempty `plugins` list of exact canonical names, and nonempty `keys` records (`public_key`: hex Ed25519, `revoked`: default false). Valid active keys admit only those names automatically. Multiple keys allow rotation overlap; revoked keys refuse. Duplicate identities/keys, weak keys, empty scopes and the reserved `busbar` identity refuse. |
 | `trust.allow_untrusted` | bool | no | `false` | Explicit opt-in for unsigned or unknown-publisher code, always labelled unverified. Invalid known-publisher signatures, altered bytes, scope failures, revocations, incompatible ABI and trusted floors remain hard refusals. |
-| `fetch` | list | no | empty | Tarballs Busbar downloads into `dir` before the plugin preflight: at boot (a miss is fatal) and on `POST /plugins/reload` (a miss warns, BUSBAR-6001, and keeps the current artifact). Each entry is exactly one of `{ github: "org/repo@tag", sha256? }` (downloaded from `https://getbusbar.com/download/<repo>/<tag>/<repo>.tar.gz`; `org` is not part of the URL), `{ url: "https://…/plugin.tar.gz", sha256? }` or `{ env: VAR }` (the variable holds a URL, optionally `url@sha256`); a complete-archive pin is required before dropped native bootstrap/check/migration code executes (see [Plugins](plugins.md#how-plugins-are-secured)); a URL must end in a tarball filename, and an unknown key fails the parse. `sha256` is an integrity pin and the download-skip cache key (a file in `dir` already hashing to it means no network); signature verification remains the trust gate. `--validate` does no network, so it does not fetch. |
+| `fetch` | list | no | empty | Tarballs Busbar downloads into `dir` before the plugin preflight: at boot (a miss is fatal) and on `POST /plugins/reload` (a miss warns, BUSBAR-6001, and keeps the current artifact). Each entry is exactly one of `{ release: "org/repo@tag", sha256? }` (the 1.5.5 key spelling `github:` is still read as an alias; write one of the two; downloaded from `https://getbusbar.com/download/<repo>/<tag>/<repo>.tar.gz`; `org` is not part of the URL), `{ url: "https://…/plugin.tar.gz", sha256? }` or `{ env: VAR }` (the variable holds a URL, optionally `url@sha256`); a complete-archive pin is required before dropped native bootstrap/check/migration code executes (see [Plugins](plugins.md#how-plugins-are-secured)); a URL must end in a tarball filename, and an unknown key fails the parse. `sha256` is an integrity pin and the download-skip cache key (a file in `dir` already hashing to it means no network); signature verification remains the trust gate. `--validate` does no network, so it does not fetch. |
 | `min_versions` | map | no | empty | Anti-downgrade floors: manifest `name` -> minimum `version`. A floored plugin must prove (trusted signature at/above the floor) that it meets it; no opt-in flag can bypass a floor. First-party plugins are automatically floored at the highest accepted version of each plugin on this host. |
 
 **Fail-closed guarantees:** with plugins enabled, ANY invalid tarball or manifest in `dir` (unparseable, missing/malformed fields, sha256 mismatch, unsupported `abi_version`) aborts boot naming the file and reason; any name/alias conflict between loadable plugins aborts boot naming both. `busbar --validate` checks operator inputs and local artifacts without network access, Store opening or overlay recovery. Authorized native grammar/check callbacks may execute; they require the bootstrap archive authorization described in [Plugins](plugins.md#how-plugins-are-secured). Validation does not prove plugin opening, readiness or backend reachability. `busbar --list-plugins` remains manifest-only.
@@ -1713,17 +1733,13 @@ tools:
         send_email: {}                                         # allowed, never approved: refused
 
 trust:
-  tools:                                  # the MCP plane's section key
+  tools:                                  # the tools plane's section key
     acme:                                 # the server the section configures
       items:
         search_code: "sha256:<64 lowercase hex>"
 ```
 
-A 1.5.5 configuration that approved a tool at `tools.<server>.tools_allow.<tool>.schema_hash` is
-moved here by the upgrade (`trust.tools.<server>.items.<tool>`); an approval already written here is
-the operator's and is kept, and a 1.5.5 value that is not a `sha256:` digest approved nothing and is
-removed, leaving the tool allowed and refused until it is approved. A current configuration's
-`schema_hash` approves nothing.
+A registration's `schema_hash` approves nothing: an item is approved only here.
 
 A key that is not an admitted plane's
 section key is refused (the refusal names `trust.<section key>` when you wrote the instance name), and
@@ -2595,8 +2611,8 @@ association expires after **300 seconds**, even when its transport supplies no
 deadline. Exhaustion refuses association admission. Expiry closes the association;
 clients must establish a new one.
 
-Root data and admin stream listeners retain the connector's **1,024 concurrent
-connection** limit. Framed request-body collection uses the same read bounds as
+Root data and admin stream listeners hold at most half of what the process
+open-files limit leaves at boot as concurrent connections (see [`listen`](#listen)). Framed request-body collection uses the same read bounds as
 the admin HTTP listener: at least **1 KiB/s** averaged over the read after a
 **10-second** grace period, plus a total read deadline derived from the current
 translation-body byte cap divided by 1 KiB/s. The inter-piece timeout still

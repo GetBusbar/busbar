@@ -11,15 +11,26 @@ pub(crate) fn validate(cfg: &RootCfg) -> Result<(), Vec<String>> {
     validate_with_unset(cfg, &[])
 }
 
+/// The images these fixtures' validation admits: the linked images beside the actual application
+/// Store the fixtures select with `store.module`, staged once per process and signed by the
+/// publisher its trusted `plugins:` block names. Building the registry resolves `store.module`
+/// against the admitted images, as boot and `--validate` do, so the Store must be admitted.
+fn validation_plugins() -> &'static config::PluginsCfg {
+    static PLUGINS: std::sync::OnceLock<config::PluginsCfg> = std::sync::OnceLock::new();
+    PLUGINS.get_or_init(|| {
+        let directory = crate::root::test_plugins::scratch("config-validation-store");
+        crate::root::test_plugins::stage(&directory, &[crate::root::test_plugins::STORE_IMAGE]);
+        crate::root::test_plugins::trusted_config(&directory)
+    })
+}
+
 fn validate_with_unset(cfg: &RootCfg, unset: &[String]) -> Result<(), Vec<String>> {
-    let plugins = config::PluginsCfg {
-        enabled: false,
-        ..Default::default()
-    };
     let process = crate::root::boot::images::process().map_err(|why| vec![why])?;
-    let images =
-        crate::root::boot::images::prepare(&process, &config::grammar::PhaseOneIn::of(&plugins))
-            .map_err(|why| vec![why.0])?;
+    let images = crate::root::boot::images::prepare(
+        &process,
+        &config::grammar::PhaseOneIn::of(validation_plugins()),
+    )
+    .map_err(|why| vec![why.0])?;
     let guard = crate::root::connector::dest_judge(cfg).guard().clone();
     // A dedicated thread also supports callers already running on a Tokio runtime. Carry
     // the subscriber across it so semantic advisories still reach the caller's capture.
@@ -79,7 +90,6 @@ pub(crate) fn make_root_cfg(providers: HashMap<String, config::ProviderCfg>) -> 
     config::RootCfg {
         login_limits: Default::default(),
         plane_defs: Default::default(),
-        plane_pools: Default::default(),
         plane_sections: Default::default(),
         grammar: config::GrammarField::bound(grammar),
         min3: Default::default(),
@@ -505,14 +515,10 @@ impl Doc {
     pub(crate) fn plane_refusals(&self) -> Result<(), Vec<String>> {
         let cfg = self.read()?.config;
         validate(&cfg)?;
-        let plugins = config::PluginsCfg {
-            enabled: false,
-            ..Default::default()
-        };
         let process = crate::root::boot::images::process().expect("the process plugin resources");
         let images = crate::root::boot::images::prepare(
             &process,
-            &config::grammar::PhaseOneIn::of(&plugins),
+            &config::grammar::PhaseOneIn::of(validation_plugins()),
         )
         .map_err(|refusal| vec![refusal.0])?;
         let guard = crate::root::connector::dest_judge(&cfg).guard().clone();
@@ -539,25 +545,32 @@ impl Doc {
         })
     }
 
-    /// The groups the llm plane's block holds, as core's walk reads them (its `D_GROUP_PATH` and
-    /// `D_UPSTREAM_PATH` pointers, `/*` and `/models/*`), each with core's group grammar.
-    pub(crate) fn groups(&self) -> std::collections::BTreeMap<String, config::PoolCfg> {
+    /// The member sets the llm plane's block holds, as the one reader reads them (its `D_GROUP_PATH`
+    /// and `D_UPSTREAM_PATH` pointers, `/*` and `/models/*`, in its words).
+    pub(crate) fn groups(
+        &self,
+    ) -> std::collections::BTreeMap<String, busbar_kernel::config::member_sets::MemberSetCfg> {
         let block: busbar_contract::yaml::Value =
             busbar_contract::yaml::to_value(serde_json::Value::Object(self.block.clone()))
                 .expect("the block is YAML");
-        busbar_kernel::plane_driver::request_admission::group_entries(
-            &block,
-            &LLM_GROUP_PATHS,
-            &LLM_MEMBER_PATHS,
-        )
-        .expect("the llm plane's pointers locate its groups")
-        .into_iter()
-        .map(|(name, at, entry)| {
-            let pool = busbar_contract::yaml::from_value::<config::PoolCfg>(entry.clone())
-                .unwrap_or_else(|why| panic!("{at}: {why}"));
-            (name, pool)
+        let decl = busbar_kernel::config::member_sets::MemberSetDecl {
+            instance: "llm",
+            root_term: "pools",
+            member_paths: &LLM_MEMBER_PATHS,
+            set_paths: &LLM_GROUP_PATHS,
+            scope_kinds: &["pool"],
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            want_keys: &["context_max"],
+        };
+        busbar_kernel::config::member_sets::read_sets(&block, &decl, &|key: &str| {
+            key == "reasoning"
         })
-        .collect()
+        .unwrap_or_else(|why| panic!("{why:?}"))
     }
 }
 
@@ -1242,7 +1255,7 @@ fn validate_admin_auth_plugin_name_no_longer_rejected() {
     let mut cfg = make_root_cfg(valid_providers());
     cfg.admin_auth = vec![
         busbar_kernel::config::operator_provider().to_string(),
-        "oidc-admin".to_string(),
+        "example-admin".to_string(),
     ];
     let res = validate(&cfg);
     if let Err(errs) = res {
@@ -1466,7 +1479,7 @@ fn test_1_5_2_oidc_chain_needs_no_mint_path() {
     let r = validate(&cfg);
     assert!(
         r.is_ok(),
-        "an oidc (externally-issued) chain must need no mint path; got: {r:?}"
+        "an external-idp (externally-issued) chain must need no mint path; got: {r:?}"
     );
 }
 
@@ -1490,7 +1503,7 @@ fn test_1_5_2_keys_chain_external_admin_needs_full_scope_to_mint() {
     assert!(
         errs.iter()
             .any(|e| e.contains("no admin credential can mint")),
-        "expected the mint-path boot error for the github/ldap gap; got: {errs:?}"
+        "expected the mint-path boot error for the external-idp gap; got: {errs:?}"
     );
 
     let mut auth_ok = busbar_kernel::config::AuthCfg::default_none();
@@ -2658,7 +2671,6 @@ fn test_hook_reserved_name_rejected() {
         "fastest",
         "least_busy",
         "usage",
-        "tokens",
         config::operator_provider(),
     ] {
         let mut providers = HashMap::new();
@@ -3402,7 +3414,7 @@ fn test_validate_rate_card_entry_omitting_a_class_is_accepted_and_never_bills_it
 
     let priced = |card: &std::collections::BTreeMap<String, config::RateEntryCfg>,
                   units: &std::collections::BTreeMap<String, u64>| {
-        let model = busbar_kernel::cost::CostModel::resolve_parts(
+        let model = busbar_kernel::cost::CostBasis::resolve_parts(
             Some(card),
             0,
             &std::collections::BTreeMap::new(),
@@ -3483,10 +3495,10 @@ fn test_validate_allows_a_flat_card_beside_a_plane_with_no_card_of_its_own() {
         serde_json::json!({ "claude-sonnet": priced_entry() }),
     );
     let mut cfg = doc.cfg();
-    cfg.plane_sections.insert("mcp");
+    cfg.plane_sections.insert("plane-a");
     cfg.endpoint_resources.insert(
-        "mcp",
-        std::sync::Arc::new(("mcp", busbar_contract::yaml::Value::Null)),
+        "plane-a",
+        std::sync::Arc::new(("plane-a", busbar_contract::yaml::Value::Null)),
     );
     assert!(
         validate(&cfg).is_ok(),
@@ -3522,10 +3534,10 @@ fn test_validate_allows_a_non_fallback_plane_when_billing_is_off() {
         "the fixture starts billing-off"
     );
     let mut cfg = doc.cfg();
-    cfg.plane_sections.insert("mcp");
+    cfg.plane_sections.insert("plane-a");
     cfg.endpoint_resources.insert(
-        "mcp",
-        std::sync::Arc::new(("mcp", busbar_contract::yaml::Value::Null)),
+        "plane-a",
+        std::sync::Arc::new(("plane-a", busbar_contract::yaml::Value::Null)),
     );
     assert!(
         validate(&cfg).is_ok(),
@@ -3597,6 +3609,7 @@ fn group(
 fn limit_requests_per_minute(amount: u64) -> busbar_kernel::config::groups::LimitCfg {
     busbar_kernel::config::groups::LimitCfg {
         selected: None,
+        of: None,
         metric: busbar_kernel::config::groups::LimitMetric::Requests,
         amount,
         per: Some(busbar_kernel::config::groups::LimitWindow::Minute),
@@ -3971,6 +3984,11 @@ fn test_validate_accepts_plugin_backed_secret_module_config() {
     let yaml = r#"
 listen: "0.0.0.0:8080"
 listen_insecure_transport: { accept: [plaintext], reason: "test fixture listener" }
+auth:
+  chain: [anonymous]
+  role_bindings:
+    anonymous:
+      "*": { allowed_pools: [main] }
 providers:
   acme:
     api_key: { module: acme-vault, settings: { path: "secret/data/acme#key" } }
@@ -4006,7 +4024,7 @@ auth:
   chain:
     - keys
   role_bindings:
-    oidc:
+    example-idp:
       platform:
         group: ghost-group
 providers:
@@ -4043,11 +4061,11 @@ advanced:
     );
 
     assert!(
-        joined.contains("role_bindings names module 'oidc'"),
+        joined.contains("role_bindings names module 'example-idp'"),
         "{joined}"
     );
     assert!(
-        joined.contains("role_bindings.oidc.platform names group 'ghost-group'"),
+        joined.contains("role_bindings.example-idp.platform names group 'ghost-group'"),
         "{joined}"
     );
 
@@ -4138,13 +4156,23 @@ fn test_validate_refuses_per_lane_durations_past_the_runtime_horizon() {
             .model("m", model)
             .pool("p", make_pool(vec![member]))
     };
-    let errs = lanes(u64::MAX, MAX_DURATION_MS + 1)
-        .refusals()
-        .expect_err("over-horizon per-lane durations must fail validation");
-    for needle in [
-        "BUSBAR-3105: model 'm' has attempt_timeout_ms: 18446744073709551615, above the maximum of 946080000000 ms",
-        "BUSBAR-3105: pool 'p' member 'm' has attempt_timeout_ms: 946080000001, above the maximum of 946080000000 ms",
+    // The model's cap is refused when its catalog resolves, before validation judges the pool
+    // member's: each lane is judged on its own, the other at the boundary.
+    for (model_ms, member_ms, needle) in [
+        (
+            u64::MAX,
+            MAX_DURATION_MS,
+            "BUSBAR-3105: model 'm' has attempt_timeout_ms: 18446744073709551615, above the maximum of 946080000000 ms",
+        ),
+        (
+            MAX_DURATION_MS,
+            MAX_DURATION_MS + 1,
+            "BUSBAR-3105: pool 'p' member 'm' has attempt_timeout_ms: 946080000001, above the maximum of 946080000000 ms",
+        ),
     ] {
+        let errs = lanes(model_ms, member_ms)
+            .refusals()
+            .expect_err("over-horizon per-lane durations must fail validation");
         assert!(
             errs.iter().any(|e| e.starts_with(needle)),
             "expected a named refusal containing {needle:?}; got: {errs:?}"
@@ -4241,9 +4269,9 @@ fn base_url_verdict(base: &str) -> Result<(), Vec<String>> {
 #[test]
 fn test_http_container_name_base_url_is_rejected() {
     for base in [
-        "http://ollama:11434",
-        "http://ollama",
-        "http://vllm-server:8000/v1",
+        "http://example:11434",
+        "http://example",
+        "http://example-server:8000/v1",
         "http://host.docker.internal:11434",
         "http://localhost.example.com:11434",
         "http://notlocalhost:11434",
@@ -4258,17 +4286,17 @@ fn test_http_container_name_base_url_is_rejected() {
         );
     }
 
-    assert!(base_url_verdict("https://ollama:11434").is_ok());
+    assert!(base_url_verdict("https://example:11434").is_ok());
 }
 
 #[test]
 fn test_http_localhost_subdomain_base_url_is_accepted() {
     for base in [
         "http://localhost:11434",
-        "http://ollama.localhost:11434",
-        "http://api.ollama.localhost/v1",
+        "http://example.localhost:11434",
+        "http://api.example.localhost/v1",
         "http://LOCALHOST:11434",
-        "http://Ollama.LocalHost:11434",
+        "http://Example.LocalHost:11434",
     ] {
         assert!(
             base_url_verdict(base).is_ok(),
@@ -4280,7 +4308,7 @@ fn test_http_localhost_subdomain_base_url_is_accepted() {
 
 #[test]
 fn an_env_placeholder_base_url_skips_the_scheme_check_under_validate_only() {
-    let unset = vec!["OLLAMA_BASE".to_string()];
+    let unset = vec!["EXAMPLE_BASE".to_string()];
     let with_unset = |base: &str| {
         let mut providers = HashMap::new();
         providers.insert("p".to_string(), make_provider(proto_b(), base, "API_KEY"));
@@ -4288,14 +4316,14 @@ fn an_env_placeholder_base_url_skips_the_scheme_check_under_validate_only() {
     };
 
     assert!(
-        with_unset("OLLAMA_BASE").is_ok(),
+        with_unset("EXAMPLE_BASE").is_ok(),
         "an unset-var placeholder skips the scheme check: {:?}",
-        with_unset("OLLAMA_BASE")
+        with_unset("EXAMPLE_BASE")
     );
 
-    assert!(base_url_verdict("OLLAMA_BASE").is_err());
+    assert!(base_url_verdict("EXAMPLE_BASE").is_err());
 
-    assert!(with_unset("http://OLLAMA_BASE.example.com").is_err());
+    assert!(with_unset("http://EXAMPLE_BASE.example.com").is_err());
     assert!(with_unset("http://api.example.com").is_err());
 }
 

@@ -1394,9 +1394,9 @@ mod ticks {
     use busbar_contract::services::Caller;
     use busbar_plugin_abi::fail::FaultReason;
     use busbar_plugin_abi::host_side::caller::BoxFut;
-    use busbar_plugin_abi::plane::{ADMIN_TICK, AUTH_PUBLIC};
+    use busbar_plugin_abi::plane::ADMIN_TICK;
     use busbar_ports::plane::{
-        PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
+        route_who, PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
     };
     use busbar_ports::{CallCx, PortError};
 
@@ -1582,7 +1582,7 @@ mod ticks {
                 route: 1,
                 methods: 1,
                 flags: 0,
-                auth: AUTH_PUBLIC,
+                auth: route_who::PUBLIC,
                 pattern: "/ticks".into(),
                 cred_header: None,
                 resource_kinds: Default::default(),
@@ -1765,7 +1765,7 @@ fn a_protocol_word_no_transport_declares_is_never_the_default_stream() {
 #[test]
 fn the_open_body_tag_outside_exchange_zero_of_a_message_session_on_a_carrier_without_messages_is_bad_records(
 ) {
-    use busbar_plugin_abi::plane::CARRIER_WEBSOCKET;
+    use busbar_ports::plane::core_carrier::WEBSOCKET as CARRIER_WEBSOCKET;
     let upstream = |messages: bool, items: Vec<It>| {
         let script = Script {
             upstream_items: Mutex::new(VecDeque::from([items])),
@@ -1848,4 +1848,252 @@ fn the_open_body_tag_outside_exchange_zero_of_a_message_session_on_a_carrier_wit
         ),
         "UP_OPEN in the request answer is BadRecords"
     );
+}
+
+/// A DATA unit drives the realtime call's rendezvous only: one RV_ACCEPT in the whole session, then
+/// RV_REMOTE for the leg mirroring it. Any other flag word, a second accept (in the same answer or a
+/// later one), and an RV_REMOTE before any accept are refused; an answer stating none is untouched.
+#[test]
+fn a_data_unit_drives_one_accepted_rendezvous_and_its_remote_answer_only() {
+    use super::super::port_intents::{Intent, Lent};
+    use super::Once;
+    use busbar_plugin_abi::plane::{RV_ACCEPT, RV_REMOTE};
+    let mut lent = Lent::default();
+    let description = lent.put(b"v=0\r\n");
+    let rv = |exchange: u32, flags: u32| Intent::Rendezvous {
+        exchange,
+        flags,
+        description,
+    };
+
+    // Taken: the accept, then the remote answer, as plane-streaming's call door states them.
+    let mut once = Once::default();
+    assert!(once.data_rendezvous(&[]), "no rendezvous: untouched");
+    assert!(
+        once.data_rendezvous(&[rv(1, RV_ACCEPT)]),
+        "the caller's offer"
+    );
+    assert!(
+        once.data_rendezvous(&[rv(0, RV_REMOTE)]),
+        "the far end's answer"
+    );
+    assert!(once.data_rendezvous(&[]), "no rendezvous after: untouched");
+    // Refused: a second accept in a later answer.
+    assert!(
+        !once.data_rendezvous(&[rv(2, RV_ACCEPT)]),
+        "a second accept"
+    );
+
+    // Taken: accept and remote in one answer.
+    let mut once = Once::default();
+    assert!(once.data_rendezvous(&[rv(1, RV_ACCEPT), rv(0, RV_REMOTE)]));
+
+    // Refused, each in a fresh session.
+    for (what, intents) in [
+        ("remote before any accept", vec![rv(0, RV_REMOTE)]),
+        (
+            "remote stated ahead of its accept",
+            vec![rv(0, RV_REMOTE), rv(1, RV_ACCEPT)],
+        ),
+        (
+            "two accepts in one answer",
+            vec![rv(1, RV_ACCEPT), rv(2, RV_ACCEPT)],
+        ),
+        ("no flag", vec![rv(1, 0)]),
+        ("both flags", vec![rv(1, RV_ACCEPT | RV_REMOTE)]),
+        ("an unknown flag", vec![rv(1, RV_ACCEPT | 4)]),
+    ] {
+        assert!(!Once::default().data_rendezvous(&intents), "{what}");
+    }
+}
+
+/// The audit rows a gate wrote: `action resource outcome principal`.
+#[derive(Default)]
+struct IssueRows(Mutex<Vec<String>>);
+
+impl crate::plane_driver::AuditSink for IssueRows {
+    fn record(&self, action: &str, resource: &str, outcome: &'static str, principal: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{action} {resource} {outcome} {principal}"));
+    }
+}
+
+impl IssueRows {
+    fn taken(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+/// An answer stating `n` I_ISSUE_FOR_RESOURCE for one stream resource.
+fn issuing(n: usize) -> super::Answer {
+    use super::super::port_intents::Intent;
+    let mut answer = super::Answer::default();
+    for _ in 0..n {
+        let resource = answer.lent.put(b"streams:test-model");
+        answer.intents.push(Intent::Issue {
+            check: 1,
+            flags: busbar_plugin_abi::plane::ISSUE_ONCE,
+            ttl_s: 60,
+            resource,
+            record: None,
+        });
+    }
+    answer
+}
+
+/// A caller whose route's chain verified it and that holds its own ticket-desk seat, on a session that
+/// is no message session.
+fn seated() -> super::IssueCaller<'static> {
+    super::IssueCaller {
+        own_seat: true,
+        messages: false,
+        principal: "alice",
+    }
+}
+
+/// The far end's head piece, answering `status`.
+fn head_of(status: u16) -> Vec<u8> {
+    let mut head = busbar_plugin_abi::records::Reply::new();
+    busbar_ports::codec::plane::encode_upstream_head(&mut head, status, &[], None, None).unwrap();
+    head.as_bytes().to_vec()
+}
+
+/// A session that forwarded, whose walk (exchange 0) answered `status` and ended.
+fn walked(status: u16) -> super::Once {
+    use busbar_plugin_abi::plane::{P_END, P_HEAD};
+    let mut once = super::Once::default();
+    assert!(once
+        .forward(Origin::Request, &super::Answer::default())
+        .is_ok());
+    once.walk_piece(FROM_UPSTREAM, 0, P_HEAD, &head_of(status));
+    once.walk_piece(FROM_UPSTREAM, 0, P_END, &[]);
+    once
+}
+
+/// A DATA unit issues a credential (I_ISSUE_FOR_RESOURCE) on one narrow rule: once in the session,
+/// for a caller its route's chain verified that holds its own ticket-desk seat (not anonymous, not
+/// admitted on a ticket, not delegated), on a session that is no message session, after the
+/// session's FORWARD, once exchange 0's reply answered 2xx and ended. Anything else is refused and
+/// audited as core's not-trusted refusal; an answer stating no issue is untouched.
+#[test]
+fn a_data_unit_issues_once_after_a_successful_walk_for_its_own_verified_caller_only() {
+    use busbar_plugin_abi::plane::{P_END, P_ERROR, P_EXHAUSTED, P_HEAD};
+    let rows = IssueRows::default();
+    let refused_row = "credential.issue streams:test-model not_trusted alice";
+
+    // Taken: the realtime mint's flow (FORWARD, the far end's 2xx, its END, then the issue).
+    let mut once = walked(200);
+    assert!(once.data_issue(&issuing(0), &seated(), &rows), "no issue");
+    assert!(
+        once.data_issue(&issuing(1), &seated(), &rows),
+        "the one issue after a 2xx walk"
+    );
+    assert!(
+        rows.taken().is_empty(),
+        "an issue the gate takes is audited where core judges it, not here"
+    );
+    // Refused: a second issue in a later answer of the same session.
+    assert!(
+        !once.data_issue(&issuing(1), &seated(), &rows),
+        "a second issue"
+    );
+    assert_eq!(rows.taken(), [refused_row], "a refused issue is audited");
+
+    // Taken: a later attempt's 2xx after a failed one.
+    let mut once = walked(503);
+    once.walk_piece(FROM_UPSTREAM, 0, P_HEAD, &head_of(201));
+    once.walk_piece(FROM_UPSTREAM, 0, P_END, &[]);
+    assert!(
+        once.data_issue(&issuing(1), &seated(), &rows),
+        "the retry's 2xx"
+    );
+
+    // An answer stating no issue is untouched, whoever the caller is and wherever the session stands.
+    let nobody = super::IssueCaller {
+        own_seat: false,
+        messages: true,
+        principal: "alice",
+    };
+    assert!(super::Once::default().data_issue(&issuing(0), &nobody, &rows));
+    assert!(rows.taken().is_empty());
+
+    // Refused, each in a fresh session; each refusal writes its audit row.
+    let not_seated = super::IssueCaller {
+        own_seat: false,
+        ..seated()
+    };
+    let messages = super::IssueCaller {
+        messages: true,
+        ..seated()
+    };
+    let seat = seated();
+    let forwarded_only = || {
+        let mut once = super::Once::default();
+        assert!(once
+            .forward(Origin::Request, &super::Answer::default())
+            .is_ok());
+        once
+    };
+    let mut cases: Vec<(&str, super::Once, super::Answer, &super::IssueCaller<'_>)> = vec![
+        (
+            "a caller with no seat of its own (ticket-admitted, anonymous, delegated)",
+            walked(200),
+            issuing(1),
+            &not_seated,
+        ),
+        ("a message session", walked(200), issuing(1), &messages),
+        ("two issues in one answer", walked(200), issuing(2), &seat),
+        (
+            "before any FORWARD",
+            super::Once::default(),
+            issuing(1),
+            &seat,
+        ),
+        (
+            "after the FORWARD, before the far end answered",
+            forwarded_only(),
+            issuing(1),
+            &seat,
+        ),
+        ("after a failed walk (5xx)", walked(500), issuing(1), &seat),
+        ("after a refused walk (4xx)", walked(403), issuing(1), &seat),
+    ];
+    // The far end's 2xx head, its reply not ended.
+    let mut headed = forwarded_only();
+    headed.walk_piece(FROM_UPSTREAM, 0, P_HEAD, &head_of(200));
+    cases.push(("before the far end's END", headed, issuing(1), &seat));
+    // The far end's 2xx head, then its reply failed.
+    let mut cut = forwarded_only();
+    cut.walk_piece(FROM_UPSTREAM, 0, P_HEAD, &head_of(200));
+    cut.walk_piece(FROM_UPSTREAM, 0, P_ERROR, &[]);
+    cases.push(("after the far end's P_ERROR", cut, issuing(1), &seat));
+    // A 2xx walk, then the walk exhausted (a plane that retried past its success).
+    let mut exhausted = walked(200);
+    exhausted.walk_piece(FROM_CORE, 0, P_EXHAUSTED, &[]);
+    cases.push(("after the walk exhausted", exhausted, issuing(1), &seat));
+    // The 2xx and END of another exchange (UP_NEW), not the walk's.
+    let mut other = forwarded_only();
+    other.walk_piece(FROM_UPSTREAM, 1, P_HEAD, &head_of(200));
+    other.walk_piece(FROM_UPSTREAM, 1, P_END, &[]);
+    cases.push(("after another exchange's 2xx", other, issuing(1), &seat));
+    // An answer that fails its attempt.
+    let mut failing = issuing(1);
+    failing.attempt = Some(super::AttemptItem {
+        verdict: ATT_RETRY,
+        class: 0,
+        retry_after_s: 0,
+        reason: "".into(),
+    });
+    cases.push((
+        "in an answer that fails its attempt",
+        walked(200),
+        failing,
+        &seat,
+    ));
+    for (what, mut once, answer, caller) in cases {
+        assert!(!once.data_issue(&answer, caller, &rows), "{what}");
+        assert_eq!(rows.taken(), [refused_row], "{what}: audited");
+    }
 }

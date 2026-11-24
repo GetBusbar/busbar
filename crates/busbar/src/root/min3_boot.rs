@@ -39,7 +39,7 @@ use busbar_kernel::plane_driver::port_intents::{
 };
 use busbar_kernel::plane_driver::port_observations::ObsCustody;
 use busbar_kernel::plane_driver::port_serve::TicketGate;
-use busbar_kernel::plane_driver::port_services::{PoolHealthRead, Services};
+use busbar_kernel::plane_driver::port_services::Services;
 use busbar_kernel::plane_driver::port_work::{Binder as WorkBinder, StoreWork};
 use busbar_kernel::plane_grants::{
     SealedTickets, TicketAdmitted, TicketDenied, TicketMint, Tickets,
@@ -188,7 +188,7 @@ fn ticket_store<R: PluginRecords + Clone + 'static>(
 
 /// What a plane seat is given of core's ticket store: one bound store behind both, or neither.
 struct TicketStore {
-    /// A plane's MINT and the plane driver's own door ([`TicketGate`]).
+    /// A plane's ticket issuing (I_ISSUE_FOR_RESOURCE) and the plane driver's own door ([`TicketGate`]).
     tickets: Arc<dyn Tickets>,
     /// The door the instance's native ticket routes redeem at ([`TicketDesk`]); `None`: the store is shut, and
     /// no ticket route of the instance is mounted.
@@ -209,12 +209,12 @@ mod entitle;
 
 /// The services every plane seat's intents run on (IF §12.1, §12.11): what the boot can build. JUDGE is the
 /// deployment's one destination judge, or the fail-closed one (every destination internal, BUSBAR-7108) when the
-/// process has none. MINT is the ticket store the seat is built with, OBS_SCOPE and OBSERVE the process's observation custody.
+/// process has none. TICKETS is the ticket store the seat is built with, OBS_SCOPE and OBSERVE the process's observation custody.
 /// SIGHT and TRUST are the serving kernel's trust book over its durable decision record
 /// ([`KernelServices::plane_trust_book`]), the one the admin trust verbs decide in; `None` (no kernel, or no Store
 /// attached to the record) answers unknown for every check. ENTITLE is not built here: the seat adds it over the
-/// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. CONNECT is the
-/// seat's caller connections ([`Steps::caller_connections`]), `None` without them. SIGN and RENDEZVOUS have no
+/// serving generation's standing re-check ([`entitle::install`]), and without one it answers no. CONNECTIONS is the
+/// seat's caller connections (`RF_CONNECT_URL`) ([`Steps::caller_connections`]), `None` without them. SIGN and RENDEZVOUS have no
 /// production owner at boot yet (no host signing key or media carrier is built here), so each answers its
 /// fail-closed value. POOL_HEALTH is the serving kernel's reader of the published App's lanes
 /// ([`KernelServices::plane_pools`]); `None` answers `R_UNSUPPORTED` to every POOL_HEALTH.
@@ -224,7 +224,7 @@ fn plane_services(
     judge: Option<Arc<dyn DestJudge>>,
     trust: Option<Arc<CoreTrustBook>>,
     connections: Option<Arc<StoreConnections<Records>>>,
-    pools: Option<Arc<dyn PoolHealthRead>>,
+    pools: Option<Arc<busbar_kernel::plane_driver::LiveMemberSets>>,
 ) -> Services {
     Services {
         judge: Some(judge.map_or_else(PlaneJudge::unavailable, PlaneJudge::new)),
@@ -974,7 +974,7 @@ pub(crate) fn route_auth(
     instances: &[Configured],
 ) -> Result<std::collections::BTreeMap<String, busbar_contract::json::Value>, String> {
     use busbar_kernel::auth::route_auth_facts::{
-        keys_member, route_auth_facts, with_cred_headers, MemberFacts, PlaneRoute,
+        keys_member, route_auth_facts, MemberFacts, PlaneRoute,
     };
     use busbar_kernel::auth::route_chain::ConfiguredAuth;
     let mut out = std::collections::BTreeMap::new();
@@ -1030,16 +1030,13 @@ pub(crate) fn route_auth(
                     .values()
                     .any(|bound| bound.iter().any(|entry| &**entry == name))
         })
-        .map(|(name, facts)| ConfiguredAuth {
-            name,
-            cred_headers: &facts.cred_headers,
-        })
+        .map(|(name, _)| ConfiguredAuth { name })
         .collect();
     let mut members: Vec<MemberFacts<'_>> = stated
         .iter()
         .map(|(name, facts)| MemberFacts {
             name,
-            carriers: with_cred_headers(facts.carriers.to_vec(), &facts.cred_headers),
+            carriers: facts.carriers.to_vec(),
             challenge: facts.challenge.as_deref(),
         })
         .collect();
@@ -1055,7 +1052,7 @@ pub(crate) fn route_auth(
         members.push(keys_member(&entry.name, &key_carriers));
     }
     for (one, plane) in &planes {
-        let routes: Vec<PlaneRoute<'_>> = plane
+        let routes: Vec<PlaneRoute> = plane
             .routes
             .iter()
             .map(|route| PlaneRoute {
@@ -1064,7 +1061,6 @@ pub(crate) fn route_auth(
                 signed: plane.route_callers.iter().any(|(id, class)| {
                     *id == route.route && *class == busbar_plugin_abi::plane::CALLER_SIGNED
                 }),
-                cred_header: route.cred_header.as_deref(),
             })
             .collect();
         let facts = route_auth_facts(
@@ -1091,6 +1087,8 @@ pub(crate) struct RegistrationLibrary {
     deployed: busbar_contract::json::Map,
     /// Every admitted plane instance: (its config block, its declared upstream protocol words).
     planes: Vec<(String, Vec<String>)>,
+    /// Inline defaults declared by registration planes, indexed by section key.
+    registration_defaults: std::collections::BTreeMap<String, String>,
     /// The grammar of the read the registrations belong to: each one's `auth:` secret reference is read under it,
     /// so a shorthand an admitted secret module declares reads there as it reads in the rest of the document.
     sugars: Sugars,
@@ -1105,6 +1103,7 @@ impl RegistrationLibrary {
         providers: &busbar_kernel::config::ResolvedProviders,
         sugars: Sugars,
     ) -> Result<Self, String> {
+        let mut registration_defaults = std::collections::BTreeMap::new();
         let planes = instances
             .iter()
             .filter(|one| matches!(one.kind, KindCode::Plane))
@@ -1112,18 +1111,26 @@ impl RegistrationLibrary {
                 let described = registry.described(&instance.identity).ok_or_else(|| {
                     format!("{}: the plane image has not been admitted", instance.name)
                 })?;
+                let block = section_key(&described, &instance.name);
+                if let Some(word) = described
+                    .paths(busbar_plugin_abi::plane::tag::D_REGISTRATION_DEFAULT_PROTOCOL)
+                    .next()
+                {
+                    registration_defaults.insert(block.clone(), word.to_owned());
+                }
                 Ok((
                     instance.identity.as_str(),
-                    (
-                        section_key(&described, &instance.name),
-                        plane_protocols(&described),
-                    ),
+                    (block, plane_protocols(&described)),
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
         refuse_shared_protocol_words(&planes)?;
         let planes = planes.into_iter().map(|(_, plane)| plane).collect();
-        Self::new(providers, planes).map(|library| Self { sugars, ..library })
+        Self::new(providers, planes).map(|library| Self {
+            sugars,
+            registration_defaults,
+            ..library
+        })
     }
 
     /// The library over `providers` (the operator's entries merged with the catalog's) and `planes` (each admitted
@@ -1167,6 +1174,12 @@ impl RegistrationLibrary {
             if let Some(health) = &provider.health {
                 entry.insert(&"health", encode("health", to_value(health))?);
             }
+            // The entry's TLS identity (`tls.pin_spki`, `tls.trust`, `tls.client_identity`) is core's and
+            // the load keeps it out of the plane table: carry it, so a registration naming the entry dials
+            // under it and its `trust:` approvals have the root it states.
+            if let Some(tls) = &provider.tls {
+                entry.insert(&"tls", encode("tls", to_value(tls))?);
+            }
             for (key, value) in [
                 ("path", &provider.path),
                 ("path_base", &provider.path_base),
@@ -1192,6 +1205,7 @@ impl RegistrationLibrary {
         Ok(Self {
             deployed,
             planes,
+            registration_defaults: Default::default(),
             sugars: Sugars::default(),
         })
     }
@@ -1255,6 +1269,7 @@ impl RegistrationLibrary {
             Some(&Referrer {
                 plane,
                 admitted: &admitted,
+                registration_default: self.registration_defaults.get(block).map(String::as_str),
             }),
             &self.sugars,
             anchor,
@@ -1262,7 +1277,7 @@ impl RegistrationLibrary {
     }
 }
 
-/// BUSBAR-3412 at admission: no protocol word (D_DIALECT) is declared by two admitted plane images. `planes` pairs
+/// BUSBAR-3412 at admission: no protocol word (D_PROVIDER_PROTOCOL) is declared by two admitted plane images. `planes` pairs
 /// each configured plane instance's image identity with its (block, words); an image run as several instances
 /// declares its words once, so only distinct images can share one. Refused here, where the admitted planes are
 /// joined into the library, so boot, `--validate` and a configuration reload all judge it, and refused even when
@@ -1297,10 +1312,10 @@ fn refuse_shared_protocol_words(planes: &[(&str, (String, Vec<String>))]) -> Res
     })
 }
 
-/// The upstream protocol words plane image `described` declares (D_DIALECT), in describe order.
+/// The upstream protocol words plane image `described` declares (D_PROVIDER_PROTOCOL), in describe order.
 fn plane_protocols(described: &busbar_plugin_loader::instance::Described) -> Vec<String> {
     described
-        .paths(busbar_plugin_abi::plane::tag::D_DIALECT)
+        .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_PROTOCOL)
         .map(str::to_owned)
         .collect()
 }
@@ -1434,6 +1449,23 @@ pub(crate) fn declared_paths(
                 // A plane that states member paths has its members and groups resolved by the
                 // provider catalog (ROOT-TERM-CUT G4): no section walk reads them twice.
                 catalog: described.member_paths().next().is_some(),
+                // What the one member-set reader reads a section set's members by: the plane's
+                // capacities, its member schema and its settings schema.
+                want_keys: described
+                    .plane_describe()
+                    .map(|describe| {
+                        describe
+                            .want_keys
+                            .iter()
+                            .map(|key| key.to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                member_schema: described
+                    .paths(busbar_plugin_abi::plane::tag::D_PROVIDER_SCHEMA)
+                    .next()
+                    .map(str::to_owned),
+                settings_schema: described.schema.as_deref().map(str::to_owned),
             };
             Ok((instance.name.clone(), paths))
         })
@@ -1538,7 +1570,13 @@ fn build(
         .with_plane_max_out(cfg.limits.request_body_max_bytes);
     // Both boot and --validate build this registry before opening any instance. A named
     // store must resolve here, before unrelated semantic errors can hide its refusal.
-    if let Some(store) = cfg.store.as_ref() {
+    // A blank module names no image: it is not resolved here, so the config validator's collecting
+    // pass refuses it ("store.module must be non-empty", BUSBAR-3120) beside every other fault.
+    if let Some(store) = cfg
+        .store
+        .as_ref()
+        .filter(|store| !store.module.trim().is_empty())
+    {
         let identity = registry.identity_of(&store.module).ok_or_else(|| {
             busbar_contract::upgrade::unknown_module(format!(
                 "store.module: '{}' has no admitted MIN-3 image; install a signed store plugin \
@@ -1861,9 +1899,9 @@ impl Steps<'_> {
         self.compose_plane(spec, who, port, hooks, opened_hooks)
     }
 
-    /// Plane instance `instance`'s caller connections (CONNECT, `RF_CONNECT_URL`) over its own upstream table, sealed
+    /// Plane instance `instance`'s caller connections (`RF_CONNECT_URL`) over its own upstream table, sealed
     /// under keys derived from core's `auth.signing_key`, entered in [`Steps::connects`] for core's browser routes.
-    /// `None` (CONNECT answers its fail-closed value) without the auth instances, a signing key of at least 32
+    /// `None` (`RF_CONNECT_URL` answers its fail-closed value) without the auth instances, a signing key of at least 32
     /// bytes, the instance's public URL or an upstream table.
     fn caller_connections(
         &self,
@@ -1933,9 +1971,9 @@ impl Steps<'_> {
             .admit_native_invocation(&caller)
             .map_err(|why| OpenError::Unknown(why.into()))?;
         // Tickets: the host key is resolved here (the secret instances are open, step 2a), so the gate and the
-        // MINT store are built whole, with the key, before the seat exists.
+        // ticket store are built whole, with the key, before the seat exists.
         // The store is bound to its issuers (`IssuerBound`) and to the serving generation's standing re-check;
-        // the same bound store is the seat's MINT, its driver's door and its native ticket desk.
+        // the same bound store is the seat's ticket issuer, its driver's door and its native ticket desk.
         let TicketStore { tickets, door } = ticket_store(
             &self.shared.records,
             self.core.signing_key.as_ref(),
@@ -1944,8 +1982,16 @@ impl Steps<'_> {
         );
         let driver =
             driver.with_tickets(Arc::new(TicketGate::new(Arc::clone(&tickets), who.clone())));
+        // The plane's root term (D_ROOT_TERM): the kind a credential core issued for a scope-none route of this
+        // instance must name to be admitted there.
+        let root_term = self
+            .registry
+            .described(spec.identity)
+            .and_then(|described| described.plane_describe())
+            .and_then(|describe| describe.root_term);
+        let driver = driver.with_root_term(root_term.as_deref());
         // The desk of the instance's ticket routes: the door every one of them redeems at (`TICKET_DOOR`, the
-        // audience a MINT that states none is made for) and the book its served principals are entered in.
+        // audience an issued credential that states none is made for) and the book its served principals are entered in.
         let driver = match door {
             Some(door) => driver.with_ticket_desk(TicketDesk::new(
                 door,
@@ -1954,7 +2000,7 @@ impl Steps<'_> {
             )),
             None => driver,
         };
-        // The instance's caller connections: CONNECT and the consent address are served over them, and
+        // The instance's caller connections: `RF_CONNECT_URL` and the consent address are served over them, and
         // each caller-mode registration's walk presents the verified caller's own grant through them.
         let connections = self.caller_connections(&who.plugin, spec.name, spec.public_url);
         let caller_grants = connections.as_ref().map(|connections| {
@@ -2030,7 +2076,7 @@ impl Steps<'_> {
             .services
             .as_ref()
             .and_then(|s| s.installed_dest_judge());
-        let pools: Arc<dyn PoolHealthRead> = services.plane_pools();
+        let pools = services.plane_pools();
         let intents = KernelIntents::new(
             Arc::new(self.shared.records.clone()),
             self.shared.push.clone(),
@@ -3171,6 +3217,15 @@ fn prepare_serving_owned(
         let staged = provider_plan.stage(cfg, catalog, &allocations, registration, definitions)?;
         staged_catalogs.insert(name.clone(), staged);
     }
+    // The seats' hook plan is captured before the serving plan is drawn, so the implicit strategy
+    // instances its member sets need (a member set naming a strategy word no configured hook
+    // carries) are opened with the configured instances; a converting boot binds no seat and
+    // opens none.
+    let hook_plan = hooks::Plan::capture(cfg, &instances)?;
+    if !converting {
+        let implicit = hook_plan.implicit(cfg, &registry, &instances);
+        instances.extend(implicit);
+    }
     let mut leases = sources.leases()?;
     for (index, _, _) in &mut leases.opened {
         let old = before
@@ -3298,7 +3353,6 @@ fn prepare_serving_owned(
         binder,
         network: NetworkOwner::Serving(ServingConnector::new(network_inputs(cfg, &guard)?)),
     };
-    let hook_plan = hooks::Plan::capture(cfg, &instances)?;
     Ok(ServingReady {
         candidate_secrets,
         fixed_transports,

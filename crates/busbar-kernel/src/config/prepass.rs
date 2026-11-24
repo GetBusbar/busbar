@@ -99,7 +99,7 @@ impl<'de> DeserializeSeed<'de> for LiftedSeed<'_> {
     }
 }
 
-pub(crate) const PLANE_CARD_KEYS: [&str; 2] = ["rate_card", "fees"];
+pub(crate) const PLANE_RATE_CARD_KEYS: [&str; 2] = ["rate_card", "fees"];
 
 /// A plane section's core-owned transport acceptance (TRANSPORT-SECURITY-POLICY §4; AGREED
 /// 2026-11-16: a plane instance takes `insecure_transport` from its own section). Lifted raw here,
@@ -121,8 +121,8 @@ pub const PLANE_ROUTE_AUDIENCE_KEY: &str = "audience";
 /// plane's settled bag states none but a route audience its migrate adds; the migrator's
 /// write-back of a settled plane block keeps them as the operator wrote them.
 pub const PLANE_CORE_KEYS: [&str; 4] = [
-    PLANE_CARD_KEYS[0],
-    PLANE_CARD_KEYS[1],
+    PLANE_RATE_CARD_KEYS[0],
+    PLANE_RATE_CARD_KEYS[1],
     PLANE_INSECURE_TRANSPORT_KEY,
     PLANE_ROUTES_KEY,
 ];
@@ -163,20 +163,20 @@ fn negative_fee(fees: &busbar_contract::yaml::Value) -> Option<String> {
 
 /// A plane's `rate_card:`, each lane read under its model: a lane the rate card cannot hold is refused
 /// naming the model it prices (`model '<name>': ...`).
-fn read_card(
-    card: busbar_contract::yaml::Value,
+fn read_rate_card(
+    rate_card: busbar_contract::yaml::Value,
 ) -> Result<std::collections::BTreeMap<String, super::RateEntryCfg>, String> {
     use busbar_contract::yaml::{from_value, Value};
-    let Value::Map(lanes) = card else {
-        return from_value(card).map_err(|e| e.to_string());
+    let Value::Map(lanes) = rate_card else {
+        return from_value(rate_card).map_err(|e| e.to_string());
     };
-    let mut card = std::collections::BTreeMap::new();
+    let mut sheet = std::collections::BTreeMap::new();
     for (model, lane) in lanes {
         let model: String = from_value(model).map_err(|e| e.to_string())?;
         let lane = from_value(lane).map_err(|e| format!("model '{model}': {e}"))?;
-        card.insert(model, lane);
+        sheet.insert(model, lane);
     }
-    Ok(card)
+    Ok(sheet)
 }
 
 fn plane_remainder_in<'de, D: Deserializer<'de>>(
@@ -186,7 +186,7 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
     de: D,
     lifted: &mut Lifted,
 ) -> Result<busbar_contract::yaml::Value, D::Error> {
-    let [card_key, fees_key] = PLANE_CARD_KEYS;
+    let [rate_card_key, fees_key] = PLANE_RATE_CARD_KEYS;
     let mut section = crate::config_validate::deal::read_section(de, section_key, noun)?;
     let mut map = busbar_contract::yaml::ValueExt::as_mapping_mut(&mut section);
     // Each core word leaves its place and the plane's keys keep their written order.
@@ -198,10 +198,10 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
     let fail = |key: &str, e: busbar_contract::yaml::Error| {
         D::Error::custom(format!("{section_key}.{key}: {e}"))
     };
-    if let Some(card) = take(card_key) {
-        let card = read_card(card)
-            .map_err(|why| D::Error::custom(format!("{section_key}.{card_key}: {why}")))?;
-        lifted.plane_rate_cards.insert(plane.to_string(), card);
+    if let Some(rate_card) = take(rate_card_key) {
+        let rate_card = read_rate_card(rate_card)
+            .map_err(|why| D::Error::custom(format!("{section_key}.{rate_card_key}: {why}")))?;
+        lifted.plane_rate_cards.insert(plane.to_string(), rate_card);
     }
     if let Some(fees) = take(fees_key) {
         if let Some(why) = negative_fee(&fees) {

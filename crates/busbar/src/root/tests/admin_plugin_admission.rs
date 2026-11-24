@@ -880,7 +880,7 @@ fn the_root_admission_classes_an_upload_and_writes_nothing() {
         .admit_upload(&dir, "u.tar.gz", &unsigned, &unsigned_ok_posture())
         .expect("an unsigned upload is admitted under allow_untrusted");
     assert_eq!(admitted.judged, Judged::Allowed);
-    assert!(!admitted.linked_serves);
+    assert!(!admitted.already_served);
     let key = SigningKey::from_bytes(&[13u8; 32]);
     let signed = signed_tarball(
         &key,
@@ -1767,8 +1767,16 @@ async fn a_bootstrap_archive_upload_and_rollback_refuse_a_changed_base_pin_befor
     )
     .await;
     let (status, body) = install(addr, file, &changed).await;
-    assert_eq!(status, 409, "{body}");
-    assert!(message(&body).contains("exact archive SHA-256"), "{body}");
+    // T24 R7 (139f341318): an install is judged in the plugins directory a restart scans once the
+    // upload lands, so the fetch pre-scan reads the uploaded bytes against the base pin first
+    // (the gate order D169 keeps): refused 400 with the pre-scan's own text, nothing published.
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["code"], "BUSBAR-8105", "{body}");
+    let text = message(&body);
+    assert!(
+        text.contains("anchor.tar.gz") && text.contains("does not match the pin"),
+        "{body}"
+    );
     assert_eq!(std::fs::read(dir.join(file)).unwrap(), first);
 
     write_base(&crate::root::loader::sign::sha256_hex(&changed));

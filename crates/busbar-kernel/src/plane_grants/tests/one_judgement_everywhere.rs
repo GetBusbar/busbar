@@ -120,7 +120,7 @@ fn the_pool_check_answers_as_permits() {
             let permits = Grants::of(&key).permits(POOL, item);
             assert_eq!(permits, want, "{row}: permits {POOL}:{item}");
             assert_eq!(
-                crate::governance::pool_allowed(&key, item),
+                crate::governance::set_allowed(&key, item),
                 permits,
                 "{row}: governance's pool check, {POOL}:{item}"
             );

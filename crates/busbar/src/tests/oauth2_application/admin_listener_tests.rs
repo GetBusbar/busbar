@@ -113,7 +113,7 @@ async fn the_consent_hop_names_the_admin_origin_and_binds_the_answer_to_the_star
     let (origin, admin, _app) = serve_at(&[SCOPE]).await;
     let client_id = register_client(&origin, REDIRECT_URI, SCOPE).await;
     let client = no_redirects();
-    let mut jar = Jar::operator(false);
+    let mut jar = Jar::operator(false, OPERATOR);
     let authorize = format!(
         "{origin}/authorize?response_type=code&client_id={client_id}\
          &redirect_uri=http%3A%2F%2F127.0.0.1%3A9999%2Fcb&state=s1&scope={SCOPE}\

@@ -154,6 +154,11 @@ const REFUSED: &[(&str, &str, &str, Option<&str>)] = &[
 
 const PREFIX: &str = "/api/v1/admin";
 
+/// Writes with no handler refusal on a root with a configured Store: `chain_break` takes no input and
+/// applies there (204, as `a_booted_nodes_recovery_verbs_reach_its_configured_store_through_the_book`
+/// states). Its case is sent and audited the same way, as applied.
+const APPLIED_ON_A_STORE: &[&str] = &["chain_break"];
+
 /// A served root with the operator token `admintok` (full scope) and nothing else configured.
 /// `from_files`: the root was started from `config.json` and `providers.json` on disk, as a
 /// deployment that accepts group and hook changes is (an ephemeral root has no disk base to build
@@ -253,7 +258,7 @@ async fn send(
     path: &str,
     body: Option<&str>,
     idempotency_key: &str,
-) -> (u16, String) {
+) -> (u16, String, String) {
     let method = reqwest::Method::from_bytes(method.as_bytes()).expect("an HTTP method");
     let mut request = crate::root::test_plugins::operator_client()
         .request(method, format!("http://{addr}{PREFIX}{path}"))
@@ -274,23 +279,72 @@ async fn send(
         .and_then(|v| v.to_str().ok())
         .expect("every admin answer carries X-Request-Id")
         .to_owned();
-    (response.status().as_u16(), request_id)
+    let status = response.status().as_u16();
+    let answer = response.text().await.unwrap_or_default();
+    (status, request_id, answer)
+}
+
+/// Every audit row's position (chain, seq): what was written before a request, so a failing
+/// one-row check can show every row the request wrote, unfiltered.
+fn audit_positions() -> std::collections::BTreeSet<(String, u64)> {
+    every_row()
+        .into_iter()
+        .map(|row| (row.chain.to_string(), row.seq))
+        .collect()
+}
+
+fn every_row() -> Vec<busbar_kernel::audit_ring::AuditEntry> {
+    busbar_kernel::audit::auditlog::AUDIT_LOG.list_filtered(
+        0,
+        busbar_kernel::audit_ring::MAX_AUDIT_ENTRIES,
+        None,
+        None,
+    )
+}
+
+/// Diagnostics for a failed one-row check: every row written since `before`, unfiltered, read now
+/// and again a second later (a row that only appears late was published after the answer).
+async fn rows_written_since(before: &std::collections::BTreeSet<(String, u64)>) -> String {
+    let since = || {
+        every_row()
+            .into_iter()
+            .filter(|row| !before.contains(&(row.chain.to_string(), row.seq)))
+            .map(|row| format!("{row:?}"))
+            .collect::<Vec<_>>()
+    };
+    let now = since();
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let later = since();
+    format!(
+        "\n  rows written since the request began (now, {}):\n    {}\n  the same a second later ({}):\n    {}",
+        now.len(),
+        now.join("\n    "),
+        later.len(),
+        later.join("\n    ")
+    )
 }
 
 /// The one-row rule for a request already answered `status`: exactly one row carries its request id,
 /// it names `action`, its outcome matches the answer, and it seals the `Idempotency-Key`. A write
 /// whose operation states no action writes no row at all.
-fn assert_one_row(
+async fn assert_one_row(
     verb: &str,
     action: Option<&str>,
     status: u16,
     request_id: &str,
     idempotency_key: &str,
+    (before, answer): (&std::collections::BTreeSet<(String, u64)>, &str),
 ) {
     let rows: Vec<_> = busbar_kernel::audit::auditlog::AUDIT_LOG
         .list_filtered(0, busbar_kernel::audit_ring::MAX_AUDIT_ENTRIES, None, None)
         .into_iter()
         .filter(|row| row.request_id.as_deref() == Some(request_id))
+        // The system row a configuration rebuild writes for the deployment's accepted plaintext
+        // posture inherits the request's id (product behaviour): it is the system's, not the
+        // write's own row.
+        .filter(|row| {
+            !(row.principal == "system" && row.action == "config.insecure_transport_accepted")
+        })
         .collect();
     let Some(action) = action else {
         assert!(
@@ -299,11 +353,13 @@ fn assert_one_row(
         );
         return;
     };
-    assert_eq!(
-        rows.len(),
-        1,
-        "{verb} (answered {status}) writes exactly one audit row, naming {action}: {rows:?}"
-    );
+    if rows.len() != 1 {
+        let written = rows_written_since(before).await;
+        panic!(
+            "{verb} (answered {status}) writes exactly one audit row, naming {action}, with request \
+             id {request_id}: {rows:?}\n  the answer: {answer}{written}"
+        );
+    }
     let row = &rows[0];
     assert_eq!(
         row.action, action,
@@ -349,16 +405,32 @@ async fn refused_chunk(index: usize) {
             .find(|(name, ..)| *name == verb.as_str())
             .unwrap_or_else(|| panic!("the served write {verb} has no case in the audit table"));
         let key = format!("awt-refused-{n}");
-        let (status, request_id) = send(addr, method, path, body, &key).await;
+        let before = audit_positions();
+        let (status, request_id, answer) = send(addr, method, path, body, &key).await;
         assert!(
             !matches!(status, 401 | 403 | 429),
             "{verb} must reach its handler (the operator holds full scope): answered {status}"
         );
-        assert!(
-            (400..500).contains(&status),
-            "{verb}'s refused case is refused by its handler: answered {status}"
-        );
-        assert_one_row(verb, action.as_deref(), status, &request_id, &key);
+        if APPLIED_ON_A_STORE.contains(&verb.as_str()) {
+            assert!(
+                (200..300).contains(&status),
+                "{verb} applies on a root with a configured store: answered {status}"
+            );
+        } else {
+            assert!(
+                (400..500).contains(&status),
+                "{verb}'s refused case is refused by its handler: answered {status}"
+            );
+        }
+        assert_one_row(
+            verb,
+            action.as_deref(),
+            status,
+            &request_id,
+            &key,
+            (&before, &answer),
+        )
+        .await;
     }
     handle.abort();
 }
@@ -438,6 +510,7 @@ async fn every_accepted_write_is_audited_once() {
                 .header("content-type", "application/json")
                 .body(body.to_owned());
         }
+        let before = audit_positions();
         let response = request.send().await.unwrap();
         let status = response.status().as_u16();
         let request_id = response
@@ -446,7 +519,8 @@ async fn every_accepted_write_is_audited_once() {
             .and_then(|v| v.to_str().ok())
             .expect("every admin answer carries X-Request-Id")
             .to_owned();
-        let answer = json::parse_value(&response.bytes().await.unwrap()).unwrap_or_default();
+        let text = response.text().await.unwrap_or_default();
+        let answer = json::parse_value(text.as_bytes()).unwrap_or_default();
         assert!(
             (200..300).contains(&status),
             "{verb} {path} is accepted: {status} {answer}"
@@ -457,7 +531,15 @@ async fn every_accepted_write_is_audited_once() {
                 .expect("a minted key names its id")
                 .to_owned();
         }
-        assert_one_row(verb, action_of(verb).as_deref(), status, &request_id, &key);
+        assert_one_row(
+            verb,
+            action_of(verb).as_deref(),
+            status,
+            &request_id,
+            &key,
+            (&before, &text),
+        )
+        .await;
     }
     handle.abort();
     println!("{WITNESS}");

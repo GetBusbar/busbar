@@ -122,9 +122,14 @@ async fn timeout_only_admin_put_refreshes_the_actual_policy_atomically() {
     document["plugins"] = crate::root::test_plugins::config_document(
         &crate::root::test_plugins::trusted_config(&directory),
     );
+    // The files are the whole configuration a hook write rebuilds from, so they carry the
+    // deliberate plaintext acceptance every fixture listener carries.
+    let mut file_document = document.clone();
+    file_document["listen_insecure_transport"] =
+        json::json!({ "accept": ["plaintext"], "reason": "test fixture listener" });
     let config_path = directory.join("config.json");
     let providers_path = directory.join("providers.json");
-    std::fs::write(&config_path, json::to_vec_pretty(&document).unwrap()).unwrap();
+    std::fs::write(&config_path, json::to_vec_pretty(&file_document).unwrap()).unwrap();
     std::fs::write(&providers_path, b"{}").unwrap();
     // The boot export dispatcher: the witness routes stand on the boot App once its routes are
     // assembled and before its listeners are planned, where a boot-opened exporter's stand.

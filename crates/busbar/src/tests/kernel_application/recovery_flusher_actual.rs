@@ -6,7 +6,7 @@ use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
 use busbar_contract::records::{MeteringDelta, VirtualKey};
 use busbar_kernel::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
-use busbar_kernel::cost::CostModel;
+use busbar_kernel::cost::CostBasis;
 use busbar_kernel::governance::recovery::{
     RecoveryError, RecoveryEvent, RecoveryKind, RecoveryResolution, RecoverySink, RecoveryState,
     RecoveryVerdict,
@@ -169,8 +169,8 @@ impl RecoverySink for Journal {
         }
     }
 }
-fn model(groups: &[(&str, GroupCfg)]) -> CostModel {
-    CostModel::resolve_parts(
+fn model(groups: &[(&str, GroupCfg)]) -> CostBasis {
+    CostBasis::resolve_parts(
         None,
         0,
         &groups
@@ -190,6 +190,7 @@ fn group_cfg(parent: Option<&str>, enabled: bool, limits: Vec<LimitCfg>) -> Grou
 fn limit(metric: LimitMetric, amount: u64, per: Option<LimitWindow>) -> LimitCfg {
     LimitCfg {
         selected: None,
+        of: None,
         metric,
         amount,
         per,
@@ -232,10 +233,6 @@ async fn metered(store: &CoreStore, key_id: &str, model: &str, n: u64, now: u64)
             bucket: busbar_kernel::governance::metering_bucket(now),
             model: model.into(),
             provider: String::new(),
-            tokens_input: i128::from(n),
-            tokens_output: 0,
-            tokens_cache_read: 0,
-            tokens_cache_write: 0,
             requests: 1,
             billable_requests: 1,
             key_group_at_use: String::new(),
@@ -244,7 +241,7 @@ async fn metered(store: &CoreStore, key_id: &str, model: &str, n: u64, now: u64)
                 .map(|id| id.metering_version())
                 .unwrap_or_default(),
             priced_from_ms: era.effective_from,
-            usage_units: Default::default(),
+            usage_units: BTreeMap::from([("input".to_string(), i128::from(n))]),
         })
         .await
         .unwrap();

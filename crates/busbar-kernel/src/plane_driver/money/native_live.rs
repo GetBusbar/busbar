@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::governance::selected_resource::{
-    CommittedRate, EffectiveToken, EffectiveTokenView, RateRejected, RateReservation, TokenCoverage,
+    CommittedRate, Coverage, EffectiveCount, EffectiveCountView, RateRejected, RateReservation,
 };
 use crate::governance::unit_checkpoint::partitions::ValidatedSelectedCheckpoint;
 use busbar_contract::Count;
@@ -247,7 +247,7 @@ impl NativeAttempt {
         .map_err(|_| NativeAttemptError::Usage)?;
         // The shared list itself: no class name is copied to observe.
         let physical_classes = Arc::clone(prepared.physical_classes());
-        let rate_view = effective_tokens(&physical_classes, before, &staged.partition);
+        let rate_view = effective_counts(&physical_classes, before, &staged.partition);
         *parts
             .attempts
             .last_mut()
@@ -299,9 +299,9 @@ impl NativeAttempt {
                 attempt.finality = Finality::Unknown;
             }
             let coverage = match attempt.finality {
-                Finality::Complete => TokenCoverage::Complete,
-                Finality::Partial => TokenCoverage::Partial,
-                Finality::Live | Finality::Unknown => TokenCoverage::Unknown,
+                Finality::Complete => Coverage::Complete,
+                Finality::Partial => Coverage::Partial,
+                Finality::Live | Finality::Unknown => Coverage::Unknown,
             };
             let published = native.publish_incurred(&self.service.money.gov, snapshot);
             Ok((coverage, published))
@@ -313,7 +313,7 @@ impl NativeAttempt {
                 sealed
             }
             Err(error) => {
-                let _ = rate.seal(TokenCoverage::Unknown);
+                let _ = rate.seal(Coverage::Unknown);
                 Err(error)
             }
         }
@@ -331,17 +331,17 @@ impl Drop for NativeAttempt {
 /// The declaration-aligned view of `attempt` (this batch staged) over `classes`: each class's
 /// rate high-water, beside the one `before` (the same attempt's facts before the batch) had
 /// already counted, so the rate hold keeps no per-class state of its own.
-pub(super) fn effective_tokens<'a>(
+pub(super) fn effective_counts<'a>(
     classes: &'a [busbar_contract::kept::Text],
     before: &AttemptPartition,
     attempt: &AttemptPartition,
-) -> EffectiveTokenView<'a> {
-    EffectiveTokenView(
+) -> EffectiveCountView<'a> {
+    EffectiveCountView(
         classes
             .iter()
             .map(|class| {
                 let facts = attempt.usage.classes.get(class);
-                EffectiveToken {
+                EffectiveCount {
                     class,
                     quantity: facts
                         .filter(|facts| facts.selected().is_some())

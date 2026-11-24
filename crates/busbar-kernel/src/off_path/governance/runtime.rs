@@ -182,14 +182,14 @@ use busbar_contract::count::{Count, CountError, COUNT_SCALE};
 use busbar_contract::records::UsageDelta;
 
 /// `exact_debt`: whether every model row of a flush debt is zero (flusher and window roll).
-pub(crate) fn exact_debt_models_zero(models: &[ExactModelDelta]) -> bool {
+pub(crate) fn exact_debt_lanes_zero(models: &[ExactModelDelta]) -> bool {
     models
         .iter()
         .all(|model| model.usage_units.values().all(|count| *count == 0))
 }
 
 /// `exact_debt`: the row of a flush debt that names this model (flusher and window roll).
-pub(crate) fn exact_debt_model_index(models: &[ExactModelDelta], model: &str) -> Option<usize> {
+pub(crate) fn exact_debt_lane_index(models: &[ExactModelDelta], model: &str) -> Option<usize> {
     models.iter().position(|row| row.model == model)
 }
 
@@ -536,6 +536,32 @@ pub(crate) fn unit_checkpoint_selected_events<T>(
         Ok(())
     })?;
     Ok(events)
+}
+
+/// `GovState::record_metering`: a legacy usage report's four integer fields as class counts
+/// (`TokenUsage::legacy_class_counts`), a zero count left off. The test and embedder entry only.
+pub(crate) fn legacy_usage_counts(
+    usage: &busbar_contract::billing::TokenUsage,
+) -> std::collections::BTreeMap<String, Count> {
+    usage
+        .legacy_class_counts()
+        .into_iter()
+        .filter(|(_, n)| *n != 0)
+        .map(|(class, n)| (class.to_owned(), crate::governance::whole_count(n)))
+        .collect()
+}
+
+/// `door::metering_row`: the same legacy fields as whole stored counts (scale 0), a zero count left
+/// off.
+pub(crate) fn legacy_usage_whole(
+    usage: &busbar_contract::billing::TokenUsage,
+) -> std::collections::BTreeMap<String, i128> {
+    usage
+        .legacy_class_counts()
+        .into_iter()
+        .filter(|(_, n)| *n != 0)
+        .map(|(class, n)| (class.to_owned(), i128::from(n)))
+        .collect()
 }
 
 /// `unit_checkpoint_counts`: the raw units a terminal unit meters, once per terminal unit.
@@ -1103,7 +1129,7 @@ impl crate::governance::money_view::Inputs {
     /// `now_ms` is the viewing operation's wall reading: one scrape views every bucket at it. Off
     /// the request path: the admin usage views and the /metrics scrape (`GovState::viewed_usage`).
     pub(crate) fn of(
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         period: &str,
         include_fee: bool,
         cell: &BudgetCell,
@@ -1161,7 +1187,7 @@ impl crate::governance::GovState {
     /// scrape (`scrape_usage_async`).
     pub(crate) fn viewed_usage(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         bucket_id: &str,
         budget_period: &str,
         include_request_fee: bool,
@@ -1200,7 +1226,7 @@ impl crate::governance::GovState {
     /// Off the request path: the /metrics scrape.
     pub async fn scrape_usage_async(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         buckets: &[(&str, &str)],
         now: u64,
     ) -> RecordStoreResult<Vec<crate::governance::KeyScrape>> {
@@ -1260,7 +1286,7 @@ pub(crate) async fn native_runtime_observation_totals(
 
 /// `native_runtime`: one bucket's per-model lane totals, the cell's model counts plus the observed
 /// lanes (admin views and the /metrics scrape).
-pub(crate) fn native_runtime_model_lanes<'a>(
+pub(crate) fn native_runtime_lanes<'a>(
     models: impl Iterator<Item = (&'a str, &'a std::collections::BTreeMap<String, Count>)> + Clone,
     observed: &BudgetTotal,
 ) -> RecordStoreResult<Vec<(String, std::collections::BTreeMap<String, Count>)>> {

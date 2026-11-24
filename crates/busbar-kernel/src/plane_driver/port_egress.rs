@@ -38,9 +38,10 @@ use busbar_kernel_egress::ports::{DestinationId, Outcome, ReportedHardDown};
 use busbar_plugin_abi::host_side::caller::Accept;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{
-    ATT_HARD, CARRIER_DEFAULT, CARRIER_HTTP, CARRIER_WEBSOCKET, FC_MEMBER_DOWN, FC_RATE_LIMIT,
-    FC_RETRY_ELSEWHERE, MSG_BINARY, MSG_FIN, MSG_TEXT, OUTBOUND_NONE, TGT_SIGHT,
+    ATT_HARD, CARRIER_DEFAULT, FC_MEMBER_DOWN, FC_RATE_LIMIT, FC_RETRY_ELSEWHERE, MSG_BINARY,
+    MSG_FIN, MSG_TEXT, OUTBOUND_NONE, TGT_SIGHT,
 };
+use busbar_ports::plane::core_carrier;
 
 use super::far_end::{Egress, UnitRoute};
 use super::port_probes::ProbeFar;
@@ -156,13 +157,13 @@ pub enum LaneHealth {
     DownSince(u64),
 }
 
-/// One pool member's breaker as the live generation holds it ([`PortUpstream::lane_breakers`]):
+/// One member-set member's breaker as the live generation holds it ([`PortUpstream::lane_breakers`]):
 /// the configured lane it serves and what the breaker serving records into says of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct LaneBreaker<'s> {
-    /// The pool whose walk reaches the member: the breaker cell the reading is of.
+    /// The member set whose walk reaches the member: the breaker cell the reading is of.
     pub pool: &'s str,
-    /// The lane's configured model: the member's operator name.
+    /// The lane's configured member: the member's operator name.
     pub model: &'s str,
     /// The configured provider the member is served by.
     pub provider: &'s str,
@@ -171,14 +172,30 @@ pub struct LaneBreaker<'s> {
     /// The Unix second the breaker began suppressing the member (0 = unknown start); `None`
     /// while no cell of it suppresses.
     pub suppressed_since: Option<u64>,
-    /// The member's cell in this pool admits a request now: not suppressed, no peer holding its
+    /// The member's cell in this set admits a request now: not suppressed, no peer holding its
     /// recovery probe, its lifetime budget not spent.
     pub ready: bool,
-    /// Whole seconds of cooldown the member's cell in this pool has left, or zero.
+    /// Whole seconds of cooldown the member's cell in this set has left, or zero.
     pub cooldown_remaining_s: u64,
     /// While suppressed: the reason the member's last stated hard-down gave, in the plane's own
     /// words; `None` while not suppressed or when no hard-down stated one.
     pub reason: Option<String>,
+}
+
+/// The base URL may carry userinfo, so it is never printed.
+impl std::fmt::Debug for LaneBreaker<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LaneBreaker")
+            .field("pool", &self.pool)
+            .field("model", &self.model)
+            .field("provider", &self.provider)
+            .field("base_url", &"<redacted>")
+            .field("suppressed_since", &self.suppressed_since)
+            .field("ready", &self.ready)
+            .field("cooldown_remaining_s", &self.cooldown_remaining_s)
+            .field("reason", &self.reason)
+            .finish()
+    }
 }
 
 /// The production seam of `PortDriver::serve`: runs one session's walk. The seat holds it as a trait object, so this
@@ -199,7 +216,7 @@ pub trait PortUpstream: Send + Sync {
         None
     }
     /// THE SEAT'S LANES AS ITS BREAKER HOLDS THEM at `now` (whole wall seconds): `visit` is handed
-    /// every member of every pool this walk reaches, once per pool, read from the breaker the live
+    /// every member of every member set this walk reaches, once per set, read from the breaker the live
     /// generation's traffic and probes record into (the source of [`Self::usable`]). Reads only;
     /// admits nothing. Default: no member.
     fn lane_breakers<'s>(&'s self, _now: u64, _visit: &mut dyn FnMut(LaneBreaker<'s>)) {}
@@ -958,8 +975,8 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
 /// outbound mode is the request's `no_member_auth`. `None` = an exchange this carrier does not send
 /// (another carrier, no method or path).
 ///
-/// A `CARRIER_WEBSOCKET` exchange (owner decision 18) is the handshake request of a WebSocket far end: it
-/// rides the member's WebSocket transport ([`RIDE_MESSAGES`]), its verb is GET when the plane stated none,
+/// A framed-carrier exchange (owner decision 18) is the handshake request of a framed far end: it
+/// rides the member's framed transport ([`RIDE_MESSAGES`]), its verb is GET when the plane stated none,
 /// and it has no body (a handshake has none: an exchange that states one is not sent). The member's
 /// credential leads its head exactly as an HTTP request's does; the handshake's own lines are the
 /// transport's and are never taken from the plane's head (the connector drops them).
@@ -969,8 +986,8 @@ fn request_of(
     attempt: u32,
     exchange: UpExchange,
 ) -> Option<OutboundRequest> {
-    let websocket = exchange.carrier == CARRIER_WEBSOCKET;
-    if !websocket && !matches!(exchange.carrier, CARRIER_DEFAULT | CARRIER_HTTP) {
+    let websocket = exchange.carrier == core_carrier::WEBSOCKET;
+    if !websocket && !matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) {
         return None;
     }
     let UpExchange {
@@ -1008,12 +1025,12 @@ fn request_of(
 }
 
 /// Whether `exchange` is one a sighting fetch (W_SIGHT) may send: one plain HTTP request and reply
-/// (the plane's own listing request for the member, as in a TGT_SIGHT probe: an agent card's GET, a
-/// tool server's `tools/list`), never a WebSocket handshake or a message on an open exchange. An
+/// (the plane's own listing request for the member, as in a TGT_SIGHT probe: a self-description document's GET, a
+/// capability server's `tools/list`), never a framed handshake or a message on an open exchange. An
 /// operator egress has no caller, so no caller's bytes can be in it; it never opens a stream to an
 /// unapproved member.
 fn sighting_fetch(exchange: &UpExchange) -> bool {
-    matches!(exchange.carrier, CARRIER_DEFAULT | CARRIER_HTTP) && exchange.msgs.is_empty()
+    matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) && exchange.msgs.is_empty()
 }
 
 /// Whether `request` is what [`request_of`] builds from these parts for `request.attempt_no`, compared in
@@ -1024,7 +1041,7 @@ pub(super) fn is_request_of(
     member_set: &str,
     exchange: &UpExchange,
 ) -> bool {
-    if !matches!(exchange.carrier, CARRIER_DEFAULT | CARRIER_HTTP) {
+    if !matches!(exchange.carrier, CARRIER_DEFAULT | core_carrier::HTTP) {
         return false;
     }
     let (Some(method), Some(path)) = (exchange.method.as_deref(), exchange.path.as_deref()) else {
@@ -1048,7 +1065,7 @@ pub struct Chunks<'a, F: FarEnd> {
     token: &'a Pass<Route>,
     pending: Option<Chunk>,
     done: bool,
-    /// The messages the `upstream` answer wrote beside a WebSocket handshake head: written after the 101.
+    /// The messages the `upstream` answer wrote beside a framed handshake head: written after the 101.
     queued: Vec<(u32, Vec<u8>)>,
     /// The attempt opened its request body (UP_OPEN): an orderly close ends only its request half, and the
     /// answer is still read after it.
@@ -1212,7 +1229,7 @@ async fn whole_body<R: UpChunks>(rest: &mut R) -> Result<Vec<u8>, SendFailed> {
 /// observes the reply (`None` on a probe, which is no request's attempt). `queued`: the messages the `upstream`
 /// answer wrote for the far end. On an open body (UP_OPEN) they are more of it, written in plane order right
 /// after the opening and before the head is read; every attempt writes its own answer's, so a failover sends
-/// them again. On a WebSocket handshake they wait for the 101 (the relay writes them first).
+/// them again. On a framed handshake they wait for the 101 (the relay writes them first).
 async fn open_on<'a, F: FarEnd>(
     far: &'a F,
     token: &'a Pass<Route>,
@@ -1225,9 +1242,18 @@ async fn open_on<'a, F: FarEnd>(
         failed_over(far, token, attempt);
         return Err(SendFailed);
     }
+    read_open_with_messages(far, token, open_body, queued, attempt).await
+}
+
+async fn read_open_with_messages<'a, F: FarEnd>(
+    far: &'a F,
+    token: &'a Pass<Route>,
+    open_body: bool,
+    queued: Vec<(u32, Vec<u8>)>,
+    attempt: Option<&'a Owned<Option<AttemptTiming>>>,
+) -> Result<UpOpen<Chunks<'a, F>>, SendFailed> {
     let queued = if open_body {
-        write_opening(far, token, queued).await;
-        Vec::new()
+        write_opening(far, token, queued).await?
     } else {
         queued
     };
@@ -1237,19 +1263,35 @@ async fn open_on<'a, F: FarEnd>(
     Ok(opened)
 }
 
-/// An open body's writes before its head, in plane order. A write the far end does not take (gone, refused,
-/// or past the request body limit) stops them: the head read that follows fails the attempt and names why.
-async fn write_opening<F: FarEnd>(far: &F, token: &Pass<Route>, queued: Vec<(u32, Vec<u8>)>) {
+/// Write complete opening messages before reading the head. The relay completes a trailing fragment.
+async fn write_opening<F: FarEnd>(
+    far: &F,
+    token: &Pass<Route>,
+    queued: Vec<(u32, Vec<u8>)>,
+) -> Result<Vec<(u32, Vec<u8>)>, SendFailed> {
+    let mut partial: Option<(u32, Vec<u8>)> = None;
     for (flags, bytes) in queued {
+        let (kind, body) = match partial.take() {
+            Some((kind, mut prior)) => {
+                prior.extend_from_slice(&bytes);
+                (kind, prior)
+            }
+            None => (flags, bytes),
+        };
+        if flags & MSG_FIN == 0 {
+            partial = Some((kind, body));
+            continue;
+        }
         let request = OutboundRequest {
-            body: bytes,
-            text: flags & MSG_TEXT != 0,
+            body,
+            text: kind & MSG_TEXT != 0,
             ..OutboundRequest::default()
         };
         if !far.write(token, request).await {
-            break;
+            return Err(SendFailed);
         }
     }
+    Ok(partial.into_iter().collect())
 }
 
 /// The far end refused the send, or its walk's own table failed it over: the attempt ends as a retry, for the
@@ -1346,9 +1388,13 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
             .admitted()
             .and_then(|unit| unit.selected.as_ref())
             .ok_or_else(SelectedSendError::internal)?;
+        // An attempt whose estimates do not fit a budget of a unit is a quota refusal, unsent.
         let prepared = money
             .prepare(selection, prepared)
-            .map_err(|_| SelectedSendError::backend())?;
+            .map_err(|error| match error {
+                super::NativeAttemptError::Blocked(_) => SelectedSendError(SelectedFailure::Quota),
+                _ => SelectedSendError::backend(),
+            })?;
         let mut handoff = SelectedHandoff::new(pending, prepared)?;
         let s = self.0;
         let far = s.far.get().ok_or_else(SelectedSendError::internal)?;
@@ -1368,19 +1414,7 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         let attempt = handoff.take_committed()?;
         Ok(SelectedOpen {
             opened: if sent {
-                let queued = if open_body {
-                    write_opening(far, s.token, queued).await;
-                    Vec::new()
-                } else {
-                    queued
-                };
-                read_open(far, s.token, Some(&s.attempt))
-                    .await
-                    .map(|mut opened| {
-                        opened.rest.queued = queued;
-                        opened.rest.open_body = open_body;
-                        opened
-                    })
+                read_open_with_messages(far, s.token, open_body, queued, Some(&s.attempt)).await
             } else {
                 s.attempt_failed(far);
                 Err(SendFailed)
@@ -1407,7 +1441,7 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
             );
             return Err(SendFailed);
         }
-        // Messages the plane wrote beside a WebSocket handshake head wait for the 101 (no message is sent
+        // Messages the plane wrote beside a framed handshake head wait for the 101 (no message is sent
         // before it): the relay writes them first. On an open body they go out before the head ([`open_on`]).
         let mut exchange = exchange;
         let queued = std::mem::take(&mut exchange.msgs);
@@ -1460,8 +1494,13 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
             return Err(SendFailed);
         }
         let far = s.far.get().ok_or(SendFailed)?;
-        // A sighting fetch is one plain request and reply: nothing follows it.
-        if s.sight.get() {
+        // Every exchange of a sighting fetch is one plain request and reply (W_SIGHT): a further one the
+        // plane opens to the same member (the next page of its listing, the session handshake a tool server
+        // needs before it lists) is sent as the first was; a stream, another carrier or a message never is.
+        if s.sight.get() && !sighting_fetch(&exchange) {
+            tracing::warn!(
+                "a sighting fetch's further exchange is not a plain HTTP request; it is not sent"
+            );
             return Err(SendFailed);
         }
         let mut exchange = exchange;
@@ -1548,7 +1587,7 @@ impl std::fmt::Debug for SeatMember {
     }
 }
 
-/// One admitted probe row. Destination alone cannot choose a pool's target or credential policy.
+/// One admitted probe row. Destination alone cannot choose a member set's target or credential policy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeTarget {
     pub destination: DestinationId,
@@ -1564,14 +1603,14 @@ impl ProbeTarget {
     }
 }
 
-/// The pool a plane instance walks, composed from its configured upstreams (K9). Every upstream with a `url` is one
+/// The member set a plane instance walks, composed from its configured upstreams (K9). Every upstream with a `url` is one
 /// member, in name order, named `<instance>\x1f<upstream>` (the lane spelling the walk's pins and the billing lane
-/// read back with `operator_name`); a `command` upstream is reached over a channel and is never walked. The pool is
+/// read back with `operator_name`); a `command` upstream is reached over a channel and is never walked. The set is
 /// named after the instance. A route carries the upstream's operator CA as extra anchors and its one SPKI pin; what
 /// this path cannot enforce yet (two or more pins, a client identity) refuses the composition, so a configured
 /// check is never silently dropped.
 pub struct SeatMemberSet {
-    /// The pool the instance's sessions walk.
+    /// The member set the instance's sessions walk.
     pub pool: String,
     pub pools: foldhash::HashMap<Text, busbar_kernel_egress::Pool>,
     pub routes: foldhash::HashMap<DestinationId, super::far_end::MemberRoute>,
@@ -1580,7 +1619,7 @@ pub struct SeatMemberSet {
 
 pub use crate::off_path::plane_port_egress::upstream_targets;
 
-/// The production [`PortUpstream`]: the instance's pool walked over the kernel's [`Egress`].
+/// The production [`PortUpstream`]: the instance's member set walked over the kernel's [`Egress`].
 pub struct PortEgress {
     pub(crate) egress: Arc<Egress>,
     kernel: Arc<Kernel>,
@@ -1591,14 +1630,14 @@ pub struct PortEgress {
 }
 
 impl PortEgress {
-    /// `pool` is the pool the plane instance walks, `accept` its core-held `insecure_transport.accept`
+    /// `member_set` is the member set the plane instance walks, `accept` its core-held `insecure_transport.accept`
     /// (`Accept::default()` = verified TLS only), `targets` how a member reads as a plane `Target`,
     /// `verify` the instance's Verify every walk runs on each member before dialling it.
     #[must_use]
     pub fn new(
         egress: Arc<Egress>,
         kernel: Arc<Kernel>,
-        pool: String,
+        member_set: String,
         accept: Accept,
         targets: Targets,
         verify: SeatVerify,
@@ -1606,7 +1645,7 @@ impl PortEgress {
         Self {
             egress,
             kernel,
-            pool,
+            pool: member_set,
             accept,
             targets,
             verify,
@@ -1614,7 +1653,7 @@ impl PortEgress {
     }
 
     /// The far end one session walks: the unit's route under the wants the plane forwarded with (and, for a
-    /// selected request, its pool receipt). The walk builds it at its first pick.
+    /// selected request, its member-set receipt). The walk builds it at its first pick.
     pub(crate) fn far_end(
         &self,
         facts: &SessionFacts,
@@ -1625,8 +1664,8 @@ impl PortEgress {
     }
 
     /// [`Self::far_end`], confined to `bound` (a host-bound child's member, [`PortUpstream::bound_walk`])
-    /// when there is one: a present member grant naming exactly that member of the pool walked denies
-    /// every other member and every other pool, on fallback and retry too.
+    /// when there is one: a present member grant naming exactly that member of the member set walked denies
+    /// every other member and every other set, on fallback and retry too.
     pub(crate) fn far_end_bound(
         &self,
         facts: &SessionFacts,
@@ -1634,12 +1673,12 @@ impl PortEgress {
         wants: &Wants,
         receipt: Option<&RequestMemberSetReceipt>,
     ) -> super::far_end::EgressFarEnd<'_> {
-        let pool = receipt
+        let set = receipt
             .and_then(RequestMemberSetReceipt::walk_key)
             .unwrap_or(&self.pool);
-        // The unit routes under the pools' own shared name for its pool.
+        // The unit routes under the member sets' own shared name for its set.
         let mut route = route_of(
-            self.egress.member_set_name(pool),
+            self.egress.member_set_name(set),
             facts.unit,
             self.accept,
             wants,
@@ -1653,13 +1692,13 @@ impl PortEgress {
                 .map(|pending| Arc::clone(pending.context().generation().core().units()));
         }
         if let Some(member) = bound {
-            // The bound member, named by the pool's own shared texts: no name is copied.
+            // The bound member, named by the set's own shared texts: no name is copied.
             let named = self
                 .egress
                 .member_sets
                 .get(route.member_set.as_str())
-                .and_then(|pool| {
-                    pool.admissible_members().iter().find(|m| {
+                .and_then(|set| {
+                    set.admissible_members().iter().find(|m| {
                         super::route::operator_name(m.name.as_bytes()) == member.as_bytes()
                     })
                 })
@@ -1696,8 +1735,8 @@ impl PortEgress {
 }
 
 impl PortUpstream for PortEgress {
-    fn target(&self, pool: &str, qualified_member: &str) -> Option<MemberTarget> {
-        (self.targets)(pool, qualified_member)
+    fn target(&self, set: &str, qualified_member: &str) -> Option<MemberTarget> {
+        (self.targets)(set, qualified_member)
     }
 
     fn usable(&self, now: u64) -> Option<LaneHealth> {
@@ -1707,7 +1746,7 @@ impl PortUpstream for PortEgress {
             .egress
             .member_sets
             .values()
-            .flat_map(|pool| pool.members.iter())
+            .flat_map(|set| set.members.iter())
         {
             match breaker.suppressed_since(member.destination, now) {
                 None => return Some(LaneHealth::Usable),
@@ -1728,26 +1767,26 @@ impl PortUpstream for PortEgress {
     ) {
         let breaker = (self.egress.breaker)();
         let token = self.token();
-        for (pool, walked) in &self.egress.member_sets {
+        for (set, walked) in &self.egress.member_sets {
             for member in &walked.members {
                 let Some(route) = self.egress.routes.get(&member.destination) else {
                     continue;
                 };
                 let suppressed_since = breaker.suppressed_since(member.destination, now);
                 let reported = suppressed_since.map_or_else(ReportedHardDown::default, |_| {
-                    breaker.reported_hard_down(pool.as_str(), member.destination)
+                    breaker.reported_hard_down(set.as_str(), member.destination)
                 });
                 visit(
                     LaneBreaker {
-                        pool: pool.as_str(),
+                        pool: set.as_str(),
                         model: std::str::from_utf8(operator_name(member.name.as_str().as_bytes()))
                             .expect("a qualified UTF-8 member has a UTF-8 operator name"),
                         provider: route.provider.as_str(),
                         base_url: &route.base_url,
                         suppressed_since,
-                        ready: breaker.ready(pool.as_str(), member.destination, now, &token),
+                        ready: breaker.ready(set.as_str(), member.destination, now, &token),
                         cooldown_remaining_s: breaker.cooldown_remaining(
-                            pool.as_str(),
+                            set.as_str(),
                             member.destination,
                             now,
                             &token,
@@ -1791,8 +1830,8 @@ impl PortUpstream for PortEgress {
                 .egress
                 .member_sets
                 .get(self.pool.as_str())
-                .is_some_and(|pool| {
-                    pool.members
+                .is_some_and(|set| {
+                    set.members
                         .iter()
                         .any(|m| operator_name(m.name.as_bytes()) == member.as_bytes())
                 })

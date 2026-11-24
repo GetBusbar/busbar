@@ -6,7 +6,14 @@
 //! (help and unit), the plugin series reservation (`root::linked::host_series`), the plane-carried
 //! list the metric-family guard enforces ([`plane_carried_series`]) and the metrics table in
 //! docs/observability.md. A new family is one row here, next to its existing name constant.
+//!
+//! Core spells no plane's word here (D287, GENERIC-MEMBERS 3.4): a label key a plane states is
+//! written as its `D_METRIC_LABEL` slot (`MEMBER_SET_LABEL`, `MEMBER_LABEL`) and read as the
+//! serving plane's word by [`MetricDecl::label_keys_in`]; a help text writes [`HELP_SET`] /
+//! [`HELP_MEMBER`] where an operator reads the plane's word, and [`MetricDecl::help_in`] puts the
+//! word in.
 
+use busbar_contract::plane::metric_labels::{MEMBER_LABEL as MEMBER, MEMBER_SET_LABEL as SET};
 use metrics::Unit;
 
 use super::source::request_store::{
@@ -49,13 +56,54 @@ pub struct MetricDecl {
     pub name: &'static str,
     pub kind: Kind,
     /// The fixed label keys every series of the family carries, in emission order. Mint labels on
-    /// the key and key-bucket gauges are operator-chosen and not listed (their help says so).
+    /// the key and key-bucket gauges are operator-chosen and not listed (their help says so). A key
+    /// the serving plane states is its slot (`MEMBER_SET_LABEL`, `MEMBER_LABEL`): read the keys a
+    /// series carries with [`Self::label_keys_in`].
     pub labels: &'static [&'static str],
     pub unit: Option<Unit>,
+    /// The help text, with [`HELP_SET`] / [`HELP_MEMBER`] where the plane's word goes: read it
+    /// with [`Self::help_in`].
     pub help: &'static str,
     /// A plane may emit this family on core's behalf, with exactly [`Self::labels`] (the
     /// metric-family guard, `busbar_contract::plane::check_metric_families`).
     pub plane_carried: bool,
+}
+
+/// Where a help text reads the plane's word for one member set.
+pub const HELP_SET: &str = "{set}";
+/// Where a help text reads the plane's word for one member.
+pub const HELP_MEMBER: &str = "{member}";
+
+impl MetricDecl {
+    /// The label keys a series of this family carries for a plane stating `stated` (its
+    /// `PlaneDeclaration::metric_labels` pairs), in emission order: a slot key
+    /// (`MEMBER_SET_LABEL`, `MEMBER_LABEL`) is the word the plane states for it, left out when it
+    /// states none, as the emitter leaves that label out (`telemetry::stated_pairs`).
+    #[must_use]
+    pub fn label_keys_in(&self, stated: &[(&str, &'static str)]) -> Vec<&'static str> {
+        self.labels
+            .iter()
+            .filter_map(|&key| {
+                if key == SET || key == MEMBER {
+                    stated
+                        .iter()
+                        .find(|(slot, _)| *slot == key)
+                        .map(|&(_, word)| word)
+                } else {
+                    Some(key)
+                }
+            })
+            .collect()
+    }
+
+    /// The help text with `set` for [`HELP_SET`] and `member` for [`HELP_MEMBER`]: the words the
+    /// serving plane states.
+    #[must_use]
+    pub fn help_in(&self, set: &str, member: &str) -> String {
+        self.help
+            .replace(HELP_SET, set)
+            .replace(HELP_MEMBER, member)
+    }
 }
 
 const fn row(
@@ -97,66 +145,66 @@ pub const HOST_METRICS: &[MetricDecl] = &[
     // Requests and routing.
     carried(
         REQUESTS_TOTAL,
-        &["ingress_protocol", "pool", "outcome"],
-        "Total ingress requests, by ingress protocol, pool, and outcome",
+        &["ingress_protocol", SET, "outcome"],
+        "Total ingress requests, by ingress protocol, {set}, and outcome",
     ),
     row(
         PLANE_REQUESTS_TOTAL,
         Counter,
-        &["plane", "ingress_protocol", "pool", "outcome"],
+        &["plane", "ingress_protocol", SET, "outcome"],
         None,
-        "Total mounted-plane requests, by plane, ingress protocol, pool, and outcome",
+        "Total mounted-plane requests, by plane, ingress protocol, {set}, and outcome",
     ),
     row(
         REQUEST_DURATION_SECONDS,
         Histogram,
-        &["ingress_protocol", "pool"],
+        &["ingress_protocol", SET],
         Some(Unit::Seconds),
         "End-to-end request duration in seconds",
     ),
     row(
         PLANE_REQUEST_DURATION_SECONDS,
         Histogram,
-        &["plane", "ingress_protocol", "pool"],
+        &["plane", "ingress_protocol", SET],
         Some(Unit::Seconds),
         "End-to-end mounted-plane request duration in seconds, by plane",
     ),
     row(
         LANE_REQUEST_DURATION_SECONDS,
         Histogram,
-        &["pool", "target", "model", "instance"],
+        &[SET, "target", MEMBER, "instance"],
         Some(Unit::Seconds),
-        "Request duration in seconds by lane, labelled pool, target, model and instance",
+        "Request duration in seconds by lane, labelled {set}, target, {member} and instance",
     ),
     carried(
         UPSTREAM_ATTEMPTS_TOTAL,
-        &["pool", "lane"],
-        "Upstream call attempts, by pool and lane",
+        &[SET, "lane"],
+        "Upstream call attempts, by {set} and lane",
     ),
     carried(
         UPSTREAM_FAILURES_TOTAL,
-        &["pool", "lane", "disposition"],
-        "Upstream failures, by pool, lane, and breaker disposition",
+        &[SET, "lane", "disposition"],
+        "Upstream failures, by {set}, lane, and breaker disposition",
     ),
     carried(
         BREAKER_TRIPS_TOTAL,
-        &["pool", "lane"],
-        "Circuit-breaker trips, by pool and lane",
+        &[SET, "lane"],
+        "Circuit-breaker trips, by {set} and lane",
     ),
     carried(
         FAILOVERS_TOTAL,
-        &["pool", "reason"],
-        "Failover events, by pool and reason",
+        &[SET, "reason"],
+        "Failover events, by {set} and reason",
     ),
     carried(
         ROUTE_POLICY_SELECTIONS_TOTAL,
-        &["policy", "pool"],
-        "Requests whose routing policy produced a ranked order, by policy name and pool",
+        &["policy", SET],
+        "Requests whose routing policy produced a ranked order, by policy name and {set}",
     ),
     carried(
         ROUTE_POLICY_REJECTIONS_TOTAL,
-        &["policy", "pool", "status"],
-        "Requests deliberately rejected by the routing policy's reject verb, by policy name, pool, and status",
+        &["policy", SET, "status"],
+        "Requests deliberately rejected by the routing policy's reject verb, by policy name, {set}, and status",
     ),
     carried(
         TRANSLATIONS_TOTAL,
@@ -188,9 +236,9 @@ pub const HOST_METRICS: &[MetricDecl] = &[
     row(
         REQUEST_PHASE_DURATION,
         Histogram,
-        &["plane", "phase", "pool", "ingress_protocol", "outcome"],
+        &["plane", "phase", SET, "ingress_protocol", "outcome"],
         Some(Unit::Seconds),
-        "Request phase duration observations, by plane, phase, pool, ingress protocol and outcome; exported as the request phase count, sum, error and bin counters",
+        "Request phase duration observations, by plane, phase, {set}, ingress protocol and outcome; exported as the request phase count, sum, error and bin counters",
     ),
     row(
         REQUEST_PHASE_DROPPED,
@@ -202,28 +250,28 @@ pub const HOST_METRICS: &[MetricDecl] = &[
     row(
         REQUEST_COUNT,
         Counter,
-        &["plane", "phase", "pool", "ingress_protocol", "process_boot_nonce"],
+        &["plane", "phase", SET, "ingress_protocol", "process_boot_nonce"],
         None,
         "Request phase observations, cumulative since the process booted",
     ),
     row(
         REQUEST_SUM,
         Counter,
-        &["plane", "phase", "pool", "ingress_protocol", "process_boot_nonce"],
+        &["plane", "phase", SET, "ingress_protocol", "process_boot_nonce"],
         Some(Unit::Microseconds),
         "Sum of request phase durations in microseconds, cumulative since the process booted",
     ),
     row(
         REQUEST_ERRORS,
         Counter,
-        &["plane", "phase", "pool", "ingress_protocol", "process_boot_nonce"],
+        &["plane", "phase", SET, "ingress_protocol", "process_boot_nonce"],
         None,
         "Request phase observations whose outcome was exhausted or error",
     ),
     row(
         REQUEST_CLIENT_ERRORS,
         Counter,
-        &["plane", "phase", "pool", "ingress_protocol", "process_boot_nonce"],
+        &["plane", "phase", SET, "ingress_protocol", "process_boot_nonce"],
         None,
         "Request phase observations whose outcome was client_error",
     ),
@@ -233,7 +281,7 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         &[
             "plane",
             "phase",
-            "pool",
+            SET,
             "ingress_protocol",
             "process_boot_nonce",
             "upper_bound_ms",
@@ -319,9 +367,9 @@ pub const HOST_METRICS: &[MetricDecl] = &[
     row(
         BUCKET_TOKENS,
         Gauge,
-        &["bucket", "model", "tier"],
+        &["bucket", MEMBER, "tier"],
         None,
-        "Per-(bucket, model, tier) tokens in the bucket's current budget window (key buckets add the key's mint labels, budget-group buckets add group and window; derived from the token ledger at scrape time)",
+        "Per-(bucket, {member}, tier) tokens in the bucket's current budget window (key buckets add the key's mint labels, budget-group buckets add group and window; derived from the token ledger at scrape time)",
     ),
     row(
         BUCKET_SPEND_CENTS,
@@ -341,44 +389,44 @@ pub const HOST_METRICS: &[MetricDecl] = &[
     row(
         LANE_STATE,
         Gauge,
-        &["pool", "lane"],
+        &[SET, "lane"],
         Some(Unit::Count),
-        "Per-(pool,lane) circuit-breaker health: 0=healthy, 1=half-open, 2=tripped (scrape-time)",
+        "Per-({set},lane) circuit-breaker health: 0=healthy, 1=half-open, 2=tripped (scrape-time)",
     ),
     row(
         LANE_AVAILABLE,
         Gauge,
-        &["pool", "lane"],
+        &[SET, "lane"],
         Some(Unit::Count),
-        "Per-(pool,lane) availability from the shared classify taxonomy: 1 = would admit, 0 = unavailable for any reason (breaker/capacity/dead/budget) (scrape-time)",
+        "Per-({set},lane) availability from the shared classify taxonomy: 1 = would admit, 0 = unavailable for any reason (breaker/capacity/dead/budget) (scrape-time)",
     ),
     row(
         LANE_RECOVERY_HINT_MS,
         Gauge,
-        &["pool", "lane"],
+        &[SET, "lane"],
         Some(Unit::Milliseconds),
-        "Per-(pool,lane) honest lower bound (ms) on when an unavailable lane could next serve; 0 when available or no self-recovery basis (scrape-time)",
+        "Per-({set},lane) honest lower bound (ms) on when an unavailable lane could next serve; 0 when available or no self-recovery basis (scrape-time)",
     ),
     row(
         LANE_INFLIGHT,
         Gauge,
-        &["pool", "lane"],
+        &[SET, "lane"],
         Some(Unit::Count),
-        "Per-(pool,lane) in-flight requests (held concurrency permits) (scrape-time)",
+        "Per-({set},lane) in-flight requests (held concurrency permits) (scrape-time)",
     ),
     row(
         LANE_AVAILABLE_PERMITS,
         Gauge,
-        &["pool", "lane"],
+        &[SET, "lane"],
         Some(Unit::Count),
-        "Per-(pool,lane) available concurrency permits for a BOUNDED lane (scrape-time; unbounded lanes emit no sample)",
+        "Per-({set},lane) available concurrency permits for a BOUNDED lane (scrape-time; unbounded lanes emit no sample)",
     ),
     row(
         MEMBER_SET_QUEUED,
         Gauge,
-        &["pool"],
+        &[SET],
         Some(Unit::Count),
-        "Per-pool requests currently parked in the on_exhausted queue bounded wait (scrape-time)",
+        "Per-{set} requests currently parked in the on_exhausted queue bounded wait (scrape-time)",
     ),
     // Governance and durability.
     row(
@@ -525,6 +573,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Messages refused before they were written because a line break inside would make them more than one framed message",
     ),
     row(
+        LISTENER_CAP_REFUSALS_TOTAL,
+        Counter,
+        &[],
+        None,
+        "Connections a listener accepted past its connection cap and closed unanswered",
+    ),
+    row(
         PLUGIN_TEXT_CUT_TOTAL,
         Counter,
         &["plugin", "field"],
@@ -566,6 +621,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         None,
         "Plugin-reported metric labels the host refused",
     ),
+    row(
+        CREDENTIAL_ISSUES_TOTAL,
+        Counter,
+        &["outcome", "reason"],
+        None,
+        "Credentials planes asked core to issue (I_ISSUE_FOR_RESOURCE), by outcome (issued, denied, not_trusted) and reason",
+    ),
     // Login.
     row(
         LOGIN_ATTEMPTS_TOTAL,
@@ -591,19 +653,19 @@ pub const HOST_METRICS: &[MetricDecl] = &[
     ),
 ];
 
-/// The families a plane may carry on core's behalf, as the metric-family guard takes them: each
-/// `plane_carried` row's name with exactly its label keys. Built once, off the request path.
+/// The families a plane stating `stated` (its `PlaneDeclaration::metric_labels` pairs) may carry
+/// on core's behalf, as the metric-family guard takes them: each `plane_carried` row's name with
+/// exactly its label keys under that plane's words ([`MetricDecl::label_keys_in`]). Off the
+/// request path.
 #[must_use]
-pub fn plane_carried_series() -> &'static [(&'static str, &'static [&'static str])] {
-    static CARRIED: std::sync::LazyLock<Vec<(&'static str, &'static [&'static str])>> =
-        std::sync::LazyLock::new(|| {
-            HOST_METRICS
-                .iter()
-                .filter(|d| d.plane_carried)
-                .map(|d| (d.name, d.labels))
-                .collect()
-        });
-    &CARRIED
+pub fn plane_carried_series(
+    stated: &[(&str, &'static str)],
+) -> Vec<(&'static str, Vec<&'static str>)> {
+    HOST_METRICS
+        .iter()
+        .filter(|d| d.plane_carried)
+        .map(|d| (d.name, d.label_keys_in(stated)))
+        .collect()
 }
 
 #[cfg(test)]

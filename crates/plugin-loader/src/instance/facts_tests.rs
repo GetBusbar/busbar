@@ -137,13 +137,17 @@ fn outbound_styles_keep_describe_order_and_their_declared_flags() {
 /// (KEY_CARRIERS, `Keys::build`; ABI-MIN3 r34 l.12131, §12.8, §16.119).
 #[test]
 fn an_auth_image_declaring_inbound_verify_is_a_chain_module() {
-    use busbar_plugin_abi::auth::{M_OUTBOUND, M_VERIFY};
+    use busbar_plugin_abi::auth::{M_OUTBOUND, M_VERIFY, M_VERIFY_IO};
     let mut verify = described(None, &[]);
     verify.methods = M_VERIFY;
     assert!(declares_chain_module(&verify));
     let mut both = described(None, &[]);
     both.methods = M_VERIFY | M_OUTBOUND;
     assert!(declares_chain_module(&both));
+    // D-AUTH-VERIFY-IO: an image that verifies with I/O (an identity-provider image) is one too.
+    let mut verify_io = described(None, &[]);
+    verify_io.methods = M_VERIFY_IO | M_OUTBOUND;
+    assert!(declares_chain_module(&verify_io));
 
     let mut outbound_only = described(None, &[]);
     outbound_only.methods = M_OUTBOUND;
@@ -154,12 +158,13 @@ fn an_auth_image_declaring_inbound_verify_is_a_chain_module() {
     assert!(!declares_chain_module(&other_kind));
 }
 
-/// PV-1-WIRE: a plane stating dialect words without a provider schema (the MCP and A2A planes) walks its
+/// PV-1-WIRE: a plane stating provider-protocol words (D_PROVIDER_PROTOCOL) without a provider schema (a tool-server
+/// plane and an agent plane) walks its
 /// D_UPSTREAM_PATH as registrations, so each server reaches core's split and the providers library; only a plane
-/// stating both dialects and the provider schema the catalog judges its members by walks provider-backed members.
+/// stating both protocol words and the provider schema the catalog judges its members by walks provider-backed members.
 #[test]
-fn a_plane_stating_dialects_without_a_provider_schema_walks_registrations() {
-    use busbar_plugin_abi::plane::tag::{D_DIALECT, D_PROVIDER_SCHEMA, D_UPSTREAM_PATH};
+fn a_plane_stating_protocols_without_a_provider_schema_walks_registrations() {
+    use busbar_plugin_abi::plane::tag::{D_PROVIDER_PROTOCOL, D_PROVIDER_SCHEMA, D_UPSTREAM_PATH};
     let plane = |items: &[(u16, &str)]| Described {
         kind: KindCode::Plane,
         methods: 0,
@@ -171,14 +176,20 @@ fn a_plane_stating_dialects_without_a_provider_schema_walks_registrations() {
         schema: None,
         metrics: Vec::new(),
     };
-    let mcp = plane(&[(D_UPSTREAM_PATH, "/servers/*"), (D_DIALECT, "mcp")]);
-    assert_eq!(mcp.registration_paths().collect::<Vec<_>>(), ["/servers/*"]);
-    assert_eq!(mcp.member_paths().count(), 0);
-    let llm = plane(&[
+    let plane_a = plane(&[
+        (D_UPSTREAM_PATH, "/servers/*"),
+        (D_PROVIDER_PROTOCOL, "mcp"),
+    ]);
+    assert_eq!(
+        plane_a.registration_paths().collect::<Vec<_>>(),
+        ["/servers/*"]
+    );
+    assert_eq!(plane_a.member_paths().count(), 0);
+    let plane_b = plane(&[
         (D_UPSTREAM_PATH, "/models/*"),
-        (D_DIALECT, "anthropic"),
+        (D_PROVIDER_PROTOCOL, "anthropic"),
         (D_PROVIDER_SCHEMA, "{}"),
     ]);
-    assert_eq!(llm.registration_paths().count(), 0);
-    assert_eq!(llm.member_paths().collect::<Vec<_>>(), ["/models/*"]);
+    assert_eq!(plane_b.registration_paths().count(), 0);
+    assert_eq!(plane_b.member_paths().collect::<Vec<_>>(), ["/models/*"]);
 }

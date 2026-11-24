@@ -9,7 +9,8 @@ use busbar_plugin_abi::transport::{END_FAILED, END_FLUSH, MSG_BINARY, MSG_FIN, M
 fn native_signed_package_checks_structure_even_when_signature_and_digest_are_valid() {
     use busbar_plugin_loader::{sign, tarball, test_native};
 
-    // This crate's own native_pack_fixture example, built from current source with the tests.
+    // This crate's own host_native_pack_fixture example, built from current source with the tests. Its own name:
+    // the loader's native_pack_fixture writes the same target/debug/examples file otherwise (output collision).
     // A missing fixture fails; a synthetic stamp or skipped arm cannot replace its image bytes.
     let exe = std::env::current_exe().unwrap();
     let path = exe
@@ -19,10 +20,10 @@ fn native_signed_package_checks_structure_even_when_signature_and_digest_are_val
         .unwrap()
         .join("examples")
         .join(busbar_plugin_loader::plugin_library_filename(
-            "native_pack_fixture",
+            "host_native_pack_fixture",
         ));
     let bytes = std::fs::read(path)
-        .expect("cargo builds this crate's native_pack_fixture example with its tests");
+        .expect("cargo builds this crate's host_native_pack_fixture example with its tests");
     let mut manifest = test_native::test_manifest(&bytes, &["old-native", "native"]).unwrap();
     manifest.alias = "native".into();
     manifest = test_native::test_sign(manifest, &bytes);

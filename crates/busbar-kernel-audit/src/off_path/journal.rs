@@ -53,7 +53,7 @@ pub fn head_from_journal_body(bytes: &[u8]) -> Result<Option<JournalHead>, Strin
                 hash: record.fingerprint.to_string(),
                 signature: None,
                 key_id: None,
-                wall: record.linked_ms / 1_000,
+                wall: record.chained_ms / 1_000,
             },
             prev_hash: prev_text(record.prev_link),
             node: record.node,
@@ -177,11 +177,11 @@ fn decode(
         }
     };
     let seq = r.num().ok_or_else(|| bad("seq"))?;
-    let (prev_hash, hash, linked_ms, signature, key_id) = if recipe.is_link() {
+    let (prev_hash, hash, chained_ms, signature, key_id) = if recipe.is_link() {
         let prev = r.fingerprint().ok_or_else(|| bad("prev_hash"))?;
         let hash = r.fingerprint().ok_or_else(|| bad("hash"))?;
-        let linked_ms = r.num().ok_or_else(|| bad("linked_ms"))?;
-        (prev_text(prev), hex::encode(hash.0), linked_ms, None, None)
+        let chained_ms = r.num().ok_or_else(|| bad("linked_ms"))?;
+        (prev_text(prev), hex::encode(hash.0), chained_ms, None, None)
     } else {
         let prev_hash = r.text().ok_or_else(|| bad("prev_hash"))?;
         let hash = r.text().ok_or_else(|| bad("hash"))?;
@@ -348,7 +348,7 @@ fn decode(
         controls,
         correlation_hash,
         unit,
-        linked_ms,
+        chained_ms,
         seq,
         prev_hash,
         recipe,

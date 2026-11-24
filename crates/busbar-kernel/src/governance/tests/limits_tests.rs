@@ -4,7 +4,7 @@
 use super::native_ledger_fixture;
 use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::persistence::facade::CoreStore;
 use native_ledger_fixture::*;
 use std::collections::BTreeMap;
@@ -18,6 +18,7 @@ async fn gov() -> GovState {
 fn limit(metric: LimitMetric, amount: u64, per: Option<LimitWindow>) -> LimitCfg {
     LimitCfg {
         selected: None,
+        of: None,
         metric,
         amount,
         per,
@@ -37,15 +38,15 @@ fn group_cfg(parent: Option<&str>, enabled: bool, limits: Vec<LimitCfg>) -> Grou
     }
 }
 
-fn model(groups: &[(&str, GroupCfg)]) -> CostModel {
+fn model(groups: &[(&str, GroupCfg)]) -> CostBasis {
     let map: BTreeMap<String, GroupCfg> = groups
         .iter()
         .map(|(n, g)| (n.to_string(), g.clone()))
         .collect();
-    CostModel::resolve_parts(None, 0, &map)
+    CostBasis::resolve_parts(None, 0, &map)
 }
 
-fn model_with_card(groups: &[(&str, GroupCfg)], fee: i64, card: &[(&str, f64, f64)]) -> CostModel {
+fn model_with_card(groups: &[(&str, GroupCfg)], fee: i64, card: &[(&str, f64, f64)]) -> CostBasis {
     let map: BTreeMap<String, GroupCfg> = groups
         .iter()
         .map(|(n, g)| (n.to_string(), g.clone()))
@@ -65,7 +66,7 @@ fn model_with_card(groups: &[(&str, GroupCfg)], fee: i64, card: &[(&str, f64, f6
             )
         })
         .collect();
-    CostModel::resolve_parts((!card.is_empty()).then_some(&card), fee, &map)
+    CostBasis::resolve_parts((!card.is_empty()).then_some(&card), fee, &map)
 }
 
 fn key(id: &str, group: Option<&str>) -> VirtualKey {
@@ -105,6 +106,7 @@ fn assert_blocked(
             scope: _,
             downgrade_to: _,
             retry_after,
+            of: _,
         } => {
             assert_eq!(g, group, "blocking group");
             assert_eq!(m, metric, "blocking metric");
@@ -206,7 +208,11 @@ async fn tokens_cap_blocks_after_ledger_crosses() {
         group_cfg(
             None,
             true,
-            vec![limit(LimitMetric::Tokens, 100, Some(LimitWindow::Minute))],
+            vec![limit(
+                LimitMetric::Unit("tokens"),
+                100,
+                Some(LimitWindow::Minute),
+            )],
         ),
     )]);
     let k = key("vk_tok", Some("g"));
@@ -737,6 +743,7 @@ async fn rate_headroom_reads_the_chain() {
 fn pooled(metric: LimitMetric, amount: u64, per: LimitWindow, pool: &str) -> LimitCfg {
     LimitCfg {
         selected: None,
+        of: None,
         metric,
         amount,
         per: Some(per),
@@ -778,6 +785,7 @@ async fn pool_scoped_budgets_account_independently() {
             scope: Some(pool),
             downgrade_to: None,
             retry_after: Some(_),
+            of: None,
         } => {
             assert_eq!(group, "team");
             assert_eq!(pool, "frontier", "the rejection names the exhausted pool");
@@ -949,7 +957,7 @@ async fn an_open_class_priced_in_config_is_charged_and_capped_end_to_end() {
         ),
     )]
     .into();
-    let cm = CostModel::resolve_parts(Some(&card), 0, &groups);
+    let cm = CostBasis::resolve_parts(Some(&card), 0, &groups);
     let g = gov().await;
     let k = key("vk_rerank", Some("g"));
     let now = 1_700_000_000;
@@ -1004,7 +1012,7 @@ async fn an_open_class_the_present_card_does_not_price_refuses_and_absent_reads_
 
     let silent: BTreeMap<String, crate::config::RateEntryCfg> =
         busbar_contract::yaml::from_str("rerank: { input_utok: 1 }\n").expect("parses");
-    let cm = CostModel::resolve_parts(Some(&silent), 0, &groups);
+    let cm = CostBasis::resolve_parts(Some(&silent), 0, &groups);
     let usage = busbar_contract::billing::Usage {
         usage_units: units.clone(),
     };
@@ -1032,7 +1040,7 @@ async fn an_open_class_the_present_card_does_not_price_refuses_and_absent_reads_
         true,
     );
 
-    let absent = CostModel::resolve_parts(None, 0, &groups);
+    let absent = CostBasis::resolve_parts(None, 0, &groups);
     assert_eq!(
         absent.price_usage_nanos("rerank", &usage),
         Some(0),
@@ -1077,6 +1085,10 @@ static TOKEN_FAMILY_PLANE: crate::plane_driver::registry::PlaneDecl =
             record_attributes: &[],
             caller_credential_refusal: None,
             metric_labels: &[],
+            member_paths: &[],
+            member_set_paths: &[],
+            words: busbar_contract::member_set::MemberSetWords::CORE,
+            want_keys: &[],
         },
         wire_format_names: |_| &[],
         provider_dialects: |_| &[],
@@ -1133,7 +1145,11 @@ async fn tokens_cap_counts_every_token_family_class_a_plane_declares() {
         group_cfg(
             None,
             true,
-            vec![limit(LimitMetric::Tokens, 100, Some(LimitWindow::Minute))],
+            vec![limit(
+                LimitMetric::Unit("tokens"),
+                100,
+                Some(LimitWindow::Minute),
+            )],
         ),
     )]);
     let k = key("vk_audio", Some("g"));
@@ -1193,16 +1209,12 @@ async fn metered(g: &GovState, key_id: &str, model: &str, n: u64, now: u64) {
             bucket: crate::governance::metering_bucket(now),
             model: model.to_string(),
             provider: String::new(),
-            tokens_input: i128::from(n),
-            tokens_output: 0,
-            tokens_cache_read: 0,
-            tokens_cache_write: 0,
             requests: 1,
             billable_requests: 1,
             key_group_at_use: String::new(),
             pricing_version: String::new(),
             priced_from_ms: era_now(),
-            usage_units: Default::default(),
+            usage_units: BTreeMap::from([("input".to_string(), i128::from(n))]),
         })
         .await
         .expect("the memory store accepts a metering delta");
@@ -1235,7 +1247,7 @@ async fn an_adjust_moves_the_key_group_and_metrics_reads_of_the_budget_book() {
             .await)
             .unwrap();
         let gauge = g
-            .bucket_model_tokens_async(&k.id, super::WINDOW_TOTAL, now)
+            .bucket_lane_tokens_async(&k.id, super::WINDOW_TOTAL, now)
             .await
             .unwrap();
         (
@@ -1431,7 +1443,7 @@ async fn a_downward_adjust_under_the_cap_admits_at_admission() {
 async fn q64_two_pools(
     id: &'static str,
     group: &'static str,
-) -> (GovState, CostModel, VirtualKey, u64) {
+) -> (GovState, CostBasis, VirtualKey, u64) {
     let g = gov().await;
     let limits = vec![
         limit(LimitMetric::Budget, 100_000, Some(LimitWindow::Day)),
@@ -1457,7 +1469,7 @@ async fn q64_two_pools(
     (g, cm, k, now)
 }
 
-async fn q64_adjust(g: &GovState, cm: &CostModel, id: &str, now: u64, pool: Option<&str>) {
+async fn q64_adjust(g: &GovState, cm: &CostBasis, id: &str, now: u64, pool: Option<&str>) {
     use busbar_contract::records::UNIT_INPUT;
     let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -200_000i64)]);
     let adjustment = super::Adjustment {
@@ -1478,7 +1490,7 @@ async fn q64_adjust(g: &GovState, cm: &CostModel, id: &str, now: u64, pool: Opti
 
 async fn q64_read(
     g: &GovState,
-    cm: &CostModel,
+    cm: &CostBasis,
     k: &VirtualKey,
     group: &str,
     now: u64,
@@ -1491,7 +1503,7 @@ async fn q64_read(
             .await)
             .unwrap()
             .spend_cents;
-        let gauge = g.bucket_model_tokens_async(&id, "day", now).await.unwrap();
+        let gauge = g.bucket_lane_tokens_async(&id, "day", now).await.unwrap();
         (
             spend,
             gauge[0].1[busbar_contract::records::UNIT_INPUT].whole_for_test(),
@@ -1559,7 +1571,7 @@ mod large_flush_cases;
 #[path = "unit_checkpoint_laneless.rs"]
 mod unit_checkpoint_laneless;
 
-fn minute_fee_model() -> CostModel {
+fn minute_fee_model() -> CostBasis {
     model_with_card(
         &[(
             "g",
@@ -1984,7 +1996,11 @@ async fn fractional_token_cap_uses_real_quantity_and_checked_accumulation() {
         group_cfg(
             None,
             true,
-            vec![limit(LimitMetric::Tokens, 1, Some(LimitWindow::Day))],
+            vec![limit(
+                LimitMetric::Unit("tokens"),
+                1,
+                Some(LimitWindow::Day),
+            )],
         ),
     )]);
     let k = key("vk_fractional", Some("fractions"));
@@ -2058,7 +2074,11 @@ async fn exact_accrual_overflow_leaves_every_chain_bucket_and_meter_unchanged() 
         group_cfg(
             None,
             true,
-            vec![limit(LimitMetric::Tokens, u64::MAX, Some(LimitWindow::Day))],
+            vec![limit(
+                LimitMetric::Unit("tokens"),
+                u64::MAX,
+                Some(LimitWindow::Day),
+            )],
         ),
     )]);
     let k = key("vk_atomic_fraction", Some("full"));
@@ -2092,6 +2112,59 @@ async fn exact_accrual_overflow_leaves_every_chain_bucket_and_meter_unchanged() 
         g.budget.read(bucket)[bucket].total_tokens(),
         busbar_contract::count::MAX
     );
+    assert!(g.pending_metering_totals().1.is_zero());
+}
+
+/// The pre-publish check is name-free: a report whose own class fits, but whose bucket's total
+/// over ALL classes would no longer fit a Count, is refused before any bucket or meter changes,
+/// whatever the classes are called.
+#[tokio::test]
+async fn all_class_total_overflow_leaves_every_chain_bucket_and_meter_unchanged() {
+    let g = gov().await;
+    let cm = model(&[(
+        "full",
+        group_cfg(
+            None,
+            true,
+            vec![limit(
+                LimitMetric::Requests,
+                u64::MAX,
+                Some(LimitWindow::Day),
+            )],
+        ),
+    )]);
+    let k = key("vk_all_class_total", Some("full"));
+    let now = 1_700_000_000;
+    let era = RawRateEra::legacy(0);
+    let bucket = "group:full@day";
+    let mut full = BudgetCell::fresh(budget_window("day", now));
+    full.accrue_raw(
+        "m",
+        era,
+        &BTreeMap::from([("widgets".into(), busbar_contract::count::MAX)]),
+    )
+    .unwrap();
+    let before = full.models[0].cur.clone();
+    g.budget.write(bucket).insert(bucket.into(), full);
+    let result = g.record_counts_served_in_era(
+        &cm,
+        &k,
+        "",
+        "m",
+        Some("p"),
+        &BTreeMap::from([("gadgets".into(), Count::ONE)]),
+        now,
+        era,
+    );
+    assert_eq!(result, Err(CountError::Overflow));
+    assert!(!g.budget.read(&k.id).contains_key(k.id.as_str()));
+    let cells = g.budget.read(bucket);
+    assert_eq!(cells[bucket].models.len(), 1);
+    assert_eq!(
+        cells[bucket].models[0].cur, before,
+        "a refused report changes no count"
+    );
+    drop(cells);
     assert!(g.pending_metering_totals().1.is_zero());
 }
 
@@ -2149,6 +2222,10 @@ static CLASS_PARENT_PLANE: crate::plane_driver::registry::PlaneDecl =
             record_attributes: &[],
             caller_credential_refusal: None,
             metric_labels: crate::test_hooks::metric_words::FALLBACK,
+            member_paths: &[],
+            member_set_paths: &[],
+            words: busbar_contract::member_set::MemberSetWords::CORE,
+            want_keys: &[],
         },
         wire_format_names: |_| &[],
         provider_dialects: |_| &[],
@@ -2209,10 +2286,14 @@ fn class_parent_totals_keep_raw_ledger_and_pricing_disjoint() {
     assert_eq!(cell.total_tier("batch"), whole_count(7));
     assert_eq!(cell.total_tokens(), whole_count(7));
     assert_eq!(cell.models[0].cur, counts);
-    assert_eq!(
-        MeterCounts::request(&counts).tokens_input,
-        Count::ZERO,
-        "stored columns stay raw"
+    let mut meter = MeterCounts::request();
+    meter
+        .try_merge_units(counts.iter().map(|(class, n)| (class, *n)))
+        .unwrap();
+    assert_eq!(meter.usage_units, counts, "stored classes stay raw");
+    assert!(
+        !meter.usage_units.contains_key("input"),
+        "the projected parent is never stored"
     );
     let series: BTreeMap<_, _> = token_series("subject", &counts).into_iter().collect();
     assert_eq!(series["input"], whole_count(7));
@@ -2234,4 +2315,47 @@ fn class_parent_totals_keep_raw_ledger_and_pricing_disjoint() {
         ("part_b".into(), Count::ONE),
     ]);
     assert!(class_total("subject", &overflow, "input").is_err());
+}
+
+/// A metering entry has no fixed count member: `request` is one request and no count, and every
+/// class it is given lands in `usage_units` under its own name. The destructure lists every member
+/// with no rest pattern, so a count member added back fails to compile here.
+#[test]
+fn meter_counts_carry_every_class_by_name() {
+    let MeterCounts {
+        pricing,
+        requests,
+        usage_units,
+    } = MeterCounts::request();
+    assert!(pricing.is_none());
+    assert_eq!(requests, 1);
+    assert!(usage_units.is_empty(), "a request alone carries no count");
+    let units: BTreeMap<String, Count> = [("widgets", 1), ("gadgets", 2), ("widget_points", 3)]
+        .into_iter()
+        .map(|(class, n)| (class.into(), whole_count(n)))
+        .collect();
+    let mut counts = MeterCounts::request();
+    counts
+        .try_merge_units(units.iter().map(|(class, n)| (class, *n)))
+        .unwrap();
+    assert_eq!(counts.usage_units, units, "each class under its own name");
+    assert_eq!(counts.requests, 1);
+}
+
+/// A made-up class no plane declared lands in `usage_units` like any other: nothing is filed apart,
+/// and a second accrual adds to it exactly.
+#[test]
+fn meter_made_up_class_lands_in_usage_units() {
+    let units = whole_counts(&BTreeMap::from([("widgets".into(), 7)]));
+    let mut counts = MeterCounts::request();
+    assert!(counts.usage_units.is_empty());
+    counts
+        .try_merge_units(units.iter().map(|(class, n)| (class, *n)))
+        .unwrap();
+    assert_eq!(counts.usage_units, units);
+    counts
+        .try_merge_units(units.iter().map(|(class, n)| (class, *n)))
+        .unwrap();
+    assert_eq!(counts.usage_units["widgets"], whole_count(14));
+    assert_eq!(counts.requests, 1);
 }

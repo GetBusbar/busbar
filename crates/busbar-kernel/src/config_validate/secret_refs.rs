@@ -80,10 +80,10 @@ fn checked_reference_result(what: &str, checked: Result<(), Vec<String>>) -> Res
 fn reference_module_row(
     what: &str,
     module: &str,
-    linked: bool,
+    admitted: bool,
     row: Option<busbar_contract::plugin_rows::Row>,
 ) -> Result<(), String> {
-    if linked {
+    if admitted {
         return Ok(());
     }
     match row {
@@ -108,7 +108,7 @@ pub(crate) fn registry_refusal_with(
 ) -> Result<(), String> {
     let grammar = cfg.grammar().map_err(|error| error.0)?;
     for (name, config) in &cfg.secrets {
-        if !axis.is_some_and(|a| a.linked(name) || a.linked(&config.module)) {
+        if !axis.is_some_and(|a| a.answers(name) || a.answers(&config.module)) {
             secret_module(registry, &config.module)?;
         }
     }
@@ -133,13 +133,13 @@ pub(crate) fn registry_refusal_with(
                 checked_reference_result(&what, axis.check(identity, &source.settings))?;
             }
         }
-        let linked = axis.is_some_and(|a| a.linked(module) || a.linked(identity));
-        let row = if linked {
+        let admitted = axis.is_some_and(|a| a.answers(module) || a.answers(identity));
+        let row = if admitted {
             None
         } else {
             registry.resolve(identity)
         };
-        reference_module_row(&what, module, linked, row)?;
+        reference_module_row(&what, module, admitted, row)?;
     }
     Ok(())
 }
@@ -268,7 +268,6 @@ fn walk_secret_refs_with_boot_token<'a>(
 
         plane_defs,
 
-        plane_pools: _,
         min3: _,
     } = cfg;
 

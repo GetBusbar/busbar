@@ -8,7 +8,7 @@ use axum::{
 };
 use busbar_contract::json::{json, Value};
 
-use crate::governance::{pool_allowed, GovCtx};
+use crate::governance::{set_allowed, GovCtx};
 use busbar_kernel::store::now;
 
 use crate::plane_driver::port_egress::LaneHealth;
@@ -25,18 +25,21 @@ pub async fn stats(
     // `auth.chain: []`) sees the whole topology.
     let restricted = gov.key.is_some();
 
-    let visible_pool = |name: &str| -> bool {
+    let visible_set = |name: &str| -> bool {
         match gov.key.as_ref() {
-            Some(key) => pool_allowed(key, name),
+            Some(key) => set_allowed(key, name),
             None => true,
         }
     };
 
+    // The body's keys are the serving plane's declared words, not core's.
+    let sets_key =
+        crate::plane_driver::registry::words_of(crate::plane_driver::dispatch::fallback_key()).sets;
     let view = app.engine_tables_view();
-    let pools: std::collections::BTreeMap<&str, Vec<&str>> = view
+    let sets: std::collections::BTreeMap<&str, Vec<&str>> = view
         .member_sets()
         .into_iter()
-        .filter(|(n, _)| visible_pool(n))
+        .filter(|(n, _)| visible_set(n))
         .map(|(n, members)| {
             (
                 n,
@@ -48,18 +51,18 @@ pub async fn stats(
         })
         .collect();
 
-    // A key granted every pool reaches a lane that sits in no pool as well.
-    let reaches_every_pool = gov
+    // A key granted every member set reaches a lane that sits in no set as well.
+    let reaches_every_set = gov
         .key
         .as_ref()
         .is_some_and(|key| crate::plane_grants::grant::Grants::of(key).reaches_every("pool"));
     let lane_visible = |i: usize| -> bool {
-        if !restricted || reaches_every_pool {
+        if !restricted || reaches_every_set {
             return true;
         }
         view.member_sets()
             .iter()
-            .filter(|(n, _)| visible_pool(n))
+            .filter(|(n, _)| visible_set(n))
             .any(|(_, members)| members.contains(&i))
     };
 
@@ -99,7 +102,7 @@ pub async fn stats(
             axum::http::header::CONTENT_TYPE,
             busbar_contract::protocol::APPLICATION_JSON,
         )],
-        json!({ "pools": pools, "lanes": lanes }).to_string(),
+        json!({ (sets_key): sets, "lanes": lanes }).to_string(),
     )
         .into_response()
 }
@@ -116,13 +119,16 @@ pub(crate) fn lane_body(snap: busbar_kernel::store::LaneSnapshot, t: u64) -> Val
             },
         ),
     };
+    let member_key =
+        crate::plane_driver::registry::words_of(crate::plane_driver::dispatch::fallback_key())
+            .member;
     let breaker_state = match snap.breaker_state {
         busbar_kernel::store::BreakerState::Closed => "closed",
         busbar_kernel::store::BreakerState::Open { .. } => "open",
         busbar_kernel::store::BreakerState::HalfOpen => "half_open",
     };
     json!({
-        "model": snap.member,
+        (member_key): snap.member,
         "provider": snap.route,
         // An unbounded lane reports the semaphore's max permit count, a bounded lane its configured cap.
         "max_concurrent": snap.max_concurrent,
@@ -153,7 +159,7 @@ pub(crate) fn lane_body(snap: busbar_kernel::store::LaneSnapshot, t: u64) -> Val
     })
 }
 
-/// The grant kind of core's own member set table (`allowed_pools`, `governance::pool_allowed`): the kind
+/// The grant kind of core's own member set table (`allowed_pools`, `governance::set_allowed`): the kind
 /// a catalog judges with where no seat declares a walk kind.
 pub const CORE_TABLE_KIND: &str = "pool";
 
@@ -178,7 +184,7 @@ pub fn catalog_names(
         .collect();
     }
     let view = app.engine_tables_view();
-    let pools = view.member_sets();
+    let sets = view.member_sets();
 
     // A name is listed exactly when admission would approve the key's call of it (Approve, ONE
     // PATH step 3: `plane_grants::grant::approves`, deny by default, `["*"]` = every item), so
@@ -191,23 +197,23 @@ pub fn catalog_names(
         }
     };
 
-    let mut names: Vec<&str> = pools
+    let mut names: Vec<&str> = sets
         .iter()
         .map(|(n, _)| *n)
         .filter(|n| visible(n))
         .collect();
     names.sort();
 
-    // A model is listed only when the grant reaches it by its own name: a member set grant does not
+    // A member is listed only when the grant reaches it by its own name: a member set grant does not
     // make the members it routes callable by name.
-    let mut models: Vec<&str> = view
+    let mut members: Vec<&str> = view
         .member_indices()
         .into_iter()
         .map(|(m, _)| m)
         .filter(|m| visible(m))
         .collect();
-    models.sort();
-    names.extend(models);
+    members.sort();
+    names.extend(members);
     names.dedup();
 
     for name in

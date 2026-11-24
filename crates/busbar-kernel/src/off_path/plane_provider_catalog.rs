@@ -12,8 +12,12 @@ use busbar_contract::json::{self, SchemaCheck};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::config::providers::CORE_PROVIDER_KEYS;
-use crate::config::{DeployCfg, ModelCfg, PoolCfg, PoolMember, ResolvedProviders};
+use crate::config::member_sets::{
+    read_members, read_sets, MemberCfg, MemberRef, MemberSetCfg, MemberSetDecl, SchemaKeys,
+    UPSTREAM_NAME_ROLE,
+};
+use crate::config::providers::{CORE_PROVIDER_KEYS, LIBRARY_CORE_KEYS};
+use crate::config::{DeployCfg, ResolvedProviders};
 use crate::plane_driver::provider_catalog::{
     CatalogMemberSet, CatalogPlan, ProviderAuthSelection, ProviderCatalogs, ProviderPlane,
     ResolvedMember, RouteKind,
@@ -72,14 +76,14 @@ fn name_ok(name: &str) -> bool {
 /// The wire format a member speaks: its entry's `protocol`, one fact in one place (DESIGN-REFINE PROVIDERS
 /// question 1). A member naming `provider:` states none; one that restates a different word is refused
 /// ([`restated_protocol`]), so the entry's binding is never presented a second way.
-fn wire_format<'a>(member_cfg: &'a ModelCfg, providers: &'a ResolvedProviders) -> Option<&'a str> {
+fn wire_format<'a>(member_cfg: &'a MemberCfg, providers: &'a ResolvedProviders) -> Option<&'a str> {
     providers.get(&member_cfg.provider).map(|p| p.dialect())
 }
 
 /// The refusal of a member at `at` that restates a protocol other than its entry's. An equal word is the
 /// entry's own and is left to the plane's migration to drop; a different one would rebind the entry's
 /// credential to another wire format. Names the member, the entry, both words and the fix, never a value.
-fn restated_protocol(at: &str, member_cfg: &ModelCfg, entry: &str) -> Option<String> {
+fn restated_protocol(at: &str, member_cfg: &MemberCfg, entry: &str) -> Option<String> {
     let word = member_cfg.protocol.as_deref()?;
     (word != entry).then(|| {
         format!(
@@ -167,17 +171,19 @@ fn omit_optional_nulls(value: &mut Value, schema: &Value) {
     }
 }
 
-/// One plane's own provider-backed members and groups (ROOT-TERM-CUT G4): the entries at its
-/// declared member paths, each read with core's member grammar ([`ModelCfg`]), the groups at its
-/// declared group paths, each read with core's group grammar ([`PoolCfg`]), and its block's
-/// all-group `upstream_credentials` default. They are served by that plane alone.
+/// One plane's own provider-backed members and member sets (ROOT-TERM-CUT G4): the entries at its
+/// declared member paths and the member sets at its declared set paths, each read by the one reader
+/// ([`read_members`], [`read_sets`]), and its block's
+/// all-set `upstream_credentials` default. They are served by that plane alone.
 #[derive(Default)]
 struct Own {
-    entries: BTreeMap<String, ModelCfg>,
+    entries: BTreeMap<String, MemberCfg>,
     /// Where each member is written, as its config key path (`<section key>.<path>.<name>`).
     written_at: BTreeMap<String, String>,
-    groups: BTreeMap<String, PoolCfg>,
+    groups: BTreeMap<String, MemberSetCfg>,
     credentials: Option<busbar_contract::config::UpstreamCreds>,
+    /// The plane's words for its member sets and members, what each refusal of them names.
+    words: busbar_contract::member_set::MemberSetWords,
 }
 
 /// The config key path of a member written at `pointer` (RFC 6901) in the block under `key`.
@@ -205,20 +211,72 @@ fn section_key<'a>(deploy: &'a DeployCfg, plane: &'a ProviderPlane) -> &'a str {
 /// group's `weights` give a member written without its own weight its weight, and its `tier` and
 /// `attempt_timeout_ms` reach every member that states none. A group's `hooks` that the block's
 /// section `hooks` already attach are dropped from it, so each fires once (first at the section).
-fn fold_group(group: &mut PoolCfg, section_hooks: &[String]) {
+fn fold_group(group: &mut MemberSetCfg, section_hooks: &[String]) {
     group.gates = crate::config::entity_only_hook_refs(section_hooks, &group.gates);
-    for member in &mut group.members {
-        if let Some(&weight) = group.weights.get(&member.model) {
-            if member.weight == crate::config::default_weight() {
-                member.weight = weight;
-            }
-        }
-        if member.tier.is_none() {
-            member.tier.clone_from(&group.tier);
-        }
-        if member.attempt_timeout_ms.is_none() {
-            member.attempt_timeout_ms = group.attempt_timeout_ms;
-        }
+    group.fold_members();
+}
+
+/// Where `plane`'s member sets sit: its declared set paths, else the walker's transitional
+/// fallback path (`crate::plane_driver::request_admission::group_entries`).
+fn set_paths_of(plane: &ProviderPlane) -> Vec<String> {
+    if plane.group_paths.is_empty() {
+        vec![format!(
+            "/{}/*",
+            busbar_contract::section::RESERVED_POOLS_KEY
+        )]
+    } else {
+        plane.group_paths.clone()
+    }
+}
+
+/// The member keys `plane`'s own settings schema states on a member of one of its member sets:
+/// what the one reader keeps for the plane ([`MemberRef::attrs`]) instead of refusing.
+fn set_member_keys(plane: &ProviderPlane) -> SchemaKeys {
+    use busbar_contract::member_set::SET_MEMBERS_KEY;
+    let pointers: Vec<String> = set_paths_of(plane)
+        .iter()
+        .map(|set| format!("{set}/{SET_MEMBERS_KEY}/*"))
+        .collect();
+    SchemaKeys::of(
+        plane.settings_schema.as_deref(),
+        pointers.iter().map(String::as_str),
+    )
+}
+
+/// The keys `plane`'s own settings schema states on one of its members (at its member paths): what
+/// the one reader keeps for the plane ([`MemberCfg::params`]) instead of refusing, and which of
+/// them names a member's far-end name ([`UPSTREAM_NAME_ROLE`]).
+fn member_keys(plane: &ProviderPlane) -> SchemaKeys {
+    SchemaKeys::of(
+        plane.settings_schema.as_deref(),
+        plane.member_paths.iter().map(String::as_str),
+    )
+}
+
+/// One opaque member param as the plane reads it: a flag or a number in its decimal text, a word
+/// as written. A list or a mapping is no param.
+fn param_text(value: &busbar_contract::yaml::Value) -> Option<String> {
+    use busbar_contract::yaml::ValueExt as _;
+    if let Some(flag) = value.as_bool() {
+        return Some(flag.to_string());
+    }
+    if let Some(number) = value.as_u64() {
+        return Some(number.to_string());
+    }
+    if let Some(number) = value.as_i64() {
+        return Some(number.to_string());
+    }
+    if let Some(word) = value.as_str() {
+        return Some(word.to_owned());
+    }
+    value.as_f64().map(|number| number.to_string())
+}
+
+/// Set the param `key` to `value`: a later statement of one key replaces the earlier one in place.
+fn set_param(params: &mut Vec<(Box<str>, Box<str>)>, key: &str, value: String) {
+    match params.iter_mut().find(|(held, _)| &**held == key) {
+        Some(slot) => slot.1 = value.into(),
+        None => params.push((key.into(), value.into())),
     }
 }
 
@@ -226,17 +284,20 @@ fn fold_group(group: &mut PoolCfg, section_hooks: &[String]) {
 /// declares no member path keeps no member of its own. Every refusal names where it is written,
 /// under the block's section key.
 fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<String>> {
-    use crate::plane_driver::request_admission::{group_entries, member_entries};
+    use crate::plane_driver::request_admission::member_entries;
     use busbar_contract::section::{
         reserved_name_refusal, REGISTRATION_HOOKS_KEY, RESERVED_SECTION_KEYS,
         UPSTREAM_CREDENTIALS_KEY, USAGE_OBSERVATIONS_KEY,
     };
     use busbar_contract::yaml::{Value as Yaml, ValueExt as _};
-    let mut own = Own::default();
+    let mut own = Own {
+        words: plane.words,
+        ..Own::default()
+    };
     if plane.member_paths.is_empty() {
         return Ok(own);
     }
-    // Core's words (`hooks`, `upstream_credentials`, `pools`) are off the plane's bag: core's view.
+    // Core's words (`hooks`, `upstream_credentials`, the set key) are off the plane's bag: core's view.
     let Some(block) = deploy.core_section(plane.instance.as_str()) else {
         return Ok(own);
     };
@@ -244,12 +305,12 @@ fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<Str
     let key = section_key(deploy, plane);
     let member_paths: Vec<&str> = plane.member_paths.iter().map(String::as_str).collect();
     let group_paths: Vec<&str> = plane.group_paths.iter().map(String::as_str).collect();
-    // Core's words at the block's top level name no group (1.5.5 refused a member set so named).
+    // Core's words at the block's top level name no member set (1.5.5 refused a member set so named).
     let reserved: Vec<String> = RESERVED_SECTION_KEYS
         .iter()
         .filter(|word| **word != USAGE_OBSERVATIONS_KEY)
         .filter(|word| block.get(**word).is_some_and(Yaml::is_mapping))
-        .map(|word| reserved_name_refusal(key, "pool", word))
+        .map(|word| reserved_name_refusal(key, plane.words.set, word))
         .collect();
     if !reserved.is_empty() {
         return Err(reserved);
@@ -260,27 +321,39 @@ fn own_members(deploy: &DeployCfg, plane: &ProviderPlane) -> Result<Own, Vec<Str
         .get(REGISTRATION_HOOKS_KEY)
         .and_then(|listed| busbar_contract::yaml::from_value(listed.clone()).ok())
         .unwrap_or_default();
-    for (name, at, entry) in
+    // The plane's members and member sets, read by the one reader from where the plane says they
+    // sit, in its words; a member key the plane's own schema states is kept for it.
+    let want_keys: Vec<&str> = plane.want_keys.iter().map(String::as_str).collect();
+    let decl = MemberSetDecl {
+        instance: plane.instance.as_str(),
+        root_term: key,
+        member_paths: &member_paths,
+        set_paths: &group_paths,
+        scope_kinds: &[],
+        words: plane.words,
+        want_keys: &want_keys,
+    };
+    for (name, at, _) in
         member_entries(block, &member_paths).map_err(|why| vec![format!("{key}: {why}")])?
     {
-        match busbar_contract::yaml::from_value::<ModelCfg>(entry.clone()) {
-            Ok(member_cfg) => {
-                own.written_at.insert(name.clone(), key_path(key, &at));
-                own.entries.insert(name, member_cfg);
-            }
-            Err(why) => errors.push(format!("{key}{at}: {why}")),
-        }
+        own.written_at.insert(name, key_path(key, &at));
     }
-    for (name, at, entry) in group_entries(block, &group_paths, &member_paths)
-        .map_err(|why| vec![format!("{key}: {why}")])?
-    {
-        match busbar_contract::yaml::from_value::<PoolCfg>(entry.clone()) {
-            Ok(mut group) => {
+    let members = member_keys(plane);
+    let owns_member = |member_key: &str| members.owns(member_key);
+    match read_members(block, &decl, &owns_member) {
+        Ok(entries) => own.entries = entries,
+        Err(mut refused) => errors.append(&mut refused),
+    }
+    let set_members = set_member_keys(plane);
+    let owns = |member_key: &str| set_members.owns(member_key);
+    match read_sets(block, &decl, &owns) {
+        Ok(groups) => {
+            for (name, mut group) in groups {
                 fold_group(&mut group, &section_hooks);
                 own.groups.insert(name, group);
             }
-            Err(why) => errors.push(format!("{key}{at}: {why}")),
         }
+        Err(mut refused) => errors.append(&mut refused),
     }
     if let Some(value) = block
         .get(UPSTREAM_CREDENTIALS_KEY)
@@ -324,7 +397,7 @@ pub fn reached_providers<'d>(deploy: &'d DeployCfg, planes: &[ProviderPlane]) ->
         .flatten()
         .filter_map(|(_, _, entry)| {
             entry
-                .get(busbar_contract::section::MODEL_PROVIDER_KEY)
+                .get(busbar_contract::member_set::MEMBER_PROVIDER_KEY)
                 .and_then(Yaml::as_str)
         })
         .collect();
@@ -404,6 +477,8 @@ pub(crate) fn resolve_advised(
         };
         let instance = plane.instance.as_str();
         let key = section_key(deploy, plane);
+        let words = plane.words;
+        let (set_word, sets_word, member_word) = (words.set, words.sets, words.member);
         for (name, member_cfg) in &own.entries {
             let at = own
                 .written_at
@@ -427,7 +502,7 @@ pub(crate) fn resolve_advised(
                 names.sort();
                 errors.push(
                     crate::diagnostics::coded::config_provider_reference_unknown(format!(
-                        "model '{name}' references unknown provider '{}' ({at}.provider); valid \
+                        "{member_word} '{name}' references unknown provider '{}' ({at}.provider); valid \
                          providers: {}. Define it in the top-level `providers:` map, or fix the \
                          reference.",
                         member_cfg.provider,
@@ -453,20 +528,13 @@ pub(crate) fn resolve_advised(
                     spoken.join(", ")
                 ));
             }
-            if member_cfg
-                .upstream_model
-                .as_ref()
-                .is_some_and(|m| !name_ok(m))
-            {
-                errors.push(format!("{at}.upstream_model: invalid model name"));
-            }
             if let Some(ms) = member_cfg
                 .attempt_timeout_ms
                 .filter(|ms| *ms > crate::config_validate::MAX_DURATION_MS)
             {
                 errors.push(
-                    crate::diagnostics::coded::config_pool_members_invalid(format!(
-                        "model '{name}' has attempt_timeout_ms: {ms}, above the maximum of {} ms \
+                    crate::diagnostics::coded::member_set_members_invalid(format!(
+                        "{member_word} '{name}' has attempt_timeout_ms: {ms}, above the maximum of {} ms \
                          (30 years, the async runtime's own 'never' horizon); a larger duration \
                          overflows the clock arithmetic it feeds — omit it to disable the cap",
                         crate::config_validate::MAX_DURATION_MS
@@ -488,7 +556,7 @@ pub(crate) fn resolve_advised(
             if providers.contains_key(name) {
                 errors.push(
                     crate::diagnostics::coded::config_name_conflict(format!(
-                        "pool name '{name}' conflicts with provider name '{name}'; pools and \
+                        "{set_word} name '{name}' conflicts with provider name '{name}'; {sets_word} and \
                          providers must have distinct names"
                     ))
                     .into(),
@@ -500,18 +568,19 @@ pub(crate) fn resolve_advised(
                 let member_name = member.name();
                 match own.entries.get(member_name) {
                     None => errors.push(
-                        crate::diagnostics::coded::config_pool_members_invalid(format!(
-                            "pool '{name}' references unknown model '{member_name}' ({key}.{name})"
+                        crate::diagnostics::coded::member_set_members_invalid(format!(
+                            "{set_word} '{name}' references unknown {member_word} '{member_name}' ({key}.{name})"
                         ))
                         .into(),
                     ),
                     Some(member_cfg) => match wire_format(member_cfg, providers) {
                         None => errors.push(
-                            crate::diagnostics::coded::config_pool_members_invalid(format!(
-                                "pool '{name}' member '{member_name}' references model \
+                            crate::diagnostics::coded::member_set_members_invalid(format!(
+                                "{set_word} '{name}' member '{member_name}' references {member_word} \
                                  '{member_name}', which is defined but whose provider is \
-                                 unresolvable; fix that model's provider reference (the model's \
-                                 'references unknown provider' error is reported separately)"
+                                 unresolvable; fix that {member_word}'s provider reference (the \
+                                 {member_word}'s 'references unknown provider' error is reported \
+                                 separately)"
                             ))
                             .into(),
                         ),
@@ -537,7 +606,7 @@ pub(crate) fn resolve_advised(
     let sugars = deploy.grammar.get().map_or(&empty_sugars, |g| &g.sugars);
     let mut projections = BTreeMap::<(String, String), Arc<str>>::new();
     for (name, provider) in providers {
-        // An entry belongs to the admitted plane declaring its protocol (D_DIALECT), and that plane's provider
+        // An entry belongs to the admitted plane declaring its protocol (D_PROVIDER_PROTOCOL), and that plane's provider
         // schema judges every plane-owned key of it, referenced or not (DESIGN-REFINE PROVIDERS). Until a word is
         // unique across admitted planes (refused at admission), each plane declaring it is a judge.
         let protocol = provider.dialect();
@@ -586,11 +655,13 @@ pub(crate) fn resolve_advised(
                     "providers.{name} speaks protocol `{protocol}`, which no admitted plane declares; it is \
                      inert until a plane speaking it is installed"
                 );
-                advisories.raise(move || tracing::warn!("{line}"));
+                advisories.warn_line(line);
             }
             continue;
         }
-        let unknown = |key: &str| !CORE_PROVIDER_KEYS.contains(&key);
+        // Core's keys of a library entry (`allow_private`, `insecure_transport`, ...) are never a plane's.
+        let unknown =
+            |key: &str| !CORE_PROVIDER_KEYS.contains(&key) && !LIBRARY_CORE_KEYS.contains(&key);
         for key in provider.table.keys().filter(|k| unknown(k)) {
             if !owners.iter().any(|s| s.owns(key)) {
                 errors.push(format!(
@@ -655,7 +726,12 @@ pub(crate) fn resolve_advised(
                     .members
                     .iter()
                     .filter_map(|member| wire_format(own.entries.get(member.name())?, providers));
-                crate::config_validate::advise_heterogeneous(name, protocols, advisories);
+                crate::config_validate::advise_heterogeneous(
+                    own.words.set,
+                    name,
+                    protocols,
+                    advisories,
+                );
             }
         }
         return Err(errors);
@@ -680,14 +756,18 @@ pub(crate) fn resolve_advised(
         let mut plan = CatalogPlan {
             instance: plane.instance.clone(),
             image: plane.image.clone(),
+            words: plane.words,
             member_sets: BTreeMap::new(),
             selectors: BTreeMap::new(),
             targets: BTreeMap::new(),
         };
         let own = owned.get(plane.instance.as_str());
+        let member_schema = member_keys(plane);
         let members = Members {
             entries: &|name| own.and_then(|own| own.entries.get(name)),
             credentials: own.and_then(|own| own.credentials),
+            capacity_key: plane.want_keys.first().map(String::as_str),
+            wire_key: member_schema.with_role(UPSTREAM_NAME_ROLE),
         };
         for (name, group) in own.into_iter().flat_map(|own| own.groups.iter()) {
             add_member_set(
@@ -700,22 +780,17 @@ pub(crate) fn resolve_advised(
             )?;
         }
         for (name, member_cfg) in own.into_iter().flat_map(|own| own.entries.iter()) {
-            let member = PoolMember {
-                model: name.clone(),
-                weight: 1,
-                context_max: None,
-                tier: None,
+            let member = MemberRef {
                 attempt_timeout_ms: member_cfg.attempt_timeout_ms,
-                reasoning: member_cfg.reasoning,
-                tags: Vec::new(),
+                ..MemberRef::named(name.clone())
             };
             add_member_set(
                 &mut plan,
                 name,
                 RouteKind::DirectMember(name.clone()),
-                PoolCfg {
+                MemberSetCfg {
                     members: vec![member],
-                    ..PoolCfg::default()
+                    ..MemberSetCfg::default()
                 },
                 &members,
                 &inputs,
@@ -729,8 +804,13 @@ pub(crate) fn resolve_advised(
 /// Where a member set's members are read from: one plane's own members (ROOT-TERM-CUT G4), with its
 /// block's all-group `upstream_credentials` default.
 struct Members<'a> {
-    entries: &'a dyn Fn(&str) -> Option<&'a ModelCfg>,
+    entries: &'a dyn Fn(&str) -> Option<&'a MemberCfg>,
     credentials: Option<busbar_contract::config::UpstreamCreds>,
+    /// The plane's first declared want key: the capacity its targets carry as their window.
+    capacity_key: Option<&'a str>,
+    /// The member key the plane's own schema marks as a member's far-end name
+    /// ([`UPSTREAM_NAME_ROLE`]); a member that writes none is sent under its own name.
+    wire_key: Option<&'a str>,
 }
 
 /// What every member set of one resolve reads beside its members.
@@ -744,7 +824,7 @@ fn add_member_set(
     plan: &mut CatalogPlan,
     name: &str,
     kind: RouteKind,
-    group: PoolCfg,
+    group: MemberSetCfg,
     members: &Members<'_>,
     inputs: &Inputs<'_>,
 ) -> Result<(), Vec<String>> {
@@ -753,9 +833,11 @@ fn add_member_set(
         providers,
         projections,
     } = *inputs;
+    // The routing domain is the plane's own word for what is walked: one of its member sets, or
+    // one member walked alone.
     let domain = match kind {
-        RouteKind::NamedMemberSet(_) => "pool",
-        RouteKind::DirectMember(_) => "model",
+        RouteKind::NamedMemberSet(_) => plan.words.set,
+        RouteKind::DirectMember(_) => plan.words.member,
     };
     let key = walk_key(&plan.instance, domain, name);
     for member in &group.members {
@@ -776,17 +858,24 @@ fn add_member_set(
         if let Some(path) = &provider.path {
             params.push(("path".into(), path.clone().into()));
         }
-        if let Some(cap) = member_cfg.default_max_tokens {
-            params.push(("default_max_tokens".into(), cap.to_string().into()));
+        // The plane's own keys of the registration reach it as params, except the far-end name (the
+        // target's wire name); a set member's own plane keys win over its registration's, and each
+        // capacity it carries reaches the plane under its want key.
+        for (param, value) in &member_cfg.params {
+            if Some(param.as_str()) == members.wire_key {
+                continue;
+            }
+            if let Some(text) = param_text(value) {
+                set_param(&mut params, param, text);
+            }
         }
-        if let Some(value) = member.reasoning.or(member_cfg.reasoning) {
-            params.push(("reasoning".into(), value.to_string().into()));
+        for (param, value) in &member.attrs {
+            if let Some(text) = param_text(value) {
+                set_param(&mut params, param, text);
+            }
         }
-        if let Some(value) = member_cfg.prompt_caching {
-            params.push(("prompt_caching".into(), value.to_string().into()));
-        }
-        if let Some(cap) = member.context_max {
-            params.push(("context_max".into(), cap.to_string().into()));
+        for (want, capacity) in &member.capacity {
+            set_param(&mut params, want, capacity.to_string());
         }
         let projection = projections
             .get(&(plan.instance.clone(), member_cfg.provider.clone()))
@@ -794,15 +883,16 @@ fn add_member_set(
         plan.targets.insert(
             (key.clone(), qualify(&plan.instance, member.name())),
             ResolvedMember {
-                member: member.model.clone(),
+                member: member.name.clone(),
                 provider: member_cfg.provider.clone(),
                 auth_selection,
                 // The entry's word: a member restating another was refused in `resolve`.
                 dialect: provider.dialect().to_owned(),
-                wire_name: member_cfg
-                    .upstream_model
-                    .clone()
-                    .unwrap_or_else(|| member.model.clone()),
+                wire_name: members
+                    .wire_key
+                    .and_then(|wire| member_cfg.params.get(wire))
+                    .and_then(busbar_contract::yaml::ValueExt::as_str)
+                    .map_or_else(|| member.name.clone(), str::to_owned),
                 projection: Arc::clone(projection),
                 base_path: provider.path_base.clone().unwrap_or_default(),
                 params,
@@ -816,7 +906,10 @@ fn add_member_set(
                     .attempt_timeout_ms
                     .or(group.attempt_timeout_ms)
                     .or(member_cfg.attempt_timeout_ms),
-                context_max: member.context_max,
+                context_max: members
+                    .capacity_key
+                    .and_then(|want| member.capacity.get(want))
+                    .and_then(|capacity| usize::try_from(*capacity).ok()),
                 resource: member_cfg.resource.clone(),
                 health: if provider.api_key.is_none() {
                     None

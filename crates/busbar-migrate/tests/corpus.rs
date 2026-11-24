@@ -7,7 +7,7 @@
 //! - its files, copied as they are into a fresh config directory: `config.yaml`, the providers
 //!   catalog, the 1.5.5 overlay where the case has one;
 //! - `facts.yaml`, the facts the boot knows that the files do not say (all keys optional):
-//!   `open_units`, `catalog_keys` (default: core's catalog grammar and the LLM plane's declared
+//!   `open_units`, `catalog_keys` (default: core's catalog grammar and the models plane's declared
 //!   keys), `env` (the environment, the only variables the case sees), `ephemeral_stores`,
 //!   `operator_modules` (the
 //!   `identity-providers` modules bound as the operator credential), `legacy` (`term` and
@@ -83,8 +83,8 @@ const KEPT_SUFFIX: &str = ".1.5.5";
 /// A temporary of a holder that died before its rename: no live process has this pid (above
 /// Linux's `pid_max` ceiling of 2^22).
 const DEAD_TEMP: &str = ".busbar-new.4194305";
-/// The catalog keys the LLM plane declares when a case states none, beside core's catalog grammar
-/// (`catalog_grammar_keys`): the properties of plane-llm `PROVIDER_KEYS_SCHEMA` at the pinned rev
+/// The catalog keys the models plane declares when a case states none, beside core's catalog grammar
+/// (`catalog_grammar_keys`): the properties of the models plane's `PROVIDER_KEYS_SCHEMA` at the pinned rev
 /// ada0133f45, as the boot adds them (`provider_keys`).
 const PLANE_CATALOG_KEYS: [&str; 5] = [
     "error_map",
@@ -925,6 +925,7 @@ fn facts_of(case: &Case, dir: &Path) -> Facts {
             names: operator_names,
             digest: operator_digest,
         },
+        exporter_roles: busbar_migrate::ExporterRoles::default(),
     }
 }
 
@@ -933,8 +934,11 @@ fn normal(dir: &Path, bytes: &[u8]) -> Vec<u8> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return bytes.to_vec();
     };
-    text.replace(&dir.display().to_string(), "<dir>")
-        .into_bytes()
+    let dir = dir.display().to_string();
+    // Windows joins a name onto the directory with `\`; the goldens read `<dir>/<name>`.
+    #[cfg(windows)]
+    let text = text.replace(&format!("{dir}\\"), "<dir>/");
+    text.replace(&dir, "<dir>").into_bytes()
 }
 
 /// Plan and write the case in `scratch` (its files already there); the output.

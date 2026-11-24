@@ -1164,7 +1164,7 @@ pub trait PollConns: Conns {
         None
     }
 
-    /// On a connection whose wire carries messages (a WebSocket upstream after its 101): the kind of the
+    /// On a connection whose wire carries messages (a framed-transport upstream after its 101): the kind of the
     /// message the body piece last read from `conn` belongs to: `Some(true)` text, `Some(false)` binary.
     /// It is the transport's own statement (`MSG_TEXT`, `MSG_BINARY` on the piece), kept from the read
     /// that handed the piece up to the next read of `conn`; every piece of a message in fragments answers
@@ -1183,7 +1183,7 @@ pub trait PollConns: Conns {
     }
 
     /// On a connection whose wire carries messages: the code the far end's side of `conn` ended with when
-    /// it did not end in order, exactly as the transport stated it (a WebSocket transport's `STREAM_RESET`
+    /// it did not end in order, exactly as the transport stated it (a framed transport's `STREAM_RESET`
     /// code: a close code, RFC 6455 section 7.4). Asked after a read of `conn` answered an error. `None` =
     /// the far end ended in order or has not ended, the failure carried no code (the connection dropped,
     /// a deadline), the wire has no messages, or this table does not keep it.

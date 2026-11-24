@@ -228,9 +228,23 @@ pub fn declared_groups(
     group_paths: &[&str],
     upstream_paths: &[&str],
 ) -> Result<BTreeMap<String, DeclaredGroup>, String> {
+    declared_groups_in(block, group_paths, upstream_paths, None)
+}
+
+/// [`declared_groups`] for a plane that states its own word for one member (`noun.member`): a
+/// member mapping may name its entry by that word, beside `name`.
+///
+/// # Errors
+/// As [`declared_groups`].
+pub fn declared_groups_in(
+    block: &busbar_contract::yaml::Value,
+    group_paths: &[&str],
+    upstream_paths: &[&str],
+    member_noun: Option<&str>,
+) -> Result<BTreeMap<String, DeclaredGroup>, String> {
     let mut groups = BTreeMap::new();
     for (name, at, entry) in group_entries(block, group_paths, upstream_paths)? {
-        let group = declared_group(entry).map_err(|why| format!("{at}: {why}"))?;
+        let group = declared_group(entry, member_noun).map_err(|why| format!("{at}: {why}"))?;
         groups.insert(name, group);
     }
     Ok(groups)
@@ -259,7 +273,7 @@ pub fn group_entries<'b>(
     // group may take one as its name, as a 1.5.5 member set could.
     let core_word = |name: &str| {
         RESERVED_SECTION_KEYS.contains(&name)
-            || crate::config::prepass::PLANE_CARD_KEYS.contains(&name)
+            || crate::config::prepass::PLANE_RATE_CARD_KEYS.contains(&name)
             || [PLANE_ROUTES_KEY, PLANE_INSECURE_TRANSPORT_KEY].contains(&name)
     };
     let parents = if group_paths.is_empty() {
@@ -371,7 +385,10 @@ pub fn member_entries<'b>(
 
 /// One group's members (a name, or `{name, tier}`; a 1.5.5 entry's `{model, ..}` names its entry
 /// the same way), its fallback, whether it is member-granted and its members' tiers.
-fn declared_group(entry: &busbar_contract::yaml::Value) -> Result<DeclaredGroup, String> {
+fn declared_group(
+    entry: &busbar_contract::yaml::Value,
+    member_noun: Option<&str>,
+) -> Result<DeclaredGroup, String> {
     use busbar_contract::section::{
         POOL_MEMBERS_KEY, POOL_MEMBER_GRANTED_KEY, POOL_MEMBER_MODEL_KEY, POOL_MEMBER_NAME_KEY,
         POOL_MEMBER_TIER_KEY,
@@ -391,6 +408,7 @@ fn declared_group(entry: &busbar_contract::yaml::Value) -> Result<DeclaredGroup,
         }
         let name = member
             .get(POOL_MEMBER_NAME_KEY)
+            .or_else(|| member_noun.and_then(|noun| member.get(noun)))
             .or_else(|| member.get(POOL_MEMBER_MODEL_KEY))
             .and_then(Value::as_str)
             .ok_or_else(|| {

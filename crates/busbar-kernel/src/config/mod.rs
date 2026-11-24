@@ -491,7 +491,7 @@ pub struct RootCfg {
     pub limits: LimitsResolved,
     /// The resolved `export:` block — the built-in observability exporters. Default
     /// (all-`None`) ⇒ collection inert. Read at App construction to install the recorder + build the
-    /// `/metrics` plugin route (prometheus) and to configure the request-log sinks.
+    /// `/metrics` plugin route of the metrics exporter and to configure the request-log sinks.
     pub export: ExportCfg,
     /// The `identity-providers:` NAMED-DEFINITION map, carried through resolve VERBATIM (the
     /// EFFECTIVE map: base `config.yaml` + the overlay's API-applied entries, merged pre-resolve).
@@ -510,13 +510,6 @@ pub struct RootCfg {
     /// the typed `export` projection above, for the same reason `identity_providers` is carried:
     /// the admin API serves DEFINITIONS, not the lowered per-module runtime shape.
     pub export_defs: ExportDefs,
-    /// EACH PLANE'S FAILOVER POOLS, by config section: the section's reserved `pools` sub-key,
-    /// carried through `resolve` VERBATIM — operator intent, like `plane_defs` beside it, projected
-    /// onto `state::App::plane_pools` at build. A section with no member sets has no entry.
-    pub plane_pools: std::collections::BTreeMap<
-        &'static str,
-        std::collections::BTreeMap<String, crate::config::pools::CandidatePoolCfg>,
-    >,
     /// LAW 7 — the plane config sections this config writes content into (the deletion gate's
     /// `is_present()`). A linked plane whose section is absent hydrates, starts, builds and serves
     /// nothing; see `state::App::plane_configured`.
@@ -600,7 +593,7 @@ pub fn resolve_auth(
             );
         }
         // The issued credentials' reserved provider name: a provider answering to it would earn
-        // the scopes bound under `role_bindings.oauth_as`.
+        // the scopes bound under `role_bindings.<issuer>`.
         let issued = crate::auth::native_chain::ISSUED;
         if name == issued || def.module.trim() == issued {
             errors.push(
@@ -731,7 +724,7 @@ pub fn augment_config_error(err: impl std::fmt::Display) -> String {
 }
 
 pub use busbar_kernel::config::providers::{
-    HealthCfg, HealthMode, ModelCfg, ProviderCfg, ProviderDef, ProviderDeploy, ProviderTable,
+    HealthCfg, HealthMode, ProviderCfg, ProviderDef, ProviderDeploy, ProviderTable,
     ResolvedProvider,
 };
 
@@ -746,8 +739,8 @@ pub use busbar_kernel::config::pools::{
     default_consecutive_n, default_cooldown, default_failover_timeout, default_max_cooldown,
     default_max_hops, default_min_requests, default_threshold, default_trip_mode, default_weight,
     default_window_secs, is_strategy_name, parse_strategy, AffinityCfg, AffinityMode, BreakerCfg,
-    BreakerTripConfig, BreakerTripMode, FailoverCfg, OnExhausted, OnExhaustedCfg, PoolCfg,
-    PoolMember, PoolPolicy, DEFAULT_BREAKER_BASE_COOLDOWN_SECS, DEFAULT_BREAKER_CONSECUTIVE_N,
+    BreakerTripConfig, BreakerTripMode, FailoverCfg, MemberSetPolicy, OnExhausted, OnExhaustedCfg,
+    DEFAULT_BREAKER_BASE_COOLDOWN_SECS, DEFAULT_BREAKER_CONSECUTIVE_N,
     DEFAULT_BREAKER_MAX_COOLDOWN_SECS, DEFAULT_BREAKER_MIN_REQUESTS, DEFAULT_BREAKER_THRESHOLD,
     DEFAULT_BREAKER_WINDOW_SECS, STRATEGY_CHEAPEST, STRATEGY_FASTEST, STRATEGY_LEAST_BUSY,
     STRATEGY_USAGE,
@@ -1038,7 +1031,7 @@ pub struct DeployCfg {
     /// sink, no tracer).
     ///
     /// 1.5.3 also DELETED the `observability:` block outright: its last remaining field
-    /// (`otlp_url`) is now an `export:` instance with `module: otlp`. A config still carrying
+    /// (`otlp_url`) is now an `export:` instance of the trace exporter (`settings.url`). A config still carrying
     /// `observability:` LOUD-FAILS by name.
     #[serde(default)]
     pub export: ExportDefs,
@@ -1354,16 +1347,16 @@ pub struct PluginsCfg {
     pub first_party_floors: std::collections::BTreeMap<String, String>,
     /// Declarative plugin FETCH list (`plugins.fetch:`): tarballs busbar downloads into `dir` at
     /// boot (fatal-on-miss) and on `POST /plugins/reload` (warn-on-miss) BEFORE preflight. Each entry
-    /// is a github release ref, a direct url, or an env var holding one — optionally sha256-pinned
+    /// is a release ref, a direct url, or an env var holding one — optionally sha256-pinned
     /// (integrity + download-skip cache key). NOT consulted by `--validate` (zero-network contract).
     /// Signature verification remains the trust gate; sha256 is integrity/cache only. Default empty.
     #[serde(default)]
     pub fetch: Vec<PluginFetch>,
 }
 
-/// One `plugins.fetch:` entry — an UNTAGGED enum discriminated by which key is present. `github` is a
+/// One `plugins.fetch:` entry — an UNTAGGED enum discriminated by which key is present. `release` is a
 /// `org/repo@tag` release ref (asset resolved by the loader); `url` is a direct tarball URL; `env`
-/// names an environment variable holding a URL (or `url@sha256`). `sha256` (github/url) is the
+/// names an environment variable holding a URL (or `url@sha256`). `sha256` (release/url) is the
 /// lowercase-hex integrity pin: it is BOTH the download-skip cache key (a file in `dir` already
 /// hashing to it ⇒ no network) and the verify-before-write gate. Per-variant `deny_unknown_fields`
 /// so a typo'd key can't be silently reinterpreted as a different variant.
@@ -1374,27 +1367,52 @@ pub struct PluginsCfg {
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum PluginFetch {
-    /// `- { github: "org/repo@v1.2.3", sha256?: "…" }` (downloads `https://getbusbar.com/download/repo/v1.2.3/repo.tar.gz`)
-    Github(GithubFetch),
+    /// `- { release: "org/repo@v1.2.3", sha256?: "…" }` (downloads `https://getbusbar.com/download/repo/v1.2.3/repo.tar.gz`)
+    Release(ReleaseFetch),
     /// `- { url: "https://host/plugin.tar.gz", sha256?: "…" }`
     Url(UrlFetch),
     /// `- { env: "BUSBAR_PLUGIN_URL" }` (the VAR holds a url, or `url@sha256`)
     Env(EnvFetch),
 }
 
-/// The `{ github, sha256? }` fetch shape. `deny_unknown_fields` on each variant struct is what gives
-/// the untagged enum real typo rejection: an entry with a stray key matches NO variant and errors,
-/// rather than being silently reinterpreted.
+/// The `{ release, sha256? }` fetch shape: a release ref `org/repo@tag` of a plugin pack. The key's 1.5.5
+/// spelling is still read as a documented alias (a second optional key, so 1.5.5 and 1.6 configs load
+/// unchanged); exactly one of the two must be written. `deny_unknown_fields` on each variant struct is
+/// what gives the untagged enum real typo rejection: an entry with a stray key matches NO variant and
+/// errors, rather than being silently reinterpreted.
 #[cfg_attr(
     feature = "openapi-schema",
     derive(schemars::JsonSchema, serde::Serialize)
 )]
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct GithubFetch {
-    pub github: String,
+pub struct ReleaseFetch {
+    #[serde(default)]
+    pub release: Option<String>,
+    #[serde(default)]
+    pub github: Option<String>,
     #[serde(default)]
     pub sha256: Option<String>,
+}
+
+impl ReleaseFetch {
+    /// The release ref as written, under either spelling of the key.
+    ///
+    /// # Errors
+    /// Neither spelling, or both, written.
+    pub fn spec(&self) -> Result<&str, String> {
+        match (self.release.as_deref(), self.github.as_deref()) {
+            (Some(spec), None) | (None, Some(spec)) => Ok(spec),
+            (None, None) => Err(
+                "plugins.fetch entry has no source: write `release: org/repo@tag`, `url:` or `env:`"
+                    .to_string(),
+            ),
+            (Some(_), Some(_)) => Err(
+                "plugins.fetch entry writes `release` twice (the key and its 1.5.5 spelling): keep `release`"
+                    .to_string(),
+            ),
+        }
+    }
 }
 
 /// The `{ url, sha256? }` fetch shape.
@@ -1453,7 +1471,7 @@ pub struct FetchTarget {
 }
 
 /// Where GetBusbar serves a plugin pack: `https://getbusbar.com/download/<project>/<tag>/<file>`.
-/// The project is the repo name of a `github: "org/repo@tag"` pin. `org` stays in the shorthand so
+/// The project is the repo name of a `release: "org/repo@tag"` pin. `org` stays in the shorthand so
 /// 1.5.5 configs keep parsing; it is not part of the URL (signature verification is the trust gate).
 #[must_use]
 pub fn plugin_pack_url(project: &str, tag: &str, filename: &str) -> String {
@@ -1462,23 +1480,19 @@ pub fn plugin_pack_url(project: &str, tag: &str, filename: &str) -> String {
 
 fn fetch_target_from(f: &PluginFetch) -> Result<FetchTarget, String> {
     match f {
-        PluginFetch::Github(g) => {
-            let (repo_path, tag) = g.github.split_once('@').ok_or_else(|| {
-                format!(
-                    "plugins.fetch github '{}' must be 'org/repo@tag' (missing '@tag')",
-                    g.github
-                )
+        PluginFetch::Release(g) => {
+            let spec = g.spec()?;
+            let (repo_path, tag) = spec.split_once('@').ok_or_else(|| {
+                format!("plugins.fetch release '{spec}' must be 'org/repo@tag' (missing '@tag')")
             })?;
             let (org, repo) = repo_path.split_once('/').ok_or_else(|| {
                 format!(
-                    "plugins.fetch github '{}' must be 'org/repo@tag' (missing 'org/repo')",
-                    g.github
+                    "plugins.fetch release '{spec}' must be 'org/repo@tag' (missing 'org/repo')"
                 )
             })?;
             if org.is_empty() || repo.is_empty() || tag.is_empty() {
                 return Err(format!(
-                    "plugins.fetch github '{}' must be a non-empty 'org/repo@tag'",
-                    g.github
+                    "plugins.fetch release '{spec}' must be a non-empty 'org/repo@tag'"
                 ));
             }
             let filename = format!("{repo}.tar.gz");
@@ -1635,7 +1649,7 @@ pub use busbar_kernel::config::sections::{
 };
 
 pub use busbar_kernel::config::sections::{
-    rate_entry_per_mtok, zero_cache_write_models, ConfigMgmtCfg, ExportDefCfg, ExportDefs,
+    rate_entry_per_mtok, zero_cache_write_lanes, ConfigMgmtCfg, ExportDefCfg, ExportDefs,
     RateEntryCfg,
 };
 
@@ -1812,13 +1826,14 @@ pub fn resolve_export_in(
                 (false, None)
             }
         };
+        let installed_modules = || crate::export::plugin::installed_modules(out.read.get());
         if let Some(instance) = crate::export::plugin::configured_instance(
             name,
             def,
             projection,
             axis.map(|(_, problems, _)| problems),
             scrape,
-            || crate::export::plugin::linked_modules(out.read.get()),
+            installed_modules,
             errors,
         ) {
             if scrape {
@@ -1898,6 +1913,26 @@ pub fn resolve(
     resolve_with_provider_planes(deploy, defs, planes).map(|resolved| resolved.config)
 }
 
+/// [`resolve`] for `--validate`, which runs before any log subscriber exists: the resolution and
+/// the warning lines it raised that validation prints itself (an inert library entry's among
+/// them). The advisories are still raised as log lines.
+#[cold]
+#[inline(never)]
+pub fn resolve_saying(
+    deploy: &DeployCfg,
+    defs: &HashMap<String, ProviderDef>,
+) -> (Result<RootCfg, Vec<String>>, Vec<String>) {
+    let planes = deploy
+        .grammar
+        .prepared()
+        .map_or(&[][..], |read| read.provider_planes());
+    let mut advisories = crate::config_validate::Advisories::default();
+    let resolved = resolve_advised(deploy, defs, planes, &mut advisories);
+    let said = advisories.said().to_vec();
+    advisories.log();
+    (resolved.map(|resolved| resolved.config), said)
+}
+
 /// Configuration and immutable provider projections validated against this read's admitted images.
 /// Keeping these together prevents boot/reload from substituting another generation's descriptors.
 pub struct ResolvedConfig {
@@ -1964,7 +1999,7 @@ fn resolve_advised(
         deploy
             .plane_rate_cards
             .values()
-            .flat_map(|card| card.keys()),
+            .flat_map(|rate_card| rate_card.keys()),
     ) {
         if name.chars().any(char::is_control) {
             errors
@@ -2191,7 +2226,7 @@ fn resolve_advised(
 
     let declared = deploy.declared.0.values().map(AsRef::as_ref);
     for section in declared {
-        for (path, provider_name) in section.model_provider_refs() {
+        for (path, provider_name) in section.member_provider_refs() {
             match resolved_providers.get(&provider_name) {
                 None => {
                     let mut names: Vec<&str> =
@@ -2416,7 +2451,6 @@ fn resolve_advised(
                     .iter()
                     .map(|(s, c)| (*s, c.clone_box()))
                     .collect(),
-                plane_pools: Default::default(),
                 tls: deploy.tls.clone(),
                 admin_listen: deploy.admin_listen.clone(),
                 admin_tls: deploy.admin_tls.clone(),
@@ -2424,7 +2458,6 @@ fn resolve_advised(
                 auth: resolved_auth,
                 providers: resolved_providers,
                 hooks: hooks_registry,
-
                 admin_auth: admin_auth_names,
                 groups: deploy.groups.clone(),
                 rate_card: compose_plane_rate_cards(None, &deploy.plane_rate_cards),
@@ -2479,7 +2512,7 @@ fn resolve_advised(
 fn accept_backend_section(block: Option<&busbar_contract::yaml::Value>, errors: &mut Vec<String>) {
     let section =
         busbar_contract::crypto::CONFIG_SECTION.unwrap_or(busbar_contract::crypto::BACKEND);
-    let text = match block.map(serde_json::to_string).transpose() {
+    let text = match block.map(busbar_contract::json::to_string).transpose() {
         Ok(text) => text,
         Err(error) => {
             errors.push(coded::config_section_invalid(format!("{section}: {error}")).into());
@@ -2518,7 +2551,7 @@ fn resolve_min3(deploy: &DeployCfg, errors: &mut Vec<String>) -> min3::Min3Confi
 
 /// The wire formats a provider's `protocol` may name under one read, from what the admitted planes
 /// declare and never from a list of core's own: each new-interface plane image the read admitted
-/// with a provider schema states its wire formats in its description (D_DIALECT), and a registered
+/// with a provider schema states its wire formats in its description (D_PROVIDER_PROTOCOL), and a registered
 /// old-interface plane lists its provider wire formats on its row. Old-interface rows first, in
 /// registration order; then each admitted plane's, in the order given; each wire format once. Built
 /// once per resolve and dropped with it.
@@ -2622,6 +2655,7 @@ pub mod auth;
 pub mod hooks;
 pub mod limits;
 pub mod listener_acceptance;
+pub mod member_sets;
 pub mod min3;
 pub mod plane_sections;
 pub mod pools;
@@ -2685,7 +2719,6 @@ impl std::fmt::Debug for RootCfg {
             .field("export", &self.export)
             .field("identity_providers", &self.identity_providers)
             .field("export_defs", &self.export_defs)
-            .field("plane_pools", &self.plane_pools)
             .field("plane_sections", &self.plane_sections)
             .finish()
     }

@@ -17,7 +17,7 @@ const TOTAL_CENTS: i64 = 83;
 const OPEN_UNIT: &str = "bytes";
 const OPEN_UNIT_MICROS: u64 = 2;
 
-fn raw_cost(rate: f64, fee: i64) -> CostModel {
+fn raw_cost(rate: f64, fee: i64) -> CostBasis {
     raw_cost_in(rate, fee, busbar_kernel::config::groups::LimitWindow::Day)
 }
 
@@ -25,7 +25,7 @@ fn raw_cost_in(
     rate: f64,
     fee: i64,
     window: busbar_kernel::config::groups::LimitWindow,
-) -> CostModel {
+) -> CostBasis {
     let mut groups = BTreeMap::new();
     groups.insert(
         "team".to_string(),
@@ -33,6 +33,7 @@ fn raw_cost_in(
             enabled: true,
             limits: vec![busbar_kernel::config::groups::LimitCfg {
                 selected: None,
+                of: None,
                 metric: busbar_kernel::config::groups::LimitMetric::Budget,
                 amount: 1_000,
                 per: Some(window),
@@ -55,7 +56,7 @@ fn raw_cost_in(
             ..Default::default()
         },
     )]);
-    CostModel::resolve_parts(Some(&card), fee, &groups)
+    CostBasis::resolve_parts(Some(&card), fee, &groups)
 }
 
 fn raw_card(rate: f64, fee: i64) -> RateCard {
@@ -91,13 +92,24 @@ fn confirm(holder: &Holder, at: u64, rate: f64, fee: i64, epoch: u64) -> RawRate
 
 fn accrue(
     gov: &GovState,
-    cost: &CostModel,
+    cost: &CostBasis,
     key: &VirtualKey,
     now: u64,
 ) -> busbar_kernel::governance::AdmitGrant {
     let grant = gov.try_admit(cost, key, "", now).unwrap();
     let units = input(RAW_COUNT);
-    gov.record_usage(cost, key, "", RAW_MODEL, &units, now);
+    // As the served path posts a unit: its counts accrue (and are metered) under the provider and
+    // era its metered request names, so the one row carries both.
+    gov.record_usage_served_in_era(
+        cost,
+        key,
+        "",
+        RAW_MODEL,
+        Some(RAW_PROVIDER),
+        &units,
+        now,
+        grant.charge().raw_era(),
+    );
     gov.record_lane_metering_in_era(
         key,
         RAW_MODEL,
@@ -187,7 +199,7 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
         assert_eq!(row.priced_from_ms, era.effective_from);
         assert_eq!(row.scale, busbar_contract::count::SCALE_MICRO_UNITS);
         assert_eq!(
-            row.tokens_input,
+            row.usage_units.get(UNIT_INPUT).copied().unwrap_or(0),
             busbar_contract::Count::from(RAW_COUNT).micros()
         );
         assert_eq!(row.requests, 1);
@@ -561,7 +573,7 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
         assert_eq!(row.requests, requests);
         assert_eq!(row.scale, busbar_contract::count::SCALE_MICRO_UNITS);
         assert_eq!(
-            row.tokens_input,
+            row.usage_units.get(UNIT_INPUT).copied().unwrap_or(0),
             busbar_contract::Count::from(requests * RAW_COUNT).micros()
         );
     }
@@ -580,6 +592,7 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
     holder.1.store(true, std::sync::atomic::Ordering::Relaxed);
     let limit = |pool: Option<&str>| LimitCfg {
         selected: None,
+        of: None,
         metric: LimitMetric::Budget,
         amount: 1_000,
         per: Some(LimitWindow::Day),

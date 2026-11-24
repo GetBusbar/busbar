@@ -3510,7 +3510,9 @@ impl AcceptParts {
 /// waits for the first byte, ask the heap for no block and no byte (so none is zero-filled). Then input
 /// that arrives in a burst makes the read block, which the connection keeps across the housekeeping
 /// tick that saw bytes, and lets go (wiped) at the first tick that saw none (the one keep-or-release
-/// rule). A request after that is served.
+/// rule). A request after that is served. The keep-or-release rule and the serving alone are the
+/// gating `an_accepted_connection_keeps_its_read_block_while_bytes_arrive_and_is_still_served`.
+// PERF-CAP: heap calls and bytes at accept and until the first byte, and bytes released when idle.
 #[test]
 fn an_accepted_connection_waiting_for_its_first_byte_has_made_nothing() {
     use futures::FutureExt;
@@ -3522,15 +3524,20 @@ fn an_accepted_connection_waiting_for_its_first_byte_has_made_nothing() {
     for counted in [false, true] {
         let parts = accept_parts(answer_nothing);
         let holders = Arc::clone(&parts.holders);
-        let (ledger, ledger_calls, ledger_bytes) = crate::support::heap_during(accepted_ledger);
+        let (ledger, ledger_calls, ledger_bytes, ledger_sites) =
+            crate::support::heap_sites_during(accepted_ledger);
         let (mut driven, mut kept) = parts.task(ledger);
-        let (parked, calls, bytes) = crate::support::heap_during(|| driven.as_mut().poll(&mut cx));
+        let (parked, calls, bytes, sites) =
+            crate::support::heap_sites_during(|| driven.as_mut().poll(&mut cx));
         assert!(parked.is_pending(), "it waits for the first byte");
         if counted {
             assert_eq!(
                 (ledger_calls, ledger_bytes, calls, bytes),
                 (0, 0, 0, 0),
-                "heap calls and bytes of the accepted ledger, then of the session until it waits"
+                "heap calls and bytes of the accepted ledger, then of the session until it waits\n\
+                 accepted ledger's allocations:\n  {}\nsession's allocations until it waits:\n  {}",
+                ledger_sites.join("\n  "),
+                sites.join("\n  ")
             );
         }
         // A burst: more than the task's own room (512 bytes), so the read block is made.
@@ -3567,6 +3574,41 @@ fn an_accepted_connection_waiting_for_its_first_byte_has_made_nothing() {
         }
         drop((driven, kept));
     }
+}
+
+/// The correctness half of the first-byte proof (gating; no heap counts): an accepted connection
+/// waits for its first byte, holds a read block while a burst arrives and keeps it across the
+/// housekeeping tick that saw bytes, and a request after that is still served. What it holds
+/// before the first byte, and what it lets go when idle, are the PERF-CAP half's.
+#[test]
+fn an_accepted_connection_keeps_its_read_block_while_bytes_arrive_and_is_still_served() {
+    use futures::FutureExt;
+    let runtime = custody_runtime();
+    let _entered = runtime.enter();
+    let waker = futures::task::noop_waker();
+    let mut cx = std::task::Context::from_waker(&waker);
+    let parts = accept_parts(answer_nothing);
+    let holders = Arc::clone(&parts.holders);
+    let (mut driven, mut kept) = parts.task(accepted_ledger());
+    assert!(
+        driven.as_mut().poll(&mut cx).is_pending(),
+        "it waits for the first byte"
+    );
+    let send = |peer: &mut tokio::io::DuplexStream, bytes: &[u8]| {
+        peer.write_all(bytes)
+            .now_or_never()
+            .expect("room in the pipe")
+            .expect("written");
+    };
+    // A burst: more than the task's own room (512 bytes), so the read block is made.
+    send(&mut kept.peer, &[b'x'; 600]);
+    assert!(driven.as_mut().poll(&mut cx).is_pending());
+    assert!(!holders.is_empty(), "the connection holds a read block");
+    assert_eq!(holders.walk(), 0, "a tick that saw bytes keeps it");
+    assert!(driven.as_mut().poll(&mut cx).is_pending());
+    send(&mut kept.peer, b"GET / HTTP/1.1\r\n\r\n");
+    assert!(driven.as_mut().poll(&mut cx).is_pending(), "still served");
+    drop((driven, kept));
 }
 
 /// The read block: never zero-filled, never reallocated (1 MiB read through it, same block), and

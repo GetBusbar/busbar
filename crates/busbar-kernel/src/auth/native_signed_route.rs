@@ -8,7 +8,7 @@
 //! What this file adds to the verifier is custody, and it keeps the verifier's rules whole:
 //!
 //! - **Mounted only with its whole path.** [`NativeSignedRoute::offered`] is the one decision:
-//!   the route's own chain (the opened instances that read its signature header, never the data
+//!   the route's own chain (its bound `routes.<id>.auth_instances`, never the data
 //!   chain), every member covering the body and stating its bound, no built-in member, no hook,
 //!   the operator's class the route's own. A route that fails any of these is not mounted, and
 //!   says why in the operator's words.
@@ -25,7 +25,7 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::plane::AUTH_SIGNED_INGRESS;
+use busbar_ports::plane::route_who;
 use busbar_ports::CallCx;
 
 use super::admission_table::{self, admission_of, Admission, BodyRead, Facts, NotMounted, Offered};
@@ -122,8 +122,8 @@ pub struct SignedOffer<'a> {
     /// The plane instance's public URL, if the operator configured one.
     pub public_url: Option<&'a str>,
     /// The (describe facts, `D_BODY_MAX`) of each instance of the route's own chain, in chain
-    /// order. `None`: the route has no chain of its own (no configured instance reads its
-    /// signature header); the data chain is never a signed route's verifier.
+    /// order. `None`: the route has no chain of its own (no `routes.<id>.auth_instances` is
+    /// bound); the data chain is never a signed route's verifier.
     pub members: Option<&'a [(u64, Option<u64>)]>,
     /// The listener's own body cap.
     pub cap: u64,
@@ -179,7 +179,9 @@ impl NativeSignedRoute {
     /// [`Self::bind`] makes it again over the owners it is handed.
     pub fn offered(mounted: &Mounted, offer: SignedOffer<'_>) -> Result<u64, SignedUnmounted> {
         let record = &mounted.record;
-        if admission_of(record) != Admission::SignedIngress || mounted.auth != AUTH_SIGNED_INGRESS {
+        if admission_of(record) != Admission::SignedIngress
+            || mounted.auth != route_who::SIGNED_INGRESS
+        {
             return Err(SignedUnmounted::NotSigned);
         }
         if mounted.effective != mounted.auth {
@@ -229,7 +231,7 @@ impl NativeSignedRoute {
     }
 
     /// Bind the route's completion. `chain`: exactly the opened instances named for the route (its
-    /// signature header's readers, or the operator's own list), in order. `members`: the same
+    /// bound `routes.<id>.auth_instances`), in order. `members`: the same
     /// instances' (describe facts, `D_BODY_MAX`), in the same order.
     pub fn bind(
         seat: &PortSeat,
@@ -264,7 +266,7 @@ impl NativeSignedRoute {
                 NotMounted::NoPublicUrlForItsChallenge,
             ));
         };
-        let withheld = withheld_carriers(&chain, mounted.cred_header.as_deref());
+        let withheld = withheld_carriers(&chain);
         let record = mounted.record.clone();
         // A chain that can admit a caller presenting nothing is refused here: on a signed route
         // no signature is never an identity.
@@ -300,7 +302,7 @@ impl NativeSignedRoute {
     }
 
     /// The carriers every request on this route withholds from the plane: `authorization`, the
-    /// signature headers its verifier's instances declare, and the route's own.
+    /// carriers (`D_CARRIER`) its verifier's instances declare.
     pub fn withheld(&self) -> &Arc<[Box<str>]> {
         &self.withheld
     }

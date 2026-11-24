@@ -73,7 +73,7 @@ pub(crate) fn redact_settings_bags_with(
 use super::named_def_views::{export_def_view, identity_provider_view, unparseable_def_view};
 
 pub fn derive_spend_micros_row(
-    cost: &busbar_kernel::cost::CostModel,
+    cost: &busbar_kernel::cost::CostBasis,
     model: &str,
     b: &UsageBreakdown,
 ) -> Result<i64, busbar_kernel::cost::MoneyError> {
@@ -87,7 +87,7 @@ pub fn derive_spend_micros_row(
 }
 
 pub fn derive_spend_micros_row_classes<C: Copy + Into<Count>>(
-    cost: &busbar_kernel::cost::CostModel,
+    cost: &busbar_kernel::cost::CostBasis,
     model: &str,
     b: &UsageBreakdown,
     classes: &std::collections::BTreeMap<String, C>,
@@ -96,13 +96,13 @@ pub fn derive_spend_micros_row_classes<C: Copy + Into<Count>>(
 }
 
 fn metered_row<'a, C: Copy + Into<Count>>(
-    cost: &'a busbar_kernel::cost::CostModel,
+    cost: &'a busbar_kernel::cost::CostBasis,
     model: &'a str,
     b: &UsageBreakdown,
     classes: &std::collections::BTreeMap<String, C>,
 ) -> busbar_kernel::cost::MeteredRow<'a> {
     busbar_kernel::cost::MeteredRow::exact(
-        cost.resolve_model_alias(model),
+        cost.resolve_lane_alias(model),
         row_counts(b)
             .map(|(class, quantity)| (class.to_string(), quantity))
             .collect(),
@@ -161,17 +161,12 @@ fn fold_adjustments_inner(
     rows: &mut [busbar_kernel::governance::MeteringRow],
     adjustments: &[busbar_kernel::governance::UsageAdjustment<Count>],
 ) -> Result<(), String> {
+    // Every class is a `usage_units` entry: none is held apart.
     fn column<'r>(
         row: &'r mut busbar_kernel::governance::MeteringRow,
         class: &str,
     ) -> &'r mut i128 {
-        match class {
-            busbar_contract::records::UNIT_INPUT => &mut row.tokens_input,
-            busbar_contract::records::UNIT_OUTPUT => &mut row.tokens_output,
-            busbar_contract::records::UNIT_CACHE_READ => &mut row.tokens_cache_read,
-            busbar_contract::records::UNIT_CACHE_WRITE => &mut row.tokens_cache_write,
-            other => row.usage_units.entry(other.to_string()).or_insert(0),
-        }
+        row.usage_units.entry(class.to_string()).or_insert(0)
     }
     for row in rows.iter_mut() {
         row.normalize_scale6()
@@ -304,11 +299,11 @@ fn row_counts(b: &UsageBreakdown) -> impl Iterator<Item = (&'static str, Count)>
     .filter(|(_, quantity)| !quantity.is_zero())
 }
 
-pub fn derive_spend_micros_row_at_card(
+pub fn derive_spend_micros_row_at_rate_card(
     view: &busbar_kernel::cost::HistoryView<'_>,
     arrived_ms: u64,
     _rate_card: &busbar_kernel::cost::RateCard,
-    cost: &busbar_kernel::cost::CostModel,
+    cost: &busbar_kernel::cost::CostBasis,
     model: &str,
     b: &UsageBreakdown,
 ) -> Result<i64, busbar_kernel::cost::MoneyError> {
@@ -321,11 +316,11 @@ pub fn derive_spend_micros_row_at_card(
     .spend_micros_in_view(arrived_ms, view)
 }
 
-pub fn derive_spend_micros_row_classes_at_card<C: Copy + Into<Count>>(
+pub fn derive_spend_micros_row_classes_at_rate_card<C: Copy + Into<Count>>(
     view: &busbar_kernel::cost::HistoryView<'_>,
     arrived_ms: u64,
     _rate_card: &busbar_kernel::cost::RateCard,
-    cost: &busbar_kernel::cost::CostModel,
+    cost: &busbar_kernel::cost::CostBasis,
     model: &str,
     b: &UsageBreakdown,
     classes: &std::collections::BTreeMap<String, C>,
@@ -336,8 +331,9 @@ pub fn derive_spend_micros_row_classes_at_card<C: Copy + Into<Count>>(
 #[cfg(any(test, feature = "test-support"))]
 pub mod read_path_money {
     pub use super::{
-        derive_spend_micros_row, derive_spend_micros_row_at_card, derive_spend_micros_row_classes,
-        derive_spend_micros_row_classes_at_card, row_lane, row_priced_at_ms,
+        derive_spend_micros_row, derive_spend_micros_row_at_rate_card,
+        derive_spend_micros_row_classes, derive_spend_micros_row_classes_at_rate_card, row_lane,
+        row_priced_at_ms,
     };
 
     pub use crate::v1::contract::UsageBreakdown;

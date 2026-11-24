@@ -25,7 +25,7 @@ use crate::channels::line_carriers::{CarrierSink, LineCarriers};
 use crate::host_services::{KernelServices, RecoveryWork};
 
 use super::port_auth::{
-    admit, catalog, refuse, Admitted, Credentials, NoTickets, Principal, Subject, TicketDoor,
+    admit, catalog, refuse, Admitted, Credentials, IssuedFor, Principal, Subject, TicketDoor,
 };
 use super::port_carrier::PortCarrier;
 use super::port_channels::TickAnswer;
@@ -78,6 +78,10 @@ impl Effects for LineEffects<'_> {
 struct ServeEffects<'a> {
     data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
     admitted_key: Option<Arc<busbar_contract::records::VirtualKey>>,
+    /// An unbilled native admission holds its own seat at its instance's ticket desk
+    /// (`DataAuthorization::issues_as_itself`): a credential may be issued for it. A DATA request's is
+    /// its `data`'s; a line's and a recovery poll's never.
+    own_seat: bool,
     admission: Option<Arc<super::port_admission::Pending>>,
     lines: LineEffects<'a>,
     client: Option<Arc<dyn ClientSink>>,
@@ -90,6 +94,9 @@ struct ServeEffects<'a> {
     /// The governed key a line session was admitted as ([`LineCaller::admitted`]); a DATA request carries its own in
     /// `data`.
     line_key: Option<&'a Arc<busbar_contract::records::VirtualKey>>,
+    /// The one member the request's walk may name ([`Effects::issued_member`]): set only where a credential core
+    /// issued for a member of the route's walk kind admitted it.
+    issued_member: Option<Box<str>>,
 }
 
 impl ServeEffects<'_> {
@@ -119,6 +126,9 @@ impl Effects for ServeEffects<'_> {
     }
     fn hooks(&self) -> Option<&super::port_hooks::Invocation> {
         self.hooks.as_ref()
+    }
+    fn issued_member(&self) -> Option<&str> {
+        self.issued_member.as_deref()
     }
 
     fn invocation(&self) -> Option<&crate::host_services::InvocationContext> {
@@ -389,6 +399,9 @@ pub struct PortDriver {
     pub(crate) tickets: Arc<dyn TicketDoor>,
     /// The native ticket desk ([`PortDriver::ticket_desk`]).
     pub(crate) ticket_desk: Option<Arc<crate::auth::native_ticket::TicketDesk>>,
+    /// The plane's root term (D_ROOT_TERM, [`PortDriver::with_root_term`]): the kind a credential core issued for a
+    /// scope-none route of this instance must name. `None`: no scope-none route admits one.
+    pub(crate) root_term: Option<Arc<str>>,
     /// The declared usage classes (D_USAGE_CLASS) in the Statement's order: a unit count's class indexes them.
     pub(crate) usage: Arc<[String]>,
     /// The indices in `usage` of core's fee units ([`PortDriver::fee_units`]), found as it binds.
@@ -398,9 +411,33 @@ pub struct PortDriver {
     pub(crate) hooks: Option<Arc<super::native_hook_bindings::Bindings>>,
     /// The spans its sessions open, built as it binds: `forward` and its routes' entry spans.
     pub(crate) spans: super::timing::Spans,
+    /// The declared data and upgrade routes the listener plan of this serving generation leaves
+    /// unmounted (no instance reads the credential header, an unbound signed route, no native path
+    /// admits it): written by the plan ([`PortDriver::set_unmounted`]), read by the admin listing,
+    /// which lists only what is mounted (PM D-ENGINE-OWNER-Q-2).
+    pub(crate) unmounted: std::sync::RwLock<std::collections::BTreeSet<u32>>,
 }
 
 impl PortDriver {
+    /// Record the routes this generation's listener plan leaves unmounted (every other declared
+    /// route is mounted). The plan writes the whole set each time it assembles the data listener.
+    pub fn set_unmounted(&self, routes: std::collections::BTreeSet<u32>) {
+        *self
+            .unmounted
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = routes;
+    }
+
+    /// Whether `route` is mounted on the data listener: not left unmounted by the listener plan.
+    #[must_use]
+    pub fn route_mounted(&self, route: u32) -> bool {
+        !self
+            .unmounted
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&route)
+    }
+
     pub(crate) fn has_hooks(&self, route: u32) -> bool {
         self.hooks
             .as_ref()
@@ -494,24 +531,40 @@ impl PortDriver {
         admin_hydrate(&*self.port, stored).await
     }
 
-    /// The tickets this instance admits on an `AUTH_TICKET` route (default: none; `port_serve::TicketGate` is the
-    /// production door, built where the ticket key is known).
+    /// The core-issued credentials (tickets) this instance admits on a route whose core bits hold
+    /// `route_who::TICKET` (default: none; `port_serve::TicketGate` is the production door, built where the ticket
+    /// key is known).
     #[must_use]
     pub fn with_tickets(mut self, tickets: Arc<dyn TicketDoor>) -> Self {
         self.tickets = tickets;
         self
     }
 
-    /// The instance's native ticket desk (`auth::native_ticket`): where its ticket routes redeem and where its
-    /// served principals are entered for a MINT. Set only where core's ticket store is open.
+    /// The instance's native ticket desk (`auth::native_ticket`): where the credentials core issued for its
+    /// resources (`I_ISSUE_FOR_RESOURCE`) redeem, and where its served principals are entered for that issue.
+    /// Set only where core's ticket store is open.
     #[must_use]
     pub fn with_ticket_desk(mut self, desk: Arc<crate::auth::native_ticket::TicketDesk>) -> Self {
         self.ticket_desk = Some(desk);
         self
     }
 
-    /// The instance's native ticket desk; `None`: core's ticket store is shut, so no ticket route of this
-    /// instance is mounted.
+    /// The plane's root term (its describe's D_ROOT_TERM): a credential core issued for a route whose scope is none
+    /// must name it as its kind ([`super::port_auth::IssuedFor`], `auth::native_ticket::issued_for_route`).
+    #[must_use]
+    pub fn with_root_term(mut self, root_term: Option<&str>) -> Self {
+        self.root_term = root_term.map(Arc::from);
+        self
+    }
+
+    /// The plane's root term ([`Self::with_root_term`]).
+    #[must_use]
+    pub fn root_term(&self) -> Option<&str> {
+        self.root_term.as_deref()
+    }
+
+    /// The instance's native ticket desk; `None`: core's ticket store is shut, so no route of this instance
+    /// redeems an issued credential (its HOLDER routes admit principals only).
     #[must_use]
     pub fn ticket_desk(&self) -> Option<&Arc<crate::auth::native_ticket::TicketDesk>> {
         self.ticket_desk.as_ref()
@@ -547,7 +600,16 @@ impl PortDriver {
                         "the ticket's admission is not this route's",
                     ));
                 }
+                // A credential core issued is a step of a HOLDER route's chain (its core bits hold
+                // PRINCIPAL; an admin route's hold OPERATOR alone): no other route is served as one.
+                let route = self.mounted.get(&input.route).ok_or(ServeError::NoRoute)?;
+                if route.effective & busbar_ports::plane::route_who::PRINCIPAL == 0 {
+                    return Err(ServeError::Invocation(
+                        "a ticket's admission on a route that admits no ticket",
+                    ));
+                }
                 Admitted::ticket(authorization.identity().clone(), record)
+                    .with_issued_for(authorization.issued_for())
             }
             None => {
                 let route = self.mounted.get(&input.route).ok_or(ServeError::NoRoute)?;
@@ -560,6 +622,7 @@ impl PortDriver {
             None,
             Some(admitted),
             Some(Arc::clone(authorization.key())),
+            authorization.issues_as_itself(),
         ))
         .await
     }
@@ -626,23 +689,26 @@ impl PortDriver {
         input: ServeIn<'_>,
         data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
     ) -> Result<Served, ServeError> {
-        Box::pin(self.serve_as(input, data, None, None)).await
+        Box::pin(self.serve_as(input, data, None, None, false)).await
     }
 
     /// `ticket`: the native admission of an unbilled request, including its full verified identity.
     /// It replaces credential admission, which would lose role-bound authority or redeem a spent ticket.
+    /// `own_seat`: the unbilled request holds its own seat at the instance's ticket desk
+    /// (`DataAuthorization::issues_as_itself`); a DATA request's is its `data`'s.
     async fn serve_as(
         &self,
         input: ServeIn<'_>,
         data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
         ticket: Option<Admitted>,
         admitted_key: Option<Arc<busbar_contract::records::VirtualKey>>,
+        own_seat: bool,
     ) -> Result<Served, ServeError> {
         // The arrival's entry span, chosen by its head fields first (D_HEAD_SPAN), then its route
         // (D_ROUTE_SPAN), around the whole arrival: its admission and its session, whose `forward`
         // opens beneath it.
         let entry = self.spans.entry(input.route, |name| input.http.field(name));
-        Box::pin(self.serve_entered(input, data, ticket, admitted_key))
+        Box::pin(self.serve_entered(input, data, ticket, admitted_key, own_seat))
             .instrument(entry)
             .await
     }
@@ -653,6 +719,7 @@ impl PortDriver {
         data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
         ticket: Option<Admitted>,
         admitted_key: Option<Arc<busbar_contract::records::VirtualKey>>,
+        own_seat: bool,
     ) -> Result<Served, ServeError> {
         if input.admission.is_some() && (input.unit.is_some() || input.invocation.is_none()) {
             return Err(ServeError::Invocation(
@@ -689,14 +756,8 @@ impl PortDriver {
         let admission = if let Some(data) = data {
             ServingAdmission::Data(data)
         } else if let Some(ticket) = ticket {
-            // A ticket route's own class must be among the route's: nothing else is served as a ticket.
-            if ticket.auth == busbar_plugin_abi::plane::AUTH_TICKET
-                && route.effective & busbar_plugin_abi::plane::AUTH_TICKET == 0
-            {
-                return Err(ServeError::Invocation(
-                    "a ticket's admission on a route that admits no ticket",
-                ));
-            }
+            // The native admission, already judged against this route ([`Self::serve_unbilled`]: an issued
+            // credential only on a route whose core bits hold PRINCIPAL).
             ServingAdmission::Credentials(Ok(ticket))
         } else {
             ServingAdmission::Credentials(
@@ -704,7 +765,11 @@ impl PortDriver {
                     route.route,
                     route.effective,
                     &input.creds,
-                    &*self.tickets,
+                    IssuedFor::route(
+                        &*self.tickets,
+                        &route.record.scope,
+                        self.root_term.as_deref(),
+                    ),
                     &*self.refusals,
                     input.audience,
                     input.now_s,
@@ -759,6 +824,7 @@ impl PortDriver {
                 route,
                 admission,
                 admitted_key,
+                own_seat,
                 http,
                 principal,
                 unit,
@@ -988,7 +1054,7 @@ pub struct LineCaller {
 
 /// A line's admission (IF §12.11): the carrier's principal is the one credential a line has, so a PRINCIPAL route
 /// takes it as the identity (ID_SUBJECT), OPTIONAL takes it when the carrier is authenticated, PUBLIC takes none.
-/// A line has no credential header, so a ticket never applies and PRINCIPAL beside TICKET runs PRINCIPAL.
+/// A line carries no bearer, so an issued credential never applies: PRINCIPAL beside TICKET runs PRINCIPAL.
 pub(crate) async fn admit_line(
     route: u32,
     effective: u32,
@@ -1006,7 +1072,16 @@ pub(crate) async fn admit_line(
         operator: false,
         signed: None,
     };
-    admit(route, effective, &creds, &NoTickets, refusals, "", 0).await
+    admit(
+        route,
+        effective,
+        &creds,
+        IssuedFor::nothing(),
+        refusals,
+        "",
+        0,
+    )
+    .await
 }
 
 /// What a port error becomes for the client: core's generic refusal, never the plugin's words (§12.15).
@@ -1090,6 +1165,7 @@ impl Seated<'_> {
         ServeEffects {
             data: None,
             admitted_key: None,
+            own_seat: false,
             admission: None,
             lines: LineEffects {
                 carriers: self.services.line_carriers(),
@@ -1102,6 +1178,8 @@ impl Seated<'_> {
             // A line or a recovery poll is no caller's request: no request summary.
             summary: None,
             line_key: None,
+            // A line carries no bearer: no issued credential admits it.
+            issued_member: None,
         }
     }
 
@@ -1191,6 +1269,40 @@ impl PortSeat {
             request_id,
             &line.bytes,
             answered,
+        )
+        .await
+    }
+
+    /// Refuses one line of `carrier` with `refusal` before any session runs (its caller's group limit
+    /// blocked it): the line route renders the refusal in the plane's own wire, exactly as an
+    /// admission refusal of [`Self::answer_line`]; the plane serves nothing.
+    ///
+    /// # Errors
+    /// [`LineRefused::NoLineRoute`]: this seat serves no line route.
+    pub async fn refuse_line(
+        &self,
+        carrier: NonZeroU64,
+        request_id: u64,
+        line: crate::plane_driver::SessionInput,
+        from: &LineCaller,
+        refusal: ClientRefusal,
+    ) -> Result<Vec<u8>, LineRefused> {
+        let route = self
+            .driver
+            .routes
+            .line
+            .clone()
+            .ok_or(LineRefused::NoLineRoute)?;
+        let seated = self.seated();
+        line_session(
+            &seated,
+            &route,
+            Err(refusal),
+            from,
+            carrier.get(),
+            request_id,
+            &line.bytes,
+            |_: Vec<u8>| async {},
         )
         .await
     }
@@ -1369,14 +1481,15 @@ pub struct HttpIn {
     pub body: bytes::Bytes,
     pub request_id: u64,
     /// The credential carriers core judged this request on (lowercase header names): never lent to the plane
-    /// ([`Self::each_header`]), so neither the plane nor anything it forwards upstream sees them (`D_CRED_HEADER`:
-    /// "core strips it upstream"). Shared with the route that owns the list; nothing is copied per request.
+    /// ([`Self::each_header`]), so neither the plane nor anything it forwards upstream sees them (a header
+    /// `D_CARRIER`: core strips it upstream). Shared with the route that owns the list; nothing is copied per
+    /// request.
     withheld: Option<Arc<[Box<str>]>>,
 }
 
 /// The head fields core withholds whatever is admitted: the generic three (`authorization`, `proxy-authorization`,
 /// `cookie`), and, until each is declared by the reader that takes it ([`declare_carriers`]), the fields of core's
-/// `keys` reader (`x-api-key`, `x-goog-api-key`: its configured `issued::KeyCarriers`), the vendor key fields a
+/// `keys` reader (a vendor key header: its configured `issued::KeyCarriers`), the vendor key fields a
 /// client may present (`api-key`, `x-amz-security-token`), the 1.5 admin carrier an old client may still send its
 /// secret in (`x-admin-token`). Core names no proof of possession here: the field one travels in is the issuer
 /// owner's ([`crate::issuer::seam::proof_field`]), withheld beside these when a build links one
@@ -1408,8 +1521,8 @@ pub fn is_withheld_by_core(name: &str) -> bool {
         || crate::issuer::seam::proof_field().is_some_and(|field| field.eq_ignore_ascii_case(name))
 }
 
-/// The credential carriers every admitted auth instance declares (its `D_CRED_HEADER*`), lowercase and once each,
-/// beside core's own fields: a head field a client's credential travels in whichever route's chain judged the
+/// The credential carriers every admitted auth instance declares (its header `D_CARRIER` fields), lowercase and once
+/// each, beside core's own fields: a head field a client's credential travels in whichever route's chain judged the
 /// request, so no plane is lent one, on a route whose chain never read it as on one that did. Additive for the
 /// process, like the stated kinds (`port_routes`): a carrier is never withdrawn, so a reload that drops an instance
 /// keeps withholding its carrier (closed, never open). Read lock-free on every lent field, and found by its name in
@@ -1489,9 +1602,9 @@ pub(crate) static DECLARED_QUERY_CARRIERS: std::sync::LazyLock<
 pub use crate::off_path::plane_port::{declare_carriers, declare_query_carriers};
 
 /// Declare every credential carrier one admitted auth instance reads ([`declare_carriers`]), from what its image
-/// states: its `D_CRED_HEADER*` names and every `D_CARRIER` presented in a header, a `CF_PROOF` field included (a
-/// proof binds the caller's credential, so it is the caller's too). A `CF_COOKIE` carrier names a cookie inside
-/// `cookie`, which core always withholds. A `CF_QUERY` carrier is a query parameter
+/// states: every `D_CARRIER` presented in a header (`AuthPort::cred_headers` lists the same fields), a `CF_PROOF`
+/// field included (a proof binds the caller's credential, so it is the caller's too). A `CF_COOKIE` carrier names a
+/// cookie inside `cookie`, which core always withholds. A `CF_QUERY` carrier is a query parameter
 /// ([`declare_query_carriers`]): never lent in the plane's query.
 pub fn declare_auth_carriers(port: &dyn busbar_ports::auth::AuthPort) {
     declare_query_carriers(
@@ -1819,6 +1932,8 @@ struct Serving {
     route: Arc<Mounted>,
     admission: ServingAdmission,
     admitted_key: Option<Arc<busbar_contract::records::VirtualKey>>,
+    /// The request holds its own seat at its instance's ticket desk (an unbilled native admission's).
+    own_seat: bool,
     http: HttpIn,
     /// Who the request is served as: the scope of its caller-bound records, its audit rows and its WORK.
     principal: Option<Subject>,
@@ -1850,6 +1965,7 @@ async fn serve_session(
         route,
         admission,
         admitted_key,
+        own_seat,
         http,
         principal,
         unit,
@@ -1921,8 +2037,21 @@ async fn serve_session(
         (Some(summary), Some(client)) => Some(summary.watch(client)),
         (_, client) => client,
     };
+    // A credential core issued for one member of the route's walk kind (its kind was judged at
+    // admission; its member is known only once the plane's FORWARD names it) serves that member
+    // and no other: the session refuses any other walk before any upstream byte.
+    let issued_member = match &admission {
+        ServingAdmission::Data(data) => data.issued_for(),
+        ServingAdmission::Credentials(Ok(admitted)) => admitted.issued_for(),
+        ServingAdmission::Credentials(Err(_)) => None,
+    }
+    .and_then(|resource| {
+        crate::auth::native_ticket::issued_walk_member(resource, &route.record.scope)
+    })
+    .map(Box::from);
     let effects = ServeEffects {
         admitted_key,
+        own_seat,
         data: match &admission {
             ServingAdmission::Data(data) => Some(Arc::clone(data)),
             ServingAdmission::Credentials(_) => None,
@@ -1935,6 +2064,7 @@ async fn serve_session(
         deadline,
         summary,
         line_key: None,
+        issued_member,
     };
     let headers = lent_headers(&http);
     // `records.user`: a node that keeps the end user asks the plane for its projection (PJ_END_USER).
@@ -2075,6 +2205,7 @@ async fn drive_session(
         None => Resolver::new(intents, None),
     }
     .with_route(route)
+    .with_credential(effects.data.as_deref(), port)
     .with_admission(effects.admission.as_deref())
     // A LOOKUP never waits past the request's own deadline, whatever admitted it.
     .with_deadline(effects.request_deadline())
@@ -2095,7 +2226,14 @@ async fn drive_session(
             .data
             .as_deref()
             .is_some_and(crate::auth::native_data::NativeDataPending::delegated),
-    );
+    )
+    // A credential is issued only for a request holding its own seat at the instance's ticket desk:
+    // a DATA request's, or an unbilled native admission's; never a line's, a recovery poll's, or
+    // one a ticket admitted, whoever else of its subject is served.
+    .with_own_seat(effects.data.as_deref().map_or(
+        effects.own_seat,
+        crate::auth::native_data::NativeDataPending::issues_as_itself,
+    ));
     let session = carrier.map(|carrier| {
         carrier
             .session_with_budget(
@@ -2430,7 +2568,7 @@ mod forward_span {
     use busbar_contract::services::Caller;
     use busbar_plugin_abi::fail::FaultReason;
     use busbar_plugin_abi::host_side::caller::BoxFut;
-    use busbar_plugin_abi::plane::AUTH_PUBLIC;
+    use busbar_plugin_abi::plane::CALLER_PUBLIC;
     use busbar_ports::plane::{
         HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
     };
@@ -2469,7 +2607,7 @@ mod forward_span {
                     route: 1,
                     methods: 1,
                     flags: 0,
-                    auth: AUTH_PUBLIC,
+                    auth: busbar_ports::plane::route_who::PUBLIC,
                     pattern: pattern.into(),
                     cred_header: None,
                     resource_kinds: Default::default(),
@@ -2485,6 +2623,9 @@ mod forward_span {
         fn route_admission(&self, _: u32) -> Option<(u32, u32, u32, &str)> {
             use busbar_plugin_abi::plane::{CALLERS_SHARED, MONEY_NONE, SCOPE_NONE};
             Some((SCOPE_NONE, MONEY_NONE, CALLERS_SHARED, ""))
+        }
+        fn route_caller(&self, route: u32) -> Option<u32> {
+            (route == 1).then_some(CALLER_PUBLIC)
         }
         fn route_span(&self, route: u32) -> Option<&str> {
             (route == 1).then_some(self.span.as_deref()).flatten()
@@ -2794,18 +2935,18 @@ mod forward_span {
     }
 
     /// OBS-HEADER-ENTRY (docs/observability.md, the request path's spans: "the entry is chosen by
-    /// head fields first, then the path"; PROOF-093 E:42, an `x-goog-api-key` chat arrival): a head
+    /// head fields first, then the path"; PROOF-093 E:42, a key-header chat arrival): a head
     /// field the plane's rule names opens that rule's span on a route that states none, with no
     /// field and `forward` beneath it; the same arrival without the field opens none.
     #[test]
     fn a_head_field_opens_its_rules_span_on_a_route_that_states_none() {
-        let mut stub = Stub::on("/v1/chat/completions");
-        stub.heads = vec![head("x-goog-api-key", None, Some("gemini_ingress"), false)];
+        let mut stub = Stub::on("/v1/alpha/chat");
+        stub.heads = vec![head("x-goog-api-key", None, Some("alpha_ingress"), false)];
         let plane: Arc<dyn PlanePort> = Arc::new(stub);
         let seen = Seen::default();
         serve_headed(
             Arc::clone(&plane),
-            "/v1/chat/completions",
+            "/v1/alpha/chat",
             &[("X-Goog-Api-Key", "k")],
             &seen,
         );
@@ -2814,38 +2955,38 @@ mod forward_span {
             assert_eq!(
                 entry_and_parent(&closed),
                 (
-                    vec!["gemini_ingress".to_owned()],
-                    Some("gemini_ingress".into())
+                    vec!["alpha_ingress".to_owned()],
+                    Some("alpha_ingress".into())
                 ),
                 "the head field decides the entry span, and forward opens beneath it"
             );
-            let (_, _, fields, declared) = named(&closed, "gemini_ingress")[0];
+            let (_, _, fields, declared) = named(&closed, "alpha_ingress")[0];
             assert!(
                 declared.is_empty() && fields.is_empty(),
                 "a head rule's span records no field: {closed:?}"
             );
         }
         let seen = Seen::default();
-        serve_seen(plane, "/v1/chat/completions", &seen);
+        serve_seen(plane, "/v1/alpha/chat", &seen);
         let closed = seen.0.lock().unwrap();
         assert_eq!(entry_and_parent(&closed), (Vec::new(), None));
     }
 
-    /// OBS-HEADER-ENTRY (PROOF-093 E:42, an `anthropic-version` arrival on a Gemini path): a head
+    /// OBS-HEADER-ENTRY (PROOF-093 E:42, an `x-example-version` arrival on another route's path): a head
     /// field whose rule names no span opens none, over the span the route states; without the
     /// field the route's own span opens.
     #[test]
     fn a_head_field_whose_rule_names_no_span_opens_none_over_the_routes_own() {
         let mut stub = Stub::on("/v1beta/models/{*rest}");
-        stub.span = Some("gemini_ingress".into());
-        stub.heads = vec![head("anthropic-version", None, None, false)];
+        stub.span = Some("alpha_ingress".into());
+        stub.heads = vec![head("x-example-version", None, None, false)];
         let plane: Arc<dyn PlanePort> = Arc::new(stub);
         let path = "/v1beta/models/m:generateContent";
         let seen = Seen::default();
         serve_headed(
             Arc::clone(&plane),
             path,
-            &[("anthropic-version", "2023-06-01")],
+            &[("x-example-version", "2023-06-01")],
             &seen,
         );
         assert_eq!(
@@ -2858,41 +2999,38 @@ mod forward_span {
         let closed = seen.0.lock().unwrap();
         assert_eq!(
             entry_and_parent(&closed).0,
-            ["gemini_ingress"],
+            ["alpha_ingress"],
             "no head rule deciding, the route's own span: {closed:?}"
         );
     }
 
     /// OBS-HEADER-ENTRY: the rules are read in order and the first whose field the arrival carries,
     /// its value starting with the rule's prefix, decides; a rule that keeps the route's own span
-    /// decides that span (a SigV4 `authorization` on a Converse route before `anthropic-version`),
+    /// decides that span (a signed `authorization` on a chat route before `x-example-version`),
     /// and a value off the prefix leaves the next rule to decide.
     #[test]
     fn the_first_rule_whose_field_and_prefix_match_decides_and_may_keep_the_routes_own() {
-        let mut stub = Stub::on("/model/{model}/converse");
-        stub.span = Some("bedrock_converse".into());
+        let mut stub = Stub::on("/model/{model}/alpha-chat");
+        stub.span = Some("alpha_chat".into());
         stub.heads = vec![
-            head("authorization", Some("AWS4-HMAC-SHA256"), None, true),
-            head("anthropic-version", None, None, false),
+            head("authorization", Some("alpha-sig"), None, true),
+            head("x-example-version", None, None, false),
         ];
         let plane: Arc<dyn PlanePort> = Arc::new(stub);
-        let path = "/model/m/converse";
+        let path = "/model/m/alpha-chat";
         let seen = Seen::default();
         serve_headed(
             Arc::clone(&plane),
             path,
             &[
-                ("anthropic-version", "2023-06-01"),
-                ("authorization", "AWS4-HMAC-SHA256 Credential=x"),
+                ("x-example-version", "2023-06-01"),
+                ("authorization", "alpha-sig Credential=x"),
             ],
             &seen,
         );
         assert_eq!(
             entry_and_parent(&seen.0.lock().unwrap()),
-            (
-                vec!["bedrock_converse".to_owned()],
-                Some("bedrock_converse".into())
-            ),
+            (vec!["alpha_chat".to_owned()], Some("alpha_chat".into())),
             "the first rule decides, keeping the route's own span"
         );
         let seen = Seen::default();
@@ -2901,7 +3039,7 @@ mod forward_span {
             path,
             &[
                 ("authorization", "Bearer k"),
-                ("anthropic-version", "2023-06-01"),
+                ("x-example-version", "2023-06-01"),
             ],
             &seen,
         );
@@ -2981,7 +3119,7 @@ mod forward_span {
             super::super::timing::record_labels(
                 &keys,
                 &[
-                    (0x300, FactVal::Text("anthropic".into())),
+                    (0x300, FactVal::Text("alpha".into())),
                     (0x301, FactVal::Text("unlabelled-value".into())),
                     (0x302, FactVal::U(3)),
                     (0x303, FactVal::Text("not-the-walk".into())),
@@ -2993,7 +3131,7 @@ mod forward_span {
         assert_eq!(forward.len(), 1, "one forward span: {closed:?}");
         let (_, _, fields, declared) = forward[0];
         assert_eq!(declared, &["pool", "request_id", "ingress", "op"]);
-        assert_eq!(fields.get("ingress").map(String::as_str), Some("anthropic"));
+        assert_eq!(fields.get("ingress").map(String::as_str), Some("alpha"));
         assert_eq!(fields.get("op").map(String::as_str), Some("3"));
         assert_eq!(
             fields.get("pool"),

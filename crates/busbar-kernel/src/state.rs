@@ -95,15 +95,6 @@ pub struct App {
     /// firing sites pass `incremental: None`. Env-driven, not config, so activating it does not touch
     /// the `config-schema.snapshot.json` baseline.
     pub incremental_scan: bool,
-    /// THE PER-PLANE FAILOVER MEMBER SET MAPS, keyed by the plane's stable
-    /// decl key (the opaque registry key) — a registry-keyed map in place of the former plane-named
-    /// member set field, so core carries no plane vocabulary in its own field names. Each plane's
-    /// entry is its own resolved member set-member set (member selection derives lanes from member position).
-    /// Read on the plane's submission/route path through [`App::plane_pools`].
-    pub plane_pools: std::collections::BTreeMap<
-        &'static str,
-        std::collections::BTreeMap<String, crate::config::pools::CandidatePoolCfg>,
-    >,
     pub auth: Arc<crate::auth::AuthMiddleware>,
     /// The validated plugin registry: every admitted plugin row, read by the admin plugin surfaces
     /// and the config validation of plugin references. Cheap to clone (Arc-backed).
@@ -137,7 +128,7 @@ pub struct App {
     /// /api/v1/admin/groups`). This is the source-of-truth `GroupCfg` map — distinct from the LOSSY
     /// projection in `cost.groups()` (which buckets limits per window and drops `child_default`).
     /// A group mutation swaps a new `App` snapshot (clone → mutate this map → re-validate → rebuild
-    /// `cost` via `CostModel::with_groups`), never mutating in place. Empty when none configured.
+    /// `cost` via `CostBasis::with_groups`), never mutating in place. Empty when none configured.
     pub groups_registry: std::collections::BTreeMap<String, crate::config::GroupCfg>,
     /// Group names defined in the BASE config file (pre-overlay). A `PUT`/`DELETE` on a base group is
     /// a 409 (edit config.yaml — the API cannot silently shadow or subtract operator file config, and
@@ -195,7 +186,7 @@ pub struct App {
     /// any `browser_login` method is configured). Rebuilt on every apply/reload.
     pub public_url: Option<String>,
     /// THE ISSUER OF CORE CREDENTIALS (OAUTH-CORE section 2): built on every boot and reload, with
-    /// or without an `oauth_as:` settings block, and serving nothing until its preconditions hold
+    /// or without an issuer settings block, and serving nothing until its preconditions hold
     /// (`public_url`, a core store, a protected resource). `None` only in a build that links no
     /// owner (`crate::issuer::seam`); the composition root always installs one.
     ///
@@ -290,9 +281,9 @@ pub struct App {
     /// The resolved COST RULES (rate card + budget groups + flat fee), rebuilt with the config on
     /// every apply/reload while `governance` (the token ledger) survives the swap - which is what
     /// makes a rate-card correction reprice every past and future derived figure on the next read.
-    pub cost: std::sync::Arc<crate::cost::CostModel>,
+    pub cost: std::sync::Arc<crate::cost::CostBasis>,
     /// Current immutable selected-resource rules. Native candidate publication installs this
-    /// alongside its CostModel; absence never authorizes a selected attempt.
+    /// alongside its CostBasis; absence never authorizes a selected attempt.
     pub selected_policy: Option<Arc<crate::governance::selected_policy::SelectedPolicy>>,
     pub(crate) selected_predecessor:
         Option<Arc<crate::governance::selected_policy::SelectedPolicy>>,
@@ -397,11 +388,6 @@ pub struct AppParts {
 
     pub incremental_scan: bool,
 
-    pub plane_pools: std::collections::BTreeMap<
-        &'static str,
-        std::collections::BTreeMap<String, crate::config::pools::CandidatePoolCfg>,
-    >,
-
     pub auth: Arc<crate::auth::AuthMiddleware>,
 
     pub plugin_registry: Arc<dyn busbar_contract::plugin_rows::PluginRows>,
@@ -460,7 +446,7 @@ pub struct AppParts {
 
     pub secret_resolver: std::sync::Arc<crate::config::secret::SecretResolver>,
 
-    pub cost: std::sync::Arc<crate::cost::CostModel>,
+    pub cost: std::sync::Arc<crate::cost::CostBasis>,
 
     pub plugins_dir: std::path::PathBuf,
 
@@ -563,8 +549,8 @@ impl App {
     }
 
     /// A group-only change on this unpublished copy of the current App (admin group create,
-    /// replace, delete; mint auto-provisioning): the groups and the CostModel are replaced
-    /// together, and a current selected policy is re-prepared for the new CostModel against its
+    /// replace, delete; mint auto-provisioning): the groups and the CostBasis are replaced
+    /// together, and a current selected policy is re-prepared for the new CostBasis against its
     /// unchanged actual targets. AppHandle's publication gate activates it as it activates a
     /// reload's, so no App is ever published with a policy compiled for other cost rules.
     pub fn replace_groups(
@@ -679,7 +665,6 @@ impl App {
             limits,
             session_store,
             incremental_scan,
-            plane_pools,
             auth,
             plugin_registry,
             hook_registry,
@@ -762,7 +747,6 @@ impl App {
             limits,
             session_store,
             incremental_scan,
-            plane_pools,
             auth,
             plugin_registry,
             hook_registry,
@@ -866,12 +850,12 @@ pub(crate) fn credential_flush_results(
 mod credential_flush_result_tests;
 
 impl App {
+    /// LAW 7: a plane is configured only when the document writes its section (PM
+    /// D-ENGINE-OWNER-Q-2); for a 1.5.5-shape document the first boot's upgrade writes it.
     pub fn plane_configured(&self, decl: &crate::plane_driver::registry::PlaneDeclaration) -> bool {
-        decl.fallback
-            || self
-                .plane_sections
-                .as_ref()
-                .is_none_or(|s| s.contains(decl.config_section))
+        self.plane_sections
+            .as_ref()
+            .is_none_or(|s| s.contains(decl.config_section))
     }
 
     pub fn engine_tables_view(
@@ -928,13 +912,6 @@ impl App {
         if let Some(limits) = &self.limits {
             busbar_kernel::config::limits::publish(limits);
         }
-    }
-
-    pub fn plane_pools(
-        &self,
-        plane_key: &str,
-    ) -> Option<&std::collections::BTreeMap<String, crate::config::pools::CandidatePoolCfg>> {
-        self.plane_pools.get(plane_key)
     }
 }
 
@@ -1137,7 +1114,23 @@ impl AppHandle {
             .push(Arc::from(applier));
     }
 
+    /// Both callback phases of a publication, under the caller's application lock. A synchronous
+    /// applier that panics cannot skip the others or the asynchronous phase (the native root joins
+    /// the generation it retired there): every callback runs, and the first panic resumes after.
     async fn finish_apply(&self, next: &Arc<App>) {
+        let appliers = self
+            .appliers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut panicked = None;
+        for applier in appliers {
+            if let Err(payload) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| applier(next)))
+            {
+                panicked.get_or_insert(payload);
+            }
+        }
         let appliers = self
             .async_appliers
             .lock()
@@ -1147,6 +1140,9 @@ impl AppHandle {
             applier(next.clone()).await;
         }
         next.plane_refresh.finish();
+        if let Some(payload) = panicked {
+            std::panic::resume_unwind(payload);
+        }
     }
 
     pub fn attach_on_swap(&self, attach: fn(&Arc<dyn busbar_kernel::plane_driver::EngineHost>)) {
@@ -1280,10 +1276,13 @@ impl AppHandle {
         let confirmed = confirm()?;
         // Copy App fields before the admission gate. Root dispatchers own no App, so the
         // final Arc below retains the identical complete native owners without a history.
-        let selected_candidate = next
-            .pending_selected_policy
-            .as_ref()
-            .map(|_| (*next).clone());
+        // The copy publishes this same generation: it shares the caller's refresh report, so the
+        // candidate the caller answers from reads what the published App observed.
+        let selected_candidate = next.pending_selected_policy.as_ref().map(|_| {
+            let mut candidate = (*next).clone();
+            candidate.plane_refresh = next.plane_refresh.share();
+            candidate
+        });
         // Candidate work and callbacks above finish before the short admission boundary.
         // Final policy either observes the prior App and retains it, or observes this swap.
         let admission = self
@@ -1367,15 +1366,7 @@ impl AppHandle {
             attach(&host);
         }
         self.set_snapshot_host(host);
-
-        let appliers = self
-            .appliers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        for applier in appliers {
-            applier(&next);
-        }
+        // The synchronous appliers run in `finish_apply`, which every caller awaits next.
         Ok(next)
     }
 

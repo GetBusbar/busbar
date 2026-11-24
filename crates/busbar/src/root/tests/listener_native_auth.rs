@@ -38,7 +38,7 @@ use busbar_kernel::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scop
 use busbar_kernel::state::{App, AppHandle};
 use busbar_plugin_abi::fail::FaultReason;
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{AUTH_PRINCIPAL, AUTH_TICKET};
+use busbar_ports::plane::route_who::PRINCIPAL as AUTH_PRINCIPAL;
 use busbar_ports::plane::{
     PlaneIn, PlaneOut, PlanePort, PlaneSession, RouteInfo, TargetIn, UsageClass,
 };
@@ -58,9 +58,13 @@ const AUDIENCE: &str = "https://gw.example/aud";
 const AUDIENCE_PATH: &str = "/aud/messages";
 const AUDIENCE_CHALLENGE: &str =
     "Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource/aud\"";
-/// The plane bound to no audience: a principal route that opens a unit, and a ticket route.
+/// The plane bound to no audience: a principal route that opens a unit, and a holder route that
+/// also takes a credential core issued for its plane's root term (E01: an issued credential is a
+/// step of a holder route's chain, never a route bit of its own).
 const KEYED: &str = "/v1/messages";
 const TICKETED: &str = "/v1/realtime";
+/// The plane's root term (D_ROOT_TERM): the kind a credential issued for a scope-none route names.
+const ROOT_TERM: &str = "rooms";
 /// The keyed plane's exact claim under the `/api/` root (the operator's prefix).
 const CLAIMED_UNDER_API: &str = "/api/door-route-test/evaluate";
 /// A path no route mounts.
@@ -269,7 +273,9 @@ fn seat(
     )
     .expect("the stated routes mount");
     if let Some((door, issuers)) = desk {
-        driver = driver.with_ticket_desk(TicketDesk::new(door, who.clone(), issuers));
+        driver = driver
+            .with_root_term(Some(ROOT_TERM))
+            .with_ticket_desk(TicketDesk::new(door, who.clone(), issuers));
     }
     let seat = PortSeat {
         public_url: Some(PUBLIC_URL.into()),
@@ -489,7 +495,7 @@ impl Rig {
             12,
             vec![
                 route(1, AUTH_PRINCIPAL, KEYED),
-                route(2, AUTH_PRINCIPAL | AUTH_TICKET, TICKETED),
+                route(2, AUTH_PRINCIPAL, TICKETED),
                 route(3, AUTH_PRINCIPAL, CLAIMED_UNDER_API),
             ],
             None,
@@ -1009,7 +1015,7 @@ async fn actual_ticket_preflight_preserves_unspent_custody_and_invalid_prefix_re
             &rig.ticket_who.caller(),
             TicketMint {
                 subject: &subject,
-                scope: "realtime",
+                scope: "rooms:room-1",
                 audience: TICKET_DOOR,
                 ttl_s: 60,
                 once: false,
@@ -1022,9 +1028,10 @@ async fn actual_ticket_preflight_preserves_unspent_custody_and_invalid_prefix_re
     let ticket: String = ticket.into();
     assert!(request.complete(authorization).is_ok());
 
-    // Refused before its desk: beside another credential, and on a route that takes no ticket.
-    // Each is a presented credential that is rejected: RFC 6750 §3.1 `invalid_token`, the status
-    // and body a caller with no credential is told.
+    // Refused before its desk: beside another credential, and on a route that takes no ticket (a
+    // seat with no desk: since E01 every holder route of a desk's seat takes an issued credential
+    // for its resource). Each is a presented credential that is rejected: RFC 6750 §3.1
+    // `invalid_token`, the status and body a caller with no credential is told.
     let rejected = rejected_401();
     assert_eq!(
         (
@@ -1039,9 +1046,10 @@ async fn actual_ticket_preflight_preserves_unspent_custody_and_invalid_prefix_re
     assert_eq!(rig.unverified(5, TICKETED, beside).await, rejected);
     let keyed_nobody = rig.unverified(7, KEYED, Vec::new()).await;
     assert_eq!(keyed_nobody, nobody);
+    let elsewhere = rig.unverified(9, AUDIENCE_PATH, bearer(&ticket)).await;
     assert_eq!(
-        rig.unverified(9, KEYED, bearer(&ticket)).await,
-        rejected,
+        (elsewhere.status, &elsewhere.body),
+        (rejected.status, &rejected.body),
         "a ticket is no credential on a route that takes none"
     );
 
@@ -2079,7 +2087,7 @@ async fn the_stamp_replaces_cors_fields_merges_vary_and_skips_a_protocol_switch(
     let mut switched = answer(StatusCode::SWITCHING_PROTOCOLS, &fields);
     let before = lines(&switched);
     super::answer::stamp_head(&mut switched, stamp);
-    assert_eq!(lines(&switched), before, "a WebSocket has no CORS");
+    assert_eq!(lines(&switched), before, "a protocol switch has no CORS");
 }
 
 /// Delivers one refusal through the listener's delivery exactly as `dispatch` does and returns
@@ -2962,7 +2970,7 @@ async fn exhausted_terminal_storage_refuses_before_session_attachment() {
     println!("{TERMINAL_WITNESS}");
 }
 
-/// The existing signed HTTP fixture supplies the original transport. No websocket image or
+/// The existing signed HTTP fixture supplies the original transport. No upgrade image or
 /// upgrade-producing plane is needed: this deliberately broken handover has lost its answer
 /// feed, which `adopt` must refuse before a second transport can begin.
 async fn failed_attachment_through_supervisor(
@@ -3061,7 +3069,7 @@ async fn failed_attachment_through_supervisor(
         Some(handover::HandTo {
             carrier: crate::root::min3_boot::transports::ServedTransport {
                 instance: "refusing-attachment".into(),
-                port: crate::root::min3_boot::transports::tests::framer(&[handover::WEBSOCKET]),
+                port: crate::root::min3_boot::transports::tests::framer(&["websocket"]),
             },
             request: snapshot,
             withheld: Arc::default(),

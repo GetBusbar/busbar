@@ -107,11 +107,6 @@ impl AuthSet {
         self
     }
 
-    /// The request fields the data chains' built-in member `keys` reads a core-issued key from.
-    pub(crate) fn key_carriers(&self) -> &busbar_kernel::issued::KeyCarriers {
-        &self.key_carriers
-    }
-
     pub(crate) fn get(&self, name: &str) -> Option<&Arc<AuthInstance>> {
         self.instances.get(name)
     }
@@ -159,7 +154,10 @@ impl AuthSet {
             let instance = self.get(name).ok_or_else(|| {
                 format!("auth.admin_auth: '{name}' has no opened native auth instance")
             })?;
-            if instance.opened.methods & busbar_plugin_abi::auth::M_VERIFY == 0 {
+            if instance.opened.methods
+                & (busbar_plugin_abi::auth::M_VERIFY | busbar_plugin_abi::auth::M_VERIFY_IO)
+                == 0
+            {
                 return Err(format!("auth.admin_auth: '{name}' cannot verify"));
             }
             // A4 design 3: an operator chain never keeps responders apart (`NativeChain::operator`), so one is

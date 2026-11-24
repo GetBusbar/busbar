@@ -57,7 +57,8 @@ fn write_config(dir: &Path, data: u16, admin: u16, store: &json::Value) {
              admin_require_mtls: false\nplugins: {plugins}\nstore: {store}\n\
              identity-providers:\n  admin-tokens:\n    module: admin-tokens\n    \
              settings: {{ sha256: \"{admin_sha}\" }}\n\
-             auth:\n  chain: []\n  admin_auth: [admin-tokens]\nproviders: {{}}\n",
+             auth:\n  chain: [anonymous]\n  admin_auth: [admin-tokens]\n  \
+             role_bindings:\n    anonymous:\n      \"*\": {{ allowed_pools: [] }}\nproviders: {{}}\n",
             plugins = common::plugins::trusted_config_document(&dir.join("plugins")),
             admin_sha = common::plugins::sha256(ADMIN_TOKEN.as_bytes()),
         ),

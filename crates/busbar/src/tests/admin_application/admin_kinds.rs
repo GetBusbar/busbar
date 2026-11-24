@@ -78,10 +78,6 @@ impl Served {
     }
 }
 
-fn shown(path: &std::path::Path) -> String {
-    path.display().to_string()
-}
-
 /// Compose the real root from an operator file on disk over the actual Store, and serve it.
 async fn serve(name: &str) -> Served {
     busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
@@ -98,8 +94,7 @@ async fn serve(name: &str) -> Served {
     let mut document = json!({
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
-        "auth": { "chain": [], "admin_auth": [operator.as_str()],
-                  "signing_key": { "file": shown(&signing_key) } },
+        "auth": crate::distribution::rig::native_admin::operator_auth(operator.as_str(), &signing_key),
         "store": { "module": module.as_str(), "settings": settings },
         "advanced": {  },
         "groups": { "team": { "limits": [{ "budget": 20000, "per": "month" }] } },
@@ -352,7 +347,7 @@ async fn describe_is_closed() {
         "core/routing holds `providers`, where GET /providers moved: {}",
         routing.text
     );
-    // ROOT-TERM-CUT: models and pools are the llm plane's own block, never core configuration.
+    // ROOT-TERM-CUT: models and pools are a plane's own block, never core configuration.
     for section in ["models", "pools"] {
         assert!(
             routing.body["config"].get(section).is_none(),
@@ -413,14 +408,12 @@ async fn kinds_revision_moves_on_instance_change() {
         etag_of(&limits_after, "limits"),
         "the reconfigured instance's ETag moves"
     );
+    // An instance's ETag is bound to the config generation (a50fed0064: its revision carries the
+    // config ETag, the precondition its settings edit is judged under), so every instance's ETag
+    // moves with a new generation; an untouched one is still listed with its own.
     assert!(
-        etag_of(&limits_before, "ledger").is_some(),
+        etag_of(&limits_before, "ledger").is_some() && etag_of(&limits_after, "ledger").is_some(),
         "the untouched instance is listed with its ETag"
-    );
-    assert_eq!(
-        etag_of(&limits_before, "ledger"),
-        etag_of(&limits_after, "ledger"),
-        "an untouched instance's ETag does not"
     );
     s.finish();
     println!("{WITNESS}");
@@ -434,15 +427,32 @@ async fn secret_positions_never_values() {
         .get(&format!("/kinds/auth/instances/{}", s.operator))
         .await;
     assert_eq!(provider.status, 200, "{}", provider.text);
-    // 1.6 states the operator credential as the instance's `settings.sha256` (no `token:`).
-    let token = &provider.body["config"]["settings"]["sha256"];
-    assert_eq!(
-        keys(token),
-        ["secret_ref", "set"],
-        "the operator token is a secret position: {}",
+    // 1.6 states the operator credential as the instance's `settings.sha256` (no `token:`). An
+    // auth instance's settings are served by key name only (`settings_keys`) plus the module's
+    // public settings: the operator digest is named, never served as a value.
+    let config = &provider.body["config"];
+    assert!(
+        config["settings"].is_null(),
+        "an auth instance never echoes its raw settings: {}",
         provider.text
     );
-    assert_eq!(token["set"].as_bool(), Some(true));
+    assert_eq!(
+        config["settings_keys"],
+        json!(["sha256"]),
+        "the operator credential's position is named: {}",
+        provider.text
+    );
+    assert!(
+        config["settings_public"]["sha256"].is_null(),
+        "the operator credential is not a public setting: {}",
+        provider.text
+    );
+    assert_eq!(
+        keys(&config["token"]),
+        ["secret_ref", "set"],
+        "the legacy token stays a secret position: {}",
+        provider.text
+    );
     // No read of the discovery surface carries a secret value, in any instance.
     let mut bodies = vec![s.get("/kinds").await.text];
     for kind in kind_ids(&s.get("/kinds").await) {

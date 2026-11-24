@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The production [`Wires`] (IF §12.19): a CARRIER_STDIO generation is a child process core spawns itself, a
-//! CARRIER_HTTP one is a held request sent through [`HeldHttp`].
+//! core HTTP carrier one is a held request sent through [`HeldHttp`].
 //!
 //! The child starts in `StdioCommand.cwd` with exactly `argv` and the resolved `env` (nothing inherited), stdin and
 //! stdout piped to the carrier, and is killed when its generation ends (the [`Child`] is the wire's `hold`). A
@@ -15,8 +15,9 @@ use std::sync::Arc;
 
 use busbar_contract::secret_ref::SecretRef;
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{CARRIER_HTTP, CARRIER_STDIO};
+use busbar_plugin_abi::plane::CARRIER_STDIO;
 use busbar_plugin_abi::records::tag;
+use busbar_ports::plane::core_carrier;
 use tokio::io::AsyncRead;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
@@ -31,7 +32,7 @@ pub trait SpawnSecrets: Send + Sync + 'static {
     fn resolve<'a>(&'a self, secret: &'a SecretRef) -> BoxFut<'a, Option<String>>;
 }
 
-/// One held request: the head a CARRIER_HTTP CHANNEL stated, and what the far end sends back.
+/// One held request: the head a core HTTP carrier CHANNEL stated, and what the far end sends back.
 pub struct HeldRequest<'a> {
     pub method: &'a str,
     /// Path and query as the plane wrote them.
@@ -94,7 +95,7 @@ pub struct ProcessWires {
 }
 
 impl ProcessWires {
-    /// `http` = `None`: no CARRIER_HTTP channel can open. Children are started by [`PlainSpawn`] until
+    /// `http` = `None`: no core HTTP carrier channel can open. Children are started by [`PlainSpawn`] until
     /// [`ProcessWires::spawning`] names another.
     #[must_use]
     pub fn new(secrets: Arc<dyn SpawnSecrets>, http: Option<Arc<dyn HeldHttp>>) -> Self {
@@ -220,7 +221,7 @@ impl Wires for ProcessWires {
         Box::pin(async move {
             match req.carrier {
                 CARRIER_STDIO => self.child(upstream, req).await,
-                CARRIER_HTTP => self.held(upstream, req).await,
+                core_carrier::HTTP => self.held(upstream, req).await,
                 _ => Err(RecordsDenied::Invalid),
             }
         })

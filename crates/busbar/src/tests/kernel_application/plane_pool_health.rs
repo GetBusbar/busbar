@@ -10,7 +10,6 @@ use busbar_kernel as kernel;
 use busbar_plugin_abi::fail::refused::{R_NOT_FOUND, R_UNSUPPORTED};
 use kernel::host_services::KernelServices;
 use kernel::plane_driver::port_intents::PoolHealth;
-use kernel::plane_driver::port_services::PoolHealthRead;
 use kernel::state::AppHandle;
 
 use super::misc_ingress_terminal::deployment;
@@ -76,7 +75,7 @@ async fn pool_health_reads_the_serving_generations_live_lanes() {
     );
 
     // A reload's kernel shares the one reader, and every read follows the generation the handle serves now.
-    let reload = KernelServices::default().sharing_plane_pools(&serving);
+    let reload = KernelServices::default().sharing_plane_member_sets(&serving);
     let next_pool = "pool-health-next";
     handle.swap(deployment(next_pool).await).await;
     for reader in [serving.plane_pools(), reload.plane_pools()] {

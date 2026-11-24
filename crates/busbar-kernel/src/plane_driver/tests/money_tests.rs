@@ -36,15 +36,16 @@ fn ctx(key: u64) -> UnitCtx {
     }
 }
 
-fn cost(budget_cents: Option<u64>, fee: i64) -> Arc<CostModel> {
+fn cost(budget_cents: Option<u64>, fee: i64) -> Arc<CostBasis> {
     Arc::new(cost_model(budget_cents, fee))
 }
 
-fn cost_model(budget_cents: Option<u64>, fee: i64) -> CostModel {
+fn cost_model(budget_cents: Option<u64>, fee: i64) -> CostBasis {
     let limits = budget_cents
         .map(|amount| {
             vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Budget,
                 amount,
                 per: Some(LimitWindow::Month),
@@ -70,7 +71,7 @@ fn cost_model(budget_cents: Option<u64>, fee: i64) -> CostModel {
     };
 
     let card = BTreeMap::from([("m".to_string(), rate()), ("m2".to_string(), rate())]);
-    CostModel::resolve_parts(Some(&card), fee, &groups)
+    CostBasis::resolve_parts(Some(&card), fee, &groups)
 }
 
 fn key() -> Arc<VirtualKey> {
@@ -102,7 +103,7 @@ struct Rig {
     gov: Arc<GovState>,
     money: PlaneMoney,
     posted: Arc<Posted>,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
     key: Arc<VirtualKey>,
 
     unit: UnitMoney,
@@ -485,6 +486,11 @@ async fn metering_rows(r: &Rig) -> Vec<busbar_contract::records::MeteringRow> {
         .expect("metering read")
 }
 
+/// The stored count of `class` on a metering row (the row carries every count by class).
+fn metered(row: &busbar_contract::records::MeteringRow, class: &str) -> i128 {
+    row.usage_units.get(class).copied().unwrap_or(0)
+}
+
 #[tokio::test]
 async fn a_delivered_zero_token_unit_meters_one_request() {
     let r = rig(None, 0).await;
@@ -497,7 +503,7 @@ async fn a_delivered_zero_token_unit_meters_one_request() {
         (row.model.as_str(), row.provider.as_str(), row.requests),
         ("m", "acme", 1)
     );
-    assert_eq!((row.tokens_input, row.tokens_output), (0, 0));
+    assert_eq!((metered(row, "input"), metered(row, "output")), (0, 0));
 }
 
 #[tokio::test]
@@ -577,7 +583,7 @@ async fn a_stream_cut_by_its_far_end_bills_and_meters_what_its_plane_ledgered() 
         ("m", "acme", 1)
     );
     assert_eq!(
-        (row.tokens_input, row.tokens_output),
+        (metered(row, "input"), metered(row, "output")),
         (40_000_000, 0),
         "the row carries the tokens the plane ledgered"
     );
@@ -609,13 +615,13 @@ async fn a_failed_over_unit_ledgers_and_meters_under_the_serving_member() {
             rows[0].model.as_str(),
             rows[0].provider.as_str(),
             rows[0].requests,
-            rows[0].tokens_input
+            metered(&rows[0], "input")
         ),
         ("m2", "fallback", 1, 40_000_000)
     );
     let models: Vec<String> = r
         .gov
-        .bucket_model_tokens_async(&r.key.id, WINDOW_TOTAL, NOW)
+        .bucket_lane_tokens_async(&r.key.id, WINDOW_TOTAL, NOW)
         .await
         .unwrap()
         .into_iter()
@@ -682,7 +688,7 @@ async fn a_plane_named_lane_is_the_units_ledger_lane_not_its_route_entry() {
     );
     let models: Vec<String> = r
         .gov
-        .bucket_model_tokens_async(&r.key.id, WINDOW_TOTAL, NOW)
+        .bucket_lane_tokens_async(&r.key.id, WINDOW_TOTAL, NOW)
         .await
         .unwrap()
         .into_iter()
@@ -778,6 +784,7 @@ async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_
             enabled: true,
             limits: vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Requests,
                 amount: 1,
                 per: Some(LimitWindow::Month),
@@ -799,8 +806,8 @@ async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_
     )]);
     let mut counts = Vec::new();
     for (billed, cost) in [
-        (false, CostModel::resolve_parts(None, 0, &groups)),
-        (true, CostModel::resolve_parts(Some(&card), 0, &groups)),
+        (false, CostBasis::resolve_parts(None, 0, &groups)),
+        (true, CostBasis::resolve_parts(Some(&card), 0, &groups)),
     ] {
         let mut r = rig(None, 0).await;
         assert_eq!(cost.pricing_enabled(), billed);
@@ -822,10 +829,6 @@ async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_
             row.model.clone(),
             row.provider.clone(),
             row.scale,
-            row.tokens_input,
-            row.tokens_output,
-            row.tokens_cache_read,
-            row.tokens_cache_write,
             row.requests,
             row.billable_requests,
             row.key_group_at_use.clone(),
@@ -851,7 +854,7 @@ async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_
         counts[0], counts[1],
         "billing off writes exactly the counts row a billed deployment writes"
     );
-    assert_eq!(counts[0].8, 1, "one request on the row");
+    assert_eq!(counts[0].4, 1, "one request on the row");
 }
 
 #[tokio::test]
@@ -886,7 +889,7 @@ async fn a_cancelled_stream_meters_only_a_reported_bill() {
     r.money.served(&ctx(1), "m", "acme");
     r.money.cancelled(&ctx(1), &bill(vec![(INPUT, 30)]));
     let rows = metering_rows(&r).await;
-    assert_eq!((rows.len(), rows[0].tokens_input), (1, 30_000_000));
+    assert_eq!((rows.len(), metered(&rows[0], "input")), (1, 30_000_000));
 }
 
 #[tokio::test]
@@ -923,6 +926,22 @@ async fn finish_unit_never_cuts() {
     assert_eq!(
         r.money.checkpoint(&ctx(1), &reported(1_000_000)),
         Checkpoint::Continue
+    );
+}
+
+#[tokio::test]
+async fn a_committed_live_session_cuts_at_the_dry_budget_where_a_request_unit_finishes() {
+    let r = rig(Some(1), 0).await;
+    assert_eq!(
+        r.money.checkpoint(&ctx(1), &reported(10_000)),
+        Checkpoint::Continue,
+        "a request unit finishes"
+    );
+    r.money.session_live(&ctx(1));
+    assert_eq!(
+        r.money.checkpoint(&ctx(1), &reported(10_000)),
+        Checkpoint::Cut,
+        "the port driver's committed live session is cut at the dry budget"
     );
 }
 
@@ -1376,7 +1395,7 @@ async fn red_a_book_with_no_signing_key_lends_every_principal_its_own_reference(
                 .map(|k| k.caller_ref(p))
                 .unwrap_or_default()
         };
-        (lent("oidc:alice"), lent("oidc:bob"))
+        (lent("example:alice"), lent("example:bob"))
     };
 
     let (boot_alice, boot_bob) = node(None).await;
@@ -1415,13 +1434,13 @@ async fn red_a_node_with_no_signing_key_and_no_signing_chain_lends_two_principal
             .map(|k| k.caller_ref(p))
             .unwrap_or_default()
     };
-    let (alice, bob) = (lent("oidc:alice"), lent("oidc:bob"));
+    let (alice, bob) = (lent("example:alice"), lent("example:bob"));
     assert!(
         !alice.is_empty() && !bob.is_empty(),
         "a verified principal was lent the empty reference"
     );
     assert_ne!(alice, bob, "two verified principals share one reference");
-    assert_eq!(lent("oidc:alice"), alice, "one principal, one reference");
+    assert_eq!(lent("example:alice"), alice, "one principal, one reference");
 }
 
 #[tokio::test]
@@ -1881,6 +1900,7 @@ async fn the_real_governor_concurrency_grant_lives_through_every_unit_and_frees_
             enabled: true,
             limits: vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Concurrent,
                 amount: 1,
                 per: None,
@@ -1892,7 +1912,7 @@ async fn the_real_governor_concurrency_grant_lives_through_every_unit_and_frees_
             ..Default::default()
         },
     )]);
-    r.cost = Arc::new(CostModel::resolve_parts(None, 5, &groups));
+    r.cost = Arc::new(CostBasis::resolve_parts(None, 5, &groups));
     r.unit.cost = r.cost.clone();
     let parent = admit_parent(&r);
     assert_eq!(parent.grant.held(), 1, "an actual concurrent hold exists");
@@ -2241,6 +2261,7 @@ async fn the_actual_reservation_grant_holds_concurrency_across_settled_mint_and_
                 enabled: true,
                 limits: vec![LimitCfg {
                     selected: None,
+                    of: None,
                     metric: LimitMetric::Concurrent,
                     amount: 1,
                     per: None,
@@ -2252,7 +2273,7 @@ async fn the_actual_reservation_grant_holds_concurrency_across_settled_mint_and_
                 ..Default::default()
             },
         )]);
-        r.cost = Arc::new(CostModel::resolve_parts(None, 5, &groups));
+        r.cost = Arc::new(CostBasis::resolve_parts(None, 5, &groups));
         r.unit.cost = r.cost.clone();
         let reservation = reserve_parent(&r);
         assert_eq!(
@@ -2478,7 +2499,7 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
             ..Default::default()
         },
     )]);
-    r.cost = Arc::new(CostModel::resolve_parts(Some(&rates), 0, &BTreeMap::new()));
+    r.cost = Arc::new(CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new()));
     r.unit.cost = Arc::clone(&r.cost);
     let mut total = Count::ZERO;
     let mut tally = Tally::at_rate_card(r.cost.card());
@@ -2516,7 +2537,7 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
     assert_eq!(metering.len(), 1);
     let row = &metering[0];
     assert_eq!(row.scale, 6);
-    assert_eq!(row.tokens_input, 1_081_600_000);
+    assert_eq!(metered(row, "input"), 1_081_600_000);
     assert_eq!(row.requests, 4);
     let store = r.gov.core_store_handle().unwrap();
     let stored = store.ledger().get_usage(&r.key.id, 0).await.unwrap();
@@ -2551,7 +2572,7 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
     );
     assert_eq!(
         reopened
-            .bucket_model_tokens_async(&key_id, WINDOW_TOTAL, NOW)
+            .bucket_lane_tokens_async(&key_id, WINDOW_TOTAL, NOW)
             .await
             .unwrap(),
         vec![("m".into(), BTreeMap::from([("input".into(), total)]))]
@@ -3297,13 +3318,14 @@ async fn the_child_budget_read_refuses_only_a_spent_budget_and_changes_nothing()
 }
 
 /// The rig's cost model with its one budget limit set to `on_exhaustion: finish`.
-fn finish_cost(budget_cents: u64) -> Arc<CostModel> {
+fn finish_cost(budget_cents: u64) -> Arc<CostBasis> {
     let groups = BTreeMap::from([(
         "g".to_string(),
         GroupCfg {
             enabled: true,
             limits: vec![LimitCfg {
                 selected: None,
+                of: None,
                 metric: LimitMetric::Budget,
                 amount: budget_cents,
                 per: Some(LimitWindow::Month),
@@ -3321,7 +3343,7 @@ fn finish_cost(budget_cents: u64) -> Arc<CostModel> {
         ..Default::default()
     };
     let card = BTreeMap::from([("m".to_string(), rate())]);
-    Arc::new(CostModel::resolve_parts(Some(&card), 0, &groups))
+    Arc::new(CostBasis::resolve_parts(Some(&card), 0, &groups))
 }
 
 /// SESSION-BUDGET-CUT: a live session unit (the unit's session fact) on a dry budget is cut at the
@@ -3546,7 +3568,7 @@ async fn a_request_unit_on_a_finish_limit_records_no_overshoot() {
 /// credit top-up, then the admission.
 async fn fleet_session(
     store: &Arc<crate::persistence::facade::CoreStore>,
-    cost: &Arc<CostModel>,
+    cost: &Arc<CostBasis>,
     key: &Arc<VirtualKey>,
 ) -> PlaneMoney {
     let gov = Arc::new(

@@ -6,9 +6,14 @@
 //! generation (A2T-RELOAD), so a candidate admits its approvals into a staged copy and the book takes them
 //! only when that candidate is published.
 //!
-//! The refused reload here carries a new item approval under `trust.agents.billing` and a moved data
-//! listener: the plane is opened and its trust admitted, and the generation is refused after that, when its
-//! listener plan is judged against the bound listeners (a changed topology waits for a restart).
+//! The refused reload here carries a new item approval under `trust.agents.billing` and names, in the data
+//! `auth.chain`, an auth instance that only presents credentials outbound (`auth-header`, no verify method):
+//! the plane is opened and its trust admitted, and the generation is refused after that, when the data
+//! listener's data chain is assembled from the opened auth instances (`NativeChain::data_with` refuses a
+//! member with no verify method: "native data chain has an unsupported or duplicate reservation"; it runs
+//! in `min3_admin_auth::install` and the slot assembly, both after `stage_trust`).
+//! RULED (integrator PM): a moved `listen` is restart-pending since 9e8fe89777, not refused, so this
+//! late refusal replaces it.
 //! `GET /api/v1/admin/trust` must answer exactly what it answered before. The same approval in a reload that
 //! is accepted is then in the book at once. Every fact here crossed a socket of the real binary.
 
@@ -28,6 +33,8 @@ use e2e_support::{Deployment, Node};
 const AGENT: &str = "billing";
 /// The item the refused reload approves.
 const ITEM: &str = "settle";
+/// An auth instance that presents a credential outbound only: it has no verify method.
+const OUTBOUND: &str = "outbound";
 /// The DER head of an Ed25519 SubjectPublicKeyInfo (RFC 8410): the root key is the SPKI, base64.
 const SPKI_HEAD: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
@@ -47,6 +54,12 @@ fn root_line(root: &str) -> String {
 /// documented format-2 form.
 fn boot(root: &str) -> Node {
     Deployment::new("trust-reload-refused")
+        // Opened at boot and bound nowhere; the refused reload names it in the data chain.
+        .identity(
+            OUTBOUND,
+            "{ module: auth-header, settings: { style: bearer, credential: { env: TRUST_RELOAD_OUTBOUND } } }",
+        )
+        .env("TRUST_RELOAD_OUTBOUND", "outbound-only")
         .section(&format!(
             "agents:\n  format: 2\n  \
              insecure_transport: {{ accept: plaintext, reason: \"loopback test agent\" }}\n  \
@@ -103,10 +116,10 @@ fn e2e_trust_reload_refused_late_leaves_the_trust_book_as_it_was() {
         "nothing approves `{ITEM}` at boot: {before}"
     );
 
-    // A new item approval, and a moved data listener: the plane is admitted with the new approval, and the
-    // generation is refused when its listener plan is judged.
-    let bound = format!("listen: \"127.0.0.1:{}\"\n", node.data);
-    let moved = format!("listen: \"127.0.0.1:{}\"\n", e2e_support::closed_port());
+    // A new item approval, and an outbound-only auth instance in the data chain: the plane is admitted with
+    // the new approval, and the generation is refused when the data chain is assembled.
+    let bound = "  chain: [keys]\n".to_owned();
+    let moved = format!("  chain: [keys, {OUTBOUND}]\n");
     let approval = format!(
         "{}      items: {{ {ITEM}: \"sha256:{}\" }}\n",
         root_line(&root),
@@ -124,8 +137,10 @@ fn e2e_trust_reload_refused_late_leaves_the_trust_book_as_it_was() {
         refused.text()
     );
     assert!(
-        refused.text().contains("topology changed"),
-        "refused for the moved listener, after the plane's trust admission: {}",
+        refused
+            .text()
+            .contains("native data chain has an unsupported or duplicate reservation"),
+        "refused for the chain's outbound-only instance, after the plane's trust admission: {}",
         refused.text()
     );
     assert_eq!(

@@ -7,15 +7,22 @@ use busbar_plugin_abi::auth::{STYLE_CALLER, STYLE_SCOPE};
 use super::*;
 use crate::config::min3::{UpstreamAuthCfg, UpstreamAuthForm};
 
-fn header_row(dialect: &str, key_header: Option<&str>) -> DialectAuthOwned {
-    DialectAuthOwned {
-        dialect: dialect.into(),
-        present: PresentationOwned::Header {
-            key_header: key_header.map(Box::from),
-            own_header: None,
-            passthrough_header: None,
-            families: Vec::new(),
-        },
+/// A plane's stated binding for `word` (D_PROTOCOL_AUTH): a header-carried key when `key_header` is set, else a
+/// bearer, in the settings shape the bundled planes state.
+fn header_row(word: &str, key_header: Option<&str>) -> ProtocolAuth {
+    let (style, header) = match key_header {
+        Some(h) => ("api-key", format!("\"header\":\"{h}\",")),
+        None => ("bearer", String::new()),
+    };
+    ProtocolAuth {
+        word: word.into(),
+        style: style.into(),
+        settings: Settings::Stated(
+            format!(
+                "{{{header}\"own\":{{}},\"passthrough\":{{}},\"families\":[],\"protocol\":\"{word}\"}}"
+            )
+            .into(),
+        ),
     }
 }
 
@@ -42,7 +49,7 @@ fn member<'a>(plane: &'a str, provider: &'a str) -> MemberView<'a> {
     }
 }
 
-fn rows() -> Vec<(&'static str, Vec<DialectAuthOwned>)> {
+fn rows() -> Vec<(&'static str, Vec<ProtocolAuth>)> {
     vec![(
         "models",
         vec![
@@ -64,7 +71,7 @@ fn styles() -> Vec<(&'static str, Vec<&'static str>)> {
 fn plan<'a>(
     members: &'a [MemberView<'a>],
     providers: &'a [ProviderView<'a>],
-    rows: &'a [(&'a str, Vec<DialectAuthOwned>)],
+    rows: &'a [(&'a str, Vec<ProtocolAuth>)],
     styles: &'a [(&'a str, Vec<&'a str>)],
     operator: &'a [OperatorAuth<'a>],
 ) -> ProviderPlan<'a> {
@@ -142,7 +149,7 @@ fn no_row_for_a_keyed_provider_refuses_with_todays_text() {
         .unwrap();
     assert_eq!(
         err,
-        ["member 'm': provider 'p' states no `auth:` and its plane declares no default style for the wire format 'cohere'"]
+        ["member 'm': provider 'p' states no `auth:` and its plane states no outbound binding for the protocol 'cohere'"]
     );
 }
 
@@ -182,7 +189,7 @@ fn an_explicit_binding_of_the_rows_style_gets_the_absent_core_keys() {
         settings_keys: vec!["own"],
     }];
     let got = bind_providers(&plan(&members, &providers, &rows, &styles, &op)).unwrap();
-    let keys: Vec<_> = got.fills["mine"].iter().map(|(k, _)| *k).collect();
+    let keys: Vec<_> = got.fills["mine"].iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(keys, ["passthrough", "families", "protocol"]);
 }
 
@@ -209,7 +216,7 @@ fn connection_form() -> UpstreamAuthCfg {
     UpstreamAuthCfg {
         form: UpstreamAuthForm::Connection {
             issuer: "https://idp".into(),
-            resource: "https://mcp".into(),
+            resource: "https://api.example.com".into(),
             client_id: "c".into(),
             redirect_uri: "https://gw.example.com/connect/cb?x=1".into(),
             authorization_endpoint: "https://idp/a".into(),
@@ -548,15 +555,14 @@ fn a_styled_login_binding_takes_the_providers_acceptance_only_with_a_token_url()
     );
 }
 
-/// A1-FRAME-ABI: until A1-CORE-FRAME lands core does not frame held streams, so a binding of a STYLE_FRAME style
-/// is refused at boot (fail closed) with one diagnostic naming the upstream. A1-CORE-FRAME replaces this test.
+/// Frame styles cannot present caller credentials (A1 design 4.5).
 #[test]
-fn a_frame_style_binding_is_refused_at_boot_until_core_frames_held_streams() {
+fn a_frame_style_binding_refuses_passthrough_at_boot() {
     let cfg = connection_form();
     let views = [UpstreamView {
         name: "gh",
         auth: Some(&cfg),
-        upstream_credentials: None,
+        upstream_credentials: Some(UpstreamCreds::Passthrough),
         stdio: false,
     }];
     let framed = |_: &str, _: &str| {
@@ -568,4 +574,112 @@ fn a_frame_style_binding_is_refused_at_boot_until_core_frames_held_streams() {
     assert_eq!(refused.len(), 1);
     assert!(refused[0].contains("`upstreams.gh.auth`"), "{refused:?}");
     assert!(refused[0].contains("STYLE_FRAME"), "{refused:?}");
+}
+
+#[test]
+fn frame_auth_own_member_binding_is_admitted() {
+    let cfg = connection_form();
+    let views = [UpstreamView {
+        name: "held",
+        auth: Some(&cfg),
+        upstream_credentials: Some(UpstreamCreds::Own),
+        stdio: false,
+    }];
+    let framed = |_: &str, _: &str| {
+        busbar_plugin_abi::auth::STYLE_FRAME | busbar_plugin_abi::auth::STYLE_PER_REQUEST
+    };
+    let bindings =
+        bind_upstreams(&views, &styles(), &[], &framed).expect("frame styles bind held members");
+    assert_eq!(bindings.len(), 1);
+    let auth = bindings[0].auth.as_ref().unwrap();
+    assert!(auth.per_request);
+    assert!(!auth.caller);
+}
+
+#[test]
+fn frame_auth_caller_member_binding_is_refused() {
+    let cfg = connection_form();
+    let views = [UpstreamView {
+        name: "held",
+        auth: Some(&cfg),
+        upstream_credentials: Some(UpstreamCreds::Connection),
+        stdio: false,
+    }];
+    let framed = |_: &str, _: &str| {
+        busbar_plugin_abi::auth::STYLE_FRAME
+            | busbar_plugin_abi::auth::STYLE_PER_REQUEST
+            | STYLE_CALLER
+    };
+    let refused = bind_upstreams(&views, &styles(), &[], &framed)
+        .err()
+        .expect("caller frame styles are refused");
+    assert_eq!(refused.len(), 1);
+    assert!(refused[0].contains("STYLE_FRAME"));
+}
+
+/// D-CORE-KNOWS-KINDS: a plane's stated binding is bound as stated. Its style word is one core has never seen
+/// (resolved only through the admitted auth image declaring it), its settings reach the instance config byte for
+/// byte, and its credential is the provider entry's own `api_key` reference: the stated binding never carries or
+/// names a secret value, so the plane never holds one.
+#[test]
+fn a_stated_binding_is_bound_opaque_with_the_providers_own_credential() {
+    let settings = r#"{"zeta":[1,{"x":"y"}],"alpha":"keep order"}"#;
+    let rows = vec![(
+        "models",
+        vec![ProtocolAuth {
+            word: "word-core-never-saw".into(),
+            style: "style-core-never-saw".into(),
+            settings: Settings::Stated(settings.into()),
+        }],
+    )];
+    let styles = vec![("some-auth-image", vec!["style-core-never-saw"])];
+    let providers = [provider("p", "word-core-never-saw")];
+    let members = [member("models1", "p")];
+    let got = bind_providers(&plan(&members, &providers, &rows, &styles, &[])).unwrap();
+    assert_eq!(got.implicit.len(), 1);
+    let one = &got.implicit[0];
+    assert_eq!(
+        (&*one.name, &*one.module, &*one.style),
+        (
+            "p-word-core-never-saw-outbound",
+            "some-auth-image",
+            "style-core-never-saw"
+        )
+    );
+    assert!(matches!(&one.credential, CredentialFrom::ProviderApiKey(name) if &**name == "p"));
+    assert_eq!(
+        one.config_json(Some(r#"{"$secret":7}"#)),
+        format!(
+            r#"{{"style":"style-core-never-saw","credential":{{"$secret":7}},"settings":{settings}}}"#
+        )
+    );
+}
+
+/// A stated style no admitted auth image declares refuses the implicit binding naming it, as an operator binding
+/// of that style would be refused; a keyless provider takes no stated binding at all.
+#[test]
+fn a_stated_style_nobody_declares_refuses_and_a_keyless_provider_binds_nothing() {
+    let rows = vec![(
+        "models",
+        vec![ProtocolAuth {
+            word: "w".into(),
+            style: "undeclared".into(),
+            settings: Settings::Stated("{}".into()),
+        }],
+    )];
+    let styles = styles();
+    let providers = [provider("p", "w")];
+    let members = [member("models1", "p")];
+    let err = bind_providers(&plan(&members, &providers, &rows, &styles, &[]))
+        .err()
+        .unwrap();
+    assert_eq!(err.len(), 1);
+    assert!(err[0].contains("`auth.p-w-outbound`"), "{err:?}");
+    assert!(err[0].contains("`undeclared`"), "{err:?}");
+
+    let mut keyless = provider("p", "w");
+    keyless.has_api_key = false;
+    let providers = [keyless];
+    let got = bind_providers(&plan(&members, &providers, &rows, &styles, &[])).unwrap();
+    assert!(got.implicit.is_empty() && got.by_attempt.is_empty());
 }

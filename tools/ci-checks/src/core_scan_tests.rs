@@ -5,12 +5,12 @@
 //! `tests/fixtures/core-scan/<fixture>/bad` is found at its exact file and line, and the clean twin under
 //! `<fixture>/good` passes every rule.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use super::boundary::{
-    declares_fs_need, listed_in, lock_findings, normalize, scan_core, scan_plugin_repo, words_of,
-    Vocab,
+    core_file_findings, declares_fs_need, listed_in, lock_findings, normalize, scan_core,
+    scan_plugin_repo, words_of, Vocab,
 };
 use super::fleet::vocabulary_findings;
 
@@ -162,7 +162,7 @@ fn core_scan_the_real_registry_declares_a_clean_vocabulary() {
         "llm",
         "mcp",
         "a2a",
-        "streams",
+        "streaming",
         "decisions",
         "pools",
         "tools",
@@ -171,6 +171,40 @@ fn core_scan_the_real_registry_declares_a_clean_vocabulary() {
     ] {
         assert!(vocab.concept.contains_key(word), "{word}");
     }
+    // PM ruling ZERO-WAVE R1: the word core's export and transport kinds define is no S2 concept word; it is
+    // still a branch word (S3) and an issuer-crate word (S12).
+    assert!(!vocab.concept.contains_key("streams"));
+    assert!(vocab.branch.contains("streams"));
+    assert!(vocab.kind_claimed.contains_key("streams"));
+}
+
+#[test]
+fn core_scan_s2_leaves_a_kind_word_to_core_and_s3_still_refuses_it_as_a_key() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let text = "/// What the sink subscribes to: its streams.\n\
+                pub struct Tail {\n    pub streams: u32,\n}\n\
+                pub fn is_block(key: &str) -> bool {\n    key == \"streams\"\n}\n\
+                // a streaming upstream\n";
+    let found = core_file_findings(
+        "crates/busbar-kernel/src/x.rs",
+        text,
+        &vocab,
+        &BTreeSet::new(),
+    );
+    // S2: the kind's own word passes in a comment and an identifier; the claiming entry's other word does not.
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        ["crates/busbar-kernel/src/x.rs:8"],
+        "{found:#?}"
+    );
+    // S3: the literal compared as a key is still the plane's.
+    assert_eq!(
+        at(&found, "(S3 no-plane-string-branch)"),
+        ["crates/busbar-kernel/src/x.rs:6"],
+        "{found:#?}"
+    );
 }
 
 // ---- S1-S6: core's tree --------------------------------------------------------------------------------------------
@@ -441,4 +475,84 @@ fn core_scan_s9_an_auth_repo_carries_no_authorization_server() {
         "{found:#?}"
     );
     clean(&plugin("s9_auth_serves_as", "good"));
+}
+
+// ---- S3 refinements (PM RATCHET-R-LIST 2, 3) ----------------------------------------------------------------------
+
+/// The S3 findings of one in-memory file at `rel`, the repository's top-level directories `roots`.
+fn s3(rel: &str, text: &str, vocab: &Vocab, roots: &[&str]) -> Vec<String> {
+    let roots: BTreeSet<String> = roots.iter().map(|r| (*r).to_string()).collect();
+    core_file_findings(rel, text, vocab, &roots)
+        .into_iter()
+        .filter(|f| f.contains("(S3 no-plane-string-branch)"))
+        .collect()
+}
+
+#[test]
+fn core_scan_s3_lets_the_issuer_crate_branch_on_its_own_protocol_words() {
+    let vocab = vocab();
+    let text = "pub const DEVICE: &str = \"/oauth/device\";\n\
+                pub fn dpop(scheme: &str) -> bool {\n    scheme.eq_ignore_ascii_case(\"DPoP\")\n}\n";
+    assert!(
+        s3("crates/busbar-core-oauth2/src/x.rs", text, &vocab, &[]).is_empty(),
+        "the issuer crate's own protocol words"
+    );
+    let found = s3("crates/busbar-kernel/src/x.rs", text, &vocab, &[]);
+    assert_eq!(
+        at(&found, "(S3 no-plane-string-branch)"),
+        [
+            "crates/busbar-kernel/src/x.rs:1",
+            "crates/busbar-kernel/src/x.rs:3"
+        ],
+        "{found:#?}"
+    );
+    // A plane word stays refused inside the issuer crate.
+    let plane = "pub const LIST: &str = \"/mcp/tools\";\n";
+    assert_eq!(
+        s3("crates/busbar-core-oauth2/src/x.rs", plane, &vocab, &[]).len(),
+        2,
+        "mcp and tools"
+    );
+}
+
+#[test]
+fn core_scan_s3_a_table_of_the_repository_roots_is_paths_not_words() {
+    let yaml =
+        std::fs::read_to_string(fixtures().join("plugins.yaml")).expect("the fixture registry");
+    let vocab = Vocab::new(&yaml, "chat");
+    let roots = ["crates", "dist", "tools", "testing"];
+    let rel = "tools/ci-checks/src/x.rs";
+    let table = "const ROOTS: [&str; 4] = [\"crates\", \"dist\", \"tools\", \"testing\"];\n\
+                 const STUB_ROOTS: [&str; 2] = [\"crates\", \"tools\"];\n";
+    assert!(
+        s3(rel, table, &vocab, &roots).is_empty(),
+        "{:#?}",
+        s3(rel, table, &vocab, &roots)
+    );
+    // A non-directory word in the array: not a table of roots, so `tools` and `chat` are words.
+    let mixed = "const R: [&str; 2] = [\"tools\", \"chat\"];\n";
+    let found = s3(rel, mixed, &vocab, &roots);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert!(
+        found[0].contains("`tools`") && found[1].contains("`chat`"),
+        "{found:#?}"
+    );
+    // A lone directory name is no table; a comparison is never one.
+    assert_eq!(
+        s3(rel, "const R: [&str; 1] = [\"tools\"];\n", &vocab, &roots).len(),
+        1
+    );
+    let compare = "fn f(x: &str) -> bool {\n    x == \"tools\"\n}\n";
+    assert_eq!(
+        at(
+            &s3(rel, compare, &vocab, &roots),
+            "(S3 no-plane-string-branch)"
+        ),
+        ["tools/ci-checks/src/x.rs:2"]
+    );
+    // The same table where `tools` is no directory of the repository scanned is words.
+    assert_eq!(
+        s3(rel, table, &vocab, &["crates", "dist", "testing"]).len(),
+        2
+    );
 }

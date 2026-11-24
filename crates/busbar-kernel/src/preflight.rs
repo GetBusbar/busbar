@@ -376,9 +376,9 @@ pub(crate) fn validate_member_set_strategies(cfg: &config::RootCfg) -> Result<()
         .into_iter()
         .flat_map(|catalogs| catalogs.values())
         .flat_map(|plan| plan.member_sets().values())
-        .filter_map(|pool| match &pool.kind {
+        .filter_map(|set| match &set.kind {
             crate::plane_driver::provider_catalog::RouteKind::NamedMemberSet(name) => {
-                Some((name, &pool.config))
+                Some((name, &set.config))
             }
             crate::plane_driver::provider_catalog::RouteKind::DirectMember(_) => None,
         });
@@ -419,8 +419,8 @@ pub fn native_auth_answers(module: &str) -> bool {
 /// (D_SECRET_PATH) and where they may hold a reference that is not secret (D_REF_PATH).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeclaredSlots {
-    pub secret: Vec<String>,
-    pub reference: Vec<String>,
+    pub secret_paths: Vec<String>,
+    pub reference_paths: Vec<String>,
 }
 
 /// The declared settings paths of the image `module` names: its registry row's (a dropped-in image), else the
@@ -430,8 +430,8 @@ pub struct DeclaredSlots {
 pub fn declared_slots(registry: &dyn PluginRows, module: &str) -> DeclaredSlots {
     if registry.resolve(module).is_some() {
         return DeclaredSlots {
-            secret: registry.secret_slots(module),
-            reference: registry.reference_slots(module),
+            secret_paths: registry.secret_slots(module),
+            reference_paths: registry.reference_slots(module),
         };
     }
     root_rows()
@@ -515,6 +515,82 @@ fn require_plugin(
             None => missing_plugin_error(dir, want, &registry.loadable()),
         }),
     }
+}
+
+fn require_store_plugin(
+    registry: &dyn PluginRows,
+    dir: &str,
+    store_ref: &str,
+) -> Result<(), String> {
+    require_plugin(
+        registry,
+        dir,
+        store_ref,
+        PluginRef {
+            kind: "store",
+            names: format!("store.module: '{store_ref}'"),
+            matched: format!("store.module: '{store_ref}' matches"),
+            missing: format!("no plugin matching store.module: '{store_ref}'"),
+            must_be: "a store plugin",
+            label: "",
+            remedy: STORE_REMEDY,
+        },
+    )
+}
+
+/// The store steps of [`plugins_preflight`] alone (its CONSISTENCY and RESOLUTION steps for
+/// `store.module`), with the same refusals: a dropped-in store named while `plugins.enabled` is
+/// false names the flag, and a named store the scan did not admit names why (absent, refused by
+/// its trust check, or of another kind). The Store's image admission runs before every other
+/// check (boot and `--validate` alike), so this answers first with the precise reason. Every
+/// store takes one path: one registry is built and one admission question asked of it.
+///
+/// # Errors
+/// The store refusal [`plugins_preflight`] gives for the same configuration.
+pub fn store_preflight(
+    store_cfg: Option<&config::StoreCfg>,
+    plugins_cfg: &config::PluginsCfg,
+) -> Result<(), String> {
+    let Some(store) = store_cfg else {
+        return Ok(());
+    };
+    let store_ref = store.module.as_str();
+    if store_ref.trim().is_empty() {
+        return Ok(());
+    }
+    let registry_build = root_rows()
+        .registry_build
+        .ok_or("no composition root installed the plugin registry build")?;
+    let registry = registry_build(
+        RegistryIn {
+            plugins: plugins_cfg.enabled.then_some(plugins_cfg),
+            data_dir: None,
+            inventory_only: false,
+        },
+        &mut |_| {},
+    )?;
+    if admitted_image_answers(
+        registry.as_ref(),
+        busbar_contract::kinds::codes::STORE,
+        store_ref,
+    ) {
+        return Ok(());
+    }
+    if !plugins_cfg.enabled {
+        return Err(store_needs_plugins_error(store_ref, &plugins_cfg.dir));
+    }
+    require_store_plugin(registry.as_ref(), &plugins_cfg.dir, store_ref)
+}
+
+/// Whether an admitted image of `kind` (its kind word) answers `module`: a row of `registry`, or
+/// one of the images the root admitted at process start ([`RootInstall::linked_images`]). One
+/// question, however the image arrived.
+fn admitted_image_answers(registry: &dyn PluginRows, kind: &str, module: &str) -> bool {
+    registry.resolve(module).is_some_and(|row| row.kind == kind)
+        || root_rows()
+            .linked_images
+            .iter()
+            .any(|image| image.kind == kind && image.answers(module))
 }
 
 pub fn linked() -> Result<Arc<dyn PluginRows>, String> {
@@ -660,7 +736,7 @@ pub fn plugins_preflight(
     let registry_build = root_rows()
         .registry_build
         .ok_or("no composition root installed the plugin registry build")?;
-    let registry = registry_build(build, &mut |n| log_build(n, &plugins_cfg.dir))?;
+    let registry = registry_build(build, &mut |n| say_build(n, &plugins_cfg.dir))?;
     if !plugins_cfg.enabled {
         return Ok(registry);
     }
@@ -668,20 +744,7 @@ pub fn plugins_preflight(
     let rows: &dyn PluginRows = registry.as_ref();
 
     if store_is_plugin {
-        require_plugin(
-            rows,
-            &plugins_cfg.dir,
-            &store_ref,
-            PluginRef {
-                kind: "store",
-                names: format!("store.module: '{store_ref}'"),
-                matched: format!("store.module: '{store_ref}' matches"),
-                missing: format!("no plugin matching store.module: '{store_ref}'"),
-                must_be: "a store plugin",
-                label: "",
-                remedy: STORE_REMEDY,
-            },
-        )?;
+        require_store_plugin(rows, &plugins_cfg.dir, &store_ref)?;
     }
 
     for auth_ref in &auth_plugin_refs {
@@ -759,6 +822,50 @@ pub fn plugins_preflight(
         .map_err(|e| format!("plugin route registration conflict: {e}"))?;
 
     Ok(registry)
+}
+
+/// Whether this process already said that plugins are off ([`plugins_off_already_said`], or the
+/// first registry build that found them off).
+static PLUGINS_OFF_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This process says nothing about plugins being off: a migrate-on-boot converting pass, whose
+/// re-executed serving boot says it in its place among the boot lines. Called by the composition
+/// root before any registry build.
+pub fn plugins_off_already_said() {
+    PLUGINS_OFF_SAID.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+thread_local! {
+    /// Inside [`without_off_note`] on this thread: a registry build says nothing about plugins being off.
+    static OFF_NOTE_QUIET: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Run `f`, whose registry builds judge a document (a validation, an admission) rather than build
+/// the serving App: they say nothing about plugins being off, and leave that line to the App's
+/// own build, in its place among the boot lines.
+pub fn without_off_note<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            OFF_NOTE_QUIET.with(|quiet| quiet.set(quiet.get().saturating_sub(1)));
+        }
+    }
+    OFF_NOTE_QUIET.with(|quiet| quiet.set(quiet.get() + 1));
+    let _restore = Restore;
+    f()
+}
+
+/// A registry build's note as the boot says it: `plugins: disabled` is a fact of the process's
+/// configuration, said once however many times the registry is built (the boot builds it for the
+/// scan, the bootstrap and each generation); every other note is said as it comes.
+fn say_build(n: BuildNote<'_>, dir: &str) {
+    if matches!(n, BuildNote::Off)
+        && (OFF_NOTE_QUIET.with(std::cell::Cell::get) > 0
+            || PLUGINS_OFF_SAID.swap(true, std::sync::atomic::Ordering::Relaxed))
+    {
+        return;
+    }
+    log_build(n, dir);
 }
 
 fn log_build(n: BuildNote<'_>, dir: &str) {
@@ -987,7 +1094,7 @@ fn check_secret_module_claim(
     Ok(())
 }
 
-/// Whether a `plugins.fetch` URL may be downloaded from: https only, on every host (SEC-2, #297 model A:
+/// Whether a `plugins.fetch` URL may be downloaded from: https only, on every host (SEC-2, #297 variant A:
 /// the download is core-owned and no instance acceptance covers it, so there is no loopback or private
 /// plaintext exemption), and never a blocked cloud-metadata host.
 pub fn plugin_fetch_admits(url: &str, blocked: &[String]) -> Result<(), String> {

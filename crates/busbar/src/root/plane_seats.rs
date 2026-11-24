@@ -495,7 +495,7 @@ impl ChildSpawn for ContainedSpawn {
     }
 }
 
-/// The held HTTP requests of one seat (CARRIER_HTTP channels) over the connection table, on the needs its members
+/// The held HTTP requests of one seat (held-request channels) over the connection table, on the needs its members
 /// declared: every dial judged by the guard and by `transport_verdict` under the instance's `accept`. A refused
 /// dial, a failed open or a non-2xx head is `Unavailable`.
 pub(crate) struct UpstreamHttp {
@@ -806,13 +806,17 @@ pub(crate) type SectionGroupsByInstance =
 
 /// One plane section group as configured: what its walk and its request admission read, and its
 /// `breaker:` block, which goes to its walk (never to the plane).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ConfiguredSectionGroup {
     pub(crate) group: SectionMemberSet,
     /// Each member's core-owned tier, in `group.members`' order (`declared_groups`): the walk offers
-    /// the lowest tier first, so a group that writes no tier is walked in its declared order.
+    /// the lowest tier first, so a group that writes no tier and no weight is walked in its
+    /// declared order ([`walk_tiers`]).
     pub(crate) tiers: Vec<u32>,
     pub(crate) breaker: Option<busbar_kernel::config::BreakerCfg>,
+    /// The member set as the one reader read it, every policy word core owns, its own knobs folded
+    /// into its members: what its walk is built from ([`member_set_walk`]), as a catalog set's is.
+    pub(crate) config: busbar_kernel::config::member_sets::MemberSetCfg,
 }
 
 /// Where one instance's plane image says its member groups and its registrations sit in its block
@@ -825,25 +829,37 @@ pub(crate) struct DeclaredPaths {
     /// The plane states its wire forms and declares member paths: its members and groups are the
     /// provider catalog's (ROOT-TERM-CUT G4), so no section walk is read for it.
     pub(crate) catalog: bool,
+    /// The capacities a request may need of one of its members (D_WANT_KEY): a set member key so
+    /// named is read as that capacity.
+    pub(crate) want_keys: Vec<String>,
+    /// Its member schema (D_PROVIDER_SCHEMA), whose properties a set member may write for the
+    /// plane.
+    pub(crate) member_schema: Option<String>,
+    /// Its settings schema (D_SCHEMA): the member keys it states at its set paths are a set
+    /// member's to write for the plane, as on a catalog plane.
+    pub(crate) settings_schema: Option<String>,
 }
 
-/// Each plane section's member groups, read where its plane declares them through THE ONE READER
-/// (`busbar_kernel::plane_driver::request_admission::declared_groups`, every plane alike): members,
-/// the `on_exhausted` fallback, `member_granted` and each member's tier. These become native
-/// walks (#108). `paths` holds each instance's declared paths; an instance absent from it declares
-/// none.
-///
-/// Under the reserved group key (a plane that declares no group path) each group is first judged
-/// by the section groups' own rules ([`reserved_groups_judged`]) and its `breaker:` block read there.
+/// Each plane section's member sets, read where its plane declares them, every plane alike: their
+/// members, `on_exhausted` fallback, `member_granted` and each member's tier by the one group
+/// reader (`busbar_kernel::plane_driver::request_admission::declared_groups_in`, what request
+/// admission reads), and every policy word core owns by THE ONE MEMBER-SET READER
+/// (`busbar_kernel::config::member_sets::read_sets`, the reader a catalog plane's sets are read
+/// by). These become native walks (#108). `paths` holds each instance's declared paths; an
+/// instance absent from it declares none. A catalog plane's sets are the provider catalog's
+/// (ROOT-TERM-CUT G4): none is read here, so no set is read by both.
 ///
 /// # Errors
-/// A group the reader refuses (a `members` that is no list, a member naming no entry, a tier that is
-/// no `u32`, one name at two group paths), or a reserved-word group the section groups' rules refuse,
-/// as BUSBAR-3127 naming the instance and where it was written.
+/// A set either reader refuses (a `members` that is no list, a member naming no entry, a tier that
+/// is no `u32`, one name at two group paths, a word no member set knows), or a reserved-word set
+/// that is no member set's shape, as BUSBAR-3127 naming the instance and where it was written; a
+/// set the member-set rules refuse, under that rule's own number (BUSBAR-3105 to 3110) in the
+/// plane's words.
 pub(crate) fn section_groups(
     sections: &BTreeMap<&'static str, busbar_contract::yaml::Value>,
     paths: &BTreeMap<String, DeclaredPaths>,
 ) -> Result<SectionGroupsByInstance, String> {
+    let undeclared = DeclaredPaths::default();
     sections
         .iter()
         .map(|(instance, section)| {
@@ -851,57 +867,141 @@ pub(crate) fn section_groups(
             if declared.is_some_and(|paths| paths.catalog) {
                 return Ok(((*instance).to_owned(), Arc::new(BTreeMap::new())));
             }
-            let groups: Vec<&str> = declared
-                .map(|paths| paths.groups.iter().map(String::as_str).collect())
-                .unwrap_or_default();
-            let upstreams: Vec<&str> = declared
-                .map(|paths| paths.upstreams.iter().map(String::as_str).collect())
-                .unwrap_or_default();
-            // The reserved group key is core's, so there every group is a section group and is
-            // held to the section groups' rules; at a path the plane declares, the plane owns the
-            // rest of each group's entry.
-            let mut breakers = if groups.is_empty() {
-                reserved_groups_judged(instance, section)?
-            } else {
-                BTreeMap::new()
-            };
-            let read = busbar_kernel::plane_driver::request_admission::declared_groups(
-                section, &groups, &upstreams,
-            )
-            .map_err(|why| plane_group_invalid(format!("{}: {why}", section_key(instance))))?;
-            let by_name = read
-                .into_iter()
-                .map(|(name, group)| {
-                    let configured = ConfiguredSectionGroup {
-                        group: group.member_set,
-                        tiers: group.tiers,
-                        breaker: breakers.remove(&name),
-                    };
-                    (name, configured)
-                })
-                .collect();
+            let by_name = section_member_sets(instance, section, declared.unwrap_or(&undeclared))?;
             Ok(((*instance).to_owned(), Arc::new(by_name)))
         })
         .collect()
 }
 
-/// The fields a group under a plane section's reserved group key honours. Any other refuses the
-/// boot: a field written and not honoured would change nothing while the operator believes it does
-/// (the 1.5.5 door refused them the same way).
-const SECTION_GROUP_FIELDS: [&str; 4] = [
-    busbar_contract::section::POOL_MEMBERS_KEY,
-    super::door_steps::ON_EXHAUSTED_KEY,
-    busbar_contract::section::POOL_MEMBER_GRANTED_KEY,
-    SECTION_GROUP_BREAKER_KEY,
-];
+/// One plane section's member sets ([`section_groups`]), read and judged.
+fn section_member_sets(
+    instance: &str,
+    section: &busbar_contract::yaml::Value,
+    declared: &DeclaredPaths,
+) -> Result<BTreeMap<String, ConfiguredSectionGroup>, String> {
+    use busbar_contract::member_set::SET_MEMBERS_KEY;
+    use busbar_kernel::config::member_sets::{read_sets, MemberSetDecl, SchemaKeys};
+    let groups: Vec<&str> = declared.groups.iter().map(String::as_str).collect();
+    let upstreams: Vec<&str> = declared.upstreams.iter().map(String::as_str).collect();
+    let want_keys: Vec<&str> = declared.want_keys.iter().map(String::as_str).collect();
+    let key = section_key(instance);
+    let words = busbar_kernel::plane_driver::registry::words_of(instance);
+    // The reserved group key is core's, so there every entry is a member set and is held to a
+    // member set's shape; at a path the plane declares, an entry that writes no `members` is the
+    // plane's own setting.
+    let set_paths: Vec<String> = if groups.is_empty() {
+        reserved_groups_judged(instance, section)?;
+        vec![format!(
+            "/{}/*",
+            busbar_contract::section::RESERVED_POOLS_KEY
+        )]
+    } else {
+        declared.groups.clone()
+    };
+    let read = busbar_kernel::plane_driver::request_admission::declared_groups_in(
+        section,
+        &groups,
+        &upstreams,
+        Some(words.member),
+    )
+    .map_err(|why| plane_group_invalid(format!("{key}: {why}")))?;
+    // A set member key the plane's own schemas state is kept for it, never refused: its settings
+    // schema at its set members (as on a catalog plane) and its member schema. A plane stating
+    // neither owns no member key.
+    let set_members: Vec<String> = set_paths
+        .iter()
+        .map(|set| format!("{set}/{SET_MEMBERS_KEY}/*"))
+        .collect();
+    let settings = SchemaKeys::of(
+        declared.settings_schema.as_deref(),
+        set_members.iter().map(String::as_str),
+    );
+    let member = SchemaKeys::of(declared.member_schema.as_deref(), [""]);
+    let owns = |member_key: &str| settings.owns(member_key) || member.owns(member_key);
+    let decl = MemberSetDecl {
+        instance,
+        // Each refusal is named below under the section key, in the section sets' own shape
+        // (`<key>: <pointer>: <why>`), so the reader names only the pointer.
+        root_term: "",
+        member_paths: &upstreams,
+        set_paths: &groups,
+        scope_kinds: &[],
+        words,
+        want_keys: &want_keys,
+    };
+    let mut sets = read_sets(section, &decl, &owns).map_err(|refused| {
+        refused
+            .iter()
+            .map(|why| plane_group_invalid(format!("{key}: {why}")))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    let mut refused = Vec::new();
+    for (name, set) in &mut sets {
+        set.fold_members();
+        // A set's `hooks:` list is read by a catalog plane's hook plan alone: on a section's walk
+        // it would change nothing, so it is refused rather than silently ignored.
+        if !set.gates.is_empty() || set.base_named {
+            refused.push(plane_group_invalid(format!(
+                "{key}: member group `{name}`: `hooks` is not honoured on a `{key}:` {}; its walk \
+                 runs no hook of its own",
+                words.set
+            )));
+        }
+    }
+    for (name, set) in &sets {
+        busbar_kernel::config_validate::judge_member_set(
+            words,
+            name,
+            set,
+            &|target| sets.contains_key(target),
+            &mut refused,
+        );
+    }
+    if !refused.is_empty() {
+        return Err(refused.join("\n"));
+    }
+    Ok(read
+        .into_iter()
+        .map(|(name, group)| {
+            let config = sets.remove(&name).unwrap_or_default();
+            let configured = ConfiguredSectionGroup {
+                group: group.member_set,
+                tiers: walk_tiers(group.tiers, &config),
+                breaker: config.breaker.clone(),
+                config,
+            };
+            (name, configured)
+        })
+        .collect())
+}
 
-/// The fewest members a failover group has (BUSBAR-3127): one has nowhere to fail
-/// over to.
-const SECTION_GROUP_MIN_MEMBERS: usize = 2;
+/// Each member's walk rung, in its set's written order: as the group reader gave them (a written
+/// rung, else the written order) for a set that writes no weight. A set that writes weights (its
+/// `weights:` or a member's `weight`) and no rung keeps every member at rung 0, so its weights turn
+/// among them as on a catalog set.
+fn walk_tiers(read: Vec<u32>, set: &busbar_kernel::config::member_sets::MemberSetCfg) -> Vec<u32> {
+    let weighted = !set.weights.is_empty()
+        || set
+            .members
+            .iter()
+            .any(|member| member.weight != busbar_kernel::config::default_weight());
+    let rung_written = set.members.iter().any(|member| {
+        member
+            .tier
+            .as_deref()
+            .is_some_and(|tier| tier.parse::<u32>().is_ok())
+    });
+    if weighted && !rung_written {
+        vec![0; read.len()]
+    } else {
+        read
+    }
+}
 
 /// A plane section group's refusal under its own code (BUSBAR-3127).
 fn plane_group_invalid(detail: String) -> String {
-    busbar_kernel::diagnostics::coded::config_plane_pool_invalid(detail).to_string()
+    busbar_kernel::diagnostics::coded::config_plane_member_set_invalid(detail).to_string()
 }
 
 /// The top-level key plane instance `instance`'s section is written under (its root term,
@@ -911,21 +1011,18 @@ fn section_key(instance: &str) -> &str {
         .map_or(instance, |grammar| grammar.section_key_of(instance))
 }
 
-/// Each group under `section`'s reserved group key held to the section groups' rules (the 1.5.5
-/// boot refusals, restored): that key holds a map of named groups, each a map that writes `members:`
-/// and only the fields a section group honours, with at least two members, an `on_exhausted` that
-/// names exactly one fallback group, a boolean `member_granted` and a `breaker:` block held
-/// to the top-level groups' rule. Returns each group's breaker block, by group name. The members
-/// themselves are read (and a malformed one refused) by the one group reader.
+/// Each entry under `section`'s reserved group key held to a member set's shape (the 1.5.5 boot
+/// refusals that are about that key's shape, restored): that key holds a map of named sets, each a
+/// map that writes `members:`, a boolean `member_granted` and a `breaker:` block of the breaker's
+/// own fields. Every other word of a set is the one member-set reader's to read and refuse, and its
+/// rules the member-set rules' ([`section_member_sets`]); a set of one member is a set.
 ///
 /// # Errors
-/// The first group those rules refuse, as BUSBAR-3127 naming where it was written; a breaker block
-/// in the top-level groups' own words and code.
+/// The first entry that is no member set's shape, as BUSBAR-3127 naming where it was written.
 fn reserved_groups_judged(
     instance: &str,
     section: &busbar_contract::yaml::Value,
-) -> Result<BTreeMap<String, busbar_kernel::config::BreakerCfg>, String> {
-    use super::door_steps::{FALLBACK_POOL_KEY, ON_EXHAUSTED_KEY};
+) -> Result<(), String> {
     use busbar_contract::section::{POOL_MEMBERS_KEY, POOL_MEMBER_GRANTED_KEY, RESERVED_POOLS_KEY};
     use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
     let key = section_key(instance);
@@ -934,7 +1031,7 @@ fn reserved_groups_judged(
         .as_mapping()
         .and_then(|map| map.get_key(RESERVED_POOLS_KEY))
     {
-        None | Some(Value::Null) => return Ok(BTreeMap::new()),
+        None | Some(Value::Null) => return Ok(()),
         Some(Value::Map(declared)) => declared,
         Some(_) => {
             return Err(plane_group_invalid(format!(
@@ -942,7 +1039,6 @@ fn reserved_groups_judged(
         )))
         }
     };
-    let mut breakers = BTreeMap::new();
     for (name, group) in declared {
         let Some(name) = name.as_str() else {
             return Err(plane_group_invalid(format!(
@@ -951,53 +1047,16 @@ fn reserved_groups_judged(
         };
         // Where the one group reader says it is (an RFC 6901 token).
         let here = format!("{at}/{}", name.replace('~', "~0").replace('/', "~1"));
-        let Some(fields) = group.as_mapping() else {
+        if group.as_mapping().is_none() {
             return Err(plane_group_invalid(format!(
                 "{here}: a member group must be a map (`{POOL_MEMBERS_KEY}: [..]`)"
             )));
-        };
-        if let Some((field, _)) = fields.iter().find(|(field, _)| {
-            field
-                .as_str()
-                .is_none_or(|field| !SECTION_GROUP_FIELDS.contains(&field))
-        }) {
+        }
+        // A `members` that is no list is the group reader's to refuse, in its words.
+        if group.get(POOL_MEMBERS_KEY).is_none() {
             return Err(plane_group_invalid(format!(
-                "{here}: unknown field `{}`; a `{key}:` member group honours only {}",
-                field.as_str().unwrap_or("<a key that is no string>"),
-                SECTION_GROUP_FIELDS
-                    .map(|known| format!("`{known}`"))
-                    .join(", ")
+                "{here}: `{POOL_MEMBERS_KEY}:` is no list of member names"
             )));
-        }
-        match group.get(POOL_MEMBERS_KEY).map(Value::as_sequence) {
-            None => {
-                return Err(plane_group_invalid(format!(
-                    "{here}: `{POOL_MEMBERS_KEY}:` is no list of member names"
-                )))
-            }
-            Some(Some(members)) if members.len() < SECTION_GROUP_MIN_MEMBERS => {
-                return Err(plane_group_invalid(format!(
-                    "{here}: a failover member group needs at least TWO members (it has {}). A \
-                     group with one member has nowhere to fail over to, so it changes nothing; remove it \
-                     or add the second registration",
-                    members.len()
-                )))
-            }
-            // A `members` that is no list is the group reader's to refuse, in its words.
-            Some(_) => {}
-        }
-        if let Some(on) = group.get(ON_EXHAUSTED_KEY) {
-            let fallback = on
-                .as_mapping()
-                .filter(|fields| fields.len() == 1)
-                .and_then(|_| on.get(FALLBACK_POOL_KEY))
-                .and_then(Value::as_str);
-            if fallback.is_none() {
-                return Err(plane_group_invalid(format!(
-                    "{here}: `{ON_EXHAUSTED_KEY}` must be `{{ {FALLBACK_POOL_KEY}: <another group \
-                     of {at}> }}`"
-                )));
-            }
         }
         if group
             .get(POOL_MEMBER_GRANTED_KEY)
@@ -1007,33 +1066,17 @@ fn reserved_groups_judged(
                 "{here}: `{POOL_MEMBER_GRANTED_KEY}` must be true or false"
             )));
         }
-        if let Some(block) = group.get(SECTION_GROUP_BREAKER_KEY) {
-            breakers.insert(name.to_owned(), breaker_of(&here, block)?);
+        if let Some(block) = group.get(SET_BREAKER_KEY) {
+            busbar_contract::yaml::from_value::<busbar_kernel::config::BreakerCfg>(block.clone())
+                .map_err(|e| plane_group_invalid(format!("{here}/{SET_BREAKER_KEY}: {e}")))?;
         }
     }
-    Ok(breakers)
+    Ok(())
 }
 
-/// A section group's `breaker:` block, held to the top-level groups' rule in its own words and code.
-fn breaker_of(
-    here: &str,
-    block: &busbar_contract::yaml::Value,
-) -> Result<busbar_kernel::config::BreakerCfg, String> {
-    let breaker: busbar_kernel::config::BreakerCfg =
-        busbar_contract::yaml::from_value(block.clone())
-            .map_err(|e| plane_group_invalid(format!("{here}/{SECTION_GROUP_BREAKER_KEY}: {e}")))?;
-    let mut refused = Vec::new();
-    busbar_kernel::config_validate::check_pool_breaker(here, &breaker, &mut refused);
-    if refused.is_empty() {
-        Ok(breaker)
-    } else {
-        Err(refused.join("\n"))
-    }
-}
-
-/// A section group's core-owned `breaker:` block (the section groups' key): read for its walk, and
-/// never handed to the plane (the section's member groups are core's words, [`plane_section`]).
-const SECTION_GROUP_BREAKER_KEY: &str = "breaker";
+/// A member set's core-owned `breaker:` block: read for its walk, and never handed to the plane
+/// (the section's member sets are core's words, [`plane_section`]).
+const SET_BREAKER_KEY: &str = "breaker";
 
 /// The section a plane is handed: its block as written under `section_key`, less core's own words
 /// (G1, ARCH-PLAN D1: `busbar_kernel::config::prepass::plane_bag`): the section's `hooks`,
@@ -1078,49 +1121,46 @@ fn extend_sections(
             })
         })
         .collect();
-    for (name, configured) in &walked {
+    for (name, routed) in &walked {
         if seat.pools.contains_key(name.as_str()) {
             return Err(format!(
                 "section member group `{name}` collides with a group this plane already walks"
             ));
         }
-        let members = configured
-            .members
-            .iter()
-            .filter_map(|member| {
-                let walked = seat
-                    .members
-                    .iter()
-                    .find(|m| &*m.upstream == member.as_str())?;
-                let lane = format!(
-                    "{instance}{}{member}",
-                    busbar_kernel::governance::PLANE_LANE_SEP
-                );
-                let mut walked = busbar_kernel_egress::Member::new(walked.destination, lane, 1);
-                // The member's configured tier, read off its declared position.
-                walked.tier = sections.get(name.as_str()).map_or(0, |declared| {
-                    declared
-                        .group
-                        .members
-                        .iter()
-                        .position(|listed| listed == member)
-                        .and_then(|at| declared.tiers.get(at).copied())
-                        .unwrap_or(0)
-                });
-                Some(walked)
-            })
-            .collect();
-        let mut group = busbar_kernel_egress::Pool::new(name, members);
-        group.on_exhausted = match configured
-            .fallback
-            .as_ref()
-            .filter(|fallback| walked.contains_key(fallback.as_str()))
-        {
-            Some(fallback) => busbar_kernel_egress::OnExhausted::FallbackPool(fallback.clone()),
-            None => busbar_kernel_egress::OnExhausted::Status503,
+        let Some(declared) = sections.get(name.as_str()) else {
+            continue;
         };
-        // Keyed by the group's own name: one shared text for both.
-        seat.pools.insert(group.name.clone(), group);
+        let mut members = Vec::with_capacity(routed.members.len());
+        for member in &routed.members {
+            let Some(registration) = seat
+                .members
+                .iter()
+                .find(|m| &*m.upstream == member.as_str())
+            else {
+                continue;
+            };
+            // What the set writes for the member and its tier, read off its declared position.
+            let at = declared
+                .group
+                .members
+                .iter()
+                .position(|listed| listed == member);
+            members.push(section_member(
+                instance,
+                registration.destination,
+                member,
+                at.and_then(|at| declared.tiers.get(at).copied())
+                    .unwrap_or(0),
+                at.and_then(|at| declared.config.members.get(at)),
+                &declared.config,
+            )?);
+        }
+        let walk = member_set_walk(instance, name, members, &declared.config, &|fallback| {
+            // A fallback that walks nothing here sheds instead.
+            Ok(walked.contains_key(fallback).then(|| fallback.to_owned()))
+        })?;
+        // Keyed by the set's own name: one shared text for both.
+        seat.pools.insert(walk.name.clone(), walk);
     }
     // A fallback that is not itself walked is dropped from the routing record as from egress.
     Ok(walked
@@ -1236,57 +1276,34 @@ fn extend_catalog(
                     .associations
                     .get(&(name.clone(), qualified.clone()))
                     .ok_or("catalog group member has no sealed association")?;
-                // The member's capacities (`capacity.<name>=<decimal>` tags) are what a plane's
-                // needs (W_NEEDS) are met by; a capacity tag core cannot read refuses the group.
-                let mut walked = busbar_kernel_egress::Member::new(
+                // The member's capacities (`capacity.<name>=<decimal>` tags, and each capacity it
+                // carries under one of its plane's want keys) are what a plane's needs (W_NEEDS)
+                // are met by; a capacity tag core cannot read refuses the group.
+                let walked = busbar_kernel_egress::Member::new(
                     association.destination,
                     qualified,
                     member.weight,
                 )
                 .with_capacity_tags(member.tags.iter().map(String::as_str))?;
+                let mut walked = with_written_capacity(walked, member.name(), Some(member))?;
                 walked.attempt_timeout_ms = association.attempt_timeout_ms;
-                walked.context_max = association.context_max.map(|limit| limit as u64);
                 walked.passthrough = association.credential_mode
                     == busbar_contract::config::UpstreamCreds::Passthrough;
                 Ok(walked)
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let mut group = busbar_kernel_egress::Pool::new(name, members);
-        if let Some(failover) = &cfg.failover {
-            group.set_failover(busbar_kernel_egress::Failover {
-                timeout_secs: failover.timeout_secs,
-                max_hops: failover.max_hops,
-                exclusions: failover
-                    .exclusions
-                    .iter()
-                    .flatten()
-                    .map(|member| {
-                        format!(
-                            "{instance}{}{member}",
-                            busbar_kernel::governance::PLANE_LANE_SEP
-                        )
-                    })
-                    .collect(),
-            });
-        }
-        group.on_exhausted = match &cfg.on_exhausted {
-            None | Some(busbar_kernel::config::OnExhaustedCfg::Reject) => {
-                busbar_kernel_egress::OnExhausted::Status503
-            }
-            Some(busbar_kernel::config::OnExhaustedCfg::LeastBad) => {
-                busbar_kernel_egress::OnExhausted::LeastBad
-            }
-            Some(busbar_kernel::config::OnExhaustedCfg::Queue { max_ms }) => {
-                busbar_kernel_egress::OnExhausted::Queue { max_ms: *max_ms }
-            }
-            Some(busbar_kernel::config::OnExhaustedCfg::FallbackPool(fallback)) => {
-                let (actual, _) = catalog.groups.iter().find(|(_, group)| matches!(&group.kind, RouteKind::NamedMemberSet(logical) if logical == fallback))
-                    .ok_or("catalog fallback has no member group in this plane")?;
-                busbar_kernel_egress::OnExhausted::FallbackPool(actual.clone())
-            }
-        };
-        // Keyed by the group's own name: one shared text for both.
-        seat.pools.insert(group.name.clone(), group);
+        let walk = member_set_walk(instance, name, members, cfg, &|fallback| {
+            let (actual, _) = catalog
+                .groups
+                .iter()
+                .find(|(_, group)| {
+                    matches!(&group.kind, RouteKind::NamedMemberSet(logical) if logical == fallback)
+                })
+                .ok_or("catalog fallback has no member group in this plane")?;
+            Ok(Some(actual.clone()))
+        })?;
+        // Keyed by the set's own name: one shared text for both.
+        seat.pools.insert(walk.name.clone(), walk);
     }
     for (destination, route) in &catalog.sealed.routes {
         if seat.routes.insert(*destination, route.clone()).is_some() {
@@ -1295,6 +1312,113 @@ fn extend_catalog(
     }
     seat.members.extend(catalog.sealed.members.iter().cloned());
     Ok(())
+}
+
+/// THE ONE SET HALF of a seat's walks, every plane alike: member set `name`'s policy (its failover
+/// budget and exclusions, what it does when every member is out) applied over its walked `members`,
+/// each built by its own path's member half (a catalog member from its sealed provider association,
+/// a section member from its registration, [`section_member`]). `fallback` resolves the member set
+/// an `on_exhausted: { fallback_pool }` names to the walk it falls back to: `None` when that set
+/// walks nothing on this seat (the walk sheds instead), an error when the plane holds no such set.
+///
+/// # Errors
+/// The `fallback` resolution's.
+fn member_set_walk(
+    instance: &str,
+    name: &str,
+    members: Vec<busbar_kernel_egress::Member>,
+    set: &busbar_kernel::config::member_sets::MemberSetCfg,
+    fallback: &dyn Fn(&str) -> Result<Option<String>, String>,
+) -> Result<busbar_kernel_egress::Pool, String> {
+    use busbar_kernel::config::OnExhaustedCfg;
+    use busbar_kernel_egress::OnExhausted;
+    let mut walk = busbar_kernel_egress::Pool::new(name, members);
+    if let Some(failover) = &set.failover {
+        walk.set_failover(busbar_kernel_egress::Failover {
+            timeout_secs: failover.timeout_secs,
+            max_hops: failover.max_hops,
+            exclusions: failover
+                .exclusions
+                .iter()
+                .flatten()
+                .map(|member| busbar_kernel::config::member_sets::lane(instance, member))
+                .collect(),
+        });
+    }
+    walk.on_exhausted = match &set.on_exhausted {
+        None | Some(OnExhaustedCfg::Reject) => OnExhausted::Status503,
+        Some(OnExhaustedCfg::LeastBad) => OnExhausted::LeastBad,
+        Some(OnExhaustedCfg::Queue { max_ms }) => OnExhausted::Queue { max_ms: *max_ms },
+        Some(OnExhaustedCfg::FallbackPool(target)) => match fallback(target)? {
+            Some(actual) => OnExhausted::FallbackPool(actual),
+            None => OnExhausted::Status503,
+        },
+    };
+    Ok(walk)
+}
+
+/// `walked` with each capacity its set member carries under one of its plane's want keys (the
+/// reader's `MemberRef::capacity`) added to the capacities its tags stated: what a plane's needs
+/// (W_NEEDS) are met by, every path alike (a catalog member's window reaches the walk this way).
+///
+/// # Errors
+/// One capacity stated twice (by a tag and a want key).
+fn with_written_capacity(
+    mut walked: busbar_kernel_egress::Member,
+    member: &str,
+    written: Option<&busbar_kernel::config::member_sets::MemberRef>,
+) -> Result<busbar_kernel_egress::Member, String> {
+    let Some(written) = written.filter(|written| !written.capacity.is_empty()) else {
+        return Ok(walked);
+    };
+    let mut capacity = (*walked.capacity).clone();
+    for (name, amount) in &written.capacity {
+        if capacity.insert(name.clone(), *amount).is_some() {
+            return Err(format!(
+                "member `{member}`: capacity `{name}` is stated twice"
+            ));
+        }
+    }
+    walked.capacity = Arc::new(capacity);
+    Ok(walked)
+}
+
+/// THE SECTION MEMBER HALF: registration `member` of a section member set as its walk offers it, at
+/// `destination` and walk rung `tier`, with what its set member writes for it (`written`: its
+/// weight, per-attempt cap, capacity tags and the capacities its plane's want keys name) and its
+/// set's `upstream_credentials: passthrough`.
+///
+/// # Errors
+/// A capacity tag core cannot read, or one capacity stated twice.
+fn section_member(
+    instance: &str,
+    destination: busbar_kernel_egress::ports::DestinationId,
+    member: &str,
+    tier: u32,
+    written: Option<&busbar_kernel::config::member_sets::MemberRef>,
+    set: &busbar_kernel::config::member_sets::MemberSetCfg,
+) -> Result<busbar_kernel_egress::Member, String> {
+    let weight = written.map_or_else(busbar_kernel::config::default_weight, |written| {
+        written.weight
+    });
+    let walked = busbar_kernel_egress::Member::new(
+        destination,
+        busbar_kernel::config::member_sets::lane(instance, member),
+        weight,
+    )
+    .with_capacity_tags(
+        written
+            .into_iter()
+            .flat_map(|written| written.tags.iter().map(String::as_str)),
+    )?;
+    let mut walked = with_written_capacity(walked, member, written)?;
+    if let Some(written) = written {
+        walked.attempt_timeout_ms = written.attempt_timeout_ms;
+    }
+    walked.tier = tier;
+    walked.passthrough =
+        set.upstream_credentials == Some(busbar_contract::config::UpstreamCreds::Passthrough);
+    Ok(walked)
 }
 
 /// Every probe retains the selected group/member pair, including repeated members across groups.
@@ -1318,8 +1442,8 @@ fn probe_targets(seat: &SeatMemberSet) -> Vec<ProbeTarget> {
 
 /// The breaker cell of each group the seat walks: a catalog group's configured block, a section group's
 /// configured block, else the default cell. A plane stating `FB_TRIP_ONLY` in `facts` holds every one
-/// of them to refuse on a trip and nothing less (docs/circuit-breaker.md, "The breaker on the MCP and
-/// A2A planes"): a failure below the trip threshold benches no cell of its seat.
+/// of them to refuse on a trip and nothing less (docs/circuit-breaker.md, the breaker section for planes other than the default
+/// one): a failure below the trip threshold benches no cell of its seat.
 fn breaker_policy(
     seat: &SeatMemberSet,
     catalog: Option<&CatalogSeat>,
@@ -1328,7 +1452,7 @@ fn breaker_policy(
 ) -> super::adapters::BreakerPolicy {
     let trip_only = facts & busbar_plugin_abi::plane::FB_TRIP_ONLY != 0;
     let cell = |configured: Option<&busbar_kernel::config::BreakerCfg>| {
-        let mut cfg = busbar_kernel::store::pool_breaker_cfg(configured);
+        let mut cfg = busbar_kernel::store::set_breaker_cfg(configured);
         if trip_only {
             cfg.bench_below_trip_threshold = false;
         }

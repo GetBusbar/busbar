@@ -84,18 +84,28 @@ pub fn generate() -> String {
             "BB_TAG_RESOURCE_UPSTREAM",
             abi::plane::tag::RESOURCE_UPSTREAM,
         ),
-        ("BB_TAG_RESOURCE_DIALECT", abi::plane::tag::RESOURCE_DIALECT),
-        ("BB_TAG_RESOURCE_MODEL", abi::plane::tag::RESOURCE_MODEL),
+        (
+            "BB_TAG_RESOURCE_PROTOCOL",
+            abi::plane::tag::RESOURCE_PROTOCOL,
+        ),
+        (
+            "BB_TAG_RESOURCE_UPSTREAM_NAME",
+            abi::plane::tag::RESOURCE_UPSTREAM_NAME,
+        ),
         (
             "BB_TAG_RESOURCE_SELECTED",
             abi::plane::tag::RESOURCE_SELECTED,
         ),
         ("BB_TAG_RESOURCE_ECHO", abi::plane::tag::RESOURCE_ECHO),
-        ("BB_TAG_RESOURCE_POOL", abi::plane::tag::RESOURCE_POOL),
+        ("BB_TAG_RESOURCE_GROUP", abi::plane::tag::RESOURCE_GROUP),
         ("BB_TAG_RESOURCE_MEMBER", abi::plane::tag::RESOURCE_MEMBER),
         (
             "BB_TAG_D_ROUTE_RESOURCES",
             abi::plane::tag::D_ROUTE_RESOURCES,
+        ),
+        (
+            "BB_TAG_D_REGISTRATION_DEFAULT_PROTOCOL",
+            abi::plane::tag::D_REGISTRATION_DEFAULT_PROTOCOL,
         ),
     ] {
         eq(name, tag.into());

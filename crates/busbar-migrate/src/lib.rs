@@ -37,6 +37,7 @@ pub use change::{Action, Change, Owner};
 pub mod counted;
 mod files;
 mod former_builtins;
+pub mod key_moves;
 mod legacy_credentials;
 pub use legacy_credentials::{Mark, MIGRATED};
 mod legacy_markers;
@@ -44,7 +45,9 @@ mod listen;
 mod lock;
 mod migrate_1_6;
 mod moves;
-pub use moves::{Adopted, GroupPaths, InstalledExporter, KeysCarriers, LegacyPlane, Moves};
+pub use moves::{
+    Adopted, ExporterRoles, GroupPaths, InstalledExporter, KeysCarriers, LegacyPlane, Moves,
+};
 #[cfg(test)]
 mod ops;
 mod outbound_1_6;
@@ -55,15 +58,11 @@ mod overlay_hooks;
 pub mod patch;
 pub mod records;
 mod renamed_groups;
-mod retired_carriers;
 mod secret_instances;
 mod settle;
-mod signed_routes;
-pub use signed_routes::SignedRoute;
 mod steps;
 mod styles;
 mod templates;
-mod upstream_auth_1_5;
 mod version;
 pub use version::Grammar;
 
@@ -257,6 +256,9 @@ pub struct Facts {
     /// The operator credential: which `identity-providers` definitions are the admitted operator
     /// row's, and core's resolution of a 1.5.5 `token:` to its digest.
     pub operator: Operator,
+    /// The exporters a 1.x marker names, by their telemetry role ([`ExporterRoles::default`] names
+    /// none): the distribution states them, this crate spells none.
+    pub exporter_roles: ExporterRoles,
 }
 
 impl Facts {
@@ -279,6 +281,7 @@ impl Facts {
             ephemeral_stores: None,
             moves: Moves::default(),
             operator: Operator::of_process(),
+            exporter_roles: ExporterRoles::default(),
         }
     }
 }
@@ -291,6 +294,7 @@ impl fmt::Debug for Facts {
             .field("cwd", &self.cwd)
             .field("ephemeral_stores", &self.ephemeral_stores)
             .field("moves", &self.moves)
+            .field("exporter_roles", &self.exporter_roles)
             .finish_non_exhaustive()
     }
 }
@@ -460,7 +464,7 @@ impl Plan {
     }
 
     /// For the converting boot: what [`Plan::held`] answers for config.yaml carries each 1.5.5
-    /// admin token reference in the settings shape the write gives it, without resolving it (the
+    /// admin credential reference in the settings shape the write gives it, without resolving it (the
     /// converting boot judges the document before the write can resolve the reference), so the
     /// strict read takes the operator definition. [`Plan::planned`] and the write are unchanged:
     /// the write resolves the reference once the instances opened and writes its digest.
@@ -927,12 +931,12 @@ pub enum WroteBack {
     Changed,
 }
 
-/// 5W (§3, r42), the settled write-back on a stamped boot, also the reload path's: under the
-/// config directory lock (5L), re-read config.yaml; when its bytes are no longer the ones `seen`
-/// digests ([`digest`]), write nothing; else apply `edit` (the patch writer's edits of the settled
-/// bags and CORE_CFG) and, when the bytes changed, replace config.yaml by a new file with its mode
-/// and owner, fsynced and renamed over it, the directory fsynced. No backup is kept and the stamp
-/// does not change.
+/// 5W (§3, r42), the settled write-back on a stamped boot, also the reload path's: under a lock on
+/// config.yaml itself (never a file beside it), re-read config.yaml; when its bytes are no longer
+/// the ones `seen` digests ([`digest`]), write nothing; else apply `edit` (the patch writer's
+/// edits of the settled bags and CORE_CFG) and, when the bytes changed, replace config.yaml by a
+/// new file with its mode and owner, fsynced and renamed over it, the directory fsynced. No backup
+/// is kept and the stamp does not change.
 ///
 /// # Errors
 /// CONFIG when the lock is not held in time, `edit` refuses, the edited document is not stamped
@@ -946,8 +950,8 @@ pub fn write_back(
     edit: &dyn Fn(&str) -> Result<String, Refusal>,
 ) -> Result<WroteBack, Refusal> {
     entered!(write_back);
-    let _held = lock::Held::take(config)?;
-    let now = files::read_bounded(config)?;
+    let held = lock::Held::take_config(config)?;
+    let now = held.read_config(config)?;
     if busbar_contract::crypto::sha256(now.as_bytes()) != *seen {
         return Ok(WroteBack::Changed);
     }
@@ -995,7 +999,7 @@ fn chain(
     overlay: Option<&overlay::Read>,
     report: &mut Vec<String>,
 ) -> Result<Chained, Refusal> {
-    let detected = version::detect(source, from, facts.env)?;
+    let detected = version::detect(source, from, facts)?;
     let start = detected.grammar;
     let mut work = steps::Work {
         path,

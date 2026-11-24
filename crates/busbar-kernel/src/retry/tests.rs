@@ -189,7 +189,7 @@ fn store_secret_and_admin_calls_get_three_attempts() {
     }
 }
 
-/// The site (docs/a2a.mdx, push delivery): "at most three attempts in all, 250 ms then 500 ms apart with up to
+/// The site (push delivery): "at most three attempts in all, 250 ms then 500 ms apart with up to
 /// 20% jitter", and only a failure the receiver might not repeat is retried.
 #[test]
 fn a_push_gets_three_attempts_250_then_500_ms_apart_with_up_to_20_percent_jitter() {

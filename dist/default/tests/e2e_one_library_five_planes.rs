@@ -7,7 +7,9 @@
 //! The document-level cases: the whole document validates (1), a registration naming another plane's entry is
 //! refused naming the entry, its protocol and both blocks (2), a registration restating the connection beside
 //! `provider:` is refused (3), an entry no admitted plane declares warns when nothing references it and is
-//! refused when a registration does (4), and the same five connections written inline validate too (5).
+//! refused when a registration does (4), and the same five connections written without the shared library
+//! validate too (5): the MCP server and the A2A agent write theirs inline, and each model plane (llm, decisions,
+//! streaming) its own provider entry, which its model names (a model always names one; it takes no `base_url`).
 //! The served cases boot the node with every entry pointing at its own local TLS mock (its private CA trusted
 //! through `outbound.tls.destinations`), each mock recording the credential every request carried: a governed
 //! chat request, MCP `tools/call`, A2A `message/send`, decision (`/v1/systemone`) and realtime call (a client
@@ -38,6 +40,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _, Value};
 use common::upstream;
 
 /// The operator's admin token; [`ADMIN_TOKEN_SHA256`] is its digest.
@@ -63,8 +66,8 @@ const REVISION: &str = "2025-06-18";
 const AGENT_ROOT_SEED: u8 = 15;
 
 /// The tool's input schema, as the MCP mock lists it.
-fn ping_schema() -> serde_json::Value {
-    serde_json::json!({
+fn ping_schema() -> Value {
+    json!({
         "type": "object",
         "properties": { "label": { "type": "string" } },
         "additionalProperties": false,
@@ -72,22 +75,20 @@ fn ping_schema() -> serde_json::Value {
 }
 
 /// The canonical text of `value`: object members in key order, no whitespace.
-fn canonical(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::Object(map) => {
-            let mut members: Vec<_> = map.iter().collect();
-            members.sort_by(|a, b| a.0.cmp(b.0));
-            let body: Vec<String> = members
-                .into_iter()
-                .map(|(k, v)| format!("{}:{}", serde_json::Value::from(k.as_str()), canonical(v)))
-                .collect();
-            format!("{{{}}}", body.join(","))
-        }
-        serde_json::Value::Array(items) => {
-            let body: Vec<String> = items.iter().map(canonical).collect();
-            format!("[{}]", body.join(","))
-        }
-        other => other.to_string(),
+fn canonical(value: &Value) -> String {
+    if let Some(map) = value.as_object() {
+        let mut members: Vec<_> = map.iter().collect();
+        members.sort_by(|a, b| a.0.cmp(b.0));
+        let body: Vec<String> = members
+            .into_iter()
+            .map(|(k, v)| format!("{}:{}", Value::from(k), canonical(v)))
+            .collect();
+        format!("{{{}}}", body.join(","))
+    } else if let Some(items) = value.as_array() {
+        let body: Vec<String> = items.iter().map(canonical).collect();
+        format!("[{}]", body.join(","))
+    } else {
+        value.to_string()
     }
 }
 
@@ -109,7 +110,7 @@ struct Variant {
     tools_provider: &'static str,
     /// One more library entry (its YAML under `providers.yaml`) and its credential line in config.yaml.
     extra_entry: Option<(&'static str, &'static str)>,
-    /// Write the five connections inline, with no `providers:` library.
+    /// Write the MCP and A2A connections inline, and state only the three model planes' provider entries.
     inline: bool,
 }
 
@@ -117,6 +118,8 @@ struct Variant {
 /// them through.
 struct Upstreams {
     urls: [String; 5],
+    /// Each entry's TLS key pin (`tls.pin_spki`), in [`ENTRIES`] order.
+    pins: [String; 5],
     outbound: String,
 }
 
@@ -127,6 +130,7 @@ impl Upstreams {
             urls: std::array::from_fn(|_| {
                 format!("https://127.0.0.1:{}", common::boot::free_port())
             }),
+            pins: std::array::from_fn(|_| UNSERVED_PIN.to_owned()),
             outbound: String::new(),
         }
     }
@@ -142,6 +146,7 @@ impl Upstreams {
             .collect();
         Upstreams {
             urls: std::array::from_fn(|i| mocks[i].url()),
+            pins: std::array::from_fn(|i| mocks[i].spki.clone().expect("a TLS mock's key pin")),
             outbound: format!(
                 "outbound:\n  tls:\n    destinations:\n      - match: \"127.0.0.1\"\n        trust_anchors: [{}]\n",
                 anchors.join(", ")
@@ -149,6 +154,10 @@ impl Upstreams {
         }
     }
 }
+
+/// The key pin an unserved entry states: `--validate` dials nothing, so any well-formed pin roots it.
+const UNSERVED_PIN: &str =
+    "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae";
 
 /// The credential the node is handed for one entry's variable: its own, unlike every other entry's.
 fn credential(variable: &str) -> String {
@@ -161,6 +170,41 @@ struct Deployment {
     config: PathBuf,
     data: u16,
     admin: u16,
+}
+
+/// The entries whose plane reaches them through a registration's connection (the MCP server, the A2A
+/// agent). Such a connection never presents an entry's own `api_key` (declared.rs fails closed on it): the
+/// documented form binds the static credential by `providers.<name>.auth: <instance>`, an `auth-header`
+/// bearer instance under `identity-providers:` holding the secret, named [`credential_instance`].
+const REGISTRATION_ENTRIES: [&str; 2] = ["lib-mcp", "lib-a2a"];
+
+/// The `identity-providers:` instance that holds a registration entry's static credential.
+fn credential_instance(name: &str) -> String {
+    format!("{name}-key")
+}
+
+/// The credential lines of one entry's connection, each indented by `field`: the bearer `api_key` for an
+/// entry its provider binding presents, the bound [`credential_instance`] for a registration entry.
+fn entry_credential(name: &str, variable: &str, field: &str) -> String {
+    if REGISTRATION_ENTRIES.contains(&name) {
+        format!("{field}auth: {}\n", credential_instance(name))
+    } else {
+        format!("{field}api_key: {{ env: {variable} }}\n{field}auth: bearer\n")
+    }
+}
+
+/// The `identity-providers:` instances the registration entries bind, each holding its entry's variable.
+fn credential_instances() -> String {
+    ENTRIES
+        .iter()
+        .filter(|(name, _, _)| REGISTRATION_ENTRIES.contains(name))
+        .map(|(name, _, variable)| {
+            format!(
+                "  {}:\n    module: auth-header\n    settings:\n      style: bearer\n      credential: {{ env: {variable} }}\n",
+                credential_instance(name)
+            )
+        })
+        .collect()
 }
 
 /// One deployment's directory, each entry's connection pointing at its `upstreams` URL.
@@ -182,21 +226,40 @@ fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
             .expect("one of the five entries");
         upstreams.urls[at].as_str()
     };
+    // The MCP entry's key pin: its server's `trust.tools.learn.items` approvals need an authenticity root
+    // core holds (an unpinned upstream approves nothing, min3_trust::unrooted_items).
+    let identity = |name: &str, field: &str| -> String {
+        if name != "lib-mcp" {
+            return String::new();
+        }
+        let at = ENTRIES
+            .iter()
+            .position(|(entry, _, _)| *entry == name)
+            .expect("one of the five entries");
+        format!("{field}tls: {{ pin_spki: [\"{}\"] }}\n", upstreams.pins[at])
+    };
     let tools_provider = if variant.tools_provider.is_empty() {
         "lib-mcp"
     } else {
         variant.tools_provider
     };
 
+    // Inline, the MCP server and the A2A agent write their connections in their own blocks, so only the
+    // model planes' provider entries are stated.
     let mut catalog = String::new();
     let mut credentials = String::new();
     for (name, protocol, variable) in ENTRIES {
+        if variant.inline && REGISTRATION_ENTRIES.contains(&name) {
+            continue;
+        }
         catalog.push_str(&format!(
             "{name}:\n  protocol: {protocol}\n  base_url: \"{}\"\n",
             url(name)
         ));
         credentials.push_str(&format!(
-            "  {name}:\n    api_key: {{ env: {variable} }}\n    auth: bearer\n    allow_private: true\n"
+            "  {name}:\n{}{}    allow_private: true\n",
+            entry_credential(name, variable, "    "),
+            identity(name, "    ")
         ));
     }
     if let Some((entry, credential)) = variant.extra_entry {
@@ -205,12 +268,16 @@ fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
     }
     std::fs::write(dir.join("providers.yaml"), &catalog).expect("write providers.yaml");
 
-    // Each plane's connection, written inline or named from the library.
+    // Each plane's connection, written inline or named from the library. A model (llm, decisions, streaming)
+    // always names a provider entry (`ModelCfg::provider` is required; a model takes no `base_url`), so only
+    // the registrations (the MCP server, the A2A agent) are written inline.
     let connection = |name: &str, protocol: &str, variable: &str, field: &str| -> String {
-        if variant.inline {
+        if variant.inline && REGISTRATION_ENTRIES.contains(&name) {
             format!(
-                "{field}protocol: {protocol}\n{field}base_url: \"{}\"\n{field}api_key: {{ env: {variable} }}\n{field}auth: bearer\n{field}allow_private: true\n",
-                url(name)
+                "{field}protocol: {protocol}\n{field}base_url: \"{}\"\n{}{}{field}allow_private: true\n",
+                url(name),
+                entry_credential(name, variable, field),
+                identity(name, field)
             )
         } else {
             format!("{field}provider: {name}\n")
@@ -232,11 +299,8 @@ fn written(tag: &str, variant: &Variant, upstreams: &Upstreams) -> Deployment {
             "      ",
         ),
     );
-    let library = if variant.inline {
-        String::new()
-    } else {
-        format!("providers:\n{credentials}")
-    };
+    let library = format!("providers:\n{credentials}");
+    let instances = credential_instances();
     let config = dir.join("config.yaml");
     std::fs::write(
         &config,
@@ -253,7 +317,7 @@ identity-providers:
   admin-tokens:
     module: admin-tokens
     settings: {{ sha256: "{ADMIN_TOKEN_SHA256}" }}
-auth:
+{instances}auth:
   chain: [keys]
   signing_key: {{ file: "{signing}" }}
   admin_auth: [admin-tokens]
@@ -476,8 +540,8 @@ fn the_same_five_connections_written_inline_validate_without_a_library() {
 }
 
 /// The answer the llm entry's mock gives every chat call: one OpenAI completion with its usage.
-fn chat_completion() -> serde_json::Value {
-    serde_json::json!({
+fn chat_completion() -> Value {
+    json!({
         "id": "chatcmpl-one-library",
         "object": "chat.completion",
         "created": 0,
@@ -496,35 +560,35 @@ fn mcp_methods() -> BTreeMap<String, upstream::Answer> {
     BTreeMap::from([
         (
             "initialize".to_owned(),
-            upstream::Answer::Result(serde_json::json!({
+            upstream::Answer::Result(foreign(&json!({
                 "protocolVersion": REVISION,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "lib-mcp", "version": "1" },
-            })),
+            }))),
         ),
         (
             "tools/list".to_owned(),
-            upstream::Answer::Result(serde_json::json!({ "tools": [{
+            upstream::Answer::Result(foreign(&json!({ "tools": [{
                 "name": TOOL, "description": TOOL_DESCRIPTION, "inputSchema": ping_schema(),
-            }] })),
+            }] }))),
         ),
         (
             "tools/call".to_owned(),
-            upstream::Answer::Result(serde_json::json!({
+            upstream::Answer::Result(foreign(&json!({
                 "content": [{ "type": "text", "text": "served by lib-mcp" }],
                 "isError": false,
-            })),
+            }))),
         ),
     ])
 }
 
 /// What the A2A entry's mock answers to a message, under the method name of either protocol version.
 fn a2a_methods() -> BTreeMap<String, upstream::Answer> {
-    let reply = upstream::Answer::Result(serde_json::json!({ "message": {
+    let reply = upstream::Answer::Result(foreign(&json!({ "message": {
         "messageId": "agent-reply-1",
         "role": "ROLE_AGENT",
         "parts": [{ "text": "served by lib-a2a" }],
-    }}));
+    }})));
     BTreeMap::from([
         ("message/send".to_owned(), reply.clone()),
         ("SendMessage".to_owned(), reply),
@@ -553,8 +617,8 @@ fn agent_card() -> String {
 }
 
 /// The answer the decisions entry's mock gives every decision: the relay's success shape, with its usage.
-fn decision() -> serde_json::Value {
-    serde_json::json!({
+fn decision() -> Value {
+    json!({
         "request_id": "req-one-library",
         "usage": { "units": 1 },
         "answers": { "decision": "served by lib-decisions" },
@@ -562,8 +626,17 @@ fn decision() -> serde_json::Value {
 }
 
 /// Every request the mock receives answered with this one HTTP answer.
-fn answering(status: u16, body: serde_json::Value) -> BTreeMap<String, upstream::Answer> {
+fn answering(status: u16, body: Value) -> BTreeMap<String, upstream::Answer> {
+    let body = foreign(&body);
     BTreeMap::from([(String::new(), upstream::Answer::Http { status, body })])
+}
+
+/// `value` as the mock's own answer tree (the mock's `Answer` is typed in its JSON library's tree).
+fn foreign<T: serde::de::DeserializeOwned>(value: &Value) -> T {
+    busbar_contract::json::parse_foreign(
+        &busbar_contract::json::to_vec(value).expect("the mock's answer is JSON"),
+    )
+    .expect("the mock's answer reads as its own tree")
 }
 
 /// One local TLS mock per entry, in [`ENTRIES`] order, each with its own private CA. The llm entry's mock
@@ -578,7 +651,7 @@ fn mocks() -> [upstream::Responder; 5] {
             "mcp" => mcp_methods(),
             "a2a" => a2a_methods(),
             "jev" => answering(200, decision()),
-            "openai_realtime" => answering(201, serde_json::json!({})),
+            "openai_realtime" => answering(201, json!({})),
             other => panic!("no mock is scripted for the protocol {other}"),
         };
         let mock = upstream::Responder::start_tls(methods);
@@ -645,7 +718,7 @@ impl Node {
     /// A data key the operator mints, granted every kind of every plane, so a request proves the plane's
     /// connection and never a missing grant; bound to `audience` (a plane's mount, RFC 8707) when one is named.
     fn mint(&self, audience: Option<&str>) -> String {
-        let mut spec = serde_json::json!({
+        let mut spec = json!({
             "name": "one-library",
             "allowed_pools": ["*"],
             "allowed_tools": ["*"],
@@ -654,7 +727,7 @@ impl Node {
             "allowed_streams": ["*"],
         });
         if let Some(audience) = audience {
-            spec["audience"] = serde_json::Value::from(audience);
+            spec["audience"] = Value::from(audience);
         }
         let (status, minted) = common::chat_spend::http(
             self.deployment.admin,
@@ -697,13 +770,13 @@ impl Node {
             "the operator connects `helper`: {said}; log:\n{}",
             self.log()
         );
-        let fingerprint = serde_json::from_str::<serde_json::Value>(&said)
+        let fingerprint = busbar_contract::json::parse_value(said.as_bytes())
             .ok()
             .and_then(|report| report["fingerprint"].as_str().map(str::to_owned))
             .unwrap_or_else(|| panic!("connect reports the card's fingerprint: {said}"));
         let (status, said) = self.operator(
             "/api/v1/admin/agents/helper/approve",
-            Some(&serde_json::json!({ "fingerprint": fingerprint }).to_string()),
+            Some(&json!({ "fingerprint": fingerprint }).to_string()),
         );
         assert_eq!(
             status,
@@ -715,7 +788,7 @@ impl Node {
 }
 
 /// One POST of `body` (of `content_type`) to the data listener with the caller's `key` and `headers`: the
-/// status, the head (names as sent) and the body.
+/// status, the head (names as sent) and the body, decoded when the node sent it `chunked` (RFC 9112 §7.1).
 fn exchange(
     port: u16,
     path: &str,
@@ -741,15 +814,26 @@ fn exchange(
     .expect("send the request");
     let mut raw = Vec::new();
     let _ = stream.read_to_end(&mut raw);
-    let text = String::from_utf8_lossy(&raw).into_owned();
-    let (head, rest) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let (head, rest) = match raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        Some(end) => (&raw[..end], &raw[end + 4..]),
+        None => (&raw[..], &[][..]),
+    };
+    let head = String::from_utf8_lossy(head).into_owned();
     let status = head
         .lines()
         .next()
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse().ok())
         .unwrap_or(0);
-    (status, head.to_owned(), rest.to_owned())
+    let chunked = header(&head, "transfer-encoding")
+        .is_some_and(|coding| coding.to_ascii_lowercase().contains("chunked"));
+    // A chunked body cut short is shown as it arrived, for the caller's assertion to name.
+    let body = if chunked {
+        upstream::dechunk(rest).unwrap_or_else(|| rest.to_vec())
+    } else {
+        rest.to_vec()
+    };
+    (status, head, String::from_utf8_lossy(&body).into_owned())
 }
 
 /// The value of the header `name` in `head`.
@@ -772,7 +856,7 @@ fn one_governed_tool_call(node: &Node, key: &str) {
         key,
         "application/json",
         &[ACCEPT],
-        &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": REVISION, "capabilities": {},
             "clientInfo": { "name": "one-library", "version": "1" },
         } })
@@ -797,7 +881,7 @@ fn one_governed_tool_call(node: &Node, key: &str) {
             ("Mcp-Session-Id", session.as_str()),
             ("MCP-Protocol-Version", REVISION),
         ],
-        &serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
             "name": format!("learn_{TOOL}"), "arguments": { "label": "one-library" },
         } })
         .to_string(),
@@ -823,7 +907,7 @@ fn one_governed_message(node: &Node, key: &str) {
         key,
         "application/json",
         &[],
-        &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
             "message": { "role": "user", "parts": [{ "kind": "text", "text": "ping" }],
                          "messageId": "m1" },
         } })
@@ -879,12 +963,15 @@ a=fingerprint:sha-256 4A:AD:B9:B1:3F:82:18:3B:54:02:12:DF:3E:5D:49:6B:19:E5:7C:A
 a=setup:actpass\r\na=mid:1\r\na=sctp-port:5000\r\n";
 
 /// The client secret a mint answered with: the `ek_` text it states.
-fn client_secret(minted: &serde_json::Value) -> Option<String> {
-    match minted {
-        serde_json::Value::String(text) => text.starts_with("ek_").then(|| text.clone()),
-        serde_json::Value::Array(items) => items.iter().find_map(client_secret),
-        serde_json::Value::Object(members) => members.values().find_map(client_secret),
-        _ => None,
+fn client_secret(minted: &Value) -> Option<String> {
+    if let Some(text) = minted.as_str() {
+        text.starts_with("ek_").then(|| text.to_owned())
+    } else if let Some(items) = minted.as_array() {
+        items.iter().find_map(client_secret)
+    } else if let Some(members) = minted.as_object() {
+        members.iter().find_map(|(_, inner)| client_secret(inner))
+    } else {
+        None
     }
 }
 
@@ -907,7 +994,7 @@ fn one_governed_stream(node: &Node, key: &str) {
         "the client secret is minted: {minted}; log:\n{}",
         node.log()
     );
-    let secret = serde_json::from_str::<serde_json::Value>(&minted)
+    let secret = busbar_contract::json::parse_value(minted.as_bytes())
         .ok()
         .as_ref()
         .and_then(client_secret)
@@ -1018,7 +1105,7 @@ const PLANE_ROOTS: [&str; 5] = ["pools", "tools", "agents", "decisions", "stream
 const CONNECTION_MEMBERS: [&str; 5] = ["base_url", "url", "api_key", "tls", "trust_anchors"];
 
 /// One operator read on the admin listener, parsed: the call is answered 200 with a JSON document.
-fn read_back(node: &Node, path: &str) -> serde_json::Value {
+fn read_back(node: &Node, path: &str) -> Value {
     let (status, said) =
         common::chat_spend::http(node.deployment.admin, "GET", path, Some(ADMIN_TOKEN), None);
     assert_eq!(
@@ -1027,26 +1114,22 @@ fn read_back(node: &Node, path: &str) -> serde_json::Value {
         "the operator reads `{path}`: {said}; log:\n{}",
         node.log()
     );
-    serde_json::from_str(&said)
+    busbar_contract::json::parse_value(said.as_bytes())
         .unwrap_or_else(|e| panic!("`{path}` answers a JSON document ({e}): {said}"))
 }
 
 /// Every member name under `value`, each with the path it sits at.
-fn members_of(value: &serde_json::Value, at: &str, out: &mut Vec<(String, String)>) {
-    match value {
-        serde_json::Value::Object(map) => {
-            for (name, inner) in map {
-                let path = format!("{at}.{name}");
-                out.push((name.clone(), path.clone()));
-                members_of(inner, &path, out);
-            }
+fn members_of(value: &Value, at: &str, out: &mut Vec<(String, String)>) {
+    if let Some(map) = value.as_object() {
+        for (name, inner) in map {
+            let path = format!("{at}.{name}");
+            out.push((name.to_owned(), path.clone()));
+            members_of(inner, &path, out);
         }
-        serde_json::Value::Array(items) => {
-            for (i, inner) in items.iter().enumerate() {
-                members_of(inner, &format!("{at}[{i}]"), out);
-            }
+    } else if let Some(items) = value.as_array() {
+        for (i, inner) in items.iter().enumerate() {
+            members_of(inner, &format!("{at}[{i}]"), out);
         }
-        _ => {}
     }
 }
 
@@ -1102,7 +1185,7 @@ fn the_plane_visible_settings_of_every_plane_hold_no_url_credential_reference_or
             let mut description =
                 read_back(&node, &format!("/api/v1/admin/kinds/{kind}/instances/{id}"));
             if let Some(sections) = description["config"].as_object() {
-                described.extend(sections.keys().cloned());
+                described.extend(sections.iter().map(|(name, _)| name.to_owned()));
             }
             let mut members = Vec::new();
             members_of(&description["config"], "config", &mut members);
@@ -1115,8 +1198,8 @@ fn the_plane_visible_settings_of_every_plane_hold_no_url_credential_reference_or
             }
             // A schema may name a member a plane accepts; only what the plane is shown is read here.
             if let Some(map) = description.as_object_mut() {
-                map.remove("config_schema");
-                map.remove("state_schema");
+                map.remove(&"config_schema");
+                map.remove(&"state_schema");
             }
             let shown = format!("{instance}{description}");
             for text in &forbidden {

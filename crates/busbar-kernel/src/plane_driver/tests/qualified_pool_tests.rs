@@ -28,7 +28,7 @@ impl EndPost for Posted {
 struct Rig {
     store: Arc<CoreStore>,
     gov: Arc<GovState>,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
     key: Arc<VirtualKey>,
     money: PlaneMoney,
 }
@@ -36,6 +36,7 @@ struct Rig {
 fn rig() -> Rig {
     let limit = |amount, pool: Option<&str>| LimitCfg {
         selected: None,
+        of: None,
         metric: LimitMetric::Budget,
         amount,
         per: Some(LimitWindow::Total),
@@ -72,7 +73,7 @@ fn rig() -> Rig {
         ("tp\u{1f}fallback".into(), rate()),
     ]);
     let cost = Arc::new(
-        CostModel::resolve_parts(Some(&card), 2, &groups).with_plane_fees(&BTreeMap::from([(
+        CostBasis::resolve_parts(Some(&card), 2, &groups).with_plane_fees(&BTreeMap::from([(
             "tp".into(),
             PlaneFees {
                 per_request: 2,
@@ -103,7 +104,7 @@ fn units(input: u64, bytes: u64) -> BTreeMap<String, u64> {
 }
 
 fn counts(r: &Rig, bucket: &str, lane: &str) -> BTreeMap<String, u64> {
-    ready(r.gov.bucket_model_tokens_async(bucket, WINDOW_TOTAL, NOW))
+    ready(r.gov.bucket_lane_tokens_async(bucket, WINDOW_TOTAL, NOW))
         .unwrap()
         .into_iter()
         .find(|(model, _)| model == lane)
@@ -170,7 +171,7 @@ fn admitted_qualified_pool_accrues_and_refunds_the_same_scope_as_a_bare_pool() {
             );
         }
         assert_eq!(usage(&r, B), (0, 0), "another pool's bucket is untouched");
-        assert!(ready(r.gov.bucket_model_tokens_async(B, WINDOW_TOTAL, NOW))
+        assert!(ready(r.gov.bucket_lane_tokens_async(B, WINDOW_TOTAL, NOW))
             .unwrap()
             .is_empty());
         r.gov.refund_charge(grant.charge());
@@ -297,10 +298,16 @@ fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
         Checkpoint::Continue,
         "the unrelated, depleted tier-b scope must not cut tier-a"
     );
+    // SESSION-BUDGET-CUT: the checkpoint that dries tier-a's own remaining 49,994 micros cuts a live
+    // session; a request unit finishes (W2f), its spend still billed once below.
     assert_eq!(
         r.money.checkpoint(&ctx(), &report(49_988)),
-        Checkpoint::Cut,
-        "tier-a's own remaining 49,994 micros must cut the stream"
+        if session {
+            Checkpoint::Cut
+        } else {
+            Checkpoint::Continue
+        },
+        "tier-a's own remaining 49,994 micros cut a live session (session: {session})"
     );
     assert_eq!(
         counts(&r, A, serving).get("input").copied().unwrap_or(0),

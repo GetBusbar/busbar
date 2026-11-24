@@ -70,6 +70,14 @@ pub trait MoneySeam: Send + Sync {
         let _ = ctx;
     }
 
+    /// The unit committed a live message session on the port driver (an upgrade the relay carries):
+    /// from here a running checkpoint that dries a hard budget limit of the unit answers `Cut`
+    /// (SESSION-BUDGET-CUT), where a request unit finishes. Unlike [`Self::session_opened`] it moves
+    /// no billing: the port driver's own end bills the unit. Default: nothing.
+    fn session_live(&self, ctx: &UnitCtx) {
+        let _ = ctx;
+    }
+
     /// SHUTDOWN-HANG F4 "Running requests at exit": every unit still open in this seam's
     /// tables, pushed into `out`. Read once, at exit, off the request path; a seam with no
     /// open-unit table has nothing to list.

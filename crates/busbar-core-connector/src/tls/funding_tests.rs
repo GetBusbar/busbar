@@ -123,13 +123,16 @@ async fn idle_tls_connections_hold_only_the_fixed_output_part_and_all_are_admitt
                 )
             });
         let facts = facts(&server);
+        // Handshaken and waited on for its first record (the listener opens nothing more until
+        // then), the connection has made no read into its session: its handshake's end returned
+        // the output part already.
+        idle += fixed + facts;
         assert_eq!(
             budget.used().0,
-            idle + whole + facts,
-            "connection {n} holds the whole output plan from its handshake until it rests"
+            idle,
+            "handshaken, connection {n} holds only the plan's fixed part {fixed} B and its facts"
         );
         rest(&mut server).await;
-        idle += fixed + facts;
         assert_eq!(
             budget.used().0,
             idle,

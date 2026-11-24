@@ -30,9 +30,9 @@ use busbar_core_connector::native_dial::NativeCarrier;
 use busbar_core_connector::{Connector, DialJudge, Judged, Verdict};
 use busbar_core_oauth2::cimd::fetch_document;
 use busbar_core_oauth2::Table;
-use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
+use busbar_ports::plane::core_carrier;
 
 /// The longest any one far end waits on the fetch.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -117,7 +117,7 @@ fn host(judge: Arc<dyn DialJudge>) -> Host {
                 messages: port.messages(),
                 owned_head: Arc::from(port.owned_head()),
                 port,
-                carrier: CARRIER_HTTP,
+                carrier: core_carrier::HTTP,
                 stall_ms: None,
             }],
             StorageSource::new(Arc::new(Unmetered) as Arc<dyn StorageAccount>),

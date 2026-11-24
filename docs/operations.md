@@ -313,6 +313,8 @@ Set the supervisor grace period to at least `deregister_delay + 20s + 6s + opera
 before margin with the default, so the Kubernetes example uses 40 s. The allowance cannot
 guarantee delivery through an arbitrarily slow external load balancer.
 
+During a rolling deploy, remove the draining node from rotation when readiness falls. Once listeners drain, an in-flight request can finish inside the drain window. A held session is told the service is restarting. A plane that supports an ending notification can send final messages before the transport closes (WebSocket close code `1012`). A realtime client should reconnect through the load balancer and open a new session on a ready node.
+
 ### Exit statuses
 
 | Status | Meaning | Operator action |

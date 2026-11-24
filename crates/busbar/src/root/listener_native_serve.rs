@@ -220,6 +220,10 @@ pub(crate) async fn serve_admitted(
                 }
                 continue;
             },
+            // The bind's cap is held by its listeners' one shared count (each connection, handed
+            // to another core or not, keeps the slot it took), so this core's own bound below can
+            // only be reached when it alone holds the whole cap; the listener refuses, counts and
+            // says the one past it first (`busbar_listener_cap_refusals_total`).
             handed = async { balancer.as_mut().expect("guarded receiver").rx.recv().await },
                 if balancer.is_some() && connections.len() < native.limits.max_connections => {
                 let Some(admitted) = handed else { break };
@@ -350,27 +354,11 @@ async fn accepted(
             };
             // Drop the active supervisor and driver before this wait. The physical owner and
             // response identity retain their original monotonic stream numbers.
-            let revocation = parked.ingress.connection.revocation();
-            let mut byte = [0_u8; 1];
             if !*stopped.borrow() {
-                tokio::select! {
-                    read = parked.session.first_byte(&mut byte) => {
-                        let read = read.map_err(InputError::Io)?;
-                        let now = std::time::Instant::now();
-                        let ingested = parked.session.conn.ingest(&byte[..read], now).map(|_| ());
-                        byte.fill(0);
-                        ingested.map_err(|_| InputError::Invalid)?;
-                    },
-                    _ = revocation.revoked() => {},
-                    _ = stopped.changed() => {},
-                    () = async {
-                        if parked.heads != 0 {
-                            std::future::pending::<()>().await;
-                        } else {
-                            tokio::time::sleep_until(parked.first_head_due.into()).await;
-                        }
-                    } => {},
-                }
+                // Boxed for the parked spell only: its waits (the read, the revocation cut's timer
+                // and notification, the listener's stop, the first head's timer) are otherwise laid
+                // out inline in this task, which every connection holds from its accept on.
+                Box::pin(parked_wait(&mut parked, &mut stopped)).await?;
             }
             let (conn, io, delivery) = parked.session.into_parts();
             let (delivery, progress) = delivery.into_parts();
@@ -390,6 +378,38 @@ async fn accepted(
         ended_with(&listener, stop);
     }
     ended
+}
+
+/// A parked connection's wait for its next active spell: its peer's next byte (read and ingested,
+/// never replayed), a revocation cut, the listener's stop, or, before any head, its first head
+/// falling due. Each of these ends the wait and the caller rebuilds the active supervisor, which
+/// answers the cut, the stop or the deadline as it does for an active connection.
+async fn parked_wait(
+    parked: &mut ParkedConnection,
+    stopped: &mut watch::Receiver<bool>,
+) -> Result<(), InputError> {
+    let revocation = parked.ingress.connection.revocation();
+    let (heads, first_head_due) = (parked.heads, parked.first_head_due);
+    let mut byte = [0_u8; 1];
+    tokio::select! {
+        read = parked.session.first_byte(&mut byte) => {
+            let read = read.map_err(InputError::Io)?;
+            let now = std::time::Instant::now();
+            let ingested = parked.session.conn.ingest(&byte[..read], now).map(|_| ());
+            byte.fill(0);
+            ingested.map_err(|_| InputError::Invalid)?;
+        },
+        _ = revocation.revoked() => {},
+        _ = stopped.changed() => {},
+        () = async {
+            if heads != 0 {
+                std::future::pending::<()>().await;
+            } else {
+                tokio::time::sleep_until(first_head_due.into()).await;
+            }
+        } => {},
+    }
+    Ok(())
 }
 
 /// A connection that ends with a failure used to end in silence: the listener loop joins its task
@@ -485,6 +505,7 @@ fn stop_connection(
 /// (CR_TIMEOUT: transport-ws 1013, RFC 6455 §7.4.1), not as a failure (E_REFUSE: 1011). Its
 /// request is cancelled as for any end core decides (as at a revocation), so its unit settles
 /// once, as a cut answer billed what its plane stated.
+#[cfg(test)]
 fn session_limit_reached(
     ingress: &super::NativeIngress,
     waiting: &mut VecDeque<Waiting>,
@@ -523,9 +544,11 @@ fn supervise(
     let (mut lanes, session_lanes) = session::lanes();
     let (close, closed) = oneshot::channel();
     let mut close = Some(close);
-    // Boxed: the driver future is large and an idle connection holds only the pointer.
+    // Boxed: the driver future is large and an idle connection holds only the pointer. Started
+    // through the feed-end entry (with no policy) so an adopted connection's driver, which carries
+    // one, is the same future type and can replace it in place.
     let (park, mut parked_rx) = oneshot::channel();
-    let mut driver = Box::pin(session::drive_parking(
+    let mut driver = Box::pin(session::drive_parking_with_feed_end(
         conn,
         io,
         progress,
@@ -541,6 +564,7 @@ fn supervise(
             read_holders: Some(holders),
         },
         park_plain.then_some(park),
+        None,
     ));
     Ok(async move {
         let mut driver_done = false;
@@ -731,7 +755,7 @@ fn supervise(
                     stop_connection(&ingress, &mut waiting, &mut close, reason);
                 },
                 // The held session's plane handed out its last messages for the drain (or its session
-                // was already over): the caller's side is closed as a restart (CR_DRAIN, WebSocket 1012).
+                // was already over): the caller's side is closed as a restart (CR_DRAIN, close code 1012).
                 _ = async { drain_told.as_mut().expect("guarded").await }, if close.is_some() && drain_told.is_some() => {
                     drain_told = None;
                     input_open = false;

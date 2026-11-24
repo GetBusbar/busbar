@@ -87,16 +87,51 @@ fn held_ephemeral_port() -> (socket2::Socket, u16) {
     (socket, port)
 }
 
+/// Claim `port` with an advisory lock in the shared claim directory. The directory and its files
+/// may belong to another user of the same runner (a job that ran under a different uid made them),
+/// so a claim file this user cannot write is locked through a read-only handle (a `flock` needs
+/// none), and a claim this user cannot make there at all is made in this user's own directory.
 fn try_reserve(port: u16) -> Option<std::fs::File> {
-    let dir = std::env::temp_dir().join("busbar-test-ports");
-    std::fs::create_dir_all(&dir).expect("the port-claim directory");
-    let file = std::fs::OpenOptions::new()
+    let shared = std::env::temp_dir().join("busbar-test-ports");
+    if std::fs::create_dir_all(&shared).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            // Shared by every user of the runner: world-writable with the sticky bit, like /tmp.
+            let _ = std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777));
+        }
+    }
+    let name = format!("{port}.lock");
+    let file = open_claim(&shared.join(&name))
+        .or_else(|_| std::fs::File::open(shared.join(&name)))
+        .or_else(|_| {
+            let own = std::env::temp_dir().join(format!("busbar-test-ports-{}", user_tag()));
+            std::fs::create_dir_all(&own)?;
+            open_claim(&own.join(&name))
+        })
+        .expect("the port-claim file");
+    file.try_lock().ok().map(|()| file)
+}
+
+fn open_claim(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(dir.join(format!("{port}.lock")))
-        .expect("the port-claim file");
-    file.try_lock().ok().map(|()| file)
+        .open(path)
+}
+
+/// This process's user, for its own claim directory: the owner of `/proc/self` where there is
+/// one, else the login name.
+fn user_tag() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if let Ok(meta) = std::fs::metadata("/proc/self") {
+            return meta.uid().to_string();
+        }
+    }
+    std::env::var("USER").unwrap_or_else(|_| "user".to_owned())
 }
 
 pub struct Reap(pub std::process::Child);

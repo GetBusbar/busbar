@@ -375,7 +375,7 @@ mod tests {
         let mut app = crate::inbound::native::tests::app();
         let app = Arc::get_mut(&mut app).unwrap();
         let groups = selected_groups(2);
-        app.cost = Arc::new(crate::cost::CostModel::resolve_parts(None, 0, &groups));
+        app.cost = Arc::new(crate::cost::CostBasis::resolve_parts(None, 0, &groups));
         app.governance = Some(Arc::new(
             crate::governance::GovState::new_with_core(crate::real_store::core().await, None, None)
                 .await
@@ -399,7 +399,7 @@ mod tests {
         next.publication_generation = reserve(Some(prior)).await.unwrap();
         next.selected_predecessor = prior.selected_policy.clone();
         let groups = selected_groups(amount);
-        next.cost = Arc::new(crate::cost::CostModel::resolve_parts(None, 0, &groups));
+        next.cost = Arc::new(crate::cost::CostBasis::resolve_parts(None, 0, &groups));
         let pending = crate::governance::selected_policy::SelectedPolicy::compile(
             &groups,
             Arc::clone(&next.cost),
@@ -489,7 +489,7 @@ mod tests {
         let handle = selected_handle().await;
         let prior = handle.load();
         let mut next = (*prior).clone();
-        next.cost = Arc::new(crate::cost::CostModel::resolve_parts(
+        next.cost = Arc::new(crate::cost::CostBasis::resolve_parts(
             None,
             0,
             &selected_groups(8),

@@ -396,7 +396,7 @@ fn index_metadata(header: &Header, encoded_len: usize) -> Result<usize, Error> {
         .ok_or(Error::Budget)
     })
 }
-/// Streaming writer; rows remain borrowed under their original wiping ownership.
+/// Incremental writer; rows remain borrowed under their original wiping ownership.
 pub struct Writer<W> {
     output: W,
     header: Header,

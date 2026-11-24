@@ -143,6 +143,11 @@ that links after it, is set aside and named in the restart findings as
 newer release wrote, and upgrading the node clears it; when every node runs the same release,
 treat it as tampering.
 
+During a rolling upgrade, do not add a budget of a unit or a second named cap to a group until
+every node on the shared Store runs 1.6.0: an older node cannot read the fleet cap record of
+such a bucket and refuses its traffic until it is upgraded, and after a rollback such buckets
+are refused until their window rolls.
+
 ## Configuration and persistence
 
 ### The old overlay moves into the Store
@@ -237,7 +242,7 @@ credential. To close it, narrow the binding, or configure a chain
 An empty chain (`auth: { chain: [] }`) is refused at boot. `auth: { chain: [anonymous] }` with a
 scoped `auth.role_bindings.anonymous` is the one explicit open acknowledgement. It is bannered on
 stderr and logged at ERROR at every boot, and audited as `open_relay` in the `node.boot` event.
-The MCP plane refuses to boot behind it.
+The tools plane refuses to boot behind it.
 
 ### Grants and hooks
 
@@ -404,7 +409,7 @@ upstream request. Deliberately declared named-pool and provider/model paths rema
 their path parameters do not establish a general catch-all. A missing model or price on a
 declared route remains a separate request error.
 
-When an operator-configured monetary spend cap is exhausted, the LLM plane uses the caller's
+When an operator-configured monetary spend cap is exhausted, the models plane uses the caller's
 native error contract:
 
 | Caller API | HTTP status | Error body |
@@ -549,6 +554,18 @@ for uniqueness), where `<hex>` encodes the original field name's UTF-8 bytes.
 The old top-level `metrics:` configuration was already retired in 1.5.3; use an `export:`
 instance. If it remains in your files, complete the older-version upgrade before this procedure.
 
+### Log-line changes
+
+Every 1.5.5 boot and shutdown line is still said, in the same order, with lines 1.6 adds between
+them, except the following, which changed. Update log searches and alerts that match them:
+
+| 1.5.5 line | 1.6.0 line |
+|---|---|
+| `busbar starting version="<v>"` | `busbar starting version="<v>" crypto_backend="<backend>" crypto_module="<module>" data_workers=<n>`: the same line, with the crypto backend and module in use and the number of data workers (one per usable core). |
+| `pool exhaustion policy pool=<pool> on_exhausted=<policy>` | Not said. A pool's exhaustion policy is the setting written in its plane's section of `config.yaml`. |
+| `shutdown signal received; draining in-flight requests` | `shutdown signal received`, followed by one `shutdown drain: phase=<phase> remaining={...}` line per drain phase (`requests`, `settle`, `records`, `money`, `seal`, `journal`, `retire`). |
+| `budget shutdown flush completed flushed=<n>` and `metering shutdown flush completed flushed=<n>` | Not said. Spend and metering are flushed in the drain's `money` phase; its `shutdown drain: phase=money` line reports what remains (`budget_flights=`, `metering=`). |
+
 ## Retired TLS upgrade flag
 
 `UPGRADE_VERIFY_OFF` is refused in 1.6.0 for every egress class, including operator
@@ -558,8 +575,6 @@ infrastructure. Plugins must use the Need API and its core-held
 ### Declared upstream registrations
 
 The core `upstreams:` and `advanced.allow_destinations` keys are removed (a configuration that still carries `advanced.allow_destinations` loads: the key is ignored and one warning line says so). Keep each upstream's `url` or `command`, `tls`, `auth`, `upstream_credentials`, and optional boolean `allow_private` within the registration declared by its plane. Private reach applies to that registration only; it does not bypass metadata, own-listener, or TLS checks. A top-level `upstreams:` key is refused as an unknown field, with guidance to move each entry into the registration that uses it; it is never assigned to a plane by guesswork.
-
-A 1.5.5 MCP registration's upstream credential becomes core's `auth` on the same registration. `token_exchange: {token_url, subject_token, subject_token_type}` with `aud:` becomes `auth: {token_exchange: {token_url, subject_token, subject_token_type, resource: <aud>}}`, and `oauth:` (under an effective `upstream_credentials: connection`) becomes `auth: {connection: <oauth>}`; references are carried as written and one line per registration reports the move. The upgrade refuses, naming the registration and never a value, everything 1.5.5 refused here: a `token_url` that is not https (plaintext only to a loopback host), a `token_exchange:` with no `aud:` or one on `transport: stdio`, an `aud:` that is not an absolute http(s) URI without fragment or userinfo, `oauth:` without an effective `connection`, `connection` without `oauth:`, over plaintext or stdio, or beside `token_exchange:`, an `oauth:` with an insecure issuer, resource, redirect or endpoint or an invalid scope token, an `aud:` that differs from `oauth.resource`, `upstream_credentials: passthrough` on a registration or as the section default, and an `auth:` written beside these keys.
 
 A legacy A2A `client_identity: {cert: ..., key: ...}` is refused without modifying the source config. Combine the certificate chain and private key into one PEM secret and use `tls: {client_identity: {module: file, settings: {path: /run/secrets/client.pem}}}` in the canonical registration. The plane cannot combine opaque references, and neither part is silently discarded.
 
@@ -677,6 +692,22 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   trigger `429`. [Login attempt limits](configuration.md#login-attempt-limits)
 - **An identity provider that is unavailable answers `503`, not `401`.** A rejected credential is
   still `401`.
+- **A plane route's credential header no longer picks its verifiers.** Before 1.6.0 a route that
+  named the header its caller's credential arrives in (the Bedrock routes: `authorization`, where
+  SigV4 arrives) was judged by every configured identity provider reading that header, and was not
+  served at all when none did. In 1.6.0 such a route runs `auth.chain` like every other route,
+  unless you bind it: `pools.routes.<id>.auth_instances: [<provider>, ...]` (Bedrock routes 7 and
+  28 to 31). Behaviour change: under a chain that admits anyone (`auth.chain: [anonymous]`) the
+  Bedrock routes are now served to anonymous callers instead of being unmounted. To keep SigV4
+  verification on them, name your `sigv4` provider in `auth.chain` (for example `[keys, aws]`) or
+  bind it to those routes.
+- **A plane route open to anyone refuses a bad credential.** A route a plane states as open to
+  anyone (`CALLER_ANYONE`) still serves a caller who presents no credential, but a caller who
+  presents one that does not verify is now refused with `401`; 1.5.5 ignored it on some such
+  routes. A route that must ignore a presented credential (for example a push callback that
+  carries the remote party's own bearer token) is stated `CALLER_PUBLIC` by its plane: it reads
+  no credential and ignores one that is presented. Planes built for 1.6.0 state the class each
+  route needs; see the [1.6.0 SDK](plugin-sdk-migration-1.6.md).
 - **New: delegated credentials (`POST /auth/delegate`, `DELETE /auth/delegate/{id}`).** Off until
   `auth.policy.delegated_mint.enabled` is set; nothing changes for a 1.5.5 configuration. The
   path `/auth/delegate` and every path under it are core's: no plane or plugin route answers there. See
@@ -731,6 +762,19 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   carrying an old key loads and behaves the same: the value is carried to the new home (a new key
   also written wins), one warning line names the move, and the old key is never written back.
 
+### Plane names in integrations
+
+Use **models, tools, agents, streams and decisions** for the five planes. Match plugin diagnostics on the implementation identity as well as the number. For example, the tools catalog contains `BUSBAR-busbar-plane-tools-7108`. Model, tool and agent diagnostic catalogs use the corresponding `busbar-plane-models`, `busbar-plane-tools` and `busbar-plane-agents` prefixes. The streams diagnostic catalog in this build still contains `BUSBAR-busbar-plane-streaming-7110`. Keep that spelling in alert rules for this build.
+
+| Former plugin identity | Current identity |
+| --- | --- |
+| `busbar-plane-llm` | `busbar-plane-models` |
+| `busbar-plane-mcp` | `busbar-plane-tools` |
+| `busbar-plane-a2a` | `busbar-plane-agents` |
+| `busbar-plane-streaming` | `busbar-plane-streams` |
+
+A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CREDENTIAL`. Use the served instance name in uppercase, replacing punctuation with underscores. For the `busbar-plane-tools` instance this is `BUSBAR_BUSBAR_PLANE_TOOLS_STDIO_CREDENTIAL`. Keep the protocol words (`mcp`, `a2a`) in connection entries and use the existing wire paths. The models plane still declares `pools:` and grants pools through `allowed_pools`.
+
 ### Plugins and diagnostics
 
 - **1.5.5 plugins are refused.** Each plugin ABI version is its 1.5.5 value plus one and must
@@ -750,7 +794,9 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   with one notice per plugin at boot; it is never loaded and never stops the boot. Remove it at
   your convenience. A `transport:` entry in an older configuration that names the module
   `tcp` or `stdio` is removed by the upgrade, with one line in its report. One difference you may notice: a line from a `transport: stdio` server may be
-  at most 4 MiB. The stdio plugin's line limit was a setting; that setting is no longer read.
+  at most 4 MiB. The stdio plugin's line limit was a setting
+  (`limits.request_body_max_bytes` on a `transport: stdio` entry); 1.6.0 does not read that
+  setting and caps every line at 4 MiB. The upgrade adds one extra report line when it finds one.
 - **The four exporters 1.5.5 linked in are separately installed plugins.** `prometheus`,
   `otlp`, `request-log-webhook` and `request-log-file` are `busbar-export-prometheus`,
   `busbar-export-otlp`, `busbar-export-webhook` and `busbar-export-file`, not linked into the
@@ -762,7 +808,7 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
 
 ### Requests and callers
 
-- **A request that repeats a key Busbar decides on is refused.** The LLM plane answers `400`
+- **A request that repeats a key Busbar decides on is refused.** The models plane answers `400`
   with an audited refusal when the top-level JSON repeats `model`, `stream`, `max_tokens` or
   another routing or budget key, rather than forwarding the shadowed value.
 - **A malformed rewrite under fallback forwards the original request unmodified** to the named

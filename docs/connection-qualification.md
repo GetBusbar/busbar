@@ -15,7 +15,7 @@ neither a source assertion nor a website build is a qualification receipt.
 | Selected MCP tests-only red | `c5de1809e8950357a3010b2790830c484e58a66d` |
 | MCP standalone SDK | `cd197d58219f573fa55505d22ccc37a435809ea0` |
 | Engine product fleet SDK | `c7d7883cd987e0611ae46d14ce8242a9f06325e0` |
-| Configured OAuth plugin | `67a61dc70a01babf2cf8ca0b92b6b5bf347fe0e2` |
+| Configured OAuth plugin | `e03a4b3f16d8889ff7a8ee00771ab1c1ad22bdbc` |
 | Durable SQLite plugin | `5e0afcdeaf1a8e5fd218e1ae122f08e17d5dc3cc` |
 
 The selected MCP correction descends directly from the previous selected pin:

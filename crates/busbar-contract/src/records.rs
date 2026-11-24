@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The MONEY-PATH DURABLE RECORD SHAPES — the data types a `db` plugin (SQLite built-in, Postgres,
+//! The MONEY-PATH DURABLE RECORD SHAPES — the data types a `db` plugin (the file-backed built-in, a server DB,
 
 /// Atomic correction vocabulary for the existing raw usage ledger.
 pub mod correction;
@@ -27,7 +27,7 @@ mod selected_metering_tests;
 /// routed through admission). Each admission call site that cares about a specific kind (pool
 /// admission, budget scoping) is the thing that knows which kind string it expects; `ScopeRef`
 /// itself stays kind-agnostic, structurally unable to privilege "pool" over any future kind (a
-/// tool plane's tool or server, an agent plane's delegate-target agent, …).
+/// callable-target plane's operation or server, a delegation plane's delegate-target peer, …).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ScopeRef {
     pub kind: String,
@@ -39,6 +39,14 @@ impl ScopeRef {
     pub fn pool(value: impl Into<String>) -> Self {
         ScopeRef {
             kind: "pool".to_string(),
+            value: value.into(),
+        }
+    }
+
+    /// Build a scope of `kind`: a scope kind an admitted plane declares, never a literal of core's.
+    pub fn of(kind: impl Into<String>, value: impl Into<String>) -> Self {
+        ScopeRef {
+            kind: kind.into(),
             value: value.into(),
         }
     }
@@ -328,7 +336,7 @@ pub struct VirtualKey {
     /// `None` for every key minted before this field existed and for app/service tokens (which are
     /// not tied to a live human). This is the honest, buildable half of "user-bound": it records WHO
     /// minted the personal token so per-user budget/audit can attribute to a named person. It is NOT
-    /// a per-use IdP introspection floor (standard OIDC cannot provide that; see the auth design
+    /// a per-use IdP introspection floor (standard IdP flows cannot provide that; see the auth design
     /// review C1) — busbar never re-checks this subject against the IdP on use. Trailing `Option` for
     /// backward-compatible deserialize (existing keys read `None`).
     pub idp_subject: Option<String>,
@@ -638,9 +646,21 @@ impl UsageLedger {
 
     /// Summed count of one reserved tier across every model — the durable counterpart of the
     fn total_tier(&self, unit: &str) -> i128 {
-        self.models
-            .iter()
-            .fold(0i128, |acc, m| acc.saturating_add(m.tier(unit)))
+        self.total_where(|_, class| class == unit)
+    }
+
+    /// Summed count of every (lane, class) entry the caller's predicate counts, across every lane
+    /// row (saturating, like the other totals — counts are upstream-controlled). `counts` receives
+    /// the lane name and the class name and answers "does this entry count toward the total". The
+    /// contract crate never decides which classes count: the caller passes the declared rule (the
+    /// kernel's `units::counts_toward`), so this reader holds no class names of its own.
+    pub fn total_where(&self, counts: impl Fn(&str, &str) -> bool) -> i128 {
+        self.models.iter().fold(0i128, |acc, m| {
+            m.usage_units
+                .iter()
+                .filter(|(class, _)| counts(m.model.as_str(), class.as_str()))
+                .fold(acc, |acc, (_, v)| acc.saturating_add(*v))
+        })
     }
 
     /// UNCACHED-INPUT tokens across every model — the durable counterpart of the `tokens_input`
@@ -694,14 +714,15 @@ impl UsageDelta {
 /// One per-(key, model, provider) metering accumulation from a completed response — RAW consumption
 /// counts, never money. Spend is DERIVED at read time from the operator's configured prices, and a
 /// third party with its own (special/negotiated) price catalog reconstructs cost from these counts:
-/// input, output, cache-read, and cache-creation tokens all price differently, so each is carried
-/// separately (design: expose the inputs of the cost computation, not just busbar's own result).
+/// every class a plane ledgers prices on its own, so each is carried separately, by its class name,
+/// in [`Self::usage_units`] (design: expose the inputs of the cost computation, not just busbar's
+/// own result). The row holds no fixed count member: what a plane declares is what it carries.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MeteringDelta {
     /// Explicit selected accounting role. Absent retains the legacy interpretation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<MeteringPricingV1>,
-    /// Scale of token columns and usage_units; request counters always remain whole.
+    /// Scale of usage_units; request counters always remain whole.
     #[serde(default, skip_serializing_if = "count_scale::is_whole")]
     pub scale: u32,
     pub key_id: String,
@@ -712,18 +733,10 @@ pub struct MeteringDelta {
     pub model: String,
     /// The serving lane's provider name.
     pub provider: String,
-    /// Uncached input tokens (the normalized additive-cache convention, per `billing::TokenUsage`).
-    pub tokens_input: i128,
-    pub tokens_output: i128,
-    pub tokens_cache_read: i128,
-    /// Renamed from `tokens_cache_creation`: the same concept as the `cache_write` unit
-    /// of the per-model token usage, named to match while everything on this seam is still
-    /// unreleased.
-    pub tokens_cache_write: i128,
     /// The number of completed responses this delta accumulates. On the wire (not derivable by the
     /// store) because a delta produced by a write-behind flush can coalesce more than one response
     /// under the same (key, bucket, model, provider) key — the store cannot infer that count from
-    /// the token fields alone (a zero-token flat-fee response contributes to `requests` but nothing
+    /// the class counts alone (a zero-count flat-fee response contributes to `requests` but nothing
     /// else).
     pub requests: u64,
     /// BILLABLE portion of `requests` (admitted minus non-2xx refunds) — the durable ledger was
@@ -754,24 +767,24 @@ pub struct MeteringDelta {
     ///
     /// It is also the only thing that gives a UTC-DAY bucket an instant finer than the day. A
     /// metering cell is an aggregate over `(key, bucket, model, provider)`; with nothing between
-    /// midnight and midnight to resolve at, a card published at noon either repriced the whole day
-    /// or none of it, and both are wrong. This joins the accrual key, so a card edit SPLITS the
-    /// day's cell at the edit and each half prices at the card it was earned under. Cardinality
-    /// grows by the number of card edits in a day and by nothing else.
+    /// midnight and midnight to resolve at, a rate card published at noon either repriced the whole day
+    /// or none of it, and both are wrong. This joins the accrual key, so a rate card edit SPLITS the
+    /// day's cell at the edit and each half prices at the rate card it was earned under. Cardinality
+    /// grows by the number of rate card edits in a day and by nothing else.
     ///
     /// `#[serde(default)]`, so a delta persisted before this field existed reads back `0` — which
     /// is the OPENING entry's own `effective_from` and covers every instant by construction. An
-    /// undated row therefore resolves to the card the deployment opened with, never to the newest
-    /// card ever authored, which is the same reading the 1.5.5 migration gives a pre-history row.
+    /// undated row therefore resolves to the rate card the deployment opened with, never to the newest
+    /// rate card ever authored, which is the same reading the 1.5.5 migration gives a pre-history row.
     #[serde(default)]
     pub priced_from_ms: u64,
-    /// **EVERY LEDGERED CLASS THE TOKEN COLUMNS DO NOT HOLD** (#71), by class name: a plane's
-    /// declared classes (`tool_calls`, `bytes`, audio seconds, …), an open class of the pools plane (a
-    /// rerank's search units), and a plane's reserved session count (`per_session`). The SAME counts
-    /// the budget book's accrual received, mirrored onto this row by that one accrual
-    /// (`GovState::record_usage`) — so the admin usage read prices exactly what the budget book
-    /// prices. Additive, like every counter here. `#[serde(default, skip_serializing_if = empty)]`: a
-    /// row that carries none (every 1.5.5 row, all pools-only token traffic) is byte-identical.
+    /// **EVERY LEDGERED CLASS** (#71), by class name: a plane's declared classes, an open class a
+    /// plane counted, and a plane's reserved session count (`per_session`). The SAME counts the
+    /// budget book's accrual received, mirrored onto this row by that one accrual — so the admin
+    /// usage read prices exactly what the budget book prices. Additive, like every counter here.
+    /// No class is special: a 1.5.5 row's fixed count columns are converted once by the migrator
+    /// into entries here, under the classes the owning plane declared for those column names.
+    /// `#[serde(default, skip_serializing_if = empty)]`: a request-only row carries none.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub usage_units: std::collections::BTreeMap<String, i128>,
 }
@@ -783,17 +796,12 @@ pub struct MeteringRow {
     /// Immutable selected role and additive original fee outcome evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<MeteringPricingV1>,
-    /// Scale of token columns and usage_units; request counters always remain whole.
+    /// Scale of usage_units; request counters always remain whole.
     #[serde(default, skip_serializing_if = "count_scale::is_whole")]
     pub scale: u32,
     pub key_id: String,
     pub model: String,
     pub provider: String,
-    pub tokens_input: i128,
-    pub tokens_output: i128,
-    pub tokens_cache_read: i128,
-    /// Renamed from `tokens_cache_creation` — see [`MeteringDelta::tokens_cache_write`].
-    pub tokens_cache_write: i128,
     pub requests: u64,
     #[serde(default)]
     pub billable_requests: u64,
@@ -802,11 +810,11 @@ pub struct MeteringRow {
     #[serde(default)]
     pub pricing_version: String,
     /// The instant this row's price started — see [`MeteringDelta::priced_from_ms`]. The read
-    /// resolves the dated rate-card history AT THIS INSTANT, so the row prices against the card it
-    /// was earned under rather than against the newest card ever authored.
+    /// resolves the dated rate-card history AT THIS INSTANT, so the row prices against the rate card it
+    /// was earned under rather than against the newest rate card ever authored.
     #[serde(default)]
     pub priced_from_ms: u64,
-    /// Every ledgered class the token columns do not hold — see [`MeteringDelta::usage_units`].
+    /// Every ledgered class, by name — see [`MeteringDelta::usage_units`].
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub usage_units: std::collections::BTreeMap<String, i128>,
 }
@@ -840,7 +848,7 @@ pub struct AuditRecord {
 pub type RecordStoreResult<T> = Result<T, RecordStoreError>;
 
 /// A durable-store failure, carried as a human-readable message. Deliberately backend-agnostic: a
-/// plugin converts its own driver error (rusqlite, a Postgres driver, …) into this at the seam, so
+/// plugin converts its own driver error (a database driver's, say) into this at the seam, so
 /// this contract crate stays free of any storage dependency. The message must never carry a secret.
 ///
 /// The message is a fixed word of the program (`RecordStoreError::fixed`, or a string literal's

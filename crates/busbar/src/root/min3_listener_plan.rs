@@ -182,12 +182,18 @@ impl NativeListenerPlan {
                 // The projection must not omit a declared route merely because its verbs
                 // are unsupported by the actual HTTP mount. Assembly will check full masks.
                 for seat in &served.ports {
+                    // The admin listing lists only the routes mounted (PM D-ENGINE-OWNER-Q-2):
+                    // the seat's driver keeps this generation's unmounted routes for it.
+                    let mut unmounted = std::collections::BTreeSet::new();
                     for route in served_routes(seat) {
                         // A route that is not served is not mounted, by the ruling above.
                         let not_served = route_chains
                             .get(&seat.instance)
                             .and_then(|routes| routes.get(&route.route))
                             .is_some_and(Option::is_none);
+                        if not_served {
+                            unmounted.insert(route.route);
+                        }
                         // A listing more than one plane declares is served on its first
                         // declarer's line (`port_mount::guest_lines`).
                         if not_served || mounts.data.listings.rides(&seat.instance, route.route) {
@@ -201,6 +207,7 @@ impl NativeListenerPlan {
                             return Err("native listener does not cover a complete declared plane route".into());
                         }
                     }
+                    seat.driver.set_unmounted(unmounted);
                 }
                 assemble_slot(
                     app,
@@ -286,19 +293,10 @@ fn configured_chain(
     Ok((chain_points(owners, &config.data_chain)?, built_in))
 }
 
-/// One opened auth instance as the route rule reads it: its configured name and the D_CRED_HEADER
-/// names its image declares.
+/// One opened auth instance as the route rule reads it: its configured name. Which carriers it reads
+/// comes from its image's D_CARRIER items, never from the route rule.
 pub(crate) struct Reader<'a> {
     pub(crate) name: &'a str,
-    pub(crate) cred_headers: &'a [Box<str>],
-}
-
-impl Reader<'_> {
-    fn reads(&self, header: &str) -> bool {
-        self.cred_headers
-            .iter()
-            .any(|declared| declared.eq_ignore_ascii_case(header))
-    }
 }
 
 /// The opened auth instances, in opening order, that a plane route's chain may be chosen from.
@@ -306,7 +304,7 @@ impl Reader<'_> {
 /// data chain, not named by any route's `auth_instances`) is never one: an operator credential is
 /// never verified on a data or plane route.
 pub(crate) fn route_readers<'a>(
-    opened: impl IntoIterator<Item = (&'a str, &'a [Box<str>])>,
+    opened: impl IntoIterator<Item = &'a str>,
     data_chain: &[String],
     admin_chain: &[String],
     explicit: &busbar_kernel::config::min3::RouteAuthInstances,
@@ -314,34 +312,30 @@ pub(crate) fn route_readers<'a>(
     let named = |name: &str, list: &[String]| list.iter().any(|entry| entry == name);
     opened
         .into_iter()
-        .filter(|(name, _)| {
+        .filter(|name| {
             !named(name, admin_chain)
                 || named(name, data_chain)
                 || explicit
                     .values()
                     .any(|names| names.iter().any(|entry| &**entry == *name))
         })
-        .map(|(name, cred_headers)| Reader { name, cred_headers })
+        .map(|name| Reader { name })
         .collect()
 }
 
 /// The routes whose effective chain is not the data chain: by plane instance and route id, the
-/// chain's instance names (`Some`), or `None` for a route that is not served.
-pub(crate) type RouteNames = BTreeMap<String, BTreeMap<u32, Option<Vec<String>>>>;
+/// chain's instance names, in the operator's order.
+pub(crate) type RouteNames = BTreeMap<String, BTreeMap<u32, Vec<String>>>;
 
-/// §12.11 "Route credential header", as the engine owner ruled it (a configuration must boot: a
-/// route no opened instance can judge is not mounted, fail closed; the boot refuses only an explicit
-/// operator mistake). For each served plane route, first match wins:
+/// §12.11 a route's effective chain (the boot refuses only an explicit operator mistake). For each
+/// served plane route, first match wins:
 /// 1. the operator's `<plane>.routes.<id>.auth_instances`: each name must be an opened auth instance
-///    and, on a route that declares D_ROUTE_CRED_HEADER `h`, one whose image declares D_CRED_HEADER
-///    `h`; anything else refuses the candidate naming the route;
-/// 2. the route declares `h`: every opened instance whose image declares `h`, in opening order;
-///    when none does, the route is **not served** (`None`): it is not mounted, and a request to it is
-///    answered exactly as a request to no route is;
-/// 3. otherwise the data chain (no entry).
+///    a plane route may be judged by ([`route_readers`]); anything else refuses the candidate naming
+///    the route;
+/// 2. otherwise the data chain (no entry). A route states no credential header: the carriers its
+///    chain reads are its members' own D_CARRIER items.
 ///
 /// An explicit entry for a route id the plane instance does not declare refuses the candidate.
-/// Instances chosen by arm 2 never join the data chain.
 pub(crate) fn plan_route_names<'a>(
     routes: impl IntoIterator<
         Item = (
@@ -356,59 +350,31 @@ pub(crate) fn plan_route_names<'a>(
     let mut declared = std::collections::BTreeSet::new();
     for (instance, route) in routes {
         declared.insert((instance, route.route));
-        let header = route.cred_header.as_deref();
-        let names = match explicit.get(&(Box::from(instance), route.route)) {
-            Some(names) => {
-                // An empty chain is the open relay, which only `auth.chain: []` configures; a
-                // route's own list never opens a route.
-                if names.is_empty() {
-                    return Err(format!(
-                        "{instance}.routes.{}.auth_instances is empty; name at least one configured auth instance",
-                        route.route
-                    ));
-                }
-                let mut chain = Vec::with_capacity(names.len());
-                for name in names {
-                    let reader = readers
-                        .iter()
-                        .find(|reader| reader.name == &**name)
-                        .ok_or_else(|| {
-                            format!(
-                                "{instance}.routes.{}.auth_instances names '{name}', which is not a configured auth instance",
-                                route.route
-                            )
-                        })?;
-                    if let Some(header) = header.filter(|header| !reader.reads(header)) {
-                        return Err(format!(
-                            "{instance}.routes.{}.auth_instances names '{name}', which does not read the route's credential header '{header}'",
-                            route.route
-                        ));
-                    }
-                    chain.push(name.to_string());
-                }
-                Some(chain)
-            }
-            None => {
-                let Some(header) = header else {
-                    continue;
-                };
-                // A signed route's chain is its signature verifier: the built-in `keys` verifies
-                // no sender's signature, so it never joins one by reading the header.
-                let signed = super::min3_physical::is_signed_route(route);
-                let chain: Vec<String> = readers
-                    .iter()
-                    .filter(|reader| reader.reads(header))
-                    .filter(|reader| {
-                        !(signed && reader.name == busbar_kernel::auth::native_chain::KEYS)
-                    })
-                    .map(|reader| reader.name.to_owned())
-                    .collect();
-                (!chain.is_empty()).then_some(chain)
-            }
+        // No binding: the data chain.
+        let Some(names) = explicit.get(&(Box::from(instance), route.route)) else {
+            continue;
         };
+        // An empty chain is the open relay, which only `auth.chain: []` configures; a route's own
+        // list never opens a route.
+        if names.is_empty() {
+            return Err(format!(
+                "{instance}.routes.{}.auth_instances is empty; name at least one configured auth instance",
+                route.route
+            ));
+        }
+        let mut chain = Vec::with_capacity(names.len());
+        for name in names {
+            if !readers.iter().any(|reader| reader.name == &**name) {
+                return Err(format!(
+                    "{instance}.routes.{}.auth_instances names '{name}', which is not a configured auth instance",
+                    route.route
+                ));
+            }
+            chain.push(name.to_string());
+        }
         out.entry(instance.to_owned())
             .or_default()
-            .insert(route.route, names);
+            .insert(route.route, chain);
     }
     if let Some((instance, route)) = explicit
         .keys()
@@ -419,13 +385,6 @@ pub(crate) fn plan_route_names<'a>(
         ));
     }
     Ok(out)
-}
-
-/// The one line logged, at boot and on every apply, for a route that is not served.
-pub(crate) fn unserved_line(instance: &str, route: u32, header: &str) -> String {
-    format!(
-        "route '{instance}/{route}' is not served: no configured auth instance reads '{header}'"
-    )
 }
 
 /// D6, security: a route whose plane states caller class CALLER_SIGNED (D_ROUTE_CALLER) is served only once
@@ -487,8 +446,8 @@ pub(crate) fn unadmitted_line(instance: &str, route: u32, pattern: &str, why: &s
 }
 
 /// The effective chains of `served`'s routes against this candidate's opened auth instances, and the
-/// routes not served (no instance reads their credential header, or no native path admits them),
-/// each logged once here (boot and apply both assemble through this).
+/// routes not served (a signed route no configuration binds or bills to no group, or a route no
+/// native path admits), each logged once here (boot and apply both assemble through this).
 fn route_chains(
     app: &App,
     served: &Served,
@@ -499,28 +458,18 @@ fn route_chains(
         .as_ref()
         .and_then(|value| value.downcast_ref::<super::door_steps::DoorConfig>())
         .ok_or("native listener has no actual root configuration projection")?;
-    // AUTH-KEYS-AWS-CHAIN: the data chain's built-in `keys` is a reader too: it reads a core key
-    // from its carriers (`authorization`, as a Bearer, unless the operator names others). A route
-    // stating one of them as its credential header is judged by `keys` beside the instances that
-    // read it, so `auth.chain: [keys, aws]` admits a Bearer key on the routes stating that header as 1.5.5 did.
-    // Only where the operator named `keys` in the data chain: a chain without it never judges a
-    // core token on any route.
-    let key_carriers: Vec<Box<str>> = owners.auth.key_carriers().names().map(Box::from).collect();
+    // AUTH-KEYS-AWS-CHAIN: the data chain's built-in `keys` is a reader too (it reads a core key
+    // from its configured key carriers), so a route's `auth_instances` may name it. Only where the
+    // operator named `keys` in the data chain: a chain without it never judges a core token on any
+    // route.
     let keys = config
         .data_chain
         .iter()
         .any(|name| name == busbar_kernel::auth::native_chain::KEYS)
-        .then_some((
-            busbar_kernel::auth::native_chain::KEYS,
-            key_carriers.as_slice(),
-        ));
+        .then_some(busbar_kernel::auth::native_chain::KEYS);
     let readers = route_readers(
-        keys.into_iter().chain(
-            owners
-                .auth
-                .in_opened_order()
-                .map(|(name, instance)| (name, instance.opened.port.cred_headers())),
-        ),
+        keys.into_iter()
+            .chain(owners.auth.in_opened_order().map(|(name, _)| name)),
         &config.data_chain,
         &app.admin_chain,
         &config.route_auth_instances,
@@ -537,18 +486,10 @@ fn route_chains(
     for seat in &served.ports {
         let routes = names.get(&seat.instance);
         for route in served_routes(seat) {
-            // `Some(Some(names))`: the route's own chain; `Some(None)`: no instance reads its
-            // credential header; `None`: it runs the data chain.
+            // `Some(names)`: the route's own chain; `None`: it runs the data chain.
             let own = routes.and_then(|routes| routes.get(&route.route));
             // Each route not served is not mounted, with one line saying why; the first reason
             // that applies is the one logged.
-            // A route that admits a ticket alone never runs its chain (core's ticket verifier
-            // judges it), so no instance reading its credential header is not a reason to leave
-            // it unmounted; its admission below still decides.
-            let ticket_alone = {
-                use busbar_kernel::auth::route_record::Who;
-                route.record.who.has(Who::TICKET) && !route.record.who.has(Who::PRINCIPAL)
-            };
             let caller = seat.driver.port().route_caller(route.route);
             let unserved = if signed_unbound(
                 caller,
@@ -575,9 +516,6 @@ fn route_chains(
                     route.route,
                     &route.pattern,
                 ))
-            } else if matches!(own, Some(None)) && !ticket_alone {
-                let header = route.cred_header.as_deref().unwrap_or_default();
-                Some(unserved_line(&seat.instance, route.route, header))
             } else if super::min3_physical::is_signed_route(route) {
                 // A signed route is the signed class's, never the data path's: it is mounted
                 // exactly where its whole path exists (its own chain covers and bounds the body).
@@ -591,7 +529,7 @@ fn route_chains(
                 // A chain of `anonymous` alone never answers 401: the route's challenge is never
                 // written, so it does not decide the mount (no-auth serves every plane alike).
                 let names: &[String] = match own {
-                    Some(Some(names)) => names,
+                    Some(names) => names,
                     _ => &config.data_chain,
                 };
                 let open_chain = !names.is_empty()
@@ -619,7 +557,7 @@ fn route_chains(
                     tracing::warn!("{line}");
                     None
                 }
-                (None, Some(Some(names))) => Some(super::port_mount::OwnChain {
+                (None, Some(names)) => Some(super::port_mount::OwnChain {
                     entries: chain_points(owners, names)?,
                     built_in: names
                         .iter()
@@ -639,8 +577,7 @@ fn route_chains(
 }
 
 /// Whether a signed route's whole path exists under this candidate; `Err`: why it is not mounted.
-/// Its signature verifier is its own chain (`own`: the opened instances that read its signature
-/// header, or the operator's `auth_instances` for it) and never the data chain: a signed route
+/// Its signature verifier is its own chain (`own`: the operator's `auth_instances` for it) and never the data chain: a signed route
 /// with no chain of its own has no verifier. Every member must cover the body and state its
 /// bound (`D_BODY_MAX`), none may be a built-in member, no hook may be bound, and the operator's
 /// class must be the route's own (`NativeSignedRoute::admits`, the same judgement its binding
@@ -649,16 +586,16 @@ fn signed_admits(
     app: &App,
     seat: &busbar_kernel::plane_driver::port::PortSeat,
     route: &busbar_kernel::plane_driver::port_routes::Mounted,
-    own: Option<&Option<Vec<String>>>,
+    own: Option<&Vec<String>>,
     owners: &SlotOwners,
 ) -> Result<(), &'static str> {
     use busbar_kernel::auth::native_signed_route::{NativeSignedRoute, SignedUnmounted};
     let members = match own {
-        Some(Some(names)) => Some(
+        Some(names) => Some(
             super::min3_physical::signed_members(&owners.auth, names)
                 .map_err(SignedUnmounted::reason)?,
         ),
-        Some(None) | None => None,
+        None => None,
     };
     NativeSignedRoute::admits(
         seat,
@@ -681,7 +618,10 @@ fn chain_points(owners: &SlotOwners, names: &[String]) -> Result<Vec<ChainAuth>,
                 .auth
                 .get(name)
                 .ok_or_else(|| format!("{name}: data chain has no actual opened native auth"))?;
-            if instance.opened.methods & busbar_plugin_abi::auth::M_VERIFY == 0 {
+            if instance.opened.methods
+                & (busbar_plugin_abi::auth::M_VERIFY | busbar_plugin_abi::auth::M_VERIFY_IO)
+                == 0
+            {
                 return Err(format!("{name}: native data auth cannot verify"));
             }
             let points =

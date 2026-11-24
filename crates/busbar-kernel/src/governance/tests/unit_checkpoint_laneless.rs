@@ -22,7 +22,7 @@ fn laneless_rows(cell: &BudgetCell) -> usize {
         .map_or(0, |branch| laneless_rows(&branch.accepted))
 }
 
-fn grouped_cost() -> CostModel {
+fn grouped_cost() -> CostBasis {
     model_with_card(
         &[(
             "g",
@@ -37,7 +37,7 @@ fn grouped_cost() -> CostModel {
     )
 }
 
-fn targets(cm: &CostModel, key: &VirtualKey, now: u64) -> Vec<UnitTarget> {
+fn targets(cm: &CostBasis, key: &VirtualKey, now: u64) -> Vec<UnitTarget> {
     cm.chain_for(key)
         .expect("the key's chain resolves")
         .iter()
@@ -50,7 +50,7 @@ fn targets(cm: &CostModel, key: &VirtualKey, now: u64) -> Vec<UnitTarget> {
 }
 
 /// The terminal checkpoint of a unit refused by the pool before any member was picked.
-fn laneless_unit(cm: &CostModel, key: &VirtualKey, now: u64, id: u8) -> UnitCheckpoint {
+fn laneless_unit(cm: &CostBasis, key: &VirtualKey, now: u64, id: u8) -> UnitCheckpoint {
     UnitCheckpoint {
         id: [id; 16],
         revision: 0,
@@ -91,7 +91,7 @@ fn assert_no_laneless_rows(gov: &GovState, targets: &[UnitTarget], when: &str) {
 }
 
 #[track_caller]
-fn assert_priced_at_zero(gov: &GovState, cm: &CostModel, key: &VirtualKey, now: u64, when: &str) {
+fn assert_priced_at_zero(gov: &GovState, cm: &CostBasis, key: &VirtualKey, now: u64, when: &str) {
     let states = gov.budget_state(cm, key, now);
     assert!(!states.is_empty(), "{when}: the chain has budget states");
     for state in states {
@@ -554,7 +554,7 @@ async fn attach_store_custody(gov: &GovState, store: &Arc<CoreStore>) {
 }
 
 /// Every chain bucket's spend, in micros at the card's current rate, by bucket.
-fn spend(gov: &GovState, cm: &CostModel, key: &VirtualKey, now: u64) -> BTreeMap<String, i64> {
+fn spend(gov: &GovState, cm: &CostBasis, key: &VirtualKey, now: u64) -> BTreeMap<String, i64> {
     gov.budget_state(cm, key, now)
         .into_iter()
         .map(|state| (state.bucket_id, state.spend_micros_at_current_rate))
@@ -568,7 +568,10 @@ async fn metering(gov: &GovState, key: &VirtualKey, now: u64) -> Vec<(u64, i128,
         .unwrap()
         .into_iter()
         .filter(|row| row.key_id == key.id)
-        .map(|row| (row.requests, row.tokens_input, row.scale))
+        .map(|row| {
+            let input = row.usage_units.get("input").copied().unwrap_or(0);
+            (row.requests, input, row.scale)
+        })
         .collect()
 }
 

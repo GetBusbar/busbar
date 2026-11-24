@@ -430,7 +430,7 @@ fn resolve_declared_refuses_a_literal_at_an_exact_or_a_wildcard_declared_path() 
 #[test]
 fn a_reference_capable_field_resolves_a_reference_and_passes_a_literal() {
     let resolve = |_: &str, r: &crate::secret_ref::SecretRef| Ok(format!("R:{}", r.describe()));
-    let mut by_ref = json!({"url": {"module": "OTLP_URL", "settings": {}}, "sinks": [{"to": {"module": "TO", "settings": {}}}]});
+    let mut by_ref = json!({"url": {"module": "EXAMPLE_URL", "settings": {}}, "sinks": [{"to": {"module": "TO", "settings": {}}}]});
     crate::secret_fields::resolve_declared_fields(
         &mut by_ref,
         &paths(&["auth_header.value"]),

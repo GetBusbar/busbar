@@ -74,7 +74,7 @@ impl HeadHistory {
     /// Observe an unsigned certificate chain tip. A certificate is not itself a signed head;
     /// authenticated page heads are published only after stamp confirmation.
     pub(crate) fn observe_notary_key(&mut self, record: &crate::notary_key::NotaryKeyRecord) {
-        let wall = record.linked_ms / 1_000;
+        let wall = record.chained_ms / 1_000;
         let sample_due = self
             .series
             .last()

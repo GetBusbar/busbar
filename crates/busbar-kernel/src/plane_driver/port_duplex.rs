@@ -79,7 +79,7 @@ pub enum ClientEvent {
     Gone,
     /// The engine is draining (SESSION-DRAIN): the session ends as a restart. Its plane (D_ENDING) is told
     /// why (`P_ENDING`, END_DRAINING) and its last messages are handed out; then the notice is answered and
-    /// the caller's side is the connection's to close (CR_DRAIN, WebSocket 1012).
+    /// the caller's side is the connection's to close (CR_DRAIN, close code 1012).
     Draining(DrainNotice),
 }
 
@@ -123,7 +123,7 @@ pub enum Ending {
     /// The far end closed with this code, and the protocol lets an endpoint send it
     /// ([`caller_close_code`] answered it): the caller's close carries the far end's own code.
     UpstreamClosed(u16),
-    /// The engine is draining: the caller's close is the restart's (CR_DRAIN, WebSocket 1012), written by
+    /// The engine is draining: the caller's close is the restart's (CR_DRAIN, close code 1012), written by
     /// the connection, not the plane's orderly end.
     Draining,
 }
@@ -580,6 +580,11 @@ impl<R: UpChunks> Relay<'_, R> {
         if asked.client_end {
             self.client_open = false;
         }
+        // The crossing report may reach the caller. No message in the same answer may
+        // start more work upstream, including messages queued before the 101.
+        if self.effects.budget_cut() {
+            asked.to_upstream.clear();
+        }
         for (flags, bytes) in asked.to_upstream {
             if !self.up_open || !self.up_writes {
                 // The session is ending: a message for a far end that closed has nowhere to go.
@@ -755,6 +760,9 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
         if asked.breach {
             return Err(SessionError::Violation(Violation::BadRecords));
         }
+        // The upgrade is committed: its unit is a live session's from here, cut at the checkpoint
+        // that dries a hard budget limit (SESSION-BUDGET-CUT), where a request unit would finish.
+        effects.session_live();
         if asked.client_end {
             // The plane ended the caller's side in the very answer that committed it.
             relay.client_open = false;
@@ -808,7 +816,12 @@ pub(super) async fn relay<K: Calls + ?Sized, R: UpChunks>(
                         relay.apply(task, last).await?;
                     }
                     notice.answer();
-                    continue;
+                    // The session ends here, as an engine ending does: the far end is let go, so the
+                    // unit settles inside the drain window whether or not the plane states D_ENDING
+                    // (a far end left open would hold the unit, and the drain, to its cut).
+                    relay.close_up(false).await;
+                    relay.gone = true;
+                    break;
                 }
                 Event::Up(Ok(Some(message))) => task.piece(
                     FROM_UPSTREAM,

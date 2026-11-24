@@ -61,6 +61,8 @@ pub mod selected_policy;
 pub(crate) mod selected_resource;
 pub mod unit_checkpoint;
 mod unit_checkpoint_counts;
+pub mod unit_window;
+pub mod units;
 pub use crate::off_path::governance::unit_checkpoint_store;
 
 use crate::diagnostics::{
@@ -110,9 +112,9 @@ pub fn generation_matches(generation_hash: &str, presented: Option<&str>) -> boo
 /// accrual after that is a linear scan over the few models the bucket actually used plus integer
 /// adds - no hashing, no allocation.
 #[derive(Clone)]
-pub(crate) struct ModelCell {
+pub(crate) struct LaneCell {
     pub(crate) model: std::sync::Arc<str>,
-    /// The card start and optional exact entry identity captured for these counts (Q14, #79).
+    /// The rate card start and optional exact entry identity captured for these counts (Q14, #79).
     /// Only legacy zero is undated; a known opening entry remains distinct. One cell per
     /// (model, era), including distinct entries that share a start.
     pub(crate) era: RawRateEra,
@@ -126,7 +128,7 @@ pub(crate) struct ModelCell {
     pub(crate) flushed: std::collections::BTreeMap<String, Count>,
     pub(crate) flushed_era: std::collections::BTreeMap<String, Count>,
     /// Zero-sized and never read: only the checked constructors can build one or write a
-    /// `ModelCell` literal. The leading `_` marks it a marker field, like a `PhantomData`.
+    /// `LaneCell` literal. The leading `_` marks it a marker field, like a `PhantomData`.
     _seal: model_cell_seal::Seal,
 }
 
@@ -134,11 +136,11 @@ mod model_cell_seal {
     use super::Count;
     use std::collections::BTreeMap;
 
-    /// The checked constructors own the `ModelCell` literal.
+    /// The checked constructors own the `LaneCell` literal.
     #[derive(Clone, Copy)]
     pub(super) struct Seal(());
 
-    impl super::ModelCell {
+    impl super::LaneCell {
         /// Build a day-unknown row. Refuses the poison shape: an unnamed lane with no count in
         /// `cur`, `flushed` or `flushed_era` (it prices as LaneUnpriced and carries nothing).
         /// A NAMED model with all-empty maps is allowed (dated-era split on load; correction
@@ -174,7 +176,7 @@ mod model_cell_seal {
             if model.is_empty() && empty {
                 return None;
             }
-            Some(super::ModelCell {
+            Some(super::LaneCell {
                 model,
                 era: cohort.raw,
                 day: cohort.day,
@@ -189,9 +191,9 @@ mod model_cell_seal {
 
 /// In-memory TOKEN-LEDGER cell for a bucket's CURRENT window - the AUTHORITATIVE hot-path
 /// enforcement state. A bucket is a key's own budget bucket OR a budget-group bucket (same shape).
-/// NO SPEND FIELD: money is derived at check time as `cell tokens x the card IN FORCE WHEN EACH WAS
+/// NO SPEND FIELD: money is derived at check time as `cell tokens x the rate card IN FORCE WHEN EACH WAS
 /// EARNED` (+ the flat fee x requests per admission era). The counts are
-/// segmented by card era and each era prices at the card the dated history resolves for it, so an
+/// segmented by rate card era and each era prices at the rate card the dated history resolves for it, so an
 /// edit prices what follows it and a signed back-dated correction reprices the window it names,
 /// with no data fix either way. The durable store is a write-behind
 /// layer flushed off the request path. One cell per bucket (current window only; reset on
@@ -224,9 +226,9 @@ pub(crate) struct BudgetCell {
     pub(crate) flushed_billable_requests: u64,
     /// Per-(model, era, tier) token counters + flush baselines. Small Vec (the models this bucket
     /// actually used), scanned linearly.
-    pub(crate) models: Vec<ModelCell>,
-    /// The fee base split by the card era each billable request was admitted under, so each fee
-    /// prices at the card in force when that request was admitted.
+    pub(crate) models: Vec<LaneCell>,
+    /// The fee base split by the rate card era each billable request was admitted under, so each fee
+    /// prices at the rate card in force when that request was admitted.
     pub(crate) fee_eras: RawFeeEras,
     /// The fee eras' flush watermark (twin of `flushed_billable_requests`, per dated era).
     pub(crate) flushed_fee_eras: RawFeeEras,
@@ -434,7 +436,7 @@ impl BudgetCell {
                 }
             }
             if !cur.is_empty() {
-                self.models.extend(ModelCell::in_cohort(
+                self.models.extend(LaneCell::in_cohort(
                     model.into(),
                     era,
                     cur,
@@ -461,7 +463,7 @@ impl BudgetCell {
 
     fn spend(
         &self,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
         include_fee: bool,
     ) -> Result<busbar_kernel_ledger::cost::Money, busbar_kernel_ledger::cost::MoneyError> {
         use busbar_kernel_ledger::usage::{price_dated_cohorts_raw, DatedHistory};
@@ -483,11 +485,11 @@ impl BudgetCell {
     /// The periodic shard sweep's model prune, on one cell (the sweep itself is off-path).
     #[cfg(test)]
     fn prune_dead_models(&mut self) {
-        crate::off_path::governance::state::mod_prune_dead_models(self);
+        crate::off_path::governance::state::mod_prune_dead_lanes(self);
     }
 
     #[cfg(test)]
-    fn advance_model_baselines(&mut self, acked: &[ModelCell], dated: bool) {
+    fn advance_model_baselines(&mut self, acked: &[LaneCell], dated: bool) {
         self.mutate(|cell| {
             for s in acked {
                 let at = (cell.models.iter())
@@ -506,7 +508,7 @@ impl BudgetCell {
                         } else {
                             (s.cur.clone(), Default::default())
                         };
-                        cell.models.extend(ModelCell::in_cohort(
+                        cell.models.extend(LaneCell::in_cohort(
                             s.model.clone(),
                             s.cohort(),
                             std::collections::BTreeMap::new(),
@@ -525,6 +527,19 @@ impl BudgetCell {
         token_total(self.models.iter().map(|m| &m.cur))
     }
 
+    /// The count of the unit named `total` held in this window: every lane row's counts of the
+    /// classes that count toward it on that row's lane ([`units::counts_toward`]). The generic
+    /// twin of the fixed reader above; a unit's name comes from the declarations, never from core.
+    pub(crate) fn unit_total(&self, total: &str) -> Count {
+        Count::total(self.models.iter().flat_map(|m| {
+            m.cur
+                .iter()
+                .filter(|(class, _)| units::counts_toward(total, &m.model, class))
+                .map(|(_, n)| *n)
+        }))
+        .expect("total raw counts exceed Count range")
+    }
+
     #[cfg(test)]
     fn total_tier(&self, unit: &str) -> Count {
         Count::total(
@@ -540,7 +555,7 @@ pub(crate) const ERA_FEE_UNIT: &str = "billable_requests";
 
 const ERA_BUCKET_PREFIX: &str = "e:";
 
-pub(crate) const ERA_MODEL_SEP: char = '\u{1f}';
+pub(crate) const ERA_LANE_SEP: char = '\u{1f}';
 
 const RAW_ERA_PREFIX: &str = "busbar.raw-era.v1:";
 
@@ -579,8 +594,8 @@ pub(crate) fn parse_era_tag(tag: &str) -> RecordStoreResult<Option<RawRateEra>> 
 }
 
 #[cfg(test)]
-pub(crate) fn era_model(era: RawRateEra, model: &str) -> String {
-    era_text(format_args!("{}{ERA_MODEL_SEP}{model}", EraTag(era)))
+pub(crate) fn era_lane(era: RawRateEra, model: &str) -> String {
+    era_text(format_args!("{}{ERA_LANE_SEP}{model}", EraTag(era)))
 }
 
 /// Format 2 writes one disjoint contribution per recorded day and original card.
@@ -602,7 +617,7 @@ pub(crate) fn cohort_tag(cohort: BudgetEra) -> String {
 }
 
 pub(crate) fn cohort_model(cohort: BudgetEra, model: &str) -> String {
-    era_text(format_args!("{}{ERA_MODEL_SEP}{model}", CohortTag(cohort)))
+    era_text(format_args!("{}{ERA_LANE_SEP}{model}", CohortTag(cohort)))
 }
 
 pub(crate) fn parse_cohort_tag(tag: &str) -> RecordStoreResult<Option<BudgetEra>> {
@@ -731,6 +746,17 @@ pub fn token_series(
     crate::off_path::governance::state::mod_token_series(lane, counts)
 }
 
+/// Per-class reporting views of the classes that count toward the unit named `total` on `lane`,
+/// each with its declared descendants. The generic twin of [`token_series`]: the views overlap, so
+/// a cap or a price reads the disjoint raw counts, never these.
+pub fn unit_series(
+    total: &str,
+    lane: &str,
+    counts: &std::collections::BTreeMap<String, Count>,
+) -> Vec<(String, Count)> {
+    crate::off_path::governance::state::mod_unit_series(total, lane, counts)
+}
+
 fn token_total<'a>(
     maps: impl Iterator<Item = &'a std::collections::BTreeMap<String, Count>>,
 ) -> Count {
@@ -755,7 +781,7 @@ use crate::off_path::governance::test_recorders::whole_counts;
 
 /// Why an admission was refused by the group limit chain - carried to ingress so the rejection
 /// NAMES the exact blocking bucket (group + metric + window). Built only on the rejection path
-/// (cold). Every name is the cost model's shared text, or the key's own name for a refusal that
+/// (cold). Every name is the cost scheme's shared text, or the key's own name for a refusal that
 /// names the key's bucket or group: a refusal copies no configured name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LimitBlocked {
@@ -773,6 +799,11 @@ pub enum LimitBlocked {
         /// should re-admit + dispatch through instead of refusing. `None` = block.
         downgrade_to: Option<Text>,
         retry_after: Option<u64>,
+        /// For a `budget` block, the unit the budget counts (`{ budget: N, of: <unit> }`), as the
+        /// registry states its name; `None` for money and for every other metric. A budget of a
+        /// unit is refused exactly as money is (same status, reason and wait); only the text
+        /// names the unit.
+        of: Option<&'static str>,
     },
     /// A group in the chain is FROZEN (`enabled: false`): every request charging through it is
     /// rejected while its history is kept.
@@ -790,7 +821,7 @@ pub enum LimitBlocked {
 /// WHAT ONE ADMISSION'S FEE CHARGE REACHED, carried from the charge to its refund (the design's
 /// money section: a refund returns the bucket actually charged). Per bucket, the window of the cell
 /// the fee landed on — the request's own window, or the newer one a concurrent admission had
-/// already rolled the cell to — the fee lane it landed on (`None`: the flat fee base), and the card
+/// already rolled the cell to — the fee lane it landed on (`None`: the flat fee base), and the rate card
 /// era it was charged under (`era_at` of the admission instant). Read back only by
 /// [`GovState::refund_charge`]; a refund never re-derives any of it from a clock.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -839,11 +870,57 @@ pub struct AdmitGrant {
     /// The governed admission gate's count (SHUTDOWN-HANG F4a), released when the grant drops,
     /// which is after its unit's terminal checkpoint is staged.
     hold: Option<drain::GateHold>,
+    /// The unit of work's hold on the capped windows of its budgets of a unit (design d): its
+    /// estimate, reserved at admission inside the all-or-nothing critical section. `None` holds
+    /// nothing (no estimate, or no budget of a unit it reaches). Given back after the unit's
+    /// counts are posted ([`GovState::record_counts_settled`]; on the plane driver's path by the
+    /// admission's last fee participant in the step that publishes its counts, else by
+    /// `GovState::settle_unit_hold` once that participant ended), resized by a retry
+    /// ([`GovState::resize_unit_hold`]), and released by the drop on every other end (a refund,
+    /// a cancel, a drain, a panic). A selected unit's hold leaves the grant at its terminal
+    /// transfer ([`Self::take_units`]): from then on its pending checkpoint entry owns it, because
+    /// its counts may post after the grant's last participant ended.
+    unit_hold: std::sync::Mutex<Option<unit_window::UnitHold>>,
 }
 
 impl AdmitGrant {
     pub fn charge(&self) -> &FeeCharge {
         &self.charge
+    }
+
+    /// The unit of work's hold, locked. Taken inside the budget shard guards of the cells it
+    /// holds (the hold table's lock rule), never around a shard guard.
+    fn unit_hold(&self) -> std::sync::MutexGuard<'_, Option<unit_window::UnitHold>> {
+        self.unit_hold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// SETTLED (design d): the unit of work's hold on capped windows is given back. Called only
+    /// where the admission's last counts were just posted, inside the budget shard guards that
+    /// posted them (the hold table's lock rule), so no admission reads a window with the hold
+    /// gone and the counts not yet there. A grant holding nothing gives nothing back.
+    pub(crate) fn give_back_units(&self) {
+        let hold = self.unit_hold().take();
+        if let Some(hold) = hold {
+            hold.release();
+        }
+    }
+
+    /// The unit of work's hold, taken out of the grant (nothing is released): a selected unit's
+    /// terminal transfer hands it to the checkpoint entry that will post its counts. `None`: the
+    /// grant holds nothing (or already handed its hold on).
+    pub(crate) fn take_units(&self) -> Option<unit_window::UnitHold> {
+        self.unit_hold().take()
+    }
+
+    /// Whether the grant holds part of a capped window.
+    #[cfg(test)]
+    #[must_use]
+    pub fn holds_units(&self) -> bool {
+        self.unit_hold()
+            .as_ref()
+            .is_some_and(|hold| !hold.is_empty())
     }
 
     /// THE ADMISSION SETTLED: its `concurrent` slots are free from now. Called only by the money
@@ -906,7 +983,7 @@ pub struct GovState {
 
     caches: Arc<RwLock<GovCaches>>,
 
-    /// The in-flight gauges, keyed by the cost model's shared group name.
+    /// The in-flight gauges, keyed by the cost scheme's shared group name.
     concurrent: RwLock<HashMap<Text, Arc<std::sync::atomic::AtomicI64>>>,
 
     /// The budget cells, keyed by the bucket's name as shared text: a charge, a flush flight and
@@ -917,6 +994,10 @@ pub struct GovState {
     pub(crate) fleet: fleet_cap::FleetCaps,
 
     selected_rates: Arc<selected_resource::SelectedRates>,
+
+    /// The process's live holds on capped unit windows (design d), kept across configuration
+    /// reloads as the governor is: a reload never forgets a unit in flight.
+    pub(crate) unit_windows: Arc<unit_window::UnitWindows>,
 
     pub(crate) recovery_book: recovery::RecoveryBook,
 
@@ -1115,7 +1196,9 @@ pub mod mint_policy;
 pub mod group_provision;
 
 pub(crate) mod state;
-pub use state::admitted_view::{AdmissionViewUnavailable, AdmittedView, SessionRemaining};
+pub use state::admitted_view::{
+    AdmissionViewUnavailable, AdmittedView, SessionRemaining, UnitRemaining,
+};
 pub(crate) use state::identity_runtime::{
     admit_key_row, cache_snapshot, committed_key, install_live_key,
 };
@@ -1513,7 +1596,7 @@ pub(crate) fn issue_credential(
 /// Whether `key` reaches the pool `pool`, judged by the one Approve rule
 /// ([`crate::plane_grants::grant::Grants::permits`]): deny by default, `["*"]` alone is every
 /// pool, an admin credential holds no data-plane grant.
-pub fn pool_allowed(key: &VirtualKey, pool: &str) -> bool {
+pub fn set_allowed(key: &VirtualKey, pool: &str) -> bool {
     crate::plane_grants::grant::Grants::of(key).permits("pool", pool)
 }
 
@@ -1569,31 +1652,26 @@ pub use busbar_contract::records::ScopeRef;
 pub use busbar_kernel_ledger::cost::PLANE_LANE_SEP;
 
 /// One `pending_metering` entry: the counters `MeteringDelta` carries, accumulated in-memory across
-/// every `record_metering` (and, for [`Self::usage_units`], every `record_usage`) call that lands on
-/// this key before the next flush.
+/// every metered request and every unit accrual that lands on this key before the next flush.
+/// Every count is a class count in [`Self::usage_units`], under the class name its plane declared:
+/// the entry has no fixed count member, so no class is filed apart from any other.
 #[derive(Default, Clone)]
 pub struct MeterCounts {
     pub pricing: Option<busbar_contract::records::MeteringPricingV1>,
     pub requests: u64,
-    pub tokens_input: Count,
-    pub tokens_output: Count,
-    pub tokens_cache_read: Count,
-    pub tokens_cache_write: Count,
     pub usage_units: std::collections::BTreeMap<String, Count>,
 }
 
 impl MeterCounts {
-    pub fn request(units: &std::collections::BTreeMap<String, Count>) -> Self {
-        let [input, output, cache_read, cache_write] = busbar_contract::records::RESERVED_UNITS
-            .map(|class| units.get(class).copied().unwrap_or_default());
+    /// One metered request and no class count. A request's class counts reach its cell through
+    /// the one unit accrual that ledgered them (`GovState::meter_classes`, or the terminal
+    /// checkpoint's own transfer), so the metered request never adds them a second time.
+    #[must_use]
+    pub fn request() -> Self {
         Self {
             pricing: None,
             requests: 1,
-            tokens_input: input,
-            tokens_output: output,
-            tokens_cache_read: cache_read,
-            tokens_cache_write: cache_write,
-            usage_units: Default::default(),
+            usage_units: std::collections::BTreeMap::new(),
         }
     }
     pub(crate) fn try_merge(&mut self, other: &Self) -> Result<(), CountError> {
@@ -1609,24 +1687,12 @@ impl MeterCounts {
             .requests
             .checked_add(other.requests)
             .ok_or(CountError::Overflow)?;
-        let tokens_input = self.tokens_input.checked_add(other.tokens_input)?;
-        let tokens_output = self.tokens_output.checked_add(other.tokens_output)?;
-        let tokens_cache_read = self
-            .tokens_cache_read
-            .checked_add(other.tokens_cache_read)?;
-        let tokens_cache_write = self
-            .tokens_cache_write
-            .checked_add(other.tokens_cache_write)?;
         for (class, n) in &other.usage_units {
             let held = self.usage_units.get(class).copied().unwrap_or_default();
             held.checked_add(*n)?;
         }
         self.pricing = pricing;
         self.requests = requests;
-        self.tokens_input = tokens_input;
-        self.tokens_output = tokens_output;
-        self.tokens_cache_read = tokens_cache_read;
-        self.tokens_cache_write = tokens_cache_write;
         let checked = "unit sum checked before the counts changed";
         for (class, n) in &other.usage_units {
             match self.usage_units.get_mut(class) {
@@ -1675,26 +1741,9 @@ impl MeterCounts {
     }
     fn validate(&self) -> Result<(), CountError> {
         if let Some(pricing) = &self.pricing {
-            pricing.validate_counts(
-                self.requests,
-                self.requests,
-                !self.tokens_input.is_zero()
-                    || !self.tokens_output.is_zero()
-                    || !self.tokens_cache_read.is_zero()
-                    || !self.tokens_cache_write.is_zero()
-                    || has_units(&self.usage_units),
-            )?;
+            pricing.validate_counts(self.requests, self.requests, has_units(&self.usage_units))?;
         }
-        if [
-            self.tokens_input,
-            self.tokens_output,
-            self.tokens_cache_read,
-            self.tokens_cache_write,
-        ]
-        .iter()
-        .chain(self.usage_units.values())
-        .any(|n| n.is_negative())
-        {
+        if self.usage_units.values().any(|n| n.is_negative()) {
             Err(CountError::Negative)
         } else {
             Ok(())
@@ -1706,10 +1755,6 @@ impl MeterCounts {
                 .pricing
                 .as_ref()
                 .is_some_and(|pricing| pricing.has_fee_evidence())
-            && self.tokens_input.is_zero()
-            && self.tokens_output.is_zero()
-            && self.tokens_cache_read.is_zero()
-            && self.tokens_cache_write.is_zero()
             && !has_units(&self.usage_units)
     }
 }
@@ -2168,7 +2213,7 @@ where
 
 /// The SHA-256 of `tag` followed by `value`'s JSON. The JSON is fed to the digest in fixed
 /// stack chunks ([`DigestChunks`]), never held whole in a per-call buffer. The bytes hashed
-/// are exactly those the streaming writer produces (the same serializer and formatter, only the
+/// are exactly those the incremental writer produces (the same serializer and formatter, only the
 /// sink differs): a byte array is written element by element, and feeding each element to the
 /// digest as an update of its own cost more than the hashing itself (SPEED-USAGECUST).
 pub(crate) fn json_digest<T: serde::Serialize + ?Sized>(
@@ -2345,7 +2390,7 @@ async fn drain_money(
 }
 
 /// BUDGET-FLEET-CAP: at graceful shutdown, hand the fleet back the credit this node was granted
-/// and never spent, against the cost model of the generation this ledger serves.
+/// and never spent, against the cost scheme of the generation this ledger serves.
 async fn release_current_fleet_caps(
     gov: &Arc<GovState>,
     app: Option<&Arc<crate::state::AppHandle>>,
@@ -2363,7 +2408,7 @@ async fn release_current_fleet_caps(
     }
 }
 
-/// The tick's budget sweep, against the cost model of the generation this ledger serves (a
+/// The tick's budget sweep, against the cost scheme of the generation this ledger serves (a
 /// superseded ledger, or one with no published generation, is not swept: nothing says which
 /// buckets still enforce a cap).
 fn sweep_current_budgets(gov: &Arc<GovState>, app: Option<&Arc<crate::state::AppHandle>>) {
@@ -2445,6 +2490,18 @@ mod limits_tests;
 mod budget_cell_tests;
 
 #[cfg(test)]
+#[path = "tests/unit_budget_admission_tests.rs"]
+mod unit_budget_admission_tests;
+
+#[cfg(test)]
+#[path = "tests/unit_reserve_tests.rs"]
+mod unit_reserve_tests;
+
+#[cfg(test)]
+#[path = "tests/unit_total_tests.rs"]
+mod unit_total_tests;
+
+#[cfg(test)]
 #[path = "tests/unit_checkpoint_race_tests.rs"]
 mod unit_checkpoint_race_tests;
 
@@ -2515,23 +2572,32 @@ pub fn metering_bucket(now: u64) -> u64 {
 }
 
 /// A derived (read-time) usage view for admin/metrics consumers: `spend_cents` is COMPUTED from
-/// the token ledger, each era at the card in force when it was earned, at the moment of the
+/// the token ledger, each era at the rate card in force when it was earned, at the moment of the
 /// read - never stored.
 ///
-/// A pure three-field figure with no engine dependency at all, so it lives HERE (the neutral
+/// A pure figure with no engine dependency at all, so it lives HERE (the neutral
 /// governance vocabulary) rather than in the engine: a plane's tests read it back off the neutral
 /// registry seam (`testkit::engine_kit::GovKit::usage_for`), and the engine re-exports this very
 /// type as `busbar_kernel::governance::DerivedUsage` — the same type, one home.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DerivedUsage {
-    /// The spend derived from the token ledger at the card in force per era, truncated to whole
+    /// The spend derived from the token ledger at the rate card in force per era, truncated to whole
     /// cents.
     pub spend_cents: i64,
-    /// The token count the ledger holds for the bucket.
+    /// The count of the FIRST name [`units::each_unit_name`] yields, read from [`Self::units`]:
+    /// the list yields the bridged sum first, so this is the figure the report has always carried
+    /// under this member. Zero when the first name is not a sum.
     pub tokens: Count,
     /// The admission count the ledger holds for the bucket.
     pub requests: u64,
+    /// The bucket's count of every sum in the one list ([`units::each_unit_name`] filtered by
+    /// [`units::is_sum`]), in the list's order, under the name the declaration gives it.
+    pub units: UnitCounts,
 }
+
+/// One count per sum of the list, in the list's order (see [`DerivedUsage::units`]). A bucket
+/// sees a handful of sums: they stay inline.
+pub type UnitCounts = smallvec::SmallVec<[(&'static str, Count); 2]>;
 
 pub const SECS_PER_DAY: u64 = 86_400;
 
@@ -2589,4 +2655,10 @@ impl TestLedgerCounts for busbar_contract::records::UsageLedger {
 #[cfg(test)]
 fn stored_whole_for_test(raw: i128, scale: u32) -> u64 {
     Count::from_stored(raw, scale).unwrap().whole_for_test()
+}
+
+/// The whole count of `class` a metering row stores (the row carries every count by class).
+#[cfg(test)]
+fn metered_whole_for_test(row: &MeteringRow, class: &str) -> u64 {
+    stored_whole_for_test(row.usage_units.get(class).copied().unwrap_or(0), row.scale)
 }

@@ -10,14 +10,28 @@
 //! order, omits the count, or counts something other than records.
 //!
 //! It remembers the head of its last delivery (`last`), so a test can read back every number the host packed.
+//!
+//! Optional `url` setting (a string): the sink then POSTs each line of the batch, as the body, to that URL through
+//! the host's FETCH, and states the receiver's answer as facts: a 2xx takes the line; a 408, 425, 429 or 5xx stops
+//! the batch with FAILED (the status, and the receiver's `Retry-After` seconds, as facts), so core decides what to
+//! do; any other status is dropped with the line counted. A receiver that holds its answer holds the delivery in
+//! flight. This is the engine's neutral stand-in for a sink that delivers over the network (core's export
+//! lifecycle: cancellation, loss custody, shutdown); no vendor wire format is involved. Its egress class is
+//! `LOOPBACK_ALLOWED` (verified TLS, or plaintext to loopback where the instance accepts it), as the pinned sink it
+//! stands in for states: the open-web class refuses every `http://` FETCH, and the tests' receiver is a plaintext
+//! loopback mock.
+//!
+//! Its describe also states a reference position (`/url`) and two secret positions (`/auth_header/value`,
+//! `/auth_header/1`), so the engine's registry is proved to publish the slots an image declares.
 
 use std::sync::Mutex;
 
 use busbar_plugin_abi::export::{self, Ack};
 use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
-use busbar_plugin_abi::fail::Fail;
+use busbar_plugin_abi::fail::{fact, failed, Fail};
 use busbar_plugin_abi::host::Host;
-use busbar_plugin_abi::need::ChainBytes;
+use busbar_plugin_abi::need::need::{self as step, Fetch};
+use busbar_plugin_abi::need::{egress, ChainBytes, TrustHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{tag as record, Records, Reply, Writer};
 use busbar_plugin_abi::Export;
@@ -37,29 +51,48 @@ pub struct Head {
 pub static LAST: Mutex<Option<Head>> = Mutex::new(None);
 
 /// The reference sink: accepts the logs stream.
-pub struct RefSink;
+pub struct RefSink {
+    /// Where each delivered line is POSTed, when the instance states one.
+    url: Option<String>,
+}
 
-fn check_config(config: &[u8]) -> Result<(), Fail> {
+/// The settings: an object of strings; `url`, when present, is the POST target.
+fn read_config(config: &[u8]) -> Result<Option<String>, Fail> {
     busbar_contract::json::parse::<std::collections::HashMap<String, String>>(config)
-        .map(|_| ())
+        .map(|mut bag| bag.remove("url"))
         .map_err(|_| Fail::refused_because(R_CONFIG, "config must be an object"))
 }
 
 impl Open for RefSink {
     async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
-        config.with(check_config)?;
-        Ok(RefSink)
+        let url = config.with(read_config)?;
+        Ok(RefSink { url })
     }
 
-    fn check(_h: &Host, config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
-        check_config(config)
+    fn check(_h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+        if let Some(url) = read_config(config)? {
+            ends.fetch(&url, egress::LOOPBACK_ALLOWED);
+        }
+        Ok(())
     }
 
     fn describe(d: &mut Describe<'_>) {
         d.schema(r#"{"type":"object"}"#);
+        d.ref_path("/url");
+        d.secret_path("/auth_header/value");
+        d.secret_path("/auth_header/1");
         d.methods(export::M_DELIVER);
         d.item(export::tag::D_STREAMS, &[export::STREAM_LOGS as u8]);
     }
+}
+
+/// `Retry-After` as delta-seconds.
+fn retry_after(headers: &[(String, busbar_plugin_abi::secure::SecureVec)]) -> Option<u64> {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
+        .and_then(|(_, value)| std::str::from_utf8(value).ok())
+        .and_then(|value| value.trim().parse().ok())
 }
 
 impl Export for RefSink {
@@ -100,17 +133,66 @@ impl Export for RefSink {
                 format!("the host stated {lines} lines for a delivered batch that holds {found}"),
             ));
         }
+        let mut accepted = u64::from(lines);
+        if let Some(url) = &self.url {
+            let bodies: Vec<Vec<u8>> = batch.with(|bytes| {
+                Records::new(bytes)
+                    .filter_map(Result::ok)
+                    .map(|rec| rec.body.to_vec())
+                    .collect()
+            });
+            let headers: [(&str, &[u8]); 1] = [("content-type", b"application/json")];
+            accepted = 0;
+            let mut stop = None;
+            for body in &bodies {
+                let request = Fetch {
+                    method: "POST",
+                    url,
+                    headers: &headers,
+                    body,
+                    max_body: 0,
+                    trust: TrustHandle::NONE,
+                    cert: None,
+                    egress: egress::LOOPBACK_ALLOWED,
+                };
+                match step::fetch_status(&request).await {
+                    Err(_) => {
+                        stop = Some(Fail::failed_because(
+                            failed::F_UNAVAILABLE,
+                            "the reference export's receiver could not be reached",
+                        ));
+                        break;
+                    }
+                    Ok(answer) => match answer.status {
+                        200..=299 => accepted += 1,
+                        status @ (408 | 425 | 429 | 500..=599) => {
+                            let mut fail = Fail::failed_because(
+                                failed::F_UPSTREAM,
+                                format!("the reference export's receiver answered status {status}"),
+                            )
+                            .with_fact(fact::FACT_BACKEND_STATUS, u64::from(status));
+                            if let Some(seconds) = retry_after(&answer.headers) {
+                                fail = fail.with_fact(fact::FACT_RETRY_AFTER_S, seconds);
+                            }
+                            stop = Some(fail);
+                            break;
+                        }
+                        _ => accepted += 1,
+                    },
+                }
+            }
+            if accepted == 0 {
+                if let Some(fail) = stop {
+                    return Err(fail);
+                }
+            }
+        }
         let mut reply = Reply::new();
         reply
-            .put_pod(
-                export::tag::ACK,
-                &Ack {
-                    accepted: u64::from(lines),
-                },
-            )
+            .put_pod(export::tag::ACK, &Ack { accepted })
             .map_err(Fail::from)?;
         Ok(reply)
     }
 }
 
-busbar_plugin_abi::plugin!(Export, RefSink, name: "reference-export");
+busbar_plugin_abi::plugin!(Export, RefSink, former_names: "ref-export", name: "reference-export");

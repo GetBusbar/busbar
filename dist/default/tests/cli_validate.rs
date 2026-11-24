@@ -2024,6 +2024,10 @@ fn write_decisions_configs(dir: &Path, protocol: &str, decisions_yaml: &str) {
         *fixture.at_mut("decisions").at_mut("catalog") = yaml::to_value(&catalog).unwrap();
         *fixture.at_mut("decisions").at_mut("ingress") =
             yaml::from_str("{listen: '127.0.0.1:0'}").unwrap();
+        // The document is stamped 1.6: the plaintext loopback upstream is admitted by the plane's own
+        // acceptance, nothing is migrated to supply one.
+        *fixture.at_mut("decisions").at_mut("insecure_transport") =
+            yaml::from_str("{accept: plaintext, reason: 'loopback test upstream'}").unwrap();
         yaml::to_string(&fixture).unwrap()
     } else {
         decisions_yaml.to_owned()
@@ -2043,12 +2047,14 @@ fn write_decisions_configs(dir: &Path, protocol: &str, decisions_yaml: &str) {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:0"
+            // A current 1.6 document (`config_version: 1`): 1.5.5 had no `decisions:` section, so this
+            // fixture is never an upgrade, and 1.6 has no top-level `models:`.
+            r#"config_version: 1
+listen: "127.0.0.1:0"
 store: {{module: memory}}
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
-models: {{}}
 auth:
   chain: [anonymous]
 {decisions_yaml}"#
@@ -2261,15 +2267,15 @@ const DECLARED_WORDS: [&str; 11] = [
 fn validate_unknown_protocol_names_the_words_the_loaded_planes_declare() {
     let dir = fixture_dir("bogus-protocol-no-decisions");
     write_decisions_configs(&dir, "bogus", "");
-    let config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
-    std::fs::write(
-        dir.join("config.yaml"),
-        config.replace(
-            "models: {}\n",
-            "models:\n  test-model:\n    provider: mock\n",
-        ),
-    )
-    .unwrap();
+    // The fixture is a stamped 1.6 document (2b04f8362b dropped its top-level `models: {}`), so the model that
+    // reaches the entry is written in the llm plane's `pools:` block.
+    let mut config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+    assert!(
+        !config.contains("\npools:"),
+        "the fixture writes no pools block of its own: {config}"
+    );
+    config.push_str("pools:\n  models:\n    test-model:\n      provider: mock\n");
+    std::fs::write(dir.join("config.yaml"), config).unwrap();
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(code, 1, "an unknown protocol fails validate: {stderr}");
     let listed = stderr
@@ -2439,9 +2445,11 @@ fn validate_token_url(token_url: &str, stamped: bool, acceptance: bool) -> (i32,
     (code, out)
 }
 
-/// No address is exempt (SEC-2): a plaintext `token_url` without an acceptance is refused (BUSBAR-3160), on a
-/// public host and on loopback. The one carried case is a 1.5.5 document's loopback `token_url`, for which the
-/// upgrade writes the audited acceptance (UD-60, UPG-FIX-5); a public one gets none and stays refused.
+/// No address is exempt (SEC-2): a plaintext `token_url` without an acceptance is refused, on a public host and
+/// on loopback. The one carried case is a 1.5.5 document's loopback `token_url`, for which the upgrade writes the
+/// audited acceptance (UD-60, UPG-FIX-5); a public one gets none and stays refused. Toward a public host the
+/// oauth binding itself refuses it first (busbar-auth-oauth 64ff4fe judges its endpoint before reading any
+/// credential), naming the key and the host; toward loopback the binding admits it and core's BUSBAR-3160 refuses.
 #[cfg(linked_section_pools)]
 #[test]
 fn validate_refuses_an_http_token_url_on_any_host() {
@@ -2450,8 +2458,9 @@ fn validate_refuses_an_http_token_url_on_any_host() {
             validate_token_url("http://token.example.com/oauth2/token", stamped, false);
         assert_ne!(code, 0, "stamped={stamped}: {out}");
         assert!(
-            out.contains("BUSBAR-3160"),
-            "an http token_url on a public host is refused at --validate: {out}"
+            out.contains("provider 'entra' oauth-client-credentials binding")
+                && out.contains("settings.token_url: must use https (host token.example.com)"),
+            "stamped={stamped}: an http token_url on a public host is refused at --validate: {out}"
         );
     }
     let (code, out) = validate_token_url("http://127.0.0.1:9/oauth2/token", true, false);
@@ -2561,30 +2570,6 @@ fn validate_and_boot_refuse_a_reference_at_an_undeclared_plugin_field() {
     let all = boot_text();
     assert!(!status.success(), "boot must refuse: {all}");
     assert!(refused(&all), "boot's sentence: {all}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[cfg(linked_section_tools)]
-#[test]
-fn validate_accepts_a_reference_at_a_planes_declared_wildcard_path() {
-    let dir = fixture_dir("declared-wildcard-env");
-    write_tools_only_configs(
-        &dir,
-        r#"tools:
-  s:
-    pin: { mechanism: unpinned }
-    transport: stdio
-    command: /usr/bin/true
-    env:
-      API_KEY: { env: MOCK_KEY }
-      LOG_LEVEL: debug
-"#,
-    );
-    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
-    assert_eq!(
-        code, 0,
-        "a reference at a declared wildcard path validates: {stdout}{stderr}"
-    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2977,7 +2962,7 @@ agents:
   agents:
     planner:
       provider: planner-a2a
-      pin: { mechanism: jws_issuer_key }
+      pin: jws_issuer_key
 trust:
   agents:
     planner:

@@ -4,7 +4,7 @@
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait as _};
 use busbar_contract::records::{MeteringDelta, VirtualKey, UNIT_INPUT};
-use busbar_kernel::cost::CostModel;
+use busbar_kernel::cost::CostBasis;
 use busbar_kernel::governance::{Adjustment, GovState};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -16,13 +16,13 @@ const LANE: &str = "adjustment-range-model";
 const PROVIDER: &str = "adjustment-range-provider";
 const DISPLAY_NAME: &str = "adjustment range";
 
-/// The LLM plane's qualified lane for [`LANE`]: where a priced llm unit is metered and corrected.
+/// The plane's qualified lane for [`LANE`]: where a priced unit is metered and corrected.
 fn lane() -> String {
     super::admin_usage_history::llm_lane(LANE)
 }
 
-/// The enforcement card: the composed card, whose llm lanes are plane-qualified, at zero.
-fn zero_cost() -> CostModel {
+/// The enforcement card: the composed card, whose lanes are plane-qualified, at zero.
+fn zero_cost() -> CostBasis {
     let rates = BTreeMap::from([(
         lane(),
         busbar_kernel::config::RateEntryCfg {
@@ -33,13 +33,13 @@ fn zero_cost() -> CostModel {
             ..Default::default()
         },
     )]);
-    CostModel::resolve_parts(Some(&rates), 0, &BTreeMap::new())
+    CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new())
 }
 
 struct Fixture {
     gov: Arc<GovState>,
     key: VirtualKey,
-    cost: CostModel,
+    cost: CostBasis,
     served: crate::distribution::rig::native_admin::ServedAdmin,
     day: u64,
     epoch: u64,
@@ -109,6 +109,11 @@ impl Fixture {
         let raw_era = busbar_kernel::rate_apply::era_at(epoch);
         let era = raw_era.effective_from;
         let day = busbar_kernel::governance::metering_bucket(now);
+        // The counted units have ONE source: the served posting below, whose pending metering lands
+        // on this very row (same key, lane, provider, era and entry). The hand-written row carries
+        // the request and the era only, so it exists even when nothing is counted. Seeding the
+        // units here as well counted them twice as soon as the background flusher (started by
+        // `serve`) landed the served copy, which a slow run did before the read.
         core.ledger()
             .add_metering(&MeteringDelta {
                 pricing: None,
@@ -117,10 +122,6 @@ impl Fixture {
                 bucket: day,
                 model: lane(),
                 provider: PROVIDER.into(),
-                tokens_input: i128::from(initial),
-                tokens_output: 0,
-                tokens_cache_read: 0,
-                tokens_cache_write: 0,
                 requests: 1,
                 billable_requests: 1,
                 key_group_at_use: String::new(),
@@ -129,10 +130,11 @@ impl Fixture {
                     .map(|id| id.metering_version())
                     .unwrap_or_default(),
                 priced_from_ms: era,
-                usage_units: BTreeMap::new(),
+                usage_units: BTreeMap::from([("input".to_string(), i128::from(initial))]),
             })
             .await
             .expect("metering row");
+        let seeded = gov.metering_for_async(day).await.expect("seeded metering");
 
         let cost = zero_cost();
         let _admitted = gov
@@ -143,12 +145,30 @@ impl Fixture {
             &key,
             "",
             &lane(),
-            None,
+            Some(PROVIDER),
             &BTreeMap::from([(UNIT_INPUT.into(), initial)]),
             now,
             raw_era,
         );
         drop(_admitted);
+        // The served units reach the store before any correction or read: flush them here (or wait
+        // for the background flusher that may already be carrying them) until the row moves.
+        if initial != 0 {
+            let mut attempts = 0;
+            loop {
+                let _ = gov.flush_metering().await;
+                let rows = gov.metering_for_async(day).await.expect("served metering");
+                if rows != seeded {
+                    break;
+                }
+                attempts += 1;
+                assert!(
+                    attempts < 200,
+                    "the served units never reached the metering row"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
         Self {
             gov,
             key,
@@ -164,23 +184,44 @@ impl Fixture {
     async fn adjust(&self, change: i64) {
         let delta = BTreeMap::from([(UNIT_INPUT.into(), change)]);
         let lane = lane();
-        self.gov
-            .adjust_usage_async(
-                &self.cost,
-                &Adjustment {
-                    key_id: &self.key.id,
-                    pool: "",
-                    model: &lane,
-                    entry_era: self.era,
-                    entry_id: self.entry_id,
-                    rate_card_epoch_ms: self.epoch,
-                    delta: &delta,
-                    now: busbar_kernel::store::now(),
-                },
-            )
-            .await
-            .expect("store accepts exact correction")
-            .expect("valid correction");
+        // A correction aimed at a window an in-flight flush still owns is refused until that flush
+        // lands (the store's documented answer); the background flusher may hold it for a moment
+        // after the request settles, so the test waits for the window instead of racing the flush.
+        let mut attempts = 0;
+        loop {
+            let answer = self
+                .gov
+                .adjust_usage_async(
+                    &self.cost,
+                    &Adjustment {
+                        key_id: &self.key.id,
+                        pool: "",
+                        model: &lane,
+                        entry_era: self.era,
+                        entry_id: self.entry_id,
+                        rate_card_epoch_ms: self.epoch,
+                        delta: &delta,
+                        now: busbar_kernel::store::now(),
+                    },
+                )
+                .await;
+            match answer {
+                Err(error)
+                    if attempts < 100
+                        && format!("{error:?}")
+                            .contains("an in-flight flush owns the target window") =>
+                {
+                    attempts += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                answer => {
+                    answer
+                        .expect("store accepts exact correction")
+                        .expect("valid correction");
+                    return;
+                }
+            }
+        }
     }
 
     async fn read(&self) -> Result<json::Value, reqwest::Error> {

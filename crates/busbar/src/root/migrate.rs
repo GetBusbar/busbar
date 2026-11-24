@@ -330,7 +330,7 @@ pub(crate) fn held(path: &Path) -> Option<SecureString> {
     held_in(PENDING.get(), path)
 }
 
-/// The held config.yaml with step 5's admin token digest applied ([`digest_held`]), once the
+/// The held config.yaml with step 5's admin credential digest applied ([`digest_held`]), once the
 /// secret instances are open: what step 5 writes, and so what the converting boot and
 /// `--validate` judge and open. Step 5 itself digests the plan again as it writes.
 static DIGESTED: OnceLock<String> = OnceLock::new();
@@ -530,7 +530,7 @@ pub(crate) fn text_add_key(n: u64, dir: &Path) -> String {
     let key = dir.join("signing.key");
     let key = key.display();
     format!(
-        "CONFIG: this 1.5.5 store holds `{n}` recoverable credentials (SigV4 secret keys) stored \
+        "CONFIG: this 1.5.5 store holds `{n}` recoverable credentials (request-signing secret keys) stored \
          in the clear, and 1.6.0 stores them only sealed, under a key derived from \
          `auth.signing_key`. Nothing was written. Set `auth.signing_key`, then boot 1.6.0 \
          again:\n  (1) `openssl rand -hex 32 > {key} && chmod 600 {key}`. Use this same file \
@@ -553,15 +553,17 @@ pub(crate) fn config_dir(config: &Path) -> PathBuf {
 /// units a 1.5.5 `rate_card` lane priced at nothing), and every key the 1.6.0 providers catalog
 /// reads (the catalog grammar's and the installed planes' declared keys).
 ///
-/// The images are the linked ones, prepared as the start stage prepares them: a 1.5.5 deployment
-/// carries no 1.6 native plane image (a 1.5.5 plugin is refused at boot), so its unqualified lanes
-/// belong to the linked plane that declares legacy names. The same images state the boundary moves
-/// ([`moves_of`]). `Err`: the images could not be read, or their moves contradict each other, and
-/// nothing is planned (an open unit is never dropped by default).
+/// The images are the ones the start stage admitted ([`admitted`]): the plane that served the 1.5.5
+/// lanes may be linked or dropped into `plugins/`, and its unqualified lanes belong to whichever
+/// admitted plane declares legacy names. The same images state the boundary moves ([`moves_of`]);
+/// the price table is required to have that plane (`Moves::legacy_required`), so a 1.5.5 rate card
+/// no admitted plane declares names for refuses rather than staying at the root. `Err`: the images
+/// could not be read, or their moves contradict each other, and nothing is planned (an open unit is
+/// never dropped by default).
 fn facts() -> Result<busbar_migrate::Facts, String> {
-    let files = linked_files()?;
+    let (units, moves) = admitted()?;
     let mut open_units: Vec<String> = Vec::new();
-    for plane in plane_units(&files).iter().filter(|plane| plane.legacy) {
+    for plane in units.iter().filter(|plane| plane.legacy) {
         for class in plane.open_classes() {
             if !open_units.iter().any(|unit| unit == class) {
                 open_units.push(class.to_owned());
@@ -579,9 +581,93 @@ fn facts() -> Result<busbar_migrate::Facts, String> {
         "the retired launch variable table names no providers variable".to_owned()
     })?;
     let mut facts = busbar_migrate::Facts::of_process(open_units, catalog_keys, providers_env);
-    facts.moves = moves_of(&files)?;
+    facts.moves = moves;
+    facts.moves.legacy_required = true;
     facts.moves.installed_exporters = installed_exporters(crate::INSTALLED_EXPORTERS);
+    facts.exporter_roles = exporter_roles(crate::INSTALLED_EXPORTER_ROLES);
     Ok(facts)
+}
+
+/// `table` (`[package.metadata.busbar.installed-exporter-roles]`, generated into `INSTALLED_EXPORTER_ROLES` by
+/// `src/linked_gen.rs`: each 1.5.5 telemetry role and the `module:` word of the exporter that served it) as the
+/// upgrade reads it ([`busbar_migrate::Facts::exporter_roles`]). A role the table does not state names no
+/// exporter. The root names no plugin: packaging states it.
+fn exporter_roles(table: &[(&str, &str)]) -> busbar_migrate::ExporterRoles {
+    let word = |role: &str| {
+        table
+            .iter()
+            .find(|(stated, _)| *stated == role)
+            .map_or_else(String::new, |(_, spelled)| (*spelled).to_owned())
+    };
+    busbar_migrate::ExporterRoles {
+        metrics: word("metrics"),
+        traces: word("traces"),
+    }
+}
+
+/// What the startup upgrade reads of the admitted plane images: each one's declared billable
+/// classes ([`plane_units`]) and the boundary moves they declare ([`moves_of`], the legacy names
+/// (`D_LEGACY_CLASS`) among them).
+pub(crate) type Declared = (
+    Vec<busbar_kernel::config_validate::PlaneUnits>,
+    busbar_migrate::Moves,
+);
+
+/// [`Declared`] of `files`.
+///
+/// # Errors
+/// [`moves_of`]'s refusal.
+pub(crate) fn declared_of(
+    files: &crate::root::boot::images::FileImages,
+) -> Result<Declared, String> {
+    Ok((plane_units(files), moves_of(files)?))
+}
+
+/// The declarations of the images the start stage admitted and published (every linked image and
+/// each image the configured `plugins:` block admits; `boot::images::publish_start`, beside
+/// `publish_planes`), recorded by [`remember_admitted`].
+#[cfg(not(test))]
+static ADMITTED: std::sync::Mutex<Option<Result<Declared, String>>> = std::sync::Mutex::new(None);
+
+// A test binary runs its cases on threads of one process: there the record is the recording
+// thread's own, so one case's admitted images never reach another case.
+#[cfg(test)]
+thread_local! {
+    static ADMITTED: std::cell::RefCell<Option<Result<Declared, String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Record the start stage's admitted declarations, replacing any recorded before.
+pub(crate) fn remember_admitted(declared: Result<Declared, String>) {
+    #[cfg(not(test))]
+    {
+        *ADMITTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(declared);
+    }
+    #[cfg(test)]
+    ADMITTED.with(|recorded| *recorded.borrow_mut() = Some(declared));
+}
+
+/// What the startup upgrade reads of the planes: the declarations the start stage recorded for the
+/// images it admitted ([`remember_admitted`]), linked and dropped in alike. A process whose start
+/// stage recorded nothing (a step called on its own) reads the linked images, prepared as the start
+/// stage prepares them with no readable `plugins:` block.
+///
+/// # Errors
+/// The recorded refusal ([`moves_of`]'s), or the linked images' prepare refusal.
+fn admitted() -> Result<Declared, String> {
+    #[cfg(not(test))]
+    let recorded = ADMITTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    #[cfg(test)]
+    let recorded = ADMITTED.with(|recorded| recorded.borrow().clone());
+    match recorded {
+        Some(declared) => declared,
+        None => declared_of(&linked_files()?),
+    }
 }
 
 /// One row of the distribution's installed exporter table (`[package.metadata.busbar.installed-exporters]`,
@@ -610,8 +696,7 @@ fn installed_exporters(table: &[InstalledExporter]) -> Vec<busbar_migrate::Insta
 /// from the admitted images and never from a table: every root term (`D_ROOT_TERM`); every legacy
 /// root a plane adopts (`D_ADOPTS_ROOT`, its dotted paths split into keys); the one plane that
 /// declares legacy names, with its map (`D_LEGACY_CLASS`, as [`legacy_map`] reads it); and where each
-/// plane keeps its member groups and registrations in its block (`D_GROUP_PATH`, `D_UPSTREAM_PATH`);
-/// and every route a plane states a signed-sender caller for (`D_ROUTE_CALLER` of `CALLER_SIGNED`).
+/// plane keeps its member groups and registrations in its block (`D_GROUP_PATH`, `D_UPSTREAM_PATH`).
 ///
 /// # Errors
 /// [`legacy_map`]'s refusals, and CONFIG for a plane that adopts a legacy root and declares no root
@@ -660,20 +745,6 @@ pub(crate) fn moves_of(
                         into: split(into),
                     }),
             );
-        moves.signed_routes.extend(
-            describe
-                .route_callers
-                .iter()
-                .filter(|(_, class)| *class == busbar_plugin_abi::plane::CALLER_SIGNED)
-                .map(|(route, _)| busbar_migrate::SignedRoute {
-                    term: term.to_owned(),
-                    route: *route,
-                    upgrade: describe.routes.iter().any(|info| {
-                        info.route == *route
-                            && info.flags == busbar_plugin_abi::plane::ROUTE_UPGRADE
-                    }),
-                }),
-        );
         moves.groups.push(busbar_migrate::GroupPaths {
             term: term.to_owned(),
             groups: describe
@@ -743,7 +814,7 @@ fn linked_plane_units() -> Result<Vec<busbar_kernel::config_validate::PlaneUnits
 
 /// The one admitted plane's map from the 1.5.5 count columns it owned to its declared classes
 /// (`D_LEGACY_CLASS`), with its root term (the qualifier of its 1.5.5 lanes): what the records
-/// step converts legacy usage rows by. `None` when no admitted plane declares one.
+/// step converts legacy usage rows and the fixed count columns by.
 pub(crate) struct LegacyMap {
     /// The plane's root term.
     pub(crate) term: String,
@@ -800,9 +871,14 @@ fn legacy_map(files: &crate::root::boot::images::FileImages) -> Result<Option<Le
     Ok(found)
 }
 
-/// [`legacy_map`] of the linked images, prepared as [`linked_plane_units`] prepares them.
-pub(crate) fn linked_legacy_map() -> Result<Option<LegacyMap>, String> {
-    legacy_map(&linked_files()?)
+/// [`legacy_map`] of the images the start stage admitted ([`admitted`]), linked and dropped in
+/// alike: the map the records step converts the 1.5.5 count columns by. `None` when no admitted
+/// plane declares one; the records step then refuses a stored count rather than pick a class.
+pub(crate) fn admitted_legacy_map() -> Result<Option<LegacyMap>, String> {
+    Ok(admitted()?.1.legacy.map(|plane| LegacyMap {
+        term: plane.term,
+        columns: plane.classes,
+    }))
 }
 
 /// The composition root's [`busbar_kernel::config_validate::DeclaredUnits`]: the units the plane
@@ -1031,6 +1107,10 @@ pub(crate) fn config_text() -> Option<String> {
 #[path = "tests/migrate_plane_carry.rs"]
 mod migrate_plane_carry;
 
+#[cfg(test)]
+#[path = "tests/migrate_admitted.rs"]
+mod migrate_admitted;
+
 /// Read before canonical instances open, so normalization never overwrites a later operator edit.
 pub(crate) fn normalization_source() -> Result<Option<(PathBuf, SecureString)>, String> {
     if !stamped() {
@@ -1084,6 +1164,13 @@ fn normalize_in(
     if applied.text() == seen.as_str() && applied.secrets().is_empty() {
         return Ok(());
     }
+    // The operator's file is about to be rewritten: say which of its top-level sections the settled
+    // answers changed (names only, never a value) and how many secret files are planned beside it.
+    tracing::info!(
+        sections = %changed_sections(seen.as_str(), applied.text()),
+        secret_files = applied.secrets().len(),
+        "config.yaml: the opened instances' settled settings are written back"
+    );
     let wanted = SecureString::from(applied.text());
     // The secret files are written first, under the same lock and only when config.yaml is still
     // the document read: config.yaml never names a `.secret` file that was not written.
@@ -1102,6 +1189,7 @@ fn normalize_in(
 
 /// What a converting boot's judgement takes out of an operator entry: its 1.5.5 reference and the
 /// settings it held, put back as they were.
+#[cfg(test)]
 type Held = (
     Option<busbar_contract::secret_ref::SecretRef>,
     busbar_contract::plugin_settings::Settings,
@@ -1113,6 +1201,7 @@ type Held = (
 /// Judgement retains the authored settings and defaults a missing digest to
 /// [`busbar_migrate::VALIDATE_DIGEST`]. It restores the reference for step 5 to resolve through
 /// the opened secret instances.
+#[cfg(test)]
 pub(crate) fn judged_with_operator_digest<R>(
     cfg: &mut busbar_kernel::config::RootCfg,
     judge: impl FnOnce(&busbar_kernel::config::RootCfg) -> R,
@@ -1175,4 +1264,34 @@ pub(crate) fn judged_with_operator_digest<R>(
         }
     }
     verdict
+}
+
+/// The top-level keys whose value differs between `before` and `after` (added, removed or
+/// changed), comma-separated, in `after`'s order then the removed ones; `?` when either does not
+/// read as a mapping. Names only: a value may hold a secret.
+fn changed_sections(before: &str, after: &str) -> String {
+    use busbar_contract::yaml::{self, Value};
+    let read = |text: &str| match yaml::from_str::<Value>(text) {
+        Ok(Value::Map(pairs)) => Some(pairs),
+        _ => None,
+    };
+    let (Some(before), Some(after)) = (read(before), read(after)) else {
+        return "?".to_owned();
+    };
+    let name = |key: &Value| key.as_text().unwrap_or("?").to_owned();
+    let find = |pairs: &[(Value, Value)], key: &Value| {
+        pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    };
+    let mut changed: Vec<String> = after
+        .iter()
+        .filter(|(key, value)| find(&before, key).is_none_or(|old| !yaml::same_tree(&old, value)))
+        .map(|(key, _)| name(key))
+        .collect();
+    changed.extend(
+        before
+            .iter()
+            .filter(|(key, _)| find(&after, key).is_none())
+            .map(|(key, _)| format!("-{}", name(key))),
+    );
+    changed.join(",")
 }

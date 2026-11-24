@@ -23,7 +23,7 @@
 //! served or billed. A session whose crossing report is its last (its END piece) simply ends.
 
 use busbar_plugin_abi::fail::fact::FACT_UNSENT;
-use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
+use busbar_plugin_abi::fail::refused::{R_BAD_CREDENTIAL, R_NO_ROUTE};
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{FROM_CORE, P_EXHAUSTED};
 use busbar_plugin_abi::records::{Reply, Writer as _};
@@ -83,6 +83,11 @@ pub trait Books: Sync {
 
     /// The session's far end is being dialled: the unit has run. Default: kept nowhere.
     fn dialled(&self) {}
+
+    /// The session committed a live message session (an upgrade the relay carries): from here a running
+    /// checkpoint that dries a hard budget limit of its unit cuts it (SESSION-BUDGET-CUT). Default: kept
+    /// nowhere.
+    fn live(&self) {}
 }
 
 /// The books of a billed unit: the end through the unit's money seam, audit rows under the verified principal.
@@ -136,6 +141,10 @@ impl Books for UnitBooks<'_> {
 
     fn dialled(&self) {
         self.money.dialled(self.ctx);
+    }
+
+    fn live(&self) {
+        self.money.session_live(self.ctx);
     }
 
     fn audit(&self, row: &AuditRow) {
@@ -453,13 +462,38 @@ pub async fn run_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     if let Some(user) = end_user_of(&first) {
         drive.books.end_user(user);
     }
-    match drive_task(&mut task, first, req, &mut drive).await {
+    match drive_task(&mut task, first, req, body, &mut drive).await {
         Ok(ran) => Ok(ran),
         Err(error) => {
             failed(drive.books, task.usage(), &error);
             Err(error)
         }
     }
+}
+
+/// A request a credential core issued for one member of the route's walk kind admitted ([`Effects::issued_member`])
+/// walks that member and no other: a FORWARD whose walk ([`Wants::walk_selector`]: W_MEMBER, else W_UPSTREAM)
+/// names another member, or none (the registration default is not the member it was issued for), is refused here,
+/// before the walk resolves, before anything is charged and before any upstream byte, with the one 401 a
+/// credential issued for another resource gets at admission (`R_BAD_CREDENTIAL`). Kinds and members compare as
+/// opaque text; any other admission is untouched.
+pub(super) fn issued_walk(
+    effects: &dyn Effects,
+    route: u32,
+    wants: &Wants,
+) -> Result<(), SessionError> {
+    let Some(member) = effects.issued_member() else {
+        return Ok(());
+    };
+    if wants.walk_selector() == Some(member) {
+        return Ok(());
+    }
+    tracing::info!(
+        audit = "issued_member_refused",
+        route,
+        "issued credential refused: the request walks a member it was not issued for"
+    );
+    Err(SessionError::CoreRefused(R_BAD_CREDENTIAL))
 }
 
 /// A session that broke after it began: a USAGE it refused is audited (never billed), then it ends `Failed`,
@@ -515,6 +549,11 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             .iter()
             .find_map(|answer| answer.forward.as_ref())
             .map(|forward| Wants::from_facts(&forward.wants));
+        // A credential issued for one member walks that member alone: refused before the walk
+        // resolves, before any hook is shown the request and before anything is charged.
+        if let Some(wants) = &wants {
+            issued_walk(drive.effects, req.route, wants)?;
+        }
         // The request's one admission, in three steps and in this order. (1) Its walk is
         // resolved and the key's grant of it judged: a key that may not take the walk is
         // refused here and no hook is shown its request. (2) The route's hooks, when it has
@@ -550,6 +589,23 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         };
         // Taken before the money is asked: a money refusal ends the request's admission.
         let completion = stage.as_ref().and_then(|stage| stage.completion());
+        // The unit of work's estimates (design d), known now: the EXPECTs of the answers that
+        // reached the walk, and those a rewrite restated, else each declared class's default.
+        // The money reserves them on every budget of a unit they reach; none known reserves
+        // nothing, and such a budget is settle-only.
+        let estimates = {
+            let (_, classes, _) = calls.usage_metadata();
+            let restated = stage.as_ref().map_or(&[][..], |stage| stage.expects());
+            super::usage::UnitEstimates::of(
+                &classes,
+                answers
+                    .iter()
+                    .flat_map(|answer| answer.expects.iter())
+                    .chain(restated.iter())
+                    .map(|item| (&*item.class, item.amount, item.scale)),
+            )
+        };
+        let resolved = resolved.estimated(estimates);
         if let Err(error) = pending.admit_money(drive.members.as_deref_mut(), resolved) {
             if let (Some(stage), SessionError::AdmissionRefused(refusal)) = (&stage, &error) {
                 stage.money_refused(refusal.status, completion.as_ref());
@@ -586,7 +642,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 books: drive.books,
                 carrier: drive.carrier,
             };
-            drive_answers(&mut task, resolved, req, &mut allowed).await
+            drive_answers(&mut task, resolved, req, body, &mut allowed).await
         } else {
             buffered.release();
             let mut resolved = task.lend_answers();
@@ -598,7 +654,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     .await?;
             }
             task.hand_back_answers(answers);
-            drive_answers(&mut task, resolved, req, &mut drive).await
+            drive_answers(&mut task, resolved, req, body, &mut drive).await
         }
     }
     .await;
@@ -680,7 +736,7 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             books: drive.books,
             carrier: drive.carrier,
         };
-        drive_answers(&mut task, resolved, req, &mut allowed).await
+        drive_answers(&mut task, resolved, req, body, &mut allowed).await
     }
     .await;
     if let Err(error) = &outcome {
@@ -705,6 +761,7 @@ async fn drive_task<K: Calls + ?Sized, M: Members, S: UpSend>(
     task: &mut Task<'_, K>,
     first: Answer,
     req: &PlaneIn<'_>,
+    body: &[u8],
     drive: &mut Drive<'_, M, S>,
 ) -> Result<Ran, SessionError> {
     if let (Some(carrier), Some(first_forward)) = (drive.carrier, &first.forward) {
@@ -715,7 +772,7 @@ async fn drive_task<K: Calls + ?Sized, M: Members, S: UpSend>(
     let mut answers = task.lend_answers();
     task.resolve(first, &mut answers, drive.resolver, drive.effects)
         .await?;
-    drive_answers(task, answers, req, drive).await
+    drive_answers(task, answers, req, body, drive).await
 }
 
 /// What the walk states of its end once no member is left ([`Members::retry_after`], [`Members::unsent`]).
@@ -787,6 +844,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     task: &mut Task<'_, K>,
     mut answers: Vec<Answer>,
     req: &PlaneIn<'_>,
+    body: &[u8],
     drive: &mut Drive<'_, M, S>,
 ) -> Result<Ran, SessionError> {
     let mut ran = Ran {
@@ -805,13 +863,17 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     absorb(&mut ran, &mut None, answers.drain(..), drive.books);
     task.hand_back_answers(answers);
     drive.effects.observed_usage(task.usage());
-    release(task, req, drive.effects, &mut ran).await?;
+    release(task, req, body, drive.effects, &mut ran).await?;
+    // The member a walk served: the held session after it sends the exchanges its plane opens there.
+    let mut served: Option<Box<super::port_upstream::Candidate>> = None;
     // OUTPUT-GATE: a local answer its output gates refused is the unit's answer: nothing is forwarded.
     if ran.rejected_by_gate.is_some() {
         forward = None;
     }
     if let Some(forward) = forward {
         let wants = Wants::from_facts(&forward.wants);
+        // Every walk (and command) of a request an issued credential admitted names its member.
+        issued_walk(drive.effects, req.route, &wants)?;
         if task.is_command() {
             let answer = task.command(&wants, drive.dialect, drive.effects)?;
             let mut answers = task.lend_answers();
@@ -821,7 +883,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
             absorb(&mut ran, &mut None, answers.drain(..), drive.books);
             task.hand_back_answers(answers);
             drive.effects.observed_usage(task.usage());
-            release(task, req, drive.effects, &mut ran).await?;
+            release(task, req, body, drive.effects, &mut ran).await?;
         } else {
             let (Some(members), Some(send)) = (drive.members.take(), drive.send.take()) else {
                 return Err(SessionError::NotDriven);
@@ -837,8 +899,10 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     client,
                     member,
                     attempts,
+                    target,
                     ..
                 } => {
+                    served = Some(target);
                     // Screened window by window as the reply was fed (`port_upstream`).
                     ran.client.extend(client);
                     drive.effects.observed_usage(task.usage());
@@ -862,7 +926,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     attempts,
                 } => {
                     ran.client
-                        .extend(task.render_refusal(req, &refusal, drive.effects));
+                        .extend(task.render_refusal(req, body, &refusal, drive.effects));
                     drive.effects.observed_usage(task.usage());
                     passed(drive.effects, &mut ran).await;
                     ran.member = Some(member);
@@ -883,8 +947,20 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         }
     }
     if let Some(carrier) = drive.carrier {
+        // The walk's carrier and the member it served are lent to the held session ([`super::port_carrier::Follow`]).
+        let follow = match (drive.send.as_deref_mut(), served.as_deref()) {
+            (Some(send), Some(member)) => Some(super::port_carrier::Follow { send, member }),
+            _ => None,
+        };
         carrier
-            .pump(task, &mut ran, drive.resolver, drive.effects, drive.books)
+            .pump_with(
+                task,
+                &mut ran,
+                drive.resolver,
+                drive.effects,
+                drive.books,
+                follow,
+            )
             .await?;
     }
     let mut last = task.end(drive.effects)?;
@@ -899,7 +975,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     absorb(&mut ran, &mut None, [last], drive.books);
     ran.usage = task.usage().clone();
     drive.effects.observed_usage(task.usage());
-    release(task, req, drive.effects, &mut ran).await?;
+    release(task, req, body, drive.effects, &mut ran).await?;
     Ok(ran)
 }
 
@@ -923,6 +999,7 @@ async fn passed(effects: &dyn Effects, ran: &mut Ran) {
 async fn release<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
     req: &PlaneIn<'_>,
+    body: &[u8],
     effects: &dyn Effects,
     ran: &mut Ran,
 ) -> Result<(), SessionError> {
@@ -940,7 +1017,7 @@ async fn release<K: Calls + ?Sized>(
                 } else {
                     ran.client.clear();
                     ran.client
-                        .extend(task.render_refusal(req, &refusal, effects));
+                        .extend(task.render_refusal(req, body, &refusal, effects));
                 }
             }
             Err(error) => return Err(error),
@@ -989,6 +1066,9 @@ impl Effects for Metered<'_> {
     fn hooks(&self) -> Option<&super::port_hooks::Invocation> {
         self.inner.hooks()
     }
+    fn issued_member(&self) -> Option<&str> {
+        self.inner.issued_member()
+    }
     fn routing(&self, attempt: u32, member: &str, remaining: Option<usize>, failed: Option<&str>) {
         self.inner.routing(attempt, member, remaining, failed);
     }
@@ -1015,6 +1095,15 @@ impl Effects for Metered<'_> {
     }
     fn budget_cut(&self) -> bool {
         self.cut.load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn session_live(&self) {
+        self.inner.session_live();
+        self.books.live();
+        // The usage already taken was judged as a request unit's: the next look asks the money again.
+        *self
+            .taken
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
     fn dialled(&self) {
         self.inner.dialled();
@@ -1050,6 +1139,7 @@ async fn drive_answers<K: Calls + ?Sized, M: Members, S: UpSend>(
     task: &mut Task<'_, K>,
     answers: Vec<Answer>,
     req: &PlaneIn<'_>,
+    body: &[u8],
     drive: &mut Drive<'_, M, S>,
 ) -> Result<Ran, SessionError> {
     let metered = Metered {
@@ -1068,7 +1158,7 @@ async fn drive_answers<K: Calls + ?Sized, M: Members, S: UpSend>(
         books: drive.books,
         carrier: drive.carrier,
     };
-    let ran = answer_session(task, answers, req, &mut metering).await?;
+    let ran = answer_session(task, answers, req, body, &mut metering).await?;
     drive
         .books
         .closed(Ending::End, &ran.usage, metered.taken(&ran.usage));
@@ -1165,3 +1255,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests/unbilled_tests.rs"]
 mod unbilled_tests;
+
+#[cfg(test)]
+#[path = "tests/unit_reserve_driver_tests.rs"]
+mod unit_reserve_driver_tests;

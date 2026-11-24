@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Process-local selected-resource rates. These ephemeral cells never enter the money ledger.
-//! RPM is reserved until handoff; TPM observes high-water usage and explicit uncertainty.
+//! A request count is reserved until handoff; a unit count observes high-water usage and explicit
+//! uncertainty.
 
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
@@ -26,7 +27,8 @@ const MINUTE_MS: u64 = 60_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum RateMetric {
     Requests,
-    Tokens,
+    /// A count of one ledgered unit, by the name the rule gives it (the declaration's own text).
+    Unit(&'static str),
 }
 
 #[derive(Clone, Debug)]
@@ -83,15 +85,15 @@ impl RateTerms {
 pub(crate) struct RateSnapshot {
     pub(crate) provisional_requests: u64,
     pub(crate) committed_requests: u64,
-    pub(crate) known_tokens: Count,
+    pub(crate) known: Count,
     pub(crate) uncertain: bool,
     pub(crate) exhausted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RateRefusalKind {
-    Rpm,
-    Tpm,
+    Requests,
+    Unit,
     Uncertain,
     ExhaustedArithmetic,
     StateCapacity,
@@ -119,7 +121,7 @@ pub(crate) struct RateRejected {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct EffectiveToken<'a> {
+pub(crate) struct EffectiveCount<'a> {
     pub(crate) class: &'a str,
     pub(crate) quantity: Option<Count>,
     /// The class's rate high-water this attempt has already counted: the attempt's own usage
@@ -129,10 +131,10 @@ pub(crate) struct EffectiveToken<'a> {
 }
 
 /// One complete declaration-aligned view, after the money consumer selects each source.
-pub(crate) struct EffectiveTokenView<'a>(pub(crate) Vec<EffectiveToken<'a>>);
+pub(crate) struct EffectiveCountView<'a>(pub(crate) Vec<EffectiveCount<'a>>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TokenCoverage {
+pub(crate) enum Coverage {
     Complete,
     Partial,
     Unknown,
@@ -206,7 +208,7 @@ struct MinuteCell {
 #[derive(Default)]
 struct Scope {
     windows: BTreeMap<u64, MinuteCell>,
-    /// The minutes whose window still has a committed token attempt observing (its
+    /// The minutes whose window still has a committed unit-count attempt observing (its
     /// `live_incomplete` is not zero), kept as attempts commit and seal.
     incomplete: BTreeSet<u64>,
     /// The latest minute an unknown terminal of this scope reaches, kept as terminals seal. A
@@ -255,13 +257,13 @@ impl Scope {
             .expect("live rate guard retains its captured cell")
     }
 
-    /// A committed token attempt of the `minute` window starts observing.
+    /// A committed unit-count attempt of the `minute` window starts observing.
     fn observing(&mut self, minute: u64) {
         self.window(minute).live_incomplete += 1;
         self.incomplete.insert(minute);
     }
 
-    /// A token attempt of the `minute` window seals; `unknown` is the minute its unknown
+    /// A unit-count attempt of the `minute` window seals; `unknown` is the minute its unknown
     /// terminal reaches, when its usage is not completely known.
     fn sealed(&mut self, minute: u64, unknown: Option<u64>) {
         let cell = self
@@ -394,7 +396,7 @@ impl SelectedRates {
         }
         let result = Self::terms(resolved).and_then(|terms| {
             self.sweep_next();
-            self.reserve_shared(terms, prepared.physical_classes())
+            self.reserve_shared(terms, prepared.physical_classes(), resolved.lane())
         });
         match result {
             Ok(hold) => Ok(RateReservation { hold, prepared }),
@@ -503,7 +505,7 @@ impl SelectedRates {
         RateSnapshot {
             provisional_requests: cell.map_or(0, |cell| cell.provisional),
             committed_requests: cell.map_or(0, |cell| cell.committed),
-            known_tokens: cell.map_or(Count::ZERO, |cell| cell.known),
+            known: cell.map_or(Count::ZERO, |cell| cell.known),
             uncertain: scope.is_some_and(|scope| scope.uncertain(now)),
             exhausted: cell.is_some_and(|cell| cell.exhausted),
         }
@@ -527,15 +529,17 @@ impl SelectedRates {
                     .and_then(|n| n.checked_add(1))
                 {
                     None => Some(RateRefusalKind::ExhaustedArithmetic),
-                    Some(total) if total > row.terms.threshold => Some(RateRefusalKind::Rpm),
+                    Some(total) if total > row.terms.threshold => Some(RateRefusalKind::Requests),
                     Some(_) => None,
                 },
-                RateMetric::Tokens if snapshot.uncertain => Some(RateRefusalKind::Uncertain),
-                RateMetric::Tokens
-                    if snapshot.known_tokens
+                RateMetric::Unit(_) if snapshot.uncertain => Some(RateRefusalKind::Uncertain),
+                // `known` adds the physical classes of the prepared attempts that count toward
+                // the rule's unit on the instance's lane (`units::counts_toward`).
+                RateMetric::Unit(_)
+                    if snapshot.known
                         >= Count::from_micros(i128::from(row.terms.threshold) * 1_000_000) =>
                 {
-                    Some(RateRefusalKind::Tpm)
+                    Some(RateRefusalKind::Unit)
                 }
                 _ => None,
             }
@@ -545,11 +549,14 @@ impl SelectedRates {
 
     /// Reserve over `classes`, the prepared attempt's physical class names. The list is shared
     /// (the checkpoint's own), so the hold names its classes without copying one; each class's
-    /// counted high-water lives in the attempt's own usage facts, never in the hold.
+    /// counted high-water lives in the attempt's own usage facts, never in the hold. `lane`: the
+    /// instance's own lane, shared into the hold: a unit-count row counts only the classes that
+    /// count toward its unit there.
     fn reserve_shared(
         self: &Arc<Self>,
         terms: impl IntoIterator<Item = RateTerms, IntoIter: ExactSizeIterator>,
         classes: &Arc<[busbar_contract::kept::Text]>,
+        lane: &busbar_contract::kept::Text,
     ) -> Result<RateHold, RateRefusal> {
         if classes.len() > MAX_CLASSES
             || classes.iter().enumerate().any(|(at, class)| {
@@ -607,6 +614,7 @@ impl SelectedRates {
             minute,
             phase: Phase::Reserved,
             classes: Arc::clone(classes),
+            lane: lane.clone(),
             // No class to report is every class reported.
             authoritative: classes.is_empty(),
         })
@@ -640,14 +648,14 @@ impl SelectedRates {
                 let cell = row.cell(locks, minute);
                 let overflow = match row.terms.metric {
                     RateMetric::Requests => cell.committed == u64::MAX,
-                    RateMetric::Tokens => cell.live_incomplete == u64::MAX,
+                    RateMetric::Unit(_) => cell.live_incomplete == u64::MAX,
                 };
                 overflow.then(|| RateRefusal::bare(RateRefusalKind::ExhaustedArithmetic))
             })
         })
     }
 
-    /// Move each row of `captures` from provisional to committed (requests) or observing (tokens).
+    /// Move each row of `captures` from provisional to committed (requests) or observing (unit counts).
     fn commit_rows(captures: &[Captured], locks: &mut Locked<'_>, minute: u64) {
         for row in captures {
             match row.terms.metric {
@@ -656,41 +664,47 @@ impl SelectedRates {
                     cell.provisional -= 1;
                     cell.committed += 1;
                 }
-                RateMetric::Tokens => row.scope(locks).observing(minute),
+                RateMetric::Unit(_) => row.scope(locks).observing(minute),
             }
         }
     }
 
     fn exhaust_rows(captures: &[Captured], locks: &mut Locked<'_>, minute: u64) {
         for row in captures {
-            if row.terms.metric == RateMetric::Tokens {
+            if matches!(row.terms.metric, RateMetric::Unit(_)) {
                 row.cell(locks, minute).exhausted = true;
             }
         }
     }
 
-    /// Add `delta` known tokens to every token row of `captures`, all or none: one row that
-    /// cannot take it exhausts them all.
+    /// Add to every unit-count row of `captures` the rise of `view` that counts toward the row's
+    /// unit on `lane` ([`unit_rise`]), all or none: one row that cannot take its rise exhausts
+    /// them all.
     fn add_known(
         captures: &[Captured],
         locks: &mut Locked<'_>,
         minute: u64,
-        delta: Count,
+        lane: &str,
+        view: &EffectiveCountView<'_>,
     ) -> Result<(), RateObservationError> {
-        if captures.iter().any(|row| {
-            row.terms.metric == RateMetric::Tokens
-                && row.cell(locks, minute).known.checked_add(delta).is_err()
+        if captures.iter().any(|row| match row.terms.metric {
+            RateMetric::Unit(unit) => match unit_rise(unit, lane, view) {
+                Ok(rise) => row.cell(locks, minute).known.checked_add(rise).is_err(),
+                Err(_) => true,
+            },
+            RateMetric::Requests => false,
         }) {
             Self::exhaust_rows(captures, locks, minute);
             return Err(RateObservationError::Arithmetic);
         }
         for row in captures {
-            if row.terms.metric == RateMetric::Tokens {
+            if let RateMetric::Unit(unit) = row.terms.metric {
+                let rise = unit_rise(unit, lane, view).expect("all-row checked unit rise");
                 let cell = row.cell(locks, minute);
                 cell.known = cell
                     .known
-                    .checked_add(delta)
-                    .expect("all-row checked token addition");
+                    .checked_add(rise)
+                    .expect("all-row checked unit addition");
             }
         }
         Ok(())
@@ -707,7 +721,7 @@ impl SelectedRates {
         unknown: bool,
     ) {
         for row in captures {
-            if row.terms.metric == RateMetric::Tokens {
+            if matches!(row.terms.metric, RateMetric::Unit(_)) {
                 row.scope(locks).sealed(minute, unknown.then_some(now));
             }
             row.cell(locks, minute).references -= 1;
@@ -716,6 +730,31 @@ impl SelectedRates {
             self.prune_scope(row.map(locks), &row.key, now);
         }
     }
+}
+
+/// The rise of `view` that counts toward `unit` on `lane`: for each class of the unit
+/// (`units::counts_toward`), its quantity above the high-water its attempt already counted. A
+/// class outside the unit adds nothing. `Err`: the sum leaves the count range.
+fn unit_rise(
+    unit: &str,
+    lane: &str,
+    view: &EffectiveCountView<'_>,
+) -> Result<Count, busbar_contract::count::CountError> {
+    Count::total(
+        view.0
+            .iter()
+            .filter(|value| super::units::counts_toward(unit, lane, value.class))
+            .map(|value| {
+                // Both values are nonnegative; subtracting the smaller is exact and cannot
+                // overflow.
+                value
+                    .quantity
+                    .unwrap_or(Count::ZERO)
+                    .max(value.counted)
+                    .checked_sub(value.counted)
+                    .expect("nonnegative high-water difference")
+            }),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -732,6 +771,9 @@ struct RateHold {
     phase: Phase,
     /// The prepared attempt's physical classes (its shared list), in declaration order.
     classes: Arc<[busbar_contract::kept::Text]>,
+    /// The instance's own lane (its seat's shared text): a unit-count row counts the classes
+    /// that count toward its unit on this lane's plane.
+    lane: busbar_contract::kept::Text,
     /// Whether the last observed view reported every class (kept as each view is observed).
     authoritative: bool,
 }
@@ -772,8 +814,9 @@ impl RateHold {
 
     /// Observe a declaration-aligned view: entry `i` is the hold's class `i`, so each class is
     /// matched by its position, never searched for. Each entry carries the high-water its
-    /// attempt has already counted, so only the rise above it is added.
-    fn observe(&mut self, view: &EffectiveTokenView<'_>) -> Result<(), RateObservationError> {
+    /// attempt has already counted, so only the rise above it is added, and each unit-count row
+    /// adds only the rise of the classes of its own unit.
+    fn observe(&mut self, view: &EffectiveCountView<'_>) -> Result<(), RateObservationError> {
         if self.phase != Phase::Committed {
             return Err(RateObservationError::Sealed);
         }
@@ -787,35 +830,19 @@ impl RateHold {
         {
             return Err(RateObservationError::InvalidView);
         }
-        let delta = Count::total(view.0.iter().map(|value| {
-            // Both values are nonnegative; subtracting the smaller is exact and cannot overflow.
-            value
-                .quantity
-                .unwrap_or(Count::ZERO)
-                .max(value.counted)
-                .checked_sub(value.counted)
-                .expect("nonnegative high-water difference")
-        }));
         let rates = self.rates.clone();
         let mut locks = rates.lock(&self.captures);
-        let delta = match delta {
-            Ok(delta) => delta,
-            Err(_) => {
-                SelectedRates::exhaust_rows(&self.captures, &mut locks, self.minute);
-                return Err(RateObservationError::Arithmetic);
-            }
-        };
-        SelectedRates::add_known(&self.captures, &mut locks, self.minute, delta)?;
+        SelectedRates::add_known(&self.captures, &mut locks, self.minute, &self.lane, view)?;
         self.authoritative = view.0.iter().all(|value| value.authoritative);
         Ok(())
     }
 
-    fn finish(&mut self, coverage: TokenCoverage) -> Result<(), RateObservationError> {
+    fn finish(&mut self, coverage: Coverage) -> Result<(), RateObservationError> {
         if self.phase != Phase::Committed {
             return Err(RateObservationError::Sealed);
         }
-        let invalid = coverage == TokenCoverage::Complete && !self.authoritative;
-        let unknown = invalid || coverage != TokenCoverage::Complete;
+        let invalid = coverage == Coverage::Complete && !self.authoritative;
+        let unknown = invalid || coverage != Coverage::Complete;
         let rates = self.rates.clone();
         let mut locks = rates.lock(&self.captures);
         // Clock failure latches the entire governor unavailable; it cannot reopen headroom.
@@ -838,7 +865,7 @@ impl Drop for RateHold {
                 self.release_reserved(&mut locks, rates.minute().unwrap_or(self.minute));
             }
             Phase::Committed => {
-                let _ = self.finish(TokenCoverage::Unknown);
+                let _ = self.finish(Coverage::Unknown);
             }
             Phase::Finished => {}
         }
@@ -884,12 +911,12 @@ impl CommittedRate {
 
     pub(crate) fn observe(
         &mut self,
-        view: &EffectiveTokenView<'_>,
+        view: &EffectiveCountView<'_>,
     ) -> Result<(), RateObservationError> {
         self.hold.observe(view)
     }
 
-    pub(crate) fn seal(mut self, coverage: TokenCoverage) -> Result<(), RateObservationError> {
+    pub(crate) fn seal(mut self, coverage: Coverage) -> Result<(), RateObservationError> {
         self.hold.finish(coverage)
     }
 }

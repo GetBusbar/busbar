@@ -409,10 +409,10 @@ pub(super) async fn recover(
     let prepared = busbar_kernel_audit::AuditChain::prepare(inputs, node);
     let record = {
         let mut book = book.lock().unwrap_or_else(|p| p.into_inner());
-        let linked_ms = busbar_kernel::store::now_ms();
+        let chained_ms = busbar_kernel::store::now_ms();
         let linked = book.record.link(
             prepared,
-            linked_ms,
+            chained_ms,
             &busbar_kernel::teller::verb_audit_pass(&kernel),
         );
         book.record.advance(&linked);
@@ -433,7 +433,7 @@ fn publish(book: &Arc<Mutex<Durability>>, record: busbar_kernel_audit::AuditReco
                 seq: record.seq,
                 node_seq,
                 fp: fp.0,
-                wall_ms: record.linked_ms,
+                wall_ms: record.chained_ms,
             });
     }
     book.audit_ring.push_unique(record);

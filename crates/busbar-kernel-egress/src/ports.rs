@@ -93,7 +93,7 @@ pub trait Breaker: Send + Sync {
     /// Mutating admission: win or lose the single-flight probe on this cell. This is the ONE call
     fn try_admit(
         &self,
-        pool: &str,
+        set: &str,
         destination: DestinationId,
         now: u64,
     ) -> Result<Admit, Unavailable>;
@@ -101,14 +101,14 @@ pub trait Breaker: Send + Sync {
     /// Side-effect-free reason this member cannot admit now, or `None` if it is ready.
     fn unavailable(
         &self,
-        pool: &str,
+        set: &str,
         destination: DestinationId,
         now: u64,
         token: &Pass<Route>,
     ) -> Option<Unavailable>;
 
     /// Side-effect-free: could this cell take a request right now? The order's own filter, and the
-    fn ready(&self, pool: &str, destination: DestinationId, now: u64, token: &Pass<Route>) -> bool;
+    fn ready(&self, set: &str, destination: DestinationId, now: u64, token: &Pass<Route>) -> bool;
 
     /// Side-effect-free: is this destination usable at all — not administratively down, and with
     fn admissible(&self, destination: DestinationId) -> bool;
@@ -116,7 +116,7 @@ pub trait Breaker: Send + Sync {
     /// Side-effect-free: how many whole seconds of genuine cooldown this cell has left, or zero.
     fn cooldown_remaining(
         &self,
-        pool: &str,
+        set: &str,
         destination: DestinationId,
         now: u64,
         token: &Pass<Route>,
@@ -128,7 +128,7 @@ pub trait Breaker: Send + Sync {
     /// Record what one attempt meant. Returns true only on a fresh logical trip — the one signal a
     fn observe(
         &self,
-        pool: &str,
+        set: &str,
         destination: DestinationId,
         outcome: Outcome,
         now: u64,
@@ -138,7 +138,7 @@ pub trait Breaker: Send + Sync {
     /// [`Self::observe`] of an outcome the PLANE read, with the reason its reading states: the
     fn observe_stated(
         &self,
-        pool: &str,
+        set: &str,
         destination: DestinationId,
         outcome: Outcome,
         reason: Option<&str>,
@@ -146,7 +146,7 @@ pub trait Breaker: Send + Sync {
         token: &Pass<Route>,
     ) -> bool {
         let _ = reason;
-        self.observe(pool, destination, outcome, now, token)
+        self.observe(set, destination, outcome, now, token)
     }
 
     /// Record an organic attempt with its admission's probe epoch.
@@ -171,14 +171,14 @@ pub trait Breaker: Send + Sync {
     /// A non-success answer judged and recorded: [`Self::classify`], then [`Self::observe`] of the
     fn judge(
         &self,
-        pool: &str,
+        set: &str,
         destination: DestinationId,
         status: UpstreamStatus,
         now: u64,
         token: &Pass<Route>,
     ) -> (Classified, bool) {
         let classified = self.classify(destination, status);
-        let tripped = self.observe(pool, destination, classified.outcome, now, token);
+        let tripped = self.observe(set, destination, classified.outcome, now, token);
         (classified, tripped)
     }
 
@@ -215,7 +215,7 @@ pub trait Breaker: Send + Sync {
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>);
 
     /// Release a probe that was won but never dispatched. Owner-checked against the epoch that was
-    fn release_probe(&self, pool: &str, destination: DestinationId, epoch: u64, now: u64);
+    fn release_probe(&self, set: &str, destination: DestinationId, epoch: u64, now: u64);
 
     /// Spend one unit of the destination's lifetime request budget. True when the spend happened
     fn spend_budget(&self, destination: DestinationId) -> bool;
@@ -336,12 +336,12 @@ pub struct Dispatched {
     pub leg: u8,
     /// Which attempt of the walk this is, counted from one.
     pub attempt: u32,
-    /// Which pool cell the attempt is recorded against: the pool's own shared name.
+    /// Which member set cell the attempt is recorded against: the member set's own shared name.
     pub pool: busbar_contract::kept::Text,
     /// Which member of the verified set is being dialled.
     pub destination: DestinationId,
-    /// The lane being dialled: the member's own lane key (its pool name, `plane<SEP>member`),
-    /// shared with the pool (no copy). `None` only for a dial with no member behind it.
+    /// The lane being dialled: the member's own lane key (its member set name, `plane<SEP>member`),
+    /// shared with the member set (no copy). `None` only for a dial with no member behind it.
     pub lane: Option<busbar_contract::kept::Text>,
     /// The unit the walk serves: the record is written under that unit's facts.
     pub unit: busbar_contract::UnitKey,
@@ -388,7 +388,8 @@ pub mod disposition {
     pub const ATTEMPT_TIMEOUT: &str = "attempt_timeout";
     /// A definitive signal about the shared destination.
     pub const HARD_DOWN: &str = Disposition::HardDown.label();
-    /// The request was too large for this destination's window.
+    /// The member refused the request for its size: not the member's fault, the walk continues. The
+    /// label's bytes are the metric exposition's and never change.
     pub const CONTEXT_LENGTH: &str = Disposition::ContextLength.label();
 }
 

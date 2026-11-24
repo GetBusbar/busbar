@@ -61,7 +61,6 @@ use busbar_kernel::plugin_records::{
 };
 use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
 use busbar_plugin_abi::host_side::needs::{DirNeed, NeedErr, NeedOut};
-use busbar_plugin_abi::plane::CARRIER_HTTP;
 use busbar_plugin_loader::instance::{
     Ceilings, ImagesBuilder, InstanceSpec, OpenPurpose, Registry,
 };
@@ -69,6 +68,7 @@ use busbar_plugin_test::fake_needs::FakeNeeds;
 use busbar_plugin_test::suites::harness::Harness;
 use busbar_ports::auth::{AuthPort, UpstreamIn};
 use busbar_ports::binder::RefSource;
+use busbar_ports::plane::core_carrier::HTTP as CARRIER_HTTP;
 use busbar_ports::CallCx;
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -949,11 +949,7 @@ impl AuthRig {
 
     /// Open `config` as a new instance and mint once: whether the mint answered a credential, or the open's
     /// refusal when the instance does not open.
-    fn try_mint(
-        &self,
-        style: &str,
-        config: &busbar_contract::json::Value,
-    ) -> Result<bool, String> {
+    fn try_mint(&self, style: &str, config: &busbar_contract::json::Value) -> Result<bool, String> {
         let bytes = busbar_contract::json::to_vec(config).expect("json");
         let name = format!("{style}-{}", self.opened.fetch_add(1, Ordering::SeqCst));
         let spec = self.spec(&name, &bytes);
