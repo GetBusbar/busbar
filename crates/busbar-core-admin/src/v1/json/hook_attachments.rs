@@ -187,15 +187,26 @@ fn section_of<'a>(app: &'a App, key: &str) -> Option<&'a Value> {
 }
 
 /// The attached hook names at `point` in the running configuration, in firing order; `None` when
-/// the configuration has no such point. The every-walk list is read where the attach wrote it: the
-/// `hooks` list of the plane section under the declared root term; only a generation whose section
-/// lists none reads core's `App::global_hooks`.
+/// the configuration has no such point. The declared root term answers what its walks fire, the
+/// two lists the seat binds (`WalkPlan::new(cfg.global_hooks, section hooks)`, walked global first):
+/// core's `App::global_hooks`, then the names of the plane section's own `hooks` list (where the
+/// attach writes) not already in it. While `App::global_hooks` names any hook, the overlay shadows
+/// `/<root>/hooks` (`config_document::shadowed_path`), so an edit planned on this list never
+/// writes an overlay name into the section.
 pub(super) fn list_at(app: &App, point: &Point) -> Option<Vec<String>> {
     match point {
-        Point::Global(root) => Some(
-            names(section_of(app, root).and_then(|section| section.get(REGISTRATION_HOOKS_KEY)))
-                .unwrap_or_else(|| app.global_hooks.clone()),
-        ),
+        Point::Global(root) => {
+            let mut fired = app.global_hooks.clone();
+            let section = names(
+                section_of(app, root).and_then(|section| section.get(REGISTRATION_HOOKS_KEY)),
+            );
+            for name in section.unwrap_or_default() {
+                if !fired.contains(&name) {
+                    fired.push(name);
+                }
+            }
+            Some(fired)
+        }
         Point::Definition { root, name } => names(
             section_of(app, root)?
                 .get("definitions")?
