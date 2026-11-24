@@ -338,7 +338,14 @@ async fn head(
     store: &CoreStore,
     operation: &[u8; 16],
 ) -> Result<Option<(Head, Secret<Vec<u8>>)>, RecoveryError> {
-    let Some(raw) = read(store, vec![address(operation)]).await?.pop().flatten() else {
+    let raw = read(store, vec![address(operation)]).await?.pop().flatten();
+    selection_head(raw)
+}
+/// A selection row as read: absent, or its decoded head beside the exact bytes.
+fn selection_head(
+    raw: Option<Secret<Vec<u8>>>,
+) -> Result<Option<(Head, Secret<Vec<u8>>)>, RecoveryError> {
+    let Some(raw) = raw else {
         return Ok(None);
     };
     let decoded: Head =
@@ -1331,7 +1338,9 @@ impl StoreRecovery {
     ///   plugin is not proof that the store holds it;
     /// - the origin parent, on which the CAS carries no guard (SHUTDOWN-HANG F2.1(3)): its
     ///   selected ancestry must still name the origin checkpoint, and its row must still be the one
-    ///   that ancestry was read from, checked in the same read as the read-back.
+    ///   that ancestry was read from. Its head is read in the same read as the read-back and its
+    ///   ancestry walked only after it, so the origin is proved fresh after the selection is seen
+    ///   held; a proof read before the read-back never stands in for it.
     ///
     /// Every other outcome keeps the complete `verify_written_checkpoint`: a re-driven attempt
     /// (its earlier crossing was in doubt) and a no-effect another driver resolved.
@@ -1340,17 +1349,34 @@ impl StoreRecovery {
         event: &RecoveryEvent,
         written: &Head,
     ) -> Result<(), RecoveryError> {
-        let value = json::to_vec(written).map_err(|e| invalid_from(&e))?;
-        let mut predicates = vec![Predicate {
-            address: address(&event.operation_id),
-            expected: ExpectedValue::Exact(Secret::new(value)),
-        }];
+        let value = Secret::new(json::to_vec(written).map_err(|e| invalid_from(&e))?);
         let Some(origin) = event.origin_reference()? else {
-            return check(&self.store, predicates).await;
+            return check(
+                &self.store,
+                vec![Predicate {
+                    address: address(&event.operation_id),
+                    expected: ExpectedValue::Exact(value),
+                }],
+            )
+            .await;
         };
+        // (SV, persist_prefix_preproof_cannot_replace_fresh_post_cas_origin_verification) The
+        // read-back and the parent's head are ONE read, and the parent's ancestry is walked only
+        // after it: the origin is proved fresh after the selection is seen held, never by a proof
+        // read before it. Same number of store round trips as reading the parent first.
+        let mut values = read(
+            &self.store,
+            vec![address(&event.operation_id), address(&origin.operation_id)],
+        )
+        .await?;
+        let parent = values.pop().flatten();
+        if values.pop().flatten().as_ref() != Some(&value) {
+            return Err(RecoveryError::Conflict(
+                "recovery evidence changed during verification".into(),
+            ));
+        }
         let mut history = self.continuing();
-        let (tip, raw) = head(&self.store, &origin.operation_id)
-            .await?
+        let (tip, raw) = selection_head(parent)?
             .ok_or_else(|| invalid("recovery origin has no selected parent"))?;
         let fingerprint = origin.event_fingerprint;
         let mut named = false;
@@ -1366,11 +1392,21 @@ impl StoreRecovery {
             ));
         }
         history.finish().await?;
-        predicates.push(Predicate {
-            address: address(&origin.operation_id),
-            expected: ExpectedValue::Exact(raw),
-        });
-        check(&self.store, predicates).await?;
+        // The parent row the ancestry was read from, and the written row, still hold.
+        check(
+            &self.store,
+            vec![
+                Predicate {
+                    address: address(&event.operation_id),
+                    expected: ExpectedValue::Exact(value),
+                },
+                Predicate {
+                    address: address(&origin.operation_id),
+                    expected: ExpectedValue::Exact(raw),
+                },
+            ],
+        )
+        .await?;
         self.keep_verified(&history);
         Ok(())
     }
