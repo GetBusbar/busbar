@@ -1777,7 +1777,9 @@ impl BookPreparation {
             Arc::clone(&latch),
         )
         .await
-        .map_err(|error| format!("money writer admission refused: {error:?}"))?;
+        .map_err(|error| format!("money writer admission refused: {error:?}"))?
+        // M16: one bound for both writers, decided once when the journal opened.
+        .with_commit_limits(self.journal.as_ref().unwrap().commit_limits());
         tails.bind(money, latch)?;
         // THE ONE FLAG: from here every applier reports and every finished tail goes to the
         // node's book. Installed before any admission (listeners bind after Ready).

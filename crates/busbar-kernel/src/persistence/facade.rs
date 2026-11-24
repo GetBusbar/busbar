@@ -502,8 +502,8 @@ impl CoreStore {
     /// [`PersistenceBackend::max_commit_bytes`]. Host [`Limits`] are core's own policy and may
     /// be larger. The runtime journal sizes its commit groups under this bound with M16's
     /// `journal::runtime::within_commit_bound`, decided once when it opens
-    /// (`RuntimeJournal::commit_limits`); the money writer (`governance::batch::commit`) lowers the
-    /// same bound with the same function for each batch it builds, off the request path. Until
+    /// (`RuntimeJournal::commit_limits`); the money writer (`governance::batch::commit`) sizes its
+    /// batches by that same decided value (`MoneyWriter::with_commit_limits`, bound at boot). Until
     /// interface row 12b this is the DECLARED `max_out`, not an instance's smaller input budget
     /// (AF2 F1).
     pub(crate) fn request_bound(&self) -> Option<usize> {
