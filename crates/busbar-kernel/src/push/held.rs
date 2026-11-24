@@ -215,6 +215,29 @@ enum Ended {
     Unopened,
 }
 
+/// What a held-target audit row records (its action, a literal in [`HeldTable::row`]).
+#[derive(Clone, Copy)]
+enum Act {
+    /// `plane_push_held_refused`: a SET, DELETE or held push refused (rate-limited, with its count).
+    HeldRefused,
+    /// `plane_push_target_set`.
+    Set,
+    /// `plane_push_target_replaced`: a second SET for one task.
+    Replaced,
+    /// `plane_push_target_deleted`: the setter's DELETE.
+    Deleted,
+    /// `plane_push_target_removed`: its subject no longer stands.
+    Removed,
+    /// `plane_push_target_unopened`: a stored row that does not open (rate-limited, with its count).
+    Unopened,
+    /// `plane_push_failed`.
+    Failed,
+    /// `plane_push_refused`.
+    Refused,
+    /// `plane_push_expired`.
+    Expired,
+}
+
 /// The process's held-target custody: every instance's table, the key material, the standing re-check.
 pub(super) struct Custody {
     tables: Mutex<HashMap<String, Arc<HeldTable>>>,
@@ -467,7 +490,7 @@ impl HeldTable {
             "a held push target refusal (reported once a minute, with its count)"
         );
         self.row(
-            "plane_push_held_refused",
+            Act::HeldRefused,
             "",
             "failure",
             "",
@@ -478,31 +501,32 @@ impl HeldTable {
     /// A held delivery left the queue (or a stored target did not open): a delivery is counted; a failure is
     /// reported as a refusal is.
     fn ended(&self, ended: Ended, now: u64) {
-        let (i, action) = match ended {
+        let (i, act, word) = match ended {
             Ended::Delivered => {
                 self.delivered.fetch_add(1, Ordering::Relaxed);
                 return;
             }
-            Ended::Failed => (Refusal::ALL.len(), "plane_push_failed"),
-            Ended::Refused => (Refusal::ALL.len() + 1, "plane_push_refused"),
-            Ended::Expired => (Refusal::ALL.len() + 2, "plane_push_expired"),
-            Ended::Unopened => (Refusal::ALL.len() + 3, "plane_push_target_unopened"),
+            Ended::Failed => (Refusal::ALL.len(), Act::Failed, "failed"),
+            Ended::Refused => (Refusal::ALL.len() + 1, Act::Refused, "refused"),
+            Ended::Expired => (Refusal::ALL.len() + 2, Act::Expired, "expired"),
+            Ended::Unopened => (Refusal::ALL.len() + 3, Act::Unopened, "unopened"),
         };
         let Some(repeats) = self.reports.count(i, now) else {
             return;
         };
         tracing::warn!(
             instance = %self.name,
-            action,
+            ended = word,
             repeats,
             "held pushes or targets ended unused (reported once a minute, with their count)"
         );
-        self.row(action, "", "failure", "", format!("x{repeats}"));
+        self.row(act, "", "failure", "", format!("x{repeats}"));
     }
 
-    fn row(&self, action: &str, task: &str, outcome: &str, principal: &str, message: String) {
-        (self.audit)(AuditRowInput {
-            action: action.to_owned(),
+    /// One audit row of `act`. Every action is stated here as a literal: the closed-set test of the catalogue
+    /// (`audit_action_catalogue_closed`) reads each one, and AUDIT_ACTIONS lists each one.
+    fn row(&self, act: Act, task: &str, outcome: &str, principal: &str, message: String) {
+        let row = AuditRowInput {
             resource: if task.is_empty() {
                 self.name.to_string()
             } else {
@@ -518,6 +542,44 @@ impl HeldTable {
             instance: Some(self.name.to_string()),
             message,
             ..AuditRowInput::default()
+        };
+        (self.audit)(match act {
+            Act::HeldRefused => AuditRowInput {
+                action: "plane_push_held_refused".to_owned(),
+                ..row
+            },
+            Act::Set => AuditRowInput {
+                action: "plane_push_target_set".to_owned(),
+                ..row
+            },
+            Act::Replaced => AuditRowInput {
+                action: "plane_push_target_replaced".to_owned(),
+                ..row
+            },
+            Act::Deleted => AuditRowInput {
+                action: "plane_push_target_deleted".to_owned(),
+                ..row
+            },
+            Act::Removed => AuditRowInput {
+                action: "plane_push_target_removed".to_owned(),
+                ..row
+            },
+            Act::Unopened => AuditRowInput {
+                action: "plane_push_target_unopened".to_owned(),
+                ..row
+            },
+            Act::Failed => AuditRowInput {
+                action: "plane_push_failed".to_owned(),
+                ..row
+            },
+            Act::Refused => AuditRowInput {
+                action: "plane_push_refused".to_owned(),
+                ..row
+            },
+            Act::Expired => AuditRowInput {
+                action: "plane_push_expired".to_owned(),
+                ..row
+            },
         });
     }
 
@@ -1049,13 +1111,13 @@ impl StorePushQueue {
         }
         next.insert(reference, target);
         table.by_ref.store(Arc::new(next));
-        let action = if old.is_some() {
-            "plane_push_target_replaced"
+        let act = if old.is_some() {
+            Act::Replaced
         } else {
-            "plane_push_target_set"
+            Act::Set
         };
         table.row(
-            action,
+            act,
             set.task,
             "success",
             setter.subject,
@@ -1106,7 +1168,7 @@ impl StorePushQueue {
             .find(|t| *t.task == *task && *t.subject == *setter.subject)
             .cloned()
             .ok_or(Refusal::Unknown)?;
-        self.remove_targets(who, table, &held, &[target], "plane_push_target_deleted")
+        self.remove_targets(who, table, &held, &[target], Act::Deleted)
             .await
     }
 
@@ -1117,7 +1179,7 @@ impl StorePushQueue {
         table: &HeldTable,
         held: &HashMap<[u8; 16], Arc<Target>>,
         gone: &[Arc<Target>],
-        action: &str,
+        act: Act,
     ) -> Result<(), Refusal> {
         let mutations = gone
             .iter()
@@ -1137,7 +1199,7 @@ impl StorePushQueue {
         for t in gone {
             next.remove(&t.reference);
             table.row(
-                action,
+                act,
                 &t.task,
                 "success",
                 &t.subject,
@@ -1367,7 +1429,7 @@ impl StorePushQueue {
         }
         table.refused(Refusal::NotStanding, (self.clock)());
         if let Err(refusal) = self
-            .remove_targets(who, table, &held, &gone, "plane_push_target_removed")
+            .remove_targets(who, table, &held, &gone, Act::Removed)
             .await
         {
             tracing::warn!(instance = %who.name, ?refusal, "a non-standing subject's push targets were not removed");
