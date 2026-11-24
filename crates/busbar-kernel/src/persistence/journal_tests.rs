@@ -95,6 +95,11 @@ struct Backend {
     /// Refuse any read whose answer would exceed this many bytes, as a store's per-read byte
     /// limit does (0: no limit).
     read_byte_limit: std::sync::atomic::AtomicUsize,
+    /// M16: the request bound this store declares (`max_commit_bytes`; 0: none). A commit whose encoding does not
+    /// fit is refused `Overloaded` before it is sent, exactly as the plugin store adapter refuses it.
+    commit_byte_limit: std::sync::atomic::AtomicUsize,
+    /// How many commits `commit_byte_limit` refused.
+    overloaded: std::sync::atomic::AtomicUsize,
 }
 impl PersistenceBackend for Backend {
     fn info(&self) -> BackendInfo {
@@ -187,11 +192,33 @@ impl PersistenceBackend for Backend {
     fn clock(&self, _: DatasetId) -> Call<'_, ClockObservation> {
         Box::pin(async { Err(Failure::Unavailable) })
     }
+    fn max_commit_bytes(&self) -> Option<usize> {
+        match self.commit_byte_limit.load(Ordering::SeqCst) {
+            0 => None,
+            limit => Some(limit),
+        }
+    }
     fn commit(
         &self,
         prepared: PreparedCandidate,
-        _key: busbar_contract::persistence::CommitKey,
+        key: busbar_contract::persistence::CommitKey,
     ) -> Call<'_, Decision> {
+        let limit = self.commit_byte_limit.load(Ordering::SeqCst);
+        if limit != 0 {
+            let mut out =
+                busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(limit);
+            if busbar_ports::codec::store::encode_candidate(
+                &mut out,
+                &prepared,
+                &key,
+                &busbar_contract::plugin::TestKernelSeal,
+            )
+            .is_err()
+            {
+                self.overloaded.fetch_add(1, Ordering::SeqCst);
+                return Box::pin(async { Err(Failure::Overloaded) });
+            }
+        }
         let sent = {
             let mut state = self.state.lock().unwrap();
             state.sent.push(prepared.clone());
@@ -1702,6 +1729,88 @@ async fn group_is_cut_at_the_store_byte_limit_and_a_full_run_goes_alone() {
         [2, 1, 1, 1],
         "byte cut at 2 runs; the full-limit run is sent alone"
     );
+    assert!(runs.iter().all(|run| owner.is_confirmed(run).unwrap()));
+}
+
+/// M16: a store that declares a request bound below core's own group sizing gets its groups cut to fit the bound:
+/// every append the store receives encodes within it, none is refused `Overloaded`, and every run confirms.
+/// Before the clamp, four 100 KiB runs (scan_items 4, scan_bytes 1 MiB) joined one group over the 256 KiB bound,
+/// which the store refused `Overloaded` before it was sent.
+#[tokio::test]
+async fn groups_are_cut_to_the_store_declared_commit_bound_and_none_is_refused_overloaded() {
+    let backend = Arc::new(Backend::default());
+    let bound = 256 * 1024;
+    backend.commit_byte_limit.store(bound, Ordering::SeqCst);
+    let store = CoreStore::attach(
+        backend.clone(),
+        WriterAuthority {
+            writer_epoch: 2,
+            writer: [4; 16],
+            execution_epoch: 3,
+        },
+        Limits {
+            pending_operations: 8,
+            conflict_retries: 1,
+            scan_items: 4,
+            scan_bytes: 1024 * 1024,
+        },
+    )
+    .await
+    .unwrap();
+    let owner = RuntimeJournal::open(
+        Arc::new(store),
+        7,
+        BufferBudget {
+            records: 64,
+            bytes: 1024 * 1024,
+        },
+    )
+    .await
+    .unwrap();
+    let runs: Vec<_> = (0..6u8)
+        .map(|n| {
+            owner
+                .stage_run(&[busbar_kernel_wal::Entry::new(
+                    RecordClass::Transaction,
+                    vec![n; 100 * 1024],
+                )])
+                .unwrap()
+        })
+        .collect();
+    appended(&backend);
+    let flushed = owner.flush().await;
+    assert_eq!(
+        backend.overloaded.load(Ordering::SeqCst),
+        0,
+        "no append is refused Overloaded by the store's declared bound"
+    );
+    flushed.unwrap();
+    let sent = appended(&backend);
+    assert!(
+        sent.len() >= 3,
+        "six 100 KiB runs under a 256 KiB bound need at least three appends, got {}",
+        sent.len()
+    );
+    assert_eq!(sent.iter().map(record_puts).sum::<usize>(), 6);
+    for candidate in &sent {
+        let mut out = busbar_plugin_abi::host_side::out_bufs::BufQueues::global().acquire(bound);
+        let key = busbar_contract::persistence::CommitKey::slotted(
+            1,
+            1,
+            &busbar_contract::caps::SlotSeal::acquire_for_tests(),
+        )
+        .expect("slot 1, seq 1");
+        assert!(
+            busbar_ports::codec::store::encode_candidate(
+                &mut out,
+                candidate,
+                &key,
+                &busbar_contract::plugin::TestKernelSeal,
+            )
+            .is_ok(),
+            "every append encodes within the declared bound"
+        );
+    }
     assert!(runs.iter().all(|run| owner.is_confirmed(run).unwrap()));
 }
 
