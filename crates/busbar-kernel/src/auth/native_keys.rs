@@ -481,7 +481,7 @@ pub(crate) fn admit_issued(
 
 /// The token of an `authorization` value that is a plain bearer: scheme `Bearer`, a token that is
 /// not empty and is not one core signed. `None` for any other value.
-fn bearer_of(value: &[u8]) -> Option<&str> {
+pub(crate) fn bearer_of(value: &[u8]) -> Option<&str> {
     std::str::from_utf8(value).ok().filter(|value| {
         value.split_once(' ').is_some_and(|(scheme, token)| {
             let token = token.trim();
@@ -517,22 +517,7 @@ pub(crate) async fn issued(
         return Ok(None);
     }
     let snapshot = head.snapshot();
-    let mut bearers: Vec<&str> = Vec::new();
-    let mut authorizations = 0usize;
-    let mut carriers = 0usize;
-    for line in head.credentials() {
-        if line.authorization {
-            authorizations += 1;
-            if let Some(bearer) = bearer_of(line.value) {
-                bearers.push(bearer);
-            }
-        } else if !line.value.is_empty() {
-            carriers += 1;
-        }
-    }
-    // Another credential beside the bearers: an `authorization` that is not a plain core
-    // bearer, or a header the chain reads that is not empty.
-    let others = authorizations - bearers.len() + carriers;
+    let (bearers, others) = issued_lines(head);
     // The URL the request was received at (a bearer carries no proof, so nothing is proven
     // against it).
     let url = app
@@ -559,6 +544,27 @@ pub(crate) async fn issued(
         return Err(DataRefused::Credential);
     }
     Ok(found)
+}
+
+/// What [`issued`] reads of a head: its plain core bearers (lent from the head), and how many other
+/// credentials sit beside them: an `authorization` that is not a plain core bearer, or a header the
+/// chain reads that is not empty.
+pub(crate) fn issued_lines(head: &HeadCredentials) -> (Vec<&str>, usize) {
+    let mut bearers: Vec<&str> = Vec::new();
+    let mut authorizations = 0usize;
+    let mut carriers = 0usize;
+    for line in head.credentials() {
+        if line.authorization {
+            authorizations += 1;
+            if let Some(bearer) = bearer_of(line.value) {
+                bearers.push(bearer);
+            }
+        } else if !line.value.is_empty() {
+            carriers += 1;
+        }
+    }
+    let others = authorizations - bearers.len() + carriers;
+    (bearers, others)
 }
 
 #[cfg(test)]

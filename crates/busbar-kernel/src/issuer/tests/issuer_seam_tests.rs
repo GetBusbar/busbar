@@ -180,6 +180,20 @@ static OWNER: std::sync::Once = std::sync::Once::new();
 /// handle it judges with. It names its sender constraint as the real owner does (a `cnf.jkt` binds,
 /// the `DPoP` scheme, the `dpop` proof field), so the door's judgement reads in kernel tests as it
 /// does in a build. Every kernel test that needs an issuer uses this one.
+/// The signature segment of a token this owner's `bound` calls key-bound while its constraint
+/// reading ([`owner_constraint`]) does not: an owner whose two answers DISAGREE (CRED-ONCE
+/// designer ruling, 2026-11-24). Core must still refuse it: the bound-carrier scan asks `bound`
+/// itself and never takes the constraint's `Unbound` as its answer.
+pub(crate) const DISAGREEING_SIGNATURE: &str = "owner-bound-disagrees";
+
+/// The test owner's `bound`: what [`owner_constraint`] reads, and also the one disagreeing token.
+fn owner_bound(token: &str) -> bool {
+    crate::auth::audience::Bearer::read(token).key_bound()
+        || token
+            .rsplit_once('.')
+            .is_some_and(|(_, signature)| signature == DISAGREEING_SIGNATURE)
+}
+
 pub(crate) fn owner() -> IssuerHandle {
     OWNER.call_once(|| {
         install(IssuerSeam {
@@ -194,7 +208,7 @@ pub(crate) fn owner() -> IssuerHandle {
             no_route: |_, _| false,
             protects: |_, _| false,
             constraint: owner_constraint,
-            bound: |token| crate::auth::audience::Bearer::read(token).key_bound(),
+            bound: owner_bound,
             proof_scheme: "DPoP",
             proof_field: "dpop",
             constraint_texts: TEXTS,
