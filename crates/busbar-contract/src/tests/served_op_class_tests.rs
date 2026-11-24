@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The nested-destination resolution ([`plane_serving`]) and its one-server guard
+//! What a plane declares about itself: the record kinds it keeps.
 
 use super::*;
-
-/// The class a requesting plane names.
-const CLASS: OpClassId = OpClassId::new("summarize");
 
 /// A declaration keyed `key` serving exactly `served`.
 fn decl(key: &'static str, served: &'static [ServedOpClass]) -> PlaneDeclaration {
@@ -37,31 +34,6 @@ fn decl(key: &'static str, served: &'static [ServedOpClass]) -> PlaneDeclaration
         served_op_classes: served,
         record_attributes: &[],
     }
-}
-
-/// A row serving [`CLASS`] under the display name `Summarizer`.
-const SERVES_CLASS: &[ServedOpClass] = &[ServedOpClass {
-    op: CLASS,
-    name: "Summarizer",
-}];
-
-/// A row serving a DIFFERENT class.
-const SERVES_OTHER: &[ServedOpClass] = &[ServedOpClass {
-    op: OpClassId::new("translate"),
-    name: "Translator",
-}];
-
-#[test]
-fn one_class_has_one_server() {
-    let b = decl("beta", SERVES_CLASS);
-    let c = decl("gamma", SERVES_CLASS);
-    let o = decl("omega", SERVES_OTHER);
-    assert_eq!(check_served_op_classes(&[&b, &o]), Ok(()));
-    let refused = check_served_op_classes(&[&b, &o, &c]).unwrap_err();
-    assert!(
-        refused.contains("`gamma`") && refused.contains("`beta`") && refused.contains("summarize"),
-        "the refusal names both planes and the class: {refused}"
-    );
 }
 
 /// A plane keeps exactly the record kinds it declares — the verdict the

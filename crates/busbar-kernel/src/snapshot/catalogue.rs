@@ -64,8 +64,7 @@ pub struct MetricDecl {
     /// The help text, with `HELP_SET` / `HELP_MEMBER` where the plane's word goes: read it
     /// with [`Self::help_in`].
     pub help: &'static str,
-    /// A plane may emit this family on core's behalf, with exactly [`Self::labels`] (the
-    /// metric-family guard, `busbar_contract::plane::check_metric_families`).
+    /// A plane may emit this family on core's behalf, with exactly [`Self::labels`].
     pub plane_carried: bool,
 }
 
