@@ -7,13 +7,16 @@
 //! the address must be the operator's, never the plugin's own choice. A default the plugin fills in when the
 //! operator wrote nothing names nothing.
 //!
-//! A settings string counts when it is a host (`db.internal`, `10.0.0.9`, `fd00::9`, `[fd00::9]`), a
-//! `host:port`, or a URL (by its authority: host, and port when written). DNS names compare without case and
-//! without one trailing dot; IP literals compare as addresses (so IPv6 spellings and brackets agree). A plain
-//! string at a secret or trust position does not count, and a reference's own text never counts.
+//! A settings string counts only as an IP literal (`10.0.0.9`, `fd00::9`, `[fd00::9]`: any port), a `host:port`,
+//! or an absolute URL (its host, at its explicit port or else its scheme's default port; a scheme with no known
+//! default and no port names nothing). A bare word (`mysql`), a DNS name with no port and `user@host` with no
+//! scheme name nothing (R1-CHECK-ENDPOINTS points 1-2, until the image declares its endpoint setting paths). DNS
+//! names compare without case and without one trailing dot, stripped once on each side (the frozen dest is read
+//! as frozen); IP literals compare as addresses. A plain string at a secret or trust position does not count, and
+//! a reference's own text never counts.
 //!
 //! A secret reference the operator wrote (at a secret or reference position, or anywhere a converting bind took
-//! one) counts by its RESOLVED value, read the same way (ruling option a). It is resolved only when the plain
+//! one) counts by its RESOLVED value, read the same way, its host only in canonical form (ruling option a). It is resolved only when the plain
 //! strings leave an endpoint unnamed, through the `RefSource` the bind resolves plugin settings with
 //! ([`Registry::judge_operator_reach`]); the value lives only in wiped custody (`SecureVec`, the host in a
 //! `SecureString`) for the comparison and is never kept, logged or written into any text. A reference that does
@@ -111,35 +114,12 @@ fn strike(value: &[u8], unnamed: &mut Vec<(Host, u16)>) {
     }
 }
 
-/// What a resolved reference value names, read inside the caller's wiped buffer: the authority is cut out in
-/// place (after `scheme://`, before the first `/`, `?` or `#`) and everything up to and including its last `@` is
-/// dropped before any helper sees it, so only the `host[:port]` slice reaches `host_port` (and only the host
-/// reaches `busbar_contract::net`). No copy of the value, its userinfo or its path is made.
+/// What a resolved reference value names, read inside the caller's wiped buffer by the same rule as a plain
+/// setting ([`authority_of`]): the authority is cut out in place and its userinfo dropped before any helper sees
+/// it. The host is read only in the canonical form the freeze dials ([`canonical_host`]): nothing of a resolved
+/// value is percent-decoded or IDNA-mapped, so no unwiped copy of it is made.
 fn resolved_authority(value: &[u8]) -> Option<(Host, Option<u16>)> {
-    let text = core::str::from_utf8(value).ok()?.trim();
-    if text.is_empty() || text.len() > 2048 {
-        return None;
-    }
-    let rest = match text.split_once("://") {
-        Some((scheme, rest)) => {
-            let first = scheme.bytes().next()?;
-            if !first.is_ascii_alphabetic()
-                || !scheme
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-            {
-                return None;
-            }
-            rest
-        }
-        None => text,
-    };
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host_port_text = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
-    if let Ok(ip) = host_port_text.parse::<IpAddr>() {
-        return Some((Host::Ip(ip), None));
-    }
-    host_port(host_port_text)
+    authority_of(core::str::from_utf8(value).ok()?, canonical_host)
 }
 
 fn refusal(name: &str, module: &str) -> OpenError {
@@ -270,12 +250,26 @@ impl Registry {
             };
             strike(value.as_slice(), &mut open);
         }
-        // Deferred: a reference `--validate` could not resolve may name what is still unnamed; the open judges it.
-        if open.is_empty() || deferred {
-            Ok(())
-        } else {
-            Err(refusal(s.name, module))
+        if open.is_empty() {
+            return Ok(());
         }
+        if !deferred {
+            return Err(refusal(s.name, module));
+        }
+        // Deferred: a reference `--validate` could not resolve may name what is still unnamed; the open judges it
+        // before any dial. `--validate` never reports that as judged: one note per such endpoint, core text only.
+        let of = open.len();
+        for (at, _) in open.iter().enumerate() {
+            tracing::warn!(
+                instance = s.name,
+                module,
+                endpoint = at + 1,
+                of,
+                "a private-reach CHECK endpoint is not judged: resolved at open (only a secret reference \
+                 --validate does not resolve may name its host; the open refuses it unless the resolved value does)"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -362,8 +356,9 @@ fn pointer_of(at: &[String]) -> String {
     out
 }
 
-/// The host and port a declared endpoint dials, in the canonical form core freezes. None: a unix socket (no
-/// host; core's own `unix_paths` gate it) or a dest the freeze refuses anyway.
+/// The host and port a declared endpoint dials, in the canonical form core freezes, read as frozen: the freeze
+/// already removed one trailing dot, so none is removed again ([`declared_host`]). None: a unix socket (no host;
+/// core's own `unix_paths` gate it) or a dest the freeze refuses anyway.
 fn declared_authority(ep: &DeclaredEndpoint) -> Option<(Host, u16)> {
     let canonical = NetworkEndpoint::new(ep.op, ep.flags, &ep.dest)?;
     let dest = &*canonical.dest;
@@ -371,30 +366,99 @@ fn declared_authority(ep: &DeclaredEndpoint) -> Option<(Host, u16)> {
         return None;
     }
     let authority = dest.split_once("://").map_or(dest, |(_, rest)| rest);
-    match host_port(authority)? {
+    match host_port(authority, declared_host)? {
         (host, Some(port)) => Some((host, port)),
         (_, None) => None,
     }
 }
 
-/// What one settings string names, if it reads as a host, a `host:port` or a URL.
+/// What one plain settings string names ([`authority_of`], the host normalised by [`host_of`]).
 fn written_authority(raw: &str) -> Option<(Host, Option<u16>)> {
+    authority_of(raw, host_of)
+}
+
+/// R1-CHECK-ENDPOINTS points 1 and 2: what one string names, until the image declares its endpoint-carrying
+/// setting paths. An IP literal (`10.0.0.9`, `fd00::9`, `[fd00::9]`) names its address at any port. A URL
+/// (`scheme://authority...`) names its host at its explicit port, else at its scheme's default port; a scheme
+/// with no default ([`default_port`]) and no port names nothing. A schemeless `host:port` names the host at that
+/// port. Anything else names nothing: a bare word (`mysql`), a DNS name with no port, `user@host` with no scheme.
+fn authority_of(raw: &str, read: fn(&str) -> Option<Host>) -> Option<(Host, Option<u16>)> {
     let raw = raw.trim();
     if raw.is_empty() || raw.len() > 2048 {
         return None;
     }
-    if let Ok(ip) = raw.parse::<IpAddr>() {
+    if let Some(ip) = ip_literal(raw) {
         return Some((Host::Ip(ip), None));
     }
-    let authority = busbar_contract::net::url_authority(raw);
-    if authority.scheme.is_none() && raw.contains("://") {
-        return None;
-    }
-    host_port(authority.host_port)
+    let (host, port) = match raw.split_once("://") {
+        Some((scheme, rest)) => {
+            if !valid_scheme(scheme) {
+                return None;
+            }
+            let authority = rest.split(['/', '\\', '?', '#']).next()?;
+            let host_port_text = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+            let (host, port) = host_port(host_port_text, read)?;
+            (host, port.or_else(|| default_port(scheme))?)
+        }
+        None => {
+            let (host, port) = host_port(raw, read)?;
+            (host, port?)
+        }
+    };
+    Some((host, Some(port)))
 }
 
-/// `host`, `host:port`, `[v6]` or `[v6]:port`. A port is 1-65535 in decimal digits.
-fn host_port(text: &str) -> Option<(Host, Option<u16>)> {
+/// An IP literal written alone: an IPv4 or IPv6 address, or an IPv6 address in brackets.
+fn ip_literal(raw: &str) -> Option<IpAddr> {
+    let inner = raw
+        .strip_prefix('[')
+        .and_then(|r| r.strip_suffix(']'))
+        .unwrap_or(raw);
+    inner.parse::<IpAddr>().ok()
+}
+
+/// `scheme` as RFC 3986 spells one.
+fn valid_scheme(scheme: &str) -> bool {
+    scheme
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic())
+        && scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+/// The port a URL of `scheme` states when it writes none: the registered default of the web schemes and of the
+/// infrastructure schemes an operator writes as a URL. Any other scheme states no port.
+fn default_port(scheme: &str) -> Option<u16> {
+    const DEFAULTS: &[(&str, u16)] = &[
+        ("http", 80),
+        ("https", 443),
+        ("ws", 80),
+        ("wss", 443),
+        ("postgres", 5432),
+        ("postgresql", 5432),
+        ("mysql", 3306),
+        ("mariadb", 3306),
+        ("redis", 6379),
+        ("rediss", 6379),
+        ("valkey", 6379),
+        ("valkeys", 6379),
+        ("mongodb", 27017),
+        ("amqp", 5672),
+        ("amqps", 5671),
+        ("nats", 4222),
+        ("ldap", 389),
+        ("ldaps", 636),
+    ];
+    DEFAULTS
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(scheme))
+        .map(|(_, port)| *port)
+}
+
+/// `host`, `host:port`, `[v6]` or `[v6]:port`, the host read by `read`. A port is 1-65535 in decimal digits.
+fn host_port(text: &str, read: fn(&str) -> Option<Host>) -> Option<(Host, Option<u16>)> {
     let (host, port) = if let Some(inner) = text.strip_prefix('[') {
         let (literal, rest) = inner.split_once(']')?;
         let port = match rest {
@@ -409,7 +473,7 @@ fn host_port(text: &str) -> Option<(Host, Option<u16>)> {
             Some(_) => return None,
             None => (text, None),
         };
-        (host_of(host)?, port)
+        (read(host)?, port)
     };
     let port = match port {
         None => None,
@@ -421,6 +485,8 @@ fn host_port(text: &str) -> Option<(Host, Option<u16>)> {
     Some((host, port))
 }
 
+/// A plain setting's host, normalised as the freeze normalises a dest (case, IDNA, percent-encoding, one
+/// trailing dot).
 fn host_of(host: &str) -> Option<Host> {
     if host.is_empty()
         || host
@@ -439,6 +505,32 @@ fn host_of(host: &str) -> Option<Host> {
     // Lower-cased in place and adopted by wiped custody: no unwiped copy of the name is left behind.
     name.make_ascii_lowercase();
     Some(Host::Name(SecureString::from(name)))
+}
+
+/// A frozen dest's host, as frozen: an IP literal, or the canonical name with nothing stripped again.
+fn declared_host(host: &str) -> Option<Host> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Some(Host::Ip(ip));
+    }
+    (!host.is_empty()).then(|| Host::Name(SecureString::from(host.to_owned())))
+}
+
+/// A resolved value's host, only in the canonical form the freeze dials: an IP literal, or ASCII letters, digits,
+/// `-` and `.` (any case), one trailing dot removed. Nothing is decoded or mapped; the one copy made (lower-cased,
+/// at its final size) is adopted by wiped custody at once.
+fn canonical_host(host: &str) -> Option<Host> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Some(Host::Ip(ip));
+    }
+    let name = host.strip_suffix('.').unwrap_or(host);
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+    {
+        return None;
+    }
+    Some(Host::Name(SecureString::from(name.to_ascii_lowercase())))
 }
 
 /// Every string in `node` that names a host, skipping the opaque positions and references at `refs` positions.
