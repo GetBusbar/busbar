@@ -216,7 +216,7 @@ impl<'a> Bytes<'a> {
         unsafe { core::slice::from_raw_parts(self.ptr.get(), self.len) }
     }
     /// A pair list as one blob of a call: the borrowed array itself (its length is `32 * n`). The read
-    /// side is `Args::pairs`, inside an entry whose layout names this blob a pair list.
+    /// side is `Args::pairs`, which reads it only when the call marks it (`Call::pairs_at`).
     pub const fn of_pairs(pairs: &'a [Pair<'a>]) -> Bytes<'a> {
         Bytes {
             ptr: Shared::new(pairs.as_ptr().cast()),
@@ -248,6 +248,10 @@ impl<'a> Bytes<'a> {
             len: self.len / each,
             _l: PhantomData,
         })
+    }
+    /// The address, never dereferenced: `Call::pairs_at` compares it with a pair list's.
+    pub(crate) fn addr(self) -> usize {
+        self.ptr.get().addr()
     }
     /// Host side: the address and length, for the image bounds check (never dereferenced).
     #[cfg(feature = "host")]

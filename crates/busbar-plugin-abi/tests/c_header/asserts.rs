@@ -159,6 +159,10 @@ pub fn generate() -> String {
     eq("offsetof(bb_call, head)", abi::types::CALL_HEAD_AT as u64);
     eq("offsetof(bb_call, texts)", abi::types::CALL_TEXTS_AT as u64);
     eq("offsetof(bb_call, blobs)", abi::types::CALL_BLOBS_AT as u64);
+    eq("offsetof(bb_call, pairs)", abi::types::CALL_PAIRS_AT as u64);
+    // Move row 14: 72 bytes, the pair mask last; the Rust side states it once (CALL_SIZE).
+    eq("sizeof(bb_call)", abi::types::CALL_SIZE as u64);
+    eq("_Alignof(bb_call)", align_of::<abi::types::Call<'static>>() as u64);
     eq(
         "sizeof(bb_call)",
         size_of::<abi::types::Call<'static>>() as u64,
