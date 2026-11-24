@@ -348,9 +348,9 @@ async fn a_failed_era_row_retries_without_repeating_the_successful_plain_row() {
         .await
         .unwrap();
     assert_eq!(
-        era.models
+        era.lanes
             .iter()
-            .find(|row| row.model == "42")
+            .find(|row| row.lane == "42")
             .map(|row| stored_whole_for_test(
                 row.usage_units
                     .get(super::super::ERA_FEE_UNIT)
@@ -459,9 +459,9 @@ async fn correction_hydration_preserves_an_older_inflight_eras_retry_and_group_o
         .await
         .unwrap();
     assert_eq!(
-        era.models
+        era.lanes
             .iter()
-            .find(|row| row.model == "42")
+            .find(|row| row.lane == "42")
             .map(|row| stored_whole_for_test(
                 row.usage_units
                     .get(super::super::ERA_FEE_UNIT)

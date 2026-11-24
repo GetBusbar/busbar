@@ -78,9 +78,9 @@ fn usage(amount: i128) -> UsageDelta {
     UsageDelta {
         requests: 1,
         billable_requests: 1,
-        models: vec![LaneTokensDelta {
+        lanes: vec![LaneTokensDelta {
             scale: 6,
-            model: "neutral-unit".into(),
+            lane: "neutral-unit".into(),
             usage_units: BTreeMap::from([("input".into(), amount)]),
         }],
     }
@@ -187,10 +187,10 @@ async fn exercise(backend: Arc<dyn PersistenceBackend>) -> Transcript {
         }
         let kept = store.ledger().get_usage(planes[index], 100).await.unwrap();
         assert_eq!((kept.requests, kept.billable_requests), (1, 1));
-        assert_eq!(kept.models[0].scale, 6);
+        assert_eq!(kept.lanes[0].scale, 6);
         assert_eq!(
-            kept.models[0].usage_units["input"],
-            delta.models[0].usage_units["input"]
+            kept.lanes[0].usage_units["input"],
+            delta.lanes[0].usage_units["input"]
         );
         assert!(store
             .ledger()

@@ -982,12 +982,12 @@ impl Custody {
                     - i128::from(row.expected.billable_requests),
                 ..Default::default()
             };
-            for lane in &row.replacement.models {
+            for lane in &row.replacement.lanes {
                 let before = row
                     .expected
-                    .models
+                    .lanes
                     .iter()
-                    .find(|before| before.model == lane.model);
+                    .find(|before| before.lane == lane.lane);
                 for (unit, count) in &lane.usage_units {
                     let previous = before
                         .and_then(|before| before.usage_units.get(unit))
@@ -995,7 +995,7 @@ impl Custody {
                         .unwrap_or(0);
                     change_unit(
                         &mut capacity,
-                        &lane.model,
+                        &lane.lane,
                         unit,
                         Count::from_stored(*count, lane.scale)
                             .map_err(unresolved)?
@@ -1011,17 +1011,17 @@ impl Custody {
                     );
                 }
             }
-            for lane in &row.expected.models {
+            for lane in &row.expected.lanes {
                 let after = row
                     .replacement
-                    .models
+                    .lanes
                     .iter()
-                    .find(|after| after.model == lane.model);
+                    .find(|after| after.lane == lane.lane);
                 for (unit, count) in &lane.usage_units {
                     if after.is_none_or(|after| !after.usage_units.contains_key(unit)) {
                         change_unit(
                             &mut capacity,
-                            &lane.model,
+                            &lane.lane,
                             unit,
                             -Count::from_stored(*count, lane.scale)
                                 .map_err(unresolved)?

@@ -1216,7 +1216,7 @@ mod issued_tests {
             id: "key-issuer".into(),
             generation_hash: "g1".into(),
             name: "key-issuer".into(),
-            allowed_scopes: Some(vec![ScopeRef::pool("small")]),
+            allowed_scopes: Some(vec![ScopeRef::set("small")]),
             enabled: true,
             ..Default::default()
         })

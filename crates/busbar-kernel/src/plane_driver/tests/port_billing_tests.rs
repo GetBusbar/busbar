@@ -514,7 +514,7 @@ mod routed {
             metric,
             amount,
             per: (metric != LimitMetric::Concurrent).then_some(LimitWindow::Total),
-            scope: pool.map(ScopeRef::pool),
+            scope: pool.map(ScopeRef::set),
             on_exhaust: None,
             downgrade_to: None,
             on_exhaustion: None,
@@ -525,7 +525,7 @@ mod routed {
     fn downgrading(pool: &str, cents: u64, to: &str) -> LimitCfg {
         LimitCfg {
             on_exhaust: Some(OnExhaust::Downgrade),
-            downgrade_to: Some(ScopeRef::pool(to)),
+            downgrade_to: Some(ScopeRef::set(to)),
             on_exhaustion: None,
             ..limit(LimitMetric::Budget, cents, Some(pool))
         }
@@ -585,7 +585,7 @@ mod routed {
             id: "k".into(),
             enabled: true,
             group: Some("team".into()),
-            allowed_scopes: scopes.map(|names| names.iter().map(|n| ScopeRef::pool(*n)).collect()),
+            allowed_scopes: scopes.map(|names| names.iter().map(|n| ScopeRef::set(*n)).collect()),
             ..Default::default()
         })
     }

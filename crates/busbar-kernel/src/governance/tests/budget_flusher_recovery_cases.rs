@@ -95,9 +95,9 @@ async fn flusher_resumes_not_landed_with_current_cost(drain: bool) {
     let day_bucket = "group:g@day";
     let day_window = crate::governance::budget_window(crate::governance::WINDOW_DAY, now);
     let foreign = UsageDelta {
-        models: vec![busbar_contract::records::LaneTokensDelta {
+        lanes: vec![busbar_contract::records::LaneTokensDelta {
             scale: 0,
-            model: MODEL.into(),
+            lane: MODEL.into(),
             usage_units: BTreeMap::from([("input".into(), 100)]),
         }],
         ..Default::default()
