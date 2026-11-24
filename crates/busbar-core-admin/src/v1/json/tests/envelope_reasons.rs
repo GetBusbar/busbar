@@ -532,3 +532,24 @@ fn no_reason_is_published_that_nothing_raises() {
         );
     }
 }
+
+/// S-PLANE-ADMIN-TEXT point 1: a plane's refusal status is mapped through core's closed table. The
+/// listed 4xx keep their status; a 401 or 407 is never passed (only core's gate says
+/// unauthenticated) and every other 4xx becomes 400; 503 stays; every other 5xx becomes 500.
+#[test]
+fn a_plane_admin_refusal_status_is_mapped_closed() {
+    use crate::v1::json::plane_admin_answer;
+    let kept = [400u16, 403, 404, 409, 412, 413, 415, 422, 429];
+    let to_400 = [401u16, 402, 405, 407, 410, 418, 428, 451, 499];
+    let to_500 = [500u16, 501, 502, 504, 507, 599];
+    let cases = kept
+        .iter()
+        .map(|s| (*s, *s))
+        .chain(to_400.iter().map(|s| (*s, 400)))
+        .chain(to_500.iter().map(|s| (*s, 500)))
+        .chain([(503, 503)]);
+    for (plane, want) in cases {
+        let got = plane_admin_answer(plane, Vec::new(), b"plane words".to_vec()).status();
+        assert_eq!(got.as_u16(), want, "a plane {plane} answers {want}");
+    }
+}
