@@ -11,12 +11,13 @@ use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::host_side::caller::InstanceLimits;
 use busbar_plugin_abi::kinds::export::export::tag::{AUDIT_HEAD, CUSTODY};
 use busbar_plugin_abi::records::{core_cfg, tag, CoreCfgRec, Rec, RecErr, Records};
+use busbar_plugin_abi::types::KindCode;
 
 use crate::SettledOut;
 
 /// Kind-blind extraction for limits; admission must use [`for_purpose`] with the opening kind.
 pub fn decode_settled<'o>(a: &Answer<'o>) -> Result<Option<SettledOut<'o>>, RecErr> {
-    settled_records(a.records(), true)
+    settled_records(a.records(), None)
 }
 
 /// The longest any limits duration may be (IF §12.22), in milliseconds.
@@ -96,16 +97,18 @@ fn core_cfg_ok(rec: &Rec<'_>) -> Result<(), RecErr> {
     Ok(())
 }
 
-/// The grammar behind [`decode_settled`], over the answer's records (TOKEN already excluded).
+/// The grammar behind [`decode_settled`], over the answer's records (TOKEN already excluded). `kind` is the opening
+/// kind; None (kind-blind, for limits only) admits every kind's trailing record.
 fn settled_records(
     mut recs: Records<'_>,
-    custody_allowed: bool,
+    kind: Option<KindCode>,
 ) -> Result<Option<SettledOut<'_>>, RecErr> {
     match recs.next_rec().transpose()? {
         Some(rec) if rec.tag == tag::INSTANCE => {}
         Some(rec) => return Err(RecErr::Unknown(rec.tag)),
         None => return Err(RecErr::Truncated),
     }
+    let custody_allowed = kind.is_none_or(|kind| kind == KindCode::Export);
     let mut config = None;
     // The answer's bytes from the first CORE_CFG on, and how many of them the CORE_CFG run takes.
     let mut core: Option<(&[u8], usize)> = None;
@@ -152,9 +155,9 @@ fn settled_records(
 pub fn for_purpose<'a>(
     recs: Records<'a>,
     converting: bool,
-    exporter: bool,
+    kind: KindCode,
 ) -> Result<Option<SettledOut<'a>>, RecErr> {
-    let out = settled_records(recs, exporter)?;
+    let out = settled_records(recs, Some(kind))?;
     if let (Some(settled), false) = (&out, converting) {
         for rec in Records::new(settled.core_cfg.rest()) {
             let rec = rec?;

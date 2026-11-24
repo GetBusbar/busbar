@@ -1555,7 +1555,7 @@ impl Registry {
         let Some(out) = for_purpose(
             answer.records(),
             s.purpose == OpenPurpose::ConvertUnstamped,
-            described.kind == KindCode::Export,
+            described.kind,
         )
         .map_err(|_| {
             plan_error(format!(
