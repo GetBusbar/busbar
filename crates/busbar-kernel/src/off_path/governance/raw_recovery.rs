@@ -19,6 +19,20 @@ use crate::governance::{
 };
 use serde::{Deserialize, Serialize};
 
+/// RESOLVE-EVIDENCE: what the ledger proves about one usage or metering operation
+/// ([`GovState::raw_ledger_evidence`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LedgerEvidence {
+    /// Its canonical receipt is present: it applied.
+    Applied,
+    /// Its receipt is absent and a cell it writes, in a window the prune cannot have reached,
+    /// holds no row: it never applied, so posting it now charges it exactly once.
+    NeverApplied,
+    /// Its receipt is absent and every cell it writes holds a row: the aggregate cells cannot
+    /// tell whether it landed. Only an operator may decide; posting it could charge it twice.
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UsageCustody {
@@ -833,32 +847,31 @@ impl GovState {
         }
     }
 
-    /// RESOLVE-EVIDENCE: a not-landed verdict re-posts the operation's chunk under a fresh
-    /// operation id, so it is admitted only when the ledger itself proves the original never
-    /// applied. The receipt cannot prove that: a unit terminal's removal deletes the receipt and
-    /// the recovery head in one CAS with no tombstone, and a stale keep can re-select the
-    /// original Intent, quarantined with its receipt absent. So:
-    /// - a present receipt proves the operation applied: refused;
+    /// RESOLVE-EVIDENCE: what the ledger itself proves about whether a usage or metering
+    /// operation applied. `None` for a correction: it keeps its receipt (removal never retires
+    /// one) and is not judged here. The one rule both the admin resolve verb
+    /// ([`Self::refuse_not_landed_over_ledger`]) and boot adoption of a permanently retired
+    /// writer's operations (`adopt_native_foreign`) decide by.
+    ///
+    /// The receipt alone cannot prove an operation did not land: a unit terminal's removal
+    /// deletes the receipt and the recovery head in one CAS with no tombstone, and a stale keep
+    /// can re-select the original Intent with its receipt absent. So:
+    /// - a present receipt proves the operation applied: [`LedgerEvidence::Applied`];
     /// - an absent receipt proves nothing: the ledger cells are the evidence. The operation
     ///   writes every cell it names in one CAS and only the dated-usage horizon prune deletes a
     ///   row, so one named cell with no row, in a window the prune cannot have reached (a
     ///   lifetime usage window, a dated window inside the horizon less a day of clock slack, or
-    ///   any metering cell), proves it never applied: admitted;
+    ///   any metering cell), proves it never applied: [`LedgerEvidence::NeverApplied`];
     /// - otherwise (every cell holds a row) the cells cannot tell this operation's effect from
-    ///   other writers' and refuse: the strictest rule the aggregate cells support.
-    ///
-    /// A correction keeps its receipt (removal never retires one) and is not judged here.
-    pub(crate) async fn refuse_not_landed_over_ledger(
-        &self,
+    ///   other writers': [`LedgerEvidence::Unknown`].
+    pub(crate) async fn raw_ledger_evidence(
+        store: &crate::persistence::facade::CoreStore,
         event: &RecoveryEvent,
-    ) -> Result<(), RecoveryError> {
+    ) -> RecordStoreResult<Option<LedgerEvidence>> {
         use busbar_contract::records::{dedupe::Dedupe, OpId};
-        let unavailable =
-            |error: RecordStoreError| rendered_error(RecoveryError::Unavailable, error);
-        let refused = || RecoveryError::Conflict(NOT_LANDED_LEDGER_REFUSAL.into());
         let (digest, usage, metering) = match event.kind {
             RecoveryKind::Usage => {
-                let values = Self::legacy_usage_values(event).map_err(unavailable)?;
+                let values = Self::legacy_usage_values(event)?;
                 let cells: Vec<(&str, u64, UsageDelta)> = values
                     .iter()
                     .map(|(bucket, window, delta)| (bucket.as_str(), *window, delta.clone()))
@@ -871,32 +884,25 @@ impl GovState {
                 (digest, usage, Vec::new())
             }
             RecoveryKind::Metering => {
-                let deltas = Self::legacy_metering_values(event).map_err(unavailable)?;
+                let deltas = Self::legacy_metering_values(event)?;
                 (*Dedupe::metering(&deltas).body(), Vec::new(), deltas)
             }
-            RecoveryKind::Correction => return Ok(()),
+            RecoveryKind::Correction => return Ok(None),
         };
-        let store = self.core_store().map_err(unavailable)?;
         let ledger = store.ledger();
         let (receipt, _) = ledger
             .recovery_receipt(OpId(event.operation_id), digest)
-            .await
-            .map_err(unavailable)?;
+            .await?;
         if receipt.is_some() {
-            return Err(refused());
+            return Ok(Some(LedgerEvidence::Applied));
         }
         let usage: Vec<(&str, u64)> = usage
             .iter()
             .map(|(bucket, window)| (bucket.as_str(), *window))
             .collect();
-        let present = ledger
-            .recovery_cells_present(&usage, &metering)
-            .await
-            .map_err(unavailable)?;
+        let present = ledger.recovery_cells_present(&usage, &metering).await?;
         if present.len() != usage.len() + metering.len() {
-            return Err(RecoveryError::Unavailable(
-                "ledger cell observation is incomplete".into(),
-            ));
+            return Err(invalid("ledger cell observation is incomplete"));
         }
         let unpruned_from = crate::store::now().saturating_sub(
             crate::governance::USAGE_WINDOW_HORIZON_SECS - crate::governance::SECS_PER_DAY,
@@ -905,13 +911,38 @@ impl GovState {
             .iter()
             .map(|(_, window)| *window == 0 || *window >= unpruned_from)
             .chain(metering.iter().map(|_| true));
-        if unprunable
-            .zip(present)
-            .any(|(unprunable, present)| unprunable && !present)
+        Ok(Some(
+            if unprunable
+                .zip(present)
+                .any(|(unprunable, present)| unprunable && !present)
+            {
+                LedgerEvidence::NeverApplied
+            } else {
+                LedgerEvidence::Unknown
+            },
+        ))
+    }
+
+    /// RESOLVE-EVIDENCE: a not-landed verdict re-posts the operation's chunk under a fresh
+    /// operation id, so it is admitted only when the ledger itself proves the original never
+    /// applied ([`Self::raw_ledger_evidence`] reads [`LedgerEvidence::NeverApplied`]); a present
+    /// receipt or cells that all hold rows refuse it: the strictest rule the aggregate cells
+    /// support. A correction is not judged here.
+    pub(crate) async fn refuse_not_landed_over_ledger(
+        &self,
+        event: &RecoveryEvent,
+    ) -> Result<(), RecoveryError> {
+        let unavailable =
+            |error: RecordStoreError| rendered_error(RecoveryError::Unavailable, error);
+        let store = self.core_store().map_err(unavailable)?;
+        match Self::raw_ledger_evidence(store, event)
+            .await
+            .map_err(unavailable)?
         {
-            Ok(())
-        } else {
-            Err(refused())
+            None | Some(LedgerEvidence::NeverApplied) => Ok(()),
+            Some(LedgerEvidence::Applied | LedgerEvidence::Unknown) => {
+                Err(RecoveryError::Conflict(NOT_LANDED_LEDGER_REFUSAL.into()))
+            }
         }
     }
 
