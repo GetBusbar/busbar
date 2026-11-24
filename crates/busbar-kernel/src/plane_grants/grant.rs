@@ -60,7 +60,7 @@ impl<'k> Grants<'k> {
     }
 
     /// Whether the grant reaches every item of `kind` (`["*"]` alone): what an item outside any
-    /// named group, such as a lane in no pool, is judged by.
+    /// named group, such as a lane in no member set, is judged by.
     #[must_use]
     pub fn reaches_every(&self, kind: &str) -> bool {
         !self.admin && !kind.is_empty() && matches!(self.kind(kind), Reach::All)
