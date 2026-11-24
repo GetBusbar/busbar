@@ -13,7 +13,7 @@ use busbar_plugin_abi::records::{tag as generic, Full, RecErr, Records, U32Rec, 
 use busbar_plugin_abi::types::Pair;
 use zerocopy::IntoBytes;
 
-use crate::plane::{MemberSetAnswer, ObservedAnswer, TrustAnswer, WorkAnswer};
+use crate::plane::{MemberSetAnswer, RunUsage, TrustAnswer, WorkAnswer};
 
 /// Round 13: the D_PROVIDER_SCHEMA text (at most one; a second is RecErr), or None.
 pub fn decode_provider_schema<'o>(describe: Records<'o>) -> Result<Option<&'o str>, RecErr> {
@@ -25,6 +25,33 @@ pub fn decode_provider_schema<'o>(describe: Records<'o>) -> Result<Option<&'o st
         }
     }
     Ok(schema)
+}
+
+/// RUN_USAGE: the most bytes its run id holds, the WK_REF text bound WORK_FIND and WORK_SETTLE read.
+pub const MAX_RUN_ID: usize = 128;
+
+/// RUN_USAGE (RUN-ONCE): the record's body is RUN_ID (the run's WK_REF text, 1..=[`MAX_RUN_ID`] bytes) then
+/// RUN_EVIDENCE (the plane's 32-byte evidence digest), each once, in that order, and nothing else. Anything
+/// else is RecErr (the adapter's FAULT BadRecords): a final usage that names no run cannot be billed to one.
+pub fn decode_run_usage(body: &[u8]) -> Result<RunUsage<'_>, RecErr> {
+    let mut nested = Records::new(body);
+    let run = nested.next().ok_or(RecErr::Size)??;
+    if run.tag != tag::RUN_ID {
+        return Err(RecErr::Unknown(run.tag));
+    }
+    let run = run.text()?;
+    if run.is_empty() || run.len() > MAX_RUN_ID {
+        return Err(RecErr::Size);
+    }
+    let evidence = nested.next().ok_or(RecErr::Size)??;
+    if evidence.tag != tag::RUN_EVIDENCE {
+        return Err(RecErr::Unknown(evidence.tag));
+    }
+    let evidence = <[u8; 32]>::try_from(evidence.body).map_err(|_| RecErr::Size)?;
+    if nested.next().is_some() {
+        return Err(RecErr::Size);
+    }
+    Ok(RunUsage { run, evidence })
 }
 
 /// §8.6 RefusalRec: the status core chose is clamped into 400..=599, and its text is at most 300 bytes.
@@ -326,38 +353,6 @@ pub fn encode_signed(w: &mut impl Writer, answers: &[SignedAnswer<'_>]) -> Resul
                     status: *status,
                 };
                 w.put_pod(tag::SIGNED, &ans)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// P_OBSERVED: OBS_SCOPE_ANS (check, status, scope id) and OBS_RECEIPT (check, status, receipt), in intent order.
-pub fn encode_observed(w: &mut impl Writer, answers: &[ObservedAnswer<'_>]) -> Result<(), Full> {
-    for answer in answers {
-        match answer {
-            ObservedAnswer::Scope {
-                check,
-                status,
-                scope,
-            } => {
-                let ans = plane::ObsScopeAns {
-                    check: *check,
-                    status: *status,
-                };
-                let id = scope.as_ref().map_or(&[][..], |id| &id[..]);
-                w.put_pod_tail(tag::OBS_SCOPE_ANS, &ans, id)?;
-            }
-            ObservedAnswer::Receipt {
-                check,
-                status,
-                receipt,
-            } => {
-                let ans = plane::ObsReceipt {
-                    check: *check,
-                    status: *status,
-                };
-                w.put_pod_tail(tag::OBS_RECEIPT, &ans, receipt)?;
             }
         }
     }
@@ -755,53 +750,6 @@ mod tests {
                 (10, refused::R_NOT_FOUND, 0, 0, 0),
             ]
         );
-    }
-
-    #[test]
-    fn observed_answers_keep_intent_order_with_their_tails() {
-        let answers = [
-            ObservedAnswer::Scope {
-                check: 1,
-                status: plane::OBS_READY,
-                scope: Some([9; 32]),
-            },
-            ObservedAnswer::Receipt {
-                check: 2,
-                status: plane::OBS_ACCEPTED,
-                receipt: b"receipt-1",
-            },
-            ObservedAnswer::Scope {
-                check: 3,
-                status: plane::OBS_REFUSED,
-                scope: None,
-            },
-        ];
-        let mut w = Reply::new();
-        encode_observed(&mut w, &answers).expect("fits");
-        let records = recs(w.as_bytes());
-        assert_eq!(records.len(), 3);
-        assert_eq!(records[0].tag, tag::OBS_SCOPE_ANS);
-        let (ans, tail) = records[0]
-            .pod_tail::<plane::ObsScopeAns>()
-            .expect("ObsScopeAns");
-        assert_eq!(
-            (ans.check, ans.status, tail),
-            (1, plane::OBS_READY, &[9u8; 32][..])
-        );
-        assert_eq!(records[1].tag, tag::OBS_RECEIPT);
-        let (ans, tail) = records[1]
-            .pod_tail::<plane::ObsReceipt>()
-            .expect("ObsReceipt");
-        assert_eq!(
-            (ans.check, ans.status, tail),
-            (2, plane::OBS_ACCEPTED, &b"receipt-1"[..])
-        );
-        assert_eq!(records[2].tag, tag::OBS_SCOPE_ANS);
-        let (ans, tail) = records[2]
-            .pod_tail::<plane::ObsScopeAns>()
-            .expect("ObsScopeAns");
-        assert_eq!((ans.check, ans.status), (3, plane::OBS_REFUSED));
-        assert!(tail.is_empty());
     }
 
     #[test]
