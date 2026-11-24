@@ -348,9 +348,29 @@ const MAX_WORDS: usize = 256;
 
 pub(crate) const OS_REFUSED: &str = "the operating system refused the write";
 
+/// The longest OS words a fault line carries, in bytes.
+pub(crate) const MAX_WORDS_BYTES: usize = 256;
+
+/// `text` with control characters escaped (one fault is one log line) and cut to [`MAX_WORDS_BYTES`] on a char boundary.
+fn bounded_words(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().min(MAX_WORDS_BYTES));
+    for c in text.chars() {
+        let piece: String = if c.is_control() {
+            c.escape_default().collect()
+        } else {
+            c.to_string()
+        };
+        if out.len() + piece.len() > MAX_WORDS_BYTES {
+            break;
+        }
+        out.push_str(&piece);
+    }
+    out
+}
+
 fn os_words(e: &std::io::Error) -> &'static str {
     static WORDS: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-    let text = e.to_string();
+    let text = bounded_words(&e.to_string());
     let mut words = WORDS
         .get_or_init(Mutex::default)
         .lock()
