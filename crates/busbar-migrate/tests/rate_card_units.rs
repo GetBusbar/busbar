@@ -236,7 +236,7 @@ fn an_overlay_rate_card_converts_like_the_file_it_replaces() {
 fn billed(entry: &RateEntryCfg) -> i64 {
     use busbar_kernel_ledger::cost::{price_ledger, whole, History, LedgerEntry};
     let card = std::collections::BTreeMap::from([("test-model".to_owned(), entry.clone())]);
-    let cost = busbar_kernel::cost::CostModel::resolve_parts(
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&card),
         0,
         &std::collections::BTreeMap::new(),

@@ -2197,7 +2197,7 @@ advanced:
 
     // Routing reads each unit's price off the card: the mean of input and output is 9.0.
     let routing =
-        crate::cost::CostModel::resolve_parts(Some(rc), 0, &std::collections::BTreeMap::new());
+        crate::cost::CostBasis::resolve_parts(Some(rc), 0, &std::collections::BTreeMap::new());
     let price = |class: &str| routing.routing_price("widget", class).expect("priced");
     assert_eq!((price("input") + price("output")) / 2.0, 9.0);
     assert_eq!(deploy.plane_fees[crate::tests::LLM].per_request, 2);

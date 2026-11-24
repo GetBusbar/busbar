@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::units::{install_unit_sums, UnitSum};
 use crate::governance::{LimitBlocked, VirtualKey, PLANE_LANE_SEP};
 use crate::persistence::facade::CoreStore;
@@ -67,7 +67,7 @@ fn limit(metric: LimitMetric, amount: u64, of: Option<&'static str>) -> LimitCfg
 }
 
 /// Group `fleet` with `limits`, resolved as the rates are.
-fn rates(limits: Vec<LimitCfg>) -> CostModel {
+fn rates(limits: Vec<LimitCfg>) -> CostBasis {
     let mut groups = BTreeMap::new();
     groups.insert(
         String::from("fleet"),
@@ -78,7 +78,7 @@ fn rates(limits: Vec<LimitCfg>) -> CostModel {
             ..Default::default()
         },
     );
-    CostModel::resolve_parts(None, 0, &groups)
+    CostBasis::resolve_parts(None, 0, &groups)
 }
 
 fn key(id: &str) -> VirtualKey {
@@ -108,12 +108,12 @@ async fn node(store: &Arc<CoreStore>) -> GovState {
 
 /// One unit of work on `node`, as a node's data path makes it: the fleet credit top-up, the
 /// synchronous admission, then its settled count (one gadget) once it completes.
-async fn work_on(node: &GovState, cm: &CostModel, key: &VirtualKey) -> bool {
+async fn work_on(node: &GovState, cm: &CostBasis, key: &VirtualKey) -> bool {
     work_in(node, cm, key, "").await
 }
 
 /// [`work_on`] dispatched through `scope`.
-async fn work_in(node: &GovState, cm: &CostModel, key: &VirtualKey, scope: &str) -> bool {
+async fn work_in(node: &GovState, cm: &CostBasis, key: &VirtualKey, scope: &str) -> bool {
     node.prepare_fleet_caps(cm, key, "", NOW).await;
     if node.try_admit(cm, key, scope, NOW).is_err() {
         return false;
@@ -127,7 +127,7 @@ async fn work_in(node: &GovState, cm: &CostModel, key: &VirtualKey, scope: &str)
 /// Alternate `attempts` units of work over the two nodes; the number the fleet admitted.
 async fn split_traffic(
     nodes: [&GovState; 2],
-    cm: &CostModel,
+    cm: &CostBasis,
     key: &VirtualKey,
     attempts: usize,
 ) -> u64 {
@@ -260,7 +260,7 @@ async fn a_node_shutting_down_returns_its_unspent_named_unit_credit() {
 /// admitted, in node order.
 async fn split_traffic_in(
     nodes: [&GovState; 2],
-    cm: &CostModel,
+    cm: &CostBasis,
     key: &VirtualKey,
     scope: &str,
     attempts: usize,
@@ -467,7 +467,7 @@ async fn a_money_budget_spent_across_the_fleet_downgrades_before_admission() {
             ..Default::default()
         },
     );
-    let cm = CostModel::resolve_parts(None, 1, &groups);
+    let cm = CostBasis::resolve_parts(None, 1, &groups);
     let k = key("vk_bfleet_money_downgrade_read");
     let admitted = split_traffic_in([&a, &b], &cm, &k, "a", 4 * CAP_CENTS as usize).await;
     assert!(

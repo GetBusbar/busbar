@@ -33,7 +33,7 @@ fn grouped_cost() -> CostBasis {
             ),
         )],
         0,
-        &[(MODEL, 1.0, 1.0)],
+        &[(MODEL, 1_000, 1_000)],
     )
 }
 
