@@ -70,7 +70,8 @@ use busbar_contract::transport::wire::{WireFault, WireStatus, WireStatusClass};
 use busbar_kernel_egress::{
     ports::{
         disposition, net, AttemptOutcome, Breaker, Classified, DestinationId, Dispatched,
-        Disposition, Journal, MemberPermits, Outcome, Permit, StatedLabels, UpstreamStatus,
+        Disposition, Journal, MemberPermits, Outcome, Permit, StatedLabels, Unavailable,
+        UpstreamStatus,
     },
     upstream::ACCEPT_ENCODING,
     walk::budget_secs,
@@ -91,6 +92,14 @@ const IDENTITY_CODING: &[u8] = b"identity";
 const WRITE_PAUSE_MAX_MS: u64 = 64;
 
 pub const DEFAULT_ERROR_BODY_MAX: usize = 256 * 1024;
+
+/// The `action` word of the WARN log line (target `busbar::audit`) a member's far end refused at its handshake
+/// as not the destination configured writes: its key moved from its pin, its certificate does not name the
+/// host, or it chains to no root the destination trusts (OWNER RULING 6). The line names the member set, the member, the `trigger` (`pin_mismatch`,
+/// `name_mismatch`, `unknown_issuer`) and the handshake's own words. It is a log line and a metric, NOT a durable audit record:
+/// the one durable record of the refused handshake is the connector's `egress.tls_verification_failed`
+/// (BUSBAR-5047), written once per refusal with the same trigger word.
+pub const AUDIT_UPSTREAM_UNTRUSTED: &str = "upstream_untrusted";
 
 /// One member's sealed route: the need the plane declared for it, the `base_url` the target is
 /// joined onto, and its auth binding.
@@ -569,6 +578,10 @@ impl Egress {
                 local: None,
                 credential_refused: false,
                 connect_required: None,
+                attempts: 0,
+                untrusted_refused: 0,
+                untrusted_held: 0,
+                passed_over: 0,
                 sent: false,
                 failed: None,
                 probe_read: None,
@@ -652,6 +665,10 @@ impl Egress {
                 local: None,
                 credential_refused: false,
                 connect_required: None,
+                attempts: 0,
+                untrusted_refused: 0,
+                untrusted_held: 0,
+                passed_over: 0,
                 sent: false,
                 failed: None,
                 probe_read: None,
@@ -861,6 +878,19 @@ struct State {
     /// §12.12): the `RF_CONNECT_URL` minted for the caller, empty when none could be. Attempt-scoped, as
     /// `credential_refused` is.
     connect_required: Option<Box<str>>,
+    /// The attempts this walk installed, one per member dialled (`EgressFarEnd::claim_member`).
+    /// Walk-scoped, never cleared by a later attempt.
+    attempts: u32,
+    /// Of `attempts`, those refused at the handshake because the far end is not the destination
+    /// configured (`ConnCause::untrusted`). Walk-scoped. The walk ends not trusted (403) only when at
+    /// least one was and every attempt was: none served and none failed for any other reason (a mixed
+    /// walk is the ordinary 503, PM ruling UNTRUSTED-SIGNOFF point 3). [`FarEnd::untrusted`].
+    untrusted_refused: u32,
+    /// Of the members the walk's last pick passed over, those held out as not trusted (their member set's
+    /// not-trusted hold, `Breaker::held_untrusted`), and those passed over for any other reason. Read once
+    /// the walk is exhausted (cold), never on a pick that admits a member.
+    untrusted_held: u32,
+    passed_over: u32,
 
     sent: bool,
 
@@ -1795,6 +1825,7 @@ impl EgressFarEnd<'_> {
             w.credential_refused = false;
             w.connect_required = None;
             w.unsent = None;
+            w.attempts = w.attempts.saturating_add(1);
             w.live.replace(live)
         };
         self.retire(old);
@@ -1878,6 +1909,7 @@ impl EgressFarEnd<'_> {
                     wants_stream = self.route.wants_stream,
                     "DIAG-B10 walk exhausted at the pick: the member set's terminal shed (passed_over names each member's breaker/capacity reason)"
                 );
+                self.passed_over(walking.walk.ctx().excluded_reasons());
                 return shed_pick(&shed);
             }
             Step::Wait(wait) => wait,
@@ -1891,6 +1923,7 @@ impl EgressFarEnd<'_> {
                     passed_over = ?walking.walk.ctx().excluded_reasons(),
                     "DIAG-B10 walk exhausted at the park: no member waits on capacity"
                 );
+                self.passed_over(walking.walk.ctx().excluded_reasons());
                 return exhausted(&shed);
             }
         };
@@ -1992,6 +2025,85 @@ impl EgressFarEnd<'_> {
             retirement.finish();
         }
         fail_over()
+    }
+
+    /// THE NOT-TRUSTED CLASS (OWNER RULING 6): the member's far end presented a key other than the one
+    /// its destination is pinned to, or a certificate that does not name the host it was dialled at
+    /// (`why`), so not a byte of the request reached it. A possible interception must not look like an
+    /// outage, so it is a hard, stated reason and never a transient failure: the member is NOT charged
+    /// to the breaker (a trip would turn the next callers' answers into "no upstream" and hide it) and
+    /// no transient upstream failure is stated against it. It is put on its own SELF-CLOSING HOLD
+    /// (PM decision: `Breaker::hold_untrusted`, at `now`, the breaker's cooldown logic but no fault), so a
+    /// wrong certificate costs one handshake per cooldown, not one per request; a re-dial that verifies
+    /// lifts it. It is named on one WARN line
+    /// [`AUDIT_UPSTREAM_UNTRUSTED`] (`busbar::audit`; the durable record is the connector's BUSBAR-5047
+    /// `egress.tls_verification_failed` row, never a second one here), counted on `busbar_upstream_untrusted_total`, and named on the
+    /// lane's `/stats` `dead_reason` while the hold stands. The walk moves on (a
+    /// member that verifies may still serve). The refusal is counted (`untrusted_refused`), not a walk-wide
+    /// mark: the unit is refused not trusted (403, `R_NOT_TRUSTED`) only when every attempt of the walk was
+    /// refused so; a walk where another member failed otherwise ends the ordinary 503. The line,
+    /// the metric and the failover fire for this member either way.
+    fn refuse_untrusted(
+        &self,
+        why: busbar_contract::conn::Untrusted,
+        text: &str,
+        now: u64,
+    ) -> FarPiece {
+        let e = self.egress;
+        let _retirement = self.retiring();
+        let live = self.lock().live.take();
+        if let Some(live) = live {
+            let mut retirement = Retirement { owner: self, live };
+            let live = &retirement.live;
+            let member_set = Self::metric_member_set(&live.member_set, &live.member);
+            let destination = live.member.destination;
+            // The handshake's words a far end can shape, bounded once for the line and `/stats` alike.
+            let text = crate::diagnostics::bounded_words(text);
+            tracing::warn!(
+                target: "busbar::audit",
+                action = AUDIT_UPSTREAM_UNTRUSTED,
+                member_set = %member_set,
+                member = %live.member.name.as_str(),
+                trigger = why.word(),
+                detail = %text,
+                "an upstream's far end is not the destination configured; nothing was sent to it and the \
+                 request is refused as not trusted (a possible interception)"
+            );
+            // The hold is the member set's cell the walk admitted the member through: its own reason word.
+            self.breaker()
+                .hold_untrusted(live.member_set.as_str(), destination, now);
+            e.telemetry.untrusted(member_set, destination, why, &text);
+            e.telemetry.failover(member_set, net::UNTRUSTED);
+            {
+                let mut w = self.lock();
+                w.untrusted_refused = w.untrusted_refused.saturating_add(1);
+                w.failed = Some(net::UNTRUSTED);
+            }
+            // The member's probe, if this attempt held it, is released untried: no verdict either way.
+            retirement.finish();
+        }
+        fail_over()
+    }
+
+    /// THE WALK'S EXHAUSTION, read for the not-trusted class (cold: no member was admitted): of the
+    /// members its last pick passed over (`reasons`), those held out of the walk's member set as not
+    /// trusted (`Breaker::held_untrusted`) and the rest. A walk whose every member is held so, or was
+    /// refused so when dialled, is refused not trusted ([`FarEnd::untrusted`]), never the 503 an open
+    /// breaker would give.
+    #[cold]
+    fn passed_over(&self, reasons: &[(DestinationId, Unavailable)]) {
+        let set = self.route.member_set.as_str();
+        let breaker = self.breaker();
+        let held = reasons
+            .iter()
+            .filter(|(destination, why)| {
+                matches!(why, Unavailable::BreakerOpen { .. })
+                    && breaker.held_untrusted(set, *destination)
+            })
+            .count();
+        let mut w = self.lock();
+        w.untrusted_held = u32::try_from(held).unwrap_or(u32::MAX);
+        w.passed_over = u32::try_from(reasons.len().saturating_sub(held)).unwrap_or(u32::MAX);
     }
 
     /// THE HOST'S OWN OUTBOUND FRAMER FAULT before any answer (`cause` names `CAUSE_FRAMER`,
@@ -3389,6 +3501,13 @@ impl EgressFarEnd<'_> {
                     Some(cause) if cause.stage == CAUSE_PROXY => {
                         self.no_answer(token, target, NoAnswer::Proxy, at)
                     }
+                    // The far end is not the destination configured: a possible interception, stated as
+                    // such and never charged as an outage.
+                    Some(ConnCause {
+                        untrusted: Some(why),
+                        text,
+                        ..
+                    }) => self.refuse_untrusted(why, &text, at.secs),
                     _ => self.no_answer(token, target, NoAnswer::of(ConnError::Fault), at),
                 });
             }
@@ -4288,6 +4407,14 @@ impl FarEnd for EgressFarEnd<'_> {
 
     fn credential_refused(&self, _token: &Pass<Route>) -> bool {
         self.lock().credential_refused
+    }
+
+    fn untrusted(&self, _token: &Pass<Route>) -> bool {
+        let w = self.lock();
+        // Every attempt refused not trusted, and every member passed over held not trusted: no member
+        // served and none is down or busy for another reason.
+        let refused = w.untrusted_refused.saturating_add(w.untrusted_held);
+        refused > 0 && w.untrusted_refused == w.attempts && w.passed_over == 0
     }
 
     fn connect_required(&self, _token: &Pass<Route>) -> Option<Box<str>> {

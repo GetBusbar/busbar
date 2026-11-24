@@ -391,8 +391,21 @@ impl NativeFailure {
                 stage,
                 text: text.into(),
                 outbound: false,
+                untrusted: None,
             },
         }
+    }
+
+    /// The far end's handshake was refused because it is not the destination the operator configured
+    /// (`why`): stage SECURITY, in `text`, the cause marked not trusted, so the walk refuses the unit as
+    /// not trusted and charges no breaker for it.
+    pub(crate) fn untrusted(
+        why: busbar_contract::conn::Untrusted,
+        text: impl Into<std::borrow::Cow<'static, str>>,
+    ) -> Self {
+        let mut failure = Self::at(stage::SECURITY, text);
+        failure.cause.untrusted = Some(why);
+        failure
     }
 
     /// The transport answered `STREAM_BUSY`: the connection takes no new stream now. Nothing of the
@@ -413,6 +426,7 @@ impl NativeFailure {
                 stage: stage::FRAMER,
                 text: text.into(),
                 outbound: true,
+                untrusted: None,
             },
         }
     }
@@ -652,6 +666,9 @@ pub struct NativeConnection {
     pin: Option<Arc<crate::tls::client::Sealed>>,
     presented: Arc<AtomicBool>,
     peer_key_pin: Option<String>,
+    /// The trust store that judged this dial, named by its refused handshake's BUSBAR-5047 record (the
+    /// dialling connector's own, [`Self::judged_by`]; the process's where the maker stated none).
+    judge: crate::egress_audit::Judge,
     /// The protocol the handshake agreed, held inline (an ALPN id is a few bytes).
     agreed: Option<smallvec::SmallVec<[u8; 16]>>,
     storage: StorageSource,
@@ -852,6 +869,7 @@ impl NativeConnection {
             pin: anchors.filter(|sealed| sealed.key_pin.is_some()),
             presented,
             peer_key_pin: None,
+            judge: crate::egress_audit::Judge::Process,
             agreed: None,
             storage,
             session: None,
@@ -1208,6 +1226,16 @@ impl NativeConnection {
         self.peer_key_pin.as_deref()
     }
 
+    /// This dial was judged by the trust `judge` names, the one its TLS configuration was taken from (the
+    /// dialling connector's store as that selection loaded it, the instance's own configuration, a need's
+    /// network store and anchor): its refused handshake's BUSBAR-5047 record names that trust's entries
+    /// and anchors, never the process's.
+    #[must_use]
+    pub(crate) fn judged_by(mut self, judge: crate::egress_audit::Judge) -> Self {
+        self.judge = judge;
+        self
+    }
+
     /// Whether the handshake presented busbar's client identity.
     #[must_use]
     pub fn client_identity(&self) -> bool {
@@ -1343,10 +1371,19 @@ impl NativeConnection {
             .and_then(|sealed| sealed.key_pin.as_deref())
         {
             if self.peer_key_pin.as_deref() != Some(pin) {
-                return Err(NativeFailure::at(
-                    stage::SECURITY,
-                    "the far end's key does not match the destination's pinned key",
-                ));
+                // The handshake completed, so no refusal of it was recorded (a pin the verifier refused fails
+                // the handshake in `feed`, which returns before this runs): this is the ONE BUSBAR-5047 line
+                // and record of this refused handshake, besides the not-trusted class the failure carries.
+                const WHY: &str = "the far end's key does not match the destination's pinned key";
+                let why = busbar_contract::conn::Untrusted::PinMismatch;
+                crate::egress_audit::tls_refused(
+                    self.located.authority.as_str(),
+                    why.word(),
+                    WHY,
+                    &self.judge,
+                    &mut None,
+                );
+                return Err(NativeFailure::untrusted(why, WHY));
             }
         }
         self.agreed = tls.alpn_protocol().map(smallvec::SmallVec::from_slice);
@@ -1518,9 +1555,14 @@ impl NativeConnection {
                 }
                 // A refused handshake keeps rustls's words plus the remedy core states for an unknown issuer or a CA
                 // served as the leaf (the operator docs, "A self-signed upstream"), as every dialled handshake does.
-                let state = tls.process_new_packets().map_err(|error| {
-                    NativeFailure::at(stage::SECURITY, crate::cold::tls::handshake_refusal(&error))
-                })?;
+                // A far end that is not the destination configured (a certificate that does not name the host, a
+                // key off its pin) is refused as not trusted.
+                // The classification writes the refusal's one BUSBAR-5047 record, for a verification refusal
+                // only; a read error (above) and the end-of-stream read (below) write none.
+                let audited = (self.located.authority.as_str(), &self.judge);
+                let state = tls
+                    .process_new_packets()
+                    .map_err(|error| crate::cold::tls::handshake_failed(&error, Some(audited)))?;
                 let ready = state.plaintext_bytes_to_read();
                 if ready > 0 {
                     // Read straight into the zeroed room the buffer lends: no scratch zeroes per read.
@@ -1538,7 +1580,7 @@ impl NativeConnection {
                     .map_err(io_failure(stage::SECURITY))?;
                 authenticated_end = tls
                     .process_new_packets()
-                    .map_err(|error| crate::cold::conns::native_failed(stage::SECURITY, &error))?
+                    .map_err(|error| crate::cold::tls::handshake_failed(&error, None))?
                     .peer_has_closed();
             }
             cut = end && !authenticated_end;
@@ -1570,6 +1612,7 @@ impl NativeConnection {
                 stage: stage::SECURITY,
                 text: std::borrow::Cow::Borrowed(CUT),
                 outbound: false,
+                untrusted: None,
             });
         }
         let ended = if self.tls.is_some() {
