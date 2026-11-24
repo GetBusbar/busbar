@@ -224,6 +224,14 @@ The thousands digit is the area.
 | [BUSBAR-4061](/docs/1.6/errors/BUSBAR-4061/) | Token-exchange refused: no self-serve grant for this identity | 1.6.0 |
 | [BUSBAR-4062](/docs/1.6/errors/BUSBAR-4062/) | Token-exchange refused: the key would be over the mint ceiling | 1.6.0 |
 | [BUSBAR-4063](/docs/1.6/errors/BUSBAR-4063/) | Token-exchange refused: the credential was already exchanged | 1.6.0 |
+| [BUSBAR-4064](/docs/1.6/errors/BUSBAR-4064/) | Hosted sign-in refused: the plugin's authorization URL is off the provider's origin | 1.6.0 |
+| [BUSBAR-4065](/docs/1.6/errors/BUSBAR-4065/) | Hosted sign-in refused: the plugin's authorization URL cannot be sent to a browser | 1.6.0 |
+| [BUSBAR-4066](/docs/1.6/errors/BUSBAR-4066/) | Hosted sign-in refused: the login plugin's state was not sealed | 1.6.0 |
+| [BUSBAR-4067](/docs/1.6/errors/BUSBAR-4067/) | Hosted sign-in refused: the login plugin's state does not fit the login cookie | 1.6.0 |
+| [BUSBAR-4068](/docs/1.6/errors/BUSBAR-4068/) | Hosted sign-in callback refused: the login plugin could not be started | 1.6.0 |
+| [BUSBAR-4069](/docs/1.6/errors/BUSBAR-4069/) | Login plugin step dropped at core's deadline (sign-in refused, retryable) | 1.6.0 |
+| [BUSBAR-4070](/docs/1.6/errors/BUSBAR-4070/) | Hosted sign-in begin throttled: the node's begin ceiling is spent | 1.6.0 |
+| [BUSBAR-4071](/docs/1.6/errors/BUSBAR-4071/) | Hosted sign-in callback throttled: the client's source spent its budget | 1.6.0 |
 
 ## 5xxx: Proxy & routing
 
