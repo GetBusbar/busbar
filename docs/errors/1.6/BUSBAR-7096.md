@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-7096
 
 ## What it means
 
-The durable plane demotion records or the operator's trust decisions could NOT be read when a plane instance was admitted, so the instance was refused rather than re-open an upstream this deployment demoted or stand over a revoke it cannot see. Usually a durable store-read outage.
+The durable plane demotion records or the operator's trust verdicts could NOT be read when a plane instance was admitted, so the instance was refused rather than re-open an upstream this deployment demoted or stand over a revoke it cannot see. Usually a durable store-read outage.
 
 ## How to fix it
 

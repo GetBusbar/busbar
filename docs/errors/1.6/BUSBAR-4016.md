@@ -10,7 +10,7 @@ slug: docs/1.6/errors/BUSBAR-4016
 
 ## What it means
 
-RETIRED. Nothing emits this code: a minted egress credential comes from the OAuth auth plugin, which reports a failed mint under its own `BUSBAR-<plugin>-NNNN` code.
+RETIRED. Nothing emits this code: a minted egress credential comes from the credential-minting auth plugin, which reports a failed mint under its own `BUSBAR-<plugin>-NNNN` code.
 
 ## How to fix it
 

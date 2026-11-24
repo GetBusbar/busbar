@@ -135,19 +135,80 @@ impl<'de> serde::de::Visitor<'de> for CountVisitor {
     }
 
     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Count, A::Error> {
-        if map.next_key::<NumberKey>()?.is_none() {
-            return Err(serde::de::Error::invalid_type(
-                serde::de::Unexpected::Map,
-                &self,
-            ));
+        let key = map.next_key::<NumberKey>()?.ok_or_else(|| {
+            <A::Error as serde::de::Error>::invalid_type(serde::de::Unexpected::Map, &self)
+        })?;
+        let count = match key {
+            NumberKey::Sonic => Self::read(&map.next_value::<String>()?)?,
+            NumberKey::Legacy => map.next_value::<LegacyLexeme>()?.0,
+        };
+        if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+            return Err(serde::de::Error::custom("expected a single number field"));
         }
-        let lexeme = map.next_value::<String>()?;
-        Self::read(&lexeme)
+        Ok(count)
     }
 }
 
-/// The key of a raw-number token map: either library's token, refused otherwise.
-struct NumberKey;
+/// The old JSON reader supplies its synthetic map value through Serde's owned string
+/// deserializer. At the wire, the RawValue protocol instead reports a physical value as
+/// a map. Only the former may supply a legacy decimal lexeme.
+struct LegacyLexeme(Count);
+
+impl<'de> serde::Deserialize<'de> for LegacyLexeme {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Legacy;
+        impl<'de> serde::de::Visitor<'de> for Legacy {
+            type Value = LegacyLexeme;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a legacy number lexeme")
+            }
+
+            fn visit_string<E: serde::de::Error>(self, text: String) -> Result<Self::Value, E> {
+                CountVisitor::read(&text).map(LegacyLexeme)
+            }
+
+            fn visit_newtype_struct<D: serde::Deserializer<'de>>(
+                self,
+                de: D,
+            ) -> Result<Self::Value, D::Error> {
+                de.deserialize_newtype_struct(sonic_rs::NUMBER_TOKEN, Buffered)
+            }
+        }
+
+        // Sonic recognizes its native number newtype at the wire. Its scalar callback
+        // cannot take this branch. Serde's buffered replay forwards an ordinary newtype
+        // to the underlying content. By then a physical map shaped exactly like the old
+        // transport is indistinguishable from a real buffered serde_json number.
+        struct Buffered;
+        impl<'de> serde::de::Visitor<'de> for Buffered {
+            type Value = LegacyLexeme;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a buffered legacy number lexeme")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom("expected a buffered legacy number lexeme"))
+            }
+
+            fn visit_newtype_struct<D: serde::Deserializer<'de>>(
+                self,
+                de: D,
+            ) -> Result<Self::Value, D::Error> {
+                let text = <String as serde::Deserialize>::deserialize(de)?;
+                CountVisitor::read(&text).map(LegacyLexeme)
+            }
+        }
+
+        de.deserialize_newtype_struct("$serde_json::private::RawValue", Legacy)
+    }
+}
+
+enum NumberKey {
+    Sonic,
+    Legacy,
+}
 
 impl<'de> serde::Deserialize<'de> for NumberKey {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -161,8 +222,10 @@ impl<'de> serde::Deserialize<'de> for NumberKey {
             }
 
             fn visit_str<E: serde::de::Error>(self, key: &str) -> Result<NumberKey, E> {
-                if key == LEXEME_NUMBER || key == OLD_LEXEME_NUMBER {
-                    Ok(NumberKey)
+                if sonic_rs::is_number_token(key) {
+                    Ok(NumberKey::Sonic)
+                } else if key == OLD_LEXEME_NUMBER {
+                    Ok(NumberKey::Legacy)
                 } else {
                     Err(E::custom("expected field with custom name"))
                 }
@@ -296,11 +359,23 @@ impl Count {
 
     /// The total of a sequence, exactly.
     pub fn total<I: IntoIterator<Item = Count>>(counts: I) -> Result<Count, CountError> {
-        let mut acc = Count::ZERO;
-        for c in counts {
-            acc = acc.checked_add(c)?;
+        let mut counts = counts.into_iter();
+        let mut sum = 0i128;
+        while let Some(count) = counts.next() {
+            if let Some(next) = sum.checked_add(count.0) {
+                sum = next;
+            } else {
+                // A later quantity may cancel an out-of-range prefix.
+                let mut wide = num_bigint::BigInt::from(sum) + count.0;
+                for remaining in counts {
+                    wide += remaining.0;
+                }
+                return i128::try_from(wide)
+                    .map(Count)
+                    .map_err(|_| CountError::Overflow);
+            }
         }
-        Ok(acc)
+        Ok(Count(sum))
     }
 
     /// The canonical decimal spelling of this quantity.
@@ -348,6 +423,14 @@ impl Count {
                 read_count_bytes(trimmed).map(Some)
             }
             Resolved::Missing => Ok(None),
+            Resolved::NeedMore if pointer.is_empty() => {
+                // The prefix scanner waits for a delimiter after a number. EOF also
+                // terminates a complete root number for this whole-body API.
+                match read_count_bytes(trim_ascii_whitespace(body)) {
+                    Err(CountError::Empty | CountError::Malformed) => Err(CountError::Truncated),
+                    result => result.map(Some),
+                }
+            }
             Resolved::NeedMore => Err(CountError::Truncated),
             Resolved::Malformed => Err(CountError::Malformed),
         }

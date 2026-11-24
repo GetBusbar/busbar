@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The frozen request encoders and answer decoders, one file per kind (IF §8.8). W0-ABI stub: frozen
-//! signatures, `todo!()` bodies; A5-A11 fill them.
+//! Request encoders and answer decoders, one file per kind (IF §8.8), plus shared settled-open decoding.
 
 pub mod auth;
 pub mod export;

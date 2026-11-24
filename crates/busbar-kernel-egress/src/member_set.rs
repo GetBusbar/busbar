@@ -98,7 +98,7 @@ pub struct MemberSet {
     /// the member set is built: an attempt that records its member set copies nothing.
     pub name: busbar_contract::kept::Text,
     /// The members, in the operator's configured order, blocklisted ones included.
-    pub members: Vec<Member>,
+    pub(crate) membership: crate::off_path::Membership,
     /// The set routes registration calls that may move only before dispatch.
     pub once: bool,
     /// What bounds the walk. Private: its blocklist decides `admissible`, so it is set through
@@ -108,9 +108,6 @@ pub struct MemberSet {
     pub on_exhausted: OnExhausted,
     /// The weighted floor's rotation memory over this member set's members.
     pub floor: WeightedFloor,
-    /// `members` less the blocklist, in the same order. `None` when the blocklist names no member of
-    /// this member set: then `members` is the admissible list and nothing is held twice.
-    pub(crate) admissible: Option<Vec<Member>>,
 }
 
 impl Member {
@@ -126,11 +123,17 @@ impl Member {
 }
 
 impl MemberSet {
+    /// Configured order, including members excluded from automatic selection.
+    #[must_use]
+    pub fn members(&self) -> &[Member] {
+        self.membership.configured()
+    }
+
     /// This member set's membership with its own blocklist applied, in the configured order.
     #[must_use]
     #[inline]
     pub fn admissible_members(&self) -> &[Member] {
-        self.admissible.as_deref().unwrap_or(&self.members)
+        self.membership.admissible()
     }
 
     /// What bounds the walk.

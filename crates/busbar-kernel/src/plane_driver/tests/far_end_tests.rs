@@ -1090,7 +1090,7 @@ async fn selected_registration_probes_retain_the_exact_pool_and_member() {
     rig.egress.routes.get_mut(&destination).unwrap().auth = None;
     let mut other = rig.egress.member_sets.get(POOL).unwrap().clone();
     other.name = "other".into();
-    other.members[0].name = "other\u{1f}m0".into();
+    other.edit_members(|members| members[0].name = "other\u{1f}m0".into());
     rig.egress.member_sets.insert("other".into(), other);
     let far = rig
         .egress
@@ -1146,7 +1146,11 @@ async fn an_undeclared_plane_and_a_passthrough_member_are_never_probed() {
             .is_none(),
         "the rig's second member's configured binding is passthrough: it is never probed"
     );
-    r.egress.member_sets.get_mut(POOL).unwrap().members[0].passthrough = true;
+    r.egress
+        .member_sets
+        .get_mut(POOL)
+        .unwrap()
+        .edit_members(|members| members[0].passthrough = true);
     assert!(
         r.egress
             .probe_selected(POOL, "m0", DestinationId::new(1), second)
@@ -1512,8 +1516,8 @@ async fn native_member_grants_match_qualified_identity_and_deny_absent_pools() {
         None,
     );
     let pool = r.egress.member_sets.get_mut(POOL).unwrap();
-    pool.members[0].name = "other\u{1f}m1".into();
-    pool.members[1].name = "plane\u{1f}m1".into();
+    pool.edit_members(|members| members[0].name = "other\u{1f}m1".into());
+    pool.edit_members(|members| members[1].name = "plane\u{1f}m1".into());
     let t = token();
     let far = r.egress.unit(UnitRoute {
         native_member_grants: Some(Arc::new(std::collections::BTreeMap::from([(
@@ -1923,17 +1927,20 @@ async fn a_need_walks_only_the_members_whose_capacity_meets_it() {
         OnExhausted::Status503,
         None,
     );
-    {
-        let members = &mut r.egress.member_sets.get_mut(POOL).unwrap().members;
-        members[0].capacity = Arc::new(std::collections::BTreeMap::from([(
-            Box::from("window"),
-            1000,
-        )]));
-        members[1].capacity = Arc::new(std::collections::BTreeMap::from([
-            (Box::from("window"), 4000),
-            (Box::from("depth"), 1),
-        ]));
-    }
+    r.egress
+        .member_sets
+        .get_mut(POOL)
+        .unwrap()
+        .edit_members(|members| {
+            members[0].capacity = Arc::new(std::collections::BTreeMap::from([(
+                Box::from("window"),
+                1000,
+            )]));
+            members[1].capacity = Arc::new(std::collections::BTreeMap::from([
+                (Box::from("window"), 4000),
+                (Box::from("depth"), 1),
+            ]));
+        });
     let t = token();
 
     let far = r.egress.unit(route());
@@ -3021,9 +3028,15 @@ async fn a_passthrough_pool_member_is_lent_the_callers_credential_or_an_empty_on
         OnExhausted::Status503,
         None,
     );
-    for member in &mut r.egress.member_sets.get_mut(POOL).unwrap().members {
-        member.passthrough = true;
-    }
+    r.egress
+        .member_sets
+        .get_mut(POOL)
+        .unwrap()
+        .edit_members(|members| {
+            for member in members {
+                member.passthrough = true;
+            }
+        });
     let t = token();
     for credential in [Some(b"caller-key".to_vec()), None] {
         let far = r.egress.unit(UnitRoute {
@@ -3327,7 +3340,11 @@ async fn prioritize_preserves_weighted_rotation_tiers_restrictions_and_affinity(
         counts[name[1..].parse::<usize>().unwrap()] += 1;
     }
     assert_eq!(counts, [0, 8, 4], "SWRR uses weights 2:1, not source order");
-    r.egress.member_sets.get_mut(POOL).unwrap().members[1].tier = 9;
+    r.egress
+        .member_sets
+        .get_mut(POOL)
+        .unwrap()
+        .edit_members(|members| members[1].tier = 9);
     let far = r.egress.unit(route());
     far.constrain(&t, constraint.clone());
     assert!(matches!(far.member(&t, 1).await, Pick::Member { name, .. } if name == "m2"));
@@ -4985,11 +5002,13 @@ async fn delegated_users_dispatch_with_their_own_auth_and_no_shared_fallback() {
         .connection_required = true;
     // Root qualifies member ledger names, while the plane selects its configured entry.
     for pool in r.egress.member_sets.values_mut() {
-        for member in &mut pool.members {
-            member.name = format!("plane{}{}", crate::governance::PLANE_LANE_SEP, member.name)
-                .as_str()
-                .into();
-        }
+        pool.edit_members(|members| {
+            for member in members {
+                member.name = format!("plane{}{}", crate::governance::PLANE_LANE_SEP, member.name)
+                    .as_str()
+                    .into();
+            }
+        });
     }
     let services = crate::host_services::KernelServices::new();
     let caller = busbar_contract::services::Caller::issue(
@@ -5931,7 +5950,11 @@ async fn native_missing_exact_row_and_passthrough_never_fall_back_to_shared_auth
             None,
         );
         let selected_set = if passthrough { "p" } else { "another-pool" };
-        rig.egress.member_sets.get_mut("p").unwrap().members[0].passthrough = passthrough;
+        rig.egress
+            .member_sets
+            .get_mut("p")
+            .unwrap()
+            .edit_members(|members| members[0].passthrough = passthrough);
         rig.egress
             .routes
             .get_mut(&DestinationId::new(1))

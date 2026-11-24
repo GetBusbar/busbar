@@ -1502,7 +1502,7 @@ fn probe_targets(seat: &SeatMemberSet) -> Vec<ProbeTarget> {
         .member_sets
         .values()
         .flat_map(|walked| {
-            walked.members.iter().map(|member| ProbeTarget {
+            walked.members().iter().map(|member| ProbeTarget {
                 destination: member.destination,
                 member_set: walked.name.as_str().to_owned(),
                 qualified_member: member.name.as_str().to_owned(),
@@ -1699,7 +1699,7 @@ fn egress_of(
     let names: Vec<(busbar_kernel_egress::ports::DestinationId, String)> = seat
         .member_sets
         .values()
-        .flat_map(|walked| walked.members.iter())
+        .flat_map(|walked| walked.members().iter())
         .map(|member| (member.destination, member.name.as_str().to_owned()))
         .collect();
     let policy = breaker_policy(seat, catalog, sections, facts);

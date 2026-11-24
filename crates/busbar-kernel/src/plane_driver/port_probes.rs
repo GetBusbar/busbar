@@ -29,6 +29,10 @@ pub trait ProbeFar: Send + Sync + 'static {
     fn sender(&self, member: usize, timeout: Duration) -> Option<Self::Sender>;
     /// What the probe found: a breaker input.
     fn reported(&self, member: usize, outcome: ProbeOutcome);
+    /// Report using the carrier that was bound to this probe at dispatch.
+    fn reported_from(&self, member: usize, outcome: ProbeOutcome, _sender: &Self::Sender) {
+        self.reported(member, outcome);
+    }
 }
 
 /// The probe target of one plane instance.
@@ -96,13 +100,14 @@ impl<K: Calls + ?Sized + Send + Sync + 'static, F: ProbeFar> PortProbes<K, F> {
         .await;
         match ran {
             Ok(ProbeOutcome::Declined) => {}
-            Ok(outcome) => self.far.reported(member, outcome),
+            Ok(outcome) => self.far.reported_from(member, outcome, &send),
             Err(error) => {
                 tracing::warn!(?error, member, "a plane probe could not run");
                 if let Some(port) = &self.charge {
                     charge(&**port, &error);
                 }
-                self.far.reported(member, ProbeOutcome::Unhealthy);
+                self.far
+                    .reported_from(member, ProbeOutcome::Unhealthy, &send);
             }
         }
     }

@@ -119,15 +119,12 @@ signature (`busbar-auth-sigv4` plugin; `crates/busbar/src/root/credentials.rs`).
 reason-agnostic: missing, wrong and disabled credentials get the same answer
 (`crates/busbar-kernel/src/auth/mod.rs`, `unauthorized_response`).
 
-**Limit:** a config with no `auth:` block is refused at validation (BUSBAR-8014,
-`crates/busbar-kernel/src/config_validate/mod.rs`). Only an explicitly empty chain
-(`auth: { chain: [] }`, the operator's open-relay acknowledgement) runs an open relay for the LLM
-plane and for claims a plane marks open (for example A2A discovery). Nothing writes that block
-for the operator: the one-time 1.5.5 upgrade reports a missing `auth:` block as an action item
-with the refusal's remedy and writes nothing (`crates/busbar-migrate/src/migrate_1_6.rs`). It is
-bannered on stderr, logged at ERROR at every boot (`crates/busbar-kernel/src/appbuild.rs`) and
-named as `open_relay` in the `node.boot` audit event. The MCP plane refuses to boot behind an
-empty chain (`dist/default/tests/mcp_open_front_door.rs`).
+**Limit:** a native 1.6.0 configuration with missing `auth:` or an empty `auth.chain` is refused.
+An explicit `auth.chain: [anonymous]` lets callers use the resources granted by its role bindings
+without a credential. When migrating a 1.5.5 configuration whose `auth:` is absent or null, the
+upgrade preserves its open relay by writing the anonymous chain and a wildcard grant. The upgrade
+reports BUSBAR-8014 and warns that any caller who can reach the listener can spend the configured
+provider credentials (`crates/busbar-migrate/src/migrate_1_6.rs`).
 
 **Unauthenticated by design:** `/healthz` on both listeners; `/.well-known/oauth-protected-resource`;
 `/auth/token`, whose handler runs the auth chain itself; and, when `issuer:` is configured, the
@@ -171,10 +168,9 @@ it. The admin scope a request needs is derived from method and path only, never 
 (`crates/busbar-kernel/src/admin/scope.rs`, `admin_required_scope`): `GET` and `HEAD` need read-only,
 every other method outside two named dry-run paths needs full.
 
-**Limit:** the OAuth2 authorization server's consent screen (`GET`/`POST` on its consent path)
-requires an admin credential but is mounted on the **data** listener
-(`crates/busbar-core-oauth2/src/routes.rs`), so the admin listener's mTLS requirement does not cover
-it.
+**OAuth2 operator approval:** the consent and device approval pages require an admin credential for
+both GET and POST. They are mounted on the admin listener and inherit its TLS and mTLS settings.
+The public device authorization endpoint is on the data listener (`crates/busbar-core-oauth2/src/mount.rs`).
 
 ### T6: Routing confusion, breaker-state leakage and over-spend (boundary 1, availability)
 A request must not be mis-routed, and one caller's failures must not corrupt another's routing.

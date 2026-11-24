@@ -34,7 +34,9 @@ use busbar_contract::abi::transport::{
 use busbar_contract::caps::{Pass, Route};
 use busbar_contract::conn::NeedId;
 use busbar_contract::kept::Text;
-use busbar_kernel_egress::ports::{DestinationId, Outcome, ReportedHardDown};
+use busbar_kernel_egress::ports::{
+    Breaker, DestinationId, Outcome, ProbeDispatch, ReportedHardDown,
+};
 use busbar_plugin_abi::host_side::caller::Accept;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_plugin_abi::plane::{
@@ -1776,7 +1778,7 @@ impl PortUpstream for PortEgress {
             .egress
             .member_sets
             .values()
-            .flat_map(|set| set.members.iter())
+            .flat_map(|set| set.members().iter())
         {
             match breaker.suppressed_since(member.destination, now) {
                 None => return Some(LaneHealth::Usable),
@@ -1798,7 +1800,7 @@ impl PortUpstream for PortEgress {
         let breaker = (self.egress.breaker)();
         let token = self.token();
         for (set, walked) in &self.egress.member_sets {
-            for member in &walked.members {
+            for member in walked.members() {
                 let Some(route) = self.egress.routes.get(&member.destination) else {
                     continue;
                 };
@@ -1861,7 +1863,7 @@ impl PortUpstream for PortEgress {
                 .member_sets
                 .get(self.member_set.as_str())
                 .is_some_and(|set| {
-                    set.members
+                    set.members()
                         .iter()
                         .any(|m| operator_name(m.name.as_bytes()) == member.as_bytes())
                 })
@@ -1949,6 +1951,8 @@ pub struct EgressProbes {
 
 /// The probe exchange of one member: a far end built for that destination alone, its reply read whole.
 pub struct ProbeSender {
+    breaker: Arc<dyn Breaker>,
+    dispatch: ProbeDispatch,
     pub(crate) egress: Arc<Egress>,
     kernel: Arc<Kernel>,
     pub(crate) accept: Accept,
@@ -2055,6 +2059,8 @@ impl ProbeFar for EgressProbes {
             timeout,
         )?;
         Some(ProbeSender {
+            breaker: (self.egress.breaker)(),
+            dispatch: ProbeDispatch::begin(),
             egress: Arc::clone(&self.egress),
             kernel: Arc::clone(&self.kernel),
             accept: self.accept,
@@ -2065,10 +2071,26 @@ impl ProbeFar for EgressProbes {
     }
 
     fn reported(&self, member: usize, outcome: ProbeOutcome) {
+        let breaker = (self.egress.breaker)();
+        self.record_probe(member, outcome, &*breaker, ProbeDispatch::begin());
+    }
+
+    fn reported_from(&self, member: usize, outcome: ProbeOutcome, sender: &Self::Sender) {
+        self.record_probe(member, outcome, &*sender.breaker, sender.dispatch);
+    }
+}
+
+impl EgressProbes {
+    fn record_probe(
+        &self,
+        member: usize,
+        outcome: ProbeOutcome,
+        breaker: &dyn Breaker,
+        dispatch: ProbeDispatch,
+    ) {
         let Some(selected) = self.members.get(member) else {
             return;
         };
-        let breaker = (self.egress.breaker)();
         let outcome = match outcome {
             ProbeOutcome::Healthy => Outcome::Success,
             ProbeOutcome::Unhealthy => Outcome::Transient { retry_after: None },
@@ -2093,11 +2115,12 @@ impl ProbeFar for EgressProbes {
             ProbeOutcome::Read(outcome) => outcome,
         };
         let token = Pass::<Route>::mint_bound(self.kernel.seal(), self.kernel.next_call());
-        breaker.probed(
+        breaker.probed_after(
             selected.destination,
             outcome,
             self.egress.clock.now().wall_ns / 1_000_000_000,
             &token,
+            dispatch,
         );
     }
 }

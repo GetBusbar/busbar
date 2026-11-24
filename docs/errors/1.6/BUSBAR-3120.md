@@ -14,7 +14,7 @@ BUSBAR-3120: <detail>. See https://getbusbar.com/docs/1.6/errors/BUSBAR-3120
 
 ## What it means
 
-Busbar keeps keys minted by the admin API, group budgets and spend, priced usage, the core OAuth issuer's records and the admin configuration overlay in the store named by top-level `store:`. Config is literal: a config with no `store:` block has no store and boots without one, but each feature that keeps such records is refused by name when no store is named, and a `store:` block that is written must name its `module:`.
+Busbar keeps keys minted by the admin API, group budgets and spend, priced usage, the core token issuer's records and the admin configuration overlay in the store named by top-level `store:`. Config is literal: a config with no `store:` block has no store and boots without one, but each feature that keeps such records is refused by name when no store is named, and a `store:` block that is written must name its `module:`.
 
 ## How to fix it
 

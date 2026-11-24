@@ -1451,8 +1451,12 @@ impl Registry {
         scrub: &Scrub,
     ) -> Result<(), OpenError> {
         let fault = |e: RecErr| OpenError::Call(CallError::Fault(FaultReason::BadRecords(e)));
-        let Some(out) = for_purpose(answer.records(), s.purpose == OpenPurpose::ConvertUnstamped)
-            .map_err(|_| {
+        let Some(out) = for_purpose(
+            answer.records(),
+            s.purpose == OpenPurpose::ConvertUnstamped,
+            described.kind == KindCode::Export,
+        )
+        .map_err(|_| {
             plan_error(format!(
                 "{}: open CONFIG or CORE_CFG violates its purpose",
                 s.name

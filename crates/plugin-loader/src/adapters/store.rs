@@ -153,9 +153,9 @@ impl<N: Needs> PersistenceBackend for StoreAdapter<N> {
     }
 
     fn scan(&self, request: Arc<Scan>) -> Call<'_, Page> {
-        let namespace = request.namespace.0;
-        Box::pin(self.state.call(Op::Scan(request), move |a, _| {
-            match codec::decode_scan(a, namespace).map_err(|_| Failure::Corrupt)? {
+        let operation = Op::Scan(request.clone());
+        Box::pin(self.state.call(operation, move |a, _| {
+            match codec::decode_scan(a, &request).map_err(|_| Failure::Corrupt)? {
                 ScanOutcome::Page(page) => Ok(page),
                 ScanOutcome::Stale => Err(Failure::StaleScan),
             }
