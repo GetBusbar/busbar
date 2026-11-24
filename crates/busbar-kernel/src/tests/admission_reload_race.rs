@@ -16,6 +16,9 @@
 //!   returned (its `current.store` and the release of the admission gate both happened before
 //!   the call, ordered here through `published`). Such a call is either judged under that
 //!   generation or a later one, or, holding an older one, refused as `StaleGeneration`.
+//! - no decision panics while generations are published continuously: a pass may read a mixed
+//!   state before it is discarded, so nothing in an `authorize` closure may assume two shared fields
+//!   agree; any panic in a reader thread fails the fixture (the scope re-raises it).
 //!
 //! The publications and the installed limits are process-wide, so the fixture runs alone in its
 //! own child process.
