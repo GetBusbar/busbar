@@ -84,7 +84,7 @@ fn attempt_usage_support_requires_declared_attempt_classes_and_refuses_the_retir
                 p::tag::D_USAGE_CLASS,
                 &p::UsageClassRec {
                     unit,
-                    _r: 0,
+                    flags: 0,
                     expected_units: f64::NAN,
                 },
                 b"custom.physical",

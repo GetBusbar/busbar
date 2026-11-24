@@ -8,6 +8,12 @@ use crate::records::{Full, Rec, RecErr, Records, Reply, Writer};
 
 pub const MAX_CLASSES: usize = 64;
 
+/// The usage sources the plane interface retired (INTERFACE-MOVE row 20; `plane::RETIRED_VALUES`), named here only
+/// for the attempt words of this module, which leave with INTERFACE-MOVE row 1 and have no writer. A plane's USAGE
+/// and EXPECT never state them.
+const RETIRED_ESTIMATED: u32 = 2;
+const RETIRED_FLOOR: u32 = 3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EstimateValue {
     Known { amount: u64, scale: u32 },
@@ -25,16 +31,16 @@ impl UsageSource {
     pub const fn code(self) -> u32 {
         match self {
             Self::Reported => p::SRC_REPORTED,
-            Self::Estimated => p::SRC_ESTIMATED,
-            Self::Floor => p::SRC_FLOOR,
+            Self::Estimated => RETIRED_ESTIMATED,
+            Self::Floor => RETIRED_FLOOR,
         }
     }
 
     pub fn from_code(code: u32) -> Result<Self, RecErr> {
         match code {
             p::SRC_REPORTED => Ok(Self::Reported),
-            p::SRC_ESTIMATED => Ok(Self::Estimated),
-            p::SRC_FLOOR => Ok(Self::Floor),
+            RETIRED_ESTIMATED => Ok(Self::Estimated),
+            RETIRED_FLOOR => Ok(Self::Floor),
             _ => Err(RecErr::Size),
         }
     }

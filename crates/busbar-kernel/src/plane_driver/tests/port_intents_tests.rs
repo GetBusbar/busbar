@@ -12,15 +12,13 @@ use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
 use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_NOT_FOUND, R_UNSUPPORTED};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::plane::{
-    CommittedRec, IssuedRec, LookupHit, ObsReceipt, ObsScopeAns, RefusalRec, SignedRec, TrustAns,
-    TrustItemState, UsageRec, WorkAns, DEST_ALLOWED, DEST_INTERNAL, DISTRUST_CHANGED,
-    DISTRUST_NONE, DISTRUST_NOT_APPROVED, DISTRUST_UNSIGHTED, FROM_CORE, ISSUE_ONCE,
-    JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, LK_CALLER, LK_PREFIX, OBS_ATTACH, OBS_CREATE, OBS_FINAL,
-    OBS_READY, OBS_REFUSED, P_COMMITTED, P_ENTITLE, P_ISSUED, P_JUDGED, P_LOOKUP, P_OBSERVED,
-    P_RENDEZVOUS, P_RV_FAILED, P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE,
-    SIGNED_ALGORITHM, SIGNED_VERIFIED, SIGN_JWS_COMPACT, SIGN_JWS_DETACHED, TRUST_SERVES,
-    TRUST_STATE, TS_APPROVED, TS_SIGHTED, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE,
-    WORK_SETTLED,
+    CommittedRec, IssuedRec, LookupHit, RefusalRec, TrustAns, TrustItemState, WorkAns,
+    DEST_ALLOWED, DEST_INTERNAL, DISTRUST_CHANGED, DISTRUST_NONE, DISTRUST_NOT_APPROVED,
+    DISTRUST_UNSIGHTED, FROM_CORE, ISSUE_ONCE, JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, LK_CALLER,
+    LK_PREFIX, P_COMMITTED, P_ENTITLE, P_ISSUED, P_JUDGED, P_LOOKUP, P_RENDEZVOUS, P_RV_FAILED,
+    P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE, SIGNED_ALGORITHM,
+    SIGNED_VERIFIED, TRUST_SERVES, TRUST_STATE, TS_APPROVED, TS_SIGHTED, WORK_FIND, WORK_LIVE,
+    WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
 };
 use busbar_plugin_abi::records::{commit, tag as g, RecPredRec, RecPutRec, Records, Reply, Writer};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
@@ -31,11 +29,10 @@ use super::{
     WorkDecider, WorkIntent, WorkOutcome,
 };
 use crate::plane_driver::port_channels::Held;
-use crate::plane_driver::port_services::ObservationIn;
 use crate::plane_driver::port_session::{
     finish, Calls, Effects, MediaRule, SessionError, Task, ToClient, Violation,
 };
-use crate::plane_grants::{SignedJws, TicketMint};
+use crate::plane_grants::TicketMint;
 use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
 
 /// A held media bridge: writes what the resolver asks of it into the host's call log.
@@ -129,14 +126,6 @@ enum It {
     Leg {
         mirror: &'static str,
     },
-    ObsScope {
-        op: u32,
-        scope: Option<[u8; 32]>,
-    },
-    Observe,
-    Sign {
-        flags: u32,
-    },
     /// I_ISSUE_FOR_RESOURCE for `resource`, single use.
     Issue {
         resource: &'static str,
@@ -179,6 +168,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 op: *op,
                 target: *target,
                 reference: None,
+                lifetime_s: None,
             }),
             It::Push { ttl_s, recs } => sink(PlaneOut::Push {
                 ttl_s: *ttl_s,
@@ -239,54 +229,11 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 });
                 sink(PlaneOut::Header("mirror", mirror.as_bytes()));
             }
-            It::ObsScope { op, scope } => {
-                let mut require = Reply::new();
-                require
-                    .put_text(busbar_plugin_abi::plane::tag::OBS_REQUIRE, "tokens")
-                    .unwrap();
-                sink(PlaneOut::ObsScope {
-                    check: 11,
-                    op: *op,
-                    scope: *scope,
-                    require: Records::new(require.as_bytes()),
-                });
-            }
-            It::Observe => {
-                let mut counts = Reply::new();
-                counts
-                    .put_pod_tail(
-                        busbar_plugin_abi::plane::tag::OBS_COUNT,
-                        &UsageRec {
-                            amount: 42,
-                            scale: 3,
-                            source: 1,
-                        },
-                        b"tokens",
-                    )
-                    .unwrap();
-                sink(PlaneOut::Observe {
-                    check: 12,
-                    state: OBS_FINAL,
-                    rated_subject: 0,
-                    revision_order: 7,
-                    scope: [9; 32],
-                    event: b"ev",
-                    component: b"comp",
-                    revision: Some(b"rev"),
-                    counts: Records::new(counts.as_bytes()),
-                    evidence: Some(b"evid"),
-                });
-            }
             It::TrustVerify => sink(PlaneOut::TrustVerify {
                 check: 10,
                 party: "example",
                 payload: b"doc",
                 signatures: b"[]",
-            }),
-            It::Sign { flags } => sink(PlaneOut::Sign {
-                check: 6,
-                flags: *flags,
-                payload: b"card",
             }),
             It::Issue { resource, record } => sink(PlaneOut::IssueForResource {
                 check: 9,
@@ -437,7 +384,6 @@ struct Host {
     mirrored: Option<&'static str>,
     /// The routes the host holds a media declaration for (`IntentHost::route_media`); none by default.
     media_routes: Vec<u32>,
-    obs_status: u32,
     work_identity: Mutex<Vec<u8>>,
     /// The issue outcomes recorded (`IntentHost::issue_recorded`): `outcome reason resource principal`.
     audited: std::sync::Arc<Mutex<Vec<String>>>,
@@ -527,10 +473,6 @@ impl IntentHost for Host {
         ));
     }
 
-    fn sign<'a>(&'a self, payload: &'a [u8], detached: bool) -> BoxFut<'a, Result<SignedJws, u32>> {
-        Box::pin(async move { self.sign_now(payload, detached) })
-    }
-
     fn sight<'a>(
         &'a self,
         party: &'a str,
@@ -568,24 +510,6 @@ impl IntentHost for Host {
         offer: &'a str,
     ) -> BoxFut<'a, Result<(Box<str>, Box<dyn Held>), RecordsDenied>> {
         Box::pin(async move { self.rendezvous_accept_now(route, offer) })
-    }
-
-    fn obs_scope<'a>(
-        &'a self,
-        identity: &'a [u8],
-        op: u32,
-        scope: Option<[u8; 32]>,
-        require: &'a [&'a str],
-    ) -> BoxFut<'a, (u32, Option<[u8; 32]>)> {
-        Box::pin(async move { self.obs_scope_now(identity, op, scope, require) })
-    }
-
-    fn observe<'a>(
-        &'a self,
-        identity: &'a [u8],
-        o: &'a ObservationIn<'a>,
-    ) -> BoxFut<'a, (u32, Vec<u8>)> {
-        Box::pin(async move { self.observe_now(identity, o) })
     }
 }
 
@@ -714,21 +638,6 @@ impl Host {
         }
     }
 
-    fn sign_now(&self, payload: &[u8], detached: bool) -> Result<SignedJws, u32> {
-        self.note(format!(
-            "sign {} detached={detached}",
-            String::from_utf8_lossy(payload)
-        ));
-        match self.refuse {
-            Some(code) => Err(code),
-            None if detached => Ok(SignedJws::Detached {
-                protected: "PROT".into(),
-                signature: "SIG".into(),
-            }),
-            None => Ok(SignedJws::Compact("h.p.s".into())),
-        }
-    }
-
     fn sight_now(
         &self,
         party: &str,
@@ -794,36 +703,6 @@ impl Host {
                 }),
             )),
         }
-    }
-
-    fn obs_scope_now(
-        &self,
-        identity: &[u8],
-        op: u32,
-        scope: Option<[u8; 32]>,
-        require: &[&str],
-    ) -> (u32, Option<[u8; 32]>) {
-        self.note(format!(
-            "obs_scope identity={} op={op} scope={} require={require:?}",
-            String::from_utf8_lossy(identity),
-            scope.is_some()
-        ));
-        (self.obs_status, Some([6; 32]))
-    }
-
-    fn observe_now(&self, identity: &[u8], o: &ObservationIn<'_>) -> (u32, Vec<u8>) {
-        self.note(format!(
-            "observe identity={} scope={} event={} component={} revision={:?} state={} counts={:?} evidence={}",
-            String::from_utf8_lossy(identity),
-            o.scope == [9; 32],
-            String::from_utf8_lossy(o.event),
-            String::from_utf8_lossy(o.component),
-            o.revision.map(|(r, order)| (String::from_utf8_lossy(r).into_owned(), order)),
-            o.state,
-            o.counts,
-            String::from_utf8_lossy(o.evidence)
-        ));
-        (self.obs_status, b"receipt".to_vec())
     }
 }
 
@@ -1989,65 +1868,13 @@ fn an_issue_the_ticket_store_refuses_answers_its_generic_code_and_no_credential(
     assert_eq!(issued(&script), (9, R_UNSUPPORTED, 0, Vec::new()));
 }
 
+/// INTERFACE-MOVE row 8 (doctor-authorised change of `sign_answers_...` and of the signed-piece order case):
+/// host signing left the plane interface. An answer's grant and judge results still arrive in the IF order,
+/// and no piece is ever a signing answer (its retired bit, P_SIGNED, is never set).
 #[test]
-fn sign_answers_a_compact_jws_or_the_detached_pieces_or_a_refusal() {
-    let signed = |flags: u32, refuse: Option<u32>| {
-        let script = Script {
-            request: vec![It::Sign { flags }],
-            ..Script::default()
-        };
-        let host = Host {
-            refuse,
-            ..Host::default()
-        };
-        run(&script, &host, None).unwrap();
-        (host.seen(), only_piece(&script, P_SIGNED))
-    };
-    let (seen, bytes) = signed(SIGN_JWS_COMPACT, None);
-    assert_eq!(seen, ["sign card detached=false"]);
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::SIGNED);
-    let (ans, tail) = rec.pod_tail::<SignedRec>().unwrap();
-    assert_eq!((ans.check, ans.status, tail), (6, 0, &b"h.p.s"[..]));
-
-    let (seen, bytes) = signed(SIGN_JWS_DETACHED, None);
-    assert_eq!(seen, ["sign card detached=true"]);
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    let (ans, tail) = rec.pod_tail::<SignedRec>().unwrap();
-    assert_eq!(ans.status, 0);
-    let nested: Vec<(u16, String)> = Records::new(tail)
-        .map(|r| {
-            let r = r.unwrap();
-            (r.tag, r.text().unwrap().to_owned())
-        })
-        .collect();
-    assert_eq!(
-        nested,
-        [
-            (
-                busbar_plugin_abi::plane::tag::SG_PROTECTED,
-                "PROT".to_owned()
-            ),
-            (
-                busbar_plugin_abi::plane::tag::SG_SIGNATURE,
-                "SIG".to_owned()
-            )
-        ]
-    );
-
-    let (_, bytes) = signed(SIGN_JWS_COMPACT, Some(R_UNSUPPORTED));
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    let (ans, tail) = rec.pod_tail::<SignedRec>().unwrap();
-    assert_eq!((ans.status, tail.len()), (R_UNSUPPORTED, 0));
-}
-
-#[test]
-fn the_signed_piece_comes_after_entitle_and_judged_in_the_if_order() {
+fn results_come_in_the_if_order_and_none_is_a_signing_answer() {
     let script = Script {
         request: vec![
-            It::Sign {
-                flags: SIGN_JWS_COMPACT,
-            },
             It::Judge {
                 dest: "example.com",
                 class: 0,
@@ -2059,7 +1886,8 @@ fn the_signed_piece_comes_after_entitle_and_judged_in_the_if_order() {
     };
     run_as(&script, &Host::default(), b"ID").unwrap();
     let kinds: Vec<u32> = script.got().iter().map(|p| p.1).collect();
-    assert_eq!(kinds, [P_ENTITLE, P_JUDGED, P_SIGNED]);
+    assert_eq!(kinds, [P_ENTITLE, P_JUDGED]);
+    assert!(kinds.iter().all(|k| k & P_SIGNED == 0));
 }
 
 fn trust_answers(bytes: &[u8]) -> Vec<(u32, u32, Vec<u8>)> {
@@ -2250,7 +2078,6 @@ fn a_host_with_no_service_installed_answers_fail_closed() {
         record: &[],
     }))
     .is_err());
-    assert!(finish(host.sign(b"x", false)).is_err());
     assert_ne!(host.trust_serves("example", None), DISTRUST_NONE);
     let mut items = TrustItems::default();
     let (verdict, root) = host.trust_state("example", &mut items);
@@ -2562,110 +2389,10 @@ fn the_dial_recheck_refuses_what_the_route_does_not_declare() {
     assert_eq!(resolver.recheck_media_dial(&mirror), refused);
 }
 
-fn observed(bytes: &[u8]) -> Vec<(u16, u32, u32, Vec<u8>)> {
-    Records::new(bytes)
-        .map(|rec| {
-            let rec = rec.unwrap();
-            match rec.tag {
-                busbar_plugin_abi::plane::tag::OBS_SCOPE_ANS => {
-                    let (a, t) = rec.pod_tail::<ObsScopeAns>().unwrap();
-                    (rec.tag, a.check, a.status, t.to_vec())
-                }
-                busbar_plugin_abi::plane::tag::OBS_RECEIPT => {
-                    let (a, t) = rec.pod_tail::<ObsReceipt>().unwrap();
-                    (rec.tag, a.check, a.status, t.to_vec())
-                }
-                other => panic!("unexpected tag {other:#x}"),
-            }
-        })
-        .collect()
-}
-
+/// INTERFACE-MOVE row 2: the usage-observation answers left the interface; the other result kinds keep
+/// their IF order (the case that placed P_OBSERVED between them, changed with the move).
 #[test]
-fn obs_scope_and_observe_run_as_the_verified_principal_and_answer_in_intent_order_in_one_p_observed(
-) {
-    let script = Script {
-        request: vec![
-            It::ObsScope {
-                op: OBS_CREATE,
-                scope: None,
-            },
-            It::Observe,
-        ],
-        ..Script::default()
-    };
-    let host = Host {
-        obs_status: OBS_READY,
-        ..Host::default()
-    };
-    run_as(&script, &host, b"ID").unwrap();
-    assert_eq!(
-        host.seen(),
-        [
-            "obs_scope identity=ID op=1 scope=false require=[\"tokens\"]",
-            "observe identity=ID scope=true event=ev component=comp revision=Some((\"rev\", 7)) state=2 counts=[(\"tokens\", 42, 3)] evidence=evid"
-        ]
-    );
-    let bytes = only_piece(&script, P_OBSERVED);
-    assert_eq!(
-        observed(&bytes),
-        [
-            (
-                busbar_plugin_abi::plane::tag::OBS_SCOPE_ANS,
-                11,
-                OBS_READY,
-                vec![6; 32]
-            ),
-            (
-                busbar_plugin_abi::plane::tag::OBS_RECEIPT,
-                12,
-                OBS_READY,
-                b"receipt".to_vec()
-            )
-        ]
-    );
-}
-
-#[test]
-fn custody_is_the_verified_principals_so_without_one_it_is_refused_and_the_host_never_asked() {
-    let script = Script {
-        request: vec![
-            It::ObsScope {
-                op: OBS_ATTACH,
-                scope: Some([6; 32]),
-            },
-            It::Observe,
-        ],
-        ..Script::default()
-    };
-    let host = Host {
-        obs_status: OBS_READY,
-        ..Host::default()
-    };
-    run(&script, &host, None).unwrap();
-    assert!(host.seen().is_empty());
-    let bytes = only_piece(&script, P_OBSERVED);
-    assert_eq!(
-        observed(&bytes),
-        [
-            (
-                busbar_plugin_abi::plane::tag::OBS_SCOPE_ANS,
-                11,
-                OBS_REFUSED,
-                vec![]
-            ),
-            (
-                busbar_plugin_abi::plane::tag::OBS_RECEIPT,
-                12,
-                OBS_REFUSED,
-                vec![]
-            )
-        ]
-    );
-}
-
-#[test]
-fn p_observed_comes_after_p_committed_and_before_p_work() {
+fn p_committed_comes_before_p_work_and_p_rendezvous() {
     let mut ops = Reply::new();
     ops.put_pod_tail(
         g::REC_PUT,
@@ -2683,7 +2410,6 @@ fn p_observed_comes_after_p_committed_and_before_p_work() {
                 op: WORK_OPEN,
                 target: Some("/poll"),
             },
-            It::Observe,
             It::Commit {
                 ops: ops.as_bytes().to_vec(),
             },
@@ -2698,29 +2424,14 @@ fn p_observed_comes_after_p_committed_and_before_p_work() {
     };
     run_as(&script, &media_host(&[0]), b"ID").unwrap();
     let kinds: Vec<u32> = script.got().iter().map(|p| p.1).collect();
-    assert_eq!(kinds, [P_COMMITTED, P_OBSERVED, P_WORK, P_RENDEZVOUS]);
+    assert_eq!(kinds, [P_COMMITTED, P_WORK, P_RENDEZVOUS]);
 }
 
 #[test]
-fn a_host_with_no_media_or_observation_service_answers_fail_closed() {
+fn a_host_with_no_media_service_answers_fail_closed() {
     let host = Bare;
     assert!(finish(host.rendezvous_accept(1, "offer")).is_err());
     assert_eq!(host.route_media(1), None, "no media declaration: closed");
-    assert_eq!(
-        finish(host.obs_scope(b"ID", OBS_CREATE, None, &[])).0,
-        OBS_REFUSED
-    );
-    let o = ObservationIn {
-        scope: [0; 32],
-        event: b"e",
-        component: b"c",
-        revision: None,
-        state: OBS_FINAL,
-        counts: &[],
-        rated_subject: 0,
-        evidence: b"",
-    };
-    assert_eq!(finish(host.observe(b"ID", &o)).0, OBS_REFUSED);
 }
 
 /// A scripted `DurableWork`: what it was asked, and its canned answers.

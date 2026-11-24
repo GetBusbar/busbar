@@ -238,30 +238,13 @@ fn complete_requires_authoritative_presence_even_for_zero() {
         .unwrap();
 }
 
+/// INTERFACE-MOVE row 2: the observation counts left with OBS_*; a session USAGE still cannot rebill an
+/// attempt-owned class.
 #[test]
-fn observation_counts_cannot_rebill_attempt_owned_classes() {
+fn session_usage_cannot_rebill_attempt_owned_classes() {
     let classes = classes();
     let attempts = vec![Box::<str>::from("tokens.in")];
     let declaration = Declaration::new(p::FB_ATTEMPT_USAGE, &classes, &attempts).unwrap();
-    for names in [["request", "tokens.in"], ["tokens.in", "request"]] {
-        let mut counts = Reply::new();
-        for name in names {
-            counts
-                .put_pod_tail(
-                    tag::OBS_COUNT,
-                    &p::UsageRec {
-                        amount: 1,
-                        scale: 0,
-                        source: p::SRC_REPORTED,
-                    },
-                    name.as_bytes(),
-                )
-                .unwrap();
-        }
-        assert!(declaration
-            .validate_observation_counts(Records::new(counts.as_bytes()))
-            .is_err());
-    }
     // Reusing the immutable declaration on a later answer cannot open another billing path.
     assert!(declaration.validate_session_class("tokens.in").is_err());
     Declaration::legacy()
