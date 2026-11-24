@@ -468,9 +468,7 @@ impl Effects for Observed<'_> {
             let mut facts = call::StageFacts::new();
             facts.push((abi::S_STAGE, FactVal::U(abi::STAGE_ROUTING)));
             facts.push((abi::S_ATTEMPT, FactVal::U(attempt.into())));
-            // The attempt's member: S_STAGE_MEMBER is the generic view's fact; S_STAGE_MODEL
-            // carries the same name for a hook built before it, until E01 phase 2 retires it.
-            facts.push((abi::S_STAGE_MODEL, FactVal::Text(member.into())));
+            // The attempt's member, as the generic view's fact S_STAGE_MEMBER.
             facts.push((abi::S_STAGE_MEMBER, FactVal::Text(member.into())));
             if let Some(remaining) = remaining {
                 facts.push((abi::S_REMAINING_CANDIDATES, FactVal::U(remaining as u64)));
@@ -1207,7 +1205,7 @@ mod tests {
 
     /// ARCH-E13 (the generic hook view, docs/plugin-interface-1.6-growth.md "Hook (kind 4)"): a
     /// routing tap is told the attempt's member as S_STAGE_MEMBER, the fact the shipped hooks read
-    /// (hook-webrequest's `stage.member`). S_STAGE_MODEL rides beside it until E01 phase 2.
+    /// (hook-webrequest's `stage.member`).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_routing_tap_is_told_the_attempts_member() {
         use super::{Observed, Stage};

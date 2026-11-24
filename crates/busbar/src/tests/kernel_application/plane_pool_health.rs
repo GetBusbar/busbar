@@ -9,7 +9,7 @@ use std::sync::Arc;
 use busbar_kernel as kernel;
 use busbar_plugin_abi::fail::refused::{R_NOT_FOUND, R_UNSUPPORTED};
 use kernel::host_services::KernelServices;
-use kernel::plane_driver::port_intents::PoolHealth;
+use kernel::plane_driver::port_intents::MemberSetHealth;
 use kernel::state::AppHandle;
 
 use super::misc_ingress_terminal::deployment;
@@ -35,7 +35,7 @@ async fn pool_health_reads_the_serving_generations_live_lanes() {
 
     assert_eq!(
         reader.pool_health(pool),
-        Ok(PoolHealth {
+        Ok(MemberSetHealth {
             usable: true,
             inflight: 0,
             trip_count: 0,
@@ -66,7 +66,7 @@ async fn pool_health_reads_the_serving_generations_live_lanes() {
     );
     assert_eq!(
         reader.pool_health(pool),
-        Ok(PoolHealth {
+        Ok(MemberSetHealth {
             usable: false,
             inflight: 0,
             trip_count: 1,
@@ -86,7 +86,7 @@ async fn pool_health_reads_the_serving_generations_live_lanes() {
         );
         assert_eq!(
             reader.pool_health(next_pool),
-            Ok(PoolHealth {
+            Ok(MemberSetHealth {
                 usable: true,
                 inflight: 0,
                 trip_count: 0,

@@ -490,7 +490,7 @@ plane_behaviour! {
 
     /// THE DIALECTS A PROVIDER'S `protocol` MAY NAME, of those this plane speaks, in its order
     /// A door plane's
-    /// are the dialects its tail's `dialect_auth` lines flag `DIALECT_PROVIDER`. The boot accepts a
+    /// are the protocols its tail states (a plane that states protocol words names them). The boot accepts a
     /// provider whose `protocol` some registered plane lists here, and its refusal lists them all.
     provider_dialects: fn(&PlaneDecl) -> &'static [&'static str],
 

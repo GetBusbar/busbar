@@ -190,8 +190,8 @@ fn target(attempt: u32) -> Target<'static> {
     Target {
         attempt,
         flags: 0,
-        dialect: Str::new("alpha"),
-        model: Str::EMPTY,
+        protocol: Str::new("alpha"),
+        member: Str::EMPTY,
         base_path: Str::EMPTY,
         upstream: Str::new("member-0"),
         provider: Str::EMPTY,

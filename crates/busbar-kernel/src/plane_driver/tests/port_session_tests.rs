@@ -53,7 +53,7 @@ enum It {
     End,
     Forward,
     Want(u32, u64),
-    /// A text want (e.g. `W_MODEL`).
+    /// A text want (e.g. `W_MEMBER`).
     WantText(u32, &'static str),
     Emit(u64, &'static [u8]),
     Finish,
@@ -734,15 +734,15 @@ fn a_deferred_forward_in_a_from_core_answer_is_the_first_forward() {
 /// DELETE, COMMIT) are not intents in that sense, and a FORWARD with only its wants is the first FORWARD.
 #[test]
 fn c_plane_deferred_forward_beside_an_intent_is_a_fault() {
-    use busbar_plugin_abi::plane::{P_LOOKUP, W_MODEL};
+    use busbar_plugin_abi::plane::{P_LOOKUP, W_MEMBER};
     for (order, answer) in [
         (
             "FORWARD then LOOKUP",
-            vec![It::Forward, It::WantText(W_MODEL, "m"), It::Lookup],
+            vec![It::Forward, It::WantText(W_MEMBER, "m"), It::Lookup],
         ),
         (
             "LOOKUP then FORWARD",
-            vec![It::Lookup, It::Forward, It::WantText(W_MODEL, "m")],
+            vec![It::Lookup, It::Forward, It::WantText(W_MEMBER, "m")],
         ),
     ] {
         let script = Script {
@@ -778,7 +778,10 @@ fn c_plane_deferred_forward_beside_an_intent_is_a_fault() {
         request: vec![It::Lookup],
         ..Script::default()
     };
-    pieces(&script, vec![vec![It::Forward, It::WantText(W_MODEL, "m")]]);
+    pieces(
+        &script,
+        vec![vec![It::Forward, It::WantText(W_MEMBER, "m")]],
+    );
     let fx = Emitted::default();
     let (mut task, _) = Task::begin(&script, &req(), b"", &fx).unwrap();
     let answer = task.piece(FROM_CORE, 0, P_LOOKUP, b"", &fx).unwrap();

@@ -209,7 +209,7 @@ fn pods_tails_text_and_pairs_read_back_exactly() {
         .put_pair(tag::PAIR, "content-type", b"application/json")
         .expect("pair");
     reply
-        .put_fact_text(fact::PJ_MODEL, "model-a")
+        .put_fact_text(fact::PJ_MEMBER, "model-a")
         .expect("fact text");
     reply.put_fact(fact::PJ_STREAM, 1).expect("fact");
     reply.put(tag::TEXT, &[0xFF, 0xFE]).expect("raw");
@@ -228,7 +228,7 @@ fn pods_tails_text_and_pairs_read_back_exactly() {
     let (head, text) = recs[1].pod_tail::<FactTextRec>().expect("fact text");
     assert_eq!(
         (head.key, head._r, text),
-        (fact::PJ_MODEL, 0, &b"model-a"[..])
+        (fact::PJ_MEMBER, 0, &b"model-a"[..])
     );
     assert!(matches!(recs[1].pod::<FactRec>(), Err(RecErr::Size)));
 
@@ -405,7 +405,7 @@ fn a_fail_carries_facts_only_when_failed_and_a_number_either_way() {
     );
 
     let busy = Fail::failed_because(failed::F_BUSY, String::from("locked"))
-        .with_fact(fact::PJ_MODEL, 1)
+        .with_fact(fact::PJ_MEMBER, 1)
         .with_fact(fact::FACT_BACKEND_STATUS, 502)
         .with_fact(fact::FACT_BACKEND_STATUS, 503);
     assert_eq!(busy.status(), Status::FAILED);
@@ -464,7 +464,7 @@ fn the_generic_codes_and_projection_keys_are_frozen() {
     );
     assert_eq!(
         [
-            fact::PJ_MODEL,
+            fact::PJ_MEMBER,
             fact::PJ_TOTAL_CHARS,
             fact::PJ_MESSAGE_COUNT,
             fact::PJ_TOOL_COUNT,
