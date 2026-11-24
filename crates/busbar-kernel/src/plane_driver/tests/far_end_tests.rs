@@ -7450,7 +7450,7 @@ async fn the_untrusted_line_and_stats_reason_escape_control_and_bidi_characters(
     };
     for (what, text) in [
         ("line detail", written[0].as_str()),
-        ("/stats reason", &reason),
+        ("/stats reason", reason.as_str()),
     ] {
         assert!(
             !text.chars().any(|c| c.is_control() || format_char(c)),
