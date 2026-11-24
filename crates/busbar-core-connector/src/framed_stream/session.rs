@@ -803,7 +803,9 @@ impl Input {
     }
 
     /// The requests an `ingest` answer framed: heads open them, ends mark them read to their end, a
-    /// peer's reset drops them.
+    /// reset drops them. A reset (the peer's or the framer's own) of a request not read to its end is
+    /// as an answer core ended early (T1, designer 2A 15:31): the rest of its body was never read, so
+    /// nothing after it is a request and the session closes once the answers it owes are out.
     fn note(&mut self, acts: &[Act]) {
         for act in acts {
             match act {
@@ -820,9 +822,7 @@ impl Input {
                         entry.1 = true;
                     }
                 }
-                Act::Reset { stream, .. } if self.follows => {
-                    self.answering.retain(|(s, _)| s != stream);
-                }
+                Act::Reset { stream, .. } if self.follows => self.answered(*stream),
                 _ => {}
             }
         }
