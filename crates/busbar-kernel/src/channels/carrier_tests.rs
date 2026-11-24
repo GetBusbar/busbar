@@ -430,7 +430,10 @@ async fn messages_are_written_framed_and_a_final_reply_releases_the_next_serial_
     let mut b = attach(&f, &up, req(&f.budget, &f.authority, 2, "k", CH_SERIAL))
         .await
         .unwrap();
-    let mut child = f.remotes.recv().await.unwrap();
+    let mut child = timeout(WAIT, f.remotes.recv())
+        .await
+        .expect("the fake wire opened")
+        .expect("the fake wire sent a remote");
     a.send(b"ask-a", true).await.unwrap();
     b.send(b"ask-b", true).await.unwrap();
     assert_eq!(
@@ -457,7 +460,10 @@ async fn a_message_that_is_not_an_ask_is_written_at_once_even_behind_a_serial_as
     let mut b = attach(&f, &up, req(&f.budget, &f.authority, 2, "k", CH_SERIAL))
         .await
         .unwrap();
-    let mut child = f.remotes.recv().await.unwrap();
+    let mut child = timeout(WAIT, f.remotes.recv())
+        .await
+        .expect("the fake wire opened")
+        .expect("the fake wire sent a remote");
     a.send(b"ask-a", true).await.unwrap();
     assert_eq!(child.line().await, "ask-a\n");
     b.send(b"answer-to-the-members-own-ask", false)
@@ -474,7 +480,10 @@ async fn an_unbidden_message_goes_to_the_head_of_the_ask_line_and_leaves_its_ask
         .await
         .unwrap();
     a.ready(b"").unwrap();
-    let mut child = f.remotes.recv().await.unwrap();
+    let mut child = timeout(WAIT, f.remotes.recv())
+        .await
+        .expect("the fake wire opened")
+        .expect("the fake wire sent a remote");
     a.send(b"ask-a", true).await.unwrap();
     assert_eq!(child.line().await, "ask-a\n");
     child.says("o|fallback-not-used").await;
@@ -512,7 +521,10 @@ async fn an_unbidden_message_with_no_ask_open_writes_the_planes_fallback_or_is_c
         .await
         .unwrap();
     a.ready(b"").unwrap();
-    let mut child = f.remotes.recv().await.unwrap();
+    let mut child = timeout(WAIT, f.remotes.recv())
+        .await
+        .expect("the fake wire opened")
+        .expect("the fake wire sent a remote");
     child.says("o|{\"error\":\"no\"}").await;
     assert_eq!(
         child.line().await,
@@ -544,7 +556,10 @@ async fn an_http_broadcast_preserves_the_key_and_channels_subject() {
     r.subject = Some(subject);
     let mut a = attach(&f, &up, r).await.unwrap();
     a.ready(b"").unwrap();
-    let mut child = f.remotes.recv().await.unwrap();
+    let mut child = timeout(WAIT, f.remotes.recv())
+        .await
+        .expect("the fake wire opened")
+        .expect("the fake wire sent a remote");
     child.says("b|resources/updated").await;
     for _ in 0..100 {
         if !f.signals.0.lock().unwrap().is_empty() {

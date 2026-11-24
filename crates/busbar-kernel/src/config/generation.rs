@@ -540,8 +540,7 @@ mod tests {
         waiter.abort();
         assert!(waiter.await.unwrap_err().is_cancelled());
         let shutdown_handle = handle.clone();
-        let closing = Arc::new(tokio::sync::Notify::new());
-        let closing_started = closing.clone();
+        let (closing_started, closing) = tokio::sync::oneshot::channel();
         let closed = Arc::new(AtomicUsize::new(0));
         let closed_observed = closed.clone();
         let shutdown = tokio::spawn(async move {
@@ -550,15 +549,19 @@ mod tests {
                 std::task::Poll::Ready(std::future::Future::poll(close.as_mut(), cx))
             })
             .await;
-            assert!(
-                first.is_pending(),
-                "retained callback still owns the actual effect guard"
-            );
-            closing_started.notify_one();
-            close.await;
+            let pending = first.is_pending();
+            let _ = closing_started.send(pending);
+            if pending {
+                close.await;
+            }
             closed_observed.fetch_add(1, Ordering::AcqRel);
         });
-        closing.notified().await;
+        assert!(
+            closing
+                .await
+                .expect("the shutdown task reported its first poll"),
+            "retained callback still owns the actual effect guard"
+        );
         assert_eq!(closed.load(Ordering::Acquire), 0);
         assert_eq!(callback_finished.load(Ordering::Acquire), 0);
         release_callback.notify_one();

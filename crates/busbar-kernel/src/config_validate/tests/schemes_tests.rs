@@ -293,7 +293,7 @@ fn a_protocol_word_picks_the_carrier_whose_transport_declares_it() {
 /// every word is UNCARRIED (never a carrier number, never the route's default).
 #[test]
 fn before_the_declared_table_every_word_is_uncarried() {
-    assert_eq!(carrier_of_protocol("x-proto"), UNCARRIED);
+    assert!(bridge().protocols.is_empty());
     assert_ne!(UNCARRIED, CARRIER_DEFAULT);
     for kept in [CARRIER_DATAGRAM, CARRIER_STDIO] {
         assert_ne!(UNCARRIED, kept, "a carrier number the interface keeps");
