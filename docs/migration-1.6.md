@@ -530,8 +530,17 @@ Review prices explicitly. An omitted 1.5.5 field is written at `0`, except the c
 an absent `cache_write_utok`, or the root `cache_write_utok: 0` that was the 1.5.5 spelling of no
 separate write tariff, is written at the input rate, so writes never become free. The upgrade
 adds newly declared billable units at zero where 1.5.5 billed nothing; the TTL-specific
-`cache_write_30m` and `cache_write_12h` units instead take the converted write rate. Read any
-report of an unrepresentable rate rather than assuming it was converted.
+`cache_write_30m` and `cache_write_12h` units instead take the converted write rate. A 1.5.5
+rate finer than one nano-unit (more than three decimal places of micro-units, such as `0.0005`)
+is never rounded: the upgrade refuses, naming the lane and field, and writes nothing until you
+correct the rate.
+
+The rate cards the upgrade converts are the ones 1.5.5 kept: `rate_card:` in config.yaml and the
+`root.rate_card` that admin-API changes wrote to the 1.5.5 overlay file, which the upgrade folds
+into config.yaml first. A 1.5.5 Store holds no rate card or rate history, so there is no Store
+data to convert. A Store or configuration written by a 1.6.0 pre-release build is not a supported
+upgrade source: its rate cards and rate history are not converted. Start from the 1.5.5
+deployment, or rewrite the card in the `units:` form by hand on a fresh Store.
 
 Rate-card changes price subsequent usage; they do not reprice booked usage. Corrections use
 `POST /api/v1/admin/ledger/amend-rate-history`. The ledger exposes totals, checkpoints,
