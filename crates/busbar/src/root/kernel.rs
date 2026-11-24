@@ -558,9 +558,9 @@ impl RootHistory {
 
 pub static ROOT_RATE_CARD: LazyLock<RootHistory> = LazyLock::new(RootHistory::default);
 
-/// The rate card of `(lane, every unit the lane prices)`: each unit at its own rate, a rate the card
-/// cannot hold placed UNPRICED (a hit refuses), a unit the lane leaves out unpriced. Absent when
-/// `present` is false.
+/// The rate card of `(lane, every unit the lane prices)`: each unit at its own rate, a rate the
+/// rate card cannot hold placed UNPRICED (a hit refuses), a unit the lane leaves out unpriced.
+/// Absent when `present` is false.
 pub(crate) fn rate_card_from_config<'r, U, C>(
     rates: impl IntoIterator<Item = (&'r str, U)>,
     flat_minor: i64,
@@ -893,9 +893,9 @@ impl PriceTableForm {
     }
 }
 
-/// Materialize amendments in the existing stored-card format wherever it can hold them.
+/// Materialize amendments in the existing stored rate card format wherever it can hold them.
 pub(crate) fn cells_onto(
-    card: &mut busbar_kernel::config::rate_card::RateCardFields,
+    rate_card: &mut busbar_kernel::config::rate_card::RateCardFields,
     cells: &[(busbar_kernel_ledger::cost::LaneClass, u64)],
 ) {
     use busbar_contract::records::RESERVED_UNITS;
@@ -905,7 +905,8 @@ pub(crate) fn cells_onto(
     let mut lanes: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
     for (cell, nanos) in cells {
         if let Some((kind, namespace)) = split_measurement_lane(&cell.lane) {
-            card.plugin_rate_cards
+            rate_card
+                .plugin_rate_cards
                 .entry(kind.to_string())
                 .or_default()
                 .entry(namespace.to_string())
@@ -921,9 +922,12 @@ pub(crate) fn cells_onto(
 
     for ((plane, lane), rates) in lanes {
         let target = if plane.is_empty() {
-            card.rate_card.get_or_insert_with(BTreeMap::new)
+            rate_card.rate_card.get_or_insert_with(BTreeMap::new)
         } else {
-            card.plane_rate_cards.entry(plane.to_string()).or_default()
+            rate_card
+                .plane_rate_cards
+                .entry(plane.to_string())
+                .or_default()
         };
         let entry = match target.entry(lane.to_string()) {
             Entry::Occupied(entry) => entry.into_mut(),

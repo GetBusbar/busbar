@@ -22,7 +22,7 @@ use crate::governance::state::ledger_adjust::{
     AdjustRefused, Adjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
 };
 use crate::governance::{
-    budget_window, cohort_model, cohort_tag, era_bucket, BudgetCell, BudgetEra, CorrectionBranch,
+    budget_window, cohort_lane, cohort_tag, era_bucket, BudgetCell, BudgetEra, CorrectionBranch,
     GovState, LaneCell, MeteringRow, RecordStoreError, RecordStoreResult, ERA_FEE_UNIT,
 };
 use crate::off_path::governance::ledger as ledger_off_path;
@@ -1709,7 +1709,7 @@ impl GovState {
                         }
                         let held = |segment: Option<&LaneCell>| {
                             segment
-                                .and_then(|model| model.cur.get(class))
+                                .and_then(|lane_cell| lane_cell.cur.get(class))
                                 .copied()
                                 .unwrap_or_default()
                         };
@@ -1737,7 +1737,7 @@ impl GovState {
                         if dated_change != 0 {
                             prepare!(move_unit(
                                 &mut dated_after,
-                                &cohort_model(cohort, adj.lane),
+                                &cohort_lane(cohort, adj.lane),
                                 class,
                                 dated_change
                             ));
@@ -1748,7 +1748,7 @@ impl GovState {
                             if cohort != BudgetEra::from(0) {
                                 prepare!(move_unit(
                                     &mut dated_after,
-                                    &cohort_model(cohort, adj.lane),
+                                    &cohort_lane(cohort, adj.lane),
                                     class,
                                     remainder
                                 ));
@@ -2019,13 +2019,13 @@ fn capture_target(
                 exact(move_unit(&mut combined, &lane.lane, unit, *change))?;
             }
         }
-        for model in &local.lanes {
-            if model.cohort() != BudgetEra::from(0) {
+        for lane in &local.lanes {
+            if lane.cohort() != BudgetEra::from(0) {
                 exact(add_units_difference(
                     &mut combined_dated,
-                    &cohort_model(model.cohort(), &model.lane),
-                    &model.cur,
-                    &model.flushed_era,
+                    &cohort_lane(lane.cohort(), &lane.lane),
+                    &lane.cur,
+                    &lane.flushed_era,
                 ))?;
             }
         }
@@ -2049,7 +2049,7 @@ fn capture_target(
             let base = baseline
                 .lanes
                 .iter()
-                .find(|base| base.lane == model.lane && base.cohort() == model.cohort());
+                .find(|base| base.lane == lane.lane && base.cohort() == lane.cohort());
             match base {
                 Some(base) => lane.flushed.clone_from(&base.cur),
                 None => lane.flushed.clear(),
@@ -2061,7 +2061,7 @@ fn capture_target(
             if !before
                 .lanes
                 .iter()
-                .any(|model| model.lane == base.lane && model.cohort() == base.cohort())
+                .any(|lane| lane.lane == base.lane && lane.cohort() == base.cohort())
             {
                 let (flushed, flushed_era) =
                     ledger_off_path::ledger_correction_baselines(&base.cur);

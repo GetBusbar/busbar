@@ -205,7 +205,7 @@ fn positive_current(
             if lane.cohort() != BudgetEra::from(0) {
                 change_unit(
                     &mut dated,
-                    &cohort_model(lane.cohort(), &lane.lane),
+                    &cohort_lane(lane.cohort(), &lane.lane),
                     unit,
                     amount.micros(),
                 );
@@ -391,7 +391,7 @@ impl RawCell {
             let mut identities = std::collections::BTreeSet::new();
             for lane in &self.lanes {
                 if !identities.insert((lane.lane.as_str(), lane.era.cohort()?)) {
-                    return Err(unresolved("duplicate raw model era in custody"));
+                    return Err(unresolved("duplicate raw lane era in custody"));
                 }
             }
         }

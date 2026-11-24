@@ -61,14 +61,6 @@ use super::{is_test, item_attrs, rel, rust_files, scan_source, sorted_entries, O
 /// claims is never one of them, even where core reserves it as a block key (E18-C1, M14).
 pub(crate) const CORE_WORDS: [&str; 2] = ["provider", "providers"];
 
-/// Words two of core's own kinds define in their interface, so core's code says them whatever a plugin claims
-/// (PM ruling ZERO-WAVE R1, 23 Nov): the export kind subscribes a sink to `streams[]` and the transport kind
-/// carries `streams` on a connection. A plane may still claim the word as its block key in `plugins.yaml`, so S2
-/// (concept words) alone lets it pass in core. S3 keeps it: a literal equal to it in a comparison, a `match` arm,
-/// a `const` array, a serde name or a route segment is that plane's key and is refused as before. S12 keeps it:
-/// the issuer crate has no sink and no connection of its own. Every other word of the claiming entry stays
-/// refused everywhere.
-pub(crate) const KIND_WORDS: [&str; 2] = ["stream", "streams"];
 /// S4's subject: core's authn, ingress and validation code. `(path, stem)`: a directory or file, or (stem)
 /// every file whose path starts with it.
 const S4_SCOPE: [(&str, bool); 6] = [
@@ -149,7 +141,10 @@ const SERVE_PUBLIC: &str = "D_SERVE_PUBLIC";
 pub(crate) struct Vocab {
     /// S2: each concept word, keyed by its normalized form (lower-case letters and digits only).
     pub concept: BTreeMap<String, String>,
-    /// S12: the claimed words S2 leaves to core's kinds ([`KIND_WORDS`]), keyed as [`Vocab::concept`] is.
+    /// S12: the claimed words S2 leaves to core's kinds (the registry's `core_kind_words:`, PM ruling ZERO-WAVE
+    /// R1: words two of core's own kinds define in their interface), keyed as [`Vocab::concept`] is. S3 keeps
+    /// them in [`Vocab::branch`]: a literal equal to one is still the claiming plane's key. Every other word of
+    /// the claiming entry stays refused everywhere.
     pub kind_claimed: BTreeMap<String, String>,
     /// S3: literal values (lower-case) that name a plugin or one of its words.
     pub branch: BTreeSet<String>,
@@ -161,6 +156,8 @@ pub(crate) struct Vocab {
     pub compounds: Vec<String>,
     /// S2, S7, S9, S12: the protocols core serves itself (each entry naming an `issuer_crate:`).
     pub issuers: Vec<Issuer>,
+    /// S13: the names that hold a provider protocol word or a list of them (core's and the entries' stated ones).
+    pub protocol_names: super::protocol_opaque::ProtocolNames,
 }
 
 /// One protocol core serves itself, as its `plugins.yaml` entry states it.
@@ -193,9 +190,14 @@ impl Vocab {
     pub(crate) fn new(plugins_yaml: &str, extra: &str) -> Self {
         let registry = parse_registry(plugins_yaml);
         let core: BTreeSet<String> = CORE_WORDS.iter().map(|w| normalize(w)).collect();
-        let kind: BTreeSet<String> = KIND_WORDS.iter().map(|w| normalize(w)).collect();
+        let kind: BTreeSet<String> = registry
+            .core_kind_words
+            .iter()
+            .map(|w| normalize(w))
+            .collect();
         let mut vocab = Vocab {
             identity: super::fleet::plugin_words(plugins_yaml, extra),
+            protocol_names: super::protocol_opaque::ProtocolNames::new(&registry),
             compounds: registry
                 .core_compounds
                 .iter()
@@ -1098,7 +1100,7 @@ pub(crate) fn core_file_findings(
         emit(
             &mut findings,
             rel,
-            super::protocol_opaque::protocol_literal_hits(file),
+            super::protocol_opaque::protocol_literal_hits(file, &vocab.protocol_names),
             "S13 protocol-word-opaque",
             "core branches on a provider protocol word: ",
         );
