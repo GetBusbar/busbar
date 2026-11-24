@@ -24,6 +24,7 @@ pub mod hydrate;
 pub mod item;
 pub mod seam;
 pub mod tail;
+pub mod run_tail;
 
 pub use build::{admitted, fee_count, metered, unit_counts, SessionCursor};
 pub use fold::{fold, CellSum, FoldError, MoneyBatch};
