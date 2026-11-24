@@ -13,8 +13,7 @@ use std::time::Duration;
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_OK, ATT_RETRY, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN, FC_RATE_LIMIT,
     FC_RETRY_ELSEWHERE, FC_SERVER, FROM_CLIENT, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_HEAD,
-    W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_STICKY, W_STREAM,
-    W_UPSTREAM,
+    W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{tag as g, Records};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
@@ -697,7 +696,7 @@ fn exchange_zero_cannot_be_started_by_up_new() {
 #[test]
 fn wants_are_read_as_typed_facts_and_a_wrong_shape_or_an_unknown_key_is_ignored() {
     let wants = Wants::from_facts(&[
-        (W_MODEL, FactVal::Text("gpt".into())),
+        (W_MEMBER, FactVal::Text("gpt".into())),
         (W_STREAM, FactVal::U(1)),
         (W_CAPABILITY, FactVal::Text("vision".into())),
         (W_MAX_TOKENS, FactVal::U(900)),
@@ -712,7 +711,7 @@ fn wants_are_read_as_typed_facts_and_a_wrong_shape_or_an_unknown_key_is_ignored(
     assert_eq!(wants.upstream.as_deref(), Some("pin"));
     assert_eq!(wants.sticky.as_deref(), Some("k"));
     let wrong = Wants::from_facts(&[
-        (W_MODEL, FactVal::U(1)),
+        (W_MEMBER, FactVal::U(1)),
         (W_STREAM, FactVal::Text("yes".into())),
         (W_AFFINITY, FactVal::Text("a".repeat(257).into())),
     ]);
@@ -722,18 +721,16 @@ fn wants_are_read_as_typed_facts_and_a_wrong_shape_or_an_unknown_key_is_ignored(
 }
 
 /// ONE-PATH Route: the walk's selector and sticky key are the generic W_MEMBER and W_STICKY. The older
-/// W_MODEL and W_AFFINITY still name them until the interface retires them, but never over a new name, in
+/// W_AFFINITY still names the sticky key until the interface retires it, but never over a new name, in
 /// either order.
 #[test]
-fn the_generic_member_and_sticky_wants_win_over_the_older_names_in_either_order() {
+fn the_generic_sticky_want_wins_over_the_older_name_in_either_order() {
     let new_first = Wants::from_facts(&[
         (W_MEMBER, FactVal::Text("group".into())),
         (W_STICKY, FactVal::Text("s".into())),
-        (W_MODEL, FactVal::Text("old".into())),
         (W_AFFINITY, FactVal::Text("a".into())),
     ]);
     let old_first = Wants::from_facts(&[
-        (W_MODEL, FactVal::Text("old".into())),
         (W_AFFINITY, FactVal::Text("a".into())),
         (W_MEMBER, FactVal::Text("group".into())),
         (W_STICKY, FactVal::Text("s".into())),

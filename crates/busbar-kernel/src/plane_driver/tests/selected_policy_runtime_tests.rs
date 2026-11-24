@@ -923,7 +923,7 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
         attempt_classes: vec!["tokens".into()],
         request: vec![
             It::Forward,
-            It::WantText(busbar_plugin_abi::plane::W_MODEL, "p"),
+            It::WantText(busbar_plugin_abi::plane::W_MEMBER, "p"),
         ],
         upstream_items: Mutex::new(VecDeque::from([vec![
             It::SelectedResource,
