@@ -1224,8 +1224,9 @@ impl super::Connector {
         Ok((anchors, authority, anchored_as))
     }
 
-    /// The head defaults of a native need at `target` (empty = the need's own): the carrier's own client lines,
-    /// and the host states the body's length (the framer is handed it as `H_BODY_LEN`).
+    /// The head defaults of a native need at `target` (empty = the need's own): the carrier's own client lines
+    /// and the lines its transport declares it writes itself (`D_OWNED_HEAD`); the host states the body's length
+    /// (the framer is handed it as `H_BODY_LEN`).
     pub(crate) fn native_head(
         &self,
         native: &NativeNeed,
@@ -1236,14 +1237,16 @@ impl super::Connector {
             (named, _) => named,
         };
         let located = super::native_dial::locate(target).map_err(|_| ConnError::Refused)?;
-        let lines = self
-            .native
-            .get()
-            .and_then(|natives| natives.client_lines(located.carrier))
+        let natives = self.native.get().ok_or(ConnError::Refused)?;
+        let lines = natives
+            .client_lines(located.carrier)
             .ok_or(ConnError::Refused)?;
+        // The lines the carrying transport declared it writes itself (`D_OWNED_HEAD`), shared.
+        let carrier = natives.carrier(located.carrier).ok_or(ConnError::Refused)?;
         Ok(busbar_contract::conn::HeadDefaults {
             lines: Arc::clone(lines),
             states_length: true,
+            owned: Arc::clone(&carrier.owned_head),
         })
     }
 

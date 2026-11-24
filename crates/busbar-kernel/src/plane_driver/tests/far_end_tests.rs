@@ -343,6 +343,7 @@ impl Table {
         Ok(HeadDefaults {
             lines: lines.into(),
             states_length: self.states_length.load(std::sync::atomic::Ordering::SeqCst),
+            owned: Default::default(),
         })
     }
 
@@ -5420,9 +5421,17 @@ async fn native_credential_hashes_exact_body_bytes() {
         let mut request = request();
         request.body = body.to_vec();
         let now = super::dialing(&far.egress.clock);
-        far.native_credential(&binding, &request, "https://a.test/chat", None, &[], now)
-            .await
-            .unwrap();
+        far.native_credential(
+            &binding,
+            &request,
+            "https://a.test/chat",
+            None,
+            &[],
+            &[],
+            now,
+        )
+        .await
+        .unwrap();
         let recorded = port.body_hashes.lock().unwrap();
         let actual = recorded.last().unwrap().unwrap();
         assert_eq!(actual.as_slice(), hex::decode(digest).unwrap());
