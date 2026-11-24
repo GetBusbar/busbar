@@ -19,6 +19,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use busbar_contract::member_set::MemberSetWords;
+use busbar_contract::section::REGISTRATION_HOOKS_KEY;
 use busbar_kernel::config::document_patch::DocumentPatch;
 use busbar_kernel::state::{App, AppHandle};
 use serde_json::{json, Value};
@@ -186,10 +187,15 @@ fn section_of<'a>(app: &'a App, key: &str) -> Option<&'a Value> {
 }
 
 /// The attached hook names at `point` in the running configuration, in firing order; `None` when
-/// the configuration has no such point.
+/// the configuration has no such point. The every-walk list is read where the attach wrote it: the
+/// `hooks` list of the plane section under the declared root term; only a generation whose section
+/// lists none reads core's `App::global_hooks`.
 pub(super) fn list_at(app: &App, point: &Point) -> Option<Vec<String>> {
     match point {
-        Point::Global(_) => Some(app.global_hooks.clone()),
+        Point::Global(root) => Some(
+            names(section_of(app, root).and_then(|section| section.get(REGISTRATION_HOOKS_KEY)))
+                .unwrap_or_else(|| app.global_hooks.clone()),
+        ),
         Point::Definition { root, name } => names(
             section_of(app, root)?
                 .get("definitions")?
@@ -215,10 +221,10 @@ fn all_points(app: &App) -> Vec<(Point, Vec<String>)> {
     let mut out = Vec::new();
     for plane in set_planes() {
         if plane.fallback {
-            out.push((
-                Point::Global(plane.root.to_owned()),
-                app.global_hooks.clone(),
-            ));
+            let point = Point::Global(plane.root.to_owned());
+            if let Some(list) = list_at(app, &point) {
+                out.push((point, list));
+            }
         }
         let Some(Value::Object(defs)) =
             section_of(app, plane.root).and_then(|p| p.get("definitions"))
@@ -240,10 +246,14 @@ fn all_points(app: &App) -> Vec<(Point, Vec<String>)> {
     if let Some(Value::Object(sections)) = section_of(app, "hook_attachments") {
         let mut keys: Vec<_> = sections.keys().collect();
         keys.sort();
+        let root = global_root();
         for section in keys {
-            let point = Point::Section(section.clone());
-            if let Some(list) = list_at(app, &point) {
-                out.push((point, list));
+            // The every-walk list's section is listed once, as its `Point::Global` above.
+            if root != Some(section.as_str()) {
+                let point = Point::Section(section.clone());
+                if let Some(list) = list_at(app, &point) {
+                    out.push((point, list));
+                }
             }
             let mut instances: Vec<String> = sections[section]
                 .get("entries")
@@ -252,6 +262,14 @@ fn all_points(app: &App) -> Vec<(Point, Vec<String>)> {
                 .unwrap_or_default();
             instances.sort();
             for instance in instances {
+                // A member set's list already listed as its `Point::Definition` is not listed twice.
+                let defined = Point::Definition {
+                    root: section.clone(),
+                    name: instance.clone(),
+                };
+                if out.iter().any(|(listed, _)| *listed == defined) {
+                    continue;
+                }
                 let point = Point::Instance(section.clone(), instance);
                 if let Some(list) = list_at(app, &point) {
                     out.push((point, list));
