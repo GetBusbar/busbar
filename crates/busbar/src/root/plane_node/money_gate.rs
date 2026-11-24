@@ -29,8 +29,20 @@ impl Node {
     pub(crate) fn money_gate(&self) -> Result<(), ClientRefusal> {
         // THE SWITCH (designer 1 point 2): money has its OWN latch (its writer's stall on the
         // watermark, and its bounded outbox), judged with or without a journal.
-        if let Some(why) = self.tails.refuses_money() {
-            return Err(self.refuse_money_for(why.into()));
+        // MW's ONE latch, judged AT THE GATE from the last commit (so a dead money flusher trips
+        // it too), then its admission (stall, or the outbox bound; counted by the latch).
+        if let Some(latch) = self.tails.latch() {
+            let stalled = latch.observe(tokio::time::Instant::now());
+            if stalled || !latch.admit() {
+                return Err(self.refuse_money_for(
+                    if stalled {
+                        "money has not been committed within the stall limit"
+                    } else {
+                        "the money outbox is full"
+                    }
+                    .into(),
+                ));
+            }
         }
         match self.lane.get() {
             Some(journal) if !journal.admits_money() => Err(self.refuse_money(journal)),

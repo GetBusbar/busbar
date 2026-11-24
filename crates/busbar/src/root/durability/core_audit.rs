@@ -30,8 +30,8 @@ pub(crate) const STALL_LIMIT: Duration = Duration::from_secs(2);
 /// Read at each judgement: a live interval change applies at once.
 #[must_use]
 pub(crate) fn stall_limit() -> Duration {
-    STALL_LIMIT.max(Duration::from_millis(
-        busbar_kernel::limits::usage_flush_interval_ms().saturating_mul(3),
+    busbar_kernel::governance::batch::final_flush::commit::stall_limit(Duration::from_millis(
+        busbar_kernel::limits::usage_flush_interval_ms(),
     ))
 }
 
