@@ -541,26 +541,60 @@ async fn test_admin_v1_openapi_paths_all_resolve() {
 }
 
 /// The error identity of an answer: its status and, when the body is an admin error envelope, its
-/// `error.code` and `error.reason`. Every body carries its own `request_id`, so whole bodies never
-/// compare equal even when both are the router's unmatched-path fallback.
-fn error_identity(answer: &(u16, String)) -> (u16, Option<String>, Option<String>) {
+/// `error.code`, `error.reason` and `error.message`. Every body carries its own `request_id`, so
+/// whole bodies never compare equal even when both are the router's unmatched-path fallback. The
+/// message is part of the identity because a mounted handler answering 404 `unknown_resource` for
+/// an item it does not hold (for example "group `resolve-probe` not found") shares the fallback's
+/// status, code and reason; only the fallback says `resource not found`.
+fn error_identity(answer: &(u16, String)) -> (u16, Option<String>, Option<String>, Option<String>) {
     let parsed = json::parse_value(answer.1.as_bytes()).ok();
     let field = |key: &str| {
         parsed
             .as_ref()
             .and_then(|body| body["error"][key].as_str().map(str::to_owned))
     };
-    (answer.0, field("code"), field("reason"))
+    (answer.0, field("code"), field("reason"), field("message"))
 }
 
-/// Whether `answer` is the router's unmatched-path fallback `fallback`: the same status, error code
-/// and error reason. An empty or non-envelope body is never the fallback unless the fallback's is too.
+/// Whether `answer` is the router's unmatched-path fallback `fallback`: the same status, error code,
+/// error reason and error message. An empty or non-envelope body is never the fallback unless the
+/// fallback's is too.
 fn is_fallback(answer: &(u16, String), fallback: &(u16, String)) -> bool {
     let fallback_identity = error_identity(fallback);
-    if fallback_identity.1.is_none() && fallback_identity.2.is_none() {
+    if fallback_identity.1.is_none()
+        && fallback_identity.2.is_none()
+        && fallback_identity.3.is_none()
+    {
         return answer == fallback;
     }
     error_identity(answer) == fallback_identity
+}
+
+#[test]
+fn a_mounted_handlers_unknown_item_404_is_not_the_unmatched_path_fallback() {
+    let fallback = (
+        404,
+        r#"{"code":"BUSBAR-8101","error":{"code":"not_found","details":{},"message":"resource not found","reason":"unknown_resource","request_id":"r_1","retryable":false}}"#
+            .to_owned(),
+    );
+    let unmounted = (
+        404,
+        r#"{"code":"BUSBAR-8101","error":{"code":"not_found","details":{},"message":"resource not found","reason":"unknown_resource","request_id":"r_2","retryable":false}}"#
+            .to_owned(),
+    );
+    let handler = (
+        404,
+        r#"{"code":"BUSBAR-8101","error":{"code":"not_found","details":{},"message":"group `resolve-probe` not found","reason":"unknown_resource","request_id":"r_3","retryable":false}}"#
+            .to_owned(),
+    );
+    assert!(
+        is_fallback(&unmounted, &fallback),
+        "the exact fallback envelope under another request_id is the fallback"
+    );
+    assert!(
+        !is_fallback(&handler, &fallback),
+        "a mounted handler's 404 for an item it does not hold is not the fallback"
+    );
 }
 
 fn literal_admin_routes(src: &str) -> Vec<(String, String)> {
