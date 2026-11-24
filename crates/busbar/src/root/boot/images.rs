@@ -238,7 +238,7 @@ impl FileImages {
     /// `D_LEGACY_CLASS`) becomes its row in `plane_decls()`, linked and dropped in alike. Called by
     /// the start stage beside [`Self::publish_scope_kinds`]. `Err`: two images declare the 1.5.5
     /// count columns, or an image declares a protocol word (`D_PROVIDER_PROTOCOL`) that an image admitted
-    /// before it declares (`DialectWords`: a provider's `protocol` names exactly one plane).
+    /// before it declares (`ProtocolWords`: a provider's `protocol` names exactly one plane).
     pub(crate) fn publish_planes(&self) -> Result<(), String> {
         use busbar_kernel::plane_driver::registry::{
             described_plane, install_described_planes, DescribedPlane, ProtocolWords,
