@@ -142,6 +142,7 @@ the_builds_carrier_is_read_off_its_linked_rows	crates/busbar/src/root/tests/serv
 (file) serve_tests	crates/busbar/src/root/tests/serve_tests.rs	unmounted (root-min3b)	none	PLAIN	
 (file) door_rig	crates/busbar/src/root/tests/door_rig.rs	unmounted (root-min3b)	none	PLAIN	
 (file) serve_door_far	crates/busbar/src/root/tests/serve_door_far.rs	unmounted (root-min3b)	none	PLAIN	
+(file) node_door_rig/work_budget/node_arrival/node_door_cells	crates/busbar/src/root/tests/{node_door_rig,work_budget,node_arrival,node_door_cells}.rs	unmounted (root-min3b)	none	CANDIDATE	
 (file) serve_framed	crates/busbar/src/root/tests/serve_framed.rs	unmounted (root-min3b)	none	PLAIN	
 (file) secret_source	crates/busbar/src/root/tests/secret_source.rs	unmounted (root-min3b)	none	CANDIDATE	
 (file) usage_fold	crates/busbar/src/root/tests/usage_fold.rs	unmounted (root-min3b)	none	CANDIDATE	

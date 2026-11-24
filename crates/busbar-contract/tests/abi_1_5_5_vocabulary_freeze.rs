@@ -21,7 +21,15 @@ fn numbered(table: &str) -> Vec<(&'static str, i64)> {
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .filter_map(|line| {
             let mut cols = line.split('\t');
-            let (t, name, number) = (cols.next()?, cols.next()?, cols.next()?);
+            let (Some(t), Some(name), Some(number), None) =
+                (cols.next(), cols.next(), cols.next(), cols.next())
+            else {
+                panic!("expected three TSV columns: {line:?}");
+            };
+            assert!(
+                !t.is_empty() && !name.is_empty() && !number.is_empty(),
+                "empty column: {line:?}"
+            );
             (t == table).then(|| {
                 let number = number
                     .parse()

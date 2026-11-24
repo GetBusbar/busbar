@@ -265,6 +265,10 @@ impl RetainedBreaker {
         }
     }
 
+    pub(crate) fn is_shared(&self) -> bool {
+        Arc::strong_count(&self.unit) > 1
+    }
+
     /// Isolate a candidate's lane names from every serving generation while sharing route health.
     pub(crate) fn generation_view(&self) -> Self {
         Self {
@@ -711,3 +715,18 @@ impl Breaker for BreakerAdapter {
 #[cfg(test)]
 #[path = "tests/adapters.rs"]
 mod tests;
+
+#[cfg(test)]
+mod retained_breaker_lifecycle_tests {
+    use super::RetainedBreaker;
+
+    #[test]
+    fn draining_generation_view_keeps_a_breaker_live() {
+        let retained = RetainedBreaker::new();
+        assert!(!retained.is_shared());
+        let generation = retained.generation_view();
+        assert!(retained.is_shared());
+        drop(generation);
+        assert!(!retained.is_shared());
+    }
+}

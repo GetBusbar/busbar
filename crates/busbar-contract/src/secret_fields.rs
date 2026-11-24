@@ -46,11 +46,13 @@ pub fn covers(path: &str, at: &[String]) -> bool {
 #[must_use]
 pub fn undeclared_reference(settings: &Value, declared: &[String]) -> Option<String> {
     fn walk(v: &Value, at: &mut Vec<String>, declared: &[String]) -> Option<String> {
-        if is_reference(v) {
+        if !at.is_empty() && is_reference(v) {
             return (!declared.iter().any(|p| covers(p, at))).then(|| at.join("."));
         }
         match v {
-            Value::Object(m) if m.len() == 1 && m.contains_key(LITERAL_KEY) => None,
+            Value::Object(m) if !at.is_empty() && m.len() == 1 && m.contains_key(LITERAL_KEY) => {
+                None
+            }
             Value::Object(m) => m.iter().find_map(|(k, item)| {
                 at.push(k.clone());
                 let found = walk(item, at, declared);

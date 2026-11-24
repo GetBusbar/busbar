@@ -170,15 +170,17 @@ fn a_booted_busbar_serves_post_v1_systemone() {
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
     let log_err = log.try_clone().unwrap();
-    let mut child = Command::new(common::boot::exe())
-        .env("BUSBAR_CONFIG", dir.join("config.yaml"))
-        .env_remove("BUSBAR_PROVIDERS")
-        .env("JEV_PROVIDER_KEY", PROVIDER_KEY)
-        .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
-        .stdout(log)
-        .stderr(log_err)
-        .spawn()
-        .expect("spawn busbar");
+    let mut child = common::boot::Reap(
+        Command::new(common::boot::exe())
+            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .env_remove("BUSBAR_PROVIDERS")
+            .env("JEV_PROVIDER_KEY", PROVIDER_KEY)
+            .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
+            .stdout(log)
+            .stderr(log_err)
+            .spawn()
+            .expect("spawn busbar"),
+    );
     let _dump = common::boot::DumpOnPanic(&log_path);
     let read = || std::fs::read_to_string(&log_path).unwrap_or_default();
     let booted = wait_for(Duration::from_secs(30), || {

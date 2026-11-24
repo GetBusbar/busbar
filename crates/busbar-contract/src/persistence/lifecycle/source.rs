@@ -82,7 +82,7 @@ pub struct InterpretationBounds {
     pub storage_bytes: u64,
 }
 impl InterpretationBounds {
-    /// Both budgets must be explicit and nonzero.
+    /// Semantic, index and storage budgets must each be nonzero.
     pub fn validate(self) -> Result<(), Error> {
         if self.semantic_bytes == 0 || self.index_bytes == 0 || self.storage_bytes == 0 {
             Err(Error::Bounds)
@@ -130,7 +130,7 @@ pub enum RequestAggregation {
 }
 
 /// Historical meaning supplied by the native owner, without target-write authority.
-/// Protected payloads remain in wiping ownership and have no Debug implementation.
+/// Protected payloads remain in wiping ownership. Debug identifies only the fact family.
 #[allow(missing_docs)] // Variant fields retain the corresponding records DTO meanings.
 pub enum HistoricalFact<O = Kernel> {
     Key {

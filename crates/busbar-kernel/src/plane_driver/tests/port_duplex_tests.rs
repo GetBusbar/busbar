@@ -336,7 +336,7 @@ impl Script {
 fn says(flags: u32, bytes: &[u8]) -> Step {
     Step::Caller(ClientEvent::Message {
         flags,
-        bytes: bytes.to_vec(),
+        bytes: bytes::Bytes::copy_from_slice(bytes),
     })
 }
 

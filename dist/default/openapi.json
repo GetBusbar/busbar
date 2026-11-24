@@ -35171,6 +35171,14 @@
         "operationId": "GetKindsKindInstances",
         "parameters": [
           {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "Opaque continuation cursor from `next_cursor`.",
             "in": "query",
             "name": "cursor",
@@ -35494,6 +35502,24 @@
       "get": {
         "description": "Exactly the list-row members and `config` (under the secret rule: a secret position is `{set, secret_ref}`), `config_schema` (the image's schema, with `x-sensitive` beside `x-busbar-secret`), `state` and `state_schema` (the instance's own answer; core writes nothing into them), `runtime` (what core holds about a plugin instance; null for a core instance), `health`, `links`, `views` and `actions`. A plane instance also carries `provider_protocols`: the words a provider entry's `protocol` names that plane by, as its image states them. When that image declares a schema for its keys in a provider entry, the instance serves it in `provider_schema`.",
         "operationId": "GetKindsKindInstancesId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -35759,6 +35785,30 @@
         "description": "`{fields, rows, next_cursor, as_of}`: each row a positional array in `fields` order, each cell in its type's one wire encoding. `filter=<field>:<value>` (repeatable) is an exact match on a dimension or id field. Times are in milliseconds, steps in seconds.",
         "operationId": "GetKindsKindInstancesIdViewsView",
         "parameters": [
+          {
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "view",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "description": "Window start, Unix milliseconds.",
             "in": "query",

@@ -148,6 +148,8 @@ macro_rules! metering {
         impl $ty {
             /// Normalize every class count atomically; request counters are unscaled.
             pub fn normalize_scale6(&mut self) -> Result<(), CountError> {
+                // Validate the declared scale even if the row has no class quantities.
+                Count::from_stored(0, self.scale)?;
                 let mut row = self.clone();
                 if let Some(pricing) = &row.pricing {
                     pricing.validate_counts(

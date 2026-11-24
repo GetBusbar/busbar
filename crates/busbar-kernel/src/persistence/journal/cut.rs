@@ -59,6 +59,11 @@ pub(super) struct CutState {
 }
 
 impl CutState {
+    pub(super) fn index_floor(&self) -> Option<(u64, AuditTail)> {
+        self.base
+            .as_ref()
+            .map(|(base, _)| (base.head.sequence, base.tail()))
+    }
     pub(super) fn ephemeral() -> Self {
         Self {
             boundaries: VecDeque::with_capacity(BOUNDARIES),
@@ -388,7 +393,13 @@ impl RuntimeJournal {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let count = base.count();
         state.cut.boundaries.retain(|b| b.head.count > count);
+        let indices = state.active_indices();
+        let floor = (base.head.sequence, base.tail());
         state.cut.base = Some((base, encoded));
+        drop(state);
+        for index in indices {
+            index.cut(floor.0, floor.1);
+        }
     }
 
     async fn submit_cut(&self, step: &Step) -> Outcome {

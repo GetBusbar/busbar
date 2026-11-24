@@ -1734,7 +1734,7 @@ fn egress_of(
         caller: owner,
         conns: Arc::clone(&table.conns),
         breaker: busbar_kernel::plane_driver::fixed_breaker(Arc::new(breaker)),
-        capacity: Arc::new(busbar_kernel_egress::ports::MemberPermits::new(
+        capacity: Arc::new(busbar_kernel_egress::ports::MemberPermits::shared(
             catalog.into_iter().flat_map(|catalog| {
                 catalog
                     .sealed

@@ -304,9 +304,6 @@ pub(crate) mod refusal_text {
     /// The need names a target or trust the configuration does not provide.
     pub(crate) const UNRESOLVED: &str =
         "the need names a target or trust anchors the configuration does not provide";
-    /// The operator's trust anchors for the target could not be loaded.
-    pub(crate) const TRUST: &str =
-        "the trust anchors configured for the target could not be loaded";
     /// Plaintext to a destination whose class asks for connection security.
     pub(crate) const PLAINTEXT: &str = "plaintext is not admitted to this destination";
     /// None of the above.

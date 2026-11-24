@@ -21,7 +21,7 @@ use crate::root::min3_boot::transports::ServedTransport;
 // ---------------------------------------------------------------------------------------------
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, PoisonError, Weak};
+use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use crate::root::port_mount::ClientBatch;
@@ -78,36 +78,21 @@ impl MessageKinds {
     }
 }
 
-/// The latest end of the sessions of upgrade requests being prepared, by the stream owner of
-/// their request ([`bound`]). An entry lives from the request's preparation to the making of its
-/// caller's side (or to the next statement's sweep after its request ended). It is here for the
-/// reason [`SWITCHING`] is: the path from the upgrade's preparation to the caller's side is the
-/// data path's.
-static BOUNDS: Mutex<Vec<(Weak<StreamOwner>, tokio::time::Instant)>> = Mutex::new(Vec::new());
+#[derive(Clone, Copy)]
+struct UpgradeBound(tokio::time::Instant);
 
-/// THE LIMIT OF AN UPGRADED SESSION, stated once for the upgrade request `owner` carries, before
-/// its data preparation: the session ends at `until` at the latest, whoever is still talking
-/// (`listener_native_upgrade.rs` says how `until` is found). A second statement for one request
-/// replaces the first only with an earlier time.
+/// A second statement can shorten the same stream's session ceiling.
 pub(crate) fn bound(owner: &Arc<StreamOwner>, until: tokio::time::Instant) {
-    let mut bounds = BOUNDS.lock().unwrap_or_else(PoisonError::into_inner);
-    // Requests that ended before their caller's side was made leave nothing behind.
-    bounds.retain(|(held, _)| held.strong_count() > 0);
-    let stated = bounds
-        .iter_mut()
-        .find(|(held, _)| held.upgrade().is_some_and(|live| Arc::ptr_eq(&live, owner)));
-    match stated {
-        Some((_, at)) => *at = (*at).min(until),
-        None => bounds.push((Arc::downgrade(owner), until)),
-    }
+    let mut transport = owner.transport_extensions();
+    let bound = transport.get_or_insert(UpgradeBound(until));
+    bound.0 = bound.0.min(until);
 }
 
 fn take_bound(owner: &Arc<StreamOwner>) -> Option<tokio::time::Instant> {
-    let mut bounds = BOUNDS.lock().unwrap_or_else(PoisonError::into_inner);
-    let at = bounds
-        .iter()
-        .position(|(held, _)| held.upgrade().is_some_and(|live| Arc::ptr_eq(&live, owner)))?;
-    Some(bounds.swap_remove(at).1)
+    owner
+        .transport_extensions()
+        .remove::<UpgradeBound>()
+        .map(|bound| bound.0)
 }
 
 struct PipeState {
@@ -472,7 +457,7 @@ pub(crate) fn event_of(inbound: Inbound) -> ClientEvent {
             bytes,
         } => ClientEvent::Message {
             flags,
-            bytes: bytes.as_slice().to_vec(),
+            bytes: bytes::Bytes::from_owner(bytes),
         },
         // The caller's close frame, as the transport hands it up.
         Inbound::End(ADOPTED_STREAM) => ClientEvent::Closed,
@@ -488,9 +473,8 @@ pub(crate) fn event_of(inbound: Inbound) -> ClientEvent {
 }
 
 /// A committed upgrade waiting for its connection's hand-over.
+#[derive(Clone)]
 struct Switching {
-    owner: Weak<StreamOwner>,
-    key: usize,
     to_plane: mpsc::Sender<ClientEvent>,
     carrier: ServedTransport,
     head: Result<Vec<u8>, ()>,
@@ -498,25 +482,13 @@ struct Switching {
     limit: Arc<SessionLimit>,
 }
 
-/// The committed upgrades whose connection has not been handed over yet, by the stream owner of
-/// their request. An entry lives from the 101 item to the hand-over (or to the next commit's
-/// sweep after its request ended): the connection's supervisor takes it when the HTTP transport
-/// answers UPGRADE. It is here, and not passed along the response, because the response's path
-/// from this request's preparation to the supervisor is the dispatch's and the delivery's.
-static SWITCHING: Mutex<Vec<Switching>> = Mutex::new(Vec::new());
-
 fn announce(
     hand: &HandTo,
     to_plane: mpsc::Sender<ClientEvent>,
     head: Result<Vec<u8>, InputError>,
     limit: Arc<SessionLimit>,
 ) {
-    let mut switching = SWITCHING.lock().unwrap_or_else(PoisonError::into_inner);
-    // Requests that ended without a hand-over leave nothing behind.
-    switching.retain(|entry| entry.owner.strong_count() > 0);
-    switching.push(Switching {
-        owner: Arc::downgrade(&hand.owner),
-        key: Arc::as_ptr(&hand.owner) as usize,
+    hand.owner.transport_extensions().insert(Switching {
         to_plane,
         carrier: hand.carrier.clone(),
         head: head.map_err(|_| ()),
@@ -525,15 +497,7 @@ fn announce(
 }
 
 fn take_switching(owner: &Arc<StreamOwner>) -> Option<Switching> {
-    let mut switching = SWITCHING.lock().unwrap_or_else(PoisonError::into_inner);
-    let at = switching.iter().position(|entry| {
-        entry.key == Arc::as_ptr(owner) as usize
-            && entry
-                .owner
-                .upgrade()
-                .is_some_and(|live| Arc::ptr_eq(&live, owner))
-    })?;
-    Some(switching.swap_remove(at))
+    owner.transport_extensions().remove::<Switching>()
 }
 
 /// The connection of `owner`'s request ended without a hand-over: a committed upgrade still

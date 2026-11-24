@@ -250,7 +250,7 @@ impl Diagnostic {
         };
         let code = inner.unwrap_or(self.code);
         // The message ends `. See <link>`: a detail's own final period would double it.
-        if detail.ends_with('.') {
+        if !detail.contains('\n') && detail.ends_with('.') {
             detail.pop();
         }
         Coded { code, detail }
@@ -409,12 +409,12 @@ pub const CONFIG_RESERVED_NAME: Diagnostic = Diagnostic {
     summary: "Inside a section that registers named entries (`<kind>s:` — the root term each plane \
               declares), a few keys belong to Busbar: the \
               section-level `hooks`, `upstream_credentials` and `usage_observations`, and the \
-              core-owned settings: the member-set key each plane declares, `breaker`, `on_exhausted`, \
+              core-owned settings: the member-set key each plane declares, `routes`, `insecure_transport`, `breaker`, `on_exhausted`, \
               `affinity`, `gates`, `tier`, `repeatable`, `work`, `timeout`, `rate_card` and `fees`. \
               A registration that takes one \
               of those names cannot be told apart from the setting, so the configuration is refused \
               at `--validate` and at startup.",
-    action: "Rename the registration; any name not on the list works. Then run `busbar --validate`. \
+    action: "Choose a registration name distinct from the section and plane settings. Then run `busbar --validate`. \
              The reserved names and what each is for are tabled in docs/configuration.md \
              (Reserved names).",
     since: "1.6.0",
@@ -433,6 +433,14 @@ pub static CONTRACT_TEXTS: &[ErrorText] = &[ErrorText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiline_details_keep_the_last_items_period() {
+        let rendered = CONFIG_RESERVED_NAME
+            .coded("configuration:\n  - first.\n  - last.")
+            .to_string();
+        assert!(rendered.ends_with("\n  - first.\n  - last."));
+    }
 
     #[test]
     fn an_unrelated_unicode_mention_cannot_hide_the_inner_code() {

@@ -82,13 +82,26 @@ pub struct BinaryInfo {
 
 impl BinaryInfo {
     pub fn of(bin: &Path, sha_override: Option<&str>) -> Self {
-        let sha256 = std::fs::read(bin).map_or_else(
-            |_| "unknown".into(),
-            |bytes| {
-                let d = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &bytes);
-                d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
-            },
-        );
+        let sha256 = (|| -> std::io::Result<String> {
+            use std::io::Read;
+            let mut file = std::fs::File::open(bin)?;
+            let mut digest = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+            let mut block = [0u8; 64 * 1024];
+            loop {
+                let n = file.read(&mut block)?;
+                if n == 0 {
+                    break;
+                }
+                digest.update(&block[..n]);
+            }
+            Ok(digest
+                .finish()
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect())
+        })()
+        .unwrap_or_else(|_| "unknown".into());
         let version = crate::gateway::version_text(bin);
         let build_info = Command::new(bin)
             .arg("--build-info")
@@ -107,14 +120,7 @@ impl BinaryInfo {
         let commit = field("source-commit=").filter(|c| c != "unverified");
         // Cleaned once here so the report's and the output stem's byte slices only see ASCII and
         // the stem can never carry a path separator.
-        let git_sha: String = sha_override
-            .map(str::to_string)
-            .or(commit)
-            .unwrap_or_else(|| "unknown".into())
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .take(40)
-            .collect();
+        let git_sha = selected_sha(commit, sha_override);
         BinaryInfo {
             path: bin.display().to_string(),
             sha256,
@@ -124,6 +130,16 @@ impl BinaryInfo {
             git_sha,
         }
     }
+}
+
+fn selected_sha(commit: Option<String>, override_sha: Option<&str>) -> String {
+    commit
+        .or_else(|| override_sha.map(str::to_string))
+        .unwrap_or_else(|| "unknown".into())
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .take(40)
+        .collect()
 }
 
 #[derive(Debug, Serialize, Default, Clone, Copy)]
@@ -285,7 +301,8 @@ pub fn table(r: &RunReport) -> String {
                 "{:.0}/{:.0}/{:.0}/{:.0}",
                 x.rss.idle_mib, x.rss.steady_mib, x.rss.peak_mib, x.rss.post_mib
             ),
-            format!("{:+.0}", x.drift_pct),
+            x.drift_pct
+                .map_or_else(|| "-".into(), |v| format!("{v:+.0}")),
             if errs == 0 {
                 "0".into()
             } else {
@@ -422,5 +439,13 @@ mod table_tests {
         assert!(t.contains(" sha 0123456789ab pgo="), "{t}");
         let t = table(&report_with_sha("ab\ncd"));
         assert!(t.contains(" sha ab-cd pgo="), "{t}");
+    }
+    #[test]
+    fn verified_commit_takes_precedence_over_a_user_override() {
+        assert_eq!(
+            selected_sha(Some("verified".into()), Some("override")),
+            "verified"
+        );
+        assert_eq!(selected_sha(None, Some("fallback")), "fallback");
     }
 }
