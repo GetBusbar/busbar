@@ -51,8 +51,8 @@ pub struct Caps {
 pub struct Bounds {
     /// `op_classes_len`.
     pub op_classes: u64,
-    /// `dialects_len`.
-    pub dialects: u64,
+    /// `protocols_len`.
+    pub protocols: u64,
     /// `billable_classes_len`.
     pub billable_classes: u64,
     /// `record_kinds_len`.
@@ -65,7 +65,7 @@ impl Bounds {
     pub fn of(t: &PlaneTail) -> Self {
         Self {
             op_classes: t.op_classes_len as u64,
-            dialects: t.protocols_len as u64,
+            protocols: t.protocols_len as u64,
             billable_classes: t.billable_classes_len as u64,
             record_kinds: t.record_kinds_len as u64,
         }
@@ -333,7 +333,7 @@ pub fn check_tail(t: &PlaneTail) -> Result<(), Fault> {
     ] {
         text(s, field)?;
     }
-    listed(t.dialects, t.protocols_len, "tail.protocols")?;
+    listed(t.protocols, t.protocols_len, "tail.protocols")?;
     listed(t.scope_kinds, t.scope_kinds_len, "tail.scope_kinds")?;
     listed(t.op_classes, t.op_classes_len, "tail.op_classes")?;
     listed(

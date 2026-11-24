@@ -54,8 +54,8 @@ crate::kind! {
         pub struct Target<'a> {
             pub attempt: u32,
             pub flags: u32,
-            pub dialect: crate::types::Str<'a>,
-            pub model: crate::types::Str<'a>,
+            pub protocol: crate::types::Str<'a>,
+            pub member: crate::types::Str<'a>,
             pub base_path: crate::types::Str<'a>,
             pub upstream: crate::types::Str<'a>,
             pub provider: crate::types::Str<'a>,
@@ -943,12 +943,12 @@ crate::kind! {
             D_ROUTE_EMPTY_WALK = 0x01BA;
             /// Optional TEXT, once: a D_PROVIDER_PROTOCOL word to use for an inline registration with no
             /// protocol. Opts the image into receiving the resolved `protocol` in each registration's lifecycle
-            /// settings. A named registration takes its provider's protocol. Target.dialect (including
+            /// settings. A named registration takes its provider's protocol. Target.protocol (including
             /// probes) carries the same word. Core writes only authored protocol fields back to configuration.
             D_REGISTRATION_DEFAULT_PROTOCOL = 0x01BB;
             /// 1.6.0, describe: a provider-entry `protocol` word this plane serves (TEXT, ≤ 128 bytes of
             /// `[A-Za-z0-9._-]`, each word once). Core treats the word as opaque: it matches a provider
-            /// entry's `protocol` against it, hands it back as Target.dialect and labels its own series
+            /// entry's `protocol` against it, hands it back as Target.protocol and labels its own series
             /// with it; it never compares it to a word of its own.
             D_PROVIDER_PROTOCOL = 0x01BC;
             /// 1.6.0, describe, repeatable, at most one per word: the outbound binding a keyed provider
