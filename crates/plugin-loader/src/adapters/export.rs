@@ -44,8 +44,8 @@ use busbar_ports::codec::export::{
     AuditReply,
 };
 use busbar_ports::export::{
-    AuditAnswer, AuditBatch, AuditBounds, AuditMark, Custody, Delivered, ExportPort, FamilyIn,
-    NotDurable, RecorderNeeds, ScopeInfo, PRODUCER_SCOPES,
+    AuditAnswer, AuditBatch, AuditBounds, AuditError, AuditMark, Custody, Delivered, ExportPort,
+    FamilyIn, NotDurable, RecorderNeeds, ScopeInfo, PRODUCER_SCOPES,
 };
 use busbar_ports::{CallCx, PortError};
 
@@ -272,6 +272,38 @@ fn audit_unsendable(text: &str) -> PortError {
         backend_status: None,
         error: None,
     }
+}
+
+/// Row 21 (W4): the heads an instance stated at open, as core takes them. Red stub: every stated head.
+pub fn trusted_audit_heads(
+    heads: Vec<AuditMark>,
+    dest_count: u32,
+) -> Result<Vec<AuditMark>, RecErr> {
+    let _ = dest_count;
+    Ok(heads)
+}
+
+/// Row 21 (W5): whether the largest batch D_AUDIT states fits the instance's request buffer. Red stub: always.
+pub fn audit_fits(bounds: AuditBounds, max_out: usize) -> bool {
+    let _ = (bounds, max_out);
+    true
+}
+
+/// Row 21 (W8): whether core built `batch` so it can be sent under `bounds`. Red stub: the old shape (a retryable
+/// port failure).
+pub fn audit_sendable(batch: &AuditBatch<'_>, bounds: AuditBounds) -> Result<(), AuditError> {
+    if batch.continues().is_none() {
+        return Err(AuditError::Port(audit_unsendable(
+            "the audit batch is not one contiguous run of positions",
+        )));
+    }
+    let count = u32::try_from(batch.lines.len()).unwrap_or(u32::MAX);
+    if count > bounds.max_lines || batch.bytes() > bounds.max_bytes {
+        return Err(AuditError::Port(audit_unsendable(
+            "the audit batch exceeds the bounds the exporter stated",
+        )));
+    }
+    Ok(())
 }
 
 fn bad_records(e: RecErr) -> PortError {
