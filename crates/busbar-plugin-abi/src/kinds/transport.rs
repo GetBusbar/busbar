@@ -727,6 +727,16 @@ mod tests {
         );
     }
 
+    /// Row 18 (interface move): TAKEN, the bytes of an `ingest` input the session consumed, is the next
+    /// answer number after PATH_PROVEN; no retired number is reused, and it is in the kind's list.
+    #[test]
+    fn taken_is_the_next_answer_number_and_no_retired_one() {
+        assert_eq!(tag::TAKEN, 0x0121);
+        assert_eq!(tag::PATH_PROVEN + 1, tag::TAKEN);
+        assert!(tag::LIST.contains(&tag::TAKEN));
+        assert!(!t::RETIRED_TAGS.contains(&tag::TAKEN));
+    }
+
     /// `emit` crosses as the layout states: stream, pieces, arg and credit in `head`, one blob per piece.
     #[test]
     fn emit_packs_its_pieces_in_order() {

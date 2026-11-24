@@ -1027,7 +1027,15 @@ mod tests {
             TransportOut::PathTarget(a) => format!("target {a}"),
             TransportOut::PathProven { path } => format!("proven {path}"),
             TransportOut::PathBind { path, from } => format!("bind {path} from={from:?}"),
+            TransportOut::Taken(n) => format!("taken {n}"),
         }
+    }
+
+    /// An `ingest` of an input longer than any answer here names: the tests of the other records.
+    const INGEST: Call<'static> = Call::Ingest { input: u32::MAX };
+
+    fn taken(w: &mut Reply, n: u32) -> Result<(), Full> {
+        w.put_pod(tag::TAKEN, &U32Rec { value: n, _r: 0 })
     }
 
     /// One answer of a fresh session.
@@ -1035,8 +1043,35 @@ mod tests {
         run_on(&mut Wire::new(), out, call)
     }
 
-    /// One answer of the session whose output state is `wire`.
+    /// One answer of the session whose output state is `wire`. These tests are about the other
+    /// records: an `ingest` or `timer` answer that states no TAKEN is given its one (TAKEN 0, at the
+    /// end) and the TAKEN item is left out of the list. The TAKEN rules are [`exact`]'s.
     fn run_on(wire: &mut Wire, out: &Reply, call: Call<'_>) -> Result<Vec<String>, Bad> {
+        let stated;
+        let out = if matches!(call, Call::Ingest { .. } | Call::Timer)
+            && !Records::new(out.as_bytes()).any(|rec| rec.is_ok_and(|rec| rec.tag == tag::TAKEN))
+        {
+            stated = answer(|w| {
+                for rec in Records::new(out.as_bytes()).flatten() {
+                    w.put(rec.tag, rec.body)?;
+                }
+                taken(w, 0)
+            });
+            &stated
+        } else {
+            out
+        };
+        let mut seen = exact_on(wire, out, call)?;
+        seen.retain(|item| !item.starts_with("taken "));
+        Ok(seen)
+    }
+
+    /// One answer of a fresh session, as written: nothing added, nothing left out.
+    fn exact(out: &Reply, call: Call<'_>) -> Result<Vec<String>, Bad> {
+        exact_on(&mut Wire::new(), out, call)
+    }
+
+    fn exact_on(wire: &mut Wire, out: &Reply, call: Call<'_>) -> Result<Vec<String>, Bad> {
         let mut seen = Vec::new();
         decode(
             Records::new(out.as_bytes()),
@@ -1045,6 +1080,59 @@ mod tests {
             &mut |o: TransportOut<'_>| seen.push(label(&o)),
         )?;
         Ok(seen)
+    }
+
+    /// Row 18 (interface move): every `ingest` and `timer` answer states TAKEN exactly once, at most
+    /// the input's length (a timer has none: 0); a missing, a second or a larger TAKEN is FAULT
+    /// BadRecords, and so is TAKEN in any other answer. It rides the answer: no other call is made.
+    #[test]
+    fn an_ingest_or_timer_answer_states_taken_once_within_its_input() {
+        let five = answer(|w| taken(w, 5));
+        for input in [5, 9] {
+            assert_eq!(
+                exact(&five, Call::Ingest { input }),
+                Ok(vec!["taken 5".to_owned()])
+            );
+        }
+        assert_eq!(exact(&five, Call::Ingest { input: 4 }), Err(GRAMMAR));
+        // Missing: an empty answer, and one that says something else.
+        assert_eq!(
+            exact(&Reply::new(), Call::Ingest { input: 4 }),
+            Err(GRAMMAR)
+        );
+        assert_eq!(exact(&Reply::new(), Call::Timer), Err(GRAMMAR));
+        let wake = answer(|w| w.put_pod(tag::WAKE_AT, &WakeAt { mono_ns: 1 }));
+        assert_eq!(exact(&wake, Call::Ingest { input: 4 }), Err(GRAMMAR));
+        assert_eq!(exact(&wake, Call::Timer), Err(GRAMMAR));
+        let twice = answer(|w| {
+            taken(w, 1)?;
+            taken(w, 1)
+        });
+        assert_eq!(exact(&twice, Call::Ingest { input: 4 }), Err(GRAMMAR));
+        // It rides the answer wherever the session writes it.
+        let ridden = answer(|w| {
+            taken(w, 2)?;
+            w.put_pod(tag::WAKE_AT, &WakeAt { mono_ns: 3 })
+        });
+        assert_eq!(
+            exact(&ridden, Call::Ingest { input: 2 }),
+            Ok(vec!["taken 2".to_owned(), "wake 3".to_owned()])
+        );
+        // A timer has no input.
+        let none = answer(|w| taken(w, 0));
+        assert_eq!(exact(&none, Call::Timer), Ok(vec!["taken 0".to_owned()]));
+        assert_eq!(exact(&five, Call::Timer), Err(GRAMMAR));
+        // Nowhere else.
+        let emit = Call::Emit {
+            piece: E_BODY,
+            stream: 1,
+            head: &[],
+        };
+        for call in [Call::Other, emit] {
+            assert_eq!(exact(&none, call), Err(GRAMMAR));
+        }
+        let mut wire = Wire::new();
+        assert_eq!(exact_on(&mut wire, &none, Call::Begin), Err(GRAMMAR));
     }
 
     fn part(w: &mut Reply, stream: u64, class: u32, bytes: &[u8]) -> Result<(), Full> {
@@ -1082,7 +1170,7 @@ mod tests {
             };
             w.put_pod_tail(tag::STREAM_HEAD, &sh, head.as_bytes())
         });
-        run_on(wire, &out, Call::Ingest).expect("the request head");
+        run_on(wire, &out, INGEST).expect("the request head");
     }
 
     /// One whole answer on an accepted connection: the engine gives a head, seven body bytes and the
@@ -1285,7 +1373,7 @@ mod tests {
             w.put_pod(tag::SESSION, &rec)
         });
         assert_eq!(run(&twice, Call::Begin), Err(GRAMMAR));
-        assert_eq!(run(&session(0, 0, 0), Call::Ingest), Err(GRAMMAR));
+        assert_eq!(run(&session(0, 0, 0), INGEST), Err(GRAMMAR));
     }
 
     /// A dialled request sent as one set (head, body and end on stream 0) is answered whole in the
@@ -1369,7 +1457,7 @@ mod tests {
             stream: 5,
             head: &[],
         };
-        for call in [Call::Ingest, Call::Other, on_a_stream] {
+        for call in [INGEST, Call::Other, on_a_stream] {
             assert_eq!(run(&busy, call), Err(GRAMMAR));
         }
         let not_alone = answer(|w| {
@@ -1382,7 +1470,7 @@ mod tests {
             w.put_pod(tag::WAKE_AT, &WakeAt { mono_ns: 5 })
         });
         assert_eq!(
-            run(&draining, Call::Ingest).expect("draining"),
+            run(&draining, INGEST).expect("draining"),
             ["no-new-streams", "wake 5"]
         );
     }
@@ -1460,7 +1548,7 @@ mod tests {
             "writable 9",
             "close abort=true",
         ];
-        assert_eq!(run(&out, Call::Ingest).expect("a good answer"), want);
+        assert_eq!(run(&out, INGEST).expect("a good answer"), want);
     }
 
     /// C-MSG-FLAGS (adapter arm): MSG_TEXT/MSG_BINARY and MSG_FIN cross a fragmented message unchanged; FIN
@@ -1505,7 +1593,7 @@ mod tests {
         );
         for flags in [MSG_FIN, MSG_TEXT | MSG_BINARY, MSG_TEXT | 8] {
             let out = answer(|w| body(flags, b"x")(w));
-            assert_eq!(run(&out, Call::Ingest), Err(GRAMMAR), "flags {flags}");
+            assert_eq!(run(&out, INGEST), Err(GRAMMAR), "flags {flags}");
         }
     }
 
@@ -1529,7 +1617,7 @@ mod tests {
             ["upgrade websocket", "leftover first"]
         );
         let elsewhere = [
-            Call::Ingest,
+            INGEST,
             Call::Begin,
             Call::Emit {
                 piece: E_HEAD,
@@ -1571,7 +1659,7 @@ mod tests {
         let mut items = 0;
         let got = decode(
             Records::new(out.as_bytes()),
-            Call::Ingest,
+            INGEST,
             &mut Wire::new(),
             &mut |_: TransportOut<'_>| items += 1,
         );
@@ -1655,7 +1743,7 @@ mod tests {
     #[test]
     fn a_foreign_tag_is_unknown_and_a_reserved_field_is_checked() {
         let alpn = answer(|w| w.put_text(tag::ALPN, "h2"));
-        assert_eq!(run(&alpn, Call::Ingest), Err(Bad::Tag(tag::ALPN)));
+        assert_eq!(run(&alpn, INGEST), Err(Bad::Tag(tag::ALPN)));
         assert_eq!(
             Bad::Tag(tag::ALPN).reason(),
             FaultReason::UnknownTag(tag::ALPN)
@@ -1669,10 +1757,10 @@ mod tests {
                 },
             )
         });
-        assert_eq!(run(&close, Call::Ingest), Err(Bad::Rec(RecErr::Reserved)));
+        assert_eq!(run(&close, INGEST), Err(Bad::Rec(RecErr::Reserved)));
         // A retired record is a fault for ever: the plain write of transport 1 has no meaning in 2.0.
         let write = answer(|w| w.put(0x0100, b"bytes with no label"));
-        assert_eq!(run(&write, Call::Ingest), Err(Bad::Tag(0x0100)));
+        assert_eq!(run(&write, INGEST), Err(Bad::Tag(0x0100)));
         // And a reset knows one flag only.
         let reset = answer(|w| {
             w.put_pod(
@@ -1684,7 +1772,7 @@ mod tests {
                 },
             )
         });
-        assert_eq!(run(&reset, Call::Ingest), Err(GRAMMAR));
+        assert_eq!(run(&reset, INGEST), Err(GRAMMAR));
     }
 
     /// C-SCRUB-CUT (transport adapter arm): the port error's text is scrubbed first and cut after, so a secret
