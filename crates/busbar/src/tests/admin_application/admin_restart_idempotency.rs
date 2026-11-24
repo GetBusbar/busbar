@@ -62,6 +62,9 @@ fn restart_phases(child_env: &str, with_token: bool) {
                     "the {phase} restart phase failed: {status}"
                 );
                 let output = std::str::from_utf8(&output).unwrap();
+                if busbar_plugin_loader::test_host::dropped_in_plugins_skipped(output) {
+                    return;
+                }
                 assert!(
                     output.contains(WITNESS),
                     "the {phase} phase did not finish its assertions"

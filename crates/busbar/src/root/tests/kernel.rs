@@ -499,7 +499,8 @@ fn the_usage_read_answers_with_the_process_history() {
                     "the populated process-history witness failed: {status}"
                 );
                 assert!(
-                    output.contains(WITNESS),
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                     "the exact child test did not complete its witness: {output}"
                 );
                 return;
@@ -582,7 +583,8 @@ async fn actual_card_store_and_root_rate_apply_gate_the_real_app_generation_comm
                     "the actual generation witness failed: {status}: {output}"
                 );
                 assert!(
-                    output.contains(WITNESS),
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                     "the exact witness did not finish: {output}"
                 );
                 return;

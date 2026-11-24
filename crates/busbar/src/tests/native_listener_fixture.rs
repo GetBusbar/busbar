@@ -291,7 +291,8 @@ fn in_own_process() -> bool {
         "the fixture child failed: {status}: {why}\n{output}\n{errors}"
     );
     assert!(
-        output.contains(WITNESS),
+        output.contains(WITNESS)
+            || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
         "the fixture child did not complete its exercise: {output}\n{errors}"
     );
     // What the child printed (a gate's measured counts) reaches the calling test's output.

@@ -3690,7 +3690,7 @@
     "slug": "shutdown-signal-handler-install-failed",
     "title": "Shutdown-signal handler not installed (that signal won't trigger graceful drain)",
     "severity": "actionable",
-    "summary": "A graceful-shutdown signal handler (SIGINT/ctrl_c, SIGTERM on unix, or CTRL_CLOSE/CTRL_SHUTDOWN on Windows) failed to register. busbar fails soft — that one branch parks forever so the others still trigger the drain — but a stop delivered ONLY via the failed signal will kill the process without draining in-flight requests.",
+    "summary": "A graceful-shutdown signal handler (SIGINT/ctrl_c, SIGTERM on unix, or CTRL_BREAK/CTRL_CLOSE/CTRL_SHUTDOWN on Windows) failed to register. busbar fails soft — that one branch parks forever so the others still trigger the drain — but a stop delivered ONLY via the failed signal will kill the process without draining in-flight requests.",
     "action": "Investigate the logged registration error (an unusual sandbox or signal-handling environment). Other shutdown signals still drain; if the affected signal is your deployment's stop path, restart in an environment where it can register.",
     "since": "1.6.0",
     "retired": false
