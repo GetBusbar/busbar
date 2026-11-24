@@ -656,6 +656,13 @@ pub(crate) fn lift_plane_grants(
             }
         }
     }
+    // One canonical order (kind, then item), whatever order the body stated them in: two mints of
+    // the same scopes store the same bytes, hash to the same ETag and admit alike.
+    if let Some(list) = plane.as_mut() {
+        list.sort_by(|a, b| {
+            (a.kind.as_str(), a.value.as_str()).cmp(&(b.kind.as_str(), b.value.as_str()))
+        });
+    }
     Some((Value::Object(fields), plane))
 }
 
