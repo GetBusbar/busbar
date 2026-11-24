@@ -277,9 +277,12 @@ mod tests {
         assert_eq!(upstream_style(UpstreamForm::ApiKey), "api-key");
         assert_eq!(
             upstream_style(UpstreamForm::TokenExchange),
-            "oauth-token-exchange"
+            "token-exchange"
         );
-        assert_eq!(upstream_style(UpstreamForm::Connection), "oauth-connection");
+        assert_eq!(
+            upstream_style(UpstreamForm::Connection),
+            "caller-connection"
+        );
     }
 
     /// Guards escaping of core-written text (a header name or label can never break the settings document).

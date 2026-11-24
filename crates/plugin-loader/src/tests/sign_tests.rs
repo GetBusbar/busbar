@@ -9,6 +9,18 @@ fn test_key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
 }
 
+/// The SDK's typed `statement(name, version, max_inflight)` fixture, rendered: one rendering
+/// site, so the tests that sign or extend a stated statement add no escape of their own.
+fn sdk_statement_rendering(
+    name: &'static str,
+    version: &'static str,
+    max_inflight: u32,
+) -> Vec<u8> {
+    let st = busbar_contract::abi::sdk::door::statement(name, version, max_inflight);
+    // SAFETY: the SDK's Statement names only `'static` strings and no list.
+    unsafe { busbar_contract::abi::mechanism::rendering::render(&st) }.unwrap()
+}
+
 #[test]
 fn known_publisher_invalid_signature_never_uses_the_untrusted_override() {
     let trusted = test_key(91);
@@ -1249,11 +1261,7 @@ fn a_declared_breaker_fact_round_trips_and_a_manifest_without_one_keeps_its_byte
 
 #[test]
 fn red_the_stated_statement_is_signed_and_must_be_one_whole_rendering() {
-    use busbar_contract::abi::mechanism::rendering::render;
-    use busbar_contract::abi::sdk::door::statement;
-    let st = statement("busbar-store-x", "1.5.0", 4);
-    // SAFETY: the SDK's Statement names only `'static` strings and no list.
-    let rendering = unsafe { render(&st) }.unwrap();
+    let rendering = sdk_statement_rendering("busbar-store-x", "1.5.0", 4);
     let key = test_key(11);
     let mut m = manifest("busbar-store-x", "x", "busbar");
     m.statement = Some(hex::encode(&rendering));
@@ -1949,11 +1957,7 @@ fn expired_seal_probe_cannot_hide_lost_signature_authority() {
 
 #[test]
 fn stated_reference_fields_are_retained_with_the_public_schema() {
-    use busbar_contract::abi::mechanism::rendering::render;
-    use busbar_contract::abi::sdk::door::statement;
-    let st = statement("busbar-store-config", "1.6.0", 4);
-    // SAFETY: this typed SDK fixture contains only static strings and no lists.
-    let bytes = unsafe { render(&st) }.unwrap();
+    let bytes = sdk_statement_rendering("busbar-store-config", "1.6.0", 4);
     let mut stated = busbar_contract::rendering::read(&bytes).unwrap();
     let key = b"reference_fields";
     let value = br#"["region","endpoint"]"#;
