@@ -869,7 +869,10 @@ async fn answer(
     generation: Option<&Arc<super::serve::DataRoutes>>,
     mut ctx: PlaneReqCtx,
 ) -> PlaneResponse {
-    let now_s = busbar_kernel::store::now();
+    // The request's ONE clock reading: its wall seconds date the unit, its monotonic reading is
+    // what the money gate judges at (the gate reads no clock of its own).
+    let at = busbar_kernel::store::Stamp::now();
+    let now_s = at.wall_ns / 1_000_000_000;
     let bearer = bearer_of(&ctx.headers);
     // The principal, its admitted key and any signed authority are the native chain's, resolved
     // before billing (BA-F-9: the mount runs no chain of its own).
@@ -901,7 +904,8 @@ async fn answer(
     // A billable unit opens only while its node's journal can record its money.
     if unit.is_some() {
         let gate = generation.and_then(|routes| routes.post.node());
-        if let Some(Err(refusal)) = gate.map(|node| node.money_gate()) {
+        let admitted = crate::root::plane_node::Node::money_instant(at.mono_ns);
+        if let Some(Err(refusal)) = gate.map(|node| node.money_gate(admitted)) {
             let target = ctx
                 .uri
                 .path_and_query()

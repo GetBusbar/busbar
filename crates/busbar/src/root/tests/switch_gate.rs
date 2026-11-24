@@ -26,7 +26,7 @@ async fn ported_past_the_stall_limit_every_billable_open_is_refused_and_counted_
     let before = node.money_refusals();
     for _ in 0..3 {
         let refused = node
-            .money_gate()
+            .money_gate(tokio::time::Instant::now())
             .expect_err("past the stall limit billable work is refused");
         assert_eq!(refused.status, 503, "{refused:?}");
     }
@@ -38,7 +38,7 @@ async fn ported_past_the_stall_limit_every_billable_open_is_refused_and_counted_
     faults.refusing.store(false, Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(
-        node.money_gate().is_ok(),
+        node.money_gate(tokio::time::Instant::now()).is_ok(),
         "the next good commit clears the gate: {:?}",
         journal.refuses_money()
     );
@@ -66,7 +66,7 @@ async fn ported_past_the_outbox_bound_every_billable_open_is_refused_and_counted
     );
     let before = node.money_refusals();
     for _ in 0..3 {
-        node.money_gate()
+        node.money_gate(tokio::time::Instant::now())
             .expect_err("past the outbox bound billable work is refused");
     }
     assert_eq!(node.money_refusals() - before, 3, "each refusal is counted");

@@ -64,14 +64,14 @@ async fn a_flusher_that_cannot_commit_for_two_seconds_refuses_billable_opens_unt
     // Under the limit: the flusher fails every tick, but billable opens are still admitted.
     tokio::time::sleep(STALL_LIMIT - Duration::from_millis(500)).await;
     assert!(
-        node.money_gate().is_ok(),
+        node.money_gate(tokio::time::Instant::now()).is_ok(),
         "a flusher failing for less than {STALL_LIMIT:?} refuses nothing: {:?}",
         journal.refuses_money()
     );
 
     // Past the limit (virtual time): the next failed tick reports the stall.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let refusal = node.money_gate().expect_err(
+    let refusal = node.money_gate(tokio::time::Instant::now()).expect_err(
         "a flusher that cannot commit for longer than the limit refuses billable opens",
     );
     assert_eq!(refusal.status, 503, "durability unavailable: {refusal:?}");
@@ -85,7 +85,7 @@ async fn a_flusher_that_cannot_commit_for_two_seconds_refuses_billable_opens_unt
     faults.refusing.store(false, Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(
-        node.money_gate().is_ok(),
+        node.money_gate(tokio::time::Instant::now()).is_ok(),
         "the next good commit resumes billable opens: {:?}",
         journal.refuses_money()
     );

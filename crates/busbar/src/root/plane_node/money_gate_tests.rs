@@ -46,13 +46,16 @@ fn fill(journal: &RuntimeJournal) {
 #[tokio::test]
 async fn unit_open_is_refused_while_the_journal_cannot_record_money() {
     let (journal, node) = fixture(881).await;
-    assert!(node.money_gate().is_ok(), "a healthy journal admits");
+    assert!(
+        node.money_gate(tokio::time::Instant::now()).is_ok(),
+        "a healthy journal admits"
+    );
     assert_eq!(node.money_refusals(), 0);
 
     fill(&journal);
     let why = journal.refuses_money().unwrap();
     let refusal = node
-        .money_gate()
+        .money_gate(tokio::time::Instant::now())
         .expect_err("a journal that cannot record money refuses the unit open");
     assert_eq!(refusal.status, 503);
     assert_eq!(
@@ -65,13 +68,13 @@ async fn unit_open_is_refused_while_the_journal_cannot_record_money() {
         why.as_str(),
         "the old path's text: the journal's reason"
     );
-    assert!(node.money_gate().is_err());
+    assert!(node.money_gate(tokio::time::Instant::now()).is_err());
     assert_eq!(node.money_refusals(), 2, "every refused open is counted");
 
     node.retry_held_journal().await.unwrap();
     assert!(journal.refuses_money().is_none());
     assert!(
-        node.money_gate().is_ok(),
+        node.money_gate(tokio::time::Instant::now()).is_ok(),
         "the journal draining re-admits at once, before any tick"
     );
     node.close_money_episode(&journal);
@@ -81,14 +84,19 @@ async fn unit_open_is_refused_while_the_journal_cannot_record_money() {
 #[tokio::test]
 async fn unit_open_is_refused_once_journal_staging_is_closed() {
     let (journal, node) = fixture(882).await;
-    assert!(node.money_gate().is_ok());
+    assert!(node.money_gate(tokio::time::Instant::now()).is_ok());
     journal.stop_staging().unwrap();
-    assert_eq!(node.money_gate().unwrap_err().status, 503);
+    assert_eq!(
+        node.money_gate(tokio::time::Instant::now())
+            .unwrap_err()
+            .status,
+        503
+    );
 }
 
 #[test]
 fn a_node_with_no_journal_bound_admits_as_the_old_path_did() {
-    assert!(Node::new().money_gate().is_ok());
+    assert!(Node::new().money_gate(tokio::time::Instant::now()).is_ok());
 }
 
 // THE SWITCH, designer 1A point 2 (P-STALL): the money latch of the node's TailBook, driven
@@ -142,17 +150,20 @@ mod money_latch {
     #[tokio::test(start_paused = true)]
     async fn a_dead_money_flusher_trips_the_latch_at_the_gate_with_nobody_running() {
         let (_faults, node) = money_node(9301).await;
-        assert!(node.money_gate().is_ok(), "nothing unsaved: admitted");
+        assert!(
+            node.money_gate(tokio::time::Instant::now()).is_ok(),
+            "nothing unsaved: admitted"
+        );
         node.tails.hand(widget_tail());
         // No flusher, no tick, no timer: only the clock moves.
         tokio::time::sleep(stall_limit() - Duration::from_millis(100)).await;
         assert!(
-            node.money_gate().is_ok(),
+            node.money_gate(tokio::time::Instant::now()).is_ok(),
             "unsaved for less than the limit: admitted"
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
         let refused = node
-            .money_gate()
+            .money_gate(tokio::time::Instant::now())
             .expect_err("unsaved past the limit with no flusher running: refused at the gate");
         assert_eq!(refused.status, 503, "{refused:?}");
         assert_eq!(
@@ -163,7 +174,7 @@ mod money_latch {
         assert!(matches!(node.tails.commit().await, Pass::Applied));
         assert!(!node.tails.holds(), "the tail committed");
         assert!(
-            node.money_gate().is_ok(),
+            node.money_gate(tokio::time::Instant::now()).is_ok(),
             "the applied batch clears the latch"
         );
     }
@@ -176,11 +187,48 @@ mod money_latch {
         tokio::time::sleep(stall_limit() + Duration::from_millis(100)).await;
         // The first tick runs only now, and fails: it does not restart the clock.
         assert!(!matches!(node.tails.commit().await, Pass::Applied));
-        let refused = node.money_gate().expect_err(
+        let refused = node.money_gate(tokio::time::Instant::now()).expect_err(
             "no batch committed for longer than the limit while the tail was unsaved: refused",
         );
         assert_eq!(refused.status, 503, "{refused:?}");
         assert!(node.tails.holds(), "the tail is still unsaved");
+    }
+
+    // SW-CLOCK (designer 1A, MW REVIEW 15:07 change 3): the gate makes no clock read of its own.
+    // It judges the latch at the request's ONE admitted reading, the instant it is handed.
+
+    #[tokio::test(start_paused = true)]
+    async fn the_gate_judges_the_latch_at_the_admitted_reading_not_at_a_reading_of_its_own() {
+        let (_faults, node) = money_node(9304).await;
+        node.tails.hand(widget_tail());
+        let admitted = tokio::time::Instant::now();
+        // The clock moves past the limit after the request's reading was taken: judged at that
+        // reading, the tail has been unsaved for no time at all.
+        tokio::time::sleep(stall_limit() + Duration::from_millis(100)).await;
+        assert!(
+            node.money_gate(admitted).is_ok(),
+            "judged at the admitted reading, inside the limit: admitted"
+        );
+        assert!(
+            !node.tails.latch().expect("bound").stalled(),
+            "the gate's own judgement did not stall the latch"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_gate_refuses_at_an_admitted_reading_past_the_limit_whatever_the_clock_says() {
+        let (_faults, node) = money_node(9305).await;
+        node.tails.hand(widget_tail());
+        // The clock has not moved; the request's reading is past the limit.
+        let admitted = tokio::time::Instant::now() + stall_limit() + Duration::from_millis(100);
+        let refused = node
+            .money_gate(admitted)
+            .expect_err("judged at a reading past the limit with the tail unsaved: refused");
+        assert_eq!(refused.status, 503, "{refused:?}");
+        assert_eq!(
+            &*refused.text, "money has not been committed within the stall limit",
+            "the money latch's own reason"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -191,7 +239,7 @@ mod money_latch {
         tokio::time::sleep(stall_limit() + Duration::from_millis(100)).await;
         let (node_before, latch_before) = (node.money_refusals(), latch.refused());
         for _ in 0..3 {
-            node.money_gate()
+            node.money_gate(tokio::time::Instant::now())
                 .expect_err("stalled: billable work is refused");
         }
         assert_eq!(
