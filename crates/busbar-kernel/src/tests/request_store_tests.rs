@@ -117,7 +117,7 @@ fn malformed_native_producer_words_count_as_unregistered_labels() {
             legacy: true,
             required_sections: &[],
             record_attributes: &[],
-            dialects: &[],
+            protocols: &[],
             metric_labels: &[(MEMBER_SET_LABEL, "pool"), (PRODUCER_DRIVE, word)],
             member_paths: &[],
             set_paths: &[],

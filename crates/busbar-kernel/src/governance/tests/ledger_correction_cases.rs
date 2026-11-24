@@ -89,9 +89,9 @@ async fn correcting_one_day_drains_its_share_before_using_historical_capacity_by
     let yesterday = now - 86_400;
     let raw = RawRateEra::entry(0, EntryId([91; 12]));
     let historical = UsageDelta {
-        models: vec![LaneTokensDelta {
+        lanes: vec![LaneTokensDelta {
             scale: 0,
-            model: MODEL.into(),
+            lane: MODEL.into(),
             usage_units: BTreeMap::from([(UNIT_INPUT.into(), 7)]),
         }],
         ..Default::default()
@@ -313,7 +313,7 @@ async fn correction_acceptance_durably_captures_unflushed_raw_counts_and_fee_epo
                 && model
                     .usage_units
                     .get(super::super::ERA_FEE_UNIT)
-                    .is_some_and(|n| Count::from_stored(*n, lane.scale).unwrap() == Count::ONE)
+                    .is_some_and(|n| Count::from_stored(*n, model.scale).unwrap() == Count::ONE)
         }));
     }
 }
