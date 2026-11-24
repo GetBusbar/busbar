@@ -1281,9 +1281,11 @@ fn judge_plane_card(
             unnamed.push(lane);
             continue;
         }
+        // A sum the lane's plane declared prices each of its members (`priced_on`).
+        let priced = rate.map(|rate| rate.priced_on(key)).unwrap_or_default();
         let missing: Vec<_> = declared
             .clone()
-            .filter(|class| !rate.is_some_and(|rate| rate.units.contains_key(*class)))
+            .filter(|class| !priced.iter().any(|(priced, _)| priced == class))
             .collect();
         if missing.is_empty() {
             continue;
@@ -1310,25 +1312,71 @@ fn judge_plane_card(
         errors.push(unnamed_lanes_refusal(d, &unnamed));
     }
 
+    // A unit is a class this plane declared or a sum it declared over its own classes, on one of
+    // its own lanes (a sum of another plane prices nothing here).
+    let own_sum = |key: &str, unit: &str| {
+        crate::governance::units::declared_sums()
+            .iter()
+            .any(|sum| *sum.name == *unit && *sum.plane == *d.key && sum.owns(key))
+    };
     let unknown: std::collections::BTreeSet<&str> = (on.iter())
-        .flat_map(|(_, r)| r.units.keys().map(String::as_str))
-        .filter(|k| !declared.clone().any(|c| c == *k))
+        .flat_map(|(key, r)| {
+            r.units
+                .keys()
+                .map(move |unit| (key.as_str(), unit.as_str()))
+        })
+        .filter(|(key, unit)| !declared.clone().any(|c| c == *unit) && !own_sum(*key, *unit))
+        .map(|(_, unit)| unit)
         .collect();
     if !unknown.is_empty() {
         errors.push(
             coded::config_rate_card_invalid(format!(
-                "{}.rate_card configures unit(s) {} not declared by this plane (declared: {}); \
+                "{}.rate_card configures unit(s) {} not declared by this plane (declared: {}{}); \
              remove them or fix the name",
                 d.config_section,
                 unknown.into_iter().collect::<Vec<_>>().join(", "),
-                Some(declared.collect::<Vec<_>>().join(", "))
+                Some(declared.clone().collect::<Vec<_>>().join(", "))
                     .filter(|l| !l.is_empty())
-                    .unwrap_or_else(|| "none".into())
+                    .unwrap_or_else(|| "none".into()),
+                plane_sums_said(d)
             ))
             .into(),
         );
     }
+    // A sum is priced through its members unless the lane prices the sum and none of them: a lane
+    // pricing a class twice (a sum and its member, or two sums adding it) is refused, naming both.
+    for (key, r) in &on {
+        for (class, units) in r.priced_twice(key) {
+            errors.push(
+                coded::config_rate_card_invalid(format!(
+                    "{}.rate_card['{}'] prices class {class} more than once, through {}: price \
+                     a sum or its member classes, never both",
+                    d.config_section,
+                    split_plane_lane(key).1,
+                    units.join(" and ")
+                ))
+                .into(),
+            );
+        }
+    }
     gaps
+}
+
+/// `; sums: <names>` for the sums plane `d` declared (`governance::units::declared_sums`, each
+/// name once, in declared order), empty when it declared none: the rest of the unit list an
+/// unknown-unit refusal prints, read from the declarations.
+fn plane_sums_said(d: &crate::plane_driver::registry::PlaneDeclaration) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    for sum in crate::governance::units::declared_sums() {
+        if *sum.plane == *d.key && !names.contains(&&*sum.name) {
+            names.push(&sum.name);
+        }
+    }
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!("; sums: {}", names.join(", "))
+    }
 }
 
 /// UD-09 (owner; RULES D12, G): config is literal, so a config that names no `store:` has no store
@@ -2277,3 +2325,7 @@ mod plaintext_listener_scope;
 #[cfg(test)]
 #[path = "tests/output_gate_tests.rs"]
 mod output_gate_tests;
+
+#[cfg(test)]
+#[path = "tests/rate_card_sums.rs"]
+mod rate_card_sums;

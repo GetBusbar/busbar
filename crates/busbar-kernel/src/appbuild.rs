@@ -2155,7 +2155,7 @@ async fn build_app_native(
         .rate_card
         .iter()
         .flatten()
-        .map(|(lane, e)| (lane.clone(), e.class_rates()))
+        .map(|(lane, e)| (lane.clone(), e.class_rates_on(lane)))
         .collect();
     let resolved_rates = config::card::CardRates {
         lanes,
