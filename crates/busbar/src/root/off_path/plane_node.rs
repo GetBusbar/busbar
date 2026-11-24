@@ -179,6 +179,7 @@ impl Node {
         let mut refused = false;
         let mut unstaged = Vec::new();
         {
+            busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
             let mut held = book
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);

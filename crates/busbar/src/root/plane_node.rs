@@ -29,14 +29,27 @@ use terminal_book::TerminalBook;
 pub(crate) struct RetainedBook(Mutex<Option<TerminalBook>>);
 
 impl RetainedBook {
+    // One book per process: every take by a worker or the pulse is shared work (`work_count`,
+    // test builds only).
     fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Option<TerminalBook>>> {
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         self.0.lock()
     }
 
     fn try_lock(
         &self,
     ) -> std::sync::TryLockResult<std::sync::MutexGuard<'_, Option<TerminalBook>>> {
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         self.0.try_lock()
+    }
+
+    /// The same lock for the two backlog probes (`native_pending`, `terminal_pending`), not
+    /// counted: they are read once per pulse turn and by tests polling for a unit's retirement,
+    /// so their takes follow the poll rate, not the request.
+    fn probe(&self) -> std::sync::MutexGuard<'_, Option<TerminalBook>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -288,11 +301,7 @@ impl Node {
     }
 
     pub(crate) fn terminal_pending(&self) -> usize {
-        self.lost
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .map_or(0, TerminalBook::len)
+        self.lost.probe().as_ref().map_or(0, TerminalBook::len)
     }
 
     /// Reserve `key`'s terminal-book entry in `class`'s partition before any effect; `None` when
@@ -885,6 +894,9 @@ impl busbar_kernel::teller::UnitTaps for NodeEndPost {
 
 impl NodeEndPost {
     fn lock(&self, key: UnitKey) -> std::sync::MutexGuard<'_, OpenUnits> {
+        // A shard holds the units of every core whose key falls in it: shared work
+        // (`work_count`, test builds only).
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         self.open[(key.get() as usize) & (busbar_kernel::inflight::SHARDS - 1)]
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1207,6 +1219,7 @@ impl busbar_kernel::plane_driver::EndPost for NodeEndPost {
         let Some(op_class) = open.checkpoint_class else {
             return false;
         };
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         let book = book.lock().unwrap_or_else(|p| p.into_inner());
         let captured = RunningAuditFacts {
             selected_identity: Some(SelectedIdentityFacts {
