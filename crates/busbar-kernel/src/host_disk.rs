@@ -28,10 +28,24 @@ pub const LANE_FULL: &str = "the host's disk lane is full";
 
 pub(crate) const LANE_GONE: &str = "the host's disk lane is not running";
 
+/// The operating system's words for each step of a failed rotation. Host-side only: they reach the server log
+/// (7075-7077), never the plugin-facing [`DiskReport`], whose `error` stays empty for an append that landed.
+/// Empty for a step that did not fail. Carries OS error text only, never a record, header or request byte.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RotationWords {
+    pub retention: &'static str,
+    pub shift: &'static str,
+    pub rename: &'static str,
+}
+
+/// Where the lane leaves one append's [`RotationWords`] for the submitter, before it answers `later`.
+pub type RotationSink = Arc<Mutex<RotationWords>>;
+
 struct Append {
     dest: DiskDest,
     bytes: busbar_contract::secure::SecureVec,
     later: Later,
+    words: Option<RotationSink>,
 }
 
 /// Bounded, destination-ordered appends.
@@ -51,10 +65,22 @@ pub struct DiskLane {
 
 impl DiskLane {
     pub fn submit(&self, dest: DiskDest, bytes: Vec<u8>, later: Later) -> Result<(), DiskReport> {
+        self.submit_noted(dest, bytes, later, None)
+    }
+
+    /// [`Self::submit`], also leaving the rotation's OS words in `words` before `later` runs.
+    pub fn submit_noted(
+        &self,
+        dest: DiskDest,
+        bytes: Vec<u8>,
+        later: Later,
+        words: Option<RotationSink>,
+    ) -> Result<(), DiskReport> {
         let job = Append {
             dest,
             bytes: busbar_contract::secure::SecureVec::from(bytes),
             later,
+            words,
         };
         #[cfg(test)]
         if let Some(tx) = self.tx.get() {
@@ -177,7 +203,15 @@ fn start() -> Option<AppendExecutor> {
 
 fn append_worker(shared: &AppendShared) {
     loop {
-        let (path, Append { dest, bytes, later }) = {
+        let (
+            path,
+            Append {
+                dest,
+                bytes,
+                later,
+                words,
+            },
+        ) = {
             let mut state = shared
                 .state
                 .lock()
@@ -202,7 +236,12 @@ fn append_worker(shared: &AppendShared) {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
             }
         };
-        let report = append(&dest, &bytes);
+        let (report, rotation) = append_noted(&dest, &bytes);
+        if let Some(sink) = words {
+            *sink
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = rotation;
+        }
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             later(report.stored());
         }));
@@ -226,14 +265,20 @@ fn append_worker(shared: &AppendShared) {
 
 #[must_use]
 pub fn append(dest: &DiskDest, bytes: &[u8]) -> DiskReport {
+    append_noted(dest, bytes).0
+}
+
+/// [`append`], also returning the OS words of any failed rotation step for the host's own log.
+#[must_use]
+pub fn append_noted(dest: &DiskDest, bytes: &[u8]) -> (DiskReport, RotationWords) {
     let due = dest
         .rotate_at
         .is_some_and(|limit| std::fs::metadata(&*dest.path).is_ok_and(|m| m.len() >= limit));
 
     let truncate = due && dest.rotate == DiskRotate::Truncate;
-    let (renamed, faults) = match dest.rotate {
+    let (renamed, faults, words) = match dest.rotate {
         DiskRotate::Rename { keep } if due => rotate(&dest.path, keep),
-        _ => (false, 0),
+        _ => (false, 0, RotationWords::default()),
     };
     let opened = std::fs::OpenOptions::new()
         .create(true)
@@ -248,37 +293,55 @@ pub fn append(dest: &DiskDest, bytes: &[u8]) -> DiskReport {
         faults,
         error,
     };
-    match opened {
+    let report = match opened {
         Ok(mut file) => match file.write_all(bytes) {
             Ok(()) => report(0, ""),
             Err(e) => report(DISK_APPEND_FAILED, os_words(&e)),
         },
         Err(e) => report(DISK_OPEN_FAILED, os_words(&e)),
-    }
+    };
+    (report, words)
 }
 
 #[must_use]
-pub fn rotate(path: &str, keep: u32) -> (bool, u8) {
+pub fn rotate(path: &str, keep: u32) -> (bool, u8, RotationWords) {
     let keep = keep.clamp(1, MAX_KEEP);
     let mut faults = 0;
+    let mut words = RotationWords::default();
     let oldest = format!("{path}.{keep}");
-    if Path::new(&oldest).exists() && std::fs::remove_file(&oldest).is_err() {
-        faults |= DISK_RETENTION_FAILED;
+    if Path::new(&oldest).exists() {
+        if let Err(e) = std::fs::remove_file(&oldest) {
+            faults |= DISK_RETENTION_FAILED;
+            words.retention = os_words(&e);
+        }
     }
     for i in (1..keep).rev() {
         let from = format!("{path}.{i}");
-        if Path::new(&from).exists() && std::fs::rename(&from, format!("{path}.{}", i + 1)).is_err()
-        {
+        if !Path::new(&from).exists() {
+            continue;
+        }
+        if let Err(e) = std::fs::rename(&from, format!("{path}.{}", i + 1)) {
             // Lower archives cannot move into an occupied slot without losing data.
             // Keep the live file in place and let append continue without truncation.
-            return (false, faults | DISK_SHIFT_FAILED | DISK_RENAME_FAILED);
+            let why = os_words(&e);
+            words.shift = why;
+            words.rename = why;
+            return (
+                false,
+                faults | DISK_SHIFT_FAILED | DISK_RENAME_FAILED,
+                words,
+            );
         }
     }
-    let renamed = std::fs::rename(path, format!("{path}.1")).is_ok();
-    if !renamed {
-        faults |= DISK_RENAME_FAILED;
-    }
-    (renamed, faults)
+    let renamed = match std::fs::rename(path, format!("{path}.1")) {
+        Ok(()) => true,
+        Err(e) => {
+            faults |= DISK_RENAME_FAILED;
+            words.rename = os_words(&e);
+            false
+        }
+    };
+    (renamed, faults, words)
 }
 
 const MAX_WORDS: usize = 256;
