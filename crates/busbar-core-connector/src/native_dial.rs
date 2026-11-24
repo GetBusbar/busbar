@@ -666,6 +666,9 @@ pub struct NativeConnection {
     pin: Option<Arc<crate::tls::client::Sealed>>,
     presented: Arc<AtomicBool>,
     peer_key_pin: Option<String>,
+    /// The trust store that judged this dial, named by its refused handshake's BUSBAR-5047 record (the
+    /// dialling connector's own, [`Self::judged_by`]; the process's where the maker stated none).
+    judge: crate::egress_audit::Judge,
     /// The protocol the handshake agreed, held inline (an ALPN id is a few bytes).
     agreed: Option<smallvec::SmallVec<[u8; 16]>>,
     storage: StorageSource,
@@ -866,6 +869,7 @@ impl NativeConnection {
             pin: anchors.filter(|sealed| sealed.key_pin.is_some()),
             presented,
             peer_key_pin: None,
+            judge: crate::egress_audit::Judge::Process,
             agreed: None,
             storage,
             session: None,
@@ -1222,6 +1226,15 @@ impl NativeConnection {
         self.peer_key_pin.as_deref()
     }
 
+    /// This dial was judged by the dialling connector's own trust store `store` (`None` = it has none):
+    /// its refused handshake's BUSBAR-5047 record names that store's entries and anchors, never the
+    /// process's.
+    #[must_use]
+    pub(crate) fn judged_by(mut self, store: Option<Arc<crate::tls::store::TrustStore>>) -> Self {
+        self.judge = crate::egress_audit::Judge::Own(store);
+        self
+    }
+
     /// Whether the handshake presented busbar's client identity.
     #[must_use]
     pub fn client_identity(&self) -> bool {
@@ -1357,13 +1370,19 @@ impl NativeConnection {
             .and_then(|sealed| sealed.key_pin.as_deref())
         {
             if self.peer_key_pin.as_deref() != Some(pin) {
-                // One BUSBAR-5047 line and audit record, in ADDITION to the not-trusted class the failure carries.
+                // The handshake completed, so no refusal of it was recorded (a pin the verifier refused fails
+                // the handshake in `feed`, which returns before this runs): this is the ONE BUSBAR-5047 line
+                // and record of this refused handshake, besides the not-trusted class the failure carries.
                 const WHY: &str = "the far end's key does not match the destination's pinned key";
-                crate::egress_audit::tls_failed(self.located.authority.as_str(), WHY, &mut None);
-                return Err(NativeFailure::untrusted(
-                    busbar_contract::conn::Untrusted::PinMismatch,
+                let why = busbar_contract::conn::Untrusted::PinMismatch;
+                crate::egress_audit::tls_refused(
+                    self.located.authority.as_str(),
+                    why.word(),
                     WHY,
-                ));
+                    &self.judge,
+                    &mut None,
+                );
+                return Err(NativeFailure::untrusted(why, WHY));
             }
         }
         self.agreed = tls.alpn_protocol().map(smallvec::SmallVec::from_slice);
@@ -1537,18 +1556,12 @@ impl NativeConnection {
                 // served as the leaf (the operator docs, "A self-signed upstream"), as every dialled handshake does.
                 // A far end that is not the destination configured (a certificate that does not name the host, a
                 // key off its pin) is refused as not trusted.
-                // Only a verification refusal is audited (BUSBAR-5047); never a read or end-of-stream I/O error.
-                let authority = self.located.authority.as_str();
-                let state = tls.process_new_packets().map_err(|error| {
-                    if crate::egress_audit::is_verification(&error) {
-                        crate::egress_audit::tls_failed(
-                            authority,
-                            &crate::cold::tls::handshake_refusal(&error),
-                            &mut None,
-                        );
-                    }
-                    crate::cold::tls::handshake_failed(&error)
-                })?;
+                // The classification writes the refusal's one BUSBAR-5047 record, for a verification refusal
+                // only; a read error (above) and the end-of-stream read (below) write none.
+                let audited = (self.located.authority.as_str(), &self.judge);
+                let state = tls
+                    .process_new_packets()
+                    .map_err(|error| crate::cold::tls::handshake_failed(&error, Some(audited)))?;
                 let ready = state.plaintext_bytes_to_read();
                 if ready > 0 {
                     // Read straight into the zeroed room the buffer lends: no scratch zeroes per read.
@@ -1566,7 +1579,7 @@ impl NativeConnection {
                     .map_err(io_failure(stage::SECURITY))?;
                 authenticated_end = tls
                     .process_new_packets()
-                    .map_err(|error| crate::cold::tls::handshake_failed(&error))?
+                    .map_err(|error| crate::cold::tls::handshake_failed(&error, None))?
                     .peer_has_closed();
             }
             cut = end && !authenticated_end;

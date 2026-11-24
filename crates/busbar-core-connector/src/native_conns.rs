@@ -128,6 +128,9 @@ pub(crate) struct PendingDial {
     /// `insecure_transport` acceptance let it ([`loopback_clear`]). Such a dial is made only directly (never
     /// through the operator's proxy) and only when every address it would go to is loopback.
     pub(crate) credential_in_clear: Option<super::InstanceId>,
+    /// The connector's own trust store as it stood at the open (`None` = it has none): the store that
+    /// judged the dial, named by its refused handshake's BUSBAR-5047 record.
+    pub(crate) trust: Option<Arc<crate::tls::store::TrustStore>>,
 }
 
 /// THE PLAINTEXT RULE FOR A CREDENTIAL (`docs/configuration.md` "The plaintext rule": "Credentials are never
@@ -457,6 +460,7 @@ pub(crate) fn dial_at(
         plain,
         within,
         credential_in_clear,
+        trust,
     } = dial;
     if !class_admits(egress_class, located.secure, plain, &within, addr) {
         crate::conns::egress_audit::dial_refused(
@@ -507,6 +511,7 @@ pub(crate) fn dial_at(
             tunnel: None,
         },
     )
+    .map(|conn| conn.judged_by(trust))
     .map_err(|failure| {
         *why = Some(crate::cold::conns::native_unreached(&failure));
         error_of(&failure)
@@ -1454,6 +1459,7 @@ impl super::Connector {
             egress_class: native.egress_class,
             within: Within::from_slice(desc.within),
             credential_in_clear: credential_in_clear.then_some(caller),
+            trust: self.trust.load_full(),
         };
         // What it takes to dial this same request again, kept while the evidence may still allow it.
         let reopen = again::Reopen {
