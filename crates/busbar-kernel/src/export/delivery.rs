@@ -13,9 +13,7 @@
 //!   half-open probe follows; a Retry-After above 300 s holds it open for the stated time.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
 
-use busbar_contract::crypto::RngError;
 use busbar_contract::export_stream::ExportStream;
 use busbar_kernel_breaker::cell::{BreakerCell, ProbeAdmit};
 use busbar_kernel_breaker::cfg::{BreakerCfg, TripConfig, TripMode};
@@ -36,7 +34,7 @@ pub struct DeliveryIds {
 }
 
 impl DeliveryIds {
-    /// A counter starting at `seed` (tests; production seeds once through [`process_ids`]).
+    /// A counter starting at `seed`.
     pub const fn from_seed(seed: u64) -> Self {
         Self {
             next: AtomicU64::new(seed),
@@ -52,18 +50,6 @@ impl DeliveryIds {
             }
         }
     }
-}
-
-static PROCESS_IDS: OnceLock<DeliveryIds> = OnceLock::new();
-
-/// The one counter of this process, seeded from busbar-crypto on first use. A failed draw seeds nothing and is
-/// retried by the next call; the pump does not deliver without an id.
-pub fn process_ids() -> Result<&'static DeliveryIds, RngError> {
-    if let Some(ids) = PROCESS_IDS.get() {
-        return Ok(ids);
-    }
-    let seed = busbar_contract::crypto::u64()?;
-    Ok(PROCESS_IDS.get_or_init(|| DeliveryIds::from_seed(seed)))
 }
 
 /// One line set as the pump hands it to `ExportPort::deliver`: `(id, i)` is a stable key for line `i`.
