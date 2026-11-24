@@ -33,7 +33,6 @@ crates/busbar-contract/src/abi/mod.rs	355	abi::mod	0
 crates/busbar-contract/src/abi/plane/check.rs	1779	abi::plane::check	2
 crates/busbar-contract/src/abi/plane/collections.rs	191	abi::plane::collections	0
 crates/busbar-contract/src/abi/plane/mod.rs	2688	abi::plane	149
-crates/busbar-contract/src/abi/sdk/aead.rs	215	abi::sdk::aead	1
 crates/busbar-contract/src/abi/sdk/boundary.rs	11	abi::sdk::boundary	0
 crates/busbar-contract/src/abi/sdk/digest.rs	70	abi::sdk::digest	4
 crates/busbar-contract/src/abi/sdk/door.rs	50	abi::sdk::door	6
