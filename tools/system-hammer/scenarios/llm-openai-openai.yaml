@@ -2,14 +2,30 @@ name: llm-openai-openai
 group: llm
 description: The website cell, openai ingress to openai egress, whole, onthebench's own config (open auth, memory store).
 config: |
+  config_version: 1
   listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+  # Open auth, as onthebench runs it: 1.6 never boots an open relay by omission, so the chain names
+  # `anonymous` and its binding grants every pool.
+  auth:
+    chain: [anonymous]
+    admin_auth: [admin-tokens]
+    role_bindings:
+      anonymous:
+        "*": { allowed_pools: ["*"] }
   providers:
     mock-openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
-  models:
-    gpt-4o-mini: { provider: mock-openai }
-  advanced:
-    allow_destinations: ["127.0.0.1"]
-  store: { module: memory }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      gpt-4o-mini: { provider: mock-openai }
 config_1_5: |
   listen: "{LISTEN}"
   providers:
@@ -20,6 +36,7 @@ providers: |
   mock-openai:
     protocol: openai
     base_url: "{MOCK}"
+    error_map: {}
 cases:
   - name: openai>openai c=32
     shape: { closed: 32 }
