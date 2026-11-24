@@ -260,14 +260,24 @@ struct Completed {
 }
 
 /// A fake generation for the redirect callback: it counts and records every COMPLETE (the only
-/// step that reaches the plugin), answers the claim and the completion it was given, and keeps
-/// the audit rows written.
+/// step that reaches the plugin) and every claim (a store call), answers the claim and the
+/// completion it was given, and keeps the audit rows written. `gated`: the sender's per-source
+/// budget and the audit gate are a real login guard's, at a fixed clock.
 struct FakeDoor {
     bound: bool,
     claim: StateClaim,
     answer: LoginJudged,
     seen: std::sync::Mutex<Vec<Completed>>,
     rows: std::sync::Mutex<Vec<LoginAudit>>,
+    claims: std::sync::atomic::AtomicUsize,
+    gated: Option<Gated>,
+}
+
+/// A real login guard over the fake door: the sender, and the clock.
+struct Gated {
+    guard: busbar_kernel::auth::login_limits::LoginGuard,
+    source: ClientSource,
+    now: std::sync::atomic::AtomicU64,
 }
 
 impl FakeDoor {
@@ -278,6 +288,8 @@ impl FakeDoor {
             answer,
             seen: std::sync::Mutex::default(),
             rows: std::sync::Mutex::default(),
+            claims: std::sync::atomic::AtomicUsize::new(0),
+            gated: None,
         }
     }
     fn seen(&self) -> Vec<Completed> {
@@ -289,6 +301,9 @@ impl FakeDoor {
     fn rows(&self) -> Vec<LoginAudit> {
         self.rows.lock().unwrap().clone()
     }
+    fn claims(&self) -> usize {
+        self.claims.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl CallbackDoor for FakeDoor {
@@ -296,6 +311,8 @@ impl CallbackDoor for FakeDoor {
         self.bound
     }
     fn claim<'a>(&'a self, _: &'a LoginCookie) -> DoorFuture<'a, StateClaim> {
+        self.claims
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let claim = self.claim;
         Box::pin(async move { claim })
     }
@@ -316,7 +333,18 @@ impl CallbackDoor for FakeDoor {
         let answer = self.answer.clone();
         Box::pin(async move { answer })
     }
+    fn throttled(&self, method: &str) -> Option<u64> {
+        let gated = self.gated.as_ref()?;
+        let now = gated.now.load(std::sync::atomic::Ordering::SeqCst);
+        gated.guard.callback_throttled(method, gated.source, now)
+    }
     fn audit(&self, row: &LoginAudit) {
+        if let Some(gated) = &self.gated {
+            let now = gated.now.load(std::sync::atomic::Ordering::SeqCst);
+            if !gate_admits(&gated.guard, Some(gated.source), row, now) {
+                return;
+            }
+        }
         self.rows.lock().unwrap().push(row.clone());
     }
 }
@@ -1572,4 +1600,99 @@ fn a_completed_sign_in_clears_the_login_cookie() {
             "{what}"
         );
     }
+}
+
+// ---- FINISH-g4-plugin-login point 6: login audit rows and callbacks are bounded ---------------
+
+static GATE_SINK: std::sync::Mutex<Vec<(String, String, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn capture_gate_sink(action: &str, resource: &str, _: &'static str, principal: &str) {
+    GATE_SINK
+        .lock()
+        .unwrap()
+        .push((action.into(), resource.into(), principal.into()));
+}
+
+/// One begin gives a MAC-valid cookie that lives 600 s. Replayed 1,000 times inside a minute from
+/// one source (after its claim, so each replay is answered "session expired"): the callbacks stop
+/// reaching the claim store once the source's per-source budget is spent (429 before the claim),
+/// the plugin is never called, and the audit log holds a bounded number of rows whose counts,
+/// with the login audit gate's suppressed-records summary, add up to the 1,000 callbacks.
+#[tokio::test]
+async fn a_replayed_login_cookie_writes_bounded_rows_and_stops_reaching_the_store() {
+    const REPLAYS: usize = 1_000;
+    let minute = NOW - NOW % 60;
+    let policy = busbar_kernel::auth::login_limits::LoginLimitsPolicy::default();
+    let budget = policy.source.submissions_per_minute as usize;
+    let guard = busbar_kernel::auth::login_limits::LoginGuard::with_sink(capture_gate_sink);
+    guard.configure(policy);
+    let mut door = FakeDoor::answering(LoginJudged::Plugin(LoginOutcome::Identify(
+        Principal::from_id("alice"),
+    )));
+    door.claim = StateClaim::Replayed;
+    door.gated = Some(Gated {
+        guard,
+        source: ClientSource::Known("203.0.113.66".parse().unwrap()),
+        now: std::sync::atomic::AtomicU64::new(minute),
+    });
+    let cookie = door_cookie().encode(&seal());
+    let mut throttled = 0;
+    for _ in 0..REPLAYS {
+        let refused = run_callback(&door, Some(cookie.clone()), "code=c&state=st")
+            .await
+            .err()
+            .expect("a replayed cookie never signs in");
+        if refused.status() == StatusCode::TOO_MANY_REQUESTS {
+            throttled += 1;
+        }
+    }
+    assert_eq!(door.completes(), 0, "the plugin is never called");
+    assert_eq!(
+        door.claims(),
+        budget,
+        "the claim store is reached at most the per-source budget a minute"
+    );
+    assert_eq!(
+        throttled,
+        REPLAYS - budget,
+        "the rest is refused before the claim"
+    );
+    let failed_rows = door.rows().len();
+    let throttle_rows = || {
+        GATE_SINK
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(action, _, principal)| {
+                action == "auth.login_throttled" && principal.contains("203.0.113.66")
+            })
+            .count()
+    };
+    assert_eq!(failed_rows, 1, "one auth.login_failed row for the replays");
+    assert_eq!(
+        throttle_rows(),
+        1,
+        "one auth.login_throttled row for the throttles"
+    );
+
+    // The next minute's first row writes the summary of what the gate held back.
+    if let Some(gated) = &door.gated {
+        gated
+            .now
+            .store(minute + 60, std::sync::atomic::Ordering::SeqCst);
+    }
+    let _ = run_callback(&door, Some(cookie), "code=c&state=st").await;
+    let suppressed: u64 = GATE_SINK
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(action, _, _)| action == "auth.login_throttled.suppressed")
+        .map(|(_, count, _)| count.parse::<u64>().unwrap())
+        .sum();
+    assert_eq!(
+        failed_rows as u64 + 1 + suppressed,
+        REPLAYS as u64,
+        "the rows written and the suppressed count add up to every callback"
+    );
 }
