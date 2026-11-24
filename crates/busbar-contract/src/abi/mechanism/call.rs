@@ -1,17 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE ONE CALL SHAPE: [`Op`], `op(instance, in, out)`, and the two heads every `in` and every
-
-use std::os::raw::c_void;
-
-use super::ticket::{HostCtx, Ticket};
-
-/// What an op answered, as the byte crossing the boundary. An unknown byte reads as
-/// [`Outcome::Fault`].
-#[repr(transparent)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RawOutcome(pub u8);
+//! The legacy call vocabulary core still reads: [`Outcome`], the borrowed string [`AbiStr`], the
+//! byte range [`Span`] and the payload [`Blob`].
 
 /// What an op answered.
 ///
@@ -33,92 +24,6 @@ pub enum Outcome {
     Refused = 4,
 }
 
-impl RawOutcome {
-    /// The byte for an outcome.
-    #[must_use]
-    pub const fn of(o: Outcome) -> Self {
-        Self(o as u8)
-    }
-
-    /// The outcome the byte states; an unknown byte is [`Outcome::Fault`].
-    #[must_use]
-    pub const fn outcome(self) -> Outcome {
-        match self.0 {
-            1 => Outcome::Ready,
-            2 => Outcome::Pending,
-            3 => Outcome::Failed,
-            4 => Outcome::Refused,
-            _ => Outcome::Fault,
-        }
-    }
-}
-
-/// THE CALL SHAPE, the same for every slot of every kind: `op(instance, in, out)`.
-///
-/// * `instance` — the plugin's own instance pointer, as its `open` answered it; opaque to the host.
-/// * `input` — a kind's `in` struct, leading with an [`InHead`]. Host-owned, read-only.
-/// * `out` — a kind's `out` struct, leading with an [`OutHead`]. Host-owned; the plugin writes it.
-///
-/// **`extern "C"`, NEVER `extern "C-unwind"`.** Unwinding across a foreign cdylib boundary is
-/// undefined behaviour, so no slot type in the mechanism permits it. **ABORT ON ESCAPE:** a panic
-/// that escapes a slot body aborts the process (Rust's `extern "C"` guarantee). The SDK's door
-/// macro catches every panic first and answers [`Outcome::Fault`]; the abort is the floor under a
-/// hand-written slot that did not.
-///
-/// # Safety
-/// The caller must uphold the selected slot's kind and lifecycle contract. `instance` is NULL
-/// only where that slot permits it, or the live instance this table's `open` returned; `close`
-/// has not completed and may run only after the instance's other crossings end. `input` and
-/// `out` name this slot's initialized, correctly aligned host frames, including their leading
-/// heads and every advertised byte. All nested input ranges remain live and immutable for the
-/// crossing; writable output ranges remain live, exclusive and at least their stated capacity.
-/// The caller preserves the ticket, generation, lease and reply-consumption lifetimes stated
-/// by the mechanism and kind. A particular implementation may explicitly accept narrower
-/// malformed frames to test its rejection path; that does not relax another implementation.
-///
-/// Raw frames require an explicit proof even when the function pointer came from a safe SDK door:
-///
-/// ```compile_fail,E0133
-/// use busbar_contract::abi::mechanism::call::Op;
-/// fn forged_call(op: Op) {
-///     op(std::ptr::null_mut(), std::ptr::null(), std::ptr::null_mut());
-/// }
-/// ```
-pub type Op = unsafe extern "C" fn(
-    instance: *mut c_void,
-    input: *const c_void,
-    out: *mut c_void,
-) -> RawOutcome;
-
-/// The deadline class of an op (the ABI brief's mechanics), carried in
-/// [`InHead::deadline_class`].
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeadlineClass {
-    /// A per-call budget; on expiry `cancel`, then the kind's timeout outcome.
-    Call = 0,
-    /// The configured idle/overall timeout of a stream.
-    Stream = 1,
-    /// The carrier's idle timeout.
-    Connection = 2,
-    /// Long; never cancelled on client drop or reload; retried with the same `op_id`.
-    WriteBehind = 3,
-}
-
-impl DeadlineClass {
-    /// The class a byte names, or `None` for a byte no class has.
-    #[must_use]
-    pub const fn from_raw(raw: u8) -> Option<DeadlineClass> {
-        match raw {
-            0 => Some(DeadlineClass::Call),
-            1 => Some(DeadlineClass::Stream),
-            2 => Some(DeadlineClass::Connection),
-            3 => Some(DeadlineClass::WriteBehind),
-            _ => None,
-        }
-    }
-}
-
 /// Borrowed UTF-8 bytes: pointer + length. NULL = absent.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -127,14 +32,6 @@ pub struct AbiStr {
     pub ptr: *const u8,
     /// Their length.
     pub len: usize,
-}
-
-impl AbiStr {
-    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
-    pub const ZERO: Self = Self {
-        ptr: std::ptr::null(),
-        len: 0,
-    };
 }
 
 impl AbiStr {
@@ -278,17 +175,6 @@ impl Span {
     pub const ZERO: Self = Self { offset: 0, len: 0 };
 }
 
-/// One named field borrowed for the call: a name and its value (any bytes). THE one field of
-/// every kind.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct Field {
-    /// The name.
-    pub name: AbiStr,
-    /// The value.
-    pub value: AbiStr,
-}
-
 /// [`Blob::fmt`]: absent.
 pub const BLOB_ABSENT: u32 = 0;
 /// [`Blob::fmt`]: one JSON document.
@@ -310,16 +196,6 @@ pub struct Blob {
     pub fmt: u32,
     /// [`BLOB_SECRET`].
     pub flags: u32,
-}
-
-impl Blob {
-    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
-    pub const ZERO: Self = Self {
-        ptr: std::ptr::null(),
-        len: 0,
-        fmt: 0,
-        flags: 0,
-    };
 }
 
 impl Blob {
@@ -410,164 +286,4 @@ impl Blob {
         // SAFETY: the caller's contract.
         unsafe { crate::abi::abi_slice(self.ptr, self.len) }
     }
-}
-
-/// The head of every `in` of every kind.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct InHead {
-    /// `size_of` the whole `in` struct the host wrote.
-    pub size: u32,
-    /// The slot index this call is for, in the kind's table order.
-    pub op: u32,
-    /// `FLAG_RESUME`.
-    pub flags: u32,
-    /// [`DeadlineClass`], as its byte.
-    pub deadline_class: u8,
-    /// Alignment padding.
-    pub _reserved: [u8; 3],
-    /// The host context `wake` is called with.
-    pub host: HostCtx,
-    /// The ticket of the request or stream this call belongs to; [`Ticket::NONE`] for a call that
-    /// may not pend.
-    pub ticket: Ticket,
-    /// The deadline, on the kernel's coarse clock (nanoseconds).
-    pub deadline_ns: u64,
-    /// The W3C trace id, 16 bytes as `traceparent` carries it; all zero = none.
-    pub trace_id: [u8; 16],
-    /// The W3C parent span id; `0` = none.
-    pub parent_span_id: u64,
-    /// The extensions blob every op carries (the shared mechanism); absent unless a pending field exists.
-    pub extensions: Blob,
-    /// Host supplied measurement cursor; zero disables reporting. This is not an authority token.
-    pub measurement_revision: u64,
-}
-
-/// One per-call metric: an INDEX into the families the plugin's Statement declared, range-checked
-/// per call (#85).
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct MetricEntry {
-    /// Index into [`super::door::Statement::families`].
-    pub family_idx: u32,
-    /// `METRIC_ADD` | `METRIC_SET` | `METRIC_OBSERVE`; must agree with the family's kind.
-    pub kind: u8,
-    /// Alignment padding.
-    pub _reserved: [u8; 3],
-    /// The value; a non-finite value drops the entry.
-    pub value: f64,
-    /// One value per label key the family declares, in declaration order.
-    pub label_vals: *const AbiStr,
-    /// How many.
-    pub label_vals_len: usize,
-}
-
-/// One diagnostic: an INDEX into the diagnostic ids the Statement declared, the same scheme as a
-/// metric — or one of the two reserved ids below, which carry what the plugin LOGGED.
-///
-/// PLUGIN LOGGING. Whatever a plugin, or a library inside it, logs through `tracing` or `log`
-/// during a call is captured by the door macro's trampoline and rides that call's reply as
-/// `DIAG_LOG` entries; the host writes them to the plugin's own log file. One path, every kind,
-/// compiled in or dropped in (`BUSBAR-1.6.0.md` decision #85).
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct Diag {
-    /// Index into [`super::door::Statement::diag_ids`], or `DIAG_LOG` / `DIAG_LOG_DROPPED`.
-    pub id_idx: u32,
-    /// `SEVERITY_INFO`, `SEVERITY_WARN` or `SEVERITY_ERROR`; a `DIAG_LOG` entry may also
-    /// state `SEVERITY_DEBUG` or `SEVERITY_TRACE`.
-    pub severity: u8,
-    /// Alignment padding.
-    pub _reserved: [u8; 3],
-    /// Operator-facing text; never secret material.
-    pub text: AbiStr,
-}
-
-impl Diag {
-    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
-    pub const ZERO: Self = Self {
-        id_idx: 0,
-        severity: 0,
-        _reserved: [0; 3],
-        text: AbiStr::ZERO,
-    };
-}
-
-/// The per-call envelope for indexed metrics and diagnostics and cumulative measurements.
-/// Referenced data follows the per-call lifetime described on [`OutHead`].
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct Envelope {
-    /// The metrics.
-    pub metrics: *const MetricEntry,
-    /// How many.
-    pub metrics_len: usize,
-    /// The diagnostics.
-    pub diags: *const Diag,
-    /// How many.
-    pub diags_len: usize,
-    /// Exact cumulative usage, separately validated from lossy telemetry.
-    pub measurements: crate::abi::measurement::MeasurementBatch,
-}
-
-impl Envelope {
-    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
-    pub const ZERO: Self = Self {
-        metrics: std::ptr::null(),
-        metrics_len: 0,
-        diags: std::ptr::null(),
-        diags_len: 0,
-        measurements: crate::abi::measurement::MeasurementBatch::ZERO,
-    };
-}
-
-/// The head of every `out` of every kind. Host-owned. THE HOST ZEROES THE WHOLE `out` BEFORE EVERY
-/// CALL (no template): an `out` the plugin never wrote reads `outcome` [`Outcome::Fault`] (`0`) and
-/// every tail field as absent.
-///
-/// MEMORY, FOUR CLASSES (the design: plugin-owned memory is valid to its next refresh generation):
-/// (i) REQUEST-PATH RESULTS go into HOST-owned buffers the kind's `in`/`out` names as pointer +
-/// capacity; the plugin writes at most the capacity and never hands back a pointer for a result.
-/// (ii) GENERATION DATA — only data a plugin PUBLISHES at `open`/`refresh` — stays valid until
-/// `retire` of that generation. The Door and the Statement (the Door points to it) are `'static`.
-/// (iii) PER-CALL data referenced by `OutHead.error` and the [`Envelope`] stays valid until the
-/// next op on the same ticket. On [`Ticket::NONE`], it stays valid through the return and until
-/// the next call on the same thread. The host copies it in that interval.
-/// (iv) OFF-PATH LISTS AND SECRETS are held under a lease until `release(lease)`.
-/// SIZES: the plugin writes at most `min(out.size, its own size of the struct)` bytes of an `out`,
-/// never reads an `in` beyond `in.size`, and reads an absent tail field as zero.
-/// FIXED ELEMENTS: the element layouts of [`MetricEntry`], [`Diag`],
-/// [`super::door::MetricFamily`] and [`AbiStr`] are fixed by [`super::MECHANISM_VERSION`]; arrays of them
-/// carry no stride, so growing one is a mechanism bump.
-///
-/// Every kind reports a short buffer with [`Outcome::Failed`], zero in every `written_*` field,
-/// and the full required size in every `needed_*` field. A short reply applies no changes. At
-/// least one required size must exceed its corresponding capacity. With a single buffer, a
-/// nonzero `needed` within the supplied capacity is a fault. The host re-calls once on the same
-/// ticket with a capacity of at least `needed_*` for each buffer. A second short reply is
-/// [`Outcome::Fault`]. Any nonzero `needed_*` requires [`Outcome::Failed`].
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct OutHead {
-    /// `size_of` the `out` struct the plugin wrote (the plugin writes back its own).
-    pub size: u32,
-    /// [`RawOutcome`], mirrored from the return value. The RETURN VALUE is authoritative: the
-    /// dispatcher treats an `outcome` that differs from it as [`Outcome::Fault`]. [`Outcome::Pending`]
-    /// answered on a [`Ticket::NONE`] call is [`Outcome::Fault`].
-    pub outcome: RawOutcome,
-    /// Alignment padding.
-    pub _reserved: [u8; 3],
-    /// For [`Outcome::Pending`]: the latest time the host should re-invoke without a wake; `0` =
-    /// only on a wake.
-    pub wake_at_ns: u64,
-    /// A lease the host hands back to `release`: off-path lists and secrets only; `0` = none.
-    pub lease: u64,
-    /// For [`Outcome::Failed`]/[`Outcome::Refused`]: the error text; never secret material.
-    /// A kind may give it a READY meaning of its own (the auth kind: a reject's reason,
-    /// `abi::auth::IdentifyOut`), operator text all the same.
-    pub error: AbiStr,
-    /// The #85 envelope.
-    pub envelope: Envelope,
-    /// The extensions blob every reply carries.
-    pub extensions: Blob,
 }
