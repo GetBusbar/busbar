@@ -169,7 +169,6 @@ pub(super) fn member_set_definitions(
     let set = pascal(words.set);
     let part = |suffix: &str| format!("{set}{suffix}");
     let member_key = snake(words.member);
-    let set_key = snake(words.set);
     let string = json!({"type":"string"});
     let strings = json!({"type":"array", "items":{"type":"string"}});
     let boolean = json!({"type":"boolean"});
@@ -244,14 +243,16 @@ pub(super) fn member_set_definitions(
         ),
     );
     let nonempty = json!({"type":"string","pattern":"\\S"});
-    let fallback_key = format!("fallback_{set_key}");
+    // The fallback key is core's one kind word on every plane, never the plane's set noun: the
+    // same constant the reader takes (`config::sets::FALLBACK_KEY`).
+    let fallback_key = busbar_kernel::config::sets::FALLBACK_KEY;
     let mut fallback = Map::new();
-    fallback.insert(fallback_key.clone(), nonempty.clone());
+    fallback.insert(fallback_key.into(), nonempty.clone());
     defs.insert(
         part("OnExhausted"),
         json!({"oneOf":[
             {"type":"string","enum":["reject","least_bad"]},
-            object(Value::Object(fallback), &[fallback_key.as_str()]),
+            object(Value::Object(fallback), &[fallback_key]),
             object(json!({"queue":object(json!({"max_ms":u64_value}), &["max_ms"])}), &["queue"])
         ]}),
     );

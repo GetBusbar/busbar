@@ -360,23 +360,26 @@ impl Count {
 
     /// The total of a sequence, exactly.
     pub fn total<I: IntoIterator<Item = Count>>(counts: I) -> Result<Count, CountError> {
-        let mut counts = counts.into_iter();
+        // A later quantity may cancel an out-of-range prefix, so the sum is kept exactly as
+        // `sum + carry * 2^128`: `sum` wraps, and each wrap moves `carry` one step in the
+        // direction of the addend's sign (an i128 addition can only overflow that way). The
+        // true total fits an i128 exactly when `carry` is zero. No bignum (Decision 224).
         let mut sum = 0i128;
-        while let Some(count) = counts.next() {
-            if let Some(next) = sum.checked_add(count.0) {
-                sum = next;
-            } else {
-                // A later quantity may cancel an out-of-range prefix.
-                let mut wide = num_bigint::BigInt::from(sum) + count.0;
-                for remaining in counts {
-                    wide += remaining.0;
-                }
-                return i128::try_from(wide)
-                    .map(Count)
-                    .map_err(|_| CountError::Overflow);
+        let mut carry = 0i128;
+        for count in counts {
+            let (next, wrapped) = sum.overflowing_add(count.0);
+            if wrapped {
+                let step = if count.0 > 0 { 1 } else { -1 };
+                // Bounded by the item count; checked rather than left to wrap silently.
+                carry = carry.checked_add(step).ok_or(CountError::Overflow)?;
             }
+            sum = next;
         }
-        Ok(Count(sum))
+        if carry == 0 {
+            Ok(Count(sum))
+        } else {
+            Err(CountError::Overflow)
+        }
     }
 
     /// The canonical decimal spelling of this quantity.

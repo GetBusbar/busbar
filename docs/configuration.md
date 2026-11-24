@@ -1484,7 +1484,7 @@ pools:
     members:
       - model: claude-sonnet-4-5
       - model: gpt-4o
-    on_exhausted: { fallback_pool: overflow }
+    on_exhausted: { fallback_set: overflow }
 
   overflow:
     members:
@@ -1499,10 +1499,10 @@ A keyword stays bare; a reference is structured (the `on_X` convention):
 |---|---|
 | `reject` | Return `503 Service Unavailable` with a `Retry-After` header ([how it is computed](failover.md#pool-exhaustion)). This is the default when `on_exhausted` is omitted. No alias spellings. |
 | `least_bad` | Route to the member whose cooldown expires soonest **that still has a free concurrency permit**, even though it is Open. A soonest member that is itself at capacity is skipped in favour of a servable sibling (rather than a hard 503); only when no admissible member has a free permit does it fall through to `reject`. The request is likely to fail, but degraded service is preferred over a hard 503. This is logged as a degraded dispatch. No alias spellings. |
-| `{ fallback_pool: <name> }` | Route the request to another named pool and run its full selection logic. Cycles (`primary` to `overflow` back to `primary`) and self-references are detected at startup and are errors. |
+| `{ fallback_set: <name> }` | Route the request to another named pool (the key is `fallback_set` on every plane; 1.5.5's `fallback_pool` is moved to it by the migrator) and run its full selection logic. Cycles (`primary` to `overflow` back to `primary`) and self-references are detected at startup and are errors. |
 | `{ queue: { max_ms: <ms> } }` | Wait up to `max_ms` (never past the failover budget) for a permit on an at-capacity member, then dispatch; otherwise fall through to `reject`. It only helps saturation, never a dead or tripped pool. The waiting rules are in [pool exhaustion](failover.md#pool-exhaustion). `max_ms` is a required inner key. No alias spellings. Live park depth: `busbar_pool_queued{pool}`. |
 
-`reject` and `least_bad` are matched as exact bare strings with no alias spellings (a typo or any other spelling is an unknown-keyword boot error). `fallback_pool` and `queue` are structured mappings with no alias spellings either, and take exactly one of `fallback_pool` / `queue` (both present is an error). **Unknown keywords or a malformed structure are a fatal startup error** (not a runtime 503).
+`reject` and `least_bad` are matched as exact bare strings with no alias spellings (a typo or any other spelling is an unknown-keyword boot error). `fallback_set` and `queue` are structured mappings with no alias spellings either, and take exactly one of `fallback_set` / `queue` (both present is an error). **Unknown keywords or a malformed structure are a fatal startup error** (not a runtime 503).
 
 `queue.max_ms` is validated at `--validate`/boot: it must be `> 0` (a `0` wait never queues: that is just `reject` with extra machinery) and `<=` the resolved failover budget (`failover.timeout_secs × 1000`, else the global default `120000` ms). A `max_ms` larger than the whole failover budget is clamped to it at runtime and would never reach its ceiling, so it is rejected at boot with an actionable message rather than shipped as a silent dead-letter. Exactly `max_ms == budget` is accepted (only a value strictly greater is rejected).
 
@@ -1810,7 +1810,7 @@ for them. A plane that declares no member-set path has no member sets.
 | Name | What it is for |
 |---|---|
 | `breaker` | A pool's circuit-breaker ladder (`base_cooldown_secs`, `max_cooldown_secs`, `trip`). See [`breaker`](#breaker). |
-| `on_exhausted` | What a pool does when every member is unavailable (`fallback_pool`, `queue`, or `reject`). See [`on_exhausted`](#on_exhausted). |
+| `on_exhausted` | What a pool does when every member is unavailable (`fallback_set`, `queue`, or `reject`). See [`on_exhausted`](#on_exhausted). |
 | `affinity` | A pool's session affinity (`mode`, `header_name`). See [`affinity`](#affinity). |
 | `gates` | The ordered list of gating hooks on a pool. See [Pool `hooks`](#pool-hooks-ordering-and-gates). |
 | `tier` | A pool member's tier, written in a member object (`{name, tier}`). |
@@ -1988,7 +1988,7 @@ pools:
       timeout_secs: 30        # total wall-clock budget across all hops
       max_hops: 3             # at most 3 failover attempts
 
-    on_exhausted: { fallback_pool: overflow }
+    on_exhausted: { fallback_set: overflow }
 
   # Overflow pool, used when every smart member is tripped.
   overflow:
@@ -2080,10 +2080,10 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 | `failover.timeout_secs: 0` | Zero failover deadline |
 | `failover.timeout_secs` too large | Greater than the maximum of `86400` s (24 h); a per-request failover budget over a day is a fat-finger typo |
 | `failover.exclusions` dangling | An exclusion names a model not in the pool |
-| Fallback pool cycle | `on_exhausted: fallback_pool:<X>` where following the chain creates a cycle |
-| Fallback pool self-reference | `on_exhausted: fallback_pool:<self>` |
-| Fallback pool unknown | `on_exhausted: fallback_pool:<name>` where `name` is not a configured pool |
-| `on_exhausted` malformed | Not `reject`, `least_bad`, `{ fallback_pool: <pool> }`, or `{ queue: { max_ms: <ms> } }` (or a mapping naming both `fallback_pool` and `queue`) |
+| Fallback pool cycle | `on_exhausted: fallback_set:<X>` where following the chain creates a cycle |
+| Fallback pool self-reference | `on_exhausted: fallback_set:<self>` |
+| Fallback pool unknown | `on_exhausted: fallback_set:<name>` where `name` is not a configured pool |
+| `on_exhausted` malformed | Not `reject`, `least_bad`, `{ fallback_set: <pool> }`, or `{ queue: { max_ms: <ms> } }` (or a mapping naming both `fallback_set` and `queue`) |
 | `on_exhausted.queue.max_ms: 0` | A `0` wait never queues (it is just `reject` with extra machinery) |
 | `on_exhausted.queue.max_ms` too large | Greater than the resolved failover budget (`failover.timeout_secs × 1000` ms); a queue longer than the whole budget never reaches its ceiling |
 | `affinity.mode` unknown | Any value other than `session` |
