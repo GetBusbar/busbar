@@ -296,3 +296,62 @@ impl<'ast> syn::visit::Visit<'ast> for Forbidden {
         syn::visit::visit_expr_call(self, node);
     }
 }
+
+const NO_SHARED_LOCK_CHILD: &str = "BUSBAR_ADMISSION_NO_SHARED_LOCK_CHILD";
+const NO_SHARED_LOCK_WITNESS: &str = "admission shared-lock count fixture completed";
+/// Admissions measured.
+const MEASURED: u64 = 1_000;
+
+/// An admission (`AppHandle::admit_current`, once per request on every route class) takes no
+/// lock another core takes: it reads the published generation's snapshot and writes nothing
+/// shared, so the shared-lock count (`Work::SharedLock`) it adds per request is 0, admitted or
+/// refused stale. The counters are process-wide, so the count runs alone in its own child.
+#[test]
+fn an_admission_takes_no_shared_lock() {
+    use busbar_contract::work_count::Tally;
+    use std::sync::Arc;
+    if std::env::var_os(NO_SHARED_LOCK_CHILD).is_none() {
+        let current = std::thread::current();
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", current.name().expect("test name"), "--nocapture"])
+            .env(NO_SHARED_LOCK_CHILD, "1")
+            .output()
+            .expect("run the shared-lock count in its own process");
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains(NO_SHARED_LOCK_WITNESS),
+            "shared-lock count fixture failed: {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+    let app = crate::inbound::native::tests::app();
+    let live = crate::state::AppHandle::new(Arc::clone(&app));
+    let replaced = Arc::new((*app).clone());
+    let before = Tally::now();
+    for id in 1..=MEASURED {
+        let invocation = crate::state::InvocationId::from_request_id(
+            std::num::NonZeroU64::new(id).expect("ids start at 1"),
+        );
+        live.admit_current(&app, invocation, |_| Ok::<(), ()>(()))
+            .unwrap_or_else(|_| panic!("admitted under the serving generation"));
+        assert!(
+            live.admit_current(&replaced, invocation, |_| Ok::<(), ()>(()))
+                .is_err(),
+            "a generation that never served is refused"
+        );
+    }
+    let took = Tally::now().since(before).shared_locks;
+    println!(
+        "WORK-COUNT section=admission shared_locks_per_request={}",
+        took / MEASURED
+    );
+    assert_eq!(
+        took, 0,
+        "{took} shared-lock takes over {MEASURED} admitted and {MEASURED} stale admissions: the \
+         admission takes a lock another core holds"
+    );
+    println!("{NO_SHARED_LOCK_WITNESS}");
+}
