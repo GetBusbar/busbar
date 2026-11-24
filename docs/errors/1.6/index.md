@@ -213,6 +213,10 @@ The thousands digit is the area.
 | [BUSBAR-4057](/docs/1.6/errors/BUSBAR-4057/) | Delegated mint refused: the token would be too large | 1.6.0 |
 | [BUSBAR-4058](/docs/1.6/errors/BUSBAR-4058/) | Delegated credential refused: no delegate signer | 1.6.0 |
 | [BUSBAR-4059](/docs/1.6/errors/BUSBAR-4059/) | Delegated token revoke refused: the store is unavailable | 1.6.0 |
+| [BUSBAR-4060](/docs/1.6/errors/BUSBAR-4060/) | Token-exchange refused: self-serve minting is disabled | 1.6.0 |
+| [BUSBAR-4061](/docs/1.6/errors/BUSBAR-4061/) | Token-exchange refused: no self-serve grant for this identity | 1.6.0 |
+| [BUSBAR-4062](/docs/1.6/errors/BUSBAR-4062/) | Token-exchange refused: the key would be over the mint ceiling | 1.6.0 |
+| [BUSBAR-4063](/docs/1.6/errors/BUSBAR-4063/) | Token-exchange refused: the credential was already exchanged | 1.6.0 |
 
 ## 5xxx: Proxy & routing
 

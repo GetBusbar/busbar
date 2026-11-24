@@ -88,8 +88,16 @@ async fn mode_refused_exchange_leaves_its_verified_identitys_replay_claim_unclai
                 None => true,
             }
         };
-        let error = match admit_exchange_mint(&verdict, &bindings, &policy, 3600, Some(&gov), claim)
-            .await
+        let error = match admit_exchange_mint(
+            &verdict,
+            &bindings,
+            &policy,
+            3600,
+            Some(&gov),
+            &std::sync::Mutex::default(),
+            claim,
+        )
+        .await
         {
             Ok(_) => {
                 panic!("the mode policy must refuse before claiming the verified replay identity")
@@ -405,4 +413,652 @@ async fn concurrent_auth_replay_admission_delivers_one_win_including_retained_un
             "later invocations cannot share the original Applied result"
         );
     }
+}
+
+// C4: every exchange refusal carries a published BUSBAR code in its body and writes one rejected
+// audit row (never the token), rate limited per (principal, reason) per 60 s.
+
+async fn refusal_body(error: &ExchangeError) -> (u16, String) {
+    let response = refusal(error, true);
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let body: json::Value = json::parse_value(&bytes).unwrap();
+    (status, body["error"].as_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn exchange_policy_refusals_carry_a_published_busbar_code() {
+    for (error, code) in [
+        (ExchangeError::SelfMintDisabled, "BUSBAR-4060"),
+        (ExchangeError::Unbound, "BUSBAR-4061"),
+        (
+            ExchangeError::OverCeiling("secret ceiling detail".into()),
+            "BUSBAR-4062",
+        ),
+        (ExchangeError::BadSubject, "BUSBAR-4012"),
+    ] {
+        let (status, text) = refusal_body(&error).await;
+        assert_eq!(status, 403, "{error:?}");
+        assert!(
+            text.starts_with(&format!("{code}: ")),
+            "{error:?} must answer with {code}: {text}"
+        );
+        assert!(
+            text.ends_with(&format!("https://getbusbar.com/docs/1.6/errors/{code}")),
+            "{error:?} links its docs page: {text}"
+        );
+        assert!(
+            !text.contains("secret ceiling detail"),
+            "the policy detail is never echoed"
+        );
+    }
+}
+
+struct Fixture {
+    module: String,
+    id: String,
+}
+
+impl Fixture {
+    fn new(tag: &str) -> Self {
+        let n = busbar_kernel::door::op_id().counter();
+        Fixture {
+            module: format!("c4-{tag}-idp-{n}"),
+            id: format!("c4-{tag}-sub-{n}"),
+        }
+    }
+    fn verdict(&self, id: &str) -> crate::auth::ChainVerdict {
+        let mut principal = crate::auth::Principal::from_id(id);
+        principal.roles = vec!["eng".to_string()];
+        crate::auth::ChainVerdict::Identified {
+            module: self.module.clone(),
+            principal,
+            resolved: None,
+            signed_authority: None,
+        }
+    }
+    fn bindings(&self) -> crate::config::RoleBindings {
+        std::collections::BTreeMap::from([(
+            self.module.clone(),
+            std::collections::BTreeMap::from([(
+                "eng".to_string(),
+                crate::config::RoleBindingCfg {
+                    group: Some("team".to_string()),
+                    ..Default::default()
+                },
+            )]),
+        )])
+    }
+    fn resource(&self, reason: &str) -> String {
+        format!("exchange:{}#{reason}", self.module)
+    }
+}
+
+async fn exchange_gov() -> std::sync::Arc<crate::governance::GovState> {
+    std::sync::Arc::new(
+        crate::governance::GovState::new_with_core(
+            crate::real_store::core().await,
+            None,
+            Some(crate::governance::signing::TokenSigner::from_secret_bytes(
+                &[7u8; 32],
+                crate::governance::signing::DEFAULT_KID,
+            )),
+        )
+        .await
+        .expect("governance constructs"),
+    )
+}
+
+async fn rows_for(resource: &str) -> Vec<crate::audit_ring::AuditEntry> {
+    crate::audit::auditlog::flush_pending()
+        .await
+        .expect("the refusal's audit record is confirmed");
+    crate::audit::auditlog::AUDIT_LOG.list_filtered(
+        0,
+        usize::MAX,
+        Some("self_serve.mint"),
+        Some(resource),
+    )
+}
+
+async fn run_admit(
+    refusals: &std::sync::Mutex<crate::auth::login_limits::node::AuditGate>,
+    verdict: &crate::auth::ChainVerdict,
+    bindings: &crate::config::RoleBindings,
+    policy: &crate::governance::mint_policy::MintPolicy,
+    gov: &std::sync::Arc<crate::governance::GovState>,
+    claim_wins: bool,
+) -> Result<(), ExchangeError> {
+    admit_exchange_mint(
+        verdict,
+        bindings,
+        policy,
+        3600,
+        Some(gov),
+        refusals,
+        async move { claim_wins },
+    )
+    .await
+    .map(|_| ())
+}
+
+#[tokio::test]
+async fn each_exchange_refusal_writes_one_rejected_audit_row() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let gov = exchange_gov().await;
+    // The test's own audit gate (the node's is the login guard's).
+    let refusals = std::sync::Mutex::default();
+
+    let f = Fixture::new("disabled");
+    let policy = crate::governance::mint_policy::MintPolicy {
+        self_mint: Some(false),
+        ..Default::default()
+    };
+    let verdict = f.verdict(&f.id);
+    assert_eq!(
+        run_admit(&refusals, &verdict, &f.bindings(), &policy, &gov, true).await,
+        Err(ExchangeError::SelfMintDisabled)
+    );
+    let rows = rows_for(&f.resource("self_mint_disabled")).await;
+    assert_eq!(rows.len(), 1, "self_mint_disabled: {rows:?}");
+    assert_eq!(
+        (rows[0].outcome.as_str(), rows[0].principal.as_str()),
+        ("rejected", f.id.as_str())
+    );
+
+    let f = Fixture::new("unbound");
+    let verdict = f.verdict(&f.id);
+    assert_eq!(
+        run_admit(
+            &refusals,
+            &verdict,
+            &Default::default(),
+            &Default::default(),
+            &gov,
+            true
+        )
+        .await,
+        Err(ExchangeError::Unbound)
+    );
+    let rows = rows_for(&f.resource("unbound")).await;
+    assert_eq!(rows.len(), 1, "unbound: {rows:?}");
+    assert_eq!(rows[0].outcome, "rejected");
+    assert_eq!(rows[0].principal, f.id);
+
+    let f = Fixture::new("ceiling");
+    let policy = crate::governance::mint_policy::MintPolicy {
+        block_binding_modes: Some(vec![crate::governance::SELF_KEY_BINDING_MODE_APP.into()]),
+        ..Default::default()
+    };
+    let verdict = f.verdict(&f.id);
+    assert!(matches!(
+        run_admit(&refusals, &verdict, &f.bindings(), &policy, &gov, true).await,
+        Err(ExchangeError::OverCeiling(_))
+    ));
+    let rows = rows_for(&f.resource("over_ceiling")).await;
+    assert_eq!(rows.len(), 1, "over_ceiling: {rows:?}");
+    assert_eq!(rows[0].outcome, "rejected");
+    assert_eq!(rows[0].principal, f.id);
+
+    let f = Fixture::new("badsub");
+    let verdict = f.verdict("vk_reserved");
+    assert_eq!(
+        run_admit(
+            &refusals,
+            &verdict,
+            &f.bindings(),
+            &Default::default(),
+            &gov,
+            true
+        )
+        .await,
+        Err(ExchangeError::BadSubject)
+    );
+    let rows = rows_for(&f.resource("bad_subject")).await;
+    assert_eq!(rows.len(), 1, "bad_subject: {rows:?}");
+    assert_eq!(rows[0].outcome, "rejected");
+    assert!(
+        !rows[0].principal.contains("vk_reserved"),
+        "an unsafe subject is never written into the row"
+    );
+
+    let f = Fixture::new("replay");
+    let verdict = f.verdict(&f.id);
+    let lost = run_admit(
+        &refusals,
+        &verdict,
+        &f.bindings(),
+        &Default::default(),
+        &gov,
+        false,
+    )
+    .await;
+    assert!(lost.is_err(), "a lost replay claim refuses");
+    let rows = rows_for(&f.resource("replay_lost")).await;
+    assert_eq!(rows.len(), 1, "replay_lost: {rows:?}");
+    assert_eq!(rows[0].outcome, "rejected");
+    assert_eq!(rows[0].principal, f.id);
+}
+
+#[tokio::test]
+async fn exchange_refusal_audit_is_rate_limited_per_principal_and_reason() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let gov = exchange_gov().await;
+    // The test's own audit gate (the node's is the login guard's).
+    let refusals = std::sync::Mutex::default();
+    let f = Fixture::new("rate");
+    let verdict = f.verdict(&f.id);
+    for _ in 0..5 {
+        let _ = run_admit(
+            &refusals,
+            &verdict,
+            &Default::default(),
+            &Default::default(),
+            &gov,
+            true,
+        )
+        .await;
+    }
+    assert_eq!(
+        rows_for(&f.resource("unbound")).await.len(),
+        1,
+        "five identical refusals inside a window write one row"
+    );
+    let other = f.verdict(&format!("{}-other", f.id));
+    let _ = run_admit(
+        &refusals,
+        &other,
+        &Default::default(),
+        &Default::default(),
+        &gov,
+        true,
+    )
+    .await;
+    assert_eq!(
+        rows_for(&f.resource("unbound")).await.len(),
+        2,
+        "another principal is its own window"
+    );
+}
+
+#[tokio::test]
+async fn a_successful_exchange_admission_writes_no_refusal_row() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let gov = exchange_gov().await;
+    // The test's own audit gate (the node's is the login guard's).
+    let refusals = std::sync::Mutex::default();
+    let f = Fixture::new("ok");
+    let verdict = f.verdict(&f.id);
+    assert!(run_admit(
+        &refusals,
+        &verdict,
+        &f.bindings(),
+        &Default::default(),
+        &gov,
+        true
+    )
+    .await
+    .is_ok());
+    for reason in [
+        "self_mint_disabled",
+        "unbound",
+        "over_ceiling",
+        "bad_subject",
+        "replay_lost",
+    ] {
+        assert!(rows_for(&f.resource(reason)).await.is_empty(), "{reason}");
+    }
+}
+
+#[tokio::test]
+async fn suppressed_exchange_refusal_repeats_are_counted_not_lost() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    // The gate's clock is in seconds; its windows are whole minutes.
+    const S: u64 = 1;
+    let f = Fixture::new("count");
+    // The test's own gate: the process sweep never moves its injected clock.
+    let guard = crate::auth::login_limits::LoginGuard::default();
+    let table = guard.exchange_audit();
+    let at = |secs: u64| {
+        audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &f.id, secs * S)
+    };
+    at(120);
+    at(121);
+    at(150);
+    at(179);
+    assert_eq!(
+        rows_for(&f.resource("unbound")).await.len(),
+        1,
+        "one row for the window"
+    );
+    at(181);
+    let rows = rows_for(&f.resource("unbound;suppressed=3")).await;
+    assert_eq!(rows.len(), 1, "the next row states suppressed=3: {rows:?}");
+    at(250);
+    assert_eq!(
+        rows_for(&f.resource("unbound")).await.len(),
+        2,
+        "the count was reset after it was stated"
+    );
+}
+
+/// CODES-C4 (designer 1, point 1): `SelfMintDisabled` and `Unbound` are raised before the subject
+/// safety check, so an unsafe subject refused for either reason must still never be written: the
+/// row is attributed to the host and the window is keyed by module alone.
+#[tokio::test]
+async fn an_unsafe_subject_is_never_written_whatever_the_refusal_reason() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let gov = exchange_gov().await;
+    // The test's own audit gate (the node's is the login guard's).
+    let refusals = std::sync::Mutex::default();
+
+    let f = Fixture::new("unsafe-off");
+    let subject = format!("vk_{}", f.id);
+    let policy = crate::governance::mint_policy::MintPolicy {
+        self_mint: Some(false),
+        ..Default::default()
+    };
+    let verdict = f.verdict(&subject);
+    assert_eq!(
+        run_admit(&refusals, &verdict, &f.bindings(), &policy, &gov, true).await,
+        Err(ExchangeError::SelfMintDisabled)
+    );
+    let rows = rows_for(&f.resource("self_mint_disabled")).await;
+    assert_eq!(rows.len(), 1, "self_mint_disabled: {rows:?}");
+    assert_eq!(
+        rows[0].principal,
+        crate::audit::auditlog::PLUGIN_REFUSAL_PRINCIPAL,
+        "an unsafe subject refused as disabled is attributed to the host"
+    );
+
+    let f = Fixture::new("unsafe-unbound");
+    let unbound_subject = format!("{}/route", f.id);
+    let verdict = f.verdict(&unbound_subject);
+    assert_eq!(
+        run_admit(
+            &refusals,
+            &verdict,
+            &Default::default(),
+            &Default::default(),
+            &gov,
+            true
+        )
+        .await,
+        Err(ExchangeError::Unbound)
+    );
+    let rows = rows_for(&f.resource("unbound")).await;
+    assert_eq!(rows.len(), 1, "unbound: {rows:?}");
+    assert_eq!(
+        rows[0].principal,
+        crate::audit::auditlog::PLUGIN_REFUSAL_PRINCIPAL,
+        "an unsafe subject refused as unbound is attributed to the host"
+    );
+
+    for written in [&subject, &unbound_subject] {
+        assert!(
+            crate::audit::auditlog::AUDIT_LOG
+                .list_filtered(0, usize::MAX, Some("self_serve.mint"), None)
+                .iter()
+                .all(|row| !row.principal.contains(written.as_str())
+                    && !row.resource.contains(written.as_str())),
+            "the unsafe subject {written:?} is in no audit row"
+        );
+        assert!(
+            refusals
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .latches
+                .iter()
+                .all(|(action, subjects)| !action.contains(written.as_str())
+                    && subjects.keys().all(|principal| principal != written)),
+            "the unsafe subject {written:?} is no window key"
+        );
+    }
+}
+
+/// The gate's window and clock are in seconds.
+const WINDOW_S: u64 = REFUSAL_AUDIT_WINDOW_SECS;
+const SEC: u64 = 1;
+
+/// CODES-C4 (designer 1, point 2): a count owed by a key nobody refuses again is written by itself
+/// once its window has expired, with no further refusal of that key.
+#[tokio::test]
+async fn a_suppressed_count_is_written_without_another_refusal_of_that_key() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let guard = crate::auth::login_limits::LoginGuard::default();
+    let table = guard.exchange_audit();
+    let f = Fixture::new("owed");
+    // Inside one window of the gate (whole minutes).
+    for secs in [120, 121, 122] {
+        audit_exchange_refusal_at(
+            &table,
+            &ExchangeError::Unbound,
+            &f.module,
+            &f.id,
+            secs * SEC,
+        );
+    }
+    assert_eq!(rows_for(&f.resource("unbound")).await.len(), 1);
+    guard.write_owed(0, (120 + WINDOW_S - 1) * SEC);
+    assert!(
+        rows_for(&f.resource("unbound;suppressed=2"))
+            .await
+            .is_empty(),
+        "a window still open owes nothing yet"
+    );
+    guard.write_owed(0, (120 + WINDOW_S) * SEC);
+    let rows = rows_for(&f.resource("unbound;suppressed=2")).await;
+    assert_eq!(
+        rows.len(),
+        1,
+        "the owed count is written by the sweep: {rows:?}"
+    );
+    assert_eq!(rows[0].outcome, "rejected");
+    assert_eq!(rows[0].principal, f.id);
+    guard.write_owed(0, (120 + 3 * WINDOW_S) * SEC);
+    assert_eq!(
+        rows_for(&f.resource("unbound;suppressed=2")).await.len(),
+        1,
+        "an owed count is written once"
+    );
+}
+
+/// CODES-C4 (designer 1, point 2): every window, owing a count or not, leaves the table once it has
+/// expired, so a full table never stays full.
+#[tokio::test]
+async fn the_table_empties_after_the_windows_expire() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let guard = crate::auth::login_limits::LoginGuard::default();
+    let table = guard.exchange_audit();
+    let f = Fixture::new("empties");
+    for n in 0..8u64 {
+        let id = format!("{}-{n}", f.id);
+        audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 120 * SEC);
+        if n % 2 == 0 {
+            audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 121 * SEC);
+        }
+    }
+    assert_eq!(table.lock().unwrap().latched, 8);
+    guard.write_owed(0, (121 + WINDOW_S) * SEC);
+    assert!(
+        table.lock().unwrap().latches.is_empty(),
+        "expired windows are removed, those that owed a count included"
+    );
+    assert_eq!(
+        rows_for(&f.resource("unbound;suppressed=1")).await.len(),
+        4,
+        "each owed count was written before its window left"
+    );
+}
+
+/// A full table never turns a flood of distinct subjects into unlimited rows: past the cap (no
+/// window expired) every new subject is counted under its module and reason with no subject, so
+/// fifty new subjects write one row and count the other forty-nine.
+#[tokio::test]
+async fn a_full_table_counts_new_subjects_in_one_bucket_never_unlimited() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let guard = crate::auth::login_limits::LoginGuard::default();
+    let table = guard.exchange_audit();
+    let f = Fixture::new("flood");
+    {
+        // The gate full of latches open in this window.
+        use crate::auth::login_limits::node::{Latch, MAX_TRACKED};
+        let mut windows = table.lock().unwrap();
+        for n in 0..MAX_TRACKED {
+            windows.first_latch(
+                &format!("seed-{n}"),
+                "",
+                Latch {
+                    window: 100 * SEC / WINDOW_S,
+                    secs: WINDOW_S,
+                    owed: 0,
+                },
+            );
+        }
+    }
+    for n in 0..50u64 {
+        let id = format!("{}-{n}", f.id);
+        audit_exchange_refusal_at(&table, &ExchangeError::Unbound, &f.module, &id, 100 * SEC);
+    }
+    assert_eq!(
+        table.lock().unwrap().latched,
+        crate::auth::login_limits::node::MAX_TRACKED + 1,
+        "past the cap only the subject-less bucket of (module, reason) is added"
+    );
+    assert_eq!(
+        table
+            .lock()
+            .unwrap()
+            .latches
+            .get(&f.resource("unbound"))
+            .and_then(|subjects| subjects.get(""))
+            .map(|latch| latch.owed),
+        Some(49),
+        "the other forty-nine refusals are counted in the bucket"
+    );
+    assert_eq!(
+        rows_for(&f.resource("unbound")).await.len(),
+        1,
+        "one row for fifty refusals of fifty new subjects"
+    );
+}
+
+#[derive(Clone, Default)]
+struct WarnBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for WarnBuf {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The token-exchange WARN lines (and above) `refuse` logs.
+fn warn_lines(refuse: impl FnOnce()) -> Vec<String> {
+    let buf = WarnBuf::default();
+    let writer = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        refuse();
+    });
+    let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    text.lines()
+        .filter(|line| line.contains("token-exchange"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// CODES-C4 (designer 1, point 3): a second use of a single-use credential is the one refusal here
+/// that can mean a captured credential: 4063 is actionable and logged at WARN, at most once per
+/// window per key; the caller still gets the one unverified 401. The other three stay quiet.
+#[tokio::test]
+async fn a_lost_replay_is_actionable_and_warned_once_per_window() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    assert!(matches!(
+        crate::diagnostics::TOKEN_EXCHANGE_REPLAY_LOST.severity,
+        crate::diagnostics::Severity::Actionable
+    ));
+    for quiet in [
+        &crate::diagnostics::TOKEN_EXCHANGE_SELF_MINT_DISABLED,
+        &crate::diagnostics::TOKEN_EXCHANGE_UNBOUND,
+        &crate::diagnostics::TOKEN_EXCHANGE_OVER_CEILING,
+    ] {
+        assert!(matches!(
+            quiet.severity,
+            crate::diagnostics::Severity::BenignRecurring
+        ));
+    }
+
+    let guard = crate::auth::login_limits::LoginGuard::default();
+    let table = guard.exchange_audit();
+    let f = Fixture::new("replay-warn");
+    let lines = warn_lines(|| {
+        for secs in [100, 101, 102] {
+            audit_exchange_refusal_at(
+                &table,
+                &ExchangeError::ReplayLost,
+                &f.module,
+                &f.id,
+                secs * SEC,
+            );
+        }
+    });
+    assert_eq!(lines.len(), 1, "one WARN per window: {lines:?}");
+    assert!(lines[0].contains("WARN"), "{lines:?}");
+    assert!(lines[0].contains("BUSBAR-4063"), "{lines:?}");
+    let lines = warn_lines(|| {
+        audit_exchange_refusal_at(
+            &table,
+            &ExchangeError::ReplayLost,
+            &f.module,
+            &f.id,
+            (100 + WINDOW_S) * SEC,
+        );
+    });
+    assert_eq!(lines.len(), 1, "the next window warns again: {lines:?}");
+
+    let lines = warn_lines(|| {
+        for error in [
+            ExchangeError::SelfMintDisabled,
+            ExchangeError::Unbound,
+            ExchangeError::OverCeiling("ceiling".into()),
+        ] {
+            audit_exchange_refusal_at(&table, &error, &f.module, &f.id, 100 * SEC);
+        }
+    });
+    assert!(
+        lines.is_empty(),
+        "the other three are not warned: {lines:?}"
+    );
+
+    let status = unverified(true).status().as_u16();
+    assert_eq!(
+        refusal(&ExchangeError::ReplayLost, true).status().as_u16(),
+        status,
+        "a lost replay still answers the one unverified 401"
+    );
+}
+
+/// CODES-C4 (designer 1, point 2): the refresher's sweep of the one audit gate (the login guard's)
+/// runs once a window, so a window expired at `t` is written and gone by `t` plus one window (an
+/// owed count waits at most two windows).
+#[test]
+fn the_refusal_sweep_is_due_again_within_one_window() {
+    use crate::refresh::Refreshable as _;
+    let now = std::time::Instant::now();
+    assert_eq!(
+        crate::auth::login_limits::LoginGuard::default().refresh(now),
+        now + std::time::Duration::from_secs(REFUSAL_AUDIT_WINDOW_SECS)
+    );
 }
