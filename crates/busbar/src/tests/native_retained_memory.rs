@@ -357,7 +357,7 @@ async fn a_finished_unit_gives_its_place_back_while_the_notary_holds_its_receipt
             let response = client
                 .post(format!("http://{addr}/v1/chat/completions"))
                 .json(&busbar_contract::json::json!({
-                    "model": MODEL,
+                    "model": POOL,
                     "messages": [{"role": "user", "content": "hi"}],
                 }))
                 .send()

@@ -170,6 +170,10 @@ fn priced(
         .to_owned();
     document[pools]["fees"] = serde_json::json!({ "per_request": prices.pools_fee });
     document[fee.as_str()]["fees"] = serde_json::json!({ "per_request": prices.fee.per_request });
+    // The fee plane's settings state their format: format 2, its (empty) registrations under
+    // `servers`.
+    document[fee.as_str()]["format"] = serde_json::json!(2);
+    document[fee.as_str()]["servers"] = serde_json::json!({});
     if prices.fee.per_session != 0 {
         // The session fee is the session plane's own: only a plane that declares `per_session`
         // counts it, and the document's other planes refuse it (BUSBAR-3118).
