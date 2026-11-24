@@ -36,6 +36,11 @@ pub(super) struct NativeUnit {
     delivery: Option<busbar_kernel_audit::DeliveryFacts>,
     frozen: Option<crate::root::durability::FrozenNativeAudit>,
     journal_confirmed: bool,
+    // THE SWITCH (A3): the money generation (`batch::seam::generation`) the cold terminal read
+    // when it handed this unit's money tail off; `None` before. The entry's money joins once the
+    // money writer's committed generation passes it (designer M10-SW-Q1 option 1; condition 4:
+    // the MONEY commit, never the audit flush).
+    tail_handed: Option<u64>,
     stream: Arc<StreamOwner>,
     post: Arc<NodeEndPost>,
     pending: Option<Arc<NativeDataPending>>,
@@ -225,6 +230,7 @@ impl Node {
                     delivery: None,
                     frozen: None,
                     journal_confirmed: false,
+                    tail_handed: None,
                     stream,
                     post,
                     pending: None,
@@ -456,6 +462,8 @@ pub(crate) fn deliver_original_page(
 /// THE MONEY JOIN of one native entry's retirement, read under the entry lock: the facts an
 /// admitted entry must hold before it may leave the Node book. An entry that was never admitted
 /// holds no money and has nothing to join.
+// THE SWITCH: the custody join is test-only until D2 deletes it with its tests.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct MoneyJoin {
     /// The entry's terminal carries an admission: money was opened for it.
@@ -468,6 +476,7 @@ pub(super) struct MoneyJoin {
     pub(super) fee_join_complete: bool,
 }
 
+#[cfg(test)]
 impl MoneyJoin {
     /// Whether the money side lets the entry retire.
     pub(super) fn complete(self) -> bool {
@@ -491,8 +500,7 @@ impl MoneyJoin {
 /// Wired at SW in place of [`MoneyJoin`] in `join_native`:
 /// `ColdMoneyJoin { admitted, tail_committed: admitted && native.ordinary.tail_committed() }`
 /// (`NativeOrdinaryTerminalSlot::tail_committed`, set by `mark_tail_committed`). Test-only until
-/// then, as the dead-code escape ratchet admits no new `expect(dead_code)` (the C1 form).
-#[cfg(test)]
+/// THE SWITCH: wired, one-way (the custody [`MoneyJoin`] goes with D2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ColdMoneyJoin {
     /// The entry's terminal carries an admission: money was opened for it.
@@ -501,7 +509,6 @@ pub(super) struct ColdMoneyJoin {
     pub(super) tail_committed: bool,
 }
 
-#[cfg(test)]
 impl ColdMoneyJoin {
     /// Whether the money side lets the entry retire.
     pub(super) fn complete(self) -> bool {
@@ -1116,14 +1123,18 @@ impl Node {
             return Err(Unjoined::Held);
         };
         let admitted = terminal.admission().is_some();
-        let money = MoneyJoin {
+        // THE SWITCH (A3, one-way): retire on the MONEY commit that holds the unit's tail.
+        if admitted
+            && !native.ordinary.tail_committed()
+            && native.tail_handed.is_some_and(|handed| {
+                handed < busbar_kernel::governance::batch::seam::committed_before()
+            })
+        {
+            native.ordinary.mark_tail_committed();
+        }
+        let money = ColdMoneyJoin {
             admitted,
-            checkpoint_confirmed: admitted
-                && native
-                    .billing
-                    .ordinary_checkpoint_confirmed(&native.ordinary)
-                    .unwrap_or(false),
-            fee_join_complete: admitted && native.ordinary.fee_join_complete(),
+            tail_committed: admitted && native.ordinary.tail_committed(),
         }
         .complete();
         let notary = native
@@ -1294,7 +1305,15 @@ impl Node {
         let admitted = terminal.admission().is_some();
         if admitted {
             // Lock order Node entry -> slot -> money -> checkpoint. Failure retains intent.
-            let _ = native.billing.drive_ordinary_terminal(&native.ordinary);
+            // THE SWITCH (A4): an Err means the unit's money was NOT carried. It is money/SWA-A4's
+            // arm (BUSBAR-8034 MONEY_RESULT_REFUSED + busbar_money_results_refused_total{site});
+            // RULING (designer 1, condition 3): a DETERMINISTIC accrual refusal retires the unit,
+            // coded and counted, never installed for ever. NEEDS: that disposition at SWA-A4's arm.
+            if let Ok(true) = native.billing.drive_ordinary_terminal(&native.ordinary) {
+                native
+                    .tail_handed
+                    .get_or_insert_with(busbar_kernel::governance::batch::seam::generation);
+            }
         }
         if native.frozen.is_none() && native.staged.is_none() {
             let report = if admitted {
@@ -1338,9 +1357,6 @@ impl Node {
             .is_err()
             {
                 return false;
-            }
-            if let Some(staged) = native.staged.as_ref() {
-                staged.note_on_checkpoint(durability, key);
             }
         }
         if !was_staged {

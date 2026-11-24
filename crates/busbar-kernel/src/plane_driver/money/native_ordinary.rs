@@ -307,6 +307,12 @@ impl PlaneMoney {
         if posted.is_err() {
             return Err(NativeAdmissionError::Declaration);
         }
+        // THE SWITCH (designer SWA condition 1): the usage-unread mark (ruling c: fee + zero,
+        // MARKED) rides this unit's tail, as today's checkpoint carries it; only once the counts
+        // are published, so a refused transfer leaves no lone mark.
+        if let Some(reason) = open.unread {
+            crate::governance::batch::seam::add(|tail| tail.mark_unread(reason.as_str()));
+        }
         // M10 net at end: the admission's last unit reports its charge HERE, inside its end, so it
         // nets into this ONE tail even though the slot's request and the Node entry keep the grant
         // past it (`AdmitGrant::end_charge_in_tail`: once; the grant's drop then reports nothing).

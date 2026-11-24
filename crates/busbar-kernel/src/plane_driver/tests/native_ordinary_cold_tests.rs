@@ -315,6 +315,14 @@ async fn the_cold_ordinary_terminal_emits_one_tail_equal_to_what_today_s_checkpo
             "{}: the cold tail's cells are today's",
             d.name
         );
+        // THE SWITCH (designer SWA condition 1): the usage-unread mark rides the tail exactly as
+        // today's checkpoint carries it (`UnitCheckpoint.unread`, set by `money.unread` above).
+        assert_eq!(
+            tail.unread(),
+            d.unread.then_some(ReasonCode::Unpriced.as_str()),
+            "{}: the cold tail carries today's usage-unread mark",
+            d.name
+        );
         // The metering rows: what today's signed terminal checkpoint commits.
         assert_eq!(
             meters(&tail),
@@ -432,5 +440,30 @@ async fn the_cold_terminal_nets_the_admission_fee_into_its_one_end_tail() {
                 "{status}: the fee on {bucket}@{window}, netted at the end"
             );
         }
+    }
+}
+
+/// THE SWITCH (designer SWA condition 2): after the request ends, the slot keeps its
+/// AdmittedRequest / AdmitGrant and terminal reservation until the batch holding the unit's tail
+/// commits, but none of them holds an admission place: the governed admission gate counts no
+/// live admission while the tail waits (designer M10-SW-Q1 binding 2: a slow store must not
+/// shrink serving capacity before the stall limit says so).
+#[tokio::test]
+async fn after_request_end_the_cold_slot_holds_no_admission_place_while_its_tail_waits() {
+    for d in dispositions() {
+        let (cold, _) = driven(340, d, Drive::Cold).await;
+        assert!(
+            !cold.slot.tail_committed(),
+            "{}: the tail is not committed",
+            d.name
+        );
+        assert_eq!(
+            cold.gov.admissions().live(),
+            0,
+            "{}: the waiting slot holds a governed admission place",
+            d.name
+        );
+        // The admission object itself is still alive here (the rig holds it, as the slot does).
+        let _still_held = &cold.admitted;
     }
 }
