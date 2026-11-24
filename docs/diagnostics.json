@@ -2923,7 +2923,7 @@
     "title": "Spent-approval ledger unreachable — redemption refused — RETIRED",
     "severity": "actionable",
     "summary": "RETIRED. Nothing emits this code. It reported an approval redemption refused because the shared spent-approval ledger could not be reached.",
-    "action": "Nothing emits this code. A one-time approval is redeemed through the host's records.claim service.",
+    "action": "Nothing emits this code.",
     "since": "1.6.0",
     "retired": true
   },
