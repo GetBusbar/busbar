@@ -422,6 +422,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "egress.credential_in_clear_admitted",
     "egress.dial_refused",
     "egress.insecure_transport_refused",
+    "egress.passthrough_refused",
     "egress.tls_anchor_file_changed",
     "egress.tls_anchor_withdrawn",
     "egress.tls_verification_failed",
