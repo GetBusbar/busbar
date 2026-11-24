@@ -1336,24 +1336,28 @@ impl super::Connector {
         // The open's one read of the guard's publication generation, before any lend or judgement: what a dialled
         // connection is recorded as judged under, and what a lent one must have been judged under (or after).
         let generation = crate::guard::generation();
-        let key = (posture.max_idle_per_host > 0 && desc.within.is_empty()).then(|| {
-            self.reuse_sets.keyed(ReuseKey {
-                owner: caller,
-                need,
-                door: Arc::as_ptr(&carrier.port).cast::<()>() as usize,
-                authority,
-                secure: located.secure,
-                name: crate::off_path::conns::owned_name(located.name()),
-                class: (judged_class, native.egress_class),
-                reach,
-                anchored_as,
-                trust: tls.clone().map(super::reuse::Same::of),
-                sealed: anchors.clone().map(super::reuse::Same::of),
-                hash: 0,
-            })
-        });
         let plain = self.plaintext_accepted(caller, desc)
             || self.plaintext_admitted(located.authority.as_str());
+        // A connection that is never lent again (a credential in clear rides only the one dialled for it) is
+        // given no reuse key: it is closed when its answer is read, never parked in the idle set to idle forever.
+        let lendable = located.secure || (plain && !credential_in_clear);
+        let key =
+            (lendable && posture.max_idle_per_host > 0 && desc.within.is_empty()).then(|| {
+                self.reuse_sets.keyed(ReuseKey {
+                    owner: caller,
+                    need,
+                    door: Arc::as_ptr(&carrier.port).cast::<()>() as usize,
+                    authority,
+                    secure: located.secure,
+                    name: crate::off_path::conns::owned_name(located.name()),
+                    class: (judged_class, native.egress_class),
+                    reach,
+                    anchored_as,
+                    trust: tls.clone().map(super::reuse::Same::of),
+                    sealed: anchors.clone().map(super::reuse::Same::of),
+                    hash: 0,
+                })
+            });
         // A message-framing upstream (its transport declares it): the open is the upgrade; after its 101 the
         // exchange carries messages both ways and its connection is never kept or shared.
         let upgraded = carrier.messages;
@@ -1425,7 +1429,6 @@ impl super::Connector {
         // credential in clear is never lent a connection: it rides only one dialled for it, its addresses judged
         // loopback ([`loopback_clear`]). Nor is one judged before the guard's last publication: an operator's
         // addition holds at the next exchange, and the open dials afresh through the guard.
-        let lendable = secure || (plain && !credential_in_clear);
         if let Some(shared) = key.as_ref().filter(|_| lendable).and_then(|key| {
             self.native_idle
                 .lend_stream(core, key, started, posture, generation)
