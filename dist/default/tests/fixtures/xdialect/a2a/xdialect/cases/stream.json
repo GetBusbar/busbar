@@ -29,7 +29,7 @@
       }
     },
     "http_json-v03": {
-      "error": {"kind": "/error/details/0/reason", "words": "/error/message"},
+      "error": {"document": "none", "words": "/error/message", "content_type": "application/json"},
       "stream": {
         "path": "/a2a/agents/{upstream}/v1/message:stream",
         "body": {"message": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]}},
@@ -41,7 +41,7 @@
       }
     },
     "http_json-v10": {
-      "error": {"kind": "/error/details/0/reason", "words": "/error/message"},
+      "error": {"document": "AIP-193", "google_rpc": {"503 UNAVAILABLE": {"status": "UNAVAILABLE"}}},
       "stream": {
         "path": "/a2a/agents/{upstream}/message:stream",
         "headers": {"A2A-Version": "1.0"},
