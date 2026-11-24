@@ -150,7 +150,7 @@ mod platform {
     }
 
     pub(super) struct Job {
-        pid: Option<libc::pid_t>,
+        pid: Option<rustix::process::Pid>,
     }
     impl Job {
         pub(super) fn prepare(command: &mut Command) -> Result<Self, Error> {
@@ -158,30 +158,30 @@ mod platform {
             Ok(Self { pid: None })
         }
         pub(super) fn attach(&mut self, child: &Child) -> Result<(), Error> {
-            let pid = i32::try_from(child.id().ok_or(Error::Containment)?)
+            let raw = i32::try_from(child.id().ok_or(Error::Containment)?)
                 .map_err(|_| Error::Containment)?;
-            if pid <= 0 {
+            // A positive id only: 0 would name this process's own group and a negative one every
+            // process this one may signal.
+            if raw <= 0 {
                 return Err(Error::Containment);
             }
-            self.pid = Some(pid);
+            self.pid = Some(rustix::process::Pid::from_raw(raw).ok_or(Error::Containment)?);
             Ok(())
         }
         pub(super) fn stop(&self) -> Result<(), Error> {
             if let Some(pid) = self.pid {
-                // SAFETY: `kill` takes no pointers, so the call has no memory precondition; its one
-                // precondition is that `-pid` names the helper's own group. `attach` stored a `pid > 0`
-                // read from the live `Child` (so `-pid` cannot overflow and never means "all
-                // processes"), and `prepare` made that child its group leader (`process_group(0)`).
-                // The leader's PID, and with it the group id, cannot be recycled until the leader is
-                // reaped, and nothing reaps it first: `ContainedChild` never exposes wait/try_wait,
-                // drops this Job before its `Child`, and `spawn`'s failure path drops the Job before
-                // `child.wait()`. A reap by `waitpid(-1)` or SIGCHLD = SIG_IGN elsewhere in the
-                // process would break this; no non-test code in this tree does either.
-                let result = unsafe { libc::kill(-pid, libc::SIGKILL) };
-                if result != 0
-                    && std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-                {
-                    return Err(Error::Cleanup);
+                // The group signal must name the helper's own group. `attach` stored a positive id
+                // read from the live `Child`, and `prepare` made that child its group leader
+                // (`process_group(0)`). The leader's PID, and with it the group id, cannot be
+                // recycled until the leader is reaped, and nothing reaps it first:
+                // `ContainedChild` never exposes wait/try_wait, drops this Job before its `Child`,
+                // and `spawn`'s failure path drops the Job before `child.wait()`. A reap by
+                // `waitpid(-1)` or SIGCHLD = SIG_IGN elsewhere in the process would break this; no
+                // non-test code in this tree does either. "No such process" is a group already
+                // gone; any other refusal is a tree that may still run: Cleanup.
+                match rustix::process::kill_process_group(pid, rustix::process::Signal::KILL) {
+                    Ok(()) | Err(rustix::io::Errno::SRCH) => {}
+                    Err(_) => return Err(Error::Cleanup),
                 }
             }
             Ok(())
@@ -439,5 +439,41 @@ mod platform {
         pub(super) fn stop(&self) -> Result<(), Error> {
             Err(Error::Platform)
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt as _;
+
+    /// The group signal reaches a live group: its leader ends by SIGKILL.
+    #[tokio::test]
+    async fn stopping_a_live_group_kills_its_leader() {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("300");
+        let mut job = platform::Job::prepare(&mut command).expect("prepare");
+        let mut child = command.spawn().expect("spawn");
+        job.attach(&child).expect("attach");
+        assert_eq!(job.stop(), Ok(()));
+        let status = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait())
+            .await
+            .expect("the leader ends in time")
+            .expect("reap the leader");
+        assert_eq!(status.signal(), Some(9), "ended by SIGKILL: {status:?}");
+    }
+
+    /// A job never attached signals nothing, and a group with no process left is already
+    /// stopped: "no such process" is not a cleanup failure.
+    #[tokio::test]
+    async fn stopping_an_unattached_job_or_an_ended_group_succeeds() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        let mut job = platform::Job::prepare(&mut command).expect("prepare");
+        assert_eq!(job.stop(), Ok(()), "an unattached job signals nothing");
+        let mut child = command.spawn().expect("spawn");
+        job.attach(&child).expect("attach");
+        child.wait().await.expect("reap the leader");
+        assert_eq!(job.stop(), Ok(()), "an ended group is already stopped");
     }
 }
