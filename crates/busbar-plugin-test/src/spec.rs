@@ -37,7 +37,8 @@
 //! - `schema`: a JSON Schema document (the pointer enters it: `#/definitions/X`, `#/$defs/X`, or
 //!   empty for the whole document) or an OpenAPI document (the pointer names a schema in it:
 //!   `#/components/schemas/X`, or under `#/paths/...`). OpenAPI 3.0 is read under JSON Schema draft 4
-//!   with its `nullable` keyword spelled as a `null` type; 3.1 under 2020-12. In both, a `oneOf` with a
+//!   with its `nullable` keyword spelled as a `null` type; 3.1 under 2020-12, where a `nullable: true`
+//!   the vendor still writes (3.0 wording in a 3.1 file) is read the same way. In both, a `oneOf` with a
 //!   `discriminator` is read as `anyOf` (the discriminator, not exclusion, picks the member). Offline: a
 //!   `$ref` that leaves the document is refused when the shape is compiled.
 //! - `members`: a prose document's field tables and lists. The pointer is the heading of the
@@ -294,6 +295,9 @@ pub fn schema(name: &str, bytes: &[u8], pointer: &str) -> Result<SchemaShape, Sp
             Some(DRAFT_4)
         }
         Some(_) => {
+            // A 3.1 file that still writes 3.0's `nullable: true` (OpenAI's does) means what 3.0
+            // means by it; a 3.1 field without the keyword is untouched and still refuses `null`.
+            nullable_as_type(&mut root);
             discriminated_one_of_as_any_of(&mut root);
             Some(DRAFT_2020_12)
         }
@@ -3197,6 +3201,26 @@ mod tests {
         assert!(a.check(&tree_of(r#"{"n":"x"}"#)).is_ok());
         assert!(a.check(&tree_of(r#"{"n":3}"#)).is_err());
         assert!(schema("o.json", OPENAPI_30.as_bytes(), "").is_err());
+    }
+
+    /// A 3.1 file that still writes 3.0's `nullable` (OpenAI's pinned document does).
+    const OPENAPI_31_NULLABLE: &str = r##"{"openapi":"3.1.0","components":{"schemas":{
+        "A":{"type":"object","required":["n","s"],"properties":{
+        "n":{"type":"string","enum":["stop","length"],"nullable":true},
+        "s":{"type":"string"}}}}}}"##;
+
+    #[test]
+    fn schema_reader_reads_nullable_in_an_openapi_31_file_and_only_where_it_is_written() {
+        let a = schema(
+            "o.json",
+            OPENAPI_31_NULLABLE.as_bytes(),
+            "#/components/schemas/A",
+        )
+        .expect("A");
+        assert!(a.check(&tree_of(r#"{"n":null,"s":"x"}"#)).is_ok());
+        assert!(a.check(&tree_of(r#"{"n":"stop","s":"x"}"#)).is_ok());
+        assert!(a.check(&tree_of(r#"{"n":"other","s":"x"}"#)).is_err());
+        assert!(a.check(&tree_of(r#"{"n":"stop","s":null}"#)).is_err());
     }
 
     /// Two members that both admit a payload with no `type`: A vendor's `InputItem` shape.
