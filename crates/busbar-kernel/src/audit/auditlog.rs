@@ -1196,30 +1196,87 @@ fn behind_by_chain<'a>(
     chains
 }
 
-/// The hashes of a chain's line: the row `rows` holds tagged `head`, and every row reached from it
-/// by `prev_hash` among `rows`. Empty without a head.
+/// The hashes of a chain's line as `segments` name it among `rows` (one chain's rows behind a
+/// cursor): for each run, the row tagged its head, then every row reached from it by `prev_hash`
+/// with a lower `seq`, down to the run's floor. Empty without segments.
 fn line_of<'a>(
     view: &[Placed<'a>],
     rows: &[usize],
-    head: Option<cursor::Digest16>,
+    segments: &[cursor::Segment],
 ) -> std::collections::HashSet<&'a str> {
     let mut line = std::collections::HashSet::new();
-    let Some(head) = head else { return line };
+    if segments.is_empty() {
+        return line;
+    }
     let by_hash: std::collections::HashMap<&str, &'a AuditEntry> = rows
         .iter()
         .map(|&i| (view[i].entry.hash.as_str(), view[i].entry))
         .collect();
-    let mut at = rows
-        .iter()
-        .map(|&i| view[i].entry)
-        .find(|entry| cursor::row_tag(&entry.hash) == head);
-    while let Some(entry) = at {
-        if !line.insert(entry.hash.as_str()) {
-            break;
+    let mut by_tag: std::collections::HashMap<cursor::Digest16, &'a AuditEntry> =
+        std::collections::HashMap::new();
+    for &i in rows {
+        by_tag
+            .entry(cursor::row_tag(&view[i].entry.hash))
+            .or_insert(view[i].entry);
+    }
+    for segment in segments {
+        let mut at = by_tag.get(&segment.head).copied();
+        while let Some(entry) = at {
+            if entry.seq < segment.floor || !line.insert(entry.hash.as_str()) {
+                break;
+            }
+            at = by_hash
+                .get(entry.prev_hash.as_str())
+                .copied()
+                .filter(|prev| prev.seq < entry.seq);
         }
-        at = by_hash.get(entry.prev_hash.as_str()).copied();
     }
     line
+}
+
+/// The runs of one chain's line among `rows` (its rows behind a cursor, in `(seq, hash)` order)
+/// over the rows `handed` admits (by view index), as a cursor names them, and the hashes they
+/// cover: greedily from the newest handed row not yet on a run, each run walking `prev_hash` down
+/// while the rows are handed, of a lower `seq`, and on no run before; at most
+/// [`cursor::MAX_SEGMENTS`] runs. [`line_of`] over the same rows reads back exactly these hashes.
+fn segments_of<'a>(
+    view: &[Placed<'a>],
+    rows: &[usize],
+    handed: impl Fn(usize) -> bool,
+) -> (Vec<cursor::Segment>, std::collections::HashSet<&'a str>) {
+    let by_hash: std::collections::HashMap<&str, usize> = rows
+        .iter()
+        .map(|&i| (view[i].entry.hash.as_str(), i))
+        .collect();
+    let mut line = std::collections::HashSet::new();
+    let mut segments = Vec::new();
+    for &i in rows.iter().rev() {
+        if segments.len() == cursor::MAX_SEGMENTS {
+            break;
+        }
+        let head = view[i].entry;
+        if !handed(i) || line.contains(head.hash.as_str()) {
+            continue;
+        }
+        let mut floor = head.seq;
+        let mut at = Some(i);
+        while let Some(j) = at {
+            let entry = view[j].entry;
+            if !handed(j) || !line.insert(entry.hash.as_str()) {
+                break;
+            }
+            floor = entry.seq;
+            at = by_hash
+                .get(entry.prev_hash.as_str())
+                .copied()
+                .filter(|&prev| view[prev].entry.seq < entry.seq);
+        }
+        segments.push(cursor::Segment {
+            head: cursor::row_tag(&head.hash),
+            floor,
+        });
+    }
+    (segments, line)
 }
 
 /// One chain's re-read on this page (see `audit::cursor`).
@@ -1261,7 +1318,7 @@ fn late_passes<'a>(
     let mut passes = Vec::new();
     for (chain, rows) in behind_by_chain(view, behind) {
         let held = evidence.chain(chain);
-        let line = line_of(view, &rows, held.and_then(|held| held.head));
+        let line = line_of(view, &rows, held.map_or(&[][..], |held| &held.segments[..]));
         let off = cursor::set_digest(
             rows.iter()
                 .map(|&i| view[i].entry)
@@ -1307,12 +1364,13 @@ fn late_passes<'a>(
 }
 
 /// The evidence of a cursor at the position `behind` names, after a page from the cursor at
-/// `behind_old` (evidence `prior`, re-reads `passes`): per chain with rows behind it, its head (the
-/// newest row this page passed, else the one the old cursor named) and the digest of its off-line
-/// rows. A re-read not finished is carried as it stands. A re-read that served exactly the chain's
-/// off-line rows hands them over; one that did not (a row arrived below its marker) hands over only
-/// what it served, so the next read re-reads the chain again: a repeat, never a skip. Without
-/// `prior` (the first page, or a cursor from before v4) every row behind is handed over.
+/// `behind_old` (evidence `prior`, re-reads `passes`): per chain with rows behind it, the runs of its
+/// line ([`segments_of`]: a row arriving later on the line falls below a run's floor, so it is off
+/// every run) and the digest of its rows off them. A re-read not finished is carried as it stands.
+/// A re-read that served exactly the chain's off-line rows hands them over; one that did not (a row
+/// arrived below its marker) hands over only what it and the page handed, so the next read re-reads
+/// the chain again: a repeat, never a skip. Without `prior` (the first page) every row behind is
+/// handed over.
 fn evidence_at<'a>(
     view: &[Placed<'a>],
     behind: impl Fn(&Placed<'a>) -> bool,
@@ -1328,31 +1386,45 @@ fn evidence_at<'a>(
             chains.push(carried(chain, held, pass.state.clone()));
             continue;
         }
-        let newly: Vec<usize> = rows
+        let newly: std::collections::HashSet<usize> = rows
             .iter()
             .copied()
             .filter(|&i| prior.is_none() || !behind_old(&view[i]))
             .collect();
-        let head = newly
-            .last()
-            .map(|&i| cursor::row_tag(&view[i].entry.hash))
-            .or_else(|| held.and_then(|held| held.head));
-        let line = line_of(view, &rows, head);
-        let off_line = |&i: &usize| !line.contains(view[i].entry.hash.as_str());
-        let (forks, digest) = match pass {
+        let (segments, forks, digest) = match pass {
+            // A re-read that did not serve exactly the chain's off-line rows (a row arrived below
+            // its marker): only the rows it handed over are named, the old line's and this page's
+            // on the runs, the rest it served in the digest, so a row it missed stays off every run
+            // and out of the digest, and the next read re-reads the chain.
             Some(pass) if (pass.state.forks, pass.state.digest) != pass.off => {
+                let handed = |i: usize| {
+                    newly.contains(&i) || pass.line.contains(view[i].entry.hash.as_str())
+                };
+                let (segments, line) = segments_of(view, &rows, handed);
                 let (mut forks, mut digest) = (pass.state.forks, pass.state.digest);
-                for &i in newly.iter().filter(|i| off_line(i)) {
-                    forks += 1;
-                    cursor::fold(&mut digest, view[i].entry);
+                for &i in &rows {
+                    if handed(i) && !line.contains(view[i].entry.hash.as_str()) {
+                        forks += 1;
+                        cursor::fold(&mut digest, view[i].entry);
+                    }
                 }
-                (forks, digest)
+                (segments, forks, digest)
             }
-            _ => cursor::set_digest(rows.iter().filter(|i| off_line(i)).map(|&i| view[i].entry)),
+            // Every row behind the cursor was handed over: the runs of its line, and the digest of
+            // every row off them.
+            _ => {
+                let (segments, line) = segments_of(view, &rows, |_| true);
+                let (forks, digest) = cursor::set_digest(
+                    rows.iter()
+                        .map(|&i| view[i].entry)
+                        .filter(|entry| !line.contains(entry.hash.as_str())),
+                );
+                (segments, forks, digest)
+            }
         };
         chains.push(cursor::ChainEvidence {
             chain: chain.to_owned(),
-            head,
+            segments,
             forks,
             digest,
             pass: None,
@@ -1370,7 +1442,7 @@ fn carried(
 ) -> cursor::ChainEvidence {
     cursor::ChainEvidence {
         chain: chain.to_owned(),
-        head: held.and_then(|held| held.head),
+        segments: held.map_or_else(Vec::new, |held| held.segments.clone()),
         forks: held.map_or(0, |held| held.forks),
         digest: held.map_or([0; 16], |held| held.digest),
         pass: Some(state),
@@ -1394,7 +1466,8 @@ fn extend_line(
     if chain.pass.is_some() {
         return None;
     }
-    let mut head = chain.head?;
+    let top = chain.segments.first_mut()?;
+    let mut head = top.head;
     for placed in view.get(from + 1..=to)? {
         let entry = placed.entry;
         if entry.seq <= seq || cursor::row_tag(&entry.prev_hash) != head {
@@ -1403,7 +1476,7 @@ fn extend_line(
         head = cursor::row_tag(&entry.hash);
         seq = entry.seq;
     }
-    chain.head = Some(head);
+    top.head = head;
     Some(evidence)
 }
 
