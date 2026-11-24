@@ -28,7 +28,7 @@
 //! across an uncertain tick, the identical attempt re-driven). This book never hands a tail twice.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -37,19 +37,44 @@ use busbar_kernel::governance::batch::final_flush::Pass;
 use busbar_kernel::governance::batch::seam::{self, Built, TailEvent};
 use busbar_kernel::governance::batch::MoneyTail;
 
-/// The money outbox bound MW's latch enforces at admission (a flag the flusher sets).
+/// The money outbox bound MW's latch enforces at admission: a flag the flusher sets from its own
+/// count (outboxes + writer). THE REAL MEMORY BOUND (15:33 point 6): a request reserves no place,
+/// so the tails held are at most this bound plus what is admitted in one interval (between two
+/// counts); while a tick hangs no count is published, so it is this bound plus what is admitted
+/// until the stall limit trips the latch (`stall_limit`, max(2 s, 3 x interval)). Pinned by
+/// `the_outbox_holds_at_most_its_bound_plus_what_one_interval_admitted`.
 pub(crate) const MAX_PENDING_TAILS: usize = 262_144;
-/// Bits of a tail id that number the tails of one worker's outbox (the rest name the outbox).
+/// Bits of a tail id that number the tails of one worker's outbox (the rest name its slot).
 const LOCAL_BITS: u32 = 40;
+/// The last slot the remaining bits can name: THE SHARED OUTBOX, for a thread that cannot
+/// register its own (every other slot live, or the thread already tearing down its locals). A
+/// slot is never wrapped (15:33 point 5): past the range a worker shares, it never collides.
+const SHARED_SLOT: u64 = (1 << (64 - LOCAL_BITS)) - 1;
 
 /// ONE WORKER'S OUTBOX (designer 1A point 7): owned by the data worker thread that hands into it;
 /// the only other party is the flusher, which swaps its contents out once per tick. The lock is
 /// therefore never contended across cores on the request path; tail ids are numbered per outbox
-/// (no process-wide counter).
-#[derive(Default)]
+/// (no process-wide counter). RETIRED when its thread ends (15:33 point 5): the flusher removes it
+/// once it took its last tails, and its slot is reused.
 struct Outbox {
     slot: u64,
+    retired: AtomicBool,
     held: Mutex<Held>,
+}
+
+impl Outbox {
+    /// An outbox on `slot` whose next tail number follows `next` (a reused slot goes on from where
+    /// its retired outbox stopped: no tail id is ever given twice).
+    fn at(slot: u64, next: u64) -> Arc<Self> {
+        Arc::new(Self {
+            slot,
+            retired: AtomicBool::new(false),
+            held: Mutex::new(Held {
+                next,
+                tails: Vec::new(),
+            }),
+        })
+    }
 }
 
 #[derive(Default)]
@@ -58,12 +83,67 @@ struct Held {
     tails: Vec<(TailId, Option<u64>, MoneyTail)>,
 }
 
+/// Every live outbox of one book, and the slots retired outboxes left.
+#[derive(Default)]
+struct Registry {
+    live: Vec<Arc<Outbox>>,
+    /// (slot, the tail number its retired outbox stopped at).
+    free: Vec<(u64, u64)>,
+    next_slot: u64,
+    shared: Option<Arc<Outbox>>,
+}
+
+impl Registry {
+    /// A slot for a new worker: a freed one first, then a new one; none left = the shared outbox.
+    fn register(&mut self) -> Arc<Outbox> {
+        let (slot, next) = if let Some(free) = self.free.pop() {
+            free
+        } else if self.next_slot < SHARED_SLOT {
+            let slot = self.next_slot;
+            self.next_slot += 1;
+            (slot, 0)
+        } else {
+            return self.shared();
+        };
+        let outbox = Outbox::at(slot, next);
+        self.live.push(Arc::clone(&outbox));
+        outbox
+    }
+
+    /// The shared outbox (never retired), made at its first use.
+    fn shared(&mut self) -> Arc<Outbox> {
+        if let Some(shared) = &self.shared {
+            return Arc::clone(shared);
+        }
+        tracing::warn!(
+            "a worker cannot register its own money outbox; its tails go to the shared outbox"
+        );
+        let shared = Outbox::at(SHARED_SLOT, 0);
+        self.live.push(Arc::clone(&shared));
+        self.shared = Some(Arc::clone(&shared));
+        shared
+    }
+}
+
 /// Book identities (one per book built; boot builds one).
 static NEXT_BOOK: AtomicU64 = AtomicU64::new(1);
 
+/// This thread's outboxes, one per book; when the thread ends each is marked retired.
+struct Mine(Vec<(u64, Arc<Outbox>)>);
+
+impl Drop for Mine {
+    fn drop(&mut self) {
+        for (_, outbox) in &self.0 {
+            if outbox.slot != SHARED_SLOT {
+                outbox.retired.store(true, Ordering::Release);
+            }
+        }
+    }
+}
+
 thread_local! {
     /// This thread's outbox, per book (a test may build several books on one thread).
-    static OUTBOX: RefCell<Vec<(u64, Arc<Outbox>)>> = const { RefCell::new(Vec::new()) };
+    static OUTBOX: RefCell<Mine> = const { RefCell::new(Mine(Vec::new())) };
 }
 
 /// The node's money writer and the one latch it shares with the money gate.
@@ -78,9 +158,9 @@ pub(crate) struct TailBook {
     id: u64,
     /// Bound once at boot, before the seam's sink is installed.
     bound: OnceLock<Bound>,
-    /// Every worker's outbox, registered at that worker's first tail (the only lock a worker
-    /// takes outside its own outbox, once per thread).
-    outboxes: Mutex<Vec<Arc<Outbox>>>,
+    /// Every live worker's outbox, registered at that worker's first tail (the only lock a worker
+    /// takes outside its own outbox, once per thread), and the slots retired ones left.
+    registry: Mutex<Registry>,
     /// Tails the writer holds, not yet committed (as of its last tick).
     held_by_writer: AtomicUsize,
     /// A tick is running: its tails are neither pending here nor known committed.
@@ -106,11 +186,14 @@ impl std::fmt::Debug for TailBook {
 /// The one latch MW's writer and the money gate share, built for the configured interval.
 #[must_use]
 pub(crate) fn new_latch() -> Arc<MoneyLatch> {
-    MoneyLatch::new(interval(), MAX_PENDING_TAILS, tokio::time::Instant::now())
+    MoneyLatch::live(MAX_PENDING_TAILS, tokio::time::Instant::now())
 }
 
-fn interval() -> Duration {
-    Duration::from_millis(busbar_kernel::limits::usage_flush_interval_ms().clamp(1, 1_000))
+/// THE MONEY INTERVAL: the one effective flush interval of the published configuration
+/// (`config::limits::flush_interval`, decided at config apply, never clamped again; 15:33 point
+/// 4). The money flusher ticks on it and the latch's limit is derived from it.
+pub(crate) fn interval() -> Duration {
+    busbar_kernel::config::limits::flush_interval()
 }
 
 impl TailBook {
@@ -118,7 +201,7 @@ impl TailBook {
         Self {
             id: NEXT_BOOK.fetch_add(1, Ordering::Relaxed),
             bound: OnceLock::new(),
-            outboxes: Mutex::new(Vec::new()),
+            registry: Mutex::new(Registry::default()),
             held_by_writer: AtomicUsize::new(0),
             ticking: AtomicUsize::new(0),
             refused: AtomicU64::new(0),
@@ -154,31 +237,41 @@ impl TailBook {
 
     /// Run `put` on this thread's outbox for this book (registered at its first tail, the only
     /// time a worker takes the book's registry lock). No reference count moves per tail: the
-    /// outbox is borrowed from the thread's own list.
+    /// outbox is borrowed from the thread's own list. A thread already tearing its locals down
+    /// puts into the shared outbox instead.
     fn with_my_outbox<R>(&self, put: impl FnOnce(&Outbox) -> R) -> R {
         let me = self.id;
-        OUTBOX.with(|mine| {
+        let mut put = Some(put);
+        let done = OUTBOX.try_with(|mine| {
             let mut mine = mine.borrow_mut();
-            let at = match mine.iter().position(|(book, _)| *book == me) {
-                Some(at) => at,
-                None => {
-                    let mut all = self.outboxes.lock().unwrap_or_else(PoisonError::into_inner);
-                    let outbox = Arc::new(Outbox {
-                        slot: u64::try_from(all.len()).unwrap_or(u64::MAX),
-                        held: Mutex::new(Held::default()),
-                    });
-                    all.push(Arc::clone(&outbox));
-                    mine.push((me, outbox));
-                    mine.len() - 1
-                }
+            let at = if let Some(at) = mine.0.iter().position(|(book, _)| *book == me) {
+                at
+            } else {
+                let outbox = self.registry().register();
+                mine.0.push((me, outbox));
+                mine.0.len() - 1
             };
-            put(&mine[at].1)
-        })
+            put.take().map(|put| put(&*mine.0[at].1))
+        });
+        match (done, put) {
+            (Ok(Some(out)), _) => out,
+            (_, Some(put)) => {
+                let shared = self.registry().shared();
+                put(&*shared)
+            }
+            (_, None) => unreachable!("the put ran inside the thread's outbox"),
+        }
+    }
+
+    fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
+        self.registry.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// THE SEAM'S SINK: one finished tail, tagged, into this worker's own outbox; the latch's
     /// unsaved stamp is set by the first tail since the flusher took the outbox (one load
-    /// otherwise). A refused tail is counted here as well as by the seam.
+    /// otherwise). IT READS NO CLOCK: the stamp is the last committed batch (the doctor's 15:4x
+    /// point; the request's one decision reading is the gate's). A refused tail is counted here
+    /// as well as by the seam.
     pub(crate) fn hand(&self, built: Built) {
         match built.tail {
             Ok(tail) if !tail.is_empty() => {
@@ -196,7 +289,7 @@ impl TailBook {
                     held.tails.push((TailId(id), unit, tail));
                 });
                 if let Some(bound) = self.bound.get() {
-                    bound.latch.unsaved(tokio::time::Instant::now());
+                    bound.latch.unsaved_since_last_commit();
                 }
             }
             Ok(_) => {}
@@ -213,50 +306,47 @@ impl TailBook {
         self.refused.load(Ordering::Relaxed)
     }
 
-    fn outboxes(&self) -> Vec<Arc<Outbox>> {
-        self.outboxes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
     /// THE FLUSHER swaps every worker's outbox out (each oldest first; the fold is order-free
-    /// across workers).
+    /// across workers). An outbox whose thread ended is
+    /// removed once its last tails are taken, and its slot freed with the tail number it reached
+    /// (15:33 point 5: the registry does not grow with thread churn).
     fn take(&self) -> Vec<(TailId, MoneyTail)> {
         let mut out = Vec::new();
-        for outbox in self.outboxes() {
-            let taken = std::mem::take(
-                &mut outbox
-                    .held
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .tails,
-            );
-            for (id, _unit, tail) in taken {
+        let mut registry = self.registry();
+        let mut freed = Vec::new();
+        registry.live.retain(|outbox| {
+            // Read BEFORE the take: a thread marks its outbox retired only after its last hand, so
+            // a retired outbox taken now is empty for good.
+            let retired = outbox.retired.load(Ordering::Acquire);
+            let mut held = outbox.held.lock().unwrap_or_else(PoisonError::into_inner);
+            for (id, _unit, tail) in held.tails.drain(..) {
                 out.push((id, tail));
             }
-        }
+            if retired {
+                freed.push((outbox.slot, held.next));
+            }
+            !retired
+        });
+        registry.free.append(&mut freed);
         out
     }
 
-    /// RED STUB (P-STALL, replaced by the fix): outboxes registered.
+    /// Outboxes registered (live workers, and the shared one if made).
     #[cfg(test)]
     fn registered(&self) -> usize {
-        self.outboxes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        self.registry().live.len()
     }
 
-    /// RED STUB (P-STALL, replaced by the fix): slots free for reuse.
+    /// Slots retired outboxes left, free for reuse.
     #[cfg(test)]
     fn free_slots(&self) -> usize {
-        0
+        self.registry().free.len()
     }
 
     /// Tails waiting in the outboxes (summed by the flusher, never on the request path).
     fn waiting(&self) -> usize {
-        self.outboxes()
+        self.registry()
+            .live
             .iter()
             .map(|outbox| {
                 outbox
@@ -272,7 +362,6 @@ impl TailBook {
     /// The tick timer's latch judgement (the money flusher, every interval).
     pub(crate) fn observe(&self) {
         if let Some(bound) = self.bound.get() {
-            bound.latch.set_interval(interval());
             bound.latch.observe(tokio::time::Instant::now());
         }
     }

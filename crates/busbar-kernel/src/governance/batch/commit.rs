@@ -251,6 +251,13 @@ impl MoneyLatch {
         })
     }
 
+    /// THE NODE'S LATCH: its stall limit follows the one effective flush interval of the published
+    /// configuration (`config::limits::flush_interval`, set at each config apply), read at each
+    /// check with one load; no flusher has to run for a reload to reach it (15:33 point 9).
+    pub fn live(bound: usize, now: Instant) -> Arc<Self> {
+        Self::new(Duration::ZERO, bound, now)
+    }
+
     fn stamp(&self, now: Instant) -> u64 {
         u64::try_from(now.saturating_duration_since(self.epoch).as_millis())
             .unwrap_or(u64::MAX - 1)
@@ -265,11 +272,14 @@ impl MoneyLatch {
         );
     }
 
-    /// The current stall limit.
+    /// The current stall limit (a live latch, interval 0, follows the published configuration).
     pub fn limit(&self) -> Duration {
-        stall_limit(Duration::from_millis(
-            self.interval_ms.load(Ordering::Relaxed),
-        ))
+        let ms = self.interval_ms.load(Ordering::Relaxed);
+        stall_limit(if ms == 0 {
+            crate::config::limits::flush_interval()
+        } else {
+            Duration::from_millis(ms)
+        })
     }
 
     /// REQUEST PATH: may a request that would create a money tail be admitted? Refused, counted,
@@ -296,16 +306,39 @@ impl MoneyLatch {
         }
     }
 
+    /// A tail was handed to the outbox (request path), READING NO CLOCK: its unsaved age runs from
+    /// the last committed batch (the later of the two stamps a stall is measured from). Writes
+    /// only when no stamp stands (the first tail since the flusher took the outbox): one load
+    /// otherwise.
+    pub fn unsaved_since_last_commit(&self) {
+        if self.outbox_since.load(Ordering::Acquire) == 0 {
+            let _ = self.outbox_since.compare_exchange(
+                0,
+                self.last_commit.load(Ordering::Acquire),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        }
+    }
+
     /// THE FLUSHER, right before it takes the outbox: the outbox stamp moves to the writer (tails
     /// handed after this re-stamp the outbox). `now` stamps the writer when the outbox had none.
     pub fn writer_holds(&self, now: Instant) {
-        let moved = self.outbox_since.swap(0, Ordering::AcqRel);
+        // The writer's stamp is set FIRST, the outbox's cleared after (15:33 point 3): a gate
+        // between the two sees a stamp, never none. Only the stamp moved is cleared; one a tail
+        // set since stays.
+        let moved = self.outbox_since.load(Ordering::Acquire);
         let stamp = if moved == 0 { self.stamp(now) } else { moved };
         let _ = self
             .writer_since
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
                 Some(min_stamp(held, stamp))
             });
+        if moved != 0 {
+            let _ =
+                self.outbox_since
+                    .compare_exchange(moved, 0, Ordering::AcqRel, Ordering::Acquire);
+        }
     }
 
     /// THE WRITER: it holds no tail and no rider uncommitted.
@@ -362,6 +395,11 @@ impl MoneyLatch {
     /// and the last commit for longer than the limit, stalls the latch (BUSBAR-2060, once per
     /// stall). Answers whether stalled.
     pub fn observe(&self, now: Instant) -> bool {
+        // Stalled: a load, no write (15:33 point 2); only the edge below swaps, and only a
+        // committed batch clears it.
+        if self.stalled.load(Ordering::Acquire) {
+            return true;
+        }
         let since = min_stamp(
             self.outbox_since.load(Ordering::Acquire),
             self.writer_since.load(Ordering::Acquire),
