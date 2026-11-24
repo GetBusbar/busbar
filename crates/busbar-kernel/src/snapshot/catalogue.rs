@@ -458,13 +458,6 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Store slot-queue entries by state (free, in_flight, in_doubt, resolved_uncollected, reconcile); the states add up to the pending operations",
     ),
     row(
-        JOURNAL_QUARANTINED_TOTAL,
-        Counter,
-        &[],
-        None,
-        "Journal segments whose damaged remainder boot recovery moved into a quarantine file",
-    ),
-    row(
         RECOVERY_ADOPTION_HELD_TOTAL,
         Counter,
         &[],
