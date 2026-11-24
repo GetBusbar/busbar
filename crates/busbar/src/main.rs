@@ -358,7 +358,7 @@ fn register_diagnostics() {
 /// ([`config::sections::data_workers`]): the non-Unix control runtime's size, built before the
 /// configuration is read. The data-plane worker count is chosen at boot from the configuration
 /// ([`config::sections::data_workers_for`]).
-#[cfg(not(unix))]
+#[cfg(any(not(unix), test))]
 static WORKERS: std::sync::LazyLock<usize> =
     std::sync::LazyLock::new(config::sections::data_workers);
 
