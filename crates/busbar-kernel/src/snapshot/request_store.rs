@@ -40,7 +40,8 @@ const CAPACITY: usize = 8192;
 const MIB: usize = 1024 * 1024;
 const TARGET_CHARGE: usize = 64;
 
-// Static dispatch avoids touching thread banks or a registration mutex when recording.
+// Each phase bank slot's store target, published once. A request records into its own thread's
+// bank; the bank flush (scrape and maintenance) folds the samples into these targets.
 static BANK_TARGETS: [OnceLock<Histogram>; CAPACITY] = [const { OnceLock::new() }; CAPACITY];
 static STORE: OnceLock<Arc<RequestStore>> = OnceLock::new();
 static UNAVAILABLE: HealthCounter = HealthCounter::new(0);
@@ -441,6 +442,10 @@ impl RequestStore {
         &self,
         consume: impl FnOnce(&[Captured], [u64; 6], usize, u64, u64) -> R,
     ) -> Option<R> {
+        if self.core.production {
+            // Requests record phases into their own thread's bank; the reader folds them here.
+            crate::off_path::telemetry::fold_phase_slots();
+        }
         let mut workspace = match self.core.workspace.try_lock() {
             Ok(guard) => guard,
             Err(TryLockError::Poisoned(error)) => error.into_inner(),
@@ -673,8 +678,11 @@ pub(crate) fn with_workspace_held<R>(operation: impl FnOnce() -> R) -> R {
 #[path = "../tests/request_store_tests.rs"]
 pub(super) mod tests;
 
-pub(crate) fn bank_target(slot: usize) -> Option<&'static Histogram> {
-    BANK_TARGETS.get(slot)?.get()
+/// Whether bank slot `slot` is a request phase slot (its store target is published).
+pub(crate) fn is_phase_slot(slot: usize) -> bool {
+    BANK_TARGETS
+        .get(slot)
+        .is_some_and(|target| target.get().is_some())
 }
 
 pub(crate) fn refused(reason: usize) {

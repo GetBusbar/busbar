@@ -16,7 +16,8 @@ use crate::telemetry::{
     bank_key, counter_slot, declared_wire_formats, histogram_slot, phase_duration_slot, registry,
     stated_pairs, AppSlots, CounterSlot, HistogramSlot, LaneFamily, LocalBank, MountedFamily,
     RequestFamily, SlotDesc, SlotTable, COUNTER_CHUNK, DISPOSITIONS, HIST_CHUNK, HIST_PARKED,
-    KEY_SEP, MEMBER_SET_LABEL_UNRESOLVED, OUTCOMES, REASONS, RESPONSE_READY,
+    KEY_SEP, MEMBER_SET_LABEL_UNRESOLVED, OUTCOMES, REASONS, REQUEST_PHASE_DURATION,
+    RESPONSE_READY,
 };
 
 /// The process's translation slot table: one slot per ordered pair of the fallback plane's declared
@@ -420,6 +421,49 @@ pub(crate) fn flush_to_recorder() {
                 std::mem::take(&mut *buf)
             };
             let handle = desc.handle.get_or_init(|| mint_histogram(desc));
+            for s in samples {
+                handle.record(s);
+            }
+        }
+    }
+}
+
+/// Fold every thread's buffered request phase samples into the request store. A phase slot's
+/// handle is its store target, set when the slot is interned, so this needs no installed recorder
+/// and mints nothing. The store's reader calls it before each capture: a request records its phase
+/// into its own thread's bank and never takes the store's lock; the reader does.
+pub(crate) fn fold_phase_slots() {
+    #[cfg(any(test, feature = "test-support"))]
+    let _serial = crate::telemetry::drain_serial::lock();
+    let reg = registry();
+    let _guard = reg.flush_lock.lock().unwrap_or_else(|p| p.into_inner());
+    let threads: Vec<_> = reg
+        .threads
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .values()
+        .cloned()
+        .collect();
+    let hist_descs = reg.hists.descs.read().unwrap_or_else(|p| p.into_inner());
+    for (i, desc) in hist_descs.iter().enumerate() {
+        if desc.name != REQUEST_PHASE_DURATION {
+            continue;
+        }
+        let Some(handle) = desc.handle.get() else {
+            continue;
+        };
+        let (chunk_i, off) = (i / HIST_CHUNK, i % HIST_CHUNK);
+        for bank in &threads {
+            let Some(chunk) = bank.hists[chunk_i].get() else {
+                continue;
+            };
+            let samples = {
+                let mut buf = chunk[off].lock().unwrap_or_else(|p| p.into_inner());
+                if buf.is_empty() {
+                    continue;
+                }
+                std::mem::take(&mut *buf)
+            };
             for s in samples {
                 handle.record(s);
             }
