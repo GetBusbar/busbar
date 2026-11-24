@@ -720,6 +720,70 @@ fn a_redirect_login_whose_settings_declare_no_origin_refuses_the_bind() {
         .unwrap_or_else(|refusal| panic!("a credential login refused: {refusal}"));
 }
 
+/// FINISH-g4-plugin-login R4: a GitHub provider that leaves `authorize_base` unset (the plugin
+/// defaults it to `https://github.com`) declares only its `api_base` origin. That origin is not
+/// where the browser signs in, so every begin would be refused (502). Core never accepts an origin
+/// the plugin names at run time: the bind requires the authorization endpoint's own origin and
+/// refuses the generation, naming `authorize_base`.
+#[test]
+fn a_github_redirect_login_without_authorize_base_refuses_the_bind_naming_it() {
+    let built = login(&native_hosted_login_with(serde_json::json!({
+        "client_id": "busbar",
+        "client_secret": { "env": "GITHUB_SECRET" },
+        "api_base": "https://api.github.com",
+    })))
+    .expect("builds");
+    let app = app_with(built, Some("https://busbar.example"));
+    let Err(refusal) = bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN)) else {
+        panic!("a GitHub redirect login with only api_base bound");
+    };
+    assert!(
+        refusal.starts_with("identity-providers.corp-sso.browser_login: ")
+            && refusal.contains("hosted login for provider corp-sso needs authorize_base"),
+        "the refusal names the provider and the missing authorize_base: {refusal}"
+    );
+    assert!(login_method(&app, "corp-sso").is_none());
+}
+
+/// R4: with `authorize_base` set explicitly, the same GitHub provider binds.
+#[test]
+fn a_github_redirect_login_with_authorize_base_binds() {
+    let built = login(&native_hosted_login_with(serde_json::json!({
+        "client_id": "busbar",
+        "api_base": "https://api.github.com",
+        "authorize_base": "https://github.com",
+    })))
+    .expect("builds");
+    let app = app_with(built, Some("https://busbar.example"));
+    bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN))
+        .unwrap_or_else(|refusal| panic!("GitHub with authorize_base refused: {refusal}"));
+    assert!(login_method(&app, "corp-sso").is_some());
+}
+
+/// R4, no regression: OIDC and OAuth providers that declare their authorization endpoint (an
+/// `authorization_endpoint`, or an `issuer` it is discovered from) still bind.
+#[test]
+fn oidc_and_oauth_redirect_logins_that_declare_their_authorization_endpoint_bind() {
+    for settings in [
+        serde_json::json!({
+            "client_id": "busbar",
+            "issuer": "https://login.example/tenant/v2.0",
+            "authorization_endpoint": "https://login.example/tenant/oauth2/authorize",
+        }),
+        serde_json::json!({ "client_id": "busbar", "issuer": "https://idp.example" }),
+        serde_json::json!({
+            "client_id": "busbar",
+            "authorization_endpoint": "https://idp.example/authorize",
+            "token_endpoint": "https://idp.example/token",
+        }),
+    ] {
+        let built = login(&native_hosted_login_with(settings.clone())).expect("builds");
+        let app = app_with(built, Some("https://busbar.example"));
+        bind(&app, &opened(FB_LOGIN_REDIRECT, M_LOGIN))
+            .unwrap_or_else(|refusal| panic!("{settings} refused: {refusal}"));
+    }
+}
+
 /// Design-review condition (7): hosted login keys its login cookie, the sealed plugin STATE and the
 /// attempt limiter from `auth.signing_key`. Without it each node would key them with its own random
 /// key (a callback landing on another node fails) and no self-serve key could be issued, so a
