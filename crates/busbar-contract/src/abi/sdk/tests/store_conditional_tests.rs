@@ -124,6 +124,54 @@ fn all_truncations_trailing_bytes_and_unknown_versions_refuse() {
 }
 
 #[test]
+fn decode_checks_record_byte_bounds_before_owning_values() {
+    use crate::alloc_counter::{AllocationLifetimeObservations, AllocationLifetimeProbe};
+
+    // Build wire bytes directly so the public encoder's validation cannot reject the fixture.
+    let wire = |expected: &[u8], value: &[u8]| {
+        let mut writer = Writer(SecretBytes::default());
+        writer.push(&VERSION.to_le_bytes()).unwrap();
+        writer.push(&OpId::from_parts(4, 7).0).unwrap();
+        writer.count(1).unwrap();
+        writer.bytes(b"opaque").unwrap();
+        writer.bytes(b"key").unwrap();
+        writer.push(&[1]).unwrap();
+        writer.bytes(expected).unwrap();
+        writer.count(1).unwrap();
+        writer.push(&[0]).unwrap();
+        writer.bytes(b"opaque").unwrap();
+        writer.bytes(b"key").unwrap();
+        writer.bytes(value).unwrap();
+        writer.0.into_secure()
+    };
+
+    let at_bound = vec![0x7a; MAX_RECORD_BYTES];
+    assert!(Request::decode(&wire(&at_bound, &at_bound)).is_ok());
+    for len in [MAX_RECORD_BYTES + 1, 2 * 1024 * 1024 + 1] {
+        let oversized = vec![0x7b; len];
+        for (expected, value, error) in [
+            (
+                oversized.as_slice(),
+                at_bound.as_slice(),
+                "record transaction predicate exceeds record byte bound",
+            ),
+            (
+                at_bound.as_slice(),
+                oversized.as_slice(),
+                "record transaction put requires nonempty bounded bytes",
+            ),
+        ] {
+            let encoded = wire(expected, value);
+            let probe = AllocationLifetimeProbe::start_exact_size(len);
+            let decoded = Request::decode(&encoded);
+            let observations = probe.finish();
+            assert_eq!(decoded, Err(error));
+            assert_eq!(observations, AllocationLifetimeObservations::default());
+        }
+    }
+}
+
+#[test]
 fn malformed_recognized_intent_never_falls_back() {
     let encoded = candidate().encode().unwrap();
     let ext = extensions::encode(&[(INTENT, &encoded)]);
