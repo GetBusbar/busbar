@@ -1821,6 +1821,36 @@ pub struct Messages<'a> {
     pub kind: MessageKind,
 }
 
+/// The two events Anthropic's streaming guide documents outside the pinned `MessageStreamEvent`
+/// union, each under its own SSE event name: `ping` (exactly `{"type":"ping"}`) and `error` (the
+/// document's own `ErrorResponse`). Real Anthropic streams carry them and the plane writes them on a
+/// translated Anthropic stream (busbar-plane-models docs/protocols.md:398-405, "Spec fidelity").
+/// `Some(verdict)` for such a frame of an Anthropic caller's stream; `None` for every other frame,
+/// which still holds to the union.
+fn streaming_guide_event(
+    shapes: &Shapes,
+    cell: &Cell,
+    name: Option<&str>,
+    event: &Value,
+) -> Option<Result<(), String>> {
+    if cell.caller != "anthropic" {
+        return None;
+    }
+    match name {
+        Some("ping") => {
+            let exact =
+                json::to_vec(event).ok().as_deref() == Some(br#"{"type":"ping"}"#.as_slice());
+            exact.then_some(Ok(()))
+        }
+        Some("error") => Some(
+            shapes
+                .check(&cell.caller, &cell.op, MessageKind::Error, event)
+                .map(|_| ()),
+        ),
+        _ => None,
+    }
+}
+
 /// CHECK 3. The scripted upstream answer is the upstream's documented answer (a bad case if
 /// not); the status, content type and every message the caller read are the caller's.
 pub fn answer_valid(
@@ -4045,7 +4075,23 @@ impl<'t> Matrix<'t> {
                             continue;
                         }
                         match frame.json() {
-                            Some(event) => events.push(event),
+                            Some(event) => match streaming_guide_event(
+                                shapes,
+                                cell,
+                                frame.name.as_deref(),
+                                &event,
+                            ) {
+                                Some(Ok(())) => {}
+                                Some(Err(why)) => faults.push(Fault::product(
+                                    3,
+                                    format!(
+                                        "event {at} the caller read is not {}'s documented \
+                                         streaming-guide event: {why}",
+                                        cell.caller
+                                    ),
+                                )),
+                                None => events.push(event),
+                            },
                             None => faults.push(Fault::product(
                                 3,
                                 format!("event {at} the caller read is not JSON"),
