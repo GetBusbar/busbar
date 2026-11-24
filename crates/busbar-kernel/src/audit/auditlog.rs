@@ -1604,7 +1604,13 @@ fn request_confirmation() -> Option<Arc<AtomicBool>> {
 pub async fn confirmed_request<F: std::future::Future>(
     future: F,
 ) -> Result<(F::Output, RecordStoreResult<()>), AuditUnavailable> {
-    let place = AuditPlace::reserve()?;
+    // Nested in a request that already holds its place (a router behind the admin unit), this
+    // one takes places as its rows are written, and holds what finds none.
+    let place = if current_request().is_some() {
+        None
+    } else {
+        Some(AuditPlace::reserve()?)
+    };
     let request = Arc::new(AuditRequest {
         confirmations: Mutex::default(),
         context: Mutex::default(),
@@ -1612,7 +1618,7 @@ pub async fn confirmed_request<F: std::future::Future>(
         recorded: AtomicBool::new(false),
         request_id: crate::admin::gate::request_id_in_scope(),
         correlation: crate::admin::gate::correlation_in_scope(),
-        places: Mutex::new(vec![place]),
+        places: Mutex::new(place.into_iter().collect()),
         held: Mutex::default(),
     });
     let result = scope_request(Some(request.clone()), future).await;
