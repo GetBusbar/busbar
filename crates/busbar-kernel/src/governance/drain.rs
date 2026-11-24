@@ -601,3 +601,7 @@ impl ShutdownRequest {
         self.intent.subscribe()
     }
 }
+
+#[cfg(test)]
+#[path = "tests/switch_flip_tests.rs"]
+mod switch_flip_tests;
