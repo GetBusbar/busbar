@@ -1345,6 +1345,20 @@ fn held_session(
     effects: &Metered,
     cut_at: Option<usize>,
 ) -> (Result<Ran, SessionError>, Vec<SentExchange>) {
+    let (ran, sent, _) = held_session_opening(effects, cut_at, &[2]);
+    (ran, sent)
+}
+
+/// Every piece a plane was handed, in order.
+type Handed = Vec<(u32, u32, u32, Vec<u8>)>;
+
+/// [`held_session`], the channel's endpoint opening one further exchange per id in `opens` (each then answered by
+/// its head and end pieces, in order): also every piece its plane was handed.
+fn held_session_opening(
+    effects: &Metered,
+    cut_at: Option<usize>,
+    opens: &[u32],
+) -> (Result<Ran, SessionError>, Vec<SentExchange>, Handed) {
     let rig = rig(
         FakeChannels {
             preload: Mutex::new(vec![
@@ -1355,24 +1369,28 @@ fn held_session(
         },
         &["member"],
     );
-    let mut plane = plane(
-        vec![It::Forward],
-        vec![
-            vec![It::Channel],
-            vec![],
-            vec![],
-            vec![
-                It::UpNew(2),
+    let endpoint: Vec<It> = opens
+        .iter()
+        .flat_map(|&id| {
+            [
+                It::UpNew(id),
                 It::UpMethod("POST"),
                 It::UpPath("/messages"),
                 It::UpBody(b"request"),
                 It::UpEnd,
-            ],
-            vec![],
-            vec![],
-            vec![It::Respond(200), It::Body(b"answered"), It::End, It::Finish],
-        ],
-    );
+            ]
+        })
+        .collect();
+    let mut pieces = vec![vec![It::Channel], vec![], vec![], endpoint];
+    // Each further exchange's head and end.
+    pieces.extend(opens.iter().flat_map(|_| [vec![], vec![]]));
+    pieces.push(vec![
+        It::Respond(200),
+        It::Body(b"answered"),
+        It::End,
+        It::Finish,
+    ]);
+    let mut plane = plane(vec![It::Forward], pieces);
     plane.upstream = vec![
         It::UpMethod("POST"),
         It::UpPath("/sse"),
@@ -1403,7 +1421,8 @@ fn held_session(
         carrier: Some(&session),
     };
     let ran = finish(run_session(&plane, &req(), b"{}", drive));
-    (ran, far.sent)
+    let handed = std::mem::take(&mut *plane.log.lock().unwrap());
+    (ran, far.sent, handed)
 }
 
 /// SECURITY-MONEY: an exchange a held session sends is no free upstream call. It goes out through the walk's own
@@ -1441,6 +1460,69 @@ fn a_held_session_whose_unit_was_cut_sends_no_further_exchange() {
         "nothing is sent once the unit is cut: {sent:?}"
     );
     assert_eq!(effects.dials.load(Ordering::SeqCst), 1, "exchange 0 alone");
+    assert!(
+        matches!(
+            ran,
+            Err(SessionError::CoreRefused(
+                busbar_plugin_abi::fail::refused::R_BUDGET
+            ))
+        ),
+        "the session ends on its cut: {:?}",
+        ran.map(|r| statuses(&r.client))
+    );
+}
+
+/// SECURITY-MONEY (R4): a cut the session's own effects report is the unit's cut, even under the walk's metering.
+/// `run_session` wraps the session's effects in `port_serve::Metered`; a cut raised on those inner effects still
+/// stops the held session. Through carry: the channel's endpoint opens exchanges 2 and 3, the unit is cut as
+/// exchange 2's reply ends, exchange 3 is never sent, and the session ends `R_BUDGET`.
+#[test]
+fn a_cut_on_the_inner_effects_stops_the_next_exchange_carry_would_send() {
+    let effects = Metered::default();
+    // Pieces: 1 exchange 0's head, 2 CH_ATTACH, 3 exchange 0's end, 4 the endpoint (opens 2 and 3), 5 and 6
+    // exchange 2's head and end: the unit is cut as exchange 2's end is handed over.
+    let (ran, sent, handed) = held_session_opening(&effects, Some(6), &[2, 3]);
+    let sent: Vec<u32> = sent.iter().map(|(id, ..)| *id).collect();
+    assert_eq!(sent, [2], "exchange 3 is not sent once the unit is cut");
+    assert_eq!(
+        effects.dials.load(Ordering::SeqCst),
+        2,
+        "exchange 0 and exchange 2 only"
+    );
+    assert_eq!(
+        handed.len(),
+        6,
+        "nothing more is handed to the plane after the cut: {handed:?}"
+    );
+    assert!(
+        matches!(
+            ran,
+            Err(SessionError::CoreRefused(
+                busbar_plugin_abi::fail::refused::R_BUDGET
+            ))
+        ),
+        "the session ends on its cut: {:?}",
+        ran.map(|r| statuses(&r.client))
+    );
+}
+
+/// SECURITY-MONEY (R4): as above, through the pump: the channel's endpoint opens exchange 2 alone, the unit is cut
+/// as its reply ends, and the held channel's next message is never delivered to the plane (the pump ends the
+/// session `R_BUDGET` before its next wait), so nothing that delivery would open can go out.
+#[test]
+fn a_cut_on_the_inner_effects_stops_the_next_delivery_the_pump_would_make() {
+    let effects = Metered::default();
+    let (ran, sent, handed) = held_session_opening(&effects, Some(6), &[2]);
+    let sent: Vec<u32> = sent.iter().map(|(id, ..)| *id).collect();
+    assert_eq!(sent, [2], "exchange 2 went out before the cut");
+    assert_eq!(effects.dials.load(Ordering::SeqCst), 2);
+    assert!(
+        !handed.iter().any(|(from, exchange, flags, bytes)| {
+            (*from, *exchange, *flags) == (FROM_UPSTREAM, 1, P_TEXT | P_FIN) && bytes == b"answer"
+        }),
+        "the held channel's next message never reaches the plane once the unit is cut: {handed:?}"
+    );
+    assert_eq!(handed.len(), 6, "nothing after the cut: {handed:?}");
     assert!(
         matches!(
             ran,
