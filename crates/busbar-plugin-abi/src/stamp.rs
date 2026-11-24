@@ -234,8 +234,7 @@ pub const fn pick_name<'a>(
 /// a plugin built from v1.6.0-rc.1 states 1.6.0-rc.1, and its pack's manifest (read from the stamp) says the same.
 #[doc(hidden)]
 pub const fn pick_version<'a>(package: &'a str, stamp: Option<&'a str>) -> &'a str {
-    let _ = stamp;
-    package
+    crate::versions::release(package, stamp)
 }
 
 /// The header's `former_names` (round 11): comma-separated stamp names, each `valid_name`; none = empty.
