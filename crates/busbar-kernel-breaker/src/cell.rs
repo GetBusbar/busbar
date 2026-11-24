@@ -198,6 +198,10 @@ pub struct BreakerCell {
     /// its handshake as not the destination configured. Set and cleared only on transitions, under
     /// `transition_lock`; never read on an admission or an answer.
     held_untrusted: AtomicBool,
+    /// The hold's OWN count: how many not-trusted holds in a row the current hold is (its cooldown
+    /// escalates on this). Never the fault `streak`: the trip rule never reads it, so a hold is never
+    /// charged as a fault. Zeroed wherever the hold's name is cleared, under `transition_lock`.
+    holds: AtomicU32,
     last_suppression: AtomicU64,
     probe_in_flight: AtomicBool,
     /// Monotonic single-flight probe generation, bumped each time a probe is WON (an Open→HalfOpen
@@ -230,6 +234,7 @@ impl BreakerCell {
             suppressed_since: AtomicU64::new(0),
             reported_hard_down: AtomicBool::new(false),
             held_untrusted: AtomicBool::new(false),
+            holds: AtomicU32::new(0),
             last_suppression: AtomicU64::new(0),
             probe_in_flight: AtomicBool::new(false),
             probe_epoch: AtomicU64::new(0),
@@ -395,6 +400,7 @@ impl BreakerCell {
         self.published_closed_deadline
             .store(u64::MAX, Ordering::Release);
         self.held_untrusted.store(false, Ordering::Release);
+        self.holds.store(0, Ordering::Relaxed);
         self.reported_hard_down.store(reported, Ordering::Release);
         self.cooldown_until
             .store(snap.cooldown_until, Ordering::Release);
@@ -644,8 +650,25 @@ impl BreakerCell {
         retry_after: Option<u64>,
         max_honored_retry_after_secs: u64,
     ) -> u64 {
-        let streak = self.streak.load(Ordering::Relaxed);
+        self.cooldown_for(
+            self.streak.load(Ordering::Relaxed),
+            now_time,
+            cfg,
+            retry_after,
+            max_honored_retry_after_secs,
+        )
+    }
 
+    /// The escalating cooldown for `streak` suppressions in a row: the fault streak on a fault, the
+    /// hold's own count on a not-trusted hold.
+    fn cooldown_for(
+        &self,
+        streak: u32,
+        now_time: u64,
+        cfg: &BreakerCfg,
+        retry_after: Option<u64>,
+        max_honored_retry_after_secs: u64,
+    ) -> u64 {
         let mut duration = if streak == 0 {
             cfg.base_cooldown_secs
         } else {
@@ -703,6 +726,7 @@ impl BreakerCell {
         // so the active diagnostic no longer reports the stated hard-down.
         self.reported_hard_down.store(false, Ordering::Release);
         self.held_untrusted.store(false, Ordering::Release);
+        self.holds.store(0, Ordering::Relaxed);
         self.suppress_locked(now_time);
         self.cooldown_until
             .fetch_max(now_time.saturating_add(duration), Ordering::Release);
@@ -733,6 +757,7 @@ impl BreakerCell {
             .store(u64::MAX, Ordering::Release);
         self.reported_hard_down.store(false, Ordering::Release);
         self.held_untrusted.store(false, Ordering::Release);
+        self.holds.store(0, Ordering::Relaxed);
         self.streak.store(0, Ordering::Release);
 
         lock_recover(&self.outcome_window).clear();
@@ -958,6 +983,7 @@ impl BreakerCell {
             self.reported_hard_down.store(true, Ordering::Release);
         }
         self.held_untrusted.store(false, Ordering::Release);
+        self.holds.store(0, Ordering::Relaxed);
         let was_closed = self.breaker_state.load(Ordering::Acquire) == ST_CLOSED;
         self.suppress_locked(now_time);
         self.cooldown_until.fetch_max(
@@ -971,7 +997,8 @@ impl BreakerCell {
 
     /// THE NOT-TRUSTED HOLD (PM decision on OWNER RULING 6): the far end was refused at its handshake
     /// as not the destination configured, at `now_time`. The cell opens for the breaker's own escalating
-    /// cooldown (`cfg`'s base and cap, the streak's doubling and jitter; no requested wait), and its
+    /// cooldown (`cfg`'s base and cap, doubling on the hold's OWN count of holds in a row, never the fault
+    /// streak the trip reads, and jitter; no requested wait), and its
     /// suppression is named a hold. It is NO FAULT: no error is counted, nothing enters the outcome
     /// window. It closes itself: once the cooldown ends, one request wins the single-flight probe and
     /// re-dials; a re-dial that serves recovers the cell as any probe does ([`Self::record_success`],
@@ -985,13 +1012,10 @@ impl BreakerCell {
     ) -> bool {
         let _tx = lock_recover(&self.transition_lock);
         let fresh = !self.held_untrusted.load(Ordering::Acquire);
-        let duration = self.compute_cooldown_with_retry_after(
-            now_time,
-            cfg,
-            None,
-            max_honored_retry_after_secs,
-        );
-        self.increment_streak_locked();
+        // The hold escalates on its OWN count, never the fault streak the trip reads (designer 2A L1).
+        let holds = self.holds.load(Ordering::Relaxed);
+        let duration = self.cooldown_for(holds, now_time, cfg, None, max_honored_retry_after_secs);
+        self.holds.store(holds.saturating_add(1), Ordering::Relaxed);
         self.reported_hard_down.store(false, Ordering::Release);
         self.suppress_locked(now_time);
         self.cooldown_until
