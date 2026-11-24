@@ -1603,7 +1603,7 @@ const fn fips_backend_selected() -> bool {
 
 /// The linked crypto backend's name (`busbar_crypto::BACKEND`), the one a release attests its
 /// gates for. Under the `FipsBackend` test seam it is the FIPS backend's name, `fips`.
-fn linked_backend() -> &'static str {
+fn selected_backend() -> &'static str {
     if fips_backend_selected() {
         "fips"
     } else {
