@@ -334,6 +334,12 @@ impl Node {
                 if !piece.fields && !piece.bytes.is_empty() {
                     served.body.push(piece.bytes);
                     served.pieces += 1;
+                    // The caller asked for a stream: each piece goes straight out to its sink, so the
+                    // first one releases the response (the plane's `response_released`), as on the
+                    // serve path; a buffered answer releases nothing before its end.
+                    if self.wants_stream && served.pieces == 1 {
+                        far.taken(&token);
+                    }
                 }
                 if piece.last {
                     return Routed::Delivered(served);
@@ -379,6 +385,10 @@ impl Node {
             assert!(far.send(&token, request(&name, &member_set, 1)).await);
             let first = far.next(&token).await.expect("the answer's first piece");
             assert!(!first.fail_over && !first.last, "{first:?}");
+            // A streamed first piece is handed to the caller's sink at once: the response is released.
+            if self.wants_stream && !first.bytes.is_empty() {
+                far.taken(&token);
+            }
             let waker = std::task::Waker::noop();
             let mut cx = std::task::Context::from_waker(waker);
             let mut next = Box::pin(far.next(&token));

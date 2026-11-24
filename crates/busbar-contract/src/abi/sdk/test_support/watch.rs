@@ -258,8 +258,11 @@ unsafe impl GlobalAlloc for Watch {
             // SAFETY: forwarded caller contract.
             return unsafe { System.realloc(ptr, layout, new_size) };
         }
-        // SAFETY: the realloc contract guarantees this layout is valid.
-        let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+        // The realloc contract guarantees this layout is valid, so the checked constructor
+        // never refuses it; a refusal would be an allocation failure.
+        let Ok(new_layout) = Layout::from_size_align(new_size, layout.align()) else {
+            return std::ptr::null_mut();
+        };
         // SAFETY: caller guarantees nonzero size.
         let new = unsafe { System.alloc(new_layout) };
         if !new.is_null() {

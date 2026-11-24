@@ -113,8 +113,13 @@ fn race3_a_refusal_carries_the_cooldown_that_refused_it() {
         },
         // The acquire of 'finished' precedes this read, and the next reset
         // cannot happen until the reader reaches the end barrier.
+        // Before the hard-down lands, the reset cell's expired Open admits one half-open
+        // probe and refuses the reader's further reads with `ProbeInFlight`: that refusal
+        // is the probe gate's, not the hard-down's. Once it lands, every refusal carries
+        // the thirty minutes.
         move |s, finished| match s.try_admit_breaker("p", 0, now) {
             Ok(_) => finished,
+            Err(Unavailable::ProbeInFlight) if !finished => false,
             Err(u) => u.recovery_hint_ms(now) != Some(1_800_000),
         },
         false,

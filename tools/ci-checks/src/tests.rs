@@ -49,7 +49,8 @@ fn the_facade_and_backend_build_no_third_party_rng() {
     assert!(findings.is_empty(), "{}", findings.join("\n"));
 }
 
-/// A random source beneath the seam is named with its path, once (a `(*)` repeat is not listed again).
+/// A random source beneath the seam is named with each path that reaches it: a `(*)` repeat elides
+/// only its children, so its own edge is named (23bd28398a), and an identical finding only once.
 #[test]
 fn a_third_party_rng_beneath_the_seam_is_named_with_its_path() {
     const SEAM: &str = "0busbar-crypto v1.6.0 (/r/crates/busbar-crypto)\n\
@@ -66,6 +67,8 @@ fn a_third_party_rng_beneath_the_seam_is_named_with_its_path() {
              backend's DRBG: busbar-crypto -> dimpl -> rand -> rand_chacha",
             "rand_core v0.9.5 is built beneath busbar-crypto*, a random source outside the \
              backend's DRBG: busbar-crypto -> dimpl -> rand -> rand_chacha -> rand_core",
+            "rand_core v0.9.5 is built beneath busbar-crypto*, a random source outside the \
+             backend's DRBG: busbar-crypto -> dimpl -> rand -> rand_core",
         ]
     );
     let clean = SEAM
