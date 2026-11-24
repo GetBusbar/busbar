@@ -3,8 +3,8 @@
 
 //! The admission gate ([`super::AppHandle`]): for an admission, a publication sequence, not a
 //! lock. An admission reads the sequence before and after its decision and the gate writes nothing
-//! shared for it (the decision itself may: the role-binding key table takes its read lock per
-//! call, `state::bound_keys`, counted by the gate test of a role-binding key);
+//! shared for it (nor does a hit in the role-binding key table the decision reads,
+//! `state::bound_keys`: 0 locks, counted by the gate test of a role-binding key);
 //! a publication moves it to odd for its section and to the next even value when the section ends.
 //!
 //! So the gate takes no lock another core holds (no reader count): an admission reads the sequence,
