@@ -76,6 +76,9 @@ fn plane_describe_tags() -> Vec<(&'static str, u16)> {
         ("D_GROUP_PATH", p::D_GROUP_PATH),
         ("D_ENDING", p::D_ENDING),
         ("D_ROUTE_AUTH_PATH", p::D_ROUTE_AUTH_PATH),
+        // A call record (the PUSH_TARGET intent and its answer), numbered in this range by the interface move's
+        // tag table (designs/INTERFACE-MOVE.md row 9): listed so the range stays unique.
+        ("PUSH_TARGET", p::PUSH_TARGET),
     ]
 }
 

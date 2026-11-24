@@ -1162,6 +1162,8 @@ struct Seen {
     /// An ATTEMPT whose verdict continues the walk (ATT_RETRY or ATT_HARD, any class): the failure a raised
     /// need may ride.
     continues_walk: bool,
+    /// DATA-PUSH-HELD-TARGET: a held PUSH was stated (at most one per answer).
+    held_push: bool,
 }
 
 /// A misplaced record: FAULT BadRecords naming the tag.
@@ -1535,7 +1537,12 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
             call == Call::Piece(p::FROM_UPSTREAM) || call == Call::End
         }
         t::STORE | t::DELETE => flow || call == Call::End,
+        // A held PUSH (its tail opens with PUSH_REF): a request, piece or end answer's, once; never a tick's.
+        t::PUSH if held_push(rec) => {
+            (flow || call == Call::End) && !core::mem::replace(&mut s.held_push, true)
+        }
         t::PUSH => flow || call == Call::End || call == Call::Tick,
+        t::PUSH_TARGET => flow,
         t::EMIT => session || call == Call::Tick,
         t::OBSERVE => flow || call == Call::End,
         t::SIGHT => flow || call == Call::End,
@@ -1630,6 +1637,9 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => s.intent = true,
         t::WORK | t::CHANNEL | t::RENDEZVOUS | t::OBS_SCOPE | t::OBSERVE => s.intent = true,
         t::I_ISSUE_FOR_RESOURCE | t::MEMBER_SET_HEALTH | t::CREDENTIAL => s.intent = true,
+        // DATA-PUSH-HELD-TARGET: both are answered by core (P_PUSH) before anything else.
+        t::PUSH_TARGET => s.intent = true,
+        t::PUSH if held_push(rec) => s.intent = true,
         t::ATTEMPT => {
             let a: p::AttemptRec = rec.pod_tail::<p::AttemptRec>().map_err(fault)?.0;
             let decline = a.verdict == p::ATT_DECLINE;
@@ -1864,6 +1874,41 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             PlaneOut::Delete {
                 flags: d.value,
                 key,
+            }
+        }
+        t::PUSH if held_push(rec) => {
+            // DATA-PUSH-HELD-TARGET: the held push names a target's reference and task (PUSH_REF) and a body,
+            // and nothing else: no address, method or header is expressible.
+            let (push, tail) = rec.pod_tail::<p::PushRec>()?;
+            let recs = Records::new(tail);
+            order(recs, &[(t::PUSH_REF, 1, 1), (t::BODY, 1, 1)])?;
+            PlaneOut::PushHeld {
+                ttl_s: push.ttl_s,
+                recs,
+            }
+        }
+        t::PUSH_TARGET => {
+            let (target, tail) = rec.pod_tail::<p::PushTargetRec>()?;
+            let recs = Records::new(tail);
+            match target.flags {
+                0 => order(
+                    recs,
+                    &[
+                        (g::H_METHOD, 1, 1),
+                        (t::PUSH_URL, 1, 1),
+                        (t::PUSH_TRUST, 0, 1),
+                        (t::PUSH_REF, 1, 1),
+                        (g::PAIR, 0, usize::MAX),
+                    ],
+                )?,
+                p::PT_DELETE => order(recs, &[(t::PUSH_REF, 1, 1)])?,
+                _ => return Err(RecErr::Size),
+            }
+            PlaneOut::PushTarget {
+                check: target.check,
+                flags: target.flags,
+                ttl_s: target.ttl_s,
+                recs,
             }
         }
         t::PUSH => {
@@ -2122,6 +2167,18 @@ fn output_unread<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<Plan
         .ok_or(RecErr::Unknown(t::OUTPUT_UNREAD))?;
     check(rec.body.is_empty())?;
     Ok(PlaneOut::OutputUnread)
+}
+
+/// DATA-PUSH-HELD-TARGET: whether a PUSH record is the held push (its nested tail opens with PUSH_REF). An
+/// addressed push opens with H_METHOD. A record too short to tell is not held; its own decode refuses it.
+fn held_push(rec: &Rec<'_>) -> bool {
+    rec.tag == t::PUSH
+        && rec
+            .pod_tail::<p::PushRec>()
+            .ok()
+            .and_then(|(_, tail)| Records::new(tail).next())
+            .and_then(Result::ok)
+            .is_some_and(|first| first.tag == t::PUSH_REF)
 }
 
 fn check(ok: bool) -> Result<(), RecErr> {

@@ -275,6 +275,20 @@ pub enum PlaneOut<'o> {
         ttl_s: u64,
         recs: Records<'o>,
     },
+    /// PUSH_TARGET: set (flags 0: H_METHOD, PUSH_URL, PUSH_TRUST?, PUSH_REF, PAIR*) or delete (PT_DELETE:
+    /// PUSH_REF) the held push target of a task, validated by the adapter; core answers in P_PUSH.
+    PushTarget {
+        check: u32,
+        flags: u32,
+        ttl_s: u64,
+        recs: Records<'o>,
+    },
+    /// A held PUSH (its tail opens with PUSH_REF: the target's reference and task, then BODY), validated by the
+    /// adapter; core answers in P_PUSH. Decided once, when the record is read: never an addressed push.
+    PushHeld {
+        ttl_s: u64,
+        recs: Records<'o>,
+    },
     WakeAt(u64),
     Detach {
         ttl_s: u64,
