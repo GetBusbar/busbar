@@ -418,3 +418,113 @@ fn a_plane_stated_row_carries_only_the_planes_fixed_fields() {
         }
     }
 }
+
+/// A request whose money admission is pending and is never admitted (its commit refuses): the books a
+/// route with a pending admission is driven on before the grant.
+fn never_admitted() -> crate::plane_driver::port_admission::Pending {
+    use crate::host_services::{
+        InvocationContext, KernelServices, Nest, NestDone, NestRoute, ServingGeneration,
+    };
+    use crate::plane_driver::port_admission::Pending;
+    use crate::plane_driver::request_admission::{RequestAllocation, RequestRoutes};
+    use crate::refusal::RefusalMap;
+    struct NoChildren;
+    impl NestRoute for NoChildren {
+        fn nest(&self, _: InvocationContext, _: Nest, _: NestDone) {
+            panic!("no child before admission");
+        }
+    }
+    let core = Arc::new(KernelServices::new());
+    let caller = busbar_contract::services::Caller::for_test(
+        Arc::from("seat"),
+        busbar_contract::kinds::codes::KindCode::Plane,
+    );
+    std::mem::forget(core.admit_native_invocation(&caller).unwrap());
+    assert!(core.units().pre_admitted_for(
+        41,
+        &caller,
+        crate::host_units::UnitRecord {
+            principal: Some(Arc::new(busbar_contract::records::VirtualKey {
+                id: "payer".into(),
+                enabled: true,
+                ..Default::default()
+            })),
+            depth: 0,
+            delegate: None,
+        }
+    ));
+    let context = InvocationContext::new(
+        Arc::new(ServingGeneration::new(core, Arc::new(NoChildren))),
+        caller,
+        41,
+    )
+    .unwrap();
+    let allocation = RequestAllocation::new(
+        context,
+        Arc::new(crate::cost::CostBasis::resolve_parts(
+            None,
+            0,
+            &Default::default(),
+        )),
+        100,
+    )
+    .unwrap();
+    Pending::new(
+        allocation,
+        Arc::new(RequestRoutes::new("seat", None, None, None).unwrap()),
+        None,
+        |_| Err(CoreRefusals::new().for_core(0, busbar_plugin_abi::fail::refused::R_POLICY)),
+    )
+}
+
+static CLOCK_PENDING: AtomicU64 = AtomicU64::new(T0);
+
+fn clock_pending() -> u64 {
+    CLOCK_PENDING.load(Ordering::Relaxed)
+}
+
+/// RED (doctor ruling): a plane-stated row is never dropped. On a route whose admission is pending and not yet
+/// admitted (the browser-line refusals come before the grant), the row the plane states is written through the
+/// audit-only path, behind the same limiter: 1,000 identical rows are one row and a count of 999.
+#[test]
+fn a_plane_stated_rejected_row_before_admission_is_written_once_and_counted() {
+    CLOCK_PENDING.store(T0, Ordering::Relaxed);
+    let rows = Rows::default();
+    let limiter = StatedAudits::with_clock(Arc::from(INSTANCE), clock_pending);
+    let pending = never_admitted();
+    let books = Stated {
+        books: &pending,
+        limiter: &limiter,
+        sink: &rows,
+        principal: None,
+    };
+    let origin_refused = Refusing::rejected("call", "agent-a");
+    refuse(&origin_refused, &books, &[], b"");
+    assert_eq!(
+        rows.take(),
+        vec![row("call", "agent-a", OUTCOME_REJECTED, &anonymous())],
+        "the row stated before the grant is written, not dropped"
+    );
+    for _ in 1..1000 {
+        refuse(&origin_refused, &books, &[], b"");
+    }
+    assert!(
+        rows.take().is_empty(),
+        "the repeats are counted, not written"
+    );
+    CLOCK_PENDING.store(T0 + STATED_WINDOW_SECS, Ordering::Relaxed);
+    refuse(&origin_refused, &books, &[], b"");
+    assert_eq!(
+        rows.take(),
+        vec![
+            row(
+                ACTION_STATED_SUPPRESSED,
+                &format!("{INSTANCE} 999"),
+                OUTCOME_REJECTED,
+                LIMITER_PRINCIPAL
+            ),
+            row("call", "agent-a", OUTCOME_REJECTED, &anonymous()),
+        ],
+        "1,000 rows before the grant: one row and a count of 999"
+    );
+}
