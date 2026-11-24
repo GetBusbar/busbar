@@ -9,6 +9,8 @@ use busbar_plugin_abi::fail::refused::{
 use busbar_plugin_abi::plane::{WORK_LIVE, WORK_SETTLED};
 
 use super::*;
+use std::sync::atomic::AtomicU64;
+
 use crate::host_work::{Work, WorkBounds, WORK_SCHEMA};
 use crate::persistence::facade::CoreStore;
 use crate::persistence::scoped::ScopedStore;
@@ -1038,4 +1040,360 @@ async fn empty_store_means_nothing_to_recover() {
         Arc::new(|| 1_000_000),
     );
     assert!(work.recoverable(&who().caller()).await.unwrap().is_empty());
+}
+
+// --- RUN-ONCE (IX-C): a run's work rides the tick; the create waits before its paid dispatch ---
+
+fn soon() -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_millis(20)
+}
+
+fn later() -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(5)
+}
+
+async fn run_read(core: &Arc<CoreStore>, reference: &str) -> Option<(Work, Option<u32>)> {
+    let key = crate::host_work::parse_reference(reference.as_bytes())?;
+    let row = rows(core).get(WORK_SCHEMA.as_str(), &key).await.unwrap()?;
+    Work::read_run(&Arc::from("models"), key, row.expose(&crate::seal::lend()))
+}
+
+fn bound(_: &str, _: &Reference) -> bool {
+    true
+}
+
+fn unbound(_: &str, _: &Reference) -> bool {
+    false
+}
+
+/// RUN-ONCE B and C: the request takes the live charge and makes no store call; the tick writes
+/// the row; only then does the create's wait answer the reference (the paid dispatch follows it).
+#[tokio::test]
+async fn a_run_open_makes_no_store_call_and_answers_after_the_tick_writes_its_row() {
+    use crate::persistence::test_backend::{attach, Backend};
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000));
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+
+    let commits = backend.state.lock().unwrap().sent.len();
+    backend.state.lock().unwrap().read_widths = Some(Vec::new());
+    backend.fail_next_scan.store(true, Ordering::SeqCst);
+    let opening = work
+        .open_run(&caller, &alice, "/runs/1", 3_600)
+        .expect("a run opens on the request");
+    assert_eq!(
+        backend.state.lock().unwrap().sent.len(),
+        commits,
+        "no write"
+    );
+    assert_eq!(
+        backend.state.lock().unwrap().read_widths.take().unwrap(),
+        Vec::<usize>::new(),
+        "no read"
+    );
+    assert!(
+        backend.fail_next_scan.swap(false, Ordering::SeqCst),
+        "no scan on the request"
+    );
+    assert_eq!(
+        work.book.held(),
+        1,
+        "the live charge is taken on the request"
+    );
+    let reference = reference_text(&opening.run());
+    assert!(
+        run_read(&core, &reference).await.is_none(),
+        "not yet written"
+    );
+
+    let flush = work.flush_runs(&bound).await;
+    assert_eq!(
+        flush,
+        RunFlush {
+            written: 1,
+            ..RunFlush::default()
+        }
+    );
+    assert_eq!(&*opening.committed(later()).await.unwrap(), &*reference);
+    let (row, lifetime) = run_read(&core, &reference).await.expect("durable");
+    assert!(row.live);
+    assert_eq!(lifetime, Some(3_600));
+    assert_eq!(row.recovery, Some(binding_of("alice", 0).unwrap()));
+    assert_eq!(
+        busbar_contract::host_records::poll_target(&row.record),
+        Ok(Some("/runs/1"))
+    );
+    assert_eq!(work.book.held(), 1, "the published run keeps its charge");
+    assert_eq!(
+        work.flush_runs(&bound).await,
+        RunFlush::default(),
+        "written once"
+    );
+}
+
+/// RUN-ONCE C: a work row is never written before its run's binding commits; a create still
+/// waiting at its deadline answers 503 with nothing written, its charge released, its row dropped.
+#[tokio::test]
+async fn a_run_row_waits_for_its_binding_and_a_create_past_its_deadline_is_refused() {
+    let f = fixture().await;
+    let who = who();
+    let alice = subject_identity("alice");
+    let opening = f
+        .work
+        .open_run(&who.caller(), &alice, "/runs/1", 60)
+        .unwrap();
+    let reference = reference_text(&opening.run());
+    assert_eq!(
+        f.work.flush_runs(&unbound).await,
+        RunFlush {
+            unbound: 1,
+            ..RunFlush::default()
+        }
+    );
+    assert!(run_read(&f.core, &reference).await.is_none());
+    assert_eq!(opening.committed(soon()).await, Err(R_UNSUPPORTED));
+    assert_eq!(f.work.book.held(), 0, "a refused create holds no live slot");
+    assert_eq!(
+        f.work.flush_runs(&bound).await,
+        RunFlush {
+            abandoned: 1,
+            ..RunFlush::default()
+        }
+    );
+    assert!(
+        run_read(&f.core, &reference).await.is_none(),
+        "no row for a create that was refused"
+    );
+}
+
+/// RUN-ONCE C: with the store down past the request's deadline the create answers 503 and nothing
+/// is dispatched; the tick keeps the row only while its create still waits.
+#[tokio::test]
+async fn a_store_down_at_create_is_refused_at_the_deadline() {
+    use crate::persistence::test_backend::{attach, Backend};
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend.clone()).await);
+    let work = StoreWork::new(core.clone(), Arc::new(binding_of), Arc::new(|| 1_000_000));
+    work.set_recovery_ready(true);
+    let who = who();
+    let alice = subject_identity("alice");
+    let opening = work.open_run(&who.caller(), &alice, "/runs/1", 60).unwrap();
+    let reference = reference_text(&opening.run());
+    backend.refuse_next.store(true, Ordering::SeqCst);
+    assert_eq!(
+        work.flush_runs(&bound).await,
+        RunFlush {
+            failed: 1,
+            ..RunFlush::default()
+        }
+    );
+    assert_eq!(opening.committed(soon()).await, Err(R_UNSUPPORTED));
+    assert_eq!(work.book.held(), 0);
+    assert_eq!(
+        work.flush_runs(&bound).await,
+        RunFlush {
+            abandoned: 1,
+            ..RunFlush::default()
+        }
+    );
+    assert!(run_read(&core, &reference).await.is_none());
+}
+
+/// RUN-ONCE D: the plane states the lifetime; 0 or above 30 days is refused before any charge.
+#[tokio::test]
+async fn a_run_lifetime_of_zero_or_above_thirty_days_is_refused() {
+    let f = fixture().await;
+    let who = who();
+    let alice = subject_identity("alice");
+    for lifetime in [0, crate::host_work::MAX_RUN_LIFETIME_S + 1] {
+        assert_eq!(
+            f.work
+                .open_run(&who.caller(), &alice, "/runs/1", lifetime)
+                .err(),
+            Some(R_INVALID)
+        );
+    }
+    assert_eq!(f.work.book.held(), 0);
+    let opening = f
+        .work
+        .open_run(
+            &who.caller(),
+            &alice,
+            "/runs/1",
+            crate::host_work::MAX_RUN_LIFETIME_S,
+        )
+        .unwrap();
+    f.work.flush_runs(&bound).await;
+    opening.committed(later()).await.unwrap();
+}
+
+/// A run's open keeps today's refusals: no subject, a bad target, no recovery, the live bound.
+#[tokio::test]
+async fn a_run_open_keeps_the_open_refusals_without_a_store_call() {
+    let f = fixture().await;
+    let who = who();
+    let alice = subject_identity("alice");
+    assert_eq!(
+        f.work.open_run(&who.caller(), &[], "/runs/1", 60).err(),
+        Some(R_DENIED)
+    );
+    assert_eq!(
+        f.work
+            .open_run(&who.caller(), &alice, "https://elsewhere/runs/1", 60)
+            .err(),
+        Some(R_INVALID)
+    );
+    let work = f.work.with_bounds(WorkBounds {
+        max_live: 1,
+        ..WorkBounds::DEFAULT
+    });
+    let first = work.open_run(&who.caller(), &alice, "/runs/1", 60).unwrap();
+    assert_eq!(
+        work.open_run(&who.caller(), &alice, "/runs/2", 60).err(),
+        Some(R_RATE_LIMITED)
+    );
+    drop(first);
+    work.open_run(&who.caller(), &alice, "/runs/2", 60).unwrap();
+    work.set_recovery_ready(false);
+    assert_eq!(
+        work.open_run(&who.caller(), &alice, "/runs/3", 60).err(),
+        Some(R_UNSUPPORTED)
+    );
+}
+
+/// RUN-ONCE D: at its ceiling a run is no longer polled, is handed out ONCE for its expired
+/// receipt, keeps its slot until that receipt settles it, and then frees the slot.
+#[tokio::test]
+async fn a_run_at_its_ceiling_is_closed_once_and_its_settle_frees_the_slot() {
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let clock = Arc::clone(&now);
+    let core = crate::real_store::core().await;
+    let work = StoreWork::new(
+        core.clone(),
+        Arc::new(binding_of),
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+    )
+    .with_bounds(WorkBounds {
+        max_live: 1,
+        ..WorkBounds::DEFAULT
+    });
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let opening = work.open_run(&caller, &alice, "/runs/1", 60).unwrap();
+    let run = opening.run();
+    work.flush_runs(&bound).await;
+    let reference = opening.committed(later()).await.unwrap();
+
+    let polled = work.recoverable(&caller).await.unwrap();
+    assert_eq!(polled.len(), 1, "a live run before its ceiling is polled");
+    drop(polled);
+    assert!(work.expired_runs().is_empty());
+
+    now.store(1_000_000 + 60_000, Ordering::SeqCst);
+    assert!(
+        work.recoverable(&caller).await.unwrap().is_empty(),
+        "a run at its ceiling is never polled again"
+    );
+    let instance: Arc<str> = Arc::from("models");
+    assert_eq!(
+        work.expired_runs(),
+        [ExpiredRun {
+            instance: Arc::clone(&instance),
+            run
+        }]
+    );
+    assert!(work.recoverable(&caller).await.unwrap().is_empty());
+    assert!(work.expired_runs().is_empty(), "closed once");
+    assert_eq!(
+        work.open_run(&caller, &alice, "/runs/2", 60).err(),
+        Some(R_RATE_LIMITED),
+        "the slot is held until the receipt settles the run"
+    );
+
+    work.settle_run(&instance, run).await.unwrap();
+    assert!(!stored(&core, &reference).await.unwrap().live);
+    work.settle_run(&instance, run).await.unwrap();
+    work.open_run(&caller, &alice, "/runs/2", 60)
+        .expect("the settled run freed its slot");
+}
+
+/// RUN-ONCE D: a receipt that did not commit re-arms the expiry for the next scan.
+#[tokio::test]
+async fn an_expired_run_whose_receipt_failed_is_found_again() {
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let clock = Arc::clone(&now);
+    let core = crate::real_store::core().await;
+    let work = StoreWork::new(
+        core.clone(),
+        Arc::new(binding_of),
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+    );
+    work.set_recovery_ready(true);
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let opening = work.open_run(&caller, &alice, "/runs/1", 1).unwrap();
+    let run = opening.run();
+    work.flush_runs(&bound).await;
+    opening.committed(later()).await.unwrap();
+    now.store(1_000_000 + 1_000, Ordering::SeqCst);
+    assert!(work.recoverable(&caller).await.unwrap().is_empty());
+    let instance: Arc<str> = Arc::from("models");
+    assert_eq!(work.expired_runs().len(), 1);
+    work.expiry_failed(&instance, run);
+    assert!(work.recoverable(&caller).await.unwrap().is_empty());
+    assert_eq!(
+        work.expired_runs(),
+        [ExpiredRun { instance, run }],
+        "found again after its receipt failed"
+    );
+}
+
+/// RUN-ONCE E: the plane's WORK_SETTLE of a run writes nothing (core settles on the receipt);
+/// core's settle is durable and idempotent; a run whose row was never written settles as Ok.
+#[tokio::test]
+async fn the_planes_settle_of_a_run_writes_nothing_and_core_settles_on_the_receipt() {
+    let f = fixture().await;
+    let who = who();
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let opening = f.work.open_run(&caller, &alice, "/runs/1", 60).unwrap();
+    let run = opening.run();
+    f.work.flush_runs(&bound).await;
+    let reference = opening.committed(later()).await.unwrap();
+    f.work.settle(&caller, &alice, &reference).await.unwrap();
+    assert!(
+        stored(&f.core, &reference).await.unwrap().live,
+        "the plane's settle of a run writes nothing"
+    );
+    let instance: Arc<str> = Arc::from("models");
+    f.work.settle_run(&instance, run).await.unwrap();
+    let settled = stored(&f.core, &reference).await.unwrap();
+    assert!(!settled.live);
+    assert_eq!(settled.recovery, None);
+    f.work.settle_run(&instance, run).await.unwrap();
+    f.work.settle_run(&instance, [3; 16]).await.unwrap();
+    let (state, _) = f.work.find(&caller, &alice, &reference).await.unwrap();
+    assert_eq!(state, WORK_SETTLED);
+}
+
+/// The existing WORK_OPEN is untouched (DARK): it still writes its row before it answers.
+#[tokio::test]
+async fn the_ordinary_open_still_writes_before_it_answers() {
+    let f = fixture().await;
+    let who = who();
+    let reference = f
+        .work
+        .open(&who.caller(), &subject_identity("alice"), "/jobs/1")
+        .await
+        .unwrap();
+    let (row, lifetime) = run_read(&f.core, &reference).await.unwrap();
+    assert!(row.live);
+    assert_eq!(lifetime, None);
 }

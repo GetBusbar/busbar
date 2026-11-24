@@ -86,6 +86,88 @@ pub struct StoreWork {
     scans: tokio::sync::Mutex<foldhash::HashMap<Arc<str>, Scan>>,
     /// The rows a recovery session holds in this process.
     active: ActiveSet,
+    /// RUN-ONCE B: run work rows opened on a request, waiting for the tick to write them.
+    runs: std::sync::Mutex<Vec<PendingRun>>,
+    /// The instances that opened a run in this process: the tick refreshes their quota and sweeps
+    /// their settled rows (RUN-ONCE B: never on the request).
+    run_instances: std::sync::Mutex<foldhash::HashSet<Arc<str>>>,
+    /// RUN-ONCE D: runs past their ceiling, handed out once each until their receipt settles them.
+    closing: std::sync::Mutex<Closing>,
+}
+
+/// One run's work row waiting for the tick (RUN-ONCE B, C).
+struct PendingRun {
+    instance: Arc<str>,
+    run: Reference,
+    handle: u64,
+    row: Vec<u8>,
+    written: tokio::sync::oneshot::Sender<()>,
+}
+
+#[derive(Default)]
+struct Closing {
+    due: Vec<ExpiredRun>,
+    held: foldhash::HashSet<(Arc<str>, Reference)>,
+}
+
+/// A run whose work passed its ceiling (RUN-ONCE D): its receipt is written with the usage-unread
+/// mark (reason expired), and [`StoreWork::settle_run`] settles it once that receipt commits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpiredRun {
+    pub instance: Arc<str>,
+    pub run: Reference,
+}
+
+/// What one tick's [`StoreWork::flush_runs`] did with the waiting run rows.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RunFlush {
+    /// Rows the store applied; their creates may now dispatch.
+    pub written: usize,
+    /// Rows kept because their run's binding has not committed (a work row never precedes it).
+    pub unbound: usize,
+    /// Rows kept because the store did not apply them.
+    pub failed: usize,
+    /// Rows dropped because their create stopped waiting (503, nothing dispatched).
+    pub abandoned: usize,
+}
+
+/// A run's work opened on a request with no store call (RUN-ONCE B). The create waits on
+/// [`Self::committed`] BEFORE the paid dispatch (RUN-ONCE C); dropped unpublished, its live charge
+/// is released.
+pub struct RunOpening {
+    book: Arc<WorkBook>,
+    handle: u64,
+    run: Reference,
+    written: tokio::sync::oneshot::Receiver<()>,
+    published: bool,
+}
+
+impl RunOpening {
+    /// The run's id: its work reference (the binding and the receipt are keyed by it).
+    #[must_use]
+    pub fn run(&self) -> Reference {
+        self.run
+    }
+
+    /// Wait until the tick wrote the run's work row (after its binding committed), at most until
+    /// `deadline` (the request's). Ok = the reference text; past the deadline `R_UNSUPPORTED`
+    /// (503): nothing may be dispatched.
+    pub async fn committed(self, deadline: std::time::Instant) -> Result<Box<str>, u32> {
+        let _ = deadline;
+        Err(R_UNSUPPORTED)
+    }
+}
+
+impl Drop for RunOpening {
+    fn drop(&mut self) {
+        if !self.published {
+            self.book.unreserve(self.handle);
+        }
+    }
+}
+
+fn locked<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// One instance's recovery scan state, kept across scheduler ticks so slow polls never restart it from the first
@@ -109,7 +191,61 @@ impl StoreWork {
             ready: AtomicBool::new(false),
             scans: tokio::sync::Mutex::default(),
             active: ActiveSet::default(),
+            runs: std::sync::Mutex::default(),
+            run_instances: std::sync::Mutex::default(),
+            closing: std::sync::Mutex::default(),
         }
+    }
+
+    /// RUN-ONCE B: open a run's work on the request WITHOUT a store call. The live charge is
+    /// taken here; the row (with the plane-stated `lifetime_s`, refused if 0 or above
+    /// [`crate::host_work::MAX_RUN_LIFETIME_S`]) is written by the tick's [`Self::flush_runs`].
+    ///
+    /// # Errors
+    /// `R_DENIED` with no verified subject, `R_INVALID` for a bad target or lifetime,
+    /// `R_UNSUPPORTED` without recovery or standing, `R_RATE_LIMITED` at the live bound.
+    pub fn open_run(
+        &self,
+        plane: &Caller<'_>,
+        principal: &[u8],
+        target: &str,
+        lifetime_s: u32,
+    ) -> Result<RunOpening, u32> {
+        let _ = (plane, principal, target, lifetime_s);
+        Err(R_UNSUPPORTED)
+    }
+
+    /// THE TICK's run writer (RUN-ONCE B, C): refresh saturated quota and sweep settled rows of
+    /// every instance that opened a run, then write each waiting run row whose binding has
+    /// committed (`bound(instance, run)`), and wake its create. A row is never written before its
+    /// binding; a create that stopped waiting has its row dropped.
+    pub async fn flush_runs(&self, bound: &(dyn Fn(&str, &Reference) -> bool + Sync)) -> RunFlush {
+        let _ = bound;
+        RunFlush::default()
+    }
+
+    /// RUN-ONCE D: the runs found past their ceiling since the last call, each once. The caller
+    /// writes each one's receipt (usage unread, reason expired) and, on its commit, calls
+    /// [`Self::settle_run`]; if the receipt does not commit, [`Self::expiry_failed`].
+    #[must_use]
+    pub fn expired_runs(&self) -> Vec<ExpiredRun> {
+        Vec::new()
+    }
+
+    /// The receipt of an expired run did not commit: the next scan finds it again.
+    pub fn expiry_failed(&self, instance: &Arc<str>, run: Reference) {
+        let _ = (instance, run);
+    }
+
+    /// RUN-ONCE E: core settles a run's work when the run's receipt commits (the tick's
+    /// settle-on-commit hook, never a request), freeing its live slot. Idempotent: a settled or
+    /// swept row answers Ok.
+    ///
+    /// # Errors
+    /// `R_UNSUPPORTED` when the store did not confirm the settled row.
+    pub async fn settle_run(&self, instance: &Arc<str>, run: Reference) -> Result<(), u32> {
+        let _ = (instance, run);
+        Err(R_UNSUPPORTED)
     }
 
     /// The bounds of every instance whose section writes no `work:` block (`work.max_live`, `work.retain_s`).

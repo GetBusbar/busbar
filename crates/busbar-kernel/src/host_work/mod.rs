@@ -20,6 +20,23 @@ pub const WORK_SCHEMA: RecordSchemaId = RecordSchemaId::new("kernel-work");
 pub const DELEGATED_OPENS_NO_WORK: &str =
     "no recoverable work is opened: a delegated credential opens no recoverable work";
 
+/// The longest lifetime a plane may state for a run's work (RUN-ONCE D): 30 days, in seconds. A
+/// run's lifetime is a provider fact the plane states at work open; no operator setting moves it.
+pub const MAX_RUN_LIFETIME_S: u32 = 30 * 24 * 60 * 60;
+
+/// A plane-stated run lifetime core accepts: above zero and at most [`MAX_RUN_LIFETIME_S`].
+#[must_use]
+pub fn run_lifetime_ok(lifetime_s: u32) -> bool {
+    let _ = lifetime_s;
+    true
+}
+
+/// The wall-clock instant (ms) a run opened at `opened_ms` with `lifetime_s` reaches its ceiling.
+#[must_use]
+pub fn run_ceiling_ms(opened_ms: u64, lifetime_s: u32) -> u64 {
+    opened_ms.saturating_add(u64::from(lifetime_s).saturating_mul(1_000))
+}
+
 pub type Reference = [u8; 16];
 
 pub type Owner = [u8; 32];
@@ -201,6 +218,25 @@ impl Work {
             b.extend_from_slice(&busbar_contract::json::to_vec(binding).ok()?);
         }
         RecordBytes::new(b).ok()
+    }
+
+    /// The row of a RUN's live work (RUN-ONCE D): the recovery-bound row with the plane-stated
+    /// lifetime kept between its record and its binding. `None` for a settled or unbound handle or
+    /// a lifetime outside [`run_lifetime_ok`].
+    #[must_use]
+    pub fn run_row(&self, lifetime_s: u32) -> Option<RecordBytes> {
+        let _ = lifetime_s;
+        None
+    }
+
+    /// [`Self::read`], with the run lifetime of a run row (`None` for any other row).
+    #[must_use]
+    pub fn read_run(
+        instance: &Arc<str>,
+        reference: Reference,
+        row: &[u8],
+    ) -> Option<(Self, Option<u32>)> {
+        Self::read(instance, reference, row).map(|w| (w, None))
     }
 
     #[must_use]
@@ -464,6 +500,17 @@ impl WorkBook {
             handle,
             published: false,
         })
+    }
+
+    /// A run's open (RUN-ONCE B): the live charge is taken on the request, the row is written by
+    /// the tick. The handle stays in flight until [`Self::publish_open`].
+    pub(crate) fn reserve_run(&self, work: Work, max_live: usize) -> Option<u64> {
+        self.reserve_inner(work, max_live, true)
+    }
+
+    /// The row of an open reserved with [`Self::reserve_run`] is durable.
+    pub(crate) fn publish_open(&self, handle: u64) {
+        self.lock().in_flight.remove(&handle);
     }
 
     fn reserve_inner(&self, work: Work, max_live: usize, opening: bool) -> Option<u64> {
