@@ -15,12 +15,3 @@ pub struct AdoptionSource {
     /// The confirmed original plugin-local token.
     pub conn: u64,
 }
-
-/// Host metadata for a staged transfer, before its new local token is confirmed.
-#[derive(Debug, Clone, Copy)]
-pub struct SessionTransfer {
-    /// The pointer-free input loan to the new owner.
-    pub session: crate::abi::transport::adopted_session::AdoptedSession,
-    /// The admitted unit's original policy generation.
-    pub generation: u64,
-}
