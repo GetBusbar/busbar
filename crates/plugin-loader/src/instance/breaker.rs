@@ -379,6 +379,36 @@ impl SlotTable {
             ),
         }
         report_health(rec.kind, &rec.name, state, cause);
+        self.note_open_until_locked(rec.kind);
+    }
+
+    /// Under the cold mutex, after a transition or a release of an instance of `kind`: the latest end of a cooldown of
+    /// its open or probing instances (at least 1 while one is, so a passed cooldown still reads as open), 0 when none
+    /// is. What [`SlotTable::open_cooldown`] reads with one load.
+    pub(crate) fn note_open_until_locked(&self, kind: KindCode) {
+        let Some(at) = KindCode::ALL.iter().position(|code| *code == kind) else {
+            return;
+        };
+        let mut until = 0;
+        let mut slot = 0;
+        while let Some(e) = self.entry(slot) {
+            slot += 1;
+            let (Some(cell), Some(rec), Some(breaker)) = (
+                e.cell.load_full(),
+                e.record.load_full(),
+                e.breaker.load_full(),
+            ) else {
+                continue;
+            };
+            let open = matches!(
+                cell.state(cell.epoch()),
+                Some(SlotCell::OPEN | SlotCell::PROBE)
+            );
+            if rec.kind == kind && open {
+                until = until.max(breaker.cell.cooldown_until().max(1));
+            }
+        }
+        self.open_until[at].store(until, Ordering::Release);
     }
 
     /// The breaker of the instance leasing `slot` now, as the operator view reads it.
@@ -680,25 +710,12 @@ impl SlotTable {
 impl SlotTable {
     /// PLUGIN-FAULT-POLICY v3 N7: the remaining cooldown, at Unix second `now`, of the open instances of `kind`
     /// (the longest of them, whole seconds; 0 once a probe may enter); None when none is open or probing. A
-    /// stopped instance has none: it does not recover by itself. Cold: read when a refusal is built.
+    /// stopped instance has none: it does not recover by itself. One Acquire load, no lock (designer 2A point 7): a
+    /// flood of refusals while an instance is open never contends with the watchdog or the fault path.
     pub fn open_cooldown(&self, kind: KindCode, now: u64) -> Option<u64> {
-        let next = self.cold.lock().unwrap_or_else(PoisonError::into_inner).1;
-        (0..next)
-            .filter_map(|slot| {
-                let e = self.entry(slot)?;
-                let (cell, rec, breaker) = (
-                    e.cell.load_full()?,
-                    e.record.load_full()?,
-                    e.breaker.load_full()?,
-                );
-                let open = matches!(
-                    cell.state(cell.epoch()),
-                    Some(SlotCell::OPEN | SlotCell::PROBE)
-                );
-                (rec.kind == kind && open)
-                    .then(|| breaker.cell.cooldown_until().saturating_sub(now))
-            })
-            .max()
+        let at = KindCode::ALL.iter().position(|code| *code == kind)?;
+        let until = self.open_until[at].load(Ordering::Acquire);
+        (until != 0).then(|| until.saturating_sub(now))
     }
 }
 
