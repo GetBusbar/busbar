@@ -57,7 +57,7 @@ fn a_fault_of_a_live_instance_reports_once_and_a_second_fault_reports_nothing() 
     assert!(!lease.is_live(), "an instance-owned fault quarantines");
     assert_eq!(
         reports_for("c1-health-fault"),
-        vec![("plane", HealthState::Quarantined, HealthCause::Fault)],
+        vec![("plane", HealthState::Open, HealthCause::Fault)],
         "one report for the call that moved the instance to quarantined"
     );
     table.fault(
@@ -110,7 +110,7 @@ fn a_hang_reports_once_and_a_second_hang_reports_nothing() {
     assert!(!lease.is_live(), "the watchdog's report quarantines");
     assert_eq!(
         reports_for("c1-health-hung"),
-        vec![("plane", HealthState::Quarantined, HealthCause::Hung)],
+        vec![("plane", HealthState::Open, HealthCause::Hung)],
         "one report for the hang that moved the instance to quarantined"
     );
     hung(&table);
@@ -130,7 +130,16 @@ fn a_hang_reports_once_and_a_second_hang_reports_nothing() {
 /// changing the sink's shape).
 #[test]
 fn health_state_and_cause_are_closed_words() {
-    assert_eq!(HealthState::Quarantined.word(), "quarantined");
+    assert_eq!(HealthState::Open.word(), "open");
+    assert_eq!(HealthState::Probing.word(), "probing");
+    assert_eq!(HealthState::Closed.word(), "closed");
+    assert_eq!(HealthState::Stopped.word(), "stopped");
+    assert_eq!(HealthState::Reopened.word(), "reopened");
     assert_eq!(HealthCause::Fault.word(), "fault");
     assert_eq!(HealthCause::Hung.word(), "hung");
+    assert_eq!(HealthCause::Integrity.word(), "integrity");
+    assert_eq!(HealthCause::Cooldown.word(), "cooldown");
+    assert_eq!(HealthCause::Probe.word(), "probe");
+    assert_eq!(HealthCause::Returned.word(), "returned");
+    assert_eq!(HealthCause::Operator.word(), "operator");
 }

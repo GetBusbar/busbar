@@ -2413,17 +2413,23 @@ fn judge_endpoints(
 /// the instance's `is_live` read one word.
 pub use busbar_plugin_abi::host_side::driver::SlotCell;
 
+/// PLUGIN-FAULT-POLICY v3: each instance's one breaker cell, mirrored into its slot's state word.
+mod breaker;
+pub(crate) use breaker::unix_now;
+pub use breaker::{BreakerCfgs, BreakerView};
+
 const PAGE: usize = 64;
 const FAN: usize = 512;
 /// Slot indices stay below the watch word's 24-bit field.
 const SLOTS_MAX: u32 = 1 << 24;
 
-/// One slot of the table: the cell and the record of its current lease (both `None` while the slot is free), and
-/// the last epoch used, so the next lease of the slot always has a later one. Written only by `alloc` and
-/// `release`, under the table's cold mutex.
+/// One slot of the table: the cell, the record and the breaker of its current lease (all `None` while the slot
+/// is free), and the last epoch used, so the next lease of the slot always has a later one. Written only by
+/// `alloc` and `release`, under the table's cold mutex; the breaker's cell moves only under that mutex too.
 struct SlotEntry {
     cell: ArcSwapOption<SlotCell>,
     record: ArcSwapOption<SlotRecord>,
+    breaker: ArcSwapOption<breaker::PluginBreaker>,
     epoch: AtomicU32,
 }
 
@@ -2432,6 +2438,7 @@ impl SlotEntry {
         SlotEntry {
             cell: ArcSwapOption::empty(),
             record: ArcSwapOption::empty(),
+            breaker: ArcSwapOption::empty(),
             epoch: AtomicU32::new(0),
         }
     }
@@ -2446,8 +2453,13 @@ pub struct SlotTable {
     dir: Box<[OnceLock<Mid>; FAN]>,
     /// Free slot indices and the next never-used index.
     cold: Mutex<(Vec<u32>, u32)>,
-    /// Entries the watchdog found past their hard limit (each quarantined its instance): what the core watch reads.
+    /// Entries the watchdog found past their hard limit (each opened its instance, or found it open): what the
+    /// core watch reads.
     hung: std::sync::atomic::AtomicU64,
+    /// The open instances the watchdog tends (their stuck calls). Locked only while `cold` is held.
+    tended: Mutex<Vec<breaker::Tended>>,
+    /// Where a new lease's breaker configuration comes from ([`SlotTable::set_breaker_cfgs`]).
+    breaker_cfgs: Mutex<Option<breaker::BreakerCfgs>>,
 }
 
 impl Default for SlotTable {
@@ -2467,6 +2479,8 @@ impl SlotTable {
             dir: Box::new(core::array::from_fn(|_| OnceLock::new())),
             cold: Mutex::new((Vec::new(), 0)),
             hung: std::sync::atomic::AtomicU64::new(0),
+            tended: Mutex::new(Vec::new()),
+            breaker_cfgs: Mutex::new(None),
         }
     }
 
@@ -2511,8 +2525,10 @@ impl SlotTable {
         let epoch = entry.epoch.load(Ordering::Relaxed).wrapping_add(1).max(1);
         entry.epoch.store(epoch, Ordering::Relaxed);
         let cell = Arc::new(SlotCell::new(epoch, ceilings));
+        let breaker = Arc::new(self.new_breaker(rec.kind, &rec.name));
         let rec = Arc::new(rec);
         entry.record.store(Some(Arc::clone(&rec)));
+        entry.breaker.store(Some(breaker));
         entry.cell.store(Some(Arc::clone(&cell)));
         drop(cold);
         SlotLease {
@@ -2541,12 +2557,14 @@ impl SlotTable {
 
     /// `watch::scan`'s `report` (the watchdog reports a method entry at its hard limit, `watchdog::hard_limit_us`; a
     /// call that passes its soft ceiling and returns is never reported), cold: takes the mutex (so the slot cannot
-    /// be released or re-allocated meanwhile);
-    /// if the cell's epoch is still `epoch` and its state is LIVE, CASes it to QUARANTINED and audits `plugin_hung`
-    /// with the record's (kind, configured name), entry and busy_ms, plus the alert; otherwise (the owner already
-    /// released the slot, or was already quarantined) does nothing. Never reaches an Instance: the owner observes
-    /// the state word itself. Instance owner: `is_live()` turns false, so the ports answer
-    /// `CallError::Quarantined` and the kernel's quarantine-and-reopen path runs (§10.7). Image owner: the registry
+    /// be released or re-allocated meanwhile). PLUGIN-FAULT-POLICY v3: a hang is not a statistic, so if the cell's
+    /// epoch is still `epoch` and the instance is LIVE or PROBE its breaker is forced open (a recovery probe that
+    /// hung reopens it one rung up the cooldown ladder), the state word moves to OPEN, and the move is logged
+    /// `plugin_hung` with the record's (kind, configured name), entry and busy_ms, and reported as one health
+    /// transition (open, cause hung). Either way the stuck call is tended: when the last stuck call of an instance a
+    /// hang opened returns, the watchdog's next tick closes it at once. A released or stopped slot is left alone.
+    /// Never reaches an Instance: the owner observes the state word itself. Instance owner: `is_live()` turns
+    /// false, so the ports answer `CallError::Quarantined` (the kind's answer while open). Image owner: the registry
     /// checks `lease.is_live()` when the describe, migrate or open entry returns: describe → `Registry::add` refuses
     /// `Refusal { code: DescribeInvalid, field: "describe.ceiling" }`; migrate → `OpenError::Call(Quarantined)`
     /// (MIGRATION_REFUSED, nothing written); open → if INSTANCE was answered the Instance is built in that poll as
@@ -2561,35 +2579,36 @@ impl SlotTable {
     ) {
         let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(e) = self.entry(slot) else { return };
-        let Some(cell) = e.cell.load_full() else {
+        let (Some(cell), Some(rec), Some(breaker)) = (
+            e.cell.load_full(),
+            e.record.load_full(),
+            e.breaker.load_full(),
+        ) else {
             return;
         };
-        if !cell.quarantine(epoch) {
+        if !matches!(
+            cell.state(epoch),
+            Some(SlotCell::LIVE | SlotCell::OPEN | SlotCell::PROBE)
+        ) {
             return;
         }
         self.hung.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if let Some(rec) = e.record.load_full() {
-            tracing::error!(
-                kind = ?rec.kind,
-                instance = &*rec.name,
-                entry,
-                method = crate::watchdog::entry_name(rec.kind, entry),
-                busy_ms,
-                thread = holder.name.unwrap_or("unnamed"),
-                thread_id = holder.id,
-                watch_word = holder.word,
-                "plugin_hung: a plugin entry passed its watchdog hard limit on the named thread; the instance is quarantined"
-            );
-            report_health(
-                rec.kind,
-                &rec.name,
-                HealthState::Quarantined,
-                HealthCause::Hung,
-            );
-        }
+        tracing::error!(
+            kind = ?rec.kind,
+            instance = &*rec.name,
+            entry,
+            method = crate::watchdog::entry_name(rec.kind, entry),
+            busy_ms,
+            thread = holder.name.unwrap_or("unnamed"),
+            thread_id = holder.id,
+            watch_word = holder.word,
+            "plugin_hung: a plugin entry passed its watchdog hard limit on the named thread; the instance is open"
+        );
+        self.hang_locked(slot, epoch, holder.word, &cell, &rec, &breaker);
     }
 
-    /// The FAULT path (`driver::set_fault_sink`): quarantine whatever instance holds `slot` now. Cold.
+    /// The FAULT path (`driver::set_fault_sink`): the instance that holds `slot` now broke the interface contract
+    /// in one call. Cold. An image-owned fault (describe, migrate, open) is only logged: there is no instance yet.
     pub(crate) fn fault(
         &self,
         slot: u32,
@@ -2601,8 +2620,6 @@ impl SlotTable {
         let (Some(cell), Some(rec)) = (e.cell.load_full(), e.record.load_full()) else {
             return;
         };
-        // Only the call that moved a live instance to quarantined reports a health change.
-        let quarantined = !image_owned && cell.quarantine(cell.epoch());
         tracing::error!(
             kind = ?rec.kind,
             instance = &*rec.name,
@@ -2610,12 +2627,22 @@ impl SlotTable {
             reason = ?reason,
             "plugin_fault: a plugin entry broke the interface contract"
         );
-        if quarantined {
-            report_health(
-                rec.kind,
-                &rec.name,
-                HealthState::Quarantined,
+        let Some(breaker) = e.breaker.load_full().filter(|_| !image_owned) else {
+            return;
+        };
+        let epoch = cell.epoch();
+        // Only the call that moved a live instance to open reports a health change.
+        if cell.quarantine(epoch) {
+            let now = breaker::unix_now();
+            breaker.force_open(now);
+            self.tend_locked(slot, epoch, None, false);
+            self.moved(
+                &rec,
+                &breaker,
+                HealthState::Open,
                 HealthCause::Fault,
+                true,
+                now,
             );
         }
     }
@@ -2628,6 +2655,7 @@ impl SlotTable {
         }
         e.cell.store(None);
         e.record.store(None);
+        e.breaker.store(None);
         cold.0.push(slot);
     }
 }
@@ -2917,13 +2945,21 @@ fn decode_kind_items(
 /// only tests build, shares the sinks and is not attributed).
 static ACTIVE: OnceLock<Arc<SlotTable>> = OnceLock::new();
 
-/// A plugin instance's health state as its `plugin.health` row names it: a closed word set. Today the
-/// host writes only `quarantined`; PLUGIN-FAULT-POLICY v3 N8 adds the breaker's states (`open`,
-/// `probing`, `closed`) and `stopped`, one row per state change, without changing this shape.
+/// A plugin instance's health state as its `plugin.health` row names it: a closed word set, one row per state
+/// change of the instance's breaker (PLUGIN-FAULT-POLICY v3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HealthState {
-    /// The host stopped calling the instance; its callers are answered `Quarantined`.
-    Quarantined,
+    /// The breaker opened (a hang, consecutive faults, or a failed recovery probe): its callers are answered
+    /// `Quarantined` (each kind's answer while open) until it recovers by itself.
+    Open,
+    /// The cooldown passed: one recovery probe may enter.
+    Probing,
+    /// The breaker closed: a probe succeeded or the stuck call returned.
+    Closed,
+    /// Integrity evidence latched the instance stopped: refused until the operator reopens it or a restart.
+    Stopped,
+    /// The operator reopened a stopped instance.
+    Reopened,
 }
 
 impl HealthState {
@@ -2931,7 +2967,11 @@ impl HealthState {
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
-            HealthState::Quarantined => "quarantined",
+            HealthState::Open => "open",
+            HealthState::Probing => "probing",
+            HealthState::Closed => "closed",
+            HealthState::Stopped => "stopped",
+            HealthState::Reopened => "reopened",
         }
     }
 }
@@ -2940,20 +2980,58 @@ impl HealthState {
 /// core's own words (nothing the plugin said).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HealthCause {
-    /// An entry broke the interface contract (the FAULT path, instance-owned).
+    /// Malformed answers or panics in a row (the FAULT path, instance-owned).
     Fault,
     /// An entry passed its watchdog hard limit.
     Hung,
+    /// Integrity evidence: an answer outside its buffer, a forged or stale token.
+    Integrity,
+    /// The cooldown passed.
+    Cooldown,
+    /// A recovery probe's outcome.
+    Probe,
+    /// The stuck call that opened the instance returned.
+    Returned,
+    /// An operator's verb.
+    Operator,
 }
 
 impl HealthCause {
+    const ALL: [HealthCause; 7] = [
+        HealthCause::Fault,
+        HealthCause::Hung,
+        HealthCause::Integrity,
+        HealthCause::Cooldown,
+        HealthCause::Probe,
+        HealthCause::Returned,
+        HealthCause::Operator,
+    ];
+
     /// The word the row carries in `data.cause`.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
             HealthCause::Fault => "fault",
             HealthCause::Hung => "hung",
+            HealthCause::Integrity => "integrity",
+            HealthCause::Cooldown => "cooldown",
+            HealthCause::Probe => "probe",
+            HealthCause::Returned => "returned",
+            HealthCause::Operator => "operator",
         }
+    }
+
+    /// A non-zero code for the breaker's last-cause cell.
+    pub(crate) fn code(self) -> u8 {
+        Self::ALL
+            .iter()
+            .position(|cause| *cause == self)
+            .map_or(0, |at| at as u8 + 1)
+    }
+
+    /// The cause of a [`HealthCause::code`]; None for 0 (no transition yet).
+    pub(crate) fn of_code(code: u8) -> Option<HealthCause> {
+        Self::ALL.get(usize::from(code).checked_sub(1)?).copied()
     }
 }
 
@@ -2964,7 +3042,7 @@ impl HealthCause {
 pub type HealthSink = fn(&'static str, &str, HealthState, HealthCause);
 
 /// The installed [`HealthSink`]. A second installation is ignored; before installation a
-/// quarantine is only logged. Called on the FAULT and watchdog paths only (once per state change,
+/// transition is only logged. Called on the FAULT and watchdog paths only (once per state change,
 /// never on a healthy call); the sink queues the row in memory and makes no store call.
 static HEALTH_SINK: OnceLock<HealthSink> = OnceLock::new();
 
