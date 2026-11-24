@@ -346,6 +346,14 @@ impl CursorKeys {
         self.signing.truncate(KEPT_KEYS);
     }
 
+    /// See [`install_keys`]: exactly the keys of `materials`, the first minting.
+    pub fn install_exact(&mut self, materials: &[&[u8]]) {
+        self.signing = materials
+            .iter()
+            .map(|material| derive_key(material))
+            .collect();
+    }
+
     /// Whether a cursor these keys mint may be handed out where `live_nodes` nodes serve: always
     /// under a signing key (every node derives the same key from it), and under the node's own key
     /// only where it serves alone.
@@ -370,11 +378,20 @@ fn derive_key(material: &[u8]) -> ([u8; 32], CursorKey) {
     (key.sign(KEY_ID), std::sync::Arc::new(key))
 }
 
+/// The cursor keys of a config's signing keys, EXACTLY (Designer 2A 15:08 point 4: no key material
+/// outlives its config): `materials` is the signing key first (it mints), then each verify-only key
+/// of a rotation in progress (their cursors still verify). Empty (no `auth.signing_key`) drops every
+/// signing key's cursor key; a key a later config no longer names is dropped with it.
+pub fn install_keys(materials: &[&[u8]]) {
+    with_keys_mut(|keys| keys.install_exact(materials));
+}
+
 /// Mint cursors under the key derived from the deployment's signing-key `material` (at boot and
 /// on every reload that resolves `auth.signing_key`); cursors minted under the keys before it stay
 /// accepted while they are among the last [`KEPT_KEYS`]. `None` (the signing key was removed)
 /// drops every signing key's cursor key: their cursors are refused and the node mints under its
 /// own key again.
+#[cfg(test)]
 pub fn install_key(material: Option<&[u8]>) {
     with_keys_mut(|keys| keys.install(material));
 }
@@ -403,6 +420,7 @@ pub fn bad_signature(text: &str, scope: &str) -> bool {
 /// `busbar_audit_cursor_refused_total{reason}` and audited once per principal per window through the
 /// node's audit gate.
 pub fn refuse_bad_signature(principal: &str) {
+    keep_sweep();
     refuse_into(&REFUSALS, ring_sink, principal, now_secs());
 }
 
@@ -439,6 +457,9 @@ pub(crate) fn refuse_into(
         REFUSAL_WINDOW_SECS,
         now,
     );
+    if let Some(count) = decision.summary {
+        write_summary(sink, count);
+    }
     if decision.record {
         sink(
             REFUSED_ACTION,
@@ -456,7 +477,60 @@ pub(crate) fn write_owed_into(
     sink: fn(&str, &str, &'static str, &str),
     now: u64,
 ) {
-    let _ = (gate, sink, now);
+    let owed = gate
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take_owed(now);
+    if let Some(count) = owed.summary {
+        write_summary(sink, count);
+    }
+}
+
+/// The principal of the row that counts the refusals the gate held back.
+const OWED_PRINCIPAL: &str = "audit-cursor";
+
+fn write_summary(sink: fn(&str, &str, &'static str, &str), count: u64) {
+    sink(
+        REFUSED_ACTION,
+        &format!("suppressed:{count}"),
+        crate::audit_ring::OUTCOME_REJECTED,
+        OWED_PRINCIPAL,
+    );
+}
+
+/// The node's refusal gate kept in the host's refresher (security doctor 15:10): its sweep writes
+/// the owed count once a minute and its last pass at the drain (`refresh::last_pass`) writes what is
+/// left, so a held-back refusal is never dropped. Kept on the first refusal.
+struct RefusalSweep;
+
+const REFUSAL_SWEEP: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl crate::refresh::Refreshable for RefusalSweep {
+    fn refresh(&self, now: std::time::Instant) -> std::time::Instant {
+        write_owed_into(&REFUSALS, ring_sink, now_secs());
+        now + REFUSAL_SWEEP
+    }
+
+    fn last(&self) {
+        write_owed_into(&REFUSALS, ring_sink, u64::MAX);
+    }
+}
+
+fn keep_sweep() {
+    static KEPT: std::sync::OnceLock<std::sync::Arc<RefusalSweep>> = std::sync::OnceLock::new();
+    KEPT.get_or_init(|| {
+        let sweep = std::sync::Arc::new(RefusalSweep);
+        let kept =
+            std::sync::Arc::downgrade(&sweep) as std::sync::Weak<dyn crate::refresh::Refreshable>;
+        if let Err(why) = crate::refresh::keep(kept, std::time::Instant::now() + REFUSAL_SWEEP) {
+            tracing::error!(
+                reason = why,
+                "the audit cursor refusal sweep is not running: held-back refusal counts are \
+                 written only with a later refusal"
+            );
+        }
+        sweep
+    });
 }
 
 /// The bytes the tag covers: the scope, length-prefixed, then the body.
