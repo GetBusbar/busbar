@@ -1,0 +1,426 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! OPERATOR-INFRASTRUCTURE R1, the reference arm (ruling option a): a secret reference the operator wrote in the
+//! settings counts as naming a host. Core resolves it, through the same `RefSource` the bind resolves plugin
+//! settings with, for the comparison only: its host and port are read from the resolved value (a URL, a DSN, a
+//! `host:port` or a host), and the value is never kept, logged or put in any refusal text. A reference that does
+//! not resolve refuses with the binder's unresolvable-reference refusal.
+//!
+//! The images are real linked auth images admitted through the loader's own `admit_linked`; the registry is the
+//! production one and `check_endpoints_with_refs` its CHECK chain. The binder plays the kernel binder: at a
+//! D_SECRET_PATH node the reference becomes `{"$secret": 1}` (and `secret(_, 1)` answers it); at a D_REF_PATH node
+//! `resolve_refs` writes the value `RefSource` answers as a JSON string, or refuses as the kernel binder does.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use busbar_contract::plugin_settings::Settings;
+use busbar_contract::secret_ref::{SecretRef, SourceReference};
+use busbar_contract::secure::SecureVec;
+use busbar_plugin_abi::fail::refused::R_CONFIG;
+use busbar_plugin_abi::host_side::caller::{BoxFut, InstanceLimits};
+use busbar_ports::binder::{
+    BindError, ConfigBinder, DestDef, NetworkEndpoint, RefSource, TrustAnchor,
+};
+
+use crate::instance::{Ceilings, ImagesBuilder, InstanceSpec, OpenError, OpenPurpose, Registry};
+
+/// The operator's reference, as the bag holds it before the binder runs.
+const REFERENCE: &str = r#"{"env":"OPS_DB_URL"}"#;
+/// The canary: the password inside the resolved URL.
+const CANARY: &str = "CANARY-8d1f0c";
+/// What the reference resolves to.
+const VALUE: &str = "postgres://u:CANARY-8d1f0c@db.internal:5432/x";
+const NAME: &str = "auth.reach";
+const AT_SECRET: &str = "reach-secret-position";
+const AT_REF: &str = "reach-ref-position";
+
+const SCHEMA: &str =
+    r#"{"type":"object","properties":{"url":{},"declare":{"type":"string"},"style":{}}}"#;
+
+/// The endpoint a fixture's `check` declares for the `declare` word its config holds.
+fn declared_for(config: &[u8]) -> Option<&'static str> {
+    let text = core::str::from_utf8(config).ok()?;
+    if text.contains(r#""declare":"named""#) {
+        Some("db.internal:5432")
+    } else if text.contains(r#""declare":"other""#) {
+        Some("10.0.0.9:5432")
+    } else {
+        None
+    }
+}
+
+macro_rules! reach_image {
+    ($m:ident, $T:ident, $name:literal, $position:ident) => {
+        mod $m {
+            use busbar_plugin_abi::auth;
+            use busbar_plugin_abi::fail::Fail;
+            use busbar_plugin_abi::host::Host;
+            use busbar_plugin_abi::need::{egress, need_flag, ChainBytes};
+            use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
+            use busbar_plugin_abi::Auth;
+
+            pub struct $T;
+
+            impl Open for $T {
+                async fn open(_h: &'static Host, _config: ChainBytes) -> Result<Self, Fail> {
+                    Ok($T)
+                }
+                fn check(_h: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+                    if let Some(dest) = super::declared_for(config) {
+                        ends.open(
+                            dest,
+                            need_flag::TLS_REQUIRED,
+                            egress::OPERATOR_INFRASTRUCTURE,
+                        );
+                    }
+                    Ok(())
+                }
+                fn describe(d: &mut Describe<'_>) {
+                    d.methods(auth::M_OUTBOUND)
+                        .schema(super::SCHEMA)
+                        .$position("/url");
+                    d.item_text(auth::tag::D_OUTBOUND_STYLE, "reach-style");
+                }
+            }
+
+            impl Auth for $T {}
+
+            busbar_plugin_abi::plugin!(Auth, $T, name: $name);
+        }
+    };
+}
+
+reach_image!(at_secret, AtSecret, "reach-secret-position", secret_path);
+reach_image!(at_ref, AtRef, "reach-ref-position", ref_path);
+
+/// The binder as the kernel binder: `/url` at a secret position becomes `{"$secret": 1}`; at a reference
+/// position `resolve_refs` asks `source` and writes its answer as a JSON string, or refuses with the kernel
+/// binder's words.
+struct Custody {
+    frozen: Mutex<Vec<String>>,
+}
+
+fn reference() -> SecretRef {
+    SecretRef::Source(SourceReference {
+        module: "env".into(),
+        settings: Settings::default(),
+    })
+}
+
+impl ConfigBinder for Custody {
+    fn freeze_network(
+        &self,
+        _instance: u64,
+        endpoints: &[NetworkEndpoint],
+    ) -> Result<(), BindError> {
+        let mut frozen = self.frozen.lock().unwrap_or_else(PoisonError::into_inner);
+        frozen.extend(endpoints.iter().map(|e| e.dest.to_string()));
+        Ok(())
+    }
+    fn bind(
+        &self,
+        _instance: u64,
+        config: &[u8],
+        secret_paths: &[&str],
+        _trust_paths: &[&str],
+        _dest_paths: &[&str],
+        _ref_paths: &[&str],
+    ) -> Result<Vec<u8>, BindError> {
+        let text = String::from_utf8_lossy(config).into_owned();
+        if secret_paths.contains(&"/url") {
+            return Ok(text.replace(REFERENCE, r#"{"$secret":1}"#).into_bytes());
+        }
+        Ok(text.into_bytes())
+    }
+    fn resolve_refs<'a>(
+        &'a self,
+        instance: u64,
+        slot: u32,
+        bound: Vec<u8>,
+        source: &'a dyn RefSource,
+    ) -> BoxFut<'a, Result<SecureVec, BindError>> {
+        Box::pin(async move {
+            let text = String::from_utf8_lossy(&bound).into_owned();
+            if !text.contains(REFERENCE) {
+                return Ok(SecureVec::from(bound));
+            }
+            let r = reference();
+            let Some(value) = source.resolve(instance, slot, 0, &r).await else {
+                return Err(BindError::BadReference {
+                    pointer: "/url".into(),
+                    text: "the secret reference at /url could not be resolved".into(),
+                });
+            };
+            let value = String::from_utf8_lossy(value.as_slice()).into_owned();
+            let resolved = text.replace(REFERENCE, &format!("\"{value}\""));
+            Ok(SecureVec::from(resolved.into_bytes()))
+        })
+    }
+    fn unbind(&self, _instance: u64) {}
+    fn bind_any(
+        &self,
+        instance: u64,
+        config: &[u8],
+        secret_paths: &[&str],
+        trust_paths: &[&str],
+        dest_paths: &[&str],
+        ref_paths: &[&str],
+    ) -> Result<Vec<u8>, BindError> {
+        self.bind(
+            instance,
+            config,
+            secret_paths,
+            trust_paths,
+            dest_paths,
+            ref_paths,
+        )
+    }
+    fn unbind_refs(&self, _instance: u64, bound: &[u8]) -> Result<SecureVec, BindError> {
+        Ok(SecureVec::from(bound))
+    }
+    fn secret(&self, _instance: u64, handle: u32) -> Option<SecretRef> {
+        (handle == 1).then(reference)
+    }
+    fn trust(&self, _instance: u64, _handle: u32) -> Option<Arc<TrustAnchor>> {
+        None
+    }
+    fn dest(&self, _instance: u64, _handle: u32) -> Option<Arc<DestDef>> {
+        None
+    }
+}
+
+/// Custody's resolve: the value, or a failed resolve. Counts its calls.
+struct Source {
+    value: Option<&'static str>,
+    calls: AtomicUsize,
+}
+
+impl RefSource for Source {
+    fn resolve<'a>(
+        &'a self,
+        _instance: u64,
+        _slot: u32,
+        _binding: u32,
+        _reference: &'a SecretRef,
+    ) -> BoxFut<'a, Option<SecureVec>> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let value = self.value.map(|v| SecureVec::from(v.as_bytes()));
+        Box::pin(async move { value })
+    }
+}
+
+fn registry(custody: &Arc<Custody>) -> Registry {
+    let process = crate::test_host::shared_process().expect("the process plugin resources");
+    let mut images = ImagesBuilder::new(
+        &busbar_plugin_abi::host_side::host_vt::HOST,
+        Arc::clone(process.slots()),
+        Ceilings::DEFAULT,
+    );
+    for plugin in [&at_secret::PLUGIN, &at_ref::PLUGIN] {
+        let admitted =
+            crate::test_host::admit_linked(plugin).expect("the linked auth image admits");
+        images.admit(admitted).expect("the auth image is added");
+    }
+    Registry::new(
+        images.finish(),
+        Arc::clone(custody) as Arc<dyn ConfigBinder>,
+        Arc::clone(process.ids()),
+    )
+}
+
+fn spec<'a>(identity: &'a str, config: &'a [u8]) -> InstanceSpec<'a> {
+    InstanceSpec {
+        purpose: OpenPurpose::Canonical,
+        store_migration: None,
+        identity,
+        name: NAME,
+        config_json: config,
+        limits: InstanceLimits::default(),
+        public_url: None,
+        caller_upstreams: &[],
+        token_exchange_upstreams: &[],
+        route_auth: None,
+    }
+}
+
+struct Outcome {
+    result: Result<Vec<String>, OpenError>,
+    frozen: Vec<String>,
+    resolves: usize,
+    logs: Vec<String>,
+}
+
+/// One CHECK of `identity` over `{"url": <config url>, "declare": <declare>}`, with `value` as custody's answer,
+/// every tracing event captured.
+fn check(identity: &str, url: &str, declare: &str, value: Option<&'static str>) -> Outcome {
+    let custody = Arc::new(Custody {
+        frozen: Mutex::new(Vec::new()),
+    });
+    let registry = registry(&custody);
+    let source = Arc::new(Source {
+        value,
+        calls: AtomicUsize::new(0),
+    });
+    let refs: Arc<dyn RefSource> = Arc::clone(&source) as Arc<dyn RefSource>;
+    let config = format!(r#"{{"url":{url},"declare":"{declare}"}}"#).into_bytes();
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let result = tracing::subscriber::with_default(Capture(Arc::clone(&logs)), || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        runtime
+            .block_on(registry.check_endpoints_with_refs(&spec(identity, &config), &refs))
+            .map(|declared| declared.iter().map(|e| e.dest.to_string()).collect())
+    });
+    let frozen = custody
+        .frozen
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let logs = logs.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    Outcome {
+        result,
+        frozen,
+        resolves: source.calls.load(Ordering::SeqCst),
+        logs,
+    }
+}
+
+/// Nothing of the resolved value is in `text`.
+fn assert_no_value(text: &str, what: &str) {
+    for part in [CANARY, VALUE, "postgres://", "db.internal", "u:"] {
+        assert!(!text.contains(part), "{what} holds `{part}`: {text}");
+    }
+}
+
+fn refusal(outcome: &Outcome) -> String {
+    match &outcome.result {
+        Err(OpenError::Config { code, text, .. }) => {
+            assert_eq!(*code, R_CONFIG, "{text}");
+            text.clone()
+        }
+        Err(other) => panic!("refused, but not as CONFIG: {other:?}"),
+        Ok(declared) => panic!("admitted: {declared:?}"),
+    }
+}
+
+#[test]
+fn a_reference_at_a_secret_position_names_the_host_its_resolved_url_states() {
+    let named = check(AT_SECRET, REFERENCE, "named", Some(VALUE));
+    assert_eq!(
+        named.result.as_ref().ok(),
+        Some(&vec!["db.internal:5432".to_owned()]),
+        "the resolved URL names db.internal:5432: {:?}",
+        named.result.as_ref().err()
+    );
+    assert_eq!(named.frozen, ["db.internal:5432"]);
+    assert_eq!(named.resolves, 1, "resolved once, for the comparison");
+    for line in &named.logs {
+        assert_no_value(line, "a log line");
+    }
+
+    let other = check(AT_SECRET, REFERENCE, "other", Some(VALUE));
+    let text = refusal(&other);
+    assert!(
+        text.starts_with("auth.reach (module reach-secret-position) declares"),
+        "the private-reach refusal: {text}"
+    );
+    assert!(!text.contains("10.0.0.9"), "{text}");
+    assert_no_value(&text, "the refusal");
+    for line in &other.logs {
+        assert_no_value(line, "a log line");
+    }
+    assert!(other.frozen.is_empty(), "nothing frozen");
+}
+
+#[test]
+fn a_reference_at_a_ref_position_names_the_host_its_resolved_url_states() {
+    let named = check(AT_REF, REFERENCE, "named", Some(VALUE));
+    assert_eq!(
+        named.result.as_ref().ok(),
+        Some(&vec!["db.internal:5432".to_owned()]),
+        "the resolved URL names db.internal:5432: {:?}",
+        named.result.as_ref().err()
+    );
+    assert_eq!(named.frozen, ["db.internal:5432"]);
+    for line in &named.logs {
+        assert_no_value(line, "a log line");
+    }
+
+    let other = check(AT_REF, REFERENCE, "other", Some(VALUE));
+    let text = refusal(&other);
+    assert!(
+        text.starts_with("auth.reach (module reach-ref-position) declares"),
+        "the private-reach refusal: {text}"
+    );
+    assert!(!text.contains("10.0.0.9"), "{text}");
+    assert_no_value(&text, "the refusal");
+    for line in &other.logs {
+        assert_no_value(line, "a log line");
+    }
+}
+
+#[test]
+fn a_reference_that_does_not_resolve_refuses_as_unresolvable() {
+    let want = "auth.reach: /url: the secret reference at /url could not be resolved";
+    for identity in [AT_SECRET, AT_REF] {
+        let failed = check(identity, REFERENCE, "named", None);
+        let text = refusal(&failed);
+        assert_eq!(text, want, "{identity}: the unresolvable-reference refusal");
+        assert!(failed.frozen.is_empty(), "{identity}: nothing frozen");
+    }
+}
+
+#[test]
+fn a_plain_setting_that_names_the_host_resolves_nothing() {
+    let plain = check(AT_SECRET, r#""db.internal:5432""#, "named", None);
+    // `/url` is a secret position: a plain string there does not count, so this one is refused, and no
+    // reference was there to resolve.
+    refusal(&plain);
+    assert_eq!(plain.resolves, 0);
+    let plain = check(AT_REF, r#""db.internal:5432""#, "named", None);
+    assert_eq!(
+        plain.result.as_ref().ok(),
+        Some(&vec!["db.internal:5432".to_owned()]),
+        "{:?}",
+        plain.result.as_ref().err()
+    );
+    assert_eq!(plain.resolves, 0, "nothing to resolve");
+}
+
+struct Capture(Arc<Mutex<Vec<String>>>);
+
+struct Fields<'a>(&'a mut Vec<String>);
+
+impl tracing::field::Visit for Fields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push(format!("{}={value:?}", field.name()));
+    }
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.push(format!("{}={value}", field.name()));
+    }
+}
+
+impl tracing::Subscriber for Capture {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut fields = Vec::new();
+        event.record(&mut Fields(&mut fields));
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(fields.join(" "));
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
