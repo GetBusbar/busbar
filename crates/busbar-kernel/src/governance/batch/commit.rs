@@ -736,6 +736,10 @@ pub struct MoneyWriter {
     suspect: Option<(Item, bool)>,
     /// Build a probe batch next.
     probe: bool,
+    /// The store's one request bound as core's commit sizing, DECIDED ONCE (M16): at open from
+    /// `store`, and in production replaced by the runtime journal's own decided value
+    /// ([`Self::with_commit_limits`]), so both writers read one bound.
+    commit_limits: crate::persistence::facade::Limits,
 }
 
 impl MoneyWriter {
@@ -751,6 +755,7 @@ impl MoneyWriter {
             return Err(MoneyCommitError::NodeZero);
         }
         let watermark = take(&store, node).await?;
+        let commit_limits = within_commit_bound(store.limits(), store.request_bound());
         Ok(Self {
             store,
             node,
@@ -766,7 +771,16 @@ impl MoneyWriter {
             rider_cap: None,
             suspect: None,
             probe: false,
+            commit_limits,
         })
+    }
+
+    /// Size every batch by `limits`, the runtime journal's decided commit sizing
+    /// (`RuntimeJournal::commit_limits`) over the same store: one bound for both writers.
+    #[must_use]
+    pub fn with_commit_limits(mut self, limits: crate::persistence::facade::Limits) -> Self {
+        self.commit_limits = limits;
+        self
     }
 
     pub fn node(&self) -> u64 {
@@ -1217,8 +1231,8 @@ impl MoneyWriter {
                 return Ok(None);
             }
         }
-        // M16: the store's one bound, lowered exactly as the journal lowers it.
-        let limits = within_commit_bound(self.store.limits(), self.store.request_bound());
+        // M16: the store's one bound, decided once (the journal's value in production).
+        let limits = self.commit_limits;
         let (bound, max_rows) = (limits.scan_bytes, limits.scan_items);
         let watermark_at = watermark_address(self.node)?;
         let watermark_row = ROW_RESERVE
