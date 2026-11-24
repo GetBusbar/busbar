@@ -278,6 +278,22 @@ const SITES: &[Site] = &[
         Kind::Funnel,
     ),
     (
+        "crates/busbar-kernel/src/state.rs",
+        "admit_current",
+        "swap_with_commit",
+        1,
+        Kind::Publishes(
+            "the kernel's own test build only (a `#[cfg(test)]` statement, absent from every \
+             shipped binary; no verb reaches it): an armed `state::OVERLAP_NEXT_ADMISSION` \
+             republishes a copy of the serving App between an admission's decision and its \
+             check, so the pass is discarded and the admission is refused stale \
+             (auth/tests/issued_by_core.rs \
+             an_overlapped_admission_answers_the_stale_reason_not_the_discarded_pass, \
+             native_upgrade_tests.rs \
+             an_overlapped_upgrade_or_core_key_admission_answers_the_stale_reason)",
+        ),
+    ),
+    (
         "crates/busbar-kernel/src/config/transaction.rs",
         "apply",
         "commit_rates_and_swap",
