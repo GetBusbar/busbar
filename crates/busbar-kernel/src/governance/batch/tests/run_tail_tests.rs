@@ -627,3 +627,194 @@ async fn a_final_with_no_binding_is_refused_coded_and_never_billed() {
         vec![(other_run(), RunEnd::Refused(RunConflict::Unbound), false)]
     );
 }
+
+/// The log lines written while `f` runs (the coded reports).
+#[derive(Clone, Default)]
+struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn logged<T>(f: impl FnOnce() -> T) -> (T, String) {
+    let logs = Logs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let out = tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        f()
+    });
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    (out, text)
+}
+
+/// Review 1A point 1 (the run side of ONE CANDIDATE): a held entry boards the money candidate as
+/// one `Absent` row with its run tail's money beside it, rides until its end is told, and only a
+/// committed binding answers `bound`.
+#[test]
+fn a_boarded_run_entry_is_one_absent_row_with_its_money_and_is_bound_only_once_committed() {
+    let mut book = RunBook::new();
+    book.bind(other_run(), binding());
+    book.close(stated(1, 3_000_000, 0, 7));
+    let boarded = book.board();
+    assert_eq!(
+        boarded.len(),
+        2,
+        "every held entry rides the next money candidate"
+    );
+    assert!(book.held().is_empty());
+    assert_eq!(book.riding(), 2);
+    assert_ne!(boarded[0].id, boarded[1].id);
+    assert!(boarded.iter().all(|b| b.id >= RUN_RIDER_IDS));
+    assert_eq!(boarded[0].address, binding_address(&other_run()).unwrap());
+    assert!(boarded[0].money.is_none(), "a binding moves no money");
+    assert_eq!(boarded[1].address, receipt_address(&run()).unwrap());
+    assert_eq!(
+        boarded[1].money.as_ref().map(|money| money.cells().count()),
+        Some(2),
+        "the run tail's deltas ride with its receipt"
+    );
+    let seal = crate::seal::lend();
+    assert_eq!(
+        RunReceipt::decode(boarded[1].value.expose(&seal)).unwrap(),
+        *stated(1, 3_000_000, 0, 7).receipt()
+    );
+    assert!(
+        !book.bound(INSTANCE, b"run-of-widgets-2"),
+        "riding is not committed"
+    );
+    book.rode(boarded[0].id, Rode::Committed);
+    book.rode(boarded[1].id, Rode::Committed);
+    assert!(book.bound(INSTANCE, b"run-of-widgets-2"));
+    assert_eq!(book.riding(), 0);
+    book.rode(boarded[1].id, Rode::Committed);
+    assert_eq!(
+        (book.stats().bound, book.stats().billed),
+        (1, 1),
+        "an end told twice counts once"
+    );
+    let mut ends = Vec::new();
+    book.settle(|run, end, receipted| ends.push((run.clone(), end, receipted)));
+    assert_eq!(
+        ends,
+        vec![
+            (other_run(), RunEnd::Bound, false),
+            (run(), RunEnd::Billed, true)
+        ]
+    );
+}
+
+/// Review 1A point 2 (THE LOSER DOES NOT POISON THE BATCH): a rider that lost its `Absent` leaves
+/// with what was read and is judged alone (same final: already applied; another final: refused);
+/// the rest of the batch commits; a rider refused alone ends refused and never answers `bound`.
+#[test]
+fn a_conflicted_run_rider_leaves_the_batch_judged_and_the_rest_commits() {
+    let stored = stated(1, 3_000_000, 0, 7).receipt().encode();
+    let mut book = RunBook::new();
+    book.close(stated(2, 3_000_000, 0, 8));
+    book.close(RunTail::closed(
+        other_run(),
+        UnreadReason::Unreadable,
+        [3; 32],
+        8,
+    ));
+    let boarded = book.board();
+    assert_eq!(boarded.len(), 2);
+    book.rode(boarded[0].id, Rode::Conflicted(vec![Some(stored.clone())]));
+    book.rode(boarded[1].id, Rode::Committed);
+    assert_eq!(
+        book.stats().already_applied,
+        1,
+        "the loser is dropped, counted"
+    );
+    assert_eq!(book.stats().closed, 1, "the rest of the batch commits");
+    assert!(book.held().is_empty(), "the loser never rides again");
+    book.close(stated(1, 9_000_000, 0, 9));
+    let again = book.board();
+    assert_eq!(again.len(), 1);
+    book.rode(again[0].id, Rode::Conflicted(vec![Some(stored)]));
+    assert_eq!(book.stats().refused, 1, "another final is refused");
+    book.bind(run(), binding());
+    let lone = book.board();
+    assert_eq!(lone.len(), 1);
+    book.rode(lone[0].id, Rode::Refused("TooLarge".into()));
+    assert!(!book.bound(INSTANCE, &REFERENCE));
+    assert_eq!(book.riding(), 0);
+    let mut ends = Vec::new();
+    book.settle(|run, end, receipted| ends.push((run.clone(), end, receipted)));
+    assert_eq!(
+        ends,
+        vec![
+            (run(), RunEnd::AlreadyApplied, true),
+            (other_run(), RunEnd::Closed(UnreadReason::Unreadable), true),
+            (
+                run(),
+                RunEnd::Refused(RunConflict::Restated {
+                    held: receipt_digest(&run(), &units(3_000_000, 0)),
+                    stated: receipt_digest(&run(), &units(9_000_000, 0)),
+                }),
+                true
+            ),
+            (run(), RunEnd::Refused(RunConflict::Unwritable), false),
+        ]
+    );
+}
+
+/// One candidate never names a row twice (a second Put on one address makes the whole candidate
+/// invalid: the money writer would stop): a close of a run already RIDING is judged against the
+/// riding one, never boarded beside it; a rider that read its row absent rides again.
+#[test]
+fn a_second_close_of_a_riding_run_never_boards_beside_it() {
+    let mut book = RunBook::new();
+    book.close(stated(1, 3_000_000, 0, 7));
+    let first = book.board();
+    assert_eq!(first.len(), 1);
+    book.close(stated(2, 3_000_000, 0, 7));
+    book.close(stated(1, 4_000_000, 0, 7));
+    assert!(
+        book.board().is_empty(),
+        "no second receipt row of a riding run"
+    );
+    assert_eq!(book.stats().already_applied, 1);
+    assert_eq!(book.stats().refused, 1);
+    book.rode(first[0].id, Rode::Conflicted(vec![None]));
+    assert_eq!(book.held().len(), 1, "read absent: held again");
+    assert_eq!(book.board().len(), 1, "and it rides the next candidate");
+}
+
+/// Review 1A point 10: every refusal of a run entry is coded BUSBAR-8035 (run-receipt-refused)
+/// once, naming the run, including a restated final or a second binding met in the book itself.
+#[test]
+fn every_refused_run_entry_is_coded_once() {
+    let (stats, logs) = logged(|| {
+        let mut book = RunBook::new();
+        book.close(stated(1, 3_000_000, 0, 7));
+        book.close(stated(1, 4_000_000, 0, 7));
+        book.bind(run(), binding());
+        book.bind(
+            run(),
+            RunBinding::new(vec![TEAM.into()], LANE, "key-widget-2").unwrap(),
+        );
+        book.stats()
+    });
+    assert_eq!(stats.refused, 2);
+    let coded: Vec<&str> = logs
+        .lines()
+        .filter(|line| line.contains(RUN_RECEIPT_REFUSED_BANNER))
+        .collect();
+    assert_eq!(coded.len(), 2, "one coded line per refusal: {logs}");
+    assert!(coded.iter().all(|line| line.contains(&run().to_string())));
+}
+
+const RUN_RECEIPT_REFUSED_BANNER: &str = "BUSBAR-8035";
