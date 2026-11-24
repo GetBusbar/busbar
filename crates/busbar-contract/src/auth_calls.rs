@@ -265,7 +265,7 @@ impl std::fmt::Debug for LoginCallback {
 }
 
 /// What a plugin may say about WHY it declined a credential (`complete_login`'s reply extension
-/// `crate::abi::auth::EXT_REJECT_HINT`). Additive: a plugin that states nothing is a plain decline.
+/// `EXT_REJECT_HINT`). Additive: a plugin that states nothing is a plain decline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RejectHint {
     /// The directory reports the account locked (for example Active Directory `data 775`).
@@ -302,7 +302,7 @@ impl LoginSettled {
     }
 
     /// Why a declined credential was declined, when the plugin said
-    /// (`crate::abi::auth::EXT_REJECT_HINT` on a `LOGIN_BAD_CREDENTIAL` reply). The host acts on it
+    /// (`EXT_REJECT_HINT` on a `LOGIN_BAD_CREDENTIAL` reply). The host acts on it
     /// (it stops forwarding attempts for the account) and never shows it to the client. `None`:
     /// a step answered before anything crossed carries no plugin statement.
     pub fn reject_hint(&self) -> Option<RejectHint> {

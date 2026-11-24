@@ -6,7 +6,7 @@
 //! wipe, and is absent once wiped. Linux only (`/proc/self/maps` + `/proc/self/mem`).
 #![cfg(target_os = "linux")]
 
-use busbar_contract::abi::sdk::test_support::canary::{Canary, LEN};
+use busbar_contract::canary_scan::{Canary, LEN};
 
 /// Zero `v`, keep the stores, then free it.
 fn wipe(mut v: Vec<u8>) {

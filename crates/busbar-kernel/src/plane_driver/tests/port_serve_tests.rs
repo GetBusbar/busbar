@@ -8,8 +8,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use busbar_contract::abi::plane::UnitCount;
 use busbar_contract::caps::{OriginKind, ReasonCode};
+use busbar_contract::measurement::UnitCount;
 use busbar_contract::UnitKey;
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::plane::{

@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use busbar_contract::abi::mechanism::route::{RouteAuth, RouteMethod};
+use busbar_contract::route::{RouteAuth, RouteMethod};
 use busbar_kernel::plane_driver::PlaneMoney;
 use busbar_kernel::plane_routes::{PlaneRefusalSpec, PlaneRouteSpec};
 
@@ -284,7 +284,7 @@ pub(crate) fn chain_auth(data_chain: &[ChainAuth]) -> busbar_kernel::guest::Line
     let points = data_chain.iter().fold(0, |set, (_, p)| set | p.bits());
     let tail = busbar_kernel::guest::LineAuth::Chain(
         data_chain.iter().map(|(name, _)| name.clone()).collect(),
-        busbar_contract::abi::auth::AuthPoints(points),
+        busbar_contract::route::AuthPoints(points),
     );
     tail
 }
@@ -296,9 +296,7 @@ pub(crate) fn guest_refusal(listener: &str, refusal: busbar_kernel::guest::Guest
             "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE",
         ]
         .into_iter()
-        .filter(|method| {
-            line.route.methods & busbar_contract::abi::transport::route::method_bit(method) != 0
-        })
+        .filter(|method| line.route.methods & busbar_contract::route::method_bit(method) != 0)
         .collect::<Vec<_>>()
         .join("|")
     };
@@ -396,7 +394,7 @@ pub(crate) fn data_mounts(
     core: &[(String, RouteMethod, RouteAuth)],
     core_mounts: &[CoreMount],
 ) -> Result<DataMounts, String> {
-    use busbar_contract::abi::transport::route::{PATH_EXACT, PATH_PATTERN};
+    use busbar_contract::route::{PATH_EXACT, PATH_PATTERN};
     use busbar_kernel::guest::{Claimant, GuestList, LineAuth, Matched};
 
     let (mut lines, listings) =

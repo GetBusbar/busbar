@@ -227,7 +227,7 @@ impl Candidate {
         }
         if kind == KindCode::Transport {
             let claims: Vec<_> = r.claims.iter().map(String::as_str).collect();
-            busbar_contract::abi::transport::listener_bindings::read(&r.extensions.bytes, &claims)?;
+            busbar_contract::transport::listener_bindings::read(&r.extensions.bytes, &claims)?;
         }
         let words = |class| rewrites(&r, class);
         let mut aliases: Vec<String> = words(REWRITE_ALIAS).collect();
@@ -312,7 +312,7 @@ impl Candidate {
                     let claims: Vec<_> = stated.claims.iter().map(String::as_str).collect();
                     // The legacy slot exists even when its address is implicit. Its declaration
                     // selects the transport before OPEN; a URL need is not required.
-                    busbar_contract::abi::transport::listener_bindings::read(
+                    busbar_contract::transport::listener_bindings::read(
                         &stated.extensions.bytes,
                         &claims,
                     )

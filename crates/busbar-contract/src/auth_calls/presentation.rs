@@ -78,7 +78,7 @@ impl LoginPresentation {
 pub fn login_presentation(extensions: &[u8]) -> Result<Option<LoginPresentation>, &'static str> {
     let mut out = None;
     let mut consumed = 0usize;
-    for (key, value) in crate::abi::mechanism::extensions::entries(extensions) {
+    for (key, value) in crate::extensions::entries(extensions) {
         consumed += 2 + key.len() + 4 + value.len();
         if key != EXT_LOGIN_PRESENTATION.as_bytes() {
             continue;

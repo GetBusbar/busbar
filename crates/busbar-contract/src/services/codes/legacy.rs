@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
+//! THE LEGACY HOST SERVICE CODES (moved out of the old plugin interface folder `abi/`, `abi::host::service`).
+//!
 //! THE HOST SERVICES (`BUSBAR-1.6.0.md` THE DESIGN, host services): the answer codes, spans and handles
 //! of the host services a plugin calls beyond the connector, each named by its dotted service name.
 

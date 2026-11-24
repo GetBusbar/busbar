@@ -3,9 +3,9 @@
 
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use busbar_contract::abi::transport::check::check_route_view;
 use busbar_contract::grammar::Selector;
 use busbar_contract::records::size_limits::Fault;
+use busbar_contract::route::check_route_view;
 use busbar_contract::route::{AuthPoint, AuthPoints};
 use busbar_contract::route::{
     Interner, RouteView, FIELD_VALUE_PREFIX, PATH_CONTAINS, PATH_EXACT, PATH_PATTERN, PATH_PREFIX,

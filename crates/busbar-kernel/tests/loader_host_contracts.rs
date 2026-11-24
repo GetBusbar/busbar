@@ -4,10 +4,10 @@
 // Futures over the serving App's credential custody graph prove Send through more than the
 // default 128 auto-trait steps (see busbar-kernel's lib.rs); the graph is acyclic.
 #![recursion_limit = "256"]
-use busbar_contract::abi::mechanism::{call::Outcome, KindCode};
-use busbar_contract::abi::plane::RecordChain;
 use busbar_contract::ids::RecordSchemaId;
+use busbar_contract::kinds::codes::{KindCode, Outcome};
 use busbar_contract::kinds::RecordBytes;
+use busbar_contract::plane::codes::RecordChain;
 use busbar_contract::plane::codes::CHAIN_LENGTH_PREFIXED;
 use busbar_contract::services::{chain_key, Caller, Later, Ran, RecordsList, Stored};
 use busbar_kernel::host_services::{InstanceFacts, KernelServices as Host, OffloadWorkers};
@@ -155,7 +155,7 @@ fn sight_item(h: &Host, caller: &Caller, counterparty: &str, item: &str, evidenc
 }
 
 fn rows(s: &Stored) -> Vec<(String, String)> {
-    let at = |sp: busbar_contract::abi::mechanism::call::Span| {
+    let at = |sp: busbar_contract::records::size_limits::Span| {
         if sp.offset == busbar_contract::records::size_limits::SPAN_ABSENT {
             return String::new();
         }

@@ -1,17 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! What the host still reads of the old SDK: digests, secret bytes and
-//! their wipe, expiry counting, the recovery and plane record shapes, the
-//! inspection wire, and the Statement helpers.
+//! The byte wipes, the private wiping encoder buffer and the conditional record shapes.
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-pub mod digest;
-pub mod expiry;
 pub mod plane;
 pub(crate) mod secret_bytes;
 pub mod wipe;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;

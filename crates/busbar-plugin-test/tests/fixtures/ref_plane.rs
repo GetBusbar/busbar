@@ -23,7 +23,7 @@
 
 #![forbid(unsafe_code)]
 
-use busbar_contract::abi::transport::route::METHOD_POST;
+use busbar_contract::route::METHOD_POST;
 use busbar_plugin_abi::fail::refused::R_INVALID;
 use busbar_plugin_abi::fail::Fail;
 use busbar_plugin_abi::host::Host;

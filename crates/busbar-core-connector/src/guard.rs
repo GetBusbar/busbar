@@ -9,7 +9,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use arc_swap::ArcSwap;
 
-use busbar_contract::conn::codes::connector;
+use busbar_contract::conn::codes as connector;
 use busbar_contract::net::{
     embedded_ipv4, host_ip, ip_is_cloud_metadata, ip_is_internal, is_alternate_ipv4_encoding,
     is_link_local_v6, judged_host, IpNet, METADATA_HOSTS,

@@ -50,11 +50,6 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use busbar_contract::abi::auth::{AuthPoint, AuthPoints};
-use busbar_contract::abi::plane::RefusalCode;
-use busbar_contract::abi::transport::{
-    FAULT_NONE, STATUS_CALLER_FAULT, STATUS_FAR_END_FAULT, STATUS_OTHER, STATUS_SUCCESS,
-};
 use busbar_contract::auth_calls::codes::STYLE_NEEDS_HEADERS;
 use busbar_contract::auth_calls::{AuthField, Fields, FieldsRequest, OutboundAuth};
 use busbar_contract::caps::{CallId, Pass, ReasonCode, Route};
@@ -65,7 +60,12 @@ use busbar_contract::conn::{
     ConnCause, ConnError, ConnId, InstanceId, NeedId, OpenDesc, PieceKind,
 };
 use busbar_contract::kept::Text;
+use busbar_contract::plane::codes::RefusalCode;
+use busbar_contract::route::{AuthPoint, AuthPoints};
 use busbar_contract::secure::SecureVec;
+use busbar_contract::transport::codes::{
+    FAULT_NONE, STATUS_CALLER_FAULT, STATUS_FAR_END_FAULT, STATUS_OTHER, STATUS_SUCCESS,
+};
 use busbar_contract::transport::wire::{WireFault, WireStatus, WireStatusClass};
 use busbar_kernel_egress::{
     ports::{
@@ -813,7 +813,7 @@ impl Live {
 fn wire_code(piece: &busbar_contract::conn::Piece) -> Option<WireStatus> {
     let namespace = piece.status_namespace.as_deref()?;
     if namespace.is_empty()
-        || namespace.len() > busbar_contract::abi::transport::status::MAX_NAMESPACE_BYTES
+        || namespace.len() > busbar_contract::transport::codes::MAX_NAMESPACE_BYTES
     {
         return None;
     }
@@ -3420,7 +3420,7 @@ impl EgressFarEnd<'_> {
         block: &[u8],
         at: Clocked,
     ) -> FarPiece {
-        use busbar_contract::abi::transport::fields::lines;
+        use busbar_contract::transport::fields::lines;
         let ride = {
             let w = self.lock();
             w.live

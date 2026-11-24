@@ -6,9 +6,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use busbar_contract::abi::mechanism::call::{Outcome, Span};
 use busbar_contract::caps::IdempotencyKey;
 use busbar_contract::ids::RecordSchemaId;
+use busbar_contract::kinds::codes::{Outcome, Span};
 use busbar_contract::kinds::RecordBytes;
 use busbar_contract::records::Retention;
 use busbar_contract::services::codes::service::{self as svc, ItemSpan, MAX_SPANS};
@@ -552,12 +552,12 @@ pub struct InstanceFacts {
     /// an index into [`InstanceFacts::record_kinds`]): a record write of one is APPENDED to its
     /// chain, framed and sealed by the host and verified when read (`crate::host_chains`), never
     /// put.
-    pub record_chains: Vec<busbar_contract::abi::plane::RecordChain>,
+    pub record_chains: Vec<busbar_contract::plane::codes::RecordChain>,
     /// Its record kinds' retention rules, as its tail declares them
     /// (`PlaneTail::record_retentions`, each `kind` an index into [`InstanceFacts::record_kinds`]):
     /// every purge of a listed kind passes its rule ([`KernelServices::record_retention`]); every
     /// other kind is purged by age.
-    pub record_retentions: Vec<busbar_contract::abi::plane::RecordRetention>,
+    pub record_retentions: Vec<busbar_contract::plane::codes::RecordRetention>,
     /// The issued-id prefix its Statement declares (`MARK_WORD_ISSUED_ID_PREFIX`): what leads every
     /// ticket minted for it. `None` = it mints no ticket, and `ticket.mint` is refused.
     pub ticket_prefix: Option<String>,

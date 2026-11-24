@@ -2050,7 +2050,7 @@ fn a_declared_chain_the_host_cannot_keep_refuses_the_admit() {
                 "chained",
                 InstanceFacts {
                     record_kinds: vec![KIND],
-                    record_chains: vec![busbar_contract::abi::plane::RecordChain {
+                    record_chains: vec![busbar_contract::plane::codes::RecordChain {
                         kind,
                         framing,
                         flags: 0,
@@ -2080,7 +2080,7 @@ fn an_instance_declaring_a_kernel_record_kind_is_refused_at_admit() {
                 InstanceFacts {
                     record_kinds: vec![KIND, RecordSchemaId::new(kind)],
                     conditional_record_kinds: vec![1],
-                    record_retentions: vec![busbar_contract::abi::plane::RecordRetention {
+                    record_retentions: vec![busbar_contract::plane::codes::RecordRetention {
                         kind: 1,
                         rule: busbar_contract::host_records::RETENTION_TERMINAL_ONLY,
                     }],
