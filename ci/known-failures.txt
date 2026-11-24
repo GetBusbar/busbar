@@ -30,6 +30,5 @@ busbar-default::e2e_xdialect::e2e_xdialect_decisions
 busbar-default::e2e_xdialect::e2e_xdialect_llm
 busbar-default::e2e_xdialect::e2e_xdialect_mcp
 busbar-default::e2e_xdialect::e2e_xdialect_streaming
-busbar-default::mcp_stdio_serve::a_budgeted_stdio_session_serves_within_budget_and_refuses_over_it
 busbar-default::one_path::verify_every_plane
 busbar-default::secret_source_scan::every_linked_door_plane_is_driven
