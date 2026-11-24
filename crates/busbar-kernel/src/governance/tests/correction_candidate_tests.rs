@@ -324,15 +324,18 @@ impl<C: CorrectionCells> CorrectionCells for Faulty<C> {
     }
 }
 
+/// What another writer does between a read and a commit.
+type Race = Box<dyn FnOnce(&mut Book) + Send>;
+
 /// A store where another writer lands a change between this correction's read and its commit.
 struct Racing {
     inner: NodeRows,
-    race: Mutex<Option<Box<dyn FnOnce(&mut Book) + Send>>>,
+    race: Mutex<Option<Race>>,
 }
 
 impl Racing {
     fn new(inner: NodeRows, race: impl FnOnce(&mut Book) + Send + 'static) -> Self {
-        let race: Box<dyn FnOnce(&mut Book) + Send> = Box::new(race);
+        let race: Race = Box::new(race);
         Self {
             inner,
             race: Mutex::new(Some(race)),
@@ -410,7 +413,7 @@ fn fixture(node: &str, plain: i128, metered: i128) -> Fixture {
     }
 }
 
-fn adj<'a>(delta: &'a BTreeMap<String, Count>, now: u64) -> Adjustment<'a, Count> {
+fn adj(delta: &BTreeMap<String, Count>, now: u64) -> Adjustment<'_, Count> {
     Adjustment {
         key_id: KEY,
         set: "",

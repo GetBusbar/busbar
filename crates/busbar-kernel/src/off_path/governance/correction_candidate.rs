@@ -68,6 +68,9 @@ const UNKNOWN: &str = "usage correction unresolved: an earlier send's outcome is
 const EXHAUSTED: &str = "usage correction unresolved: its rows kept changing and nothing was \
      applied; retry with the same operation id";
 
+/// A candidate's signed changes while it is built, one per (row, lane, unit).
+type Deltas = BTreeMap<(UsageAddress, String, String), i128>;
+
 /// One signed change of one unit on one lane of one usage row, in exact micro-units.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CellDelta {
@@ -349,7 +352,7 @@ async fn plan<C: CorrectionCells>(
     }
 
     let mut after = rows.clone();
-    let mut deltas: BTreeMap<(UsageAddress, String, String), i128> = BTreeMap::new();
+    let mut deltas = Deltas::new();
     for (bucket, window) in targets {
         let plain_at = address(bucket, *window);
         let dated_at = address(&era_bucket(bucket), *window);
@@ -503,7 +506,7 @@ fn address(bucket: &str, window: u64) -> UsageAddress {
 /// zero, and record the change as this candidate's delta.
 fn shift(
     after: &mut BTreeMap<UsageAddress, UsageLedger>,
-    deltas: &mut BTreeMap<(UsageAddress, String, String), i128>,
+    deltas: &mut Deltas,
     row_at: &UsageAddress,
     lane: &str,
     unit: &str,
