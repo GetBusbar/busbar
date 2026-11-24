@@ -130,3 +130,44 @@ fn unit_series_lists_only_the_members_of_the_named_sum_on_the_lane() {
         vec![(String::from("sprockets"), whole_count(100))]
     );
 }
+
+/// The derived usage view carries one count per sum of the list, the cell's rows plus the
+/// observed lanes, and its leading entry is the first name of the list (the bridged sum): the
+/// figure the report's fixed member keeps, equal to what the fixed reader gave.
+#[test]
+fn the_derived_view_counts_every_sum_and_leads_with_the_first_name_of_the_list() {
+    use crate::persistence::observations::BudgetTotal;
+    install_fixture();
+    let era = RawRateEra::legacy(0);
+    let own = lane(FIXTURE_PLANE, "line-1");
+    let mut cell = BudgetCell::fresh(0);
+    let [a, b, ..] = RESERVED_UNITS;
+    cell.accrue_raw(&own, era, &counts(&[("widgets", 5), (a, 7)]))
+        .unwrap();
+    let observed = BudgetTotal {
+        units: BTreeMap::from([(own.clone(), counts(&[("gadgets", 4), (b, 3)]))]),
+        ..BudgetTotal::default()
+    };
+    let (lead, units) = super::state::native_runtime::sum_counts(&cell, &observed).unwrap();
+    assert_eq!(
+        lead,
+        cell.total_tokens().checked_add(whole_count(3)).unwrap(),
+        "the leading figure is the fixed reader's count plus the observed members"
+    );
+    assert_eq!(units.first(), Some(&(bridged_name(), lead)));
+    assert_eq!(
+        units
+            .iter()
+            .find(|(name, _)| *name == FIXTURE_SUM)
+            .map(|(_, total)| *total),
+        Some(whole_count(5 + 4)),
+        "a declared sum counts its members on the cell and on the observed lane"
+    );
+    assert!(
+        units.iter().all(|(name, _)| super::units::is_sum(name)),
+        "the view lists sums only"
+    );
+    let (alone, _) =
+        super::state::native_runtime::sum_counts(&cell, &BudgetTotal::default()).unwrap();
+    assert_eq!(alone, cell.total_tokens());
+}

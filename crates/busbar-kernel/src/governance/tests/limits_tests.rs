@@ -2085,6 +2085,59 @@ async fn exact_accrual_overflow_leaves_every_chain_bucket_and_meter_unchanged() 
     assert!(g.pending_metering_totals().1.is_zero());
 }
 
+/// The pre-publish check is name-free: a report whose own class fits, but whose bucket's total
+/// over ALL classes would no longer fit a Count, is refused before any bucket or meter changes,
+/// whatever the classes are called.
+#[tokio::test]
+async fn all_class_total_overflow_leaves_every_chain_bucket_and_meter_unchanged() {
+    let g = gov().await;
+    let cm = model(&[(
+        "full",
+        group_cfg(
+            None,
+            true,
+            vec![limit(
+                LimitMetric::Requests,
+                u64::MAX,
+                Some(LimitWindow::Day),
+            )],
+        ),
+    )]);
+    let k = key("vk_all_class_total", Some("full"));
+    let now = 1_700_000_000;
+    let era = RawRateEra::legacy(0);
+    let bucket = "group:full@day";
+    let mut full = BudgetCell::fresh(budget_window("day", now));
+    full.accrue_raw(
+        "m",
+        era,
+        &BTreeMap::from([("widgets".into(), busbar_contract::count::MAX)]),
+    )
+    .unwrap();
+    let before = full.models[0].cur.clone();
+    g.budget.write(bucket).insert(bucket.into(), full);
+    let result = g.record_counts_served_in_era(
+        &cm,
+        &k,
+        "",
+        "m",
+        Some("p"),
+        &BTreeMap::from([("gadgets".into(), Count::ONE)]),
+        now,
+        era,
+    );
+    assert_eq!(result, Err(CountError::Overflow));
+    assert!(!g.budget.read(&k.id).contains_key(k.id.as_str()));
+    let cells = g.budget.read(bucket);
+    assert_eq!(cells[bucket].models.len(), 1);
+    assert_eq!(
+        cells[bucket].models[0].cur, before,
+        "a refused report changes no count"
+    );
+    drop(cells);
+    assert!(g.pending_metering_totals().1.is_zero());
+}
+
 static CLASS_PARENT_PLANE: crate::plane_driver::registry::PlaneDecl =
     crate::plane_driver::registry::PlaneDecl {
         declaration: crate::plane_driver::registry::PlaneDeclaration {

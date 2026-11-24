@@ -673,7 +673,20 @@ impl GovState {
 
     /// Returns true when durable unit custody owns this bill. The caller must then bypass the
     /// ordinary write-behind bill, whose independently generated operation IDs would duplicate it.
-    pub fn finish_unit_checkpoint(&self, mut snapshot: UnitCheckpoint) -> bool {
+    pub fn finish_unit_checkpoint(&self, snapshot: UnitCheckpoint) -> bool {
+        self.finish_unit_checkpoint_then(snapshot, || {})
+    }
+
+    /// [`Self::finish_unit_checkpoint`], with `after_publish` run once the terminal counts are
+    /// published to their budget cells, under the shard guards that published them: the
+    /// admission's last unit gives its hold on capped windows back there (design d). Not run when
+    /// nothing is applied here (custody off, an earlier terminal already applied, or a refused
+    /// accrual): the hold then waits for the admission's last participant to end.
+    pub(crate) fn finish_unit_checkpoint_then(
+        &self,
+        mut snapshot: UnitCheckpoint,
+        after_publish: impl FnOnce(),
+    ) -> bool {
         if !self.unit_checkpoints_enabled() {
             return false;
         }
@@ -697,7 +710,7 @@ impl GovState {
         // Admission does not take the book's lock, so it may run between a failed apply and the
         // recovered insert. A failed apply changes no count, and the entry is still the
         // pre-finish live one, so such an admission sees exactly the pre-finish state.
-        let entry = match self.apply_unit_checkpoint_live(&snapshot) {
+        let entry = match self.apply_unit_checkpoint_live_then(&snapshot, after_publish) {
             Ok(()) => Pending::terminal(snapshot, persisted),
             Err(failed) => {
                 tracing::error!(unit = snapshot.unit, error = %failed,

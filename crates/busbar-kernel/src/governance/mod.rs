@@ -762,11 +762,48 @@ pub struct AdmitGrant {
     /// The governed admission gate's count (SHUTDOWN-HANG F4a), released when the grant drops,
     /// which is after its unit's terminal checkpoint is staged.
     hold: Option<drain::GateHold>,
+    /// The unit of work's hold on the capped windows of its budgets of a unit (design d): its
+    /// estimate, reserved at admission inside the all-or-nothing critical section. `None` holds
+    /// nothing (no estimate, or no budget of a unit it reaches). Given back after the unit's
+    /// counts are posted ([`GovState::record_counts_settled`]; on the plane driver's path by the
+    /// admission's last fee participant in the step that publishes its counts, else by
+    /// `GovState::settle_unit_hold` once that participant ended), resized by a retry
+    /// ([`GovState::resize_unit_hold`]), and released by the drop on every other end (a refund,
+    /// a cancel, a drain, a panic): a hold never outlives its grant.
+    unit_hold: std::sync::Mutex<Option<unit_window::UnitHold>>,
 }
 
 impl AdmitGrant {
     pub fn charge(&self) -> &FeeCharge {
         &self.charge
+    }
+
+    /// The unit of work's hold, locked. Taken inside the budget shard guards of the cells it
+    /// holds (the hold table's lock rule), never around a shard guard.
+    fn unit_hold(&self) -> std::sync::MutexGuard<'_, Option<unit_window::UnitHold>> {
+        self.unit_hold
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// SETTLED (design d): the unit of work's hold on capped windows is given back. Called only
+    /// where the admission's last counts were just posted, inside the budget shard guards that
+    /// posted them (the hold table's lock rule), so no admission reads a window with the hold
+    /// gone and the counts not yet there. A grant holding nothing gives nothing back.
+    pub(crate) fn give_back_units(&self) {
+        let hold = self.unit_hold().take();
+        if let Some(hold) = hold {
+            hold.release();
+        }
+    }
+
+    /// Whether the grant holds part of a capped window.
+    #[cfg(test)]
+    #[must_use]
+    pub fn holds_units(&self) -> bool {
+        self.unit_hold()
+            .as_ref()
+            .is_some_and(|hold| !hold.is_empty())
     }
 
     /// THE ADMISSION SETTLED: its `concurrent` slots are free from now. Called only by the money
@@ -840,6 +877,10 @@ pub struct GovState {
     pub(crate) fleet: fleet_cap::FleetCaps,
 
     selected_rates: Arc<selected_resource::SelectedRates>,
+
+    /// The process's live holds on capped unit windows (design d), kept across configuration
+    /// reloads as the governor is: a reload never forgets a unit in flight.
+    pub(crate) unit_windows: Arc<unit_window::UnitWindows>,
 
     pub(crate) recovery_book: recovery::RecoveryBook,
 
@@ -1038,7 +1079,9 @@ pub mod mint_policy;
 pub mod group_provision;
 
 pub(crate) mod state;
-pub use state::admitted_view::{AdmissionViewUnavailable, AdmittedView, SessionRemaining};
+pub use state::admitted_view::{
+    AdmissionViewUnavailable, AdmittedView, SessionRemaining, UnitRemaining,
+};
 pub(crate) use state::identity_runtime::{
     admit_key_row, cache_snapshot, committed_key, install_live_key,
 };
@@ -2419,6 +2462,10 @@ mod budget_cell_tests;
 mod unit_budget_admission_tests;
 
 #[cfg(test)]
+#[path = "tests/unit_reserve_tests.rs"]
+mod unit_reserve_tests;
+
+#[cfg(test)]
 #[path = "tests/unit_total_tests.rs"]
 mod unit_total_tests;
 
@@ -2496,20 +2543,29 @@ pub fn metering_bucket(now: u64) -> u64 {
 /// the token ledger, each era at the rate card in force when it was earned, at the moment of the
 /// read - never stored.
 ///
-/// A pure three-field figure with no engine dependency at all, so it lives HERE (the neutral
+/// A pure figure with no engine dependency at all, so it lives HERE (the neutral
 /// governance vocabulary) rather than in the engine: a plane's tests read it back off the neutral
 /// registry seam (`testkit::engine_kit::GovKit::usage_for`), and the engine re-exports this very
 /// type as `busbar_kernel::governance::DerivedUsage` — the same type, one home.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DerivedUsage {
     /// The spend derived from the token ledger at the rate card in force per era, truncated to whole
     /// cents.
     pub spend_cents: i64,
-    /// The token count the ledger holds for the bucket.
+    /// The count of the FIRST name [`units::each_unit_name`] yields, read from [`Self::units`]:
+    /// the list yields the bridged sum first, so this is the figure the report has always carried
+    /// under this member. Zero when the first name is not a sum.
     pub tokens: Count,
     /// The admission count the ledger holds for the bucket.
     pub requests: u64,
+    /// The bucket's count of every sum in the one list ([`units::each_unit_name`] filtered by
+    /// [`units::is_sum`]), in the list's order, under the name the declaration gives it.
+    pub units: UnitCounts,
 }
+
+/// One count per sum of the list, in the list's order (see [`DerivedUsage::units`]). A bucket
+/// sees a handful of sums: they stay inline.
+pub type UnitCounts = smallvec::SmallVec<[(&'static str, Count); 2]>;
 
 pub const SECS_PER_DAY: u64 = 86_400;
 
