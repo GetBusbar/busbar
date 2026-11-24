@@ -123,12 +123,39 @@ pub struct ExpiredRun {
 pub struct RunFlush {
     /// Rows the store applied; their creates may now dispatch.
     pub written: usize,
+    /// Rows the store applied after their create stopped waiting: never dispatched, the row
+    /// holds its live slot to its ceiling like any run.
+    pub orphaned: usize,
     /// Rows kept because their run's binding has not committed (a work row never precedes it).
     pub unbound: usize,
     /// Rows kept because the store did not apply them.
     pub failed: usize,
     /// Rows dropped because their create stopped waiting (503, nothing dispatched).
     pub abandoned: usize,
+    /// Instances whose live-run refresh could not read this tick: they keep their last count
+    /// (never admit more) until a later tick reads.
+    pub quota_unread: usize,
+}
+
+/// The `Retry-After` (seconds) of the durability refusal, as every other 503
+/// `durability_unavailable` core answers (a stalled store, a full custody backlog).
+pub const DURABILITY_RETRY_AFTER_S: u64 = 1;
+
+/// Why a run's create may not dispatch: its run was not recorded by the request's deadline
+/// (RUN-ONCE C). It is the durability refusal, never "unsupported": 503 with `code` and
+/// `Retry-After: retry_after_s`; nothing is dispatched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunNotRecorded {
+    pub code: busbar_contract::caps::ReasonCode,
+    pub retry_after_s: u64,
+}
+
+impl RunNotRecorded {
+    /// The one refusal of a create whose run is not recorded in time: the store's stall code.
+    pub const STALLED: Self = Self {
+        code: busbar_contract::caps::ReasonCode::DurabilityUnavailable,
+        retry_after_s: DURABILITY_RETRY_AFTER_S,
+    };
 }
 
 /// A run's work opened on a request with no store call (RUN-ONCE B). The create waits on
@@ -150,9 +177,14 @@ impl RunOpening {
     }
 
     /// Wait until the tick wrote the run's work row (after its binding committed), at most until
-    /// `deadline` (the request's). Ok = the reference text; past the deadline `R_UNSUPPORTED`
-    /// (503): nothing may be dispatched.
-    pub async fn committed(mut self, deadline: std::time::Instant) -> Result<Box<str>, u32> {
+    /// `deadline` (the request's). Ok = the reference text.
+    ///
+    /// # Errors
+    /// [`RunNotRecorded`] past the deadline: nothing may be dispatched.
+    pub async fn committed(
+        mut self,
+        deadline: std::time::Instant,
+    ) -> Result<Box<str>, RunNotRecorded> {
         let deadline = tokio::time::Instant::from_std(deadline);
         if matches!(
             tokio::time::timeout_at(deadline, &mut self.written).await,
@@ -162,7 +194,11 @@ impl RunOpening {
             Ok(reference_text(&self.run).into())
         } else {
             // No recorded run, no paid send: the create answers 503 and dispatches nothing.
-            Err(R_UNSUPPORTED)
+            // RED stub (RUN-ONCE IX-C review point 4): still the old "unsupported" answer.
+            Err(RunNotRecorded {
+                code: busbar_contract::caps::ReasonCode::Internal,
+                retry_after_s: 0,
+            })
         }
     }
 }
