@@ -649,16 +649,7 @@ fn read_tree(root: &Path, failures: &mut Vec<String>) -> Tree {
             manifests.insert(path, text);
         }
     }
-    let mut roots = BTreeSet::new();
-    for path in manifests.keys() {
-        let dir = &path[..path.len() - "Cargo.toml".len()];
-        for root_file in ["src/lib.rs", "src/main.rs"] {
-            let candidate = format!("{dir}{root_file}");
-            if files.contains_key(&candidate) {
-                roots.insert(candidate);
-            }
-        }
-    }
+    let mut roots = manifest_roots(&manifests, &files);
     let workspace = scan::load();
     for package in &workspace.packages {
         for target in package.production_roots() {
@@ -670,6 +661,30 @@ fn read_tree(root: &Path, failures: &mut Vec<String>) -> Tree {
         manifests,
         roots,
     }
+}
+
+/// The conventional roots of every tracked package manifest, except vendored upstream sources under
+/// `third_party/` (outside the workspace, kept byte-identical to their release, so they cannot carry
+/// first-party attributes; the core scan skips them too, ba869d548e). E2 judges first-party roots only;
+/// E1 still walks every tracked `.rs` file, vendored ones included, so no `unsafe` enters through them.
+fn manifest_roots(
+    manifests: &BTreeMap<String, String>,
+    files: &BTreeMap<String, String>,
+) -> BTreeSet<String> {
+    let mut roots = BTreeSet::new();
+    for path in manifests.keys() {
+        if path.starts_with("third_party/") {
+            continue;
+        }
+        let dir = &path[..path.len() - "Cargo.toml".len()];
+        for root_file in ["src/lib.rs", "src/main.rs"] {
+            let candidate = format!("{dir}{root_file}");
+            if files.contains_key(&candidate) {
+                roots.insert(candidate);
+            }
+        }
+    }
+    roots
 }
 
 /// The comparison revisions (UNSAFE-MIN A11): the merge base with the target tip and the tip itself,
@@ -954,6 +969,48 @@ mod fixtures {
     fn the_fixture_baseline_is_green() {
         let failures = judge(&tree(), &register(4, 2, ""), &base());
         assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    /// A vendored `third_party/` package is no E2 root (it stays upstream's bytes, dev loop 40394), a
+    /// first-party one still is, and E1 still reds an `unsafe` token in a vendored file.
+    #[test]
+    fn vendored_packages_are_no_roots_but_their_files_are_walked() {
+        let mut tree = tree();
+        for dir in ["third_party/v", "crates/y"] {
+            tree.manifests.insert(
+                format!("{dir}/Cargo.toml"),
+                "[package]\nname = \"v\"\n".to_string(),
+            );
+            tree.files
+                .insert(format!("{dir}/src/lib.rs"), "fn f() {}\n".to_string());
+        }
+        let roots = manifest_roots(&tree.manifests, &tree.files);
+        assert!(!roots.contains("third_party/v/src/lib.rs"), "{roots:?}");
+        assert!(roots.contains("crates/y/src/lib.rs"), "{roots:?}");
+        tree.roots = roots;
+        let failures = judge(&tree, &register(4, 2, ""), &base());
+        assert!(
+            failures
+                .iter()
+                .any(|failure| failure.contains("the package root crates/y/src/lib.rs lacks")),
+            "{failures:?}"
+        );
+        assert!(
+            !failures
+                .iter()
+                .any(|failure| failure.contains("third_party")),
+            "{failures:?}"
+        );
+        tree.files.insert(
+            "third_party/v/src/lib.rs".to_string(),
+            "fn f() { unsafe {} }\n".to_string(),
+        );
+        red(
+            &tree,
+            &register(4, 2, ""),
+            &base(),
+            "unsafe: third_party/v/src/lib.rs has 1 escape tokens",
+        );
     }
 
     /// RT1: a walk red for each tree, the standalone workspaces included.
