@@ -20,6 +20,8 @@ const USER_BOUND: &str = "user-bound";
 /// The epochs tried after the key's own marker: 1.5.5's rotate and revoke wrote a random
 /// generation (`state.rs:191, 1277`), so the epoch a key was minted under is not always its own.
 const EPOCH_PROBE: u64 = 256;
+/// The built-in chain member that verifies Busbar's own keys: it mints no self-serve key.
+const BUILT_IN_KEYS: &str = "keys";
 
 /// What [`convert`] found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,11 +111,35 @@ pub fn rename_group_grants(
 }
 
 /// The one identity provider the configuration `text` could mint a self-serve key through, by name,
-/// or `None` when it names none or several (or does not parse).
+/// or `None` when it names none or several (or does not parse). 1.5.5 minted one through the token
+/// exchange, for a principal its data chain (`auth.chain`) identified, and through hosted sign-in,
+/// for a provider with a `browser_login` block; a provider named only in `auth.admin_auth` and the
+/// built-in `keys` mint none. The 1.6.0 document keeps all three, so either shape answers the same.
+/// Several (or an unreadable document) answer `None`: the migrator cannot say whose a binding was.
 #[must_use]
 pub fn sole_self_key_provider(text: &str) -> Option<String> {
-    let _ = text;
-    None
+    use busbar_contract::yaml::{Value, ValueExt};
+    let doc: Value = busbar_contract::yaml::from_str(text).ok()?;
+    let chain: Vec<&str> = doc
+        .get("auth")
+        .and_then(|auth| auth.get("chain"))
+        .and_then(ValueExt::as_sequence)
+        .map(|names| names.iter().filter_map(ValueExt::as_str).collect())
+        .unwrap_or_default();
+    let mut minting = doc
+        .get("identity-providers")
+        .and_then(ValueExt::as_mapping)
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, def)| {
+            let name = name.as_str()?;
+            let hosted = def
+                .get("browser_login")
+                .is_some_and(|login| !login.is_null());
+            (name != BUILT_IN_KEYS && (hosted || chain.contains(&name))).then_some(name)
+        });
+    let sole = minting.next()?;
+    minting.next().is_none().then(|| sole.to_owned())
 }
 
 /// Convert one KEY row in place: its 1.5.5 group reach kept ([`keep_group_reach`]), then a
@@ -127,7 +153,11 @@ pub fn convert(key: &mut VirtualKey, grant_kind: &str, self_keys: Option<SelfKey
     let Some(sub) = candidate(key).map(str::to_owned) else {
         return Verdict::NotSelf;
     };
-    let Some(SelfKeys { id: derive, .. }) = self_keys else {
+    let Some(SelfKeys {
+        id: derive,
+        provider,
+    }) = self_keys
+    else {
         return Verdict::Unverified;
     };
     let verified = marker_epoch(key)
@@ -139,6 +169,8 @@ pub fn convert(key: &mut VirtualKey, grant_kind: &str, self_keys: Option<SelfKey
     }
     key.idp_subject = Some(sub);
     key.binding_mode = Some(USER_BOUND.to_owned());
-    key.idp_provider = None;
+    // The one provider the configuration could mint through, else none: the first token exchange
+    // of the subject then adopts the binding, audited (BUSBAR-4072).
+    key.idp_provider = provider.map(str::to_owned);
     Verdict::Verified
 }

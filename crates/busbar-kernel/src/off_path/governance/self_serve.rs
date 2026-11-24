@@ -21,6 +21,30 @@ use crate::governance::{
 /// (`crate::auth::login::self_key_minted_row`).
 pub(crate) const SELF_SERVE_MINT_ACTION: &str = "self_serve.mint";
 
+/// The admin-log action of a provider-less binding's adoption by the provider that minted through
+/// it first ([`audited_adoption`]).
+pub(crate) const SELF_SERVE_ADOPT_ACTION: &str = "self_serve.adopt";
+
+/// Audit and log one adoption of a provider-less self-serve binding (a 1.5.5 upgrade whose
+/// configuration named several self-minting providers) by `provider`, after it is committed: one
+/// `self_serve.adopt` / applied row on the subject naming the provider, and one WARN line
+/// (BUSBAR-4072). Neither names the key.
+fn audited_adoption(user_sub: &str, provider: &str) {
+    crate::diag_warn!(
+        crate::diagnostics::SELF_KEY_BINDING_ADOPTED,
+        subject = %user_sub,
+        provider = %provider,
+        "a self-serve key that names no identity provider (carried from 1.5.5) was adopted by the \
+         provider that signed its subject in first; every other provider is now refused for it"
+    );
+    crate::audit::auditlog::emit_admin_hostless_now(
+        SELF_SERVE_ADOPT_ACTION,
+        &format!("subject:{user_sub}#provider:{provider}"),
+        crate::audit_ring::OUTCOME_APPLIED,
+        user_sub,
+    );
+}
+
 /// Whether `key` is `user_sub`'s self-serve binding, wherever an admin moved it: a user-bound row
 /// for that IdP subject, or a legacy 1.5.5 row (no `idp_subject`) in the subject's own group.
 pub(crate) fn is_self_binding_of(key: &VirtualKey, user_sub: &str) -> bool {
@@ -391,6 +415,9 @@ impl GovState {
                         .await?;
                     let updated = committed_key(&commit, &updated.id)?;
                     self.publish_identity(commit);
+                    if adopt {
+                        audited_adoption(user_sub, provider);
+                    }
                     let generation = binding_generation(&updated.generation_hash);
                     let token = material.signer.mint(&updated.id, exp, generation);
                     Ok((updated, token))
@@ -466,6 +493,10 @@ impl GovState {
             ),
             None => None,
         };
+        // A refresh over a binding that names no provider stamps this one on it: an adoption.
+        let adopt = previous
+            .as_ref()
+            .is_some_and(|previous| previous.idp_provider.is_none());
         let epoch = previous
             .as_ref()
             .map(|key| {
@@ -487,6 +518,9 @@ impl GovState {
                 previous.as_deref(),
             )
             .await?;
+        if adopt {
+            audited_adoption(user_sub, provider);
+        }
         Ok(out)
     }
 }

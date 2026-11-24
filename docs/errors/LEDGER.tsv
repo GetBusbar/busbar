@@ -356,3 +356,4 @@ BUSBAR-4068	login-plugin-not-run	1.6.0
 BUSBAR-4069	login-plugin-deadline-exceeded	1.6.0
 BUSBAR-4070	login-begin-ceiling	1.6.0
 BUSBAR-4071	login-callback-throttled	1.6.0
+BUSBAR-4072	self-key-binding-adopted	1.6.0
