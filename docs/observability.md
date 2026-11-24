@@ -267,6 +267,7 @@ operator-chosen and not listed.
 | `busbar_upstream_failures_total` | counter | `pool`, `lane`, `disposition` | none | Upstream failures, by pool, lane, and breaker disposition |
 | `busbar_upstream_untrusted_total` | counter | `pool`, `lane`, `trigger` | none | Upstream dials refused as not trusted (a possible interception: the far end's key moved from its pin, or its certificate does not name the host), by pool, lane and trigger (pin_mismatch, name_mismatch); never counted as an outage |
 | `busbar_webhook_logs_dropped_total` | counter | none | none | Request-log webhook deliveries shed because the bounded in-flight delivery cap was saturated |
+<!-- metric-catalogue:end -->
 
 ## Response headers
 
