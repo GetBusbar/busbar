@@ -629,10 +629,14 @@ pub fn snapshot() -> Option<Vec<Family>> {
 /// Bounded request-phase telemetry for an authorized internal reader. Missing/failed recorder
 /// initialization is unavailable, never an invented zero snapshot.
 pub fn request_snapshot(limit: usize) -> Option<RequestSnapshot> {
+    #[cfg(any(test, feature = "test-support"))]
+    let _serial = crate::telemetry::drain_serial::lock();
     let Some(Some(source)) = HANDLE.get() else {
         request_store::unavailable();
         return None;
     };
+    // Phase samples wait in each thread's bank until a flush folds them into the store.
+    crate::telemetry::flush_to_recorder();
     source.request_snapshot(limit)
 }
 
@@ -660,9 +664,12 @@ pub fn request_snapshot_budgeted(
     Option<crate::limits::output::Captured<RequestSnapshot>>,
     crate::limits::output::OutputError,
 > {
+    #[cfg(any(test, feature = "test-support"))]
+    let _serial = crate::telemetry::drain_serial::lock();
     let Some(Some(source)) = HANDLE.get() else {
         request_store::unavailable();
         return Ok(None);
     };
+    crate::telemetry::flush_to_recorder();
     source.request_snapshot_budgeted(limit, request)
 }
