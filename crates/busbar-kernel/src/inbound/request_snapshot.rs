@@ -183,8 +183,6 @@ impl ChargedRequestSnapshot {
         let credit = request
             .try_reserve(extent)
             .map_err(SnapshotError::Capacity)?;
-        // The head copied whole into the snapshot (method, target, fields, peer, body).
-        busbar_contract::work_count::tally(busbar_contract::work_count::Work::HeaderCopy);
         let mut bytes = SecureVec::with_capacity(extent).map_err(|_| SnapshotError::Allocation)?;
         let method = append(&mut bytes, input.method.as_bytes(), extent)?;
         let path = append(&mut bytes, input.path.as_bytes(), extent)?;
@@ -238,8 +236,6 @@ impl ChargedRequestSnapshot {
             .request()
             .try_reserve(extent)
             .map_err(SnapshotError::Capacity)?;
-        // The restated header block: a copy of the head's fields.
-        busbar_contract::work_count::tally(busbar_contract::work_count::Work::HeaderCopy);
         let mut bytes = SecureVec::with_capacity(extent).map_err(|_| SnapshotError::Allocation)?;
         pack_headers(&mut bytes, headers, count, extent)?;
         Ok(Arc::new(Self {

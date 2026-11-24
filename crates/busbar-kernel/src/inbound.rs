@@ -61,7 +61,7 @@ const _: () = assert!(FIELD_DESCRIPTOR >= LINE_LENGTHS);
 ///   path's longest holder is the request's `RequestBinding` (`inbound::native`), the unit path's
 ///   the request admission's shared `Arc<Head>` (`AdmittedRequest::original`); both end with the
 ///   request.
-#[derive(Default, PartialEq, Eq)]
+#[derive(Default, Clone, PartialEq, Eq)]
 pub struct Fields {
     bytes: Vec<u8>,
     count: usize,
@@ -71,8 +71,6 @@ impl Fields {
     /// Room for exactly `count` lines holding `bytes` name and value bytes in all, taken now;
     /// `None` when exactly that room cannot be taken.
     pub fn with_room(count: usize, bytes: usize) -> Option<Self> {
-        // The one copy of a head's field lines (HEADER-COPY): counted per request.
-        busbar_contract::work_count::tally(busbar_contract::work_count::Work::HeaderCopy);
         let extent = count.checked_mul(LINE_LENGTHS)?.checked_add(bytes)?;
         let mut room = Vec::new();
         room.try_reserve_exact(extent).ok()?;
@@ -142,18 +140,6 @@ impl Drop for Fields {
         drop(busbar_contract::secure::SecureVec::from(std::mem::take(
             &mut self.bytes,
         )));
-    }
-}
-
-/// A copy of the lines is another head copy, counted (`Head::duplicate`): exactly the lines
-/// written, into an allocation of its own that wipes on drop.
-impl Clone for Fields {
-    fn clone(&self) -> Self {
-        busbar_contract::work_count::tally(busbar_contract::work_count::Work::HeaderCopy);
-        Self {
-            bytes: self.bytes.clone(),
-            count: self.count,
-        }
     }
 }
 
@@ -731,8 +717,6 @@ impl AsRef<[u8]> for FieldBytes {
 }
 
 fn build_header_map(head: &Head) -> axum::http::HeaderMap {
-    // Every field value copied once more, into the header map's own wiping storage.
-    busbar_contract::work_count::tally(busbar_contract::work_count::Work::HeaderCopy);
     let mut headers = axum::http::HeaderMap::new();
     for (n, v) in &head.fields {
         if let (Ok(n), Ok(v)) = (

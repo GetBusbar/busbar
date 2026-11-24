@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! CRED-ONCE (HOT-5): a request's credential head is walked once and a presented JWT decoded
-//! once by the engine, whatever judges read it (the sender constraint, the bound-carrier scan,
+//! CRED-ONCE (HOT-5): a request's credential head is read once (`HeadCredentials`) and that one
+//! reading is passed to every judge that reads it (the sender constraint, the bound-carrier scan,
 //! the audience pre-filter, core's own keys and issued credentials). 1.5.5 extracted the caller's
-//! credential once (`auth/mod.rs`, `extract_client_token`).
+//! credential once (`auth/mod.rs`, `extract_client_token`). The walk and decode counts that pin
+//! "once" are core-speed/enforce's (`Work::HeaderWalk`, `Work::JwtDecode`): they land with it.
 //!
 //! And every edge line keeps the outcome each judge gave it before the reads were carried: a
 //! non-text carrier, an empty one, a decoy first bearer, a bound token on a later line, a
@@ -13,32 +14,19 @@
 
 use super::*;
 
-/// The route's preparation of one request carrying exactly `fields` (any bytes), and the head
-/// walks and JWT decodes it cost on this thread.
-async fn prepared_counting(
-    f: &Fixture,
-    stream: u64,
-    fields: &[(&str, &[u8])],
-) -> (Result<(), DataRefused>, (u64, u64)) {
+/// The route's preparation of one request carrying exactly `fields` (any bytes).
+async fn outcome(f: &Fixture, stream: u64, fields: &[(&str, &[u8])]) -> Result<(), DataRefused> {
     let fields = fields
         .iter()
         .map(|(name, value)| ((*name).to_owned(), value.to_vec()))
         .collect();
     let (mut request, _wire, cx, _owner) = arrival_with(f, stream, fields, b"admin-body");
     let preparation = request.begin_data_preparation().unwrap();
-    let before = busbar_contract::work_count::auth_reads_here();
-    let judged = f
-        .route
+    f.route
         .prepare(preparation, cx)
         .await
         .map(drop)
-        .map_err(|failed| failed.reason());
-    let after = busbar_contract::work_count::auth_reads_here();
-    (judged, (after.0 - before.0, after.1 - before.1))
-}
-
-async fn outcome(f: &Fixture, stream: u64, fields: &[(&str, &[u8])]) -> Result<(), DataRefused> {
-    prepared_counting(f, stream, fields).await.0
+        .map_err(|failed| failed.reason())
 }
 
 fn bound_jwt() -> String {
@@ -47,39 +35,28 @@ fn bound_jwt() -> String {
     ))
 }
 
-/// A JWT the audience pre-filter refuses is judged by one walk of the head and two decodes: the
-/// owner's one reading of each line (`issuer::seam::constraint`, which answers the head's sender
-/// constraint AND each line's bound verdict, consumed by the bound-carrier scan), and core's own
-/// audience pre-filter. The bound-carrier scan no longer asks the owner again (designer ruling on
-/// CRED-ONCE, 2026-11-24: the owner is asked once per line and returns its verdict per line).
-/// Before CRED-ONCE: 3 walks and 3 decodes.
+/// A JWT the audience pre-filter refuses is refused before the chain is asked: the owner's one
+/// reading of each line (`issuer::seam::constraint`, which answers the head's sender constraint
+/// AND each line's bound verdict, consumed by the bound-carrier scan), then core's own audience
+/// pre-filter.
 #[tokio::test(flavor = "current_thread")]
-async fn a_jwt_request_walks_its_head_once_and_decodes_its_token_once_per_reader() {
+async fn a_foreign_jwt_is_refused_before_the_chain() {
     crate::issuer::issuer_seam_tests::owner();
     let (f, port) = bound_route();
     let foreign = format!("Bearer {}", minted_for(PLANE_B));
-    let (judged, (walks, decodes)) =
-        prepared_counting(&f, 1, &[("authorization", foreign.as_bytes())]).await;
+    let judged = outcome(&f, 1, &[("authorization", foreign.as_bytes())]).await;
     assert_eq!(judged, Err(DataRefused::Credential));
-    assert_eq!(walks, 1, "one walk of the credential head");
-    assert_eq!(
-        decodes, 2,
-        "the owner's one reading of each line and the audience pre-filter each decode once"
-    );
     assert_eq!(port.calls.load(Ordering::SeqCst), 0);
 }
 
-/// A core-signed token on a route whose chain names no `keys` is refused by one walk and no
-/// decode (a core token is never parsed as a JWT). Before CRED-ONCE: 2 walks.
+/// A core-signed token on a route whose chain names no `keys` is refused before the chain is
+/// asked (a core token is never parsed as a JWT).
 #[tokio::test(flavor = "current_thread")]
-async fn a_keyed_request_walks_its_head_once() {
+async fn a_core_token_where_no_keys_member_judges_it_is_refused() {
     crate::issuer::issuer_seam_tests::owner();
     let (f, port) = bound_route();
-    let (judged, (walks, decodes)) =
-        prepared_counting(&f, 1, &[("authorization", &b"Bearer bbk_e30.c2ln"[..])]).await;
+    let judged = outcome(&f, 1, &[("authorization", &b"Bearer bbk_e30.c2ln"[..])]).await;
     assert_eq!(judged, Err(DataRefused::Credential));
-    assert_eq!(walks, 1, "one walk of the credential head");
-    assert_eq!(decodes, 0, "a core-signed token is not decoded as a JWT");
     assert_eq!(port.calls.load(Ordering::SeqCst), 0);
 }
 
@@ -526,7 +503,7 @@ async fn every_cell_of_every_edge_row_reads_as_before() {
 /// The up-front charge (designer condition 2): a request that cannot pay for its kept lines is
 /// refused `DataRefused::Capacity` (the reason each view gave; no refusal-table row, so the data
 /// route ends the request unanswered, as before) before any judge decodes its token, so it is
-/// not a cheaper way to make the engine work.
+/// not a cheaper way to make the engine work (the decode count is core-speed/enforce's).
 #[tokio::test(flavor = "current_thread")]
 async fn a_request_that_cannot_pay_for_its_lines_is_refused_before_any_decode() {
     crate::issuer::issuer_seam_tests::owner();
@@ -545,30 +522,27 @@ async fn a_request_that_cannot_pay_for_its_lines_is_refused_before_any_decode() 
         .request()
         .try_reserve(left)
         .expect("hold the rest");
-    let before = busbar_contract::work_count::auth_reads_here();
     let judged = f
         .route
         .prepare(preparation, cx)
         .await
         .map(drop)
         .map_err(|failed| failed.reason());
-    let after = busbar_contract::work_count::auth_reads_here();
     assert_eq!(judged, Err(DataRefused::Capacity));
     assert_eq!(
         DataRefused::Capacity.refusal(true),
         None,
         "no refusal-table row: the request is ended unanswered, as each view's refusal was"
     );
-    assert_eq!(after.1 - before.1, 0, "no token was decoded");
     assert_eq!(port.calls.load(Ordering::SeqCst), 0);
     drop(snapshot);
 }
 
 /// The per-line verdict fails closed: a token line the owner's one reading stated no verdict for
 /// is refused by the bound-carrier scan, never read as unbound; once the owner is asked, the same
-/// unbound line passes. The owner is asked once, so the scan decodes nothing itself.
+/// unbound line passes: the scan consumes the verdict the owner stated.
 #[tokio::test(flavor = "current_thread")]
-async fn a_token_line_with_no_owner_verdict_is_refused_and_the_scan_decodes_nothing() {
+async fn a_token_line_with_no_owner_verdict_is_refused_until_the_owner_states_it() {
     crate::issuer::issuer_seam_tests::owner();
     let (f, _port) = bound_route();
     let chain = Arc::clone(&f.route.owners.chain);
@@ -583,24 +557,11 @@ async fn a_token_line_with_no_owner_verdict_is_refused_and_the_scan_decodes_noth
         Err(DataRefused::Credential),
         "no verdict stated: refused"
     );
-    let asked = busbar_contract::work_count::auth_reads_here();
     assert_eq!(
         head.ask_owner(|name| chain.reads_header(name)),
         crate::issuer::seam::Constraint::Unbound
     );
-    let scanned = busbar_contract::work_count::auth_reads_here();
     assert_eq!(refuse_sender_bound(&head, &chain, None), Ok(()));
-    let after = busbar_contract::work_count::auth_reads_here();
-    assert_eq!(
-        scanned.1 - asked.1,
-        1,
-        "the owner's one reading decodes the token"
-    );
-    assert_eq!(
-        after.1 - scanned.1,
-        0,
-        "the scan consumes the verdict, decoding nothing"
-    );
 }
 
 /// A `keys` carrier named as the owner's proof field (`dpop`) is a configuration error: refused
