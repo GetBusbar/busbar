@@ -2168,6 +2168,12 @@ diagnostics! {
         "A money step at the end of a governed unit (a native ordinary terminal transfer, a startup-cancel refund or a boot flush) answered an error. Its money was NOT carried: nothing was charged or refunded by that step, the unit stays installed and the step is retried. Every refusal is counted in busbar_money_results_refused_total{site}, labelled by the site that made the step, and the log line names the site and the unit.",
         "The log line names the site and the unit. A single refusal is retried and needs no action. A sustained rate of busbar_money_results_refused_total means the store or the ledger refuses the write: see the store's own diagnostics.";
 
+    /// A run's stated usage was refused: no billing binding for the run id, or a different final for a run with a receipt.
+    RUN_RECEIPT_REFUSED = 8035, Governance, Actionable, "run-receipt-refused", "1.6.0", false,
+        "A run's stated usage was refused and nothing was billed by it",
+        "A plane stated the usage of a run and busbar refused the statement, so nothing is billed by it. Either no billing binding exists for the run id (the run was not opened through this gateway), or the run already has a receipt and this statement is a different final (the digest of run id, class and count differs). Each refusal is counted and the log line names the run id and the plane.",
+        "The log line names the run id and the plane. A single refusal needs no action. A repeated refusal means the plane reports a run it did not open, or states two different finals for one run: fix the plane.";
+
     /// A writer that never retired was closed, but its shutdown.drain_incomplete record could not be queued.
     SHUTDOWN_DRAIN_INCOMPLETE_UNRECORDED = 9021, Boot, Actionable, "shutdown-drain-incomplete-unrecorded", "1.6.0", false,
         "A closed writer's shutdown.drain_incomplete record could not be queued (retried)",

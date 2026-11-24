@@ -3245,6 +3245,17 @@ A money step at the end of a governed unit (a native ordinary terminal transfer,
 
 **What to do:** The log line names the site and the unit. A single refusal is retried and needs no action. A sustained rate of busbar_money_results_refused_total means the store or the ledger refuses the write: see the store's own diagnostics.
 
+<a id="run-receipt-refused"></a>
+### BUSBAR-8035 — A run's stated usage was refused and nothing was billed by it
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `run-receipt-refused`
+
+A plane stated the usage of a run and busbar refused the statement, so nothing is billed by it. Either no billing binding exists for the run id (the run was not opened through this gateway), or the run already has a receipt and this statement is a different final (the digest of run id, class and count differs). Each refusal is counted and the log line names the run id and the plane.
+
+**What to do:** The log line names the run id and the plane. A single refusal needs no action. A repeated refusal means the plane reports a run it did not open, or states two different finals for one run: fix the plane.
+
 <a id="admin-not-found"></a>
 ### BUSBAR-8101 — The admin resource named in the request does not exist
 
