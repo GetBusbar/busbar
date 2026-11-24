@@ -49,6 +49,9 @@ impl ReplayGuard for Owners {
     }
 }
 
+/// The request body on which the native [`Port`] answers as a quarantined instance does.
+const QUARANTINED_VERIFY: &[u8] = b"verify on a quarantined instance";
+
 struct Port {
     calls: AtomicUsize,
     not_mine: bool,
@@ -74,6 +77,12 @@ impl AuthPort for Port {
     fn verify<'a>(&'a self, _: CallCx, req: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
         if self.native {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            if req.body == QUARANTINED_VERIFY {
+                // The watchdog quarantined this instance: every call is refused before it runs.
+                return Verify::Done(Err(PortError::Call(
+                    busbar_plugin_abi::fail::CallError::Quarantined,
+                )));
+            }
             let accepted = req.body == b"admin-body";
             let mut records = Reply::new();
             records.put_text(tag::ID_SUBJECT, "client").unwrap();
@@ -1466,6 +1475,65 @@ async fn physical_admin_replay_duplicate_and_unknown_have_distinct_output_author
             assert!(Arc::ptr_eq(refusal.binding(), &f.binding));
         }
     }
+}
+
+/// R3 fault 2: the admin chain's only instance is quarantined, so it answers no verdict and the
+/// admin middleware answers 503 (admin authentication unavailable, Retry-After). On a native
+/// request that answer is the request's own refusal: recorded as its admin unit and carried to the
+/// listener with its output authority, so the client reads the complete 503 head and body instead
+/// of a connection closed with nothing written.
+#[tokio::test]
+async fn physical_admin_no_verdict_is_a_delivered_503_refusal() {
+    use busbar_kernel::inbound::native::{PhysicalAdminExecution, PhysicalRefusalCarrier};
+    use tower::ServiceExt;
+    let mut f = admin_physical_fixture_with_body(
+        true,
+        "/api/v1/admin/info",
+        Vec::new(),
+        QUARANTINED_VERIFY,
+    )
+    .await;
+    let router = physical_admin_router(&f).await;
+    let (request, pending_carrier) = physical_admin_http(&mut f);
+    let mut response = router.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 503, "no verdict is answered unavailable");
+    assert_eq!(f.port.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        f.owners.0.load(Ordering::SeqCst),
+        0,
+        "no verdict claims no replay"
+    );
+    assert!(pending_carrier.take().is_err());
+    assert!(response
+        .extensions()
+        .get::<Arc<PhysicalAdminExecution>>()
+        .is_none());
+    let carrier = response
+        .extensions_mut()
+        .remove::<PhysicalRefusalCarrier>()
+        .expect(
+            "the 503 an admin chain with no verdict answers is a recorded refusal with output \
+             authority, not an answer the listener drops unwritten",
+        );
+    let refusal = carrier.take().expect("one original output right");
+    assert!(Arc::ptr_eq(refusal.binding(), &f.binding));
+    assert!(f.binding.check_executing().is_err());
+    assert_eq!(
+        response
+            .headers()
+            .get(axum::http::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()),
+        Some(busbar_kernel::auth::ADMIN_AUTH_RETRY_AFTER),
+        "the 503 head tells the client when to retry"
+    );
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("the 503 body is readable");
+    let body = String::from_utf8(body.to_vec()).expect("the 503 body is text");
+    assert!(
+        body.contains(busbar_kernel::auth::ADMIN_AUTH_UNAVAILABLE_MESSAGE),
+        "the 503 body says admin authentication is unavailable: {body}"
+    );
 }
 
 #[tokio::test]
