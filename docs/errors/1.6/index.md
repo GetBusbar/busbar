@@ -193,7 +193,7 @@ The thousands digit is the area.
 | [BUSBAR-4028](/docs/1.6/errors/BUSBAR-4028/) | create_key allowed_<root term> names an unconfigured member set (key still created) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4029](/docs/1.6/errors/BUSBAR-4029/) | update_key request body failed to parse (client 400) | 1.6.0 |
 | [BUSBAR-4032](/docs/1.6/errors/BUSBAR-4032/) | Sender-constrained credential refused | 1.6.0 |
-| [BUSBAR-4033](/docs/1.6/errors/BUSBAR-4033/) | Credential sign-in throttled: the client's source spent its budget | 1.6.0 |
+| [BUSBAR-4033](/docs/1.6/errors/BUSBAR-4033/) | Sign-in throttled (credential form or redirect start) | 1.6.0 |
 | [BUSBAR-4034](/docs/1.6/errors/BUSBAR-4034/) | Credential sign-in failures passed the global alarm threshold | 1.6.0 |
 | [BUSBAR-4035](/docs/1.6/errors/BUSBAR-4035/) | Login attempt limiter cannot reach the core store (sign-ins refused) | 1.6.0 |
 | [BUSBAR-4036](/docs/1.6/errors/BUSBAR-4036/) | Client address unknown: per-source login limits skipped | 1.6.0 |
