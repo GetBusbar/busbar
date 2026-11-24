@@ -277,3 +277,25 @@ fn no_page_offers_hosted_ldap_sign_in_while_its_pin_is_held() {
         "docs/configuration.md's `browser_login` row still offers the LDAP form: {row}"
     );
 }
+
+const BUSBAR_4033_MD: &str = include_str!("../../../../docs/errors/1.6/BUSBAR-4033.md");
+
+/// FINISH-g4 round 4: BUSBAR-4033 is logged for a throttled redirect sign-in start as well as a
+/// throttled credential form, so its title and page name both.
+#[test]
+fn busbar_4033_names_the_credential_form_and_the_redirect_start() {
+    const TITLE: &str = "Sign-in throttled (credential form or redirect start)";
+    assert_eq!(
+        busbar_kernel::diagnostics::LOGIN_THROTTLED_SOURCE.title,
+        TITLE
+    );
+    assert!(
+        BUSBAR_4033_MD.starts_with(&format!("---\ntitle: \"BUSBAR-4033: {TITLE}\"\n")),
+        "docs/errors/1.6/BUSBAR-4033.md carries the title: {BUSBAR_4033_MD}"
+    );
+    let page = flat(BUSBAR_4033_MD);
+    assert!(
+        page.contains("redirect sign-in start") && page.contains("credential form"),
+        "docs/errors/1.6/BUSBAR-4033.md says a redirect start is throttled under it too: {page}"
+    );
+}
