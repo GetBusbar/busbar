@@ -132,3 +132,29 @@ fn a_panic_fails_only_its_call() {
         assert!(integrity(class), "{class:?} is integrity evidence");
     }
 }
+
+/// Designer 2A B4: an answer written outside its buffer is integrity evidence. The plugin's lease reports more
+/// bytes than the block it was lent; every shim reads the answer as `buf.get(..len)` and charges the miss as
+/// `FaultReason::BadInstance` (call::on_fixed, busbar-plugin-abi proxy::sync_fixed), which latches STOPPED. An
+/// answer that is merely too long or malformed inside its buffer (`BadRecords(Size)`, `BadRecords(Truncated)`) is
+/// a bad answer, not evidence: Transient.
+#[test]
+fn an_answer_outside_its_buffer_stops_the_instance() {
+    let table = Arc::new(SlotTable::new());
+    let lease = leased(&table, "b4-buffer");
+    table.fault(lease.slot(), false, FaultReason::BadInstance);
+    assert_eq!(
+        lease.cell().state(lease.epoch()),
+        Some(SlotCell::STOPPED),
+        "an answer outside its buffer stops the instance at once"
+    );
+    for class in [
+        busbar_plugin_abi::records::RecErr::Size,
+        busbar_plugin_abi::records::RecErr::Truncated,
+    ] {
+        assert!(
+            !integrity(FaultReason::BadRecords(class)),
+            "{class:?}: a too-long or truncated answer inside its buffer is transient"
+        );
+    }
+}
