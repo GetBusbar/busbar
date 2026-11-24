@@ -11,6 +11,7 @@ pub use busbar_kernel::topology::{worker_stripe, worker_stripes};
 pub use busbar_kernel::plane_driver::slots::runtime_slot_key;
 
 pub mod activation;
+mod bound_keys;
 mod selected_rates;
 pub use selected_rates::SelectedRateAdmission;
 pub(crate) use selected_rates::{SelectedCommitRejected, SelectedRateRejected};
@@ -235,6 +236,9 @@ pub struct App {
     /// the admin authorization resolution and the governance re-key; an unbound role grants
     /// nothing (fail closed).
     pub role_bindings: crate::config::RoleBindings,
+    /// The keys `role_bindings` has bound for the principals this generation admitted
+    /// ([`App::bound_key`]). A clone starts empty: a generation never reuses another's keys.
+    pub(crate) bound_keys: bound_keys::BoundKeys,
     /// The config.yaml path busbar booted from — `POST /api/v1/admin/config/reload` re-runs the boot
     /// disk-load pipeline against it. `None` (tests / ephemeral) ⇒ reload is `invalid_request`.
     pub config_path: Option<std::path::PathBuf>,
@@ -779,6 +783,7 @@ impl App {
             providers_path,
             overlay_path,
             config_version,
+            bound_keys: Default::default(),
             config_generation: Arc::default(),
             require_if_match: false,
             max_keys_per_principal,
@@ -883,7 +888,8 @@ impl App {
     /// asserting `roles` (in the order asserted), exactly as
     /// [`crate::governance::synthesize_bound_key`] writes it (no display name: the key's name is
     /// `id`); `None` when the bindings grant that principal nothing. `roles` is called once per
-    /// pass over the roles and must yield the same roles each time.
+    /// pass over the roles and must yield the same roles each time. Computed once per principal
+    /// per generation and shared after (`state::bound_keys`).
     pub(crate) fn bound_key<'r, I>(
         &self,
         module: &str,
@@ -893,13 +899,7 @@ impl App {
     where
         I: Iterator<Item = &'r str>,
     {
-        let principal = crate::auth::Principal {
-            id: id.into(),
-            name: None,
-            roles: roles().map(String::from).collect(),
-            ttl_secs: None,
-        };
-        crate::governance::synthesize_bound_key(module, &principal, &self.role_bindings)
+        self.bound_keys.get(module, id, &roles, &self.role_bindings)
     }
 }
 
