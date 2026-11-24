@@ -38,6 +38,7 @@ impl From<u64> for BudgetEra {
 
 type RawFeeEras = busbar_kernel_ledger::usage::FeeEras<BudgetEra>;
 
+pub mod batch;
 pub mod current_credential;
 pub mod drain;
 
