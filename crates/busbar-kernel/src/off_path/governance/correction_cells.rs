@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use busbar_contract::persistence::{
-    ExpectedValue, Mutation, NamespaceId, Predicate, PreparedCandidate,
+    Address, ExpectedValue, Mutation, NamespaceId, Predicate, PreparedCandidate,
 };
 use busbar_contract::records::correction::{self, UsageAddress};
 use busbar_contract::records::{
@@ -520,3 +520,7 @@ impl CorrectionCells for NodeCorrectionCells {
 #[cfg(test)]
 #[path = "../../governance/tests/correction_rows_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../governance/tests/correction_memory_tests.rs"]
+mod memory_tests;
