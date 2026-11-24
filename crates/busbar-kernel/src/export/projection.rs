@@ -58,7 +58,7 @@ pub(crate) fn produced_fields(stream: ExportStream) -> &'static [ExportField] {
             F::CorrelationId,
             F::Ts,
             F::IngressProtocol,
-            F::Pool,
+            F::MemberSet,
             F::Outcome,
             F::LatencyMs,
             F::Attributes,
@@ -79,10 +79,10 @@ pub(crate) fn produced_fields(stream: ExportStream) -> &'static [ExportField] {
         ],
 
         ExportStream::Costs
-        | ExportStream::Decisions
+        | ExportStream::Routing
         | ExportStream::Identity
-        | ExportStream::Prompts
-        | ExportStream::Completions
+        | ExportStream::RequestContent
+        | ExportStream::ResponseContent
         | ExportStream::Content => &[],
     }
 }

@@ -1826,7 +1826,6 @@ pub const PROJECT_REWRITE_NOT_APPLICABLE: u32 = 1 << 30;
 
 const _: () = assert!(one_bit_each(&[
     super::hook::REQUEST_RETIRED_FLAGS,
-    super::hook::REQUEST_HAS_TOOLS,
     super::hook::REQUEST_STREAM,
     super::hook::REQUEST_TEXT_COMPLETE,
     PROJECT_REWRITE_NOT_APPLICABLE,
