@@ -1339,9 +1339,9 @@ Every plugin route's path is judged when the configuration is assembled, before 
 - **Since:** 1.6.0
 - **Slug:** `config-browser-login-no-authorize-origin`
 
-A redirect sign-in sends the browser only to the origin of the authorization endpoint the provider's own settings configure: an absolute `https` URL (`http` only on a loopback IP) with no user info in `authorize_base`, `authorization_endpoint`, `authorize_url` or `issuer` under `identity-providers.<name>.settings`. None of them names such a URL, so every sign-in through the provider would be refused; the generation is refused at bind instead. A GitHub provider that leaves `authorize_base` to the plugin's default names none. Boot is refused; a reload or apply keeps the generation already serving.
+A redirect sign-in sends the browser only to the origin of the authorization endpoint the provider's own settings configure: an absolute `https` URL (`http` only on a loopback IP) with no user info in `authorize_base`, `authorization_endpoint` or `authorize_url` under `identity-providers.<name>.settings`. None of them names such a URL, so every sign-in through the provider would be refused; the generation is refused at bind instead. A GitHub provider that leaves `authorize_base` to the plugin's default names none, and neither does an OIDC provider that names only its `issuer`: an issuer is not an authorization endpoint. Boot is refused; a reload or apply keeps the generation already serving.
 
-**What to do:** Set the provider's authorization endpoint in its settings: `authorize_base` for GitHub (even to the default `https://github.com`), `issuer` or `authorization_endpoint` for OIDC, `authorization_endpoint` for OAuth.
+**What to do:** Set the provider's authorization endpoint in its settings: `authorize_base` for GitHub (even to the default `https://github.com`), `authorization_endpoint` for OIDC (even where the issuer's discovery document names it) and for OAuth.
 
 <a id="config-browser-login-plugin"></a>
 ### BUSBAR-3178 — Hosted login refused: the provider's plugin cannot serve it
@@ -2188,9 +2188,9 @@ A verified identity's single-use credential had already been claimed by an earli
 - **Since:** 1.6.0
 - **Slug:** `login-authorize-origin-refused`
 
-A login plugin answered a sign-in BEGIN with an authorization URL whose origin is not one the provider's settings declare (`authorize_base`, `authorization_endpoint`, `authorize_url` or `issuer`). The browser is sent nowhere: the user sees a 502 and the refusal is audited as a failed security check. The line names the method and the refused origin, never the URL's path or query. A plugin that does this is misconfigured or compromised.
+A login plugin answered a sign-in BEGIN with an authorization URL whose origin is not one the provider's settings declare (`authorize_base`, `authorization_endpoint` or `authorize_url`). The browser is sent nowhere: the user sees a 502 and the refusal is audited as a failed security check. The line names the method and the refused origin, never the URL's path or query. A plugin that does this is misconfigured or compromised.
 
-**What to do:** Check that the provider's authorization setting names the endpoint the plugin signs in through (an OIDC provider whose discovered authorization endpoint is on another origin than its issuer needs `authorization_endpoint` set), then check the plugin.
+**What to do:** Check that the provider's authorization setting names the endpoint the plugin signs in through (an OIDC provider names its `authorization_endpoint`; its issuer is not one), then check the plugin.
 
 <a id="login-authorize-url-refused"></a>
 ### BUSBAR-4065 — Hosted sign-in refused: the plugin's authorization URL cannot be sent to a browser

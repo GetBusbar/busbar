@@ -68,15 +68,14 @@ pub(crate) fn public_url_refusal(name: &str, public_url: Option<&str>) -> Option
 }
 
 /// The provider settings that configure where a redirect login sends the browser to sign in:
-/// GitHub's `authorize_base`, an OAuth or OIDC `authorization_endpoint` (or the `issuer` it is
-/// discovered from), and an `authorize_url`. No other URL setting (GitHub's `api_base`, a
-/// `token_endpoint`, a `jwks_url`, a plugin's `answer_url`) ever declares a redirect origin.
-const AUTHORIZATION_KEYS: [&str; 4] = [
-    "authorize_base",
-    "authorization_endpoint",
-    "authorize_url",
-    "issuer",
-];
+/// GitHub's `authorize_base`, an OAuth or OIDC `authorization_endpoint`, and an `authorize_url`.
+/// No other URL setting ever declares a redirect origin: not an OIDC `issuer` (an issuer is not an
+/// authorization endpoint; the one its discovery document names may sit on another origin, and
+/// every sign-in would then be refused 502), GitHub's `api_base`, a `token_endpoint`, a
+/// `jwks_url` or a plugin's `answer_url`. INTERIM: core names these plugin setting names only
+/// until the plugin states its own authorization-URL settings at check time (INTERFACE-MOVE rows
+/// 13/17); that move deletes this list.
+const AUTHORIZATION_KEYS: [&str; 3] = ["authorize_base", "authorization_endpoint", "authorize_url"];
 
 /// The only origins a redirect login of a provider may send the browser to: those of its
 /// authorization endpoint, the absolute `https` URLs (`http` only on a loopback IP) with no user
@@ -191,10 +190,10 @@ pub(crate) fn bind<'a>(
                 &format!(
                     "hosted login for provider {name} needs authorize_base (GitHub: set it \
                      explicitly, even to the default `https://github.com`), or \
-                     authorization_endpoint or issuer (OIDC, OAuth): a redirect login sends the \
-                     browser only to the origin of the absolute `https` URL in \
-                     `identity-providers.{name}.settings` that configures its authorization \
-                     endpoint, and these name none"
+                     authorization_endpoint (OIDC, OAuth: set it even where discovery would \
+                     find it): a redirect login sends the browser only to the origin of the \
+                     absolute `https` URL in `identity-providers.{name}.settings` that configures \
+                     its authorization endpoint, and these name none"
                 ),
             ));
         }

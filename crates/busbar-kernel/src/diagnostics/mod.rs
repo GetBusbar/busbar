@@ -402,8 +402,8 @@ diagnostics! {
     /// FINISH-g4 (10): a redirect `browser_login` whose provider settings name no authorization origin.
     CONFIG_BROWSER_LOGIN_NO_AUTHORIZE_ORIGIN = 3177, Config, Fatal, "config-browser-login-no-authorize-origin", "1.6.0", false,
         "Hosted login refused: a redirect provider names no authorization endpoint",
-        "A redirect sign-in sends the browser only to the origin of the authorization endpoint the provider's own settings configure: an absolute `https` URL (`http` only on a loopback IP) with no user info in `authorize_base`, `authorization_endpoint`, `authorize_url` or `issuer` under `identity-providers.<name>.settings`. None of them names such a URL, so every sign-in through the provider would be refused; the generation is refused at bind instead. A GitHub provider that leaves `authorize_base` to the plugin's default names none. Boot is refused; a reload or apply keeps the generation already serving.",
-        "Set the provider's authorization endpoint in its settings: `authorize_base` for GitHub (even to the default `https://github.com`), `issuer` or `authorization_endpoint` for OIDC, `authorization_endpoint` for OAuth.";
+        "A redirect sign-in sends the browser only to the origin of the authorization endpoint the provider's own settings configure: an absolute `https` URL (`http` only on a loopback IP) with no user info in `authorize_base`, `authorization_endpoint` or `authorize_url` under `identity-providers.<name>.settings`. None of them names such a URL, so every sign-in through the provider would be refused; the generation is refused at bind instead. A GitHub provider that leaves `authorize_base` to the plugin's default names none, and neither does an OIDC provider that names only its `issuer`: an issuer is not an authorization endpoint. Boot is refused; a reload or apply keeps the generation already serving.",
+        "Set the provider's authorization endpoint in its settings: `authorize_base` for GitHub (even to the default `https://github.com`), `authorization_endpoint` for OIDC (even where the issuer's discovery document names it) and for OAuth.";
 
     /// FINISH-g4 (10): a `browser_login` whose plugin or auth instance cannot serve hosted login.
     CONFIG_BROWSER_LOGIN_PLUGIN = 3178, Config, Fatal, "config-browser-login-plugin", "1.6.0", false,
@@ -414,8 +414,8 @@ diagnostics! {
     /// FINISH-g4 (10): a redirect BEGIN whose plugin answered an authorization URL off the provider's declared origins.
     LOGIN_AUTHORIZE_ORIGIN_REFUSED = 4064, Auth, Actionable, "login-authorize-origin-refused", "1.6.0", false,
         "Hosted sign-in refused: the plugin's authorization URL is off the provider's origin",
-        "A login plugin answered a sign-in BEGIN with an authorization URL whose origin is not one the provider's settings declare (`authorize_base`, `authorization_endpoint`, `authorize_url` or `issuer`). The browser is sent nowhere: the user sees a 502 and the refusal is audited as a failed security check. The line names the method and the refused origin, never the URL's path or query. A plugin that does this is misconfigured or compromised.",
-        "Check that the provider's authorization setting names the endpoint the plugin signs in through (an OIDC provider whose discovered authorization endpoint is on another origin than its issuer needs `authorization_endpoint` set), then check the plugin.";
+        "A login plugin answered a sign-in BEGIN with an authorization URL whose origin is not one the provider's settings declare (`authorize_base`, `authorization_endpoint` or `authorize_url`). The browser is sent nowhere: the user sees a 502 and the refusal is audited as a failed security check. The line names the method and the refused origin, never the URL's path or query. A plugin that does this is misconfigured or compromised.",
+        "Check that the provider's authorization setting names the endpoint the plugin signs in through (an OIDC provider names its `authorization_endpoint`; its issuer is not one), then check the plugin.";
 
     /// FINISH-g4 (10): a redirect BEGIN whose authorization URL core may not send a browser to.
     LOGIN_AUTHORIZE_URL_REFUSED = 4065, Auth, Actionable, "login-authorize-url-refused", "1.6.0", false,
