@@ -526,11 +526,27 @@ unit the plane declares for it, at the same figure:
 - `rate_card.<lane>.cache_read_utok` -> `rate_card.<lane>.units.cache_read`
 - `rate_card.<lane>.cache_write_utok` -> `rate_card.<lane>.units.cache_write`
 
-Review prices explicitly. An omitted 1.5.5 field is written at `0`, except the cache-write rate:
-an absent `cache_write_utok`, or the root `cache_write_utok: 0` that was the 1.5.5 spelling of no
-separate write tariff, is written at the input rate, so writes never become free. The upgrade
-adds newly declared billable units at zero where 1.5.5 billed nothing; the TTL-specific
-`cache_write_30m` and `cache_write_12h` units instead take the converted write rate. A 1.5.5
+Review prices explicitly. The same traffic bills the same amount after the upgrade, by the
+1.5.5 protocol of each lane (the `protocol` of the lane's provider, in config.yaml or the providers
+catalog). 1.5.5 billed some tokens in a different tier depending on the protocol, and 1.6.0 counts
+each class on its own, so the upgrade converts each field by what 1.5.5 billed on that protocol:
+
+- A cache write on `anthropic` and `bedrock` was its own count, billed at `cache_write_utok`: an
+  omitted or `0` write rate stays `0` (1.5.5 billed those writes nothing).
+- A cache write on `openai` (Chat) and `responses` was billed inside the input: the write rate,
+  and the TTL units `cache_write_30m` and `cache_write_12h`, take the lane's `input_utok`. A
+  `cache_write_utok` you stated on such a lane was never applied by 1.5.5; it also converts to the
+  input rate, and the upgrade prints a WARNING with the figure and the 1.6.0 line
+  (`pools.rate_card.<lane>.units.cache_write: "<figure>"`) that applies it, if you want it.
+- A cached read on `cohere` was billed inside the input (1.5.5 read no cached count): the cache
+  read rate takes the lane's `input_utok` the same way.
+- Every other omitted field is written at `0`, as 1.5.5 billed it.
+
+Each converted lane is listed in the upgrade report with every field before and after. A lane
+whose protocol cannot be read, or whose protocol the llm plane names no conversion for, refuses
+the upgrade naming the lane and writes nothing: give its provider a `protocol`, or remove the lane
+from the 1.5.5 card and price it under `pools.rate_card.<lane>.units` after the upgrade. The
+upgrade adds newly declared billable units at zero where 1.5.5 billed nothing. A 1.5.5
 rate finer than one nano-unit (more than three decimal places of micro-units, such as `0.0005`)
 is never rounded: the upgrade refuses, naming the lane and field, and writes nothing until you
 correct the rate.
