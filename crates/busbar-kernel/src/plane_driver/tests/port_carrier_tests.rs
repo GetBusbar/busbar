@@ -210,6 +210,8 @@ enum It {
     UpEnd,
     /// RENDEZVOUS(RV_ACCEPT) on exchange 3 with the caller's offer.
     Rendezvous,
+    /// USAGE of a class the plane declares ([`Plane::classes`]), reported.
+    Usage(&'static str, u64),
 }
 
 fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
@@ -258,6 +260,12 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 flags: busbar_plugin_abi::plane::RV_ACCEPT,
                 description: "caller-offer",
             },
+            It::Usage(class, amount) => PlaneOut::Usage {
+                class,
+                amount: *amount,
+                scale: 0,
+                source: busbar_plugin_abi::plane::SRC_REPORTED,
+            },
         });
     }
 }
@@ -280,6 +288,8 @@ struct Plane {
     cut_on: Option<(usize, Arc<std::sync::atomic::AtomicBool>)>,
     /// The route declares no media session (row k1's gate closed); default: it declares [`CALL`].
     undeclared: bool,
+    /// The usage classes the plane declares (none by default).
+    classes: &'static [&'static str],
 }
 
 fn nope() -> PortError {
@@ -292,6 +302,19 @@ fn nope() -> PortError {
 
 impl Calls for Plane {
     type Session = Live;
+
+    fn usage_metadata(&self) -> crate::plane_driver::port_session::UsageMetadata {
+        let classes: Vec<busbar_ports::plane::UsageClass> = self
+            .classes
+            .iter()
+            .map(|class| busbar_ports::plane::UsageClass {
+                class: (*class).into(),
+                unit: 0,
+                expected_units: None,
+            })
+            .collect();
+        (0, classes.into(), Arc::default())
+    }
 
     fn ending(&self) -> bool {
         self.ending
@@ -571,6 +594,7 @@ fn plane(request: Vec<It>, pieces: Vec<Vec<It>>) -> Plane {
         ending: false,
         cut_on: None,
         undeclared: false,
+        classes: &[],
     }
 }
 
@@ -2117,10 +2141,17 @@ fn a_held_session_whose_budget_dries_mid_hold_is_cut_at_that_checkpoint() {
 // ---- MEDIA-ANSWER-FIRST: the one deferred FORWARD after the client response, on a held accepted rendezvous ------
 
 /// The caller's accepted bridge: it hands the session `pieces` in order, then stays up until the far end has
-/// been called (`called`), then ends.
+/// been called (`called`), then ends. `dropped` is raised when core lets the bridge go.
 struct CallLeg {
     pieces: VecDeque<ChannelMsg>,
     called: Arc<tokio::sync::Notify>,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for CallLeg {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
 }
 
 impl crate::plane_driver::port_channels::Held for CallLeg {
@@ -2285,15 +2316,20 @@ fn call_request() -> Vec<It> {
     ]
 }
 
-/// Books that keep every ending the unit was booked.
+/// Books that keep every ending the unit was booked, and every audit row written on them (`action resource`).
 #[derive(Default)]
-struct Endings(Mutex<Vec<Ending>>);
+struct Endings(Mutex<Vec<Ending>>, Mutex<Vec<String>>);
 
 impl Books for Endings {
     fn ended(&self, ending: Ending, _: &SessionUsage) {
         self.0.lock().unwrap().push(ending);
     }
-    fn audit(&self, _: &AuditRow) {}
+    fn audit(&self, row: &AuditRow) {
+        self.1
+            .lock()
+            .unwrap()
+            .push(format!("{} {}", row.action, row.resource));
+    }
 }
 
 /// The walk of a call: the members it picks in order, or none, the walk's own judgement refusing it (`code`).
@@ -2379,10 +2415,24 @@ struct Call {
     endings_told: Vec<Vec<u8>>,
     /// The walk's verdicts (the picks' own record).
     said: Vec<String>,
+    /// The accepts core asked the seat for.
+    accepts: usize,
+    /// Core let the caller's bridge go.
+    bridge_dropped: bool,
+    /// The audit rows written on the unit's books (`action resource`).
+    audits: Vec<String>,
 }
 
-/// Runs one call as one session on a verified caller's seat on the call route.
+/// Runs one call as one session on a verified caller's seat on the call route, its unit metered by [`Metered`].
 fn place(placed: Placed) -> Call {
+    let effects = Metered::default();
+    let mut call = place_on(placed, &effects);
+    call.dials = effects.dials.load(Ordering::SeqCst);
+    call
+}
+
+/// [`place`] under `effects` (its dials are not counted here).
+fn place_on(placed: Placed, effects: &dyn Effects) -> Call {
     let Placed {
         mut plane,
         leg,
@@ -2396,10 +2446,12 @@ fn place(placed: Placed) -> Call {
     let rig = rig(FakeChannels::default(), &["member"]);
     let session = rig.carrier.session_with_budget(Some(rig.budget.unit()));
     let called = Arc::new(tokio::sync::Notify::new());
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let store = CallStore {
         leg: Mutex::new(leg.map(|pieces| CallLeg {
             pieces: pieces.into(),
             called: Arc::clone(&called),
+            dropped: Arc::clone(&dropped),
         })),
         accepts: AtomicUsize::new(0),
     };
@@ -2412,7 +2464,6 @@ fn place(placed: Placed) -> Call {
         called,
         body,
     };
-    let effects = Metered::default();
     let books = Endings::default();
     let drive = Drive {
         resolver: &resolver,
@@ -2420,7 +2471,7 @@ fn place(placed: Placed) -> Call {
         send: Some(&mut far),
         dialect: "x",
         refusals: &refusals,
-        effects: &effects,
+        effects,
         books: &books,
         carrier: Some(&session),
     };
@@ -2435,7 +2486,8 @@ fn place(placed: Placed) -> Call {
         ran,
         sent: far.sent,
         endings: books.0.into_inner().unwrap(),
-        dials: effects.dials.load(Ordering::SeqCst),
+        audits: books.1.into_inner().unwrap(),
+        dials: 0,
         log: entries
             .iter()
             .map(|(from, exchange, flags, _)| (*from, *exchange, *flags))
@@ -2449,6 +2501,8 @@ fn place(placed: Placed) -> Call {
             Walkers::Picks(picks) => picks.said,
             Walkers::Refusing(_) => Vec::new(),
         },
+        accepts: store.accepts.load(Ordering::SeqCst),
+        bridge_dropped: dropped.load(Ordering::SeqCst),
     }
 }
 
@@ -2688,6 +2742,7 @@ fn answer_first_an_accept_on_a_dried_budget_is_refused_before_any_port() {
             leg: Mutex::new(Some(CallLeg {
                 pieces: VecDeque::new(),
                 called: Arc::default(),
+                dropped: Arc::default(),
             })),
             accepts: AtomicUsize::new(0),
         };
@@ -2729,6 +2784,108 @@ fn answer_first_an_accept_on_a_dried_budget_is_refused_before_any_port() {
     }
 }
 
+/// The money of a unit whose hard budget allows `limit` units of stated usage. Like the hold commit's and the
+/// accept's judgement (R4), it judges only what the session has stated (its USAGE): an accept with none stated
+/// passes; once the unit is a live session's, the running checkpoint whose stated usage crosses the limit cuts it.
+struct StatedMoney {
+    limit: u64,
+    live: std::sync::atomic::AtomicBool,
+    cut: std::sync::atomic::AtomicBool,
+    /// Whether the unit was a live session's at each judgement, and whether the judgement cut it.
+    judged: Mutex<Vec<(bool, bool)>>,
+}
+
+impl StatedMoney {
+    fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            live: std::sync::atomic::AtomicBool::new(false),
+            cut: std::sync::atomic::AtomicBool::new(false),
+            judged: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl Effects for StatedMoney {
+    fn emit(&self, _: u64, _: &[u8]) {}
+
+    fn observed_usage(&self, usage: &SessionUsage) {
+        let stated: u64 = usage.last().iter().map(|report| report.amount).sum();
+        let live = self.live.load(Ordering::SeqCst);
+        let cuts = live && stated > self.limit;
+        if cuts {
+            self.cut.store(true, Ordering::SeqCst);
+        }
+        self.judged.lock().unwrap().push((live, cuts));
+    }
+
+    fn budget_cut(&self) -> bool {
+        self.cut.load(Ordering::SeqCst)
+    }
+
+    fn session_live(&self) {
+        self.live.store(true, Ordering::SeqCst);
+    }
+}
+
+/// 5b. R4 judges stated usage only, so at RV_ACCEPT (nothing stated yet) it passes. That is acceptable only because
+/// the accept marks the session live and the hard budget then cuts it at its next checkpoint: the first USAGE the
+/// held session states that crosses the budget cuts it there (P_ENDING END_BUDGET_EXHAUSTED once, its bridge let
+/// go, refused R_BUDGET), before any further delivery and with nothing walked.
+#[test]
+fn answer_first_an_accept_with_no_usage_passes_and_the_first_crossing_usage_cuts_the_held_session()
+{
+    use busbar_plugin_abi::plane::{END_BUDGET_EXHAUSTED, P_ENDING, P_RENDEZVOUS};
+    let mut plane = answered_first(vec![
+        // The P_TIMER: the session states usage over the budget, and asks for another wake.
+        vec![It::Usage("seconds", 100), It::WakeAt(0)],
+    ]);
+    plane.classes = &["seconds"];
+    plane.ending = true;
+    let money = StatedMoney::new(10);
+    let call = place_on(Placed::new(plane), &money);
+    assert_eq!(call.accepts, 1, "the accept with no usage stated passed");
+    let judged = money.judged.lock().unwrap().clone();
+    assert_eq!(
+        judged.first(),
+        Some(&(true, false)),
+        "the accept marked the unit live and its judgement (nothing stated) passed"
+    );
+    assert!(
+        matches!(
+            call.ran,
+            Err(SessionError::CoreRefused(
+                busbar_plugin_abi::fail::refused::R_BUDGET
+            ))
+        ),
+        "the held session is cut R_BUDGET: {:?}",
+        call.ran.as_ref().err()
+    );
+    assert_eq!(
+        call.log,
+        [
+            (FROM_CORE, 3, P_RENDEZVOUS),
+            (FROM_CORE, 0, P_TIMER),
+            (FROM_CORE, 0, P_ENDING)
+        ],
+        "cut at the checkpoint of the delivery that stated the crossing usage; its next wake never comes"
+    );
+    assert_eq!(
+        call.endings_told,
+        [ending_bytes(END_BUDGET_EXHAUSTED)],
+        "told once, why"
+    );
+    assert!(call.bridge_dropped, "the bridge was let go");
+    assert!(
+        !call
+            .log
+            .iter()
+            .any(|piece| piece.1 == 3 && piece.2 == P_ERROR),
+        "the bridge was closed by core, not waited on"
+    );
+    assert!(call.sent.is_empty(), "nothing was walked");
+}
+
 /// 6. R3: no FORWARD within FORWARD_WINDOW of the response's END: core ends the session itself, its bridge
 /// closed, the plane told why once (P_ENDING END_DEADLINE); nothing walked, nothing billed, and the unit's
 /// outcome says so (failed, timed out) beside the answer the client has.
@@ -2763,8 +2920,15 @@ fn answer_first_no_forward_within_the_window_ends_the_session() {
 
 /// 7. R5/R6: a walk after the response that serves no member ends the session in-session: the bridges closed,
 /// P_ENDING with the reason told once (no P_EXHAUSTED, no refusal rendered, no second response), nothing billed,
-/// and the unit's outcome is that refusal beside the delivered answer.
-fn walk_failure_after_the_response(walk: Walkers, body: &'static [u8], reason: u32, code: u32) {
+/// and the unit's outcome is that refusal beside the delivered answer. The cause is audited: one
+/// `media_session_walk_failed` row on the unit's books naming the route and `cause`.
+fn walk_failure_after_the_response(
+    walk: Walkers,
+    body: &'static [u8],
+    reason: u32,
+    code: u32,
+    cause: &str,
+) {
     use busbar_plugin_abi::plane::{P_ENDING, P_EXHAUSTED};
     let mut plane = answered_first(vec![vec![It::Forward]]);
     plane.ending = true;
@@ -2793,6 +2957,16 @@ fn walk_failure_after_the_response(walk: Walkers, body: &'static [u8], reason: u
         Some(crate::plane_driver::timing::Reason::Refused(code))
     );
     assert_eq!(call.endings, [Ending::End]);
+    assert_eq!(walk_failed(&call), [format!("route=0 cause={cause}")]);
+}
+
+/// The resources of the `media_session_walk_failed` rows the call wrote.
+fn walk_failed(call: &Call) -> Vec<String> {
+    call.audits
+        .iter()
+        .filter_map(|row| row.strip_prefix("media_session_walk_failed "))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// 7, no candidate.
@@ -2804,6 +2978,7 @@ fn answer_first_a_walk_with_no_candidate_after_the_response_ends_in_session() {
         b"far-answer",
         END_POLICY_BLOCKED,
         busbar_plugin_abi::fail::refused::R_NO_ROUTE,
+        "no_candidate",
     );
 }
 
@@ -2816,6 +2991,7 @@ fn answer_first_a_refused_member_after_the_response_ends_in_session() {
         REFUSED,
         END_POLICY_BLOCKED,
         busbar_plugin_abi::fail::refused::R_NO_ROUTE,
+        "member_refused",
     );
 }
 
@@ -2829,7 +3005,66 @@ fn answer_first_money_refused_after_the_response_ends_in_session() {
         b"far-answer",
         END_BUDGET_EXHAUSTED,
         code,
+        "money_refused",
     );
+}
+
+/// A unit whose output gate allows the first window it is asked to screen (the caller's answer) and refuses every
+/// later one (what the walk's member answered).
+#[derive(Default)]
+struct GateAfterAnswer {
+    screened: AtomicUsize,
+}
+
+impl Effects for GateAfterAnswer {
+    fn emit(&self, _: u64, _: &[u8]) {}
+
+    fn screens_output(&self) -> bool {
+        true
+    }
+
+    fn screen_output<'s>(
+        &'s self,
+        _: Option<(Arc<str>, busbar_contract::secure::SecureVec)>,
+    ) -> BoxFut<'s, Result<(), SessionError>> {
+        let later = self.screened.fetch_add(1, Ordering::SeqCst) > 0;
+        Box::pin(std::future::ready(if later {
+            Err(SessionError::HookRefused(crate::refusal::ClientRefusal {
+                status: 403,
+                code: busbar_plugin_abi::fail::refused::R_POLICY,
+                text: "blocked".into(),
+            }))
+        } else {
+            Ok(())
+        }))
+    }
+}
+
+/// 7, the output gate refused what the member answered: the session ends in-session, policy blocked, the cause
+/// audited once (`media_session_walk_failed` with `output_gate`).
+#[test]
+fn answer_first_an_output_gate_refusal_after_the_response_ends_in_session_and_is_audited() {
+    use busbar_plugin_abi::plane::{END_POLICY_BLOCKED, P_ENDING};
+    let mut plane = answered_first(vec![vec![It::Forward]]);
+    plane.ending = true;
+    let gate = GateAfterAnswer::default();
+    let call = place_on(Placed::new(plane), &gate);
+    let ran = call.ran.expect("the session ends in-session");
+    assert_eq!(
+        call.sent,
+        [(0, "/calls".to_owned())],
+        "the member was called"
+    );
+    assert_eq!(call.log.last(), Some(&(FROM_CORE, 0, P_ENDING)));
+    assert_eq!(call.endings_told, [ending_bytes(END_POLICY_BLOCKED)]);
+    assert_eq!(statuses(&ran.client), ANSWER, "no second response");
+    assert_eq!(
+        ran.after_answer,
+        Some(crate::plane_driver::timing::Reason::Refused(
+            busbar_plugin_abi::fail::refused::R_POLICY
+        ))
+    );
+    assert_eq!(walk_failed(&call), ["route=0 cause=output_gate"]);
 }
 
 /// 8. On a held rendezvous after the response, the rest of the deferred-FORWARD rule stands: a second FORWARD,

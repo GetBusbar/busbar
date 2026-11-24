@@ -43,6 +43,7 @@ use super::port_session::{
 use super::port_upstream::{run_attempts, Attempted, Members, UpSend, Wants};
 use super::usage::{Ending, SessionUsage, UsageInvalid};
 use super::AuditSink;
+use crate::media::unit::{walk_failed_resource, WalkFailed, MEDIA_SESSION_WALK_FAILED};
 use crate::plane_grants::{TicketAdmitted, TicketDenied, Tickets};
 use crate::refusal::RefusalMap;
 use crate::teller::UnitCtx;
@@ -902,7 +903,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     // as any FORWARD is, and the session is held again; this loops at most once more (one FORWARD a session).
     loop {
         // MEDIA-ANSWER-FIRST R5: the refusal a walk after the client response ended with (it served no member).
-        let mut late_refusal: Option<u32> = None;
+        let mut late_refusal: Option<(u32, WalkFailed)> = None;
         if let Some(forward) = forward.take() {
             let wants = Wants::from_facts(&forward.wants);
             // Every walk (and command) of a request an issued credential admitted names its member.
@@ -955,8 +956,10 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                     // Core failed the exchange connect-required and the plane answered the client with it.
                     Attempted::Refused { client, attempts } => {
                         if task.answered_first() {
-                            late_refusal =
-                                Some(busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED);
+                            late_refusal = Some((
+                                busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED,
+                                WalkFailed::MemberRefused,
+                            ));
                         }
                         ran.client.extend(client);
                         drive.effects.observed_usage(task.usage());
@@ -974,7 +977,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                         // Answer first: the client response is complete; the refusal ends the session in-session
                         // (below), never rendered.
                         if task.answered_first() {
-                            late_refusal = Some(refusal.code);
+                            late_refusal = Some((refusal.code, WalkFailed::OutputGate));
                         } else {
                             ran.client.extend(task.render_refusal(
                                 req,
@@ -996,7 +999,8 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                         ran.attempts = attempts;
                         if task.answered_first() {
                             // MEDIA-ANSWER-FIRST R5: no P_EXHAUSTED, no rendering; the session ends below.
-                            late_refusal = Some(walk_refusal(&end, local_quota));
+                            let code = walk_refusal(&end, local_quota);
+                            late_refusal = Some((code, WalkFailed::of_exhausted(code, attempts)));
                         } else {
                             ran.exhausted = true;
                             exhausted(task, req, drive.seams(), &mut ran, end, local_quota).await?;
@@ -1009,8 +1013,8 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         }
         // MEDIA-ANSWER-FIRST R5: a walk after the client response was complete that served no member ends the
         // session in-session: its bridges closed, its plane told why once, the unit settled by the walk's outcome.
-        if let Some(code) = late_refusal {
-            end_after_answer(task, &mut ran, drive.seams(), code).await?;
+        if let Some((code, cause)) = late_refusal {
+            end_after_answer(task, &mut ran, drive.seams(), code, cause).await?;
             break;
         }
         let Some(carrier) = drive.carrier else {
@@ -1053,6 +1057,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 &mut ran,
                 drive.seams(),
                 busbar_plugin_abi::fail::refused::R_POLICY,
+                WalkFailed::Hooks,
             )
             .await?;
             break;
@@ -1349,13 +1354,29 @@ fn walk_refusal(end: &WalkEnd, local_quota: bool) -> u32 {
 /// bridges are closed (no more media flows), its plane is told why once (`P_ENDING`, answered with accounting
 /// alone: [`Task::ending_after_answer`]), and the unit's outcome is the refusal (R6, `Ran::after_answer`),
 /// beside the answer the client already has. Neither P_EXHAUSTED nor any refusal rendering is called.
+/// The ending is core's generic one (END_BUDGET_EXHAUSTED for money, END_POLICY_BLOCKED otherwise: no ABI constant
+/// of its own); what refused the walk (`cause`) is audited, one `media_session_walk_failed` row on the unit's books.
 async fn end_after_answer<K: Calls + ?Sized>(
     task: &mut Task<'_, K>,
     ran: &mut Ran,
     drive: Seams<'_>,
     code: u32,
+    cause: WalkFailed,
 ) -> Result<(), SessionError> {
-    use busbar_plugin_abi::plane::{END_BUDGET_EXHAUSTED, END_POLICY_BLOCKED};
+    use busbar_plugin_abi::plane::{AUDIT_APPLIED, END_BUDGET_EXHAUSTED, END_POLICY_BLOCKED};
+    let route = drive.resolver.route();
+    tracing::info!(
+        audit = MEDIA_SESSION_WALK_FAILED,
+        route,
+        cause = cause.word(),
+        code,
+        "a walk after the response served no member"
+    );
+    drive.books.audit(&AuditRow {
+        verdict: AUDIT_APPLIED,
+        action: MEDIA_SESSION_WALK_FAILED.into(),
+        resource: walk_failed_resource(route, cause).into(),
+    });
     let reason = if code == busbar_plugin_abi::fail::refused::R_BUDGET {
         END_BUDGET_EXHAUSTED
     } else {

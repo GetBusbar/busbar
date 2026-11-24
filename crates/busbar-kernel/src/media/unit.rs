@@ -119,6 +119,65 @@ pub fn refused_resource(route: u32, why: &'static str) -> String {
     format!("route={route} why={why}")
 }
 
+/// The audit action of a session that answered its caller first and whose walk after the response served no
+/// member (MEDIA-ANSWER-FIRST R5), on the unit's books beside its media rows. Its ending stays core's generic one
+/// (END_BUDGET_EXHAUSTED for money, END_POLICY_BLOCKED otherwise); the row says what refused the walk.
+pub const MEDIA_SESSION_WALK_FAILED: &str = "media_session_walk_failed";
+
+/// What refused a walk after the response: one static word per cause, the `cause` of its
+/// `media_session_walk_failed` row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WalkFailed {
+    /// The walk found no member to try.
+    NoCandidate,
+    /// The members it found refused or failed it (a member's admission or quota, a failed send, or a member
+    /// the caller holds no connection to).
+    MemberRefused,
+    /// The unit's money refused the walk.
+    MoneyRefused,
+    /// An output gate refused what the member answered.
+    OutputGate,
+    /// The route's hooks: core has no stage to show them a walk after the response.
+    Hooks,
+}
+
+impl WalkFailed {
+    /// The cause word of the audit row.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::NoCandidate => "no_candidate",
+            Self::MemberRefused => "member_refused",
+            Self::MoneyRefused => "money_refused",
+            Self::OutputGate => "output_gate",
+            Self::Hooks => "hooks",
+        }
+    }
+
+    /// The cause of a walk that ran out of members: `code` is the refusal it ended with, `attempts` how many
+    /// members it tried. The money's refusal is money; a walk that tried none and ended with no route found no
+    /// candidate; anything else is the members' refusal.
+    #[must_use]
+    pub const fn of_exhausted(code: u32, attempts: u32) -> Self {
+        use busbar_plugin_abi::fail::refused::{R_BUDGET, R_NO_ROUTE};
+        if code == R_BUDGET {
+            Self::MoneyRefused
+        } else if attempts == 0 && code == R_NO_ROUTE {
+            Self::NoCandidate
+        } else {
+            Self::MemberRefused
+        }
+    }
+}
+
+/// The resource text of one `media_session_walk_failed` row: the route and the cause word (never a value of the
+/// request, of a member or of either side's description).
+#[cold]
+#[must_use]
+pub fn walk_failed_resource(route: u32, cause: WalkFailed) -> String {
+    format!("route={route} cause={}", cause.word())
+}
+
 /// When a media session opened at `opened` ends at the latest: `ceiling_s` (the plane's stated session ceiling,
 /// `0` = it states none) after it opened, unless `held_max` after `held_from` comes first. The end is the cause
 /// that bound comes from.
