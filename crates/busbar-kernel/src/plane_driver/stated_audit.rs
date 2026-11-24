@@ -11,8 +11,11 @@
 //! principal) in its window is written, outcome rejected, within the gate's budget of rows per minute; every
 //! other is suppressed and counted, and the count is written as one [`ACTION_STATED_SUPPRESSED`] row (the
 //! count's decimal text, under the gate's [`limiter_principal`]) once its minute has passed, ahead of the
-//! gate's next stated rejected row, or when the instance closes (its driver is dropped), whichever comes
-//! first. Nothing goes silent on a graceful close: the rows written and the counts add up to the rows stated.
+//! gate's next stated rejected row, when the instance closes (its driver is dropped: a reload that retires it)
+//! or at the node's stop ([`write_open_counts`], ahead of the stop's audit flushes), whichever comes first.
+//! Nothing goes silent on a graceful close or stop: the rows written and the counts add up to the rows stated.
+//! A kill (SIGKILL, a crash, an out-of-memory end) runs neither and loses the open counts: at most one minute
+//! of repeats per gate, never a first row, which is written when it is stated.
 //!
 //! TWO GATES PER INSTANCE, chosen by one fact already in hand, whether the session has a verified principal:
 //! [`BUDGET_ANONYMOUS`] for rows stated before any credential is judged, [`BUDGET_VERIFIED`] for rows about a
@@ -26,7 +29,7 @@
 //! admission is granted (its books hold no unit) a row the limiter lets through is written through the
 //! audit-only path, as an unbilled request's is.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use busbar_plugin_abi::plane::AUDIT_REJECTED;
 
@@ -147,29 +150,29 @@ impl StatedAudits {
     }
 }
 
+/// Every limiter a driver holds, weakly: what the node's stop walks ([`write_open_counts`]).
+static OPEN: Mutex<Vec<Weak<StatedAudits>>> = Mutex::new(Vec::new());
+
 impl StatedAudits {
-    /// This limiter, held where the node's stop finds it ([`write_open_counts`]). Not wired yet (red).
+    /// This limiter, registered where the node's stop finds it ([`write_open_counts`]): what a driver holds.
     #[must_use]
     pub fn register(self) -> Arc<Self> {
-        Arc::new(self)
+        let limiter = Arc::new(self);
+        let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
+        open.retain(|held| held.strong_count() > 0);
+        open.push(Arc::downgrade(&limiter));
+        limiter
     }
-}
 
-/// THE NODE'S STOP: every registered limiter's open counts, written before the stop's last audit flush. Not
-/// wired yet (red).
-pub fn write_open_counts() {}
-
-/// THE CLOSE: the instance's limiter goes with its driver (a reload that retires the instance); the repeats
-/// each gate still holds are written then as one count row per gate, so a burst followed by silence leaves no
-/// count unwritten.
-impl Drop for StatedAudits {
-    fn drop(&mut self) {
+    /// Each gate's open count, taken and written as one count row per gate (none for a gate that suppressed
+    /// nothing).
+    fn write_counts(&self) {
         for (gate, budget) in [
-            (&mut self.anonymous, BUDGET_ANONYMOUS),
-            (&mut self.verified, BUDGET_VERIFIED),
+            (&self.anonymous, BUDGET_ANONYMOUS),
+            (&self.verified, BUDGET_VERIFIED),
         ] {
             let count = gate
-                .get_mut()
+                .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .take_suppressed();
             if count > 0 {
@@ -181,6 +184,32 @@ impl Drop for StatedAudits {
                 );
             }
         }
+    }
+}
+
+/// THE NODE'S STOP (`crates/busbar/src/root/shutdown.rs`, phase [3], after the settle cut and before the audit
+/// queue's drain): the node is a process static and never drops its drivers, so every registered limiter's
+/// open counts are written here, ahead of the stop's audit flushes. A limiter's own close then has nothing left
+/// to write. A kill (SIGKILL, a crash, an out-of-memory end) runs neither: it loses the open counts, at most
+/// one minute of repeats per gate.
+pub fn write_open_counts() {
+    let open: Vec<Arc<StatedAudits>> = OPEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter_map(Weak::upgrade)
+        .collect();
+    for limiter in open {
+        limiter.write_counts();
+    }
+}
+
+/// THE CLOSE: the instance's limiter goes with its driver (a reload that retires the instance); the repeats
+/// each gate still holds are written then as one count row per gate, so a burst followed by silence leaves no
+/// count unwritten.
+impl Drop for StatedAudits {
+    fn drop(&mut self) {
+        self.write_counts();
     }
 }
 
