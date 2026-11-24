@@ -2184,9 +2184,10 @@ The other `auth.login_limits` settings apply to the hosted credential form a cre
 `per_account` and `per_source` take `max_failures` and `window` (1m..=24h),
 `per_source` also `max_submissions_per_minute`, and `global` takes `max_failures_per_minute`;
 `per_source.enabled: false` and `global.enabled: false` turn those two off (logged at every boot).
-`per_source.max_submissions_per_minute` also limits redirect sign-in begins (GitHub, OIDC): each
-begin calls the login plugin, so one source may begin that many a minute, then is answered 429
-with `Retry-After` before the plugin is called.
+Redirect sign-in starts (GitHub, OIDC) and credential form submissions draw from the same
+per-source budget, `per_source.max_submissions_per_minute`: each start calls the login plugin, so
+once one source has spent that many of either kind in a minute, the next of either kind is
+answered 429 with `Retry-After` before the plugin is called.
 A provider's `browser_login.max_failures` / `failure_window` override `per_account` for that
 provider. An out-of-range value is refused (BUSBAR-3133).
 
