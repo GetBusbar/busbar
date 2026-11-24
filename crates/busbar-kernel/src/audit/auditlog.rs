@@ -9,7 +9,9 @@ use crate::audit::journal::NeutralBody;
 use crate::audit::stream_registry::{self, Decode, StreamRecord};
 use crate::audit::{verify_chain, ChainBreak, Framing};
 use crate::audit_ring::{AuditData, AuditEntry, AuditPosition, MAX_AUDIT_ENTRIES};
-use crate::host_records_async::{AsyncHistory, HistoryCollection, HistoryMode, HistoryOutcome};
+use crate::host_records_async::{
+    AsyncHistory, HistoryCollection, HistoryError, HistoryMode, HistoryOutcome,
+};
 use crate::persistence::facade::CoreStore;
 use crate::store::plane_view::{encode, KIND_AUDIT};
 use busbar_contract::export_calls::{ExportLossFacts, ExportLossKind};
@@ -1379,6 +1381,10 @@ pub const AUDIT_RETRY_AFTER_S: u64 = 1;
 /// The most queued originals one drain pass appends in one journal group (PERF-1-AUDIT C.3).
 const DRAIN_GROUP: usize = 64;
 
+/// The admin audit timeout: how long one background drain pass may take, and how long a send
+/// found busy waits for the send of the same original already in progress.
+const AUDIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// How often, and how long apart, a request retries handing the rows it holds to the queue
 /// before the queue's own hold takes them and the request reports its publication unconfirmed.
 const HELD_TRANSFER_TRIES: u32 = 100;
@@ -2378,7 +2384,7 @@ fn drain_pending_audit() {
         owner
             .run(async {
                 drained = match tokio::time::timeout(
-                    std::time::Duration::from_secs(2),
+                    AUDIT_TIMEOUT,
                     drain_native(&PENDING_AUDIT, &AUDIT_LOG, native),
                 )
                 .await
@@ -3305,6 +3311,35 @@ fn redispatch_confirmed(native: &NativeAudit, prepared: &PreparedAudit, origin: 
     }
 }
 
+/// Send one audit original (or pinned group) under its retained operation, joining a send of
+/// that same operation already in progress. `Busy` means another sender holds this exact
+/// operation mid-send (a cancelled drain left it in doubt and the store's settler took it):
+/// re-sending the same operation and envelope is the store's idempotent re-check, which finds the
+/// retained attempt or the stored record and never writes a second one. Wait for that send,
+/// re-checking at 10 ms doubling to 100 ms, for at most one [`AUDIT_TIMEOUT`], then re-check once
+/// more. Every other outcome returns at once; still `Busy` at the cap returns `Busy`, which the
+/// caller refuses exactly as before. No lock is taken here.
+async fn send_joining<F, Fut>(mut send: F) -> Result<HistoryOutcome, HistoryError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<HistoryOutcome, HistoryError>>,
+{
+    let deadline = tokio::time::Instant::now() + AUDIT_TIMEOUT;
+    let mut pause = std::time::Duration::from_millis(10);
+    loop {
+        let outcome = send().await;
+        if !matches!(outcome, Ok(HistoryOutcome::Busy(_))) {
+            return outcome;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return outcome;
+        }
+        tokio::time::sleep(pause.min(deadline - now)).await;
+        pause = (pause * 2).min(std::time::Duration::from_millis(100));
+    }
+}
+
 /// What one journal-group attempt did (PERF-1-AUDIT C.3).
 enum GroupPass {
     /// No group at the front (fewer than two fresh originals of one chain): one-by-one.
@@ -3399,11 +3434,10 @@ async fn drain_group(
         }
         views.push(prepared.envelope.view());
     }
-    let outcome = native
-        .storage
-        .history
-        .append_group_with_id(operation, &views)
-        .await;
+    let history = &native.storage.history;
+    let members_views = &views;
+    let outcome =
+        send_joining(move || history.append_group_with_id(operation, members_views)).await;
     drop(views);
     match outcome {
         Ok(HistoryOutcome::Applied) => {}
@@ -3542,11 +3576,10 @@ async fn drain_native(
                 "audit attempt belongs to another native attachment".into(),
             ));
         }
-        let outcome = native
-            .storage
-            .history
-            .append_with_id(pending.operation, prepared.envelope.view())
-            .await;
+        let history = &native.storage.history;
+        let operation = pending.operation;
+        let outcome =
+            send_joining(move || history.append_with_id(operation, prepared.envelope.view())).await;
         match outcome {
             Ok(HistoryOutcome::Applied) => {}
             Ok(HistoryOutcome::Conflict) | Err(crate::host_records_async::HistoryError::Fork) => {
