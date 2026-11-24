@@ -13,7 +13,7 @@ use busbar_plugin_abi::records::{tag as generic, Full, RecErr, Records, U32Rec, 
 use busbar_plugin_abi::types::Pair;
 use zerocopy::IntoBytes;
 
-use crate::plane::{MemberSetAnswer, ObservedAnswer, TrustAnswer, WorkAnswer};
+use crate::plane::{MemberSetAnswer, TrustAnswer, WorkAnswer};
 
 /// Round 13: the D_PROVIDER_SCHEMA text (at most one; a second is RecErr), or None.
 pub fn decode_provider_schema<'o>(describe: Records<'o>) -> Result<Option<&'o str>, RecErr> {
@@ -277,38 +277,6 @@ pub fn encode_set_answers(w: &mut impl Writer, answers: &[MemberSetAnswer]) -> R
             trip_count: if answered { a.trip_count } else { 0 },
         };
         w.put_pod(tag::MEMBER_SET_HEALTH_ANS, &ans)?;
-    }
-    Ok(())
-}
-
-/// P_OBSERVED: OBS_SCOPE_ANS (check, status, scope id) and OBS_RECEIPT (check, status, receipt), in intent order.
-pub fn encode_observed(w: &mut impl Writer, answers: &[ObservedAnswer<'_>]) -> Result<(), Full> {
-    for answer in answers {
-        match answer {
-            ObservedAnswer::Scope {
-                check,
-                status,
-                scope,
-            } => {
-                let ans = plane::ObsScopeAns {
-                    check: *check,
-                    status: *status,
-                };
-                let id = scope.as_ref().map_or(&[][..], |id| &id[..]);
-                w.put_pod_tail(tag::OBS_SCOPE_ANS, &ans, id)?;
-            }
-            ObservedAnswer::Receipt {
-                check,
-                status,
-                receipt,
-            } => {
-                let ans = plane::ObsReceipt {
-                    check: *check,
-                    status: *status,
-                };
-                w.put_pod_tail(tag::OBS_RECEIPT, &ans, receipt)?;
-            }
-        }
     }
     Ok(())
 }
@@ -704,53 +672,6 @@ mod tests {
                 (10, refused::R_NOT_FOUND, 0, 0, 0),
             ]
         );
-    }
-
-    #[test]
-    fn observed_answers_keep_intent_order_with_their_tails() {
-        let answers = [
-            ObservedAnswer::Scope {
-                check: 1,
-                status: plane::OBS_READY,
-                scope: Some([9; 32]),
-            },
-            ObservedAnswer::Receipt {
-                check: 2,
-                status: plane::OBS_ACCEPTED,
-                receipt: b"receipt-1",
-            },
-            ObservedAnswer::Scope {
-                check: 3,
-                status: plane::OBS_REFUSED,
-                scope: None,
-            },
-        ];
-        let mut w = Reply::new();
-        encode_observed(&mut w, &answers).expect("fits");
-        let records = recs(w.as_bytes());
-        assert_eq!(records.len(), 3);
-        assert_eq!(records[0].tag, tag::OBS_SCOPE_ANS);
-        let (ans, tail) = records[0]
-            .pod_tail::<plane::ObsScopeAns>()
-            .expect("ObsScopeAns");
-        assert_eq!(
-            (ans.check, ans.status, tail),
-            (1, plane::OBS_READY, &[9u8; 32][..])
-        );
-        assert_eq!(records[1].tag, tag::OBS_RECEIPT);
-        let (ans, tail) = records[1]
-            .pod_tail::<plane::ObsReceipt>()
-            .expect("ObsReceipt");
-        assert_eq!(
-            (ans.check, ans.status, tail),
-            (2, plane::OBS_ACCEPTED, &b"receipt-1"[..])
-        );
-        assert_eq!(records[2].tag, tag::OBS_SCOPE_ANS);
-        let (ans, tail) = records[2]
-            .pod_tail::<plane::ObsScopeAns>()
-            .expect("ObsScopeAns");
-        assert_eq!((ans.check, ans.status), (3, plane::OBS_REFUSED));
-        assert!(tail.is_empty());
     }
 
     #[test]

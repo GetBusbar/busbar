@@ -57,20 +57,12 @@ impl Tickets for Open {
     }
 }
 
-fn observations() -> ObsCustody {
-    ObsCustody::new(Arc::new(busbar_kernel::store::now_ms))
-}
-
 #[test]
 fn every_seat_is_given_the_services_the_boot_can_build_and_no_more() {
-    let services = plane_services(&observations(), Arc::new(Open), None, None, None, None);
+    let services = plane_services(Arc::new(Open), None, None, None, None);
     assert!(
         services.judge.is_some(),
         "JUDGE answers, fail closed without a judge"
-    );
-    assert!(
-        services.observations.is_some(),
-        "OBS_SCOPE and OBSERVE have their custody"
     );
     assert!(
         services.tickets.is_some(),
@@ -78,7 +70,6 @@ fn every_seat_is_given_the_services_the_boot_can_build_and_no_more() {
     );
     // Not built at boot: each answers its fail-closed value until its owner installs it.
     assert!(services.entitlements.is_none());
-    assert!(services.signer.is_none());
     assert!(services.connections.is_none());
     // SIGHT/TRUST: the serving kernel's trust book when one is given; none given here, so unknown.
     assert!(services.trust.is_none());
@@ -87,16 +78,9 @@ fn every_seat_is_given_the_services_the_boot_can_build_and_no_more() {
 
 #[tokio::test]
 async fn a_process_with_no_destination_judge_answers_internal_for_every_destination() {
-    let judge = plane_services(
-        &observations(),
-        Arc::new(ClosedTickets),
-        None,
-        None,
-        None,
-        None,
-    )
-    .judge
-    .unwrap();
+    let judge = plane_services(Arc::new(ClosedTickets), None, None, None, None)
+        .judge
+        .unwrap();
     let verdict = judge
         .judge("example.com", 0, 0, Instant::now() + Duration::from_secs(1))
         .await;
@@ -136,7 +120,7 @@ fn tickets_are_shut_without_a_signing_key_and_open_with_one() {
     let unchecked = ticket_store(&records, Some(&signing), &issuers, None);
     assert!(unchecked.door.is_none());
     assert!(!unchecked.tickets.is_ticket("bbt1.abc"));
-    let services = plane_services(&observations(), Arc::new(Open), None, None, None, None);
+    let services = plane_services(Arc::new(Open), None, None, None, None);
     let tickets = services.tickets.unwrap();
     assert!(tickets.is_ticket("bbt1.abc"));
     assert!(!tickets.is_ticket("Bearer-token"));
@@ -1972,7 +1956,7 @@ async fn a_seat_without_a_datagram_carrier_answers_rendezvous_unavailable() {
     );
     let services = Services {
         media,
-        ..plane_services(&observations(), Arc::new(Open), None, None, None, None)
+        ..plane_services(Arc::new(Open), None, None, None, None)
     };
     assert!(services.media.is_none());
     let intents = KernelIntents::new(
