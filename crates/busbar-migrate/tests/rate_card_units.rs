@@ -30,6 +30,15 @@ const LEGACY: [(&str, &str); 4] = [
     ("cache_write_utok", "widget_writes"),
 ];
 
+/// The plane's `D_LEGACY_CLASS` rows that qualify a 1.5.5 rate field by the 1.5.5 protocol of the lane
+/// (`<field>.<protocol>`): the class 1.5.5 billed that field's tokens in on that protocol. Here one
+/// protocol counted cache writes on their own (billed at the write rate, 0 when omitted) and one
+/// counted them inside the input; the words are opaque to the upgrade, which applies the rows.
+const PROTOCOL_ROWS: [(&str, &str); 2] = [
+    ("cache_write_utok.anthropic", "widget_writes"),
+    ("cache_write_utok.openai", "widgets_in"),
+];
+
 /// An open unit the plane bills that 1.5.5 did not know (1.5.5 billed it at nothing).
 const OPEN_UNIT: &str = "widget_lookups";
 
@@ -92,6 +101,7 @@ fn facts() -> Facts {
             term: TERM.to_owned(),
             classes: LEGACY
                 .iter()
+                .chain(PROTOCOL_ROWS.iter())
                 .map(|(from, class)| ((*from).to_owned(), (*class).to_owned()))
                 .collect(),
         }),
@@ -364,5 +374,183 @@ fn a_1_5_5_rate_finer_than_one_nano_unit_refuses_the_upgrade_naming_lane_and_fie
         "overlay root.rate_card",
         refused_in("overlay root.rate_card", dir),
         "input_utok",
+    );
+}
+
+/// The `rate_card` case with its one lane written as `entry` (1.5.5 YAML) and its one provider's
+/// catalog entry written as `catalog` (1.5.5 `providers.yaml` text), in a scratch copy.
+fn case_with(entry: &str, catalog: &str) -> Dir {
+    let dir = Dir::of_case("rate_card");
+    let config = dir.0.join("config.yaml");
+    let text = std::fs::read_to_string(&config).expect("the case config");
+    let lane = "test-model: { input_utok: 3.0, output_utok: 15.0 }";
+    assert!(
+        text.contains(lane),
+        "the case still prices its lane as written here"
+    );
+    std::fs::write(&config, text.replace(lane, &format!("test-model: {entry}")))
+        .expect("write the lane");
+    std::fs::write(dir.0.join("providers.yaml"), catalog).expect("write the catalog");
+    dir
+}
+
+/// The catalog entry of the case's one provider, `mock`, speaking `protocol`.
+fn speaking(protocol: &str) -> String {
+    format!("mock:\n  protocol: {protocol}\n  base_url: \"http://127.0.0.1:9\"\n")
+}
+
+/// What the converted `entry` bills, in micro-units, for the per-class counts of one 1.6.0 request
+/// (whole units): the converted card priced by core.
+fn billed_micros(entry: &RateEntryCfg, counts: &[(&str, u64)]) -> i64 {
+    use busbar_kernel_ledger::cost::{price_ledger, whole, History, LedgerEntry};
+    let card = std::collections::BTreeMap::from([("test-model".to_owned(), entry.clone())]);
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(
+        Some(&card),
+        0,
+        &std::collections::BTreeMap::new(),
+    );
+    let row = counts
+        .iter()
+        .fold(LedgerEntry::new("test-model", 0), |row, (class, count)| {
+            row.with_count(*class, whole(*count))
+        });
+    price_ledger(&[row], &History::opening(cost.card().clone(), 0))
+        .and_then(|money| money.micros_i64())
+        .expect("the converted card prices every unit it is billed")
+}
+
+/// The golden card of `money.reserved-tier|absent|*` (testing/shadow-oracle/cells.json): no cache rate.
+const GOLDEN_CARD: &str = "{ input_utok: 1000000, output_utok: 2000000 }";
+
+/// GOLDEN `money.reserved-tier__absent__anthropic-cache` (testing/shadow-oracle/golden/1.5.5): the
+/// lane's provider speaks the protocol that reported cache writes as their own count (v1.5.5
+/// proto/anthropic/reader.rs `cache_creation_input_tokens`), and 1.5.5 billed them at the omitted
+/// write rate, 0 (v1.5.5 cost.rs `nanos(r.cache_write_utok)`): 10 input, 5 output, 50 cache-read and
+/// 20 cache-write tokens charged `spend_micros` 20000000. The upgraded card bills the same 1.6.0
+/// counts (the four classes, each its own) to the same micro-amount: the omitted write rate converts
+/// to 0, never to the input rate, and the conversion is reported with the lane's figures.
+#[test]
+fn the_anthropic_cache_golden_bills_20000000_micros_after_the_upgrade() {
+    let (entry, lines) = planned_in(
+        "anthropic-cache",
+        case_with(GOLDEN_CARD, &speaking("anthropic")),
+    );
+    assert_prices(
+        "anthropic-cache",
+        &entry,
+        [
+            ("widgets_in", "1000000"),
+            ("widgets_out", "2000000"),
+            ("widget_reads", "0"),
+            ("widget_writes", "0"),
+        ],
+    );
+    assert_eq!(
+        billed_micros(
+            &entry,
+            &[
+                ("widgets_in", 10),
+                ("widgets_out", 5),
+                ("widget_reads", 50),
+                ("widget_writes", 20),
+            ],
+        ),
+        20_000_000,
+        "the 1.5.5 golden's spend_micros"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("rate_card.test-model")
+                && line.contains("`anthropic`")
+                && line.contains("cache_write_utok omitted -> 0")),
+        "the converted card is reported with its figures before and after: {lines:?}"
+    );
+}
+
+/// The other protocol: 1.5.5 counted OpenAI Chat cache writes inside the input (v1.5.5
+/// proto/openai_chat/reader.rs: `input_tokens = prompt_tokens - cached_tokens`,
+/// `cache_creation_input_tokens: None`), so a prompt of 80 (50 cached, 20 written) and 5 output
+/// billed (80 - 50) x 1 + 5 x 2 = 40 units on the golden card. 1.6.0 counts those 20 under their own
+/// class and takes them out of the input (10), so the omitted write rate converts to the input rate
+/// and the same traffic bills 40000000 micro-units again.
+#[test]
+fn an_openai_chat_lane_bills_cache_writes_at_the_input_rate_it_billed_on_1_5_5() {
+    let (entry, lines) = planned_in("openai-cache", case_with(GOLDEN_CARD, &speaking("openai")));
+    assert_prices(
+        "openai-cache",
+        &entry,
+        [
+            ("widgets_in", "1000000"),
+            ("widgets_out", "2000000"),
+            ("widget_reads", "0"),
+            ("widget_writes", "1000000"),
+        ],
+    );
+    assert_eq!(
+        billed_micros(
+            &entry,
+            &[
+                ("widgets_in", 10),
+                ("widgets_out", 5),
+                ("widget_reads", 50),
+                ("widget_writes", 20),
+            ],
+        ),
+        40_000_000,
+        "what 1.5.5 billed the same traffic"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("rate_card.test-model") && line.contains("`openai`")),
+        "the converted card is reported: {lines:?}"
+    );
+}
+
+/// An omitted, `null` or zero write rate on a lane whose 1.5.5 protocol the plane's map does not
+/// name FAILS the upgrade, naming the lane, the protocol and the remedy: the rate is never guessed.
+#[test]
+fn an_omitted_write_rate_on_a_protocol_the_plane_does_not_name_fails_the_upgrade() {
+    for entry in [
+        GOLDEN_CARD,
+        "{ input_utok: 1000000, output_utok: 2000000, cache_write_utok: null }",
+        "{ input_utok: 1000000, output_utok: 2000000, cache_write_utok: 0 }",
+    ] {
+        let refusal = refused_in(entry, case_with(entry, &speaking("gemini")));
+        let text = refusal.to_string();
+        assert_eq!(refusal.word(), "CONFIG", "`{entry}`: {text}");
+        assert!(
+            text.contains("`rate_card.test-model.cache_write_utok`")
+                && text.contains("`gemini`")
+                && text.contains("state a non-zero `cache_write_utok`"),
+            "`{entry}`: the refusal names the lane, the protocol and the remedy: {text}"
+        );
+    }
+    // A stated rate is converted as written, whatever the protocol.
+    let (entry, _) = planned_in(
+        "stated",
+        case_with(
+            "{ input_utok: 1000000, output_utok: 2000000, cache_write_utok: 3.125 }",
+            &speaking("gemini"),
+        ),
+    );
+    assert_eq!(entry.units.get("widget_writes"), Some(&micros("3.125")));
+}
+
+/// A lane that omits its write rate and whose 1.5.5 protocol cannot be read (its provider's catalog
+/// entry states none and config.yaml none) FAILS the upgrade naming the lane: never guessed.
+#[test]
+fn an_omitted_write_rate_on_a_lane_with_no_readable_protocol_fails_the_upgrade() {
+    let refusal = refused_in(
+        "no protocol",
+        case_with(GOLDEN_CARD, "mock:\n  base_url: \"http://127.0.0.1:9\"\n"),
+    );
+    let text = refusal.to_string();
+    assert_eq!(refusal.word(), "CONFIG", "{text}");
+    assert!(
+        text.contains("`rate_card.test-model.cache_write_utok`")
+            && text.contains("state a non-zero `cache_write_utok`"),
+        "the refusal names the lane and the remedy: {text}"
     );
 }
