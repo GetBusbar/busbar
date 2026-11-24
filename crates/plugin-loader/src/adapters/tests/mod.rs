@@ -3,6 +3,7 @@
 
 //! The 1.6 interface growth as the loader reads it (ARCH E01).
 
+mod audit_stream;
 mod auth_login_offered;
 mod formats;
 mod growth_describe;

@@ -76,6 +76,97 @@ pub enum Delivered {
     },
 }
 
+/// Row 21. A position on one node's audit chain: `hash` = the hash of the line at `position` (position 0 with an
+/// all-zero hash = nothing held).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditMark {
+    pub node: u64,
+    pub position: u64,
+    pub hash: [u8; 32],
+}
+
+/// Row 21. The largest audit batch an image takes (D_AUDIT): `max_bytes` over the line bodies, `max_lines` lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditBounds {
+    pub max_bytes: u64,
+    pub max_lines: u32,
+}
+
+/// Row 21. One per-node batch the flusher built (the chain finished in core): positions `first..=last`, one line
+/// each, in order, each the `/audit/range` envelope line; `prev_hash` links it to `first - 1`, `last_hash` is the
+/// hash of the last line (the stamp), the batch's one commitment. The caller keeps it until [`AuditAnswer::Durable`]
+/// or [`AuditAnswer::Append`] is made durable, and a retry hands the same value (the same bytes).
+#[derive(Clone, Copy, Debug)]
+pub struct AuditBatch<'a> {
+    pub node: u64,
+    pub first: u64,
+    pub last: u64,
+    pub prev_hash: [u8; 32],
+    pub last_hash: [u8; 32],
+    pub lines: &'a [&'a [u8]],
+}
+
+impl AuditBatch<'_> {
+    /// What a durable acknowledgement must repeat: (node, last, last_hash).
+    pub fn acknowledged(&self) -> AuditMark {
+        AuditMark {
+            node: self.node,
+            position: self.last,
+            hash: self.last_hash,
+        }
+    }
+
+    /// The head this batch continues: (node, first - 1, prev_hash). None for a batch whose positions are not
+    /// `first >= 1`, contiguous and one per line.
+    pub fn continues(&self) -> Option<AuditMark> {
+        let count = u64::try_from(self.lines.len()).ok()?;
+        let prev = self.first.checked_sub(1)?;
+        (count > 0 && prev.checked_add(count) == Some(self.last)).then_some(AuditMark {
+            node: self.node,
+            position: prev,
+            hash: self.prev_hash,
+        })
+    }
+
+    /// The sum of the line bodies, the quantity `AuditBounds::max_bytes` bounds.
+    pub fn bytes(&self) -> u64 {
+        self.lines
+            .iter()
+            .map(|line| line.len() as u64)
+            .fold(0, u64::saturating_add)
+    }
+}
+
+/// Row 21. What the exporter answered for one audit batch. Only `Durable` (and `Append` once core's disk lane has
+/// synced it) frees the batch; every other answer, and every `Err` of [`ExportPort::audit`], leaves it with the
+/// caller, which keeps it and resends the same bytes: never dropped, never diverted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditAnswer {
+    /// AUDIT_ACK repeating (node, last, last_hash): the sink holds the batch durably.
+    Durable,
+    /// APPEND{dest} then a matching AUDIT_ACK (a file sink): core appends the lines verbatim to the bound
+    /// destination and syncs file and directory; durable only once that returns.
+    Append { dest: u32 },
+    /// AUDIT_GAP: the batch does not continue what the sink holds; this is its head.
+    Gap(AuditMark),
+    /// Not durable now; the batch stays with the caller.
+    NotDurable(NotDurable),
+}
+
+/// Row 21. Why an audit batch is not durable. No plugin text: only the code (bounded) reaches a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotDurable {
+    /// The sink answered AUDIT_NOT_DURABLE.
+    Stated,
+    /// A REFUSED status, its code.
+    Refused { code: u32 },
+    /// A FAILED status, its code and its retry hint.
+    Failed {
+        code: u32,
+        retry_after_s: Option<u64>,
+    },
+}
+
 pub trait ExportPort: Send + Sync + 'static {
     fn streams(&self) -> u32;
     /// D_SCOPE items: core mounts each path on its own listener and serves `render(scope)` there. Round 12: a
@@ -111,4 +202,27 @@ pub trait ExportPort: Send + Sync + 'static {
         snapshot: &[FamilyIn<'_>],
         sink: &mut dyn FnMut(&str, &[u8]),
     ) -> Result<(), PortError>;
+    /// Row 21: Some = the image stated D_AUDIT (it carries the audit stream and may be named in `audit.to`), with
+    /// its batch bounds. None = it can never hold the audit record.
+    fn audit_bounds(&self) -> Option<AuditBounds> {
+        None
+    }
+    /// Row 21: the heads the instance stated at open (AUDIT_HEAD), one per node, in the order stated.
+    fn audit_heads(&self) -> &[AuditMark] {
+        &[]
+    }
+    /// Row 21: hand one audit batch (one in flight per node: the caller sends the node's next batch only after
+    /// this one is durable). `Err` is not durable either: the caller keeps the batch and resends the same bytes.
+    fn audit<'a>(
+        &'a self,
+        cx: CallCx,
+        batch: &'a AuditBatch<'a>,
+    ) -> BoxFut<'a, Result<AuditAnswer, PortError>> {
+        let _ = (cx, batch);
+        Box::pin(async {
+            Err(PortError::Call(
+                busbar_plugin_abi::fail::CallError::NotDeclared,
+            ))
+        })
+    }
 }
