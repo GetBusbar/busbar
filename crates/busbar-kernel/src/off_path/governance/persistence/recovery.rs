@@ -9,6 +9,7 @@ use crate::{
         RecoveryError, RecoveryEvent, RecoveryInspection, RecoveryLink, RecoveryResolution,
         RecoverySelection, RecoverySink, RecoveryState, RecoveryVerdict,
     },
+    off_path::governance::recovery::KeyedSelection,
     persistence::{
         commit::SubmitResult,
         facade::CoreStore,
@@ -2744,6 +2745,69 @@ impl RecoverySink for StoreRecovery {
             }
         }
         confirm_this_node(&self.journal, &local).await?;
+        Ok(result)
+    }
+    /// R0b (SETTLE-THROUGHPUT): `replay_selections`' answer for `operations` alone, from their
+    /// own heads, read by key (one read per `scan_items` operations), never a head scan: the cost
+    /// is O(operations), whatever the number of heads in the Store.
+    ///
+    /// Per operation it is exactly the full replay's answer:
+    /// - no head: the full replay lists no head for it, so it has no selection (`NoSelection`);
+    ///   a removed operation's head is absent and reads as absent;
+    /// - this node's head: the same two calls the full replay makes for each of its heads,
+    ///   `selection_carried` (the predecessor walk, carrying own hops) and the owned
+    ///   `verify_checkpoint_at`; any refusal fails the whole read, as it fails the full replay;
+    /// - another node's head, or an adoption this node retains for it: the full replay adopts
+    ///   before it lists (`adopt_pending`), so only it can answer (`Replay`).
+    ///
+    /// This node's custody is proved before the reads and confirmed after them, by its live
+    /// owner's admitted head (SHUTDOWN-HANG F1), as each owned verification proves it. Not read
+    /// here, because no answer for these operations depends on them: the other heads, the other
+    /// operations' adoption, and a re-walk of every own original (caught at the next cold
+    /// recovery, as F1 states).
+    async fn replay_selections_of(
+        &self,
+        operations: &[[u8; 16]],
+    ) -> Result<Vec<KeyedSelection>, RecoveryError> {
+        let mut history = self.history();
+        let local = self.owned_with_history(&mut history).await?;
+        let retained: BTreeSet<[u8; 16]> = self
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .adoptions
+            .keys()
+            .copied()
+            .collect();
+        let mut tips = Vec::with_capacity(operations.len());
+        for chunk in operations.chunks(self.store.limits().scan_items.max(1)) {
+            tips.extend(read(&self.store, chunk.iter().map(address).collect()).await?);
+        }
+        let mut result = Vec::with_capacity(operations.len());
+        for (operation, raw) in operations.iter().zip(tips) {
+            if retained.contains(operation) {
+                result.push(KeyedSelection::Replay);
+                continue;
+            }
+            let Some(raw) = raw else {
+                result.push(KeyedSelection::NoSelection);
+                continue;
+            };
+            // As the head scan (`bucket_heads`) decodes and refuses each head.
+            let tip: Head =
+                json::parse(raw.expose(&crate::seal::lend())).map_err(|e| invalid_from(&e))?;
+            if tip.version != 1 || tip.node == 0 || tip.sequence == 0 {
+                return Err(invalid("invalid recovery head"));
+            }
+            if tip.node != self.node {
+                result.push(KeyedSelection::Replay);
+                continue;
+            }
+            let selected = self.selection_carried(operation, &tip).await?;
+            self.verify_checkpoint_at(&selected.selected, true).await?;
+            result.push(KeyedSelection::Selected(selected));
+        }
+        self.confirm_local(&history, &local).await?;
         Ok(result)
     }
     async fn replay(&self) -> Result<Vec<RecoveryEvent>, RecoveryError> {
