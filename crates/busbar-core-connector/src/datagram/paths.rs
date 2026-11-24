@@ -145,3 +145,59 @@ impl Paths {
         self.paths.is_empty()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::net::SocketAddr;
+    use std::time::Instant;
+
+    use super::Paths;
+    use crate::datagram::{
+        PathRefusal, MAX_PATHS, MAX_TARGETED_PATHS, TARGET_GRANT, UNPROVEN_MAX_DATAGRAM,
+    };
+
+    fn at(n: u32) -> SocketAddr {
+        let port = u16::try_from(10_000 + n).unwrap();
+        SocketAddr::from(([192, 0, 2, 1], port))
+    }
+
+    #[test]
+    fn the_grant_is_sixteen_full_datagrams() {
+        assert_eq!(TARGET_GRANT, 16 * UNPROVEN_MAX_DATAGRAM as u64);
+    }
+
+    #[test]
+    fn the_257th_targeted_path_is_refused_and_path_gone_refunds_nothing() {
+        let now = Instant::now();
+        let mut paths = Paths::new();
+        // Each targeted path is forgotten (PATH_GONE) as soon as it is made: the live table never fills.
+        for n in 0..MAX_TARGETED_PATHS {
+            let id = paths.make(at(n), true, now).unwrap();
+            paths.remove(id);
+        }
+        assert!(paths.is_empty());
+        // The session made its 256 in its life: the next one is refused, however many slots are free.
+        assert_eq!(
+            paths.make(at(MAX_TARGETED_PATHS), true, now),
+            Err(PathRefusal::Full)
+        );
+        assert!(paths.is_empty(), "the refusal made nothing");
+        // A heard (inbound) path is not a targeted one: it is still made.
+        assert!(paths.make(at(1_000), false, now).is_ok());
+    }
+
+    #[test]
+    fn a_targeted_path_counts_once_and_the_live_cap_still_holds() {
+        let now = Instant::now();
+        let mut paths = Paths::new();
+        let id = paths.make(at(0), true, now).unwrap();
+        // Naming an address that already has a path makes nothing and counts nothing.
+        for _ in 0..1_000 {
+            assert_eq!(paths.make(at(0), true, now), Ok(id));
+        }
+        for n in 1..u32::try_from(MAX_PATHS).unwrap() {
+            assert!(paths.make(at(n), true, now).is_ok());
+        }
+        assert_eq!(paths.make(at(999), true, now), Err(PathRefusal::Full));
+    }
+}
