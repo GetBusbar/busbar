@@ -60,7 +60,7 @@ interim:
   crates/busbar-contract/src/abi/mechanism/door.rs: { tokens: 3, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/mechanism/rendering/mod.rs: { tokens: 13, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/mechanism/rendering/tail.rs: { tokens: 24, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
-  crates/busbar-contract/src/abi/mod.rs: { tokens: 7, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
+  crates/busbar-contract/src/abi/mod.rs: { tokens: 5, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/sdk/plane/conditional.rs: { tokens: 2, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/sdk/secret_bytes.rs: { tokens: 1, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
   crates/busbar-contract/src/abi/sdk/test_support/cpu.rs: { tokens: 1, by: "W2-SW / W3-D-CONTRACT (the old ABI)" }
