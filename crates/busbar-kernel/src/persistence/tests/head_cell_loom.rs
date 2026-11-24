@@ -3,7 +3,7 @@
 
 //! SEALING-FIX §9 test 17, `head_cell_park_handshake_loom`: a loom model of the one writer
 //! (publish, then the parked check) and the notary (read, park, re-check). Run with
-//! `cargo test -p busbar-kernel --features loom-model head_cell_loom`.
+//! `cargo test -p busbar-kernel --features loom head_cell_loom`.
 
 use crate::persistence::journal::head_cell::{Head, HeadCell};
 use loom::sync::atomic::{AtomicBool, Ordering};

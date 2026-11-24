@@ -534,7 +534,7 @@ where
     }
 }
 
-#[cfg(all(test, feature = "loom-model"))]
+#[cfg(all(test, feature = "loom"))]
 #[path = "tests/txn_loom.rs"]
 mod txn_loom;
 

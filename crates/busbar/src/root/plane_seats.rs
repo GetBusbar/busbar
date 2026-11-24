@@ -1116,7 +1116,7 @@ fn declared_set_key_judged(
 
 /// Each member of a member set at the plane's set paths that names no entry: a mapping that writes
 /// neither `name` nor the plane's own word for one member (`busbar_kernel::config::member_sets::
-/// names_entry`; a `{model: x}` member on a plane whose member is no model names nothing). Refused
+/// names_entry`; a member keyed by another plane's member word names nothing there). Refused
 /// under core's member-set members rule, naming the plane's own member key, before either reader
 /// reads the set.
 ///
