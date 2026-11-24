@@ -1045,9 +1045,18 @@ fn page_of_ended(
     let mut passes = prior.map_or_else(Vec::new, |evidence| {
         late_passes(&view, evidence, behind_cursor, &ended_old)
     });
-    let mut ended_read = prior
-        .filter(|_| !chain_view)
-        .and_then(|evidence| ended_pass(&view, &evidence.ended, &ended_old));
+    let mut ended_read = prior.filter(|_| !chain_view).and_then(|evidence| {
+        // The rows behind the cursor on chains it names no evidence of: every row its ended
+        // digest folded is among them while it is still held.
+        let unnamed_behind = || {
+            view.iter()
+                .filter(|&placed| {
+                    behind_cursor(placed) && evidence.chain(&placed.entry.chain).is_none()
+                })
+                .count() as u64
+        };
+        ended_pass(&view, &evidence.ended, &ended_old, unnamed_behind)
+    });
     let mut chosen: Vec<Placed<'_>> = Vec::with_capacity(limit.min(view.len()));
     // The view index of each row served past the cursor, and, in one chain's view, the re-read's
     // state after each late row served (so each event id resumes exactly after its row).
@@ -1218,7 +1227,7 @@ fn page_of_ended(
         late: late_rows > 0,
         late_rows: late_rows.to_string(),
         overflow: late_rows > 0 && overflow,
-        missing: false,
+        missing: ended_read.as_ref().is_some_and(|read| read.missing),
         chains,
         truncated: has_more,
         items: chosen.iter().map(|placed| placed.entry.clone()).collect(),
@@ -1589,6 +1598,8 @@ struct EndedRead {
     state: cursor::EndedPass,
     /// The rows of the ended chains the cursor folded, on this read: how many, and their digest.
     now: (u64, cursor::Digest16),
+    /// Rows of the ended chains the cursor was handed are no longer held: this read found it.
+    missing: bool,
 }
 
 impl EndedRead {
@@ -1615,6 +1626,7 @@ fn ended_pass(
     view: &[Placed<'_>],
     held: &cursor::EndedEvidence,
     old: &std::collections::BTreeSet<&str>,
+    unnamed_behind: impl FnOnce() -> u64,
 ) -> Option<EndedRead> {
     let mut rows: Vec<usize> = (0..view.len())
         .filter(|&i| old.contains(view[i].entry.chain.as_str()))
@@ -1624,14 +1636,28 @@ fn ended_pass(
         (&a.chain, a.seq, &a.hash).cmp(&(&b.chain, b.seq, &b.hash))
     });
     let now = cursor::ended_digest(rows.iter().map(|&i| view[i].entry));
+    let mut missing = false;
     let state = match &held.pass {
         Some(pass) => pass.clone(),
         None if (held.rows, held.digest) != now => {
-            // An integrity event: a row arrived on an ended chain, or an ended chain arrived late.
-            tracing::warn!(
-                ended_rows = now.0,
-                "audit rows arrived on ended chains behind a reader's cursor: they are re-read"
-            );
+            // Fewer rows behind the cursor on chains it names nothing of than the reader was handed
+            // of ended chains: at least one it was handed is gone (removed by retention or
+            // deleted), told as missing (Designer 2A 15:10 row 6). Otherwise rows arrived (a row
+            // on an ended chain, or an ended chain late).
+            missing = unnamed_behind() < held.rows;
+            if missing {
+                tracing::warn!(
+                    handed_rows = held.rows,
+                    ended_rows = now.0,
+                    "audit rows of ended chains a reader was handed are no longer held (rows missing): the ended chains are re-read"
+                );
+            } else {
+                tracing::warn!(
+                    handed_rows = held.rows,
+                    ended_rows = now.0,
+                    "audit rows arrived on ended chains behind a reader's cursor: they are re-read"
+                );
+            }
             cursor::EndedPass::default()
         }
         None => return None,
@@ -1648,6 +1674,7 @@ fn ended_pass(
         walked: 0,
         state,
         now,
+        missing,
     })
 }
 
@@ -1756,13 +1783,15 @@ fn read_page(
     ended: &EndedChains,
     shared: bool,
 ) -> Result<crate::audit_ring::AuditPage, AuditReadError> {
+    // First: a restart is a cursor too, and none is handed out where it would not verify on every
+    // node (Designer 2A 15:10 row 4).
+    if !shared {
+        return Err(AuditReadError::Unshared);
+    }
     if let (false, Some(after)) = (query.descending, &query.after) {
         if let Some(restart) = purged_past(&placed, after, query.chain) {
             return Err(AuditReadError::Expired(restart));
         }
-    }
-    if !shared {
-        return Err(AuditReadError::Unshared);
     }
     Ok(page_of_ended(placed, query, ended))
 }
@@ -1799,7 +1828,17 @@ impl RosterCache {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<(EndedChains, usize), AuditReadError>>,
     {
-        let _ = ROSTER_HOLD;
+        let fresh = self
+            .held
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(at, _)| now.saturating_duration_since(*at) < ROSTER_HOLD)
+            .map(|(_, roster)| roster.clone());
+        if let Some(roster) = fresh {
+            return Ok(roster);
+        }
+        // Scanned outside the lock: concurrent misses each scan once, none waits on another.
         let (ended, serving) = fetch().await?;
         let roster = (Arc::new(ended), serving);
         *self.held.lock().unwrap_or_else(|e| e.into_inner()) = Some((now, roster.clone()));
