@@ -274,17 +274,7 @@ impl Proxy {
         call::chain(&self.to, drv, ADMIN, at, AdminHead { op }, arg, true)
     }
 
-    /// Opens a probe's session.
-    pub fn probe<'o>(
-        &self,
-        buf: &'o mut HostOut,
-        at: Mono,
-        target: &Target<'_>,
-    ) -> Result<(Option<SessionHandle>, Answer<'o>), CallError> {
-        self.probe_as(buf, at, target, Eager)
-    }
-
-    /// `probe`, its envelope judged as `envelope` says.
+    /// Opens a probe's session, its envelope judged as `envelope` says.
     pub fn probe_as<'o, J: Judge>(
         &self,
         buf: &'o mut HostOut,
@@ -334,18 +324,7 @@ impl Proxy {
         Ok(answer)
     }
 
-    /// texts: key. blobs: message.
-    pub fn demux<'o>(
-        &self,
-        buf: &'o mut HostOut,
-        at: Mono,
-        key: &str,
-        message: &[u8],
-    ) -> Result<Answer<'o>, CallError> {
-        self.demux_as(buf, at, key, message, Eager)
-    }
-
-    /// `demux`, its envelope judged as `envelope` says.
+    /// texts: key. blobs: message. The envelope is judged as `envelope` says.
     pub fn demux_as<'o, J: Judge>(
         &self,
         buf: &'o mut HostOut,
@@ -407,20 +386,7 @@ pub fn channel<'o>(
     Ok(answer)
 }
 
-/// `blobs[0]` = `bytes`.
-pub fn piece<'o>(
-    s: &mut SessionHandle,
-    buf: &'o mut HostOut,
-    at: Mono,
-    from: u32,
-    exchange: u32,
-    flags: u32,
-    bytes: &[u8],
-) -> Result<Answer<'o>, CallError> {
-    piece_as(s, buf, at, from, exchange, flags, bytes, Eager)
-}
-
-/// `piece`, its envelope judged as `envelope` says.
+/// `blobs[0]` = `bytes`; the envelope is judged as `envelope` says.
 #[allow(clippy::too_many_arguments)]
 pub fn piece_as<'o, J: Judge>(
     s: &mut SessionHandle,
@@ -466,12 +432,7 @@ pub fn piece_fixed<'o>(
     call::on_fixed(s, PIECE, at, &frame, &[], buf)
 }
 
-/// Ends the session. The handle is spent whatever the answer.
-pub fn end<'o>(s: SessionHandle, buf: &'o mut HostOut, at: Mono) -> Result<Answer<'o>, CallError> {
-    end_as(s, buf, at, Eager)
-}
-
-/// `end`, its envelope judged as `envelope` says.
+/// Ends the session (the handle is spent whatever the answer); the envelope is judged as `envelope` says.
 pub fn end_as<'o, J: Judge>(
     s: SessionHandle,
     buf: &'o mut HostOut,
@@ -481,17 +442,7 @@ pub fn end_as<'o, J: Judge>(
     call::ends_as(s, END, at, &Frame::new((), [], []), buf, envelope)
 }
 
-/// `blobs[0]` = `conversation`.
-pub fn rewrite<'o>(
-    s: &mut SessionHandle,
-    buf: &'o mut HostOut,
-    at: Mono,
-    conversation: &[u8],
-) -> Result<Answer<'o>, CallError> {
-    rewrite_as(s, buf, at, conversation, Eager)
-}
-
-/// `rewrite`, its envelope judged as `envelope` says.
+/// `blobs[0]` = `conversation`; the envelope is judged as `envelope` says.
 pub fn rewrite_as<'o, J: Judge>(
     s: &mut SessionHandle,
     buf: &'o mut HostOut,
