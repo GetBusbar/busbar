@@ -507,30 +507,6 @@ async fn credential_login_signs_in_declines_and_throttles_without_a_plugin_call(
     isolated!(CHILD, WITNESS);
     let scratch = plugins::scratch("hosted-login-e2e-credential");
     let cred_calls = dir(&scratch, "cred");
-    if !busbar_kernel::auth::login::CREDENTIAL_LOGIN_OFFERED {
-        // FINISH-g4 round 4 (8): hosted credential sign-in is held until the LDAP pin carries its
-        // fixes (engine `g4/ldap-pin-held` offers it again and runs the walk below): the same
-        // deployment is refused at boot under BUSBAR-3178, and its plugin is never asked for a form.
-        let booted = super::hosted_provider_tests::panic_of(Box::pin(serve(
-            "hosted-login-e2e-credential",
-            "BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB",
-            &[(CRED, serde_json::json!({ "capture_to": cred_calls }))],
-            |_| {},
-        )))
-        .await;
-        let Err(refusal) = booted else {
-            panic!("a hosted credential login booted while the LDAP pin is held");
-        };
-        assert!(
-            refusal.contains("BUSBAR-3178")
-                && refusal.contains(&format!("identity-providers.{CRED}.browser_login: "))
-                && refusal.contains("credential (form) login"),
-            "the boot is refused under BUSBAR-3178 naming the credential login: {refusal}"
-        );
-        assert_eq!(calls(&cred_calls, CREDENTIAL_CALLS), 0, "no plugin call");
-        println!("{WITNESS}");
-        return;
-    }
     let (base, served) = serve(
         "hosted-login-e2e-credential",
         "BUSBAR_TEST_REF_LOGIN_CREDENTIAL_CDYLIB",

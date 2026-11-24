@@ -13,7 +13,7 @@ from that identity.
 
 A developer without a token can sign in on the `GET /auth/token` browser page instead. It shows
 a button for each provider with a `browser_login` block whose native auth plugin declares login:
-a redirect sign-in (GitHub, OIDC); hosted LDAP sign-in is not offered in this release. The page
+a redirect sign-in (GitHub, OIDC) or a username and password form (LDAP). The page
 then issues the key the same way. Hosted sign-in needs `public_url` set to an `https` URL (`http` only for a
 loopback host). [Login-capable auth plugins](plugins.md#login-capable-auth-plugins)
 
