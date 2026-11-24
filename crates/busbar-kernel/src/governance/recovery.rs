@@ -206,6 +206,23 @@ pub(crate) fn fingerprints_on_this_thread() -> u64 {
     FINGERPRINTS.with(std::cell::Cell::get)
 }
 
+#[cfg(test)]
+thread_local! {
+    static BOOK_EVENT_CLONES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// XRAY2-8: selected recovery events deep-cloned (payload included) out of the recovery book on
+/// this thread, by a whole-book snapshot or a by-key read.
+#[cfg(test)]
+pub(crate) fn book_event_clones_on_this_thread() -> u64 {
+    BOOK_EVENT_CLONES.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn note_book_event_clones(count: usize) {
+    BOOK_EVENT_CLONES.with(|clones| clones.set(clones.get().wrapping_add(count as u64)));
+}
+
 impl RecoveryEvent {
     pub fn fingerprint(&self) -> Result<[u8; 32], RecoveryError> {
         #[cfg(test)]
@@ -331,7 +348,7 @@ pub(crate) struct RecoveryBook {
 #[derive(Default)]
 pub(crate) struct RecoveryEntry {
     initial: Option<RecoveryEvent>,
-    pub(crate) selected: Option<RecoveryEvent>,
+    pub(crate) selected: Option<std::sync::Arc<RecoveryEvent>>,
     ever_quarantined: bool,
     pending: Option<RecoveryEvent>,
     runner: std::sync::Arc<super::BudgetFlushRunner>,
@@ -393,11 +410,15 @@ impl RecoveryBook {
     }
 
     fn selected(&self, operation_id: [u8; 16]) -> Option<RecoveryEvent> {
-        self.entries
+        let selected = self
+            .entries
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get(&operation_id)
-            .and_then(|entry| entry.selected.clone())
+            .and_then(|entry| entry.selected.as_deref().cloned());
+        #[cfg(test)]
+        note_book_event_clones(usize::from(selected.is_some()));
+        selected
     }
 
     pub(crate) async fn replay(
@@ -432,7 +453,7 @@ impl RecoveryBook {
                     operation_id,
                     RecoveryEntry {
                         initial: Some(selection.initial),
-                        selected: Some(selection.selected),
+                        selected: Some(std::sync::Arc::new(selection.selected)),
                         ever_quarantined,
                         ..Default::default()
                     },
@@ -561,11 +582,11 @@ impl RecoveryBook {
             // book already holds. Every later write (a child selection, a
             // successor) still runs its own guarded `persist`, so a takeover
             // fails closed there.
-            if entry.selected.as_ref() == Some(event) && entry.pending.is_none() {
+            if entry.selected.as_deref() == Some(event) && entry.pending.is_none() {
                 return Ok(None);
             }
-            if entry.selected.as_ref() != Some(event) {
-                event.follows(entry.selected.as_ref())?;
+            if entry.selected.as_deref() != Some(event) {
+                event.follows(entry.selected.as_deref())?;
                 if let Some(pending) = &entry.pending {
                     if pending != event {
                         return Err(RecoveryError::Conflict(
@@ -593,7 +614,7 @@ impl RecoveryBook {
         let entry = entries.get_mut(&event.operation_id).ok_or_else(|| {
             RecoveryError::Conflict("recovery candidate changed during persistence".into())
         })?;
-        if entry.selected.as_ref() == Some(event) {
+        if entry.selected.as_deref() == Some(event) {
             return Ok(());
         }
         if entry.pending.as_ref() != Some(event) {
@@ -601,7 +622,7 @@ impl RecoveryBook {
                 "recovery candidate changed during persistence".into(),
             ));
         }
-        event.follows(entry.selected.as_ref())?;
+        event.follows(entry.selected.as_deref())?;
         if entry.initial.is_none() {
             entry.initial = Some(event.clone());
         }
@@ -611,7 +632,7 @@ impl RecoveryBook {
                 | RecoveryState::VerdictLanded
                 | RecoveryState::VerdictNotLanded
         );
-        entry.selected = entry.pending.take();
+        entry.selected = entry.pending.take().map(std::sync::Arc::new);
         let settled = event.state == RecoveryState::Settled;
         drop(entries);
         self.selection_epoch
@@ -1167,7 +1188,7 @@ impl super::GovState {
                         | RecoveryState::VerdictNotLanded
                 );
             entry.initial = Some(selection.initial);
-            entry.selected = Some(selection.selected);
+            entry.selected = Some(std::sync::Arc::new(selection.selected));
             self.recovery_book
                 .selection_epoch
                 .fetch_add(1, std::sync::atomic::Ordering::Release);
@@ -1279,7 +1300,7 @@ impl super::GovState {
         let Some(entry) = entries.get(&operation_id) else {
             return;
         };
-        let Some(event) = entry.selected.as_ref() else {
+        let Some(event) = entry.selected.as_deref() else {
             return;
         };
         if event.kind == RecoveryKind::Correction
@@ -1347,7 +1368,12 @@ impl super::GovState {
         let Some(entry) = entries.get(&resolution.operation_id) else {
             return Ok(());
         };
-        for event in entry.selected.iter().chain(entry.pending.iter()) {
+        for event in entry
+            .selected
+            .as_deref()
+            .into_iter()
+            .chain(entry.pending.iter())
+        {
             if event.kind != kind || event.body_fingerprint != resolution.body_fingerprint {
                 return Err(RecoveryError::Conflict(
                     "foreign adoption would replace an immutable local operation identity".into(),
@@ -1410,7 +1436,7 @@ impl super::GovState {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             let entry = entries.entry(operation_id).or_default();
-            if entry.selected != previous {
+            if entry.selected.as_deref() != previous.as_ref() {
                 continue;
             }
             if entry
@@ -1423,7 +1449,7 @@ impl super::GovState {
                 ));
             }
             entry.initial = Some(selection.initial);
-            entry.selected = Some(selection.selected);
+            entry.selected = Some(std::sync::Arc::new(selection.selected));
             entry.pending = None;
             entry.sent_here = false;
             entry.ever_quarantined = true;
@@ -1498,7 +1524,7 @@ impl super::GovState {
             .unwrap_or_else(|p| p.into_inner())
             .get(&event.operation_id)
             .is_some_and(|entry| {
-                entry.initial.as_ref() == Some(event) || entry.selected.as_ref() == Some(event)
+                entry.initial.as_ref() == Some(event) || entry.selected.as_deref() == Some(event)
             });
         if cached {
             return Ok(());
@@ -1548,7 +1574,7 @@ impl super::GovState {
                 entry
                     .initial
                     .iter()
-                    .chain(entry.selected.iter())
+                    .chain(entry.selected.as_deref())
                     .find(|event| event.fingerprint().ok() == Some(fingerprint))
                     .cloned()
             })
