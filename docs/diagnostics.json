@@ -3108,6 +3108,78 @@
     "retired": false
   },
   {
+    "code": "BUSBAR-7120",
+    "number": 7120,
+    "class": "plane",
+    "slug": "push-url-on-data-unit",
+    "title": "A data unit's plane stated a push with its own address (the session is refused)",
+    "severity": "actionable",
+    "summary": "A push that names its own address, method or headers is driven only on a verified caller's unit. A data unit (a public callback among them) may push only to a held target a verified caller set, naming its reference and task (DATA-PUSH-HELD-TARGET). Core refused the plane's answer and dropped the session; nothing was delivered.",
+    "action": "Update the plane: a callback it serves pushes to the held target (PUSH_TARGET at the caller's set, then the held PUSH). The caller's address and credential stay in core's custody.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
+    "code": "BUSBAR-7121",
+    "number": 7121,
+    "class": "plane",
+    "slug": "push-held-ref-refused",
+    "title": "A held push named a target reference this node does not hold (refused)",
+    "severity": "actionable",
+    "summary": "A data unit's held push named a reference that is unknown here, expired, malformed or another instance's; all are answered alike, so a reference cannot be probed. A reference another node set only minutes ago may not be learned yet (the cold path reloads held targets every 30 seconds): the plane answers it as retryable. Reported at most once a minute per instance, with the count of repeats.",
+    "action": "None if it is rare. Repeated refusals mean a caller or agent presents references that were never set or have expired: check the plane's push configuration lifecycle.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
+    "code": "BUSBAR-7122",
+    "number": 7122,
+    "class": "plane",
+    "slug": "push-held-task-mismatch",
+    "title": "A held push named a task its target was not set for (refused)",
+    "severity": "actionable",
+    "summary": "A data unit's held push named a held target's reference with another task than the one the verified caller set it for. Nothing is delivered. Reported at most once a minute per instance, with the count of repeats.",
+    "action": "Investigate the plane: a reference and its task travel together. A mismatch from an outside caller is a probe and is refused.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
+    "code": "BUSBAR-7123",
+    "number": 7123,
+    "class": "plane",
+    "slug": "push-held-over-bound",
+    "title": "A push target or held push is over its bound (refused)",
+    "severity": "actionable",
+    "summary": "A SET would hold more live push targets than a subject (64) or an instance (4096) may, or a held push exceeded its reference's rate (60 a minute), its body cap (64 KiB) or its target's waiting bodies. Nothing more is taken until the bound frees. Reported at most once a minute per instance, with the count of repeats.",
+    "action": "None if it is rare. A flood on one reference is a replayed callback token: rotate the caller's push configuration.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
+    "code": "BUSBAR-7124",
+    "number": 7124,
+    "class": "plane",
+    "slug": "push-target-not-standing",
+    "title": "A push target's subject has no standing (refused, or its targets removed)",
+    "severity": "actionable",
+    "summary": "A SET came from a caller without a verified, standing subject, or a held target's subject was revoked, disabled or erased: it delivers nothing and every target it set is removed (one audit row each). Reported at most once a minute per instance, with the count of repeats.",
+    "action": "None: a subject that no longer stands has no deliveries. If it should stand, restore its key and have the caller set its push configuration again.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
+    "code": "BUSBAR-7125",
+    "number": 7125,
+    "class": "plane",
+    "slug": "push-target-refused",
+    "title": "A push target could not be set (its address, records or custody refused it)",
+    "severity": "actionable",
+    "summary": "A verified caller's SET named an address core does not deliver to (not https, with userinfo, or refused by the destination guard), malformed records or a zero expiry, or the node could not keep it (no signing key to seal the credential under, or the store did not take it). Nothing is held. Reported at most once a minute per instance, with the count of repeats.",
+    "action": "Use an https address without userinfo that the destination rules allow. Without auth.signing_key no push target can be held: set it on every node that shares the store.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
     "code": "BUSBAR-8001",
     "number": 8001,
     "class": "governance",

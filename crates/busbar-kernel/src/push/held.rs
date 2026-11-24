@@ -1,0 +1,1278 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! Held push targets (DATA-PUSH-HELD-TARGET; design note and its REVIEW of 24 Nov 13:08).
+//!
+//! A verified caller's session states PUSH_TARGET: the address a delivery goes to, the task it is for and the
+//! headers every delivery presents (the caller's credential among them). Core judges the address (here: `https`
+//! only, no userinfo; the caller ran the destination guard and hands its verdict in), seals the headers and the
+//! address's query under a key derived for (instance, reference) from the node's signing secret, binds the target
+//! to the verified subject (and the governed key it was admitted as), the instance and the task, keeps one row of
+//! it in the instance's host-private scope (`TARGETS`) and answers its reference: 128 bits from core's generator.
+//!
+//! A DATA unit (the anonymous callback among them) states only the held PUSH: PUSH_REF = `<reference>.<task>`
+//! and a body. [`HeldTable::admit`] resolves it in memory (a per-instance table, loaded and kept current from
+//! the cold path by [`StorePushQueue::refresh_targets`]): no store call, no process-wide lock, one clock read.
+//! An unknown, expired, malformed or other instance's reference is refused alike ([`Refusal::Unknown`],
+//! R_NOT_FOUND: retryable, this node may not have learned it yet); a task that is not the target's, a body over
+//! [`BODY_MAX`] and a reference past its rate ([`PER_WINDOW`] in each [`WINDOW_MS`], one atomic per reference)
+//! are refused with their own codes. A taken body waits on its target (at most [`PENDING_PER_REF`]) and wakes the
+//! instance's delivery worker.
+//!
+//! Queue shape (for designer 1): the worker drains every target's waiting bodies into the instance's durable
+//! push queue in ONE batched store request per round (chunks of [`BATCH`] rows), never one store write per
+//! callback, then delivers as every queued push is delivered (the connector's guard judges the address dialled,
+//! no redirect is followed, `RetryPolicy(PlanePush)`). A held row names only the reference, the task and the body;
+//! the credential is opened from custody when the attempt is built. At delivery the subject's standing is
+//! re-checked: a subject that no longer stands delivers nothing and every target of it is removed.
+//!
+//! Bounded: a mandatory expiry clamped to [`TTL_MAX_S`]; at most [`PER_SUBJECT`] live targets per subject and
+//! [`PER_INSTANCE`] per instance. Audited: SET, replace, DELETE and removal write one row each (principal,
+//! instance, task, address origin; never the credential, the query or the path). Deliveries are counted;
+//! refusals and failed deliveries are reported (log line and audit row) at most once per [`REPORT_MS`] per kind,
+//! with the count of repeats.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use arc_swap::ArcSwap;
+use busbar_contract::crypto;
+use busbar_contract::records::VirtualKey;
+use busbar_contract::secure::SecureVec;
+use busbar_contract::Secret;
+use busbar_plugin_abi::fail::refused::{
+    R_AUTH_REQUIRED, R_CONFLICT, R_DENIED, R_INVALID, R_NOT_FOUND, R_RATE_LIMITED,
+};
+use busbar_plugin_abi::host_side::caller::Caller;
+use busbar_plugin_abi::plane::tag as plane;
+use busbar_plugin_abi::plane::DEST_ALLOWED;
+use busbar_plugin_abi::records::{tag as g, Records, Reply, Writer};
+use busbar_ports::binder::TrustAnchor;
+use tokio::sync::Notify;
+
+use super::StorePushQueue;
+use crate::audit::auditlog::AuditRowInput;
+use crate::host_services::Standing;
+use crate::persistence::scoped::{Mutation, Request, ScopedStore};
+use crate::plugin_records::store::{denied, label, operation};
+use crate::plugin_records::RecordsDenied;
+use crate::retry::PortError;
+
+/// The held targets of one instance (host-private scope, keyed by the 16-byte reference).
+pub(crate) const TARGETS: &str = "busbar.plane-push-target.v1";
+
+/// The longest a target is held: a SET's ttl is clamped to it.
+pub const TTL_MAX_S: u64 = 7 * 24 * 60 * 60;
+/// Live targets one subject holds in one instance.
+pub const PER_SUBJECT: usize = 64;
+/// Live targets one instance holds.
+pub const PER_INSTANCE: usize = 4096;
+/// The largest body a held push carries.
+pub const BODY_MAX: usize = 64 * 1024;
+/// A reference's delivery window and the held pushes it takes in each.
+pub const WINDOW_MS: u64 = 60_000;
+pub const PER_WINDOW: u32 = 60;
+/// Bodies one target holds for the worker.
+pub const PENDING_PER_REF: usize = 64;
+/// Rows of one batched store request.
+pub const BATCH: usize = 32;
+/// A refusal or failure kind is reported at most once in this many milliseconds, with its count.
+pub const REPORT_MS: u64 = 60_000;
+/// How long a drained held push stays queued for delivery, seconds.
+const HELD_TTL_S: u64 = 3600;
+/// The longest task reference (the key-text bound of the IF's SIGNAL and CHANNEL keys).
+const TASK_MAX: usize = super::outcome::MAX_REF;
+/// Headers a target presents, and their bytes.
+const HEADERS_MAX: usize = 16;
+const HEADER_BYTES_MAX: usize = 8 * 1024;
+/// The longest address.
+const URL_MAX: usize = 2048;
+
+const ROW_VERSION: u8 = 1;
+const SEAL_INFO: &[u8] = b"busbar.plane-push-target.v1";
+const IV: usize = 16;
+const MAC: usize = 32;
+
+/// Where the held targets' audit rows go (the audit ring; a test captures them).
+pub type AuditSink = Arc<dyn Fn(AuditRowInput) + Send + Sync>;
+
+/// The verified caller a SET or DELETE runs as: its subject and the governed key its request was admitted as
+/// (what its standing is re-checked by).
+#[derive(Clone, Copy, Debug)]
+pub struct Setter<'a> {
+    pub subject: &'a str,
+    pub key_id: &'a str,
+}
+
+/// Why core refused a SET, a DELETE or a held push. Each has its published code (`diag`) and a generic
+/// REFUSED status the plane renders ([`Refusal::status`]); none carries a value of the request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The address is not one core delivers to (not `https`, userinfo, the destination guard's refusal), or the
+    /// node holds no custody key.
+    Address,
+    /// No verified subject, or one that no longer stands.
+    NotStanding,
+    /// Over a bound: a cap of live targets, a reference's rate, a body's size, a target's waiting bodies.
+    OverCap,
+    /// An unknown, expired, malformed or other instance's reference.
+    Unknown,
+    /// The task is not the target's (or another subject's target holds the task).
+    Mismatch,
+    /// Malformed records or a zero ttl.
+    Invalid,
+    /// The store could not keep it now.
+    Unavailable,
+}
+
+impl Refusal {
+    const ALL: [Refusal; 7] = [
+        Refusal::Address,
+        Refusal::NotStanding,
+        Refusal::OverCap,
+        Refusal::Unknown,
+        Refusal::Mismatch,
+        Refusal::Invalid,
+        Refusal::Unavailable,
+    ];
+
+    /// The generic REFUSED code the plane is answered with.
+    #[must_use]
+    pub fn status(self) -> u32 {
+        match self {
+            Self::Address | Self::Mismatch => R_DENIED,
+            Self::NotStanding => R_AUTH_REQUIRED,
+            Self::OverCap => R_RATE_LIMITED,
+            Self::Unknown => R_NOT_FOUND,
+            Self::Invalid => R_INVALID,
+            Self::Unavailable => R_CONFLICT,
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Address => "address",
+            Self::NotStanding => "not_standing",
+            Self::OverCap => "over_bound",
+            Self::Unknown => "unknown_reference",
+            Self::Mismatch => "task_mismatch",
+            Self::Invalid => "invalid",
+            Self::Unavailable => "unavailable",
+        }
+    }
+
+    fn diag(self) -> crate::diagnostics::Diagnostic {
+        match self {
+            Self::Unknown => crate::diagnostics::PUSH_HELD_REF_REFUSED,
+            Self::Mismatch => crate::diagnostics::PUSH_HELD_TASK_MISMATCH,
+            Self::OverCap => crate::diagnostics::PUSH_HELD_OVER_BOUND,
+            Self::NotStanding => crate::diagnostics::PUSH_TARGET_NOT_STANDING,
+            Self::Address | Self::Invalid | Self::Unavailable => {
+                crate::diagnostics::PUSH_TARGET_REFUSED
+            }
+        }
+    }
+}
+
+/// How a held delivery ended, beside the refusals: counted, and reported at the same cadence.
+#[derive(Clone, Copy)]
+enum Ended {
+    Delivered,
+    Failed,
+    Refused,
+    Expired,
+}
+
+/// The process's held-target custody: every instance's table, the key material, the standing re-check.
+pub(super) struct Custody {
+    tables: Mutex<HashMap<String, Arc<HeldTable>>>,
+    /// The node's signing secret; each target's keys are derived from it for (instance, reference).
+    master: Option<SecureVec>,
+    standing: Option<Standing>,
+    audit: AuditSink,
+}
+
+impl Custody {
+    pub(super) fn new() -> Self {
+        Self {
+            tables: Mutex::new(HashMap::new()),
+            master: None,
+            standing: None,
+            audit: Arc::new(|row| crate::audit_ring::AUDIT.record_row(row)),
+        }
+    }
+}
+
+/// One held target, in memory.
+struct Target {
+    reference: [u8; 16],
+    task: Box<str>,
+    subject: Box<str>,
+    key_id: Box<str>,
+    method: Box<str>,
+    /// `https://authority/path`: the address without its query.
+    base: Box<str>,
+    /// The address's query and the headers (PAIR records), opened.
+    query: Secret<Vec<u8>>,
+    headers: Secret<Vec<u8>>,
+    pinned: Option<Arc<TrustAnchor>>,
+    /// UNIX milliseconds on the queue's clock.
+    expires_at: u64,
+    /// The rate window: `window index << 24 | count`.
+    window: AtomicU64,
+    pending: Mutex<VecDeque<Box<[u8]>>>,
+}
+
+impl Target {
+    fn live(&self, now: u64) -> bool {
+        self.expires_at > now
+    }
+
+    /// One held push against the reference's rate: one compare-and-swap on its own word.
+    fn spend(&self, now: u64) -> Result<(), Refusal> {
+        let window = now / WINDOW_MS;
+        let mut current = self.window.load(Ordering::Acquire);
+        loop {
+            let (at, count) = (current >> 24, current & 0xFF_FFFF);
+            let next = if at == window {
+                if count >= u64::from(PER_WINDOW) {
+                    return Err(Refusal::OverCap);
+                }
+                current + 1
+            } else {
+                (window << 24) | 1
+            };
+            match self.window.compare_exchange_weak(
+                current,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(seen) => current = seen,
+            }
+        }
+    }
+
+    fn hold(&self, body: &[u8]) -> Result<(), Refusal> {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if pending.len() >= PENDING_PER_REF {
+            return Err(Refusal::OverCap);
+        }
+        pending.push_back(body.into());
+        Ok(())
+    }
+
+    fn drain(&self) -> Vec<Box<[u8]>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+            .collect()
+    }
+
+    /// The address as the delivery dials it.
+    fn url(&self, seal: &busbar_contract::caps::Grant<busbar_contract::caps::Sign>) -> String {
+        let query = self.query.expose(seal);
+        let mut url = String::with_capacity(self.base.len() + 1 + query.len());
+        url.push_str(&self.base);
+        if !query.is_empty() {
+            url.push('?');
+            url.push_str(&String::from_utf8_lossy(query));
+        }
+        url
+    }
+}
+
+/// Per-kind counts and the last report time, all atomics.
+struct Reports {
+    counts: [AtomicU64; 11],
+    last: [AtomicU64; 11],
+}
+
+impl Reports {
+    fn new() -> Self {
+        Self {
+            counts: std::array::from_fn(|_| AtomicU64::new(0)),
+            last: std::array::from_fn(|_| AtomicU64::new(0)),
+        }
+    }
+
+    /// Count one of kind `i`; `Some(repeats)` when it is due to be reported now (at most once a window).
+    fn count(&self, i: usize, now: u64) -> Option<u64> {
+        self.counts[i].fetch_add(1, Ordering::Relaxed);
+        let last = self.last[i].load(Ordering::Relaxed);
+        if last != 0 && now.saturating_sub(last) < REPORT_MS {
+            return None;
+        }
+        self.last[i]
+            .compare_exchange(last, now.max(1), Ordering::Relaxed, Ordering::Relaxed)
+            .ok()?;
+        Some(self.counts[i].swap(0, Ordering::Relaxed))
+    }
+}
+
+/// One instance's held targets: what a DATA unit's held push is resolved against.
+pub struct HeldTable {
+    name: Box<str>,
+    plugin: Box<str>,
+    by_ref: ArcSwap<HashMap<[u8; 16], Arc<Target>>>,
+    /// Serialises SET, DELETE, removal and refresh (the cold path) across their store calls.
+    write: tokio::sync::Mutex<()>,
+    wake: Arc<Notify>,
+    clock: fn() -> u64,
+    reports: Reports,
+    accepted: AtomicU64,
+    delivered: AtomicU64,
+    audit: AuditSink,
+}
+
+impl HeldTable {
+    /// A DATA unit's held push (`recs` = PUSH_REF, BODY): resolved in memory, held for the worker. No store
+    /// call, no process-wide lock; one clock read.
+    ///
+    /// # Errors
+    /// The [`Refusal`] the plane is answered with.
+    pub fn admit(&self, recs: &[u8]) -> Result<(), Refusal> {
+        let now = (self.clock)();
+        let taken = self.take(recs, now);
+        match taken {
+            Ok(()) => {
+                self.accepted.fetch_add(1, Ordering::Relaxed);
+                self.wake.notify_one();
+            }
+            Err(refusal) => self.refused(refusal, now),
+        }
+        taken
+    }
+
+    fn take(&self, recs: &[u8], now: u64) -> Result<(), Refusal> {
+        let mut records = Records::new(recs).map_while(Result::ok);
+        let named = records
+            .next()
+            .filter(|rec| rec.tag == plane::PUSH_REF)
+            .and_then(|rec| rec.text().ok())
+            .ok_or(Refusal::Invalid)?;
+        let body = records
+            .next()
+            .filter(|rec| rec.tag == plane::BODY)
+            .ok_or(Refusal::Invalid)?
+            .body;
+        let (reference, task) = named.split_once('.').ok_or(Refusal::Unknown)?;
+        let reference = parse_ref(reference).ok_or(Refusal::Unknown)?;
+        let targets = self.by_ref.load();
+        let target = targets
+            .get(&reference)
+            .filter(|target| target.live(now))
+            .ok_or(Refusal::Unknown)?;
+        if *target.task != *task {
+            return Err(Refusal::Mismatch);
+        }
+        if body.len() > BODY_MAX {
+            return Err(Refusal::OverCap);
+        }
+        target.spend(now)?;
+        target.hold(body)
+    }
+
+    /// Live targets held.
+    #[must_use]
+    pub fn live(&self) -> usize {
+        let now = (self.clock)();
+        self.by_ref.load().values().filter(|t| t.live(now)).count()
+    }
+
+    /// Bodies held for the worker.
+    #[must_use]
+    pub fn pending(&self) -> usize {
+        self.by_ref
+            .load()
+            .values()
+            .map(|t| {
+                t.pending
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .len()
+            })
+            .sum()
+    }
+
+    /// Held pushes taken.
+    #[must_use]
+    pub fn accepted(&self) -> u64 {
+        self.accepted.load(Ordering::Relaxed)
+    }
+
+    /// Held pushes delivered.
+    #[must_use]
+    pub fn delivered(&self) -> u64 {
+        self.delivered.load(Ordering::Relaxed)
+    }
+
+    /// A refusal: counted; reported (its code, the instance, the count) at most once a window.
+    fn refused(&self, refusal: Refusal, now: u64) {
+        let Some(repeats) = self.reports.count(refusal.index(), now) else {
+            return;
+        };
+        crate::diagnostics::diag_warn!(
+            refusal.diag(),
+            instance = %self.name,
+            why = refusal.word(),
+            repeats,
+            "a held push target refusal (reported once a minute, with its count)"
+        );
+        self.row(
+            "plane_push_held_refused",
+            "",
+            "failure",
+            "",
+            format!("{} x{repeats}", refusal.word()),
+        );
+    }
+
+    /// A held delivery left the queue: a delivery is counted; a failure is reported as a refusal is.
+    fn ended(&self, ended: Ended, now: u64) {
+        let (i, action) = match ended {
+            Ended::Delivered => {
+                self.delivered.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            Ended::Failed => (Refusal::ALL.len(), "plane_push_failed"),
+            Ended::Refused => (Refusal::ALL.len() + 1, "plane_push_refused"),
+            Ended::Expired => (Refusal::ALL.len() + 2, "plane_push_expired"),
+        };
+        let Some(repeats) = self.reports.count(i, now) else {
+            return;
+        };
+        tracing::warn!(
+            instance = %self.name,
+            action,
+            repeats,
+            "held pushes left the queue undelivered (reported once a minute, with their count)"
+        );
+        self.row(action, "", "failure", "", format!("x{repeats}"));
+    }
+
+    fn row(&self, action: &str, task: &str, outcome: &str, principal: &str, message: String) {
+        (self.audit)(AuditRowInput {
+            action: action.to_owned(),
+            resource: if task.is_empty() {
+                self.name.to_string()
+            } else {
+                format!("{}/{task}", self.name)
+            },
+            outcome: outcome.to_owned(),
+            principal: if principal.is_empty() {
+                self.plugin.to_string()
+            } else {
+                principal.to_owned()
+            },
+            kind: Some("plane".to_owned()),
+            instance: Some(self.name.to_string()),
+            message,
+            ..AuditRowInput::default()
+        });
+    }
+
+    fn get(&self, reference: &[u8; 16]) -> Option<Arc<Target>> {
+        self.by_ref.load().get(reference).cloned()
+    }
+}
+
+/// The reference as the plane holds it: 32 lower-case hex digits.
+fn hex(reference: &[u8; 16]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(32);
+    for b in reference {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn parse_ref(text: &str) -> Option<[u8; 16]> {
+    if text.len() != 32 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// The address of a SET's records (its PUSH_URL), for the destination guard.
+#[must_use]
+pub fn address_of(recs: &[u8]) -> Option<&str> {
+    Records::new(recs)
+        .map_while(Result::ok)
+        .find(|rec| rec.tag == plane::PUSH_URL)
+        .and_then(|rec| rec.text().ok())
+}
+
+/// `https://authority/path` and the query of an address core delivers to; the fragment is dropped. Anything
+/// but `https`, an empty authority, userinfo, whitespace or a control byte is refused.
+fn split_url(url: &str) -> Result<(String, &str), Refusal> {
+    if url.len() > URL_MAX || url.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        return Err(Refusal::Address);
+    }
+    let rest = url
+        .get(..8)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        .map(|_| &url[8..])
+        .ok_or(Refusal::Address)?;
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    if authority.is_empty() || authority.contains('@') {
+        return Err(Refusal::Address);
+    }
+    let after = rest[end..].split('#').next().unwrap_or_default();
+    let (path, query) = after.split_once('?').unwrap_or((after, ""));
+    Ok((format!("https://{authority}{path}"), query))
+}
+
+/// The origin of a base address (what an audit row names).
+fn origin(base: &str) -> &str {
+    let rest = &base[8..];
+    let end = rest.find('/').unwrap_or(rest.len());
+    &base[..8 + end]
+}
+
+/// A SET's records (after its PUSH_TRUST was resolved): method, address, task, headers.
+struct Set<'r> {
+    method: &'r str,
+    url: &'r str,
+    task: &'r str,
+    headers: Reply,
+}
+
+fn parse_set(recs: &[u8]) -> Result<Set<'_>, Refusal> {
+    let mut method = None;
+    let mut url = None;
+    let mut task = None;
+    let mut headers = Reply::new();
+    let mut count = 0;
+    for rec in Records::new(recs) {
+        let rec = rec.map_err(|_| Refusal::Invalid)?;
+        match rec.tag {
+            g::H_METHOD if method.is_none() => {
+                method = Some(rec.text().map_err(|_| Refusal::Invalid)?);
+            }
+            plane::PUSH_URL if url.is_none() => {
+                url = Some(rec.text().map_err(|_| Refusal::Invalid)?);
+            }
+            plane::PUSH_REF if task.is_none() => {
+                task = Some(rec.text().map_err(|_| Refusal::Invalid)?);
+            }
+            g::PAIR => {
+                let (name, value) = rec.pair().map_err(|_| Refusal::Invalid)?;
+                count += 1;
+                if count > HEADERS_MAX || name.is_empty() {
+                    return Err(Refusal::Invalid);
+                }
+                headers
+                    .put_pair(g::PAIR, name, value)
+                    .map_err(|_| Refusal::Invalid)?;
+                if headers.as_bytes().len() > HEADER_BYTES_MAX {
+                    return Err(Refusal::Invalid);
+                }
+            }
+            _ => return Err(Refusal::Invalid),
+        }
+    }
+    let method = method
+        .filter(|m| !m.is_empty() && m.len() <= 16 && m.bytes().all(|b| b.is_ascii_uppercase()))
+        .ok_or(Refusal::Invalid)?;
+    let task = task
+        .filter(|t| !t.is_empty() && t.len() <= TASK_MAX)
+        .ok_or(Refusal::Invalid)?;
+    Ok(Set {
+        method,
+        url: url.ok_or(Refusal::Invalid)?,
+        task,
+        headers,
+    })
+}
+
+/// The two keys of one target: derived from the node's secret for (instance, reference).
+struct Keys {
+    enc: SecureVec,
+    mac: SecureVec,
+}
+
+fn binding(label: &str, reference: &[u8; 16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + label.len() + 16);
+    out.extend_from_slice(&u32::try_from(label.len()).unwrap_or(u32::MAX).to_be_bytes());
+    out.extend_from_slice(label.as_bytes());
+    out.extend_from_slice(reference);
+    out
+}
+
+fn keys(master: &SecureVec, binding: &[u8]) -> Option<Keys> {
+    let mut enc = SecureVec::zeroed(32);
+    let mut mac = SecureVec::zeroed(32);
+    let mut info = Vec::with_capacity(4 + binding.len());
+    info.extend_from_slice(b"enc\0");
+    info.extend_from_slice(binding);
+    crypto::hkdf_sha256(SEAL_INFO, master.as_slice(), &info, &mut enc[..]).ok()?;
+    info[..4].copy_from_slice(b"mac\0");
+    crypto::hkdf_sha256(SEAL_INFO, master.as_slice(), &info, &mut mac[..]).ok()?;
+    Some(Keys { enc, mac })
+}
+
+/// `iv ‖ AES-256-CTR(query-len ‖ query ‖ headers) ‖ HMAC-SHA256(binding ‖ iv ‖ ciphertext)`.
+fn seal(keys: &Keys, binding: &[u8], query: &[u8], headers: &[u8]) -> Option<Vec<u8>> {
+    let mut plain = SecureVec::zeroed(4 + query.len() + headers.len());
+    plain[..4].copy_from_slice(&u32::try_from(query.len()).ok()?.to_be_bytes());
+    plain[4..4 + query.len()].copy_from_slice(query);
+    plain[4 + query.len()..].copy_from_slice(headers);
+    let iv: [u8; IV] = crypto::random::<IV>().ok()?;
+    let mut out = Vec::with_capacity(IV + plain.len() + MAC);
+    out.extend_from_slice(&iv);
+    out.resize(IV + plain.len(), 0);
+    crypto::aes_ctr::apply(keys.enc.as_slice(), &iv, plain.as_slice(), &mut out[IV..]).ok()?;
+    let tag = crypto::hmac_sha256_parts(keys.mac.as_slice(), &[binding, &out]).ok()?;
+    out.extend_from_slice(&tag);
+    Some(out)
+}
+
+/// The opened (query, headers) of a sealed blob.
+fn open(keys: &Keys, binding: &[u8], sealed: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    if sealed.len() < IV + MAC + 4 {
+        return None;
+    }
+    let (body, tag) = sealed.split_at(sealed.len() - MAC);
+    crypto::hmac_sha256_parts_verify(keys.mac.as_slice(), &[binding, body], tag).ok()?;
+    let iv: [u8; IV] = body[..IV].try_into().ok()?;
+    let mut plain = SecureVec::zeroed(body.len() - IV);
+    crypto::aes_ctr::apply(keys.enc.as_slice(), &iv, &body[IV..], &mut plain[..]).ok()?;
+    let plain = plain.as_slice();
+    let len = usize::try_from(u32::from_be_bytes(plain[..4].try_into().ok()?)).ok()?;
+    let query = plain.get(4..4 + len)?.to_vec();
+    let headers = plain.get(4 + len..)?.to_vec();
+    Some((query, headers))
+}
+
+fn put_text(out: &mut Vec<u8>, text: &str) {
+    out.extend_from_slice(&u16::try_from(text.len()).unwrap_or(u16::MAX).to_be_bytes());
+    out.extend_from_slice(text.as_bytes());
+}
+
+fn take_text<'b>(rest: &mut &'b [u8]) -> Option<&'b str> {
+    let len = u16::from_be_bytes(super::take(rest, 2)?.try_into().ok()?);
+    std::str::from_utf8(super::take(rest, usize::from(len))?).ok()
+}
+
+/// The stored row: `1 ‖ expires_at (u64 BE, UNIX ms) ‖ task ‖ subject ‖ key id ‖ method ‖ base ‖ roots ‖
+/// sealed`, each text `u16 BE length ‖ UTF-8`, `roots` as a queued push's.
+#[allow(clippy::too_many_arguments)]
+fn encode_row(
+    expires_at: u64,
+    task: &str,
+    subject: &str,
+    key_id: &str,
+    method: &str,
+    base: &str,
+    pinned: Option<&TrustAnchor>,
+    sealed: &[u8],
+) -> Secret<Vec<u8>> {
+    let mut out = Vec::with_capacity(64 + base.len() + sealed.len());
+    out.push(ROW_VERSION);
+    out.extend_from_slice(&expires_at.to_be_bytes());
+    for text in [task, subject, key_id, method, base] {
+        put_text(&mut out, text);
+    }
+    super::put_roots(&mut out, pinned);
+    out.extend_from_slice(sealed);
+    Secret::new(out)
+}
+
+/// A stored row, opened with `master` for (`label`, `reference`).
+fn decode_row(master: &SecureVec, label: &str, reference: [u8; 16], raw: &[u8]) -> Option<Target> {
+    let (&version, mut rest) = raw.split_first()?;
+    if version != ROW_VERSION {
+        return None;
+    }
+    let expires_at = u64::from_be_bytes(super::take(&mut rest, 8)?.try_into().ok()?);
+    let task = take_text(&mut rest)?;
+    let subject = take_text(&mut rest)?;
+    let key_id = take_text(&mut rest)?;
+    let method = take_text(&mut rest)?;
+    let base = take_text(&mut rest)?;
+    let pinned = super::roots(&mut rest)?.map(Arc::new);
+    let binding = binding(label, &reference);
+    let (query, headers) = open(&keys(master, &binding)?, &binding, rest)?;
+    Some(Target {
+        reference,
+        task: task.into(),
+        subject: subject.into(),
+        key_id: key_id.into(),
+        method: method.into(),
+        base: base.into(),
+        query: Secret::new(query),
+        headers: Secret::new(headers),
+        pinned,
+        expires_at,
+        window: AtomicU64::new(0),
+        pending: Mutex::new(VecDeque::new()),
+    })
+}
+
+/// A held row of the durable queue: PUSH_HELD-shaped (PUSH_REF = `<reference>.<task>`, BODY), never an address.
+fn held_row(target: &Target, body: &[u8]) -> Option<Reply> {
+    let mut recs = Reply::new();
+    recs.put_text(
+        plane::PUSH_REF,
+        &format!("{}.{}", hex(&target.reference), target.task),
+    )
+    .ok()?;
+    recs.put(plane::BODY, body).ok()?;
+    Some(recs)
+}
+
+/// Whether a queued row is a held push (its records open with PUSH_REF; an addressed push opens with H_METHOD).
+pub(super) fn is_held(recs: &[u8]) -> bool {
+    Records::new(recs)
+        .next()
+        .and_then(Result::ok)
+        .is_some_and(|rec| rec.tag == plane::PUSH_REF)
+}
+
+fn gone() -> PortError {
+    PortError::Refused {
+        code: R_NOT_FOUND,
+        text: "the held push target is gone".into(),
+        error: None,
+    }
+}
+
+impl StorePushQueue {
+    /// Held targets are sealed under keys derived from `signing_key` (the node's `auth.signing_key`; without
+    /// one no target is set) and run as subjects `standing` re-checks (without it no target is set).
+    #[must_use]
+    pub fn with_custody(mut self, signing_key: Option<&[u8]>, standing: Option<Standing>) -> Self {
+        self.held.master = signing_key
+            .filter(|key| key.len() >= 32)
+            .map(SecureVec::from);
+        self.held.standing = standing;
+        self
+    }
+
+    /// Held-target audit rows go to `audit` (tests).
+    #[must_use]
+    pub fn with_audit(mut self, audit: AuditSink) -> Self {
+        self.held.audit = audit;
+        self
+    }
+
+    /// The store the queue writes (tests read its raw rows).
+    #[cfg(test)]
+    pub(crate) fn store(&self) -> &Arc<crate::persistence::facade::CoreStore> {
+        &self.store
+    }
+
+    /// `who`'s held targets: made on first ask (assembly time, the cold path), the same one after.
+    pub fn held_table(&self, who: &Caller<'_>) -> Arc<HeldTable> {
+        let key = label(who);
+        let wake = self.waker(who);
+        let mut tables = self
+            .held
+            .tables
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(tables.entry(key).or_insert_with(|| {
+            Arc::new(HeldTable {
+                name: who.name.into(),
+                plugin: who.plugin.into(),
+                by_ref: ArcSwap::from_pointee(HashMap::new()),
+                write: tokio::sync::Mutex::new(()),
+                wake,
+                clock: self.clock,
+                reports: Reports::new(),
+                accepted: AtomicU64::new(0),
+                delivered: AtomicU64::new(0),
+                audit: Arc::clone(&self.held.audit),
+            })
+        }))
+    }
+
+    fn targets_scope(&self, who: &Caller<'_>) -> Result<ScopedStore, RecordsDenied> {
+        ScopedStore::host_private(Arc::clone(&self.store), &label(who), [TARGETS.to_string()])
+            .and_then(|records| self.in_doubt.bind(records))
+            .map_err(denied)
+    }
+
+    /// One store request of `mutations` in `who`'s target scope: true = applied.
+    async fn commit_targets(
+        &self,
+        who: &Caller<'_>,
+        mutations: Vec<Mutation>,
+    ) -> Result<bool, RecordsDenied> {
+        let records = self.targets_scope(who)?;
+        self.in_doubt.settle_one().await;
+        let request = Request {
+            op: operation(&self.store).await?,
+            predicates: Vec::new(),
+            mutations,
+        };
+        let first = records.conditional_native(&request).await;
+        self.in_doubt.decided(&records, first).await
+    }
+
+    /// Whether the subject's governed key `key_id` stands now.
+    fn stands(&self, key_id: &str) -> bool {
+        let Some(standing) = &self.held.standing else {
+            return false;
+        };
+        let asked = Arc::new(VirtualKey {
+            id: key_id.to_owned(),
+            ..VirtualKey::default()
+        });
+        standing(&asked, crate::store::now()).is_some_and(|key| key.id == key_id)
+    }
+
+    /// PUSH_TARGET SET, as `setter` (None: no verified caller), with the destination guard's `verdict` on the
+    /// address. Answers the target's reference.
+    ///
+    /// # Errors
+    /// The [`Refusal`] the plane is answered with; it is counted and reported on the instance's table.
+    pub async fn set_target(
+        &self,
+        who: &Caller<'_>,
+        setter: Option<&Setter<'_>>,
+        ttl_s: u64,
+        recs: &[u8],
+        verdict: u32,
+    ) -> Result<Box<str>, Refusal> {
+        let table = self.held_table(who);
+        let set = self.set_in(who, &table, setter, ttl_s, recs, verdict).await;
+        if let Err(refusal) = set {
+            table.refused(refusal, (self.clock)());
+        }
+        set
+    }
+
+    async fn set_in(
+        &self,
+        who: &Caller<'_>,
+        table: &HeldTable,
+        setter: Option<&Setter<'_>>,
+        ttl_s: u64,
+        recs: &[u8],
+        verdict: u32,
+    ) -> Result<Box<str>, Refusal> {
+        let setter = setter
+            .filter(|s| !s.subject.is_empty() && !s.key_id.is_empty())
+            .ok_or(Refusal::NotStanding)?;
+        if !self.stands(setter.key_id) {
+            return Err(Refusal::NotStanding);
+        }
+        let master = self.held.master.as_ref().ok_or(Refusal::Address)?;
+        if ttl_s == 0 {
+            return Err(Refusal::Invalid);
+        }
+        let kept;
+        let (recs, pinned) = match &self.binder {
+            Some(binder) => {
+                let (tail, anchor) = super::trust::pinned(binder.as_ref(), who, recs)
+                    .map_err(|_| Refusal::Invalid)?;
+                kept = tail;
+                (kept.as_bytes(), anchor)
+            }
+            None if super::names_trust(recs) => return Err(Refusal::Invalid),
+            None => (recs, None),
+        };
+        let set = parse_set(recs)?;
+        let (base, query) = split_url(set.url)?;
+        if verdict != DEST_ALLOWED {
+            return Err(Refusal::Address);
+        }
+        let _write = table.write.lock().await;
+        let now = (self.clock)();
+        let held = table.by_ref.load_full();
+        let old = held.values().find(|t| *t.task == *set.task).cloned();
+        if old
+            .as_ref()
+            .is_some_and(|old| *old.subject != *setter.subject)
+        {
+            return Err(Refusal::Mismatch);
+        }
+        let replaced = usize::from(old.as_ref().is_some_and(|old| old.live(now)));
+        let live = held.values().filter(|t| t.live(now));
+        let mine = live
+            .clone()
+            .filter(|t| *t.subject == *setter.subject)
+            .count();
+        if mine - replaced >= PER_SUBJECT || live.count() - replaced >= PER_INSTANCE {
+            return Err(Refusal::OverCap);
+        }
+        let reference: [u8; 16] = crypto::random::<16>().map_err(|_| Refusal::Unavailable)?;
+        let label = label(who);
+        let binding = binding(&label, &reference);
+        let sealed = keys(master, &binding)
+            .and_then(|keys| seal(&keys, &binding, query.as_bytes(), set.headers.as_bytes()))
+            .ok_or(Refusal::Unavailable)?;
+        let expires_at = now.saturating_add(ttl_s.min(TTL_MAX_S).saturating_mul(1000));
+        let row = encode_row(
+            expires_at,
+            set.task,
+            setter.subject,
+            setter.key_id,
+            set.method,
+            &base,
+            pinned.as_deref(),
+            &sealed,
+        );
+        let mut mutations = vec![Mutation::Put {
+            schema: TARGETS.into(),
+            key: reference.to_vec(),
+            value: row,
+        }];
+        if let Some(old) = &old {
+            mutations.push(Mutation::Delete {
+                schema: TARGETS.into(),
+                key: old.reference.to_vec(),
+            });
+        }
+        if !self
+            .commit_targets(who, mutations)
+            .await
+            .map_err(|_| Refusal::Unavailable)?
+        {
+            return Err(Refusal::Unavailable);
+        }
+        let target = Arc::new(Target {
+            reference,
+            task: set.task.into(),
+            subject: setter.subject.into(),
+            key_id: setter.key_id.into(),
+            method: set.method.into(),
+            base: base.as_str().into(),
+            query: Secret::new(query.as_bytes().to_vec()),
+            headers: Secret::new(set.headers.as_bytes().to_vec()),
+            pinned,
+            expires_at,
+            window: AtomicU64::new(0),
+            pending: Mutex::new(VecDeque::new()),
+        });
+        let mut next: HashMap<[u8; 16], Arc<Target>> = held
+            .iter()
+            .filter(|(_, t)| t.live(now))
+            .map(|(k, t)| (*k, Arc::clone(t)))
+            .collect();
+        if let Some(old) = &old {
+            next.remove(&old.reference);
+        }
+        next.insert(reference, target);
+        table.by_ref.store(Arc::new(next));
+        let action = if old.is_some() {
+            "plane_push_target_replaced"
+        } else {
+            "plane_push_target_set"
+        };
+        table.row(
+            action,
+            set.task,
+            "success",
+            setter.subject,
+            format!("origin {}", origin(&base)),
+        );
+        Ok(hex(&reference).into())
+    }
+
+    /// PUSH_TARGET DELETE (`recs` = PUSH_REF, the task), as `setter`: the task's target is removed.
+    ///
+    /// # Errors
+    /// [`Refusal::Unknown`]: the setter holds no target for the task; [`Refusal::NotStanding`]: no verified
+    /// caller; [`Refusal::Unavailable`]: the store could not remove it now.
+    pub async fn delete_target(
+        &self,
+        who: &Caller<'_>,
+        setter: Option<&Setter<'_>>,
+        recs: &[u8],
+    ) -> Result<(), Refusal> {
+        let table = self.held_table(who);
+        let done = self.delete_in(who, &table, setter, recs).await;
+        if let Err(refusal) = done {
+            table.refused(refusal, (self.clock)());
+        }
+        done
+    }
+
+    async fn delete_in(
+        &self,
+        who: &Caller<'_>,
+        table: &HeldTable,
+        setter: Option<&Setter<'_>>,
+        recs: &[u8],
+    ) -> Result<(), Refusal> {
+        let setter = setter
+            .filter(|s| !s.subject.is_empty())
+            .ok_or(Refusal::NotStanding)?;
+        let mut records = Records::new(recs).map_while(Result::ok);
+        let task = records
+            .next()
+            .filter(|rec| rec.tag == plane::PUSH_REF)
+            .and_then(|rec| rec.text().ok())
+            .ok_or(Refusal::Invalid)?;
+        let _write = table.write.lock().await;
+        let held = table.by_ref.load_full();
+        let target = held
+            .values()
+            .find(|t| *t.task == *task && *t.subject == *setter.subject)
+            .cloned()
+            .ok_or(Refusal::Unknown)?;
+        self.remove_targets(who, table, &held, &[target], "plane_push_target_deleted")
+            .await
+    }
+
+    /// Remove `gone` from the store and the table (the caller holds `table.write`), one row each.
+    async fn remove_targets(
+        &self,
+        who: &Caller<'_>,
+        table: &HeldTable,
+        held: &HashMap<[u8; 16], Arc<Target>>,
+        gone: &[Arc<Target>],
+        action: &str,
+    ) -> Result<(), Refusal> {
+        let mutations = gone
+            .iter()
+            .map(|t| Mutation::Delete {
+                schema: TARGETS.into(),
+                key: t.reference.to_vec(),
+            })
+            .collect();
+        if !self
+            .commit_targets(who, mutations)
+            .await
+            .map_err(|_| Refusal::Unavailable)?
+        {
+            return Err(Refusal::Unavailable);
+        }
+        let mut next = held.clone();
+        for t in gone {
+            next.remove(&t.reference);
+            table.row(
+                action,
+                &t.task,
+                "success",
+                &t.subject,
+                format!("origin {}", origin(&t.base)),
+            );
+        }
+        table.by_ref.store(Arc::new(next));
+        Ok(())
+    }
+
+    /// The cold path: (re)load `who`'s held targets from the store, keeping the ones this node holds (their rate
+    /// windows and waiting bodies) and dropping expired rows. Answers how many live targets are held.
+    ///
+    /// # Errors
+    /// The store could not be read.
+    pub async fn refresh_targets(&self, who: &Caller<'_>) -> Result<usize, RecordsDenied> {
+        let table = self.held_table(who);
+        let Some(master) = self.held.master.as_ref() else {
+            return Ok(0);
+        };
+        let records = self.targets_scope(who)?;
+        let label = label(who);
+        let _write = table.write.lock().await;
+        let now = (self.clock)();
+        let held = table.by_ref.load_full();
+        let mut next = HashMap::new();
+        let mut expired = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = records
+                .page(TARGETS, &[], cursor.as_ref())
+                .await
+                .map_err(denied)?;
+            for (key, raw) in page.rows {
+                let Ok(reference) = <[u8; 16]>::try_from(key.as_slice()) else {
+                    continue;
+                };
+                if let Some(target) = held.get(&reference) {
+                    if target.live(now) {
+                        next.insert(reference, Arc::clone(target));
+                    } else {
+                        expired.push(key);
+                    }
+                    continue;
+                }
+                let seal = crate::seal::lend();
+                match decode_row(master, &label, reference, raw.expose(&seal)) {
+                    Some(target) if target.live(now) => {
+                        next.insert(reference, Arc::new(target));
+                    }
+                    Some(_) => expired.push(key),
+                    // A row this node cannot open (another signing secret): left for the node that can.
+                    None => {}
+                }
+            }
+            match page.next {
+                Some(next_page) => cursor = Some(next_page),
+                None => break,
+            }
+        }
+        let count = next.len();
+        table.by_ref.store(Arc::new(next));
+        for chunk in expired.chunks(BATCH) {
+            let mutations = chunk
+                .iter()
+                .map(|key| Mutation::Delete {
+                    schema: TARGETS.into(),
+                    key: key.clone(),
+                })
+                .collect();
+            if let Err(denied) = self.commit_targets(who, mutations).await {
+                tracing::warn!(instance = %who.name, ?denied, "expired push targets were not removed");
+            }
+        }
+        Ok(count)
+    }
+
+    /// The worker's half: every target's waiting bodies into the durable queue, one store request per [`BATCH`]
+    /// rows. A batch the store did not take goes back to its target (the next round tries again).
+    pub(super) async fn drain_held(
+        &self,
+        who: &Caller<'_>,
+        table: &HeldTable,
+    ) -> Result<(), RecordsDenied> {
+        let mut drained: Vec<(Arc<Target>, Box<[u8]>)> = Vec::new();
+        for target in table.by_ref.load().values() {
+            drained.extend(
+                target
+                    .drain()
+                    .into_iter()
+                    .map(|body| (Arc::clone(target), body)),
+            );
+        }
+        if drained.is_empty() {
+            return Ok(());
+        }
+        let records = self.scoped(who)?;
+        self.in_doubt.settle_one().await;
+        let now = (self.clock)();
+        let expires_at = crate::plugin_records::store::expiry(self.ttl_now().await?, HELD_TTL_S);
+        for chunk in drained.chunks(BATCH) {
+            let mut mutations = Vec::with_capacity(chunk.len());
+            for (target, body) in chunk {
+                let Some(recs) = held_row(target, body) else {
+                    continue;
+                };
+                let key = self
+                    .store
+                    .next_id()
+                    .map_err(|_| RecordsDenied::Unavailable)?
+                    .operation;
+                mutations.push(Mutation::Put {
+                    schema: super::PUSHES.into(),
+                    key: key.to_vec(),
+                    value: super::envelope(expires_at, now, 0, None, recs.as_bytes()),
+                });
+            }
+            let request = Request {
+                op: operation(&self.store).await?,
+                predicates: Vec::new(),
+                mutations,
+            };
+            let first = records.conditional_native(&request).await;
+            if !self
+                .in_doubt
+                .decided(&records, first)
+                .await
+                .unwrap_or(false)
+            {
+                for (target, body) in chunk {
+                    let _ = target.hold(body);
+                }
+                return Err(RecordsDenied::Unavailable);
+            }
+        }
+        Ok(())
+    }
+
+    /// One attempt of a held row: the target resolved in memory, its subject's standing re-checked, the
+    /// credential opened from custody into the attempt's records (wiped on drop), the address dialled through the
+    /// connector's guard.
+    pub(super) async fn deliver_held(
+        &self,
+        who: &Caller<'_>,
+        table: &HeldTable,
+        sink: &super::ConnectorPushSink,
+        recs: &[u8],
+    ) -> Result<(), PortError> {
+        let named = Records::new(recs)
+            .next()
+            .and_then(Result::ok)
+            .and_then(|rec| rec.text().ok())
+            .ok_or_else(gone)?;
+        let body = Records::new(recs)
+            .map_while(Result::ok)
+            .find(|rec| rec.tag == plane::BODY)
+            .ok_or_else(gone)?
+            .body;
+        let (reference, task) = named.split_once('.').ok_or_else(gone)?;
+        let target = parse_ref(reference)
+            .and_then(|reference| table.get(&reference))
+            .filter(|t| *t.task == *task && t.live((self.clock)()))
+            .ok_or_else(gone)?;
+        if !self.stands(&target.key_id) {
+            self.remove_subject(who, table, &target.subject).await;
+            return Err(gone());
+        }
+        let mut attempt = Reply::new();
+        // The seal is held only while the attempt is built, never across the delivery's await.
+        let built = {
+            let seal = crate::seal::lend();
+            (|| {
+                attempt.put_text(g::H_METHOD, &target.method).ok()?;
+                attempt.put_text(plane::PUSH_URL, &target.url(&seal)).ok()?;
+                for rec in Records::new(target.headers.expose(&seal)) {
+                    let rec = rec.ok()?;
+                    attempt.put(rec.tag, rec.body).ok()?;
+                }
+                attempt.put(plane::BODY, body).ok()
+            })()
+        };
+        built.ok_or_else(gone)?;
+        sink.deliver_pinned(who, attempt.as_bytes(), target.pinned.as_deref())
+            .await
+    }
+
+    /// Every target of `subject` in `who`'s table is removed (it no longer stands).
+    async fn remove_subject(&self, who: &Caller<'_>, table: &HeldTable, subject: &str) {
+        let _write = table.write.lock().await;
+        let held = table.by_ref.load_full();
+        let gone: Vec<Arc<Target>> = held
+            .values()
+            .filter(|t| *t.subject == *subject)
+            .cloned()
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        table.refused(Refusal::NotStanding, (self.clock)());
+        if let Err(refusal) = self
+            .remove_targets(who, table, &held, &gone, "plane_push_target_removed")
+            .await
+        {
+            tracing::warn!(instance = %who.name, ?refusal, "a non-standing subject's push targets were not removed");
+        }
+    }
+
+    /// A held row left the queue (`outcome` = PUSH_*): counted on its table, never one audit row per delivery.
+    pub(super) fn held_ended(&self, table: &HeldTable, outcome: u32) {
+        let ended = match outcome {
+            busbar_plugin_abi::plane::PUSH_DELIVERED => Ended::Delivered,
+            busbar_plugin_abi::plane::PUSH_FAILED => Ended::Failed,
+            busbar_plugin_abi::plane::PUSH_EXPIRED => Ended::Expired,
+            _ => Ended::Refused,
+        };
+        table.ended(ended, (self.clock)());
+    }
+}
