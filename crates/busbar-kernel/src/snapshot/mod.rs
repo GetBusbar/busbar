@@ -275,6 +275,11 @@ pub const PLUGIN_INSPECT_SLOT_HELD_SECONDS: &str = "busbar_plugin_inspect_slot_h
 
 pub const JOURNAL_QUARANTINED_TOTAL: &str = "busbar_journal_quarantined_total";
 
+/// Usage or metering operations of a permanently retired writer that boot adoption held for an
+/// operator instead of posting: the ledger receipt is absent and every ledger cell the operation
+/// writes already holds a row (RESOLVE-EVIDENCE; no labels).
+pub const RECOVERY_ADOPTION_HELD_TOTAL: &str = "busbar_recovery_adoption_held_total";
+
 /// Request-log webhook deliveries shed under backpressure; a plane may carry it (DES-337).
 pub const WEBHOOK_LOGS_DROPPED_TOTAL: &str = "busbar_webhook_logs_dropped_total";
 

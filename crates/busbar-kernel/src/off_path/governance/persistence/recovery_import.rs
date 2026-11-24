@@ -8,6 +8,7 @@ use super::*;
 use crate::governance::recovery::MigratedChildContext;
 use crate::governance::{recovery::RecoveryKind, GovState};
 use crate::hashing::Sha256;
+use crate::off_path::governance::raw_recovery::LedgerEvidence;
 use crate::persistence::facade::{LogicalClaim, LogicalId};
 use busbar_contract::persistence::{
     Candidate as NativeCandidate, Mutation, PreparedCandidate, CANDIDATE_VERSION,
@@ -243,7 +244,12 @@ impl StoreRecovery {
         self.adopt_native_foreign().await
     }
 
-    async fn retire_native_owner(&self, node: u64) -> Result<Vec<Predicate>, RecoveryError> {
+    /// Permanently retire the native writer that owns `node`'s journal: its fence guards and the
+    /// retired writer identity.
+    async fn retire_native_owner(
+        &self,
+        node: u64,
+    ) -> Result<(Vec<Predicate>, [u8; 16]), RecoveryError> {
         use crate::persistence::boot_identity::WriterRetirement;
         loop {
             let mut history = History::observing(&self.store, &self.journal);
@@ -290,7 +296,7 @@ impl StoreRecovery {
                             .map_err(unavailable)?,
                     );
                     closed.finish().await?;
-                    return Ok(guards);
+                    return Ok((guards, writer));
                 }
                 WriterRetirement::Live { retry_at_ms } => {
                     let clock = self
@@ -324,7 +330,7 @@ impl StoreRecovery {
             if preliminary.selected.state == RecoveryState::Settled {
                 continue;
             }
-            let mut guards = self.retire_native_owner(scanned_tip.node).await?;
+            let (mut guards, writer) = self.retire_native_owner(scanned_tip.node).await?;
             let (tip, raw_head) = head(&self.store, &operation)
                 .await?
                 .ok_or_else(|| invalid("native recovery selection disappeared"))?;
@@ -381,7 +387,43 @@ impl StoreRecovery {
                     "native selected verdict contradicts its canonical receipt",
                 ));
             }
-            let landed = known.or(from_receipt).unwrap_or(false);
+            let landed = match known.or(from_receipt) {
+                Some(landed) => landed,
+                // A correction keeps its receipt (removal never retires one): absent, it never
+                // applied.
+                None if event.kind == RecoveryKind::Correction => false,
+                // RESOLVE-EVIDENCE: a removal deletes a usage or metering operation's receipt with
+                // no tombstone, so its absence is not evidence. The resolve verb's one ledger rule
+                // decides; only a cell the operation writes with no row proves it never applied.
+                None => match GovState::raw_ledger_evidence(&self.store, event)
+                    .await
+                    .map_err(unavailable)?
+                {
+                    Some(LedgerEvidence::NeverApplied) => false,
+                    // Its receipt appeared after the read above; that read's guard fails the
+                    // adoption and the next replay settles it landed.
+                    Some(LedgerEvidence::Applied) => true,
+                    Some(LedgerEvidence::Unknown) | None => {
+                        // Held, not adopted: the operation stays selected under its retired owner,
+                        // unresolved, in the admin recovery listing, where the resolve verb
+                        // decides it under the same ledger rule. Nothing is posted.
+                        metrics::counter!(crate::snapshot::RECOVERY_ADOPTION_HELD_TOTAL)
+                            .increment(1);
+                        tracing::error!(
+                            operation = %hex::encode(operation),
+                            origin_node = tip.node,
+                            origin_writer = %hex::encode(writer),
+                            state = ?event.state,
+                            "recovery adoption held an operation of a permanently retired writer \
+                             and did not post it: its ledger receipt is absent (a removal deletes \
+                             it), and every ledger cell it writes already holds a row, so the \
+                             ledger cannot tell whether it landed. Resolve it with the admin \
+                             recovery verb: landed when its cells hold its effect"
+                        );
+                        continue;
+                    }
+                },
+            };
             guards.push(receipt_guard);
             let resolution = RecoveryResolution {
                 operation_id: operation,
