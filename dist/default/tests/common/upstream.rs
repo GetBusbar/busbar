@@ -13,7 +13,7 @@ pub fn read_request(conn: &mut TcpStream) -> Option<(String, Vec<u8>)> {
     read_request_io(conn)
 }
 
-fn read_request_io(conn: &mut impl std::io::Read) -> Option<(String, Vec<u8>)> {
+pub fn read_request_io(conn: &mut impl std::io::Read) -> Option<(String, Vec<u8>)> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
     let head_end = loop {
