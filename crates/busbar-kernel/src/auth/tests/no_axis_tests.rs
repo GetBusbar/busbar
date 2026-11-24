@@ -596,7 +596,7 @@ fn an_image_that_cannot_serve_the_login_refuses_the_bind() {
             panic!("{why}: bound");
         };
         assert!(
-            refusal.starts_with("identity-providers.corp-sso.browser_login: "),
+            refusal.contains(": identity-providers.corp-sso.browser_login: "),
             "{why}: {refusal}"
         );
         assert!(
@@ -610,7 +610,7 @@ fn an_image_that_cannot_serve_the_login_refuses_the_bind() {
         panic!("a method with no opened instance bound");
     };
     assert!(
-        refusal.starts_with("identity-providers.corp-sso.browser_login: "),
+        refusal.contains(": identity-providers.corp-sso.browser_login: "),
         "{refusal}"
     );
 }
@@ -631,7 +631,7 @@ fn hosted_login_refuses_a_public_url_it_cannot_redirect_to() {
             panic!("public_url {bad:?} bound a hosted login");
         };
         assert!(
-            refusal.starts_with("identity-providers.corp-sso.browser_login: "),
+            refusal.contains(": identity-providers.corp-sso.browser_login: "),
             "{bad:?}: {refusal}"
         );
         assert!(
@@ -723,7 +723,7 @@ fn a_redirect_login_whose_settings_declare_no_origin_refuses_the_bind() {
         panic!("a redirect login with no declared origin bound");
     };
     assert!(
-        refusal.starts_with("identity-providers.corp-sso.browser_login: ")
+        refusal.contains(": identity-providers.corp-sso.browser_login: ")
             && refusal.contains("https"),
         "the refusal names the key and the rule: {refusal}"
     );
@@ -756,7 +756,7 @@ fn a_github_redirect_login_without_authorize_base_refuses_the_bind_naming_it() {
         panic!("a GitHub redirect login with only api_base bound");
     };
     assert!(
-        refusal.starts_with("identity-providers.corp-sso.browser_login: ")
+        refusal.contains(": identity-providers.corp-sso.browser_login: ")
             && refusal.contains("hosted login for provider corp-sso needs authorize_base"),
         "the refusal names the provider and the missing authorize_base: {refusal}"
     );
@@ -817,7 +817,7 @@ fn hosted_login_without_a_signing_key_is_refused() {
             panic!("a browser_login with no signing key built (keyless declaration: {keyless})");
         };
         assert!(
-            refusal.starts_with("identity-providers.corp-sso.browser_login: ")
+            refusal.contains(": identity-providers.corp-sso.browser_login: ")
                 && refusal.contains("auth.signing_key"),
             "the refusal names the provider and the key to set: {refusal}"
         );

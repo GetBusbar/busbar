@@ -344,3 +344,7 @@ BUSBAR-7114	plane-judge-rate-limited	1.6.0
 BUSBAR-3175	config-path-claim-overlap	1.6.0
 BUSBAR-3176	config-path-unclaimable	1.6.0
 BUSBAR-1019	journal-group-refused	1.6.0
+BUSBAR-3179	config-browser-login-public-url	1.6.0
+BUSBAR-3180	config-browser-login-signing-key	1.6.0
+BUSBAR-3177	config-browser-login-no-authorize-origin	1.6.0
+BUSBAR-3178	config-browser-login-plugin	1.6.0
