@@ -420,7 +420,11 @@ fn historical_config_key_changes_match_the_explicit_migration_contract() {
     // root terms (`models`, `pools`, `rate_card`, `per_request_fee`, the token limits) moved out of
     // core, and the one-shot 1.6 migrator (migration-1.6.md) moves a 1.5.x config, so the snapshot
     // records none of them. A key the snapshot records that core stops accepting must be removed
-    // from the snapshot in the same change, with its migration.
+    // from the snapshot in the same change, with its migration. So the snapshot records core's
+    // idle-connection limits under their 1.6.0 names (`idle_conns_per_host`,
+    // `idle_conn_timeout_secs`; the 1.5.5 `pool_*` names move by key-moves.tsv), and no typed
+    // `allowed_pools` on RoleBindingCfg or MintCeilingCfg: that is the llm plane's grant
+    // (`allowed_<root term>`), read with every plane's grant by the flattened `plane_grants`.
     // PROVIDER-KEY-DELEGATION (d3dc7a93fd): `max_output_key`, `anthropic_adaptive_thinking`,
     // `native_structured_output` and `model_capabilities` were typed core fields of ProviderCfg,
     // ProviderDef and ProviderDeploy in 1.5.5. 1.6.0 core keeps them verbatim in the entry options and
