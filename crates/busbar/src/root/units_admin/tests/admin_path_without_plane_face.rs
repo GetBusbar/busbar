@@ -525,7 +525,7 @@ async fn native_request(
                 fields: parts
                     .headers
                     .iter()
-                    .map(|(name, value)| (name.as_str().into(), value.as_bytes().to_vec()))
+                    .map(|(name, value)| (name.as_str().to_string(), value.as_bytes().to_vec()))
                     .collect(),
                 authority: String::new(),
             },

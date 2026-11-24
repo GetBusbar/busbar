@@ -575,7 +575,7 @@ fn arrival_with(
                 let mut head = crate::inbound::Head::default();
                 head.method = "POST".into();
                 head.target = "/resource".into();
-                head.fields = fields;
+                head.fields = fields.into();
                 head
             },
             f.budget.try_enter(AdmissionClass::Data).unwrap(),
