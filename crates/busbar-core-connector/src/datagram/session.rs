@@ -349,6 +349,8 @@ pub struct DatagramSession {
     closed: bool,
     dropped: u64,
     unannounced: u64,
+    /// Datagrams from sources with no path past the admission rate (never a path, never delivered).
+    unadmitted: u64,
 }
 
 /// `addr`'s display text, as EV_PATH carries it.
@@ -558,6 +560,7 @@ impl DatagramSession {
             closed: false,
             dropped: 0,
             unannounced: 0,
+            unadmitted: 0,
         };
         session.apply(now, mono_ns, fx);
         session.settle(now, mono_ns, fx);
@@ -805,6 +808,13 @@ impl DatagramSession {
     #[must_use]
     pub fn unannounced(&self) -> u64 {
         self.unannounced
+    }
+
+    /// Datagrams from sources with no path that came past
+    /// [`NEW_SOURCES_PER_SECOND`](super::NEW_SOURCES_PER_SECOND) in one second: dropped, never made a path.
+    #[must_use]
+    pub fn unadmitted(&self) -> u64 {
+        self.unadmitted
     }
 
     /// The ledger of `path`, made (`inbound` or not) when it has none: an existing one keeps what it was.
