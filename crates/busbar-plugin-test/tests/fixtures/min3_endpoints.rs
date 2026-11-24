@@ -90,6 +90,13 @@ fn describe_object(d: &mut Describe<'_>) {
     d.schema(r#"{"type":"object"}"#);
 }
 
+/// The store fixture's describe: the shared object schema plus `FB_ATOMIC_COMMIT`, which core requires of every
+/// store it checks or opens (ruling 3, BUSBAR-3174). The other kinds keep `describe_object` and declare nothing new.
+fn describe_store(d: &mut Describe<'_>) {
+    describe_object(d);
+    d.facts(busbar_plugin_abi::store::FB_ATOMIC_COMMIT);
+}
+
 /// `Open` for one endpoint-declaring fixture type, with the describe items its kind needs.
 macro_rules! declaring {
     ($T:ident, $describe:path) => {
@@ -118,7 +125,7 @@ pub mod store {
     /// A store that declares the endpoints its config names.
     pub struct EndpointStore;
 
-    declaring!(EndpointStore, describe_object);
+    declaring!(EndpointStore, describe_store);
 
     impl busbar_plugin_abi::Store for EndpointStore {
         async fn read(&self, _h: &'static Host, _req: ChainBytes) -> Result<Reply, Fail> {
