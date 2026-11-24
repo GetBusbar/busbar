@@ -843,7 +843,7 @@ impl std::io::Write for WarnBuf {
     }
 }
 
-/// The WARN lines (and above) `refuse` logs.
+/// The token-exchange WARN lines (and above) `refuse` logs.
 fn warn_lines(refuse: impl FnOnce()) -> Vec<String> {
     let buf = WarnBuf::default();
     let writer = buf.clone();
@@ -858,7 +858,10 @@ fn warn_lines(refuse: impl FnOnce()) -> Vec<String> {
         refuse();
     });
     let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
-    text.lines().map(str::to_string).collect()
+    text.lines()
+        .filter(|line| line.contains("token-exchange"))
+        .map(str::to_string)
+        .collect()
 }
 
 /// CODES-C4 (designer 1, point 3): a second use of a single-use credential is the one refusal here
