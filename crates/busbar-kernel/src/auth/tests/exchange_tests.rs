@@ -829,3 +829,104 @@ async fn the_table_empties_after_the_windows_expire() {
         "each owed count was written before its window left"
     );
 }
+
+#[derive(Clone, Default)]
+struct WarnBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for WarnBuf {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The WARN lines (and above) `refuse` logs.
+fn warn_lines(refuse: impl FnOnce()) -> Vec<String> {
+    let buf = WarnBuf::default();
+    let writer = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        refuse();
+    });
+    let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    text.lines().map(str::to_string).collect()
+}
+
+/// CODES-C4 (designer 1, point 3): a second use of a single-use credential is the one refusal here
+/// that can mean a captured credential: 4063 is actionable and logged at WARN, at most once per
+/// window per key; the caller still gets the one unverified 401. The other three stay quiet.
+#[tokio::test]
+async fn a_lost_replay_is_actionable_and_warned_once_per_window() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    assert!(matches!(
+        crate::diagnostics::TOKEN_EXCHANGE_REPLAY_LOST.severity,
+        crate::diagnostics::Severity::Actionable
+    ));
+    for quiet in [
+        &crate::diagnostics::TOKEN_EXCHANGE_SELF_MINT_DISABLED,
+        &crate::diagnostics::TOKEN_EXCHANGE_UNBOUND,
+        &crate::diagnostics::TOKEN_EXCHANGE_OVER_CEILING,
+    ] {
+        assert!(matches!(
+            quiet.severity,
+            crate::diagnostics::Severity::BenignRecurring
+        ));
+    }
+
+    let table = std::sync::Mutex::new(RefusalWindows::new());
+    let f = Fixture::new("replay-warn");
+    let lines = warn_lines(|| {
+        for secs in [100, 101, 102] {
+            audit_exchange_refusal_at(
+                &table,
+                &ExchangeError::ReplayLost,
+                &f.module,
+                &f.id,
+                secs * SEC,
+            );
+        }
+    });
+    assert_eq!(lines.len(), 1, "one WARN per window: {lines:?}");
+    assert!(lines[0].contains("WARN"), "{lines:?}");
+    assert!(lines[0].contains("BUSBAR-4063"), "{lines:?}");
+    let lines = warn_lines(|| {
+        audit_exchange_refusal_at(
+            &table,
+            &ExchangeError::ReplayLost,
+            &f.module,
+            &f.id,
+            (100 + WINDOW_S) * SEC,
+        );
+    });
+    assert_eq!(lines.len(), 1, "the next window warns again: {lines:?}");
+
+    let lines = warn_lines(|| {
+        for error in [
+            ExchangeError::SelfMintDisabled,
+            ExchangeError::Unbound,
+            ExchangeError::OverCeiling("ceiling".into()),
+        ] {
+            audit_exchange_refusal_at(&table, &error, &f.module, &f.id, 100 * SEC);
+        }
+    });
+    assert!(
+        lines.is_empty(),
+        "the other three are not warned: {lines:?}"
+    );
+
+    let status = unverified(true).status().as_u16();
+    assert_eq!(
+        refusal(&ExchangeError::ReplayLost, true).status().as_u16(),
+        status,
+        "a lost replay still answers the one unverified 401"
+    );
+}
