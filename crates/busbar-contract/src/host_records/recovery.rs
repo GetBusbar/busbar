@@ -12,7 +12,7 @@ const PREFIX: &[u8] = b"BBPOLL01";
 /// path and query because the recovery record persists the target verbatim.
 pub fn poll_record(target: &str) -> Result<Vec<u8>, &'static str> {
     if !valid_target(target)
-        || PREFIX.len() + target.len() > crate::abi::host::service::MAX_WORK_RECORD
+        || PREFIX.len() + target.len() > crate::services::codes::MAX_WORK_RECORD
     {
         return Err("invalid or overlong recovery poll target");
     }
@@ -27,7 +27,7 @@ pub fn poll_target(record: &[u8]) -> Result<Option<&str>, &'static str> {
         return Ok(None);
     };
     let target = std::str::from_utf8(target).map_err(|_| "invalid recovery poll target")?;
-    if record.len() > crate::abi::host::service::MAX_WORK_RECORD || !valid_target(target) {
+    if record.len() > crate::services::codes::MAX_WORK_RECORD || !valid_target(target) {
         return Err("invalid recovery poll target");
     }
     Ok(Some(target))

@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use busbar_contract::abi::mechanism::route::RouteMethod;
+use busbar_contract::route::RouteMethod;
 use busbar_contract::services::Caller;
 use busbar_kernel::host_records::QUEUE_CAP;
 use busbar_kernel::host_services::{DestJudge, KernelServices, OffloadWorkers, SignKey};
@@ -373,12 +373,12 @@ impl std::fmt::Debug for DataRoutes {
     }
 }
 
-pub(crate) type ChainAuth = (String, busbar_contract::abi::auth::AuthPoints);
+pub(crate) type ChainAuth = (String, busbar_contract::route::AuthPoints);
 
 pub(crate) fn listener_method_bits(method: RouteMethod) -> u32 {
-    busbar_contract::abi::transport::route::method_bit(method.as_str())
+    busbar_contract::route::method_bit(method.as_str())
         | if method == RouteMethod::Get {
-            busbar_contract::abi::transport::route::METHOD_HEAD
+            busbar_contract::route::METHOD_HEAD
         } else {
             0
         }

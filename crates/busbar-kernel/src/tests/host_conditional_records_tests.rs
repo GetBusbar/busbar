@@ -20,7 +20,7 @@ impl ReadyAdmission for crate::host_services::KernelServices {
 }
 use super::*;
 use crate::host_chains::{ChainFraming, ConditionalChain, CHAIN_LIFE_SCHEMA};
-use busbar_contract::abi::plane::RecordChain;
+use busbar_contract::plane::codes::RecordChain;
 use busbar_contract::plane::codes::{CHAIN_DIGESTS_SCOPE, CHAIN_PIPE_SEPARATED};
 use conditional::{Decision, Expected, Mutation, Predicate, Request, VERSION};
 

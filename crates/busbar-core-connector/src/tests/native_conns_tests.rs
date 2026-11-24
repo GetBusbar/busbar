@@ -11,11 +11,11 @@ use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use busbar_contract::abi::host::conn::connector::{DIRECTION_OUTBOUND, EGRESS_DEFAULT};
-use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
+use busbar_contract::conn::codes::{DIRECTION_OUTBOUND, EGRESS_DEFAULT};
 use busbar_contract::conn::{
     ConnError, Conns, DeclaredConns, InstanceId, NeedId, NeedRefusal, OpenDesc, PollConns,
 };
+use busbar_contract::rendering::{ReadBlob, ReadNeed};
 use busbar_ports::plane::core_carrier::{
     FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX, HTTP as CARRIER_HTTP,
 };
@@ -135,7 +135,7 @@ fn loopback(target: &str, _: u32, _: Judged) -> Option<Result<SocketAddr, Verdic
             .parse::<SocketAddr>()
             .ok()
             .filter(|address| address.ip().is_loopback())
-            .ok_or(busbar_contract::abi::host::service::DEST_UNRESOLVABLE),
+            .ok_or(busbar_contract::services::codes::service::DEST_UNRESOLVABLE),
     )
 }
 
@@ -158,7 +158,7 @@ fn need() -> ReadNeed {
             bytes: Vec::new(),
         },
         timeout_ms: 0,
-        keep_mode: busbar_contract::abi::host::conn::connector::KEEP_NAMED,
+        keep_mode: busbar_contract::conn::codes::KEEP_NAMED,
         keep_response_headers: Vec::new(),
         deny_response_headers: Vec::new(),
     }
@@ -1113,7 +1113,7 @@ mod pool_posture_and_joins {
         );
         judge.answer(
             &name,
-            Err(busbar_contract::abi::host::service::DEST_METADATA),
+            Err(busbar_contract::services::codes::service::DEST_METADATA),
         );
         assert_eq!(
             read_now(&c, leader).map(|read| read.map(drop)),
@@ -1245,7 +1245,7 @@ mod declare_open_refusals {
 
     use std::sync::Mutex;
 
-    use busbar_contract::abi::host::conn::connector::{
+    use busbar_contract::conn::codes::{
         EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB, EGRESS_OPERATOR_INFRASTRUCTURE, EGRESS_PROVIDER,
     };
     use busbar_contract::conn::Bytes;
@@ -2365,7 +2365,9 @@ fn judged_by(judge: &Arc<PendingJudge>) -> Connector {
                 judge.asked.lock().unwrap().push(dest.to_owned());
                 match dest.parse::<SocketAddr>() {
                     Ok(addr) if addr.ip().is_loopback() => Some(Ok(addr)),
-                    Ok(_) => Some(Err(busbar_contract::abi::host::service::DEST_METADATA)),
+                    Ok(_) => Some(Err(
+                        busbar_contract::services::codes::service::DEST_METADATA,
+                    )),
                     Err(_) => {
                         judge.pended.lock().unwrap().push((dest.to_owned(), done));
                         None
@@ -2772,7 +2774,7 @@ async fn a_framed_operator_infrastructure_need_without_a_declared_target_is_refu
         .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
         .unwrap();
     let infrastructure = ReadNeed {
-        egress_class: busbar_contract::abi::host::conn::connector::EGRESS_OPERATOR_INFRASTRUCTURE,
+        egress_class: busbar_contract::conn::codes::EGRESS_OPERATOR_INFRASTRUCTURE,
         ..need()
     };
     // Served first as an ordinary need, then declared again as untargeted operator infrastructure.
@@ -2889,7 +2891,7 @@ async fn a_target_the_guard_refuses_never_reaches_the_proxy() {
     assert!(read_now(&connector, conn).is_pending());
     judge.answer(
         "internal.test:80",
-        Err(busbar_contract::abi::host::service::DEST_INTERNAL),
+        Err(busbar_contract::services::codes::service::DEST_INTERNAL),
     );
     assert_eq!(
         read_now(&connector, conn).map(|read| read.map(|_| ())),
@@ -2917,7 +2919,7 @@ mod anchor_seals {
     use std::sync::Mutex;
     use std::task::Waker;
 
-    use busbar_contract::abi::host::conn::connector::EGRESS_PROVIDER;
+    use busbar_contract::conn::codes::EGRESS_PROVIDER;
     use busbar_contract::conn::{Bytes, ConnId, NO_TICKET};
     use busbar_contract::crypto::testing::rcgen;
     use busbar_contract::crypto::testing::rcgen::PublicKeyData as _;
@@ -3835,7 +3837,7 @@ mod anchor_seals {
 mod the_deployments_one_guard {
     use super::*;
 
-    use busbar_contract::abi::host::conn::connector::EGRESS_LOOPBACK_ALLOWED;
+    use busbar_contract::conn::codes::EGRESS_LOOPBACK_ALLOWED;
     use busbar_contract::services::codes::{DEST_METADATA, DEST_NO_HOST};
     use busbar_kernel::config::Destinations;
 
@@ -3952,7 +3954,7 @@ mod native_exchange {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
-    use busbar_contract::abi::host::conn::connector::EGRESS_OPERATOR_INFRASTRUCTURE;
+    use busbar_contract::conn::codes::EGRESS_OPERATOR_INFRASTRUCTURE;
     use busbar_contract::conn::{ConnId, Ticket};
     use busbar_contract::crypto::testing::rcgen;
     use busbar_contract::crypto::testing::rcgen::PublicKeyData as _;
@@ -3972,7 +3974,9 @@ mod native_exchange {
             Arc::new(
                 move |_: &str, _: u32, _: Judged| -> Option<Result<SocketAddr, Verdict>> {
                     seen.fetch_add(1, Ordering::SeqCst);
-                    Some(Err(busbar_contract::abi::host::service::DEST_UNRESOLVABLE))
+                    Some(Err(
+                        busbar_contract::services::codes::service::DEST_UNRESOLVABLE,
+                    ))
                 },
             ),
             None,
@@ -4071,7 +4075,9 @@ mod native_exchange {
         );
         assert!(wakes.lock().unwrap().is_empty(), "nothing woke it yet");
         let refuse = pended.lock().unwrap().take().expect("the judgement pended");
-        refuse(Err(busbar_contract::abi::host::service::DEST_METADATA));
+        refuse(Err(
+            busbar_contract::services::codes::service::DEST_METADATA,
+        ));
         assert_eq!(
             *wakes.lock().unwrap(),
             vec![(OWNER, 42)],
@@ -5005,7 +5011,7 @@ fn declared_through(judge: &Arc<PendingJudge>, proxy: Option<(&str, u16)>) -> Co
 /// `Refused` for a guard refusal, each with the reason of its kind (`conns::pended_verdict`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pended_judgement_keeps_resolution_faults_distinct_from_refusals() {
-    use busbar_contract::abi::host::service::{
+    use busbar_contract::services::codes::service::{
         DEST_INTERNAL, DEST_METADATA, DEST_NO_ADDRESSES, DEST_UNRESOLVABLE,
     };
     let judge = Arc::new(PendingJudge::default());
@@ -5042,7 +5048,7 @@ async fn a_pended_judgement_keeps_resolution_faults_distinct_from_refusals() {
 /// refusal of busbar's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_that_does_not_resolve_fails_the_exchange_and_is_never_a_refusal() {
-    use busbar_contract::abi::host::service::DEST_UNRESOLVABLE;
+    use busbar_contract::services::codes::service::DEST_UNRESOLVABLE;
     let judge = Arc::new(PendingJudge::default());
     let connector = declared_through(&judge, None);
     let conn = connector
@@ -5074,7 +5080,9 @@ async fn a_name_that_does_not_resolve_fails_the_exchange_and_is_never_a_refusal(
 /// policy: pended (the read is `Fault`) and answered at once alike.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refusal_names_the_hop_that_failed() {
-    use busbar_contract::abi::host::service::{DEST_INTERNAL, DEST_METADATA, DEST_UNRESOLVABLE};
+    use busbar_contract::services::codes::service::{
+        DEST_INTERNAL, DEST_METADATA, DEST_UNRESOLVABLE,
+    };
     let far = TcpListener::bind("127.0.0.1:0").unwrap();
     let target = format!("http://{}/v1", far.local_addr().unwrap());
 
@@ -5147,7 +5155,7 @@ async fn a_refusal_names_the_hop_that_failed() {
 /// target. The cause is the proxy's stage either way, so no provider is charged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_proxy_judgement_refusal_keeps_its_typed_answer() {
-    use busbar_contract::abi::host::service::{DEST_METADATA, DEST_UNRESOLVABLE};
+    use busbar_contract::services::codes::service::{DEST_METADATA, DEST_UNRESOLVABLE};
     let far = TcpListener::bind("127.0.0.1:0").unwrap();
     let target = format!("http://{}/v1", far.local_addr().unwrap());
     let judge = Arc::new(PendingJudge::default());

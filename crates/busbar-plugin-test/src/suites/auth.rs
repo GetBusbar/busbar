@@ -140,7 +140,7 @@ fn responder_said(
     verdict: &Result<VerifyAnswer, PortError>,
     n: usize,
 ) {
-    use busbar_contract::abi::transport::route::method_bit;
+    use busbar_contract::route::method_bit;
     match verdict {
         Ok(VerifyAnswer::NotMine) => {}
         Ok(VerifyAnswer::Responded(said)) => assert!(
@@ -932,7 +932,7 @@ mod tests {
     /// RSP_STATUS 204 on such an OPTIONS head; what each does besides is its name.
     mod responder {
         use super::*;
-        use busbar_contract::abi::transport::route::METHOD_OPTIONS;
+        use busbar_contract::route::METHOD_OPTIONS;
         use busbar_plugin_abi::records::U32Rec;
 
         fn describe_responder(d: &mut Describe<'_>) {

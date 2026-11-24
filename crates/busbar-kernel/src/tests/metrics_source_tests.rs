@@ -138,7 +138,7 @@ fn ordered_families(families: &[Family]) -> Vec<Family> {
 
 fn workload() {
     let recording: Vec<json::Value> =
-        json::parse_str(busbar_contract::abi::sdk::test_support::metrics::RECORDING)
+        json::parse_str(busbar_contract::test_support::metrics::RECORDING)
             .expect("the kind's neutral recording");
     for record in recording {
         let name = record["name"].as_str().unwrap().to_owned();
@@ -186,9 +186,8 @@ fn source_preserves_the_kinds_raw_metric_vector() {
         Duration::from_secs(60),
     )));
     metrics::with_local_recorder(&source, workload);
-    let expected: Vec<Family> =
-        json::parse_str(busbar_contract::abi::sdk::test_support::metrics::SNAPSHOT)
-            .expect("the kind's raw snapshot vector");
+    let expected: Vec<Family> = json::parse_str(busbar_contract::test_support::metrics::SNAPSHOT)
+        .expect("the kind's raw snapshot vector");
     // Adopted request-recorder health is additional to the unchanged kind recording vector.
     let all = source.snapshot().unwrap();
     let actual: Vec<_> = all

@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use busbar_contract::abi::mechanism::extensions::{encode, EXT_REFERENCE_FIELDS};
+use busbar_contract::extensions::{encode, EXT_REFERENCE_FIELDS};
 use busbar_contract::kinds::codes::KindCode;
 use busbar_contract::plugin_rows::PluginRows;
 

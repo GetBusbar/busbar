@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The **endpoint** pair (an export sink's or a hook's served route): plugin route registration ([`Route`](crate::abi::mechanism::route::Route)) and the inbound-request dispatch
+//! The **endpoint** pair (an export sink's or a hook's served route): plugin route registration ([`Route`](crate::route::Route)) and the inbound-request dispatch
 
 use serde::{Deserialize, Serialize};
 
 /// One inbound HTTP request forwarded to a plugin on a matched, registered route. Built host-side from
-/// the axum request AFTER the declared [`RouteAuth`](crate::abi::mechanism::route::RouteAuth) passed; `headers` is a BOUNDED, pre-filtered set
+/// the axum request AFTER the declared [`RouteAuth`](crate::route::RouteAuth) passed; `headers` is a BOUNDED, pre-filtered set
 /// (never the raw `Authorization` header — busbar enforced the grant before forwarding).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EndpointRequest {

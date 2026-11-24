@@ -74,12 +74,12 @@ impl EgressTrust {
 }
 
 /// THE TAG of a key pin's canonical spelling: `sha256/<standard base64>`, the spelling an operator
-pub const KEY_PIN_TAG: &str = crate::abi::sdk::digest::SHA256_TAG;
+pub const KEY_PIN_TAG: &str = crate::digest::SHA256_TAG;
 
 /// THE ONE SPELLING OF A KEY PIN: the SHA-256 of a certificate's whole SubjectPublicKeyInfo (its
 #[must_use]
 pub fn key_pin(subject_public_key_info: &[u8]) -> String {
-    crate::abi::sdk::digest::sha256_tagged(subject_public_key_info)
+    crate::digest::sha256_tagged(subject_public_key_info)
 }
 
 /// A written key pin that names no SHA-256 digest: why, never the value itself.

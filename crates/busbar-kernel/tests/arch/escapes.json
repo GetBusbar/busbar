@@ -1,8 +1,6 @@
 {
   "version": 2,
   "dead_code": {
-    "crates/busbar-contract/src/abi/mod.rs": 2,
-    "crates/busbar-contract/src/abi/sdk/door.rs": 1,
     "crates/busbar-contract/src/redacted.rs": 1,
     "crates/busbar-contract/src/secret_ref/context.rs": 1,
     "crates/busbar-contract/src/tests/redacted_tests.rs": 1,

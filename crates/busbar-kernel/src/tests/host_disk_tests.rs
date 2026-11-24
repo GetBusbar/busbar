@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_contract::abi::mechanism::call::Outcome;
+use busbar_contract::kinds::codes::Outcome;
 use std::path::PathBuf;
 
 fn dir(name: &str) -> PathBuf {
