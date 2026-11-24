@@ -842,6 +842,32 @@ mod pool_posture_and_joins {
     }
 
     #[tokio::test]
+    async fn an_idle_line_is_swept_on_a_timer_with_no_further_traffic() {
+        let brief = ReusePosture {
+            max_idle_per_host: POSTURE.max_idle_per_host,
+            idle_timeout: Duration::from_millis(200),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let c = pooled(brief, &[OWNER]);
+        let conn = open_landed(&c, OWNER, addr).await;
+        let (mut far, _) = listener.accept().unwrap();
+        answered_and_closed(&c, OWNER, conn);
+        assert_eq!(kept_for(&c, OWNER), 1, "parked for reuse");
+        // Nothing else is opened or parked: only time passes.
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert_eq!(
+            kept_for(&c, OWNER),
+            0,
+            "past its idle timeout the line is swept without another park"
+        );
+        assert!(
+            closed_by_core(&mut far, Duration::from_secs(5)),
+            "and its socket is closed"
+        );
+    }
+
+    #[tokio::test]
     async fn recovered_idle_timeout_applies_to_newly_completed_exchanges() {
         let brief = ReusePosture {
             max_idle_per_host: POSTURE.max_idle_per_host,
