@@ -1585,7 +1585,10 @@ impl Answer {
             PlaneOut::Finish => self.finish = true,
             PlaneOut::UpCarrier { carrier, outbound } => {
                 upstream_placed(origin)?;
-                let at = self.begin_exchange(self.default_exchange);
+                // UP_CARRIER opens upstream exchange 0 (an exchange >= 1 is UP_NEW's), whichever exchange the
+                // piece it answers named: never the piece's own exchange, which may be a client exchange whose
+                // accepted bridge the session holds (a datagram leg dialled there would let that bridge go).
+                let at = self.begin_exchange(0);
                 self.exchanges[at].carrier = carrier;
                 self.exchanges[at].outbound = outbound;
             }
