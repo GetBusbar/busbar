@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
-use busbar_contract::billing::RawTierRates;
+use busbar_contract::billing::ClassRates;
 use busbar_kernel::rate_apply::{rates_applied, RawRates};
 #[tokio::test]
 async fn the_actual_rate_holder_preserves_every_tier_unit_fee_and_present_empty_card() {
@@ -16,18 +16,18 @@ async fn the_actual_rate_holder_preserves_every_tier_unit_fee_and_present_empty_
         crate::root::kernel::ROOT_RATE_CARD.history().is_none(),
         "the isolated actual holder starts without a card"
     );
-    let fast = RawTierRates {
-        input: Some(1_000),
-        output: Some(2_000),
-        cache_read: Some(3_000),
-        cache_write: Some(4_000),
-    };
-    let slow = RawTierRates {
-        input: Some(5_000),
-        output: Some(6_000),
-        cache_read: Some(7_000),
-        cache_write: Some(8_000),
-    };
+    let fast = ClassRates::from_pairs([
+        ("input", Some(1_000)),
+        ("output", Some(2_000)),
+        ("cache_read", Some(3_000)),
+        ("cache_write", Some(4_000)),
+    ]);
+    let slow = ClassRates::from_pairs([
+        ("input", Some(5_000)),
+        ("output", Some(6_000)),
+        ("cache_read", Some(7_000)),
+        ("cache_write", Some(8_000)),
+    ]);
     let lanes = [("fast".to_string(), fast), ("slow".to_string(), slow)];
     let units = [("slow".to_string(), "search_units".to_string(), 5_000)];
     let raw = RawRates {
@@ -74,12 +74,7 @@ async fn the_actual_rate_holder_preserves_every_tier_unit_fee_and_present_empty_
         let rates = card
             .lane_rates(name)
             .expect("every supplied lane is present");
-        for (class, expected) in [
-            ("input", original.input),
-            ("output", original.output),
-            ("cache_read", original.cache_read),
-            ("cache_write", original.cache_write),
-        ] {
+        for (class, expected) in original.iter() {
             assert!(
                 rates.class_priced(class),
                 "{name}.{class} remains explicitly priced"
