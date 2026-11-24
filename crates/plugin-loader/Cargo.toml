@@ -83,6 +83,9 @@ jsonschema = { workspace = true, optional = true }
 
 [dev-dependencies]
 busbar-artifact-verifier = { path = "../busbar-artifact-verifier", features = ["test-support"] }
+# A test's direct move of a slot word (`SlotCell::quarantine`, dev-only `conformance`: never shipped, PLUGIN-FAULT-POLICY
+# v3 point 9). A dev edge only.
+busbar-plugin-abi = { path = "../busbar-plugin-abi", features = ["host", "conformance"] }
 base64 = { workspace = true }
 tracing-core = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "io-util"] }
