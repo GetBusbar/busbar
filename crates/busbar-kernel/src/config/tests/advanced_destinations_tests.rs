@@ -78,3 +78,28 @@ fn allow_destinations_is_refused_by_the_settings_patch() {
     .to_string();
     assert!(err.contains("unknown field"), "{err}");
 }
+
+/// R4: `block_private_addresses: false` together with the plugin subsystem on (a dropped-in plugin can
+/// be configured) prints ONE advisory line; each alone, and the default, print none.
+#[test]
+fn private_reach_opened_beside_dropped_in_plugins_warns_once() {
+    let said = |block: bool, plugins: bool| {
+        let mut deploy = base_deploy();
+        deploy.outbound.block_private_addresses = block;
+        deploy.plugins.enabled = plugins;
+        resolve_saying(&deploy, &HashMap::new()).1
+    };
+    let lines = said(false, true);
+    let hits: Vec<_> = lines
+        .iter()
+        .filter(|l| l.contains("block_private_addresses"))
+        .collect();
+    assert_eq!(hits.len(), 1, "{lines:?}");
+    for (block, plugins) in [(true, true), (false, false), (true, false)] {
+        let lines = said(block, plugins);
+        assert!(
+            !lines.iter().any(|l| l.contains("block_private_addresses")),
+            "block={block} plugins={plugins}: {lines:?}"
+        );
+    }
+}
