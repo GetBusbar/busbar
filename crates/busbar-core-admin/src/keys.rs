@@ -55,8 +55,8 @@ pub(crate) struct CreateKeyReq {
     /// is absent (a key with no group has nothing to provision).
     #[serde(default)]
     parent: Option<String>,
-    /// Pools this key may target: a list = those pools, `["*"]` = every pool, `[]` = none. Deny by
-    /// default: a mint that states no `allowed_*` member at all reaches nothing.
+    /// Member sets this key may target: a list = those sets, `["*"]` = every set, `[]` = none.
+    /// Deny by default: a mint that states no `allowed_*` member at all reaches nothing.
     #[serde(default)]
     allowed_pools: Option<Vec<String>>,
     /// Optional mint-time labels echoed onto this key's metric series; never interpreted by
@@ -98,9 +98,9 @@ pub(crate) struct AdminReq {
 }
 
 impl CreateKeyReq {
-    /// Deny by default (ARCH-DECISIONS §7): a mint that states no `allowed_*` grant at all
-    /// (`plane_stated`: whether any other kind's member was given) holds none, so the key reaches
-    /// nothing until it is granted. It is stored scoped and empty, never unscoped.
+    /// Deny by default (the architecture record §7): a mint that states no `allowed_*` grant at
+    /// all (`plane_stated`: whether any other kind's member was given) holds none, so the key
+    /// reaches nothing until it is granted. It is stored scoped and empty, never unscoped.
     fn deny_by_default(&mut self, plane_stated: bool) {
         if self.allowed_pools.is_none() && !plane_stated {
             self.allowed_pools = Some(Vec::new());
@@ -170,7 +170,7 @@ impl CreateKeyReq {
                 .is_some_and(|list| !list.is_empty());
         if mixed {
             return Err(
-                "an `admin` key carries no other grant: no group, audience, pool or plane grant, and no issued credential"
+                "an `admin` key carries no other grant: no group, audience, member-set or plane grant, and no issued credential"
                     .into(),
             );
         }
@@ -574,7 +574,8 @@ async fn key_view_of(
 
 /// The one spelling of "every item of this kind" in a grant is `["*"]` (GRANT-SCOPE rule 3): `*`
 /// is legal only as the sole member of one kind's list, and no item of any kind is named `*`.
-/// `primary` is the `allowed_pools` member, `plane` every plane grant (`allowed_<root term>`) member.
+/// `primary` is the primary member-set grant's member, `plane` every plane grant
+/// (`allowed_<root term>`) member.
 fn wildcard_refusal(
     primary: Option<&[String]>,
     plane: Option<&[busbar_contract::records::ScopeRef]>,
@@ -1369,7 +1370,7 @@ async fn create_key_owned(
         Err(msg) => return key_err(who, &AdminError::Validation(msg), Cond::KeyExpiryFields),
     };
 
-    let allowed_pools = req.allowed_pools;
+    let set_grant = req.allowed_pools;
 
     if req.group.is_none() && req.parent.is_some() {
         return key_err(
@@ -1405,7 +1406,7 @@ async fn create_key_owned(
 
     let spec = NewKeySpec {
         name: req.name,
-        allowed_pools,
+        allowed_pools: set_grant,
         plane_scopes,
         group: req.group.clone(),
         labels: req.labels,
@@ -1709,9 +1710,9 @@ pub(crate) struct UpdateKeyReq {
     #[serde(default, deserialize_with = "double_option")]
     #[cfg_attr(feature = "openapi-schema", schemars(with = "Option<String>"))]
     group: Option<Option<String>>,
-    /// Replace the key's pool grant, by the mint's rules: a list = those pools, `["*"]` alone =
-    /// every pool, `[]` = none. Each `allowed_<root term>` a loaded plane declares replaces that
-    /// kind's grant the same way; a kind not stated keeps its grant, except on a key minted with
+    /// Replace the key's member-set grant, by the mint's rules: a list = those sets, `["*"]`
+    /// alone = every set, `[]` = none. Each `allowed_<root term>` a loaded plane declares replaces
+    /// that kind's grant the same way; a kind not stated keeps its grant, except on a key minted with
     /// no grant at all, which is then held deny-by-default like a mint stating only these kinds.
     #[serde(default)]
     allowed_pools: Option<Vec<String>>,
@@ -1725,8 +1726,8 @@ pub(crate) struct UpdateKeyReq {
     expires_at: Option<Option<u64>>,
 }
 
-/// The grant kinds a PATCH body states (a non-null `allowed_pools` or plane `allowed_<term>`),
-/// each to be replaced whole, an empty list included.
+/// The grant kinds a PATCH body states (a non-null primary member-set grant or plane
+/// `allowed_<term>`), each to be replaced whole, an empty list included.
 fn stated_grant_kinds(body: &Value) -> Vec<String> {
     let Value::Object(fields) = body else {
         return Vec::new();
@@ -1899,7 +1900,7 @@ async fn update_key_owned(
         let UpdateKeyReq {
             enabled,
             group,
-            allowed_pools,
+            allowed_pools: set_grant,
             labels,
             expires_at,
         } = req;
@@ -1968,7 +1969,7 @@ async fn update_key_owned(
                         .cloned()
                         .collect();
                     list.extend(
-                        busbar_kernel::governance::grant_scopes(allowed_pools, plane_scopes)
+                        busbar_kernel::governance::grant_scopes(set_grant, plane_scopes)
                             .into_iter()
                             .flatten(),
                     );
@@ -1977,7 +1978,7 @@ async fn update_key_owned(
                 if let Some(list) = allowed_scopes.as_deref() {
                     if before.admin.is_some() && !list.is_empty() {
                         return Ok(UpdateOutcome::Refused(
-                            "an `admin` key carries no other grant: no pool or plane grant".into(),
+                            "an `admin` key carries no other grant: no member-set or plane grant".into(),
                             Cond::MalformedBody,
                         ));
                     }
