@@ -215,6 +215,20 @@ impl DatagramAudit for ChainAudit {
         });
     }
 
+    fn denied_then_heard(&self, route: u32, addr: SocketAddr) {
+        (self.sink)(AuditRowInput {
+            action: "datagram_denied_then_heard".into(),
+            resource: self.resource(),
+            outcome: "applied".into(),
+            principal: "busbar".into(),
+            kind: Some("plane".into()),
+            instance: Some(self.instance.to_string()),
+            severity: "warning".into(),
+            message: format!("route={route} heard={addr}"),
+            ..Default::default()
+        });
+    }
+
     fn fingerprint_mismatch(&self, route: u32) {
         (self.sink)(AuditRowInput {
             action: "dtls_fingerprint_mismatch".into(),
