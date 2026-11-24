@@ -371,19 +371,24 @@ fn judge_with_plugins(
                 errors.push(
                     coded::config_hook_invalid(format!(
                     "hook on_error chain does not terminate: {} -> {current} is a cycle; every \
-                     chain must bottom out on nothing|weighted|reject|first or a ranking strategy",
-                    visited.join(" -> ")
+                     chain must bottom out on nothing|weighted|reject|first or a {noun}",
+                    visited.join(" -> "),
+                    noun = crate::hooks::strategy::FROZEN_STRATEGY_NOUN,
                 ))
                     .into(),
                 );
                 break;
             }
             let Some(next) = cfg.hooks.get(current) else {
-                errors.push(coded::config_hook_invalid(format!(
-                    "hook '{hook_name}' on_error names unknown fallback '{current}'; use a \
-                     reserved terminal (nothing|weighted|reject|first), a ranking strategy, or another \
-                     gate in the `hooks:` registry"
-                )).into());
+                errors.push(
+                    coded::config_hook_invalid(format!(
+                        "hook '{hook_name}' on_error names unknown fallback '{current}'; use a \
+                     reserved terminal (nothing|weighted|reject|first), a {noun}, or another \
+                     gate in the `hooks:` registry",
+                        noun = crate::hooks::strategy::FROZEN_STRATEGY_NOUN
+                    ))
+                    .into(),
+                );
                 break;
             };
             if next.kind != crate::config::HookKind::Gate {
