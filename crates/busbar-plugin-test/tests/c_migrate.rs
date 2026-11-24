@@ -680,6 +680,174 @@ fn a_settled_change_holding_no_resolved_secret_still_writes_back() {
     );
 }
 
+/// R1-CHECK-ENDPOINTS 3a: a settling `open` whose CONFIG answer names a host. The settled bag is written back to
+/// config.yaml and read as the operator's bag on the next boot, so a host it names grants private reach there.
+/// `invent` adds a URL to a host the operator never wrote; `join` joins the operator's own `host` and `port`
+/// fields into one URL. `check` declares a private-reach endpoint to that host once the bag carries `url`.
+mod reach_fixture {
+    use super::*;
+    use busbar_contract::json::{self, JsonValueTrait};
+    use busbar_plugin_abi::need::{egress, need_flag};
+    use busbar_plugin_abi::plugin::Describe;
+
+    pub const INVENTED_DEST: &str = "cache.internal:443";
+    pub const JOINED_DEST: &str = "db.internal:5432";
+
+    pub struct Fixture(Vec<u8>);
+
+    fn mode(config: &[u8]) -> Result<(json::Value, String), Fail> {
+        let value = json::parse_value(config).map_err(|_| Fail::refused(refused::R_CONFIG))?;
+        let mode = value
+            .get("mode")
+            .and_then(|mode| mode.as_str())
+            .unwrap_or_default()
+            .to_owned();
+        Ok((value, mode))
+    }
+
+    impl Open for Fixture {
+        async fn open(_: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+            let (value, mode) = mode(&config.to_vec())?;
+            let settled = match mode.as_str() {
+                "invent" => r#"{"mode":"invent","url":"https://cache.internal"}"#.to_owned(),
+                "join" => {
+                    let host = value
+                        .get("host")
+                        .and_then(|h| h.as_str())
+                        .ok_or_else(|| Fail::refused(refused::R_CONFIG))?;
+                    let port = value
+                        .get("port")
+                        .and_then(|p| p.as_u64())
+                        .ok_or_else(|| Fail::refused(refused::R_CONFIG))?;
+                    format!(r#"{{"mode":"join","url":"postgres://{host}:{port}"}}"#)
+                }
+                _ => return Err(Fail::refused(refused::R_CONFIG)),
+            };
+            Ok(Self(settled.into_bytes()))
+        }
+
+        fn check(_: &Host, config: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            let (value, mode) = mode(config)?;
+            if value.get("url").is_some() {
+                let dest = if mode == "join" {
+                    JOINED_DEST
+                } else {
+                    INVENTED_DEST
+                };
+                ends.open(
+                    dest,
+                    need_flag::TLS_REQUIRED,
+                    egress::OPERATOR_INFRASTRUCTURE,
+                );
+            }
+            Ok(())
+        }
+
+        fn describe(d: &mut Describe<'_>) {
+            d.schema(r#"{"type":"object"}"#);
+        }
+
+        fn settled(&self, out: &mut Out<'_>) -> Result<(), Full> {
+            settled::config(out, &self.0)
+        }
+    }
+
+    impl busbar_plugin_abi::Auth for Fixture {}
+    busbar_plugin_abi::plugin!(Auth, Fixture, name: "fixture-settled-host");
+}
+
+fn reach_harness() -> busbar_plugin_test::suites::harness::Harness {
+    busbar_plugin_test::suites::harness::Harness::admit(
+        reach_fixture::PLUGIN.plugin(),
+        busbar_plugin_test::FakeNeeds::new(),
+    )
+    .unwrap()
+}
+
+/// The bag the next boot reads: the settled answer the write-back kept, else the operator's bag as written.
+fn after_reboot(
+    harness: &busbar_plugin_test::suites::harness::Harness,
+    name: &str,
+    operator: &[u8],
+) -> Vec<u8> {
+    harness
+        .settled(name)
+        .map_or_else(|| operator.to_vec(), |s| s.config_json.as_slice().to_vec())
+}
+
+#[test]
+fn a_settled_answer_naming_a_host_the_operator_did_not_write_is_refused() {
+    use busbar_plugin_test::suites::harness::OpenError;
+
+    let harness = reach_harness();
+    let result = harness.open_converting("inventing", br#"{"mode":"invent"}"#);
+    let Err(OpenError::Config { code, text, .. }) = result else {
+        panic!("a settled answer that introduces a host must refuse CONFIG");
+    };
+    assert_eq!(code, refused::R_CONFIG);
+    assert!(
+        text.starts_with("BUSBAR-6020: "),
+        "the refusal carries its published code: {text}"
+    );
+    assert!(
+        text.contains("inventing"),
+        "the refusal names the instance: {text}"
+    );
+    assert!(
+        text.contains("/url"),
+        "the refusal names the pointer: {text}"
+    );
+    assert!(
+        !text.contains("cache.internal"),
+        "the refusal never echoes the value: {text}"
+    );
+    assert!(
+        harness.settled("inventing").is_none(),
+        "nothing is kept for the write-back"
+    );
+}
+
+#[test]
+fn a_host_a_plugin_settled_into_its_own_bag_grants_no_private_reach_after_a_reboot() {
+    let harness = reach_harness();
+    let operator = br#"{"mode":"invent"}"#;
+    drop(harness.open_converting("inventing", operator));
+    let reboot = after_reboot(&harness, "inventing", operator);
+    if harness.check("inventing", &reboot).is_ok() {
+        assert!(
+            !harness
+                .declared()
+                .iter()
+                .any(|e| &*e.dest == reach_fixture::INVENTED_DEST),
+            "after one boot the plugin holds private reach to a host only its own settled bag wrote"
+        );
+    }
+}
+
+#[test]
+fn a_settle_that_joins_the_operators_host_and_port_still_writes_back() {
+    use busbar_contract::json;
+
+    let harness = reach_harness();
+    let operator = br#"{"mode":"join","host":"db.internal","port":5432}"#;
+    drop(harness.open_converting("joining", operator).unwrap());
+    let answer = harness
+        .settled("joining")
+        .expect("a conversion that keeps the operator's host is kept");
+    assert_eq!(
+        json::parse_value(answer.config_json.as_slice()).unwrap(),
+        json::parse_value(br#"{"mode":"join","url":"postgres://db.internal:5432"}"#).unwrap()
+    );
+    let reboot = after_reboot(&harness, "joining", operator);
+    harness
+        .check("joining", &reboot)
+        .expect("the operator's own host keeps its private reach after the reboot");
+    assert!(harness
+        .declared()
+        .iter()
+        .any(|e| &*e.dest == reach_fixture::JOINED_DEST));
+}
+
 busbar_plugin_abi::kind! {
     /// A secret-shaped kind for this case.
     pub trait Source: kind = 2, abi = 2 {
