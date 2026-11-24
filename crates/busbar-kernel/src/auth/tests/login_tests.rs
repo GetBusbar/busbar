@@ -863,3 +863,104 @@ fn a_plugin_that_never_answers_releases_its_permit_at_the_deadline_and_the_next_
             }
         });
 }
+
+// ---- FINISH-g4 round 3 (10, 12): the begin and step refusals carry their published codes ----
+
+/// The warns `f` logs on this thread, captured by the login fault tests' layer.
+fn warns_of<T>(f: impl FnOnce() -> T) -> (T, Vec<super::login_fault_tests::Fields>) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let events = super::login_fault_tests::Events::default();
+    let subscriber = tracing_subscriber::registry().with(events.clone());
+    let out = tracing::subscriber::with_default(subscriber, f);
+    (out, events.warns())
+}
+
+/// BUSBAR-4064: a BEGIN whose plugin answered an authorization URL off the provider's declared
+/// origins warns under its own code, naming the method and only the refused origin.
+#[test]
+fn an_off_origin_authorize_url_warns_busbar_4064_with_the_origin_only() {
+    let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+    port.answer(Script::RedirectTo(
+        "https://evil.example/authorize?state=secret",
+    ));
+    let app = bound_app(port);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let (refused, warns) = warns_of(|| {
+        runtime.block_on(begin_redirect_judged(
+            &app,
+            METHOD,
+            REDIRECT_URI,
+            "state-key-1",
+            "nonce-1",
+        ))
+    });
+    assert_eq!(
+        refused.err(),
+        Some(LoginJudged::Plugin(LoginOutcome::SecurityCheckFailed))
+    );
+    assert_eq!(warns.len(), 1, "one warn for the refusal: {warns:?}");
+    let warn = &warns[0];
+    assert_eq!(warn.get("diag").map(String::as_str), Some("BUSBAR-4064"));
+    assert_eq!(warn.get("method").map(String::as_str), Some(METHOD));
+    assert_eq!(
+        warn.get("origin").map(String::as_str),
+        Some("https://evil.example")
+    );
+    assert!(
+        !format!("{warn:?}").contains("secret"),
+        "never the URL's query: {warn:?}"
+    );
+}
+
+/// BUSBAR-4069: a login step dropped at core's step deadline warns under its own code (not
+/// BUSBAR-4002, which is a permit that could not be had), naming the method and the step.
+#[test]
+fn a_step_past_the_deadline_warns_busbar_4069_not_4002() {
+    let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+    port.answer(Script::Hang);
+    let app = bound_app(port);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime");
+    let (refused, warns) = warns_of(|| {
+        runtime.block_on(begin_redirect_judged(
+            &app,
+            METHOD,
+            REDIRECT_URI,
+            "state-key-1",
+            "nonce-1",
+        ))
+    });
+    assert_eq!(
+        refused.err(),
+        Some(LoginJudged::Plugin(LoginOutcome::Outage {
+            retry_after_secs: None
+        })),
+        "the wedged step is dropped at the deadline"
+    );
+    let deadline: Vec<_> = warns
+        .iter()
+        .filter(|w| w.get("diag").map(String::as_str) == Some("BUSBAR-4069"))
+        .collect();
+    assert_eq!(
+        deadline.len(),
+        1,
+        "one 4069 for the dropped step: {warns:?}"
+    );
+    assert_eq!(deadline[0].get("method").map(String::as_str), Some(METHOD));
+    assert_eq!(
+        deadline[0].get("op").map(String::as_str),
+        Some("begin_login")
+    );
+    assert!(
+        !warns
+            .iter()
+            .any(|w| w.get("diag").map(String::as_str) == Some("BUSBAR-4002")),
+        "a deadline is not a saturated offload: {warns:?}"
+    );
+}
