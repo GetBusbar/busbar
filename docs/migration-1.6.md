@@ -883,6 +883,19 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
   declares no login while it has `browser_login`. For inbound identity and self-serve exchange,
   use a plugin that verifies IdP bearer tokens and include its provider name in `auth.chain`.
   [Token exchange](token-exchange.md)
+- **LDAP subjects change form, and LDAP users get a new key.** The LDAP plugin's subject is now
+  `ldap-v2:<b64url(host/base_dn)>:<attr>:<id>`, where `<attr>` is the directory attribute that
+  holds the stable id and `<id>` its value. `subject_attribute` defaults to `auto`: the first
+  present of `entryUUID`, `objectGUID` and `nsUniqueId`, read in the same directory operation that
+  already resolves the user, so a 1.5.5 Active Directory configuration signs in with no new
+  setting. An attribute you set explicitly is never skipped. There is no legacy alias for
+  `ldap:<dn>`: a 1.6 sign-in does not match a 1.5.5 subject. 1.5.5 self-serve keys stay valid
+  until revoked. Each user is issued a new key at their first 1.6 sign-in. To keep one principal
+  across the change, use the cold [principal transition](operations/principal-transition.md) with
+  a DN to `entryUUID` or `objectGUID` export taken before the upgrade. Install the LDAP plugin
+  built from `busbar-auth-ldap` commit `568d3287fd` (the commit this release's
+  `scripts/ci-product-pins.json` pins) alongside 1.6.0; an older LDAP plugin build does not
+  produce this subject form.
 - **Operator plugins are first-party only.** `plugins.trust.operator` is reserved; a
   configuration that sets it is refused with a named error.
 - **A node with a measured clock skew above 5 seconds refuses virtual-key and stateless-ticket
