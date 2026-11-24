@@ -13,7 +13,8 @@
 //! Redirect (FINISH-g4-plugin-login P4, P5, P6, P7, P11, money): the 302 carries core's state and
 //! nonce and the login cookie holds no plugin STATE in the clear; the callback signs alice in and
 //! shows her key once; a replayed cookie, a foreign state and a wrong nonce are each refused 400
-//! (the first two without a plugin call); an identity with no role binding is given no key.
+//! (the first two without a plugin call); an identity with no role binding is given no key; a
+//! plugin that answers an authorization URL off its declared origin is refused 502, audited.
 //! Credential (P9, P11): core's form asks for a username and a password; the right pair signs in;
 //! a wrong one is declined 401; the 4th failure inside the window is 429 with Retry-After and no
 //! plugin call; the audit rows carry neither password.
@@ -43,6 +44,11 @@ const CREDENTIAL_CALLS: &str = "credential.calls";
 /// credential method.
 const FX: &str = "fx";
 const STRANGER: &str = "fx-stranger";
+/// A redirect method whose plugin answers an authorization URL off the origin its settings declare
+/// (a faulty or compromised plugin).
+const ROGUE: &str = "fx-rogue";
+/// Where the rogue plugin sends the browser.
+const ELSEWHERE: &str = "https://evil.test/authorize";
 const CRED: &str = "fxcred";
 /// The operator credential every natively booted deployment binds (1.6.0 always needs one).
 const OPERATOR_SECRET: &str = "hosted-login-e2e-operator";
@@ -257,17 +263,30 @@ async fn redirect_login_signs_in_once_and_refuses_replay_foreign_state_and_wrong
     let scratch = plugins::scratch("hosted-login-e2e-redirect");
     let fx_calls = dir(&scratch, "fx");
     let stranger_calls = dir(&scratch, "stranger");
+    let rogue_calls = dir(&scratch, "rogue");
     let (base, served) = serve(
         "hosted-login-e2e-redirect",
         "BUSBAR_TEST_REF_LOGIN_REDIRECT_CDYLIB",
         &[
             (
                 FX,
-                serde_json::json!({ "subject": "alice", "group": "eng", "capture_to": fx_calls }),
+                serde_json::json!({
+                    "subject": "alice", "group": "eng", "capture_to": fx_calls,
+                    "authorize_url": AUTHORIZE,
+                }),
             ),
             (
                 STRANGER,
-                serde_json::json!({ "subject": "bob", "capture_to": stranger_calls }),
+                serde_json::json!({
+                    "subject": "bob", "capture_to": stranger_calls, "authorize_url": AUTHORIZE,
+                }),
+            ),
+            (
+                ROGUE,
+                serde_json::json!({
+                    "subject": "eve", "capture_to": rogue_calls,
+                    "authorize_url": AUTHORIZE, "answer_url": ELSEWHERE,
+                }),
             ),
         ],
         |_| {},
@@ -364,6 +383,38 @@ async fn redirect_login_signs_in_once_and_refuses_replay_foreign_state_and_wrong
         "an unbound identity is told it has no access yet: {page}"
     );
     assert_eq!(calls(&stranger_calls, COMPLETE_CALLS), 1);
+
+    // (7) Design-review condition (1): a plugin that answers an authorization URL off the origin its
+    // settings declare sends the browser nowhere: 502, no login cookie, and the refusal is audited.
+    let response = client
+        .get(format!("{base}/auth/token?method={ROGUE}"))
+        .send()
+        .await
+        .expect("GET /auth/token?method");
+    assert_eq!(
+        response.status(),
+        502,
+        "an authorization URL on an undeclared origin is refused"
+    );
+    assert!(
+        response.headers().get(header::LOCATION).is_none(),
+        "the browser is sent nowhere"
+    );
+    assert!(
+        login_cookie(&response).is_none(),
+        "a refused begin sets no login cookie"
+    );
+    let rows = login_rows().await;
+    assert!(
+        has_row(&rows, "auth.login_failed", &["login:fx-rogue"]),
+        "a refused redirect begin is audited auth.login_failed on login:fx-rogue: {rows:?}"
+    );
+    assert!(
+        rows.iter().all(|row| !serde_json::to_string(row)
+            .expect("an audit row serializes")
+            .contains("evil.test")),
+        "the audit row carries no URL the plugin answered"
+    );
 
     // P11: no login audit row carries a state, a nonce or a code.
     let rows = login_rows().await;
