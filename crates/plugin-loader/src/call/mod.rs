@@ -140,24 +140,28 @@ impl Judge for Envelope {
     }
 }
 
-/// PLUGIN-FAULT-POLICY v3: the gate's cold side. A call that found its instance not LIVE enters only if it wins
-/// the instance's recovery probe (one CAS on the state word, no lock); every other call is refused
-/// `Quarantined`. The won probe reports what its call came to when it is settled, or, if the call is dropped
+/// PLUGIN-FAULT-POLICY v3: the gate's cold side. A call that found its instance not LIVE enters if the instance
+/// serves with a fault streak (FAULTED: an answer then clears the streak, designer 2A B1), or if it wins the
+/// instance's recovery probe (one CAS on the state word, no lock); every other call is refused `Quarantined`. The won probe reports what its call came to when it is settled, or, if the call is dropped
 /// first (a cancelled future), that it ended with no verdict, so the probe is never left out.
 struct Probe {
     slot: u32,
     epoch: u32,
     settled: bool,
+    /// The call entered a FAULTED instance, not a recovery probe: only its answer is reported.
+    streak: bool,
 }
 
 impl Probe {
     #[cold]
     fn claim(inst: &Instance) -> Result<Probe, CallError> {
-        if inst.claim_probe() {
+        let streak = inst.faulted();
+        if streak || inst.claim_probe() {
             Ok(Probe {
                 slot: inst.slot,
                 epoch: inst.epoch(),
                 settled: false,
+                streak,
             })
         } else {
             Err(CallError::Quarantined)
@@ -168,12 +172,19 @@ impl Probe {
     /// already charged (it reopened the cell), anything else is no verdict.
     #[cold]
     fn settle<T>(mut self, result: Result<T, CallError>) -> Result<T, CallError> {
+        self.settled = true;
+        if self.streak {
+            // A FAULT was already charged on the fault path; any other error leaves the streak as it is.
+            if result.is_ok() {
+                crate::instance::returned(self.slot, self.epoch);
+            }
+            return result;
+        }
         let probed = match &result {
             Ok(_) => crate::instance::Probed::Served,
             Err(CallError::Fault(_)) => crate::instance::Probed::Faulted,
             Err(_) => crate::instance::Probed::NoVerdict,
         };
-        self.settled = true;
         crate::instance::settle_probe(self.slot, self.epoch, probed);
         result
     }
@@ -181,7 +192,7 @@ impl Probe {
 
 impl Drop for Probe {
     fn drop(&mut self) {
-        if !self.settled {
+        if !self.settled && !self.streak {
             crate::instance::settle_probe(
                 self.slot,
                 self.epoch,
