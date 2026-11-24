@@ -837,7 +837,7 @@ pub fn run_renamed(
                     written.add_native(&native)?;
                     consume(&mut c, &mut next, key, value.clone());
                     report.legacy_rows += 1;
-                    c.records.push(native);
+                    c.records.push(*native);
                 }
                 Read::Usage(part) => {
                     // Every row of the read key, wherever it sorts (this page, a later one, another

@@ -427,7 +427,8 @@ fn a_v9_line_with_billing_seals_the_delegate_tail_after_the_minted_via_tail() {
         "{json}"
     );
 
-    let tampered: [(&str, fn(&mut DelegateFacts)); 6] = [
+    type Tamper = (&'static str, fn(&mut DelegateFacts));
+    let tampered: [Tamper; 6] = [
         ("id", |d| d.id.push('x')),
         ("chain", |d| d.chain.swap(0, 1)),
         ("exp", |d| d.exp -= 1),

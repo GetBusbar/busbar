@@ -792,8 +792,7 @@ fn a_provider_bindings_literal_credential_is_refused() {
         )],
         false,
     )
-    .err()
-    .expect("a literal credential is refused");
+    .expect_err("a literal credential is refused");
     let text = refused.to_string();
     assert!(text.contains("is not a secret reference"), "{text}");
     assert!(!text.contains("BEGIN"), "{text}");

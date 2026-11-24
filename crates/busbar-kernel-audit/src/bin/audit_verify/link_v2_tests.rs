@@ -22,6 +22,8 @@ fn signer() -> AuditSigningKey {
     AuditSigningKey::from_seed(&[42; 32])
 }
 
+type ValueEdit = (&'static str, fn(&mut Value));
+
 fn keys() -> Value {
     let mut keys = AuditKeySet::new();
     keys.insert(AuditVerifyingKey::from_hex(&signer().public_key_hex()).unwrap());
@@ -295,7 +297,7 @@ fn a_link_v2_window_is_complete_through_a_trusted_stamp_head() {
 fn a_link_v2_line_is_bound_by_its_billing_tables() {
     let lines = published();
     let body = range(&lines, vec![page(&lines, 1, 3)]);
-    let rewrites: &[(&str, fn(&mut Value))] = &[
+    let rewrites: &[ValueEdit] = &[
         ("revision", |b| {
             b["records"][0]["billing_revision"] = json::json!("10")
         }),
@@ -373,7 +375,7 @@ fn link_v2_grammar_refuses_lines_the_node_could_never_seal() {
     assert_eq!(link_v2::check(line, &layout), Ok(()));
     assert_eq!(link_v2::check(&lines[1], &layout), Ok(()));
     assert_eq!(link_v2::check(&lines[2], &layout), Ok(()));
-    let edits: &[(&str, fn(&mut Value))] = &[
+    let edits: &[ValueEdit] = &[
         ("recipe", |l| l["link_recipe"] = json::json!(LINK_RECIPE)),
         ("lines", |l| l["lines_count"] = json::json!("1")),
         ("user flag", |l| l["user_present"] = json::json!("2")),

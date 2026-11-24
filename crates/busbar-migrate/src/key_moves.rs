@@ -334,7 +334,7 @@ pub fn rename_columns(scope: &str, names: &mut [String], rows: &[KeyMove]) -> Re
         let Some(at) = names.iter().position(|name| *name == row.old) else {
             continue;
         };
-        if names.iter().any(|name| *name == row.new) {
+        if names.contains(&row.new) {
             return Err(format!(
                 "names both column `{}` and column `{}`, the 1.5.5 and the 1.6.0 spelling of one \
                  column (a half-renamed table)",
