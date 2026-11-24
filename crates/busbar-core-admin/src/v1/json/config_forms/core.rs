@@ -65,7 +65,9 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         "x-busbar-runtime-validation":["route ids fit u32; audiences are absolute http(s) resource indicators without fragments"]
     }));
     // The compact limit scope key is the kind of core's own member set table, never a literal here.
-    let scope = busbar_kernel::endpoints::core_table_kind();
+    // Where no plane declares one (`core_table_kind()` is empty) the forms carry no scope key at all:
+    // a key built from a declared kind is omitted, never a member named "".
+    let scope = Some(busbar_kernel::endpoints::core_table_kind()).filter(|kind| !kind.is_empty());
     let mut branches = Vec::new();
     let budget = LimitMetric::Budget.as_str();
     let concurrent = LimitMetric::Concurrent.as_str();
@@ -74,7 +76,9 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         let mut properties = json!({metric:unsigned()});
         if metric != concurrent {
             properties["per"] = json!({"enum":["minute","hour","day","month","total"]});
-            properties[scope] = json!({"type":"string"});
+            if let Some(scope) = scope {
+                properties[scope] = json!({"type":"string"});
+            }
         }
         if metric == budget {
             properties["of"] = json!({"enum":unit_names()});
@@ -89,8 +93,9 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
             json!([metric, "per"])
         };
         if metric == budget {
+            let downgrade_requires: Vec<&str> = scope.into_iter().chain(["downgrade_to"]).collect();
             branch["allOf"] = json!([
-                {"if":{"required":["on_exhaust"],"properties":{"on_exhaust":{"const":"downgrade"}}},"then":{"required":[scope,"downgrade_to"]}},
+                {"if":{"required":["on_exhaust"],"properties":{"on_exhaust":{"const":"downgrade"}}},"then":{"required":downgrade_requires}},
                 {"if":{"required":["downgrade_to"]},"then":{"required":["on_exhaust"],"properties":{"on_exhaust":{"const":"downgrade"}}}}
             ]);
         }
@@ -121,7 +126,13 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         ]);
         branches.push(branch);
     }
-    defs.insert("Limit".into(), json!({"oneOf":branches,"description":"Exactly one unsigned u64 metric key. Budget is in cents, or in whole units of `of` when it names a unit; other units follow the named metric.","x-busbar-runtime-validation":[format!("{scope} references must exist"),format!("downgrade_to must differ from {scope}"),"enforcement bucket identities must be unambiguous"]}));
+    let mut limit_checks = Vec::new();
+    if let Some(scope) = scope {
+        limit_checks.push(format!("{scope} references must exist"));
+        limit_checks.push(format!("downgrade_to must differ from {scope}"));
+    }
+    limit_checks.push("enforcement bucket identities must be unambiguous".to_owned());
+    defs.insert("Limit".into(), json!({"oneOf":branches,"description":"Exactly one unsigned u64 metric key. Budget is in cents, or in whole units of `of` when it names a unit; other units follow the named metric.","x-busbar-runtime-validation":limit_checks}));
     let limits = json!({"type":"array","items":reference("Limit"),"default":[]});
     defs.insert("ChildDefault".into(), object(json!({"limits":limits})));
     let mut group = object(json!({
@@ -130,7 +141,10 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
     }));
     group["x-busbar-runtime-validation"] = json!([
         "parent existence and acyclic tree",
-        format!("{scope} and downgrade references"),
+        scope.map_or_else(
+            || "downgrade references".to_owned(),
+            |scope| format!("{scope} and downgrade references")
+        ),
         "canonical configuration validation and current policy"
     ]);
     group["description"] = json!(
