@@ -39,13 +39,13 @@ All notable changes to Busbar are documented here. The format is based on
   when its provider has a `browser_login` block. GitHub and OIDC sign in by redirect: Busbar
   creates the state and nonce and checks the state before the plugin is called; the plugin checks the
   nonce against the identity provider's answer. Busbar accepts each sign-in once, sends the browser
-  only to an origin the provider's settings name (an `https` URL such as its `issuer`,
-  `authorization_endpoint` or `authorize_base`), limits redirect sign-in begins per source, and
+  only to the origin of the authorization endpoint the provider's settings name (`authorize_base`,
+  `authorization_endpoint`, `authorize_url` or `issuer`; no other setting qualifies), limits redirect sign-in begins per source, and
   returns the browser to `<public_url>/auth/token`. LDAP signs in through Busbar's username and
   password form under the login attempt limits. Hosted sign-in needs top-level `public_url` set to
   an absolute `https` URL (`http` only for a loopback host) and `auth.signing_key`; boot and reload
   are refused without either. A provider whose plugin declares no login, or a redirect provider
-  whose settings name no `https` origin, is refused at boot and reload while it has `browser_login`.
+  whose settings name no authorization endpoint (GitHub: set `authorize_base`), is refused at boot and reload while it has `browser_login`.
   [Login-capable auth plugins](docs/plugins.md#login-capable-auth-plugins)
 
 - Connections for all five planes are in [the connection catalog](docs/providers.md), scoped delegates in [delegated credentials](docs/delegated-credentials.md), nested route isolation in [architecture](docs/architecture.md), response screening in [output gates](docs/hooks.md#output-gates) and deploy-time session closure in [readiness and shutdown](docs/operations.md#readiness-propagation-before-shutdown).

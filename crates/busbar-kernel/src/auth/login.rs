@@ -51,10 +51,11 @@ pub(crate) struct LoginMethod {
     /// drops it.
     pub(crate) form: Arc<RwLock<Option<LoginForm>>>,
     /// The only origins (`scheme://host[:port]`, as [`url::Origin::ascii_serialization`] spells
-    /// them) a redirect login of this method may send the browser to: those of the absolute
-    /// `https` URLs (`http` on a loopback host) the provider's own settings name (its issuer, its
-    /// authorization endpoint or base). A redirect login that declares none is refused at bind; an
-    /// authorization URL the plugin answers on any other origin is refused at BEGIN.
+    /// them) a redirect login of this method may send the browser to: the origins of the
+    /// authorization endpoint the provider's own settings name (`authorize_base`,
+    /// `authorization_endpoint`, `authorize_url` or `issuer`; `https`, `http` only on a loopback
+    /// host). No other setting qualifies. A redirect login whose settings name no authorization
+    /// endpoint is refused at bind; an authorization URL on any other origin is refused at BEGIN.
     pub(crate) authorize_origins: Arc<[Box<str>]>,
 }
 
@@ -376,8 +377,9 @@ pub(crate) async fn begin_redirect_judged(
                     method = %method,
                     origin = %origin,
                     "hosted sign-in refused: the login plugin answered an authorization URL on an \
-                     origin the provider's settings do not declare (identity-providers.<name>.settings \
-                     names the identity provider's https URLs); the browser is sent nowhere"
+                     origin that is not the authorization endpoint the provider's settings name \
+                     (identity-providers.<name>.settings: authorize_base, authorization_endpoint, \
+                     authorize_url or issuer); the browser is sent nowhere"
                 );
                 return Err(LoginJudged::Plugin(LoginOutcome::SecurityCheckFailed));
             }
