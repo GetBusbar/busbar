@@ -193,11 +193,11 @@ impl SlotTable {
         let mut tripped = false;
         loop {
             match cell.state(epoch) {
-                Some(st @ (SlotCell::LIVE | SlotCell::PROBE)) => {
+                Some(st @ (SlotCell::LIVE | SlotCell::FAULTED | SlotCell::PROBE)) => {
                     if !cell.shift(epoch, st, SlotCell::OPEN) {
                         continue;
                     }
-                    tripped = st == SlotCell::LIVE;
+                    tripped = st != SlotCell::PROBE;
                     breaker.force_open(now);
                     moved = true;
                 }
@@ -385,7 +385,7 @@ impl SlotTable {
         );
         let st = cell.state(cell.epoch())?;
         let state = match st {
-            SlotCell::LIVE => "closed",
+            SlotCell::LIVE | SlotCell::FAULTED => "closed",
             SlotCell::PROBE => "probing",
             SlotCell::STOPPED => "stopped",
             SlotCell::CLOSING => "closing",
@@ -443,7 +443,7 @@ impl SlotTable {
         }
         if !matches!(
             cell.state(epoch),
-            Some(SlotCell::LIVE | SlotCell::OPEN | SlotCell::PROBE)
+            Some(SlotCell::LIVE | SlotCell::FAULTED | SlotCell::OPEN | SlotCell::PROBE)
         ) {
             return;
         }
@@ -452,7 +452,8 @@ impl SlotTable {
             .record_failure(now, &breaker.cfg, None, WAIT_CAP)
         {
             FailureEffect::Tripped | FailureEffect::Reopened => {
-                let tripped = cell.shift(epoch, SlotCell::LIVE, SlotCell::OPEN);
+                let tripped = cell.shift(epoch, SlotCell::LIVE, SlotCell::OPEN)
+                    || cell.shift(epoch, SlotCell::FAULTED, SlotCell::OPEN);
                 if !tripped {
                     cell.shift(epoch, SlotCell::PROBE, SlotCell::OPEN);
                 }
@@ -469,7 +470,11 @@ impl SlotTable {
                     now,
                 );
             }
-            FailureEffect::Benched | FailureEffect::Nothing => {}
+            // Below the trip count: the instance serves with a streak, so the next call that returns clears it
+            // (B1: the count is consecutive). A clean instance never pays for this.
+            FailureEffect::Benched | FailureEffect::Nothing => {
+                cell.shift(epoch, SlotCell::LIVE, SlotCell::FAULTED);
+            }
         }
     }
 
@@ -690,5 +695,25 @@ impl SlotTable {
             .find(|code| code.word() == kind)
             .ok_or(UnknownKind)?;
         Ok(self.reopen(kind, name))
+    }
+}
+
+impl SlotTable {
+    /// PLUGIN-FAULT-POLICY v3, designer 2A B1: a call of the FAULTED instance in `slot` (lease `epoch`) returned an
+    /// answer. The success is recorded on the breaker (its consecutive streak back to 0) and the word returns to
+    /// LIVE, so the healthy gate is one load again. Only a call that took the gate's cold side reaches this; an
+    /// open, probing or stopped instance is left as it is (a return never closes a breaker). Cold: takes the
+    /// table's mutex.
+    pub(crate) fn returned(&self, slot: u32, epoch: u32) {
+        let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(e) = self.entry(slot) else { return };
+        let (Some(cell), Some(breaker)) = (e.cell.load_full(), e.breaker.load_full()) else {
+            return;
+        };
+        if cell.state(epoch) != Some(SlotCell::FAULTED) {
+            return;
+        }
+        breaker.cell.record_success(unix_now());
+        cell.shift(epoch, SlotCell::FAULTED, SlotCell::LIVE);
     }
 }

@@ -2609,7 +2609,7 @@ impl SlotTable {
         };
         if !matches!(
             cell.state(epoch),
-            Some(SlotCell::LIVE | SlotCell::OPEN | SlotCell::PROBE)
+            Some(SlotCell::LIVE | SlotCell::FAULTED | SlotCell::OPEN | SlotCell::PROBE)
         ) {
             return;
         }
@@ -2711,8 +2711,9 @@ impl SlotLease {
         &self.cell
     }
 
+    /// Whether the slot serves: LIVE, or FAULTED (a fault streak below the trip count; PLUGIN-FAULT-POLICY v3).
     pub fn is_live(&self) -> bool {
-        self.armed && self.cell.is_live(self.epoch)
+        self.armed && self.cell.serving(self.epoch)
     }
 
     /// The image owns this lease until an instance is built over it ([`SlotLease::adopt`]): a hang of one of its
@@ -3100,6 +3101,14 @@ pub fn set_health_sink(sink: HealthSink) {
 pub(crate) fn settle_probe(slot: u32, epoch: u32, probed: Probed) {
     if let Some(table) = ACTIVE.get() {
         table.settle_probe(slot, epoch, probed);
+    }
+}
+
+/// The call gate's report that a call of a FAULTED instance returned an answer ([`SlotTable::returned`]): its streak
+/// clears. Cold: only a call that took the gate's cold side reaches it.
+pub(crate) fn returned(slot: u32, epoch: u32) {
+    if let Some(table) = ACTIVE.get() {
+        table.returned(slot, epoch);
     }
 }
 

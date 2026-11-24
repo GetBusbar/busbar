@@ -103,6 +103,10 @@ impl SlotCell {
     /// st: integrity evidence (an answer outside its buffer, a forged token): refused until reopened. Never
     /// left by itself.
     pub const STOPPED: u64 = 4;
+    /// st: serving, with a fault streak below the trip count (PLUGIN-FAULT-POLICY v3: the count is consecutive). A
+    /// call enters through the gate's cold side, and the first that returns an answer clears the streak (back to
+    /// LIVE), so a clean instance never records a success: its call stays the one load.
+    pub const FAULTED: u64 = 5;
 
     /// A cell in `epoch`, LIVE, with `ceilings` as its row (what `alloc` writes).
     pub fn new(epoch: u32, ceilings: &[u32; 64]) -> SlotCell {
@@ -116,6 +120,10 @@ impl SlotCell {
     /// `(epoch, LIVE)` is the state word (one Acquire load).
     pub fn is_live(&self, epoch: u32) -> bool {
         self.state.load(Ordering::Acquire) == ((u64::from(epoch) << 32) | Self::LIVE)
+    }
+    /// LIVE or FAULTED in `epoch`: the instance serves (one Acquire load). The registry's view, never the call gate.
+    pub fn serving(&self, epoch: u32) -> bool {
+        matches!(self.state(epoch), Some(Self::LIVE | Self::FAULTED))
     }
     /// The state `st` when the word is in `epoch`; None once the slot was re-allocated (one Acquire load).
     pub fn state(&self, epoch: u32) -> Option<u64> {
@@ -139,12 +147,12 @@ impl SlotCell {
     pub fn claim_probe(&self, epoch: u32) -> bool {
         self.shift(epoch, Self::PROBE, Self::OPEN)
     }
-    /// Latch `(epoch, STOPPED)` from LIVE, OPEN or PROBE; true when this call made the change. A closing or
+    /// Latch `(epoch, STOPPED)` from LIVE, FAULTED, OPEN or PROBE; true when this call made the change. A closing or
     /// re-allocated slot is left alone.
     pub fn stop(&self, epoch: u32) -> bool {
         loop {
             match self.state(epoch) {
-                Some(st @ (Self::LIVE | Self::OPEN | Self::PROBE)) => {
+                Some(st @ (Self::LIVE | Self::FAULTED | Self::OPEN | Self::PROBE)) => {
                     if self.shift(epoch, st, Self::STOPPED) {
                         return true;
                     }
@@ -267,12 +275,19 @@ impl Instance {
     pub fn claim_probe(&self) -> bool {
         self.cell.claim_probe(self.epoch)
     }
-    /// An adapter's early check before it prepares a call: LIVE, or PROBE (the call gate decides which one
-    /// call enters). One load; a healthy instance answers on its first comparison, as [`Instance::is_live`].
+    /// An adapter's early check before it prepares a call: LIVE, FAULTED (serving with a streak), or PROBE (the
+    /// call gate decides which one call enters). One load; a healthy instance answers on its first comparison, as [`Instance::is_live`].
     pub fn may_enter(&self) -> bool {
         let word = self.cell.state.load(Ordering::Acquire);
         let at = u64::from(self.epoch) << 32;
-        word == (at | SlotCell::LIVE) || word == (at | SlotCell::PROBE)
+        word == (at | SlotCell::LIVE)
+            || word == (at | SlotCell::FAULTED)
+            || word == (at | SlotCell::PROBE)
+    }
+    /// The gate's cold side, taken only when [`Instance::is_live`] said no: whether the instance serves with a fault
+    /// streak (FAULTED), so the call enters and, if it returns an answer, clears the streak. One load.
+    pub fn faulted(&self) -> bool {
+        self.cell.state(self.epoch) == Some(SlotCell::FAULTED)
     }
     /// The epoch of this instance's lease of its slot.
     pub fn epoch(&self) -> u32 {
