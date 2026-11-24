@@ -736,3 +736,98 @@ async fn a_replaced_first_unit_cap_starts_from_its_own_count() {
         "the fleet ledger never grants gadgets past their cap"
     );
 }
+
+/// The log lines emitted on this thread while `future` runs, as the fmt layer prints them.
+async fn captured_log<T>(future: impl std::future::Future<Output = T>) -> (T, String) {
+    #[derive(Clone, Default)]
+    struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buf = Buf::default();
+    let writer = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    let out = future.await;
+    drop(guard);
+    let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    (out, text)
+}
+
+/// B5 part A, binding: a bucket the ledger refuses for its window (here a pre-release record) is
+/// reported as BUSBAR-8032 ONCE per bucket and window, from the single refusal site, naming the
+/// bucket, the window and the cause; a second refusal in the same window logs nothing new, and
+/// admission on the bucket stays refused (the lease holds no credit the ledger did not grant).
+#[tokio::test]
+async fn a_refused_fleet_bucket_is_reported_once_per_window_with_its_code() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let a = node(&store).await;
+    let k = key("vk_bfleet_refused_once");
+    let cm = rates(vec![limit(LimitMetric::Unit(WIDGET_POINTS), CAP, None)]);
+    let bucket = crate::cost::group_bucket_id("fleet", "day", None);
+    let window = budget_window("day", NOW);
+    assert!(
+        crate::persistence::fleet_caps::FleetCapStore::new(store.clone())
+            .seed_raw(
+                &bucket,
+                window,
+                br#"{"version":2,"requests":0,"count":3,"spend":0,"units":[]}"#,
+            )
+            .await
+            .expect("the pre-release record is written")
+    );
+    let banner = format!(
+        "diag={}",
+        crate::diagnostics::FLEET_CAP_BUCKET_REFUSED.banner()
+    );
+
+    let (refused, first) = captured_log(async {
+        a.prepare_fleet_caps(&cm, &k, "", NOW).await;
+        a.try_admit(&cm, &k, "", NOW).is_err()
+    })
+    .await;
+    assert!(refused, "nothing is admitted on a refused bucket");
+    assert_eq!(
+        first.matches(&banner).count(),
+        1,
+        "the first refusal is reported once, coded: {first}"
+    );
+    let line = first
+        .lines()
+        .find(|line| line.contains(&banner))
+        .expect("the coded line");
+    for part in [
+        format!("bucket={bucket}"),
+        format!("window={window}"),
+        String::from("cause=pre-release"),
+    ] {
+        assert!(line.contains(&part), "{part:?} missing from {line}");
+    }
+
+    let (refused, second) = captured_log(async {
+        a.prepare_fleet_caps(&cm, &k, "", NOW).await;
+        a.try_admit(&cm, &k, "", NOW).is_err()
+    })
+    .await;
+    assert!(
+        refused,
+        "the bucket stays refused for the rest of the window"
+    );
+    assert!(
+        !second.contains(&banner) && !second.contains("fleet cap"),
+        "a second refusal in the same window logs nothing new: {second}"
+    );
+}
