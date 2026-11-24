@@ -297,14 +297,14 @@ pools:
       - model: claude-haiku      # fallback lane picks the request up in-flight
 
   # 6) Exhaustion policy + fallback pool: when every member is tripped/at-capacity, choose what to do.
-  #    on_exhausted: reject | least_bad | { fallback_pool: <name> }
+  #    on_exhausted: reject | least_bad | { fallback_set: <name> }
   #      least_bad      — serve the member whose cooldown expires soonest rather than 503.
-  #      fallback_pool  - route to another pool entirely (loop-guarded; a structured reference).
+  #      fallback_set   - route to another pool entirely (loop-guarded; a structured reference).
   primary:
     members:
       - model: claude-sonnet
       - model: gpt-4o
-    on_exhausted: { fallback_pool: overflow }   # when primary is fully exhausted, spill to `overflow`
+    on_exhausted: { fallback_set: overflow }   # when primary is fully exhausted, spill to `overflow`
 
   # The fallback pool referenced above. Its own exhaustion policy serves the soonest-healthy member.
   overflow:

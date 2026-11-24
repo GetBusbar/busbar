@@ -204,7 +204,7 @@ operator-chosen and not listed.
 | `busbar_export_dropped_total` | counter | `instance`, `reason` | none | Terminally discarded export lines by instance and bounded reason |
 | `busbar_export_held_lines` | gauge | `instance`, `reason` | none | Current retained export ciphertext lines with an unavailable key by instance |
 | `busbar_failovers_total` | counter | `pool`, `reason` | none | Failover events, by pool and reason |
-| `busbar_file_logs_dropped_total` | counter | none | none | Request-log file appends shed because the sink's bounded in-flight append pool was saturated |
+| `busbar_file_logs_dropped_total` | counter | none | none | Request-log file appends shed because the sink's bounded in-flight append cap was saturated |
 | `busbar_governed_admissions_live` | gauge | none | count | Governed admissions alive: released only after the unit's terminal checkpoint is staged (scrape-time) |
 | `busbar_hook_call_duration_seconds` | histogram | `hook`, `point` | seconds | Hook call duration in seconds, by hook name and call point |
 | `busbar_hook_call_failures_total` | counter | `hook`, `point`, `reason` | none | Hook calls that produced no answer, by hook name, call point and reason (unconfirmed, unprojected, port) |
@@ -259,7 +259,7 @@ operator-chosen and not listed.
 | `busbar_unit_refusals_total` | counter | `reason`, `instance` | none | Units that did not complete, by closed reason and plane instance |
 | `busbar_upstream_attempts_total` | counter | `pool`, `lane` | none | Upstream call attempts, by pool and lane |
 | `busbar_upstream_failures_total` | counter | `pool`, `lane`, `disposition` | none | Upstream failures, by pool, lane, and breaker disposition |
-| `busbar_webhook_logs_dropped_total` | counter | none | none | Request-log webhook deliveries shed because the bounded delivery pool was saturated |
+| `busbar_webhook_logs_dropped_total` | counter | none | none | Request-log webhook deliveries shed because the bounded in-flight delivery cap was saturated |
 <!-- metric-catalogue:end -->
 
 ## Response headers
