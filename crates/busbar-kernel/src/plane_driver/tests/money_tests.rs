@@ -597,7 +597,11 @@ async fn a_stream_cut_by_its_far_end_bills_and_meters_what_its_plane_ledgered() 
         "every token the plane ledgered bills"
     );
     assert_eq!(spend, 5, "the reported fee is charged exactly once");
-    assert_eq!(metered(row, busbar_contract::plane::PER_REQUEST), 1_000_000);
+    assert_eq!(
+        metered(row, busbar_contract::plane::PER_REQUEST),
+        0,
+        "the fee unit is charged as the fee, never metered"
+    );
     let u = r
         .gov
         .derived_bucket_usage_async(&r.cost, &r.key.id, WINDOW_TOTAL, true, NOW)
