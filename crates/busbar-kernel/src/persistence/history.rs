@@ -1178,21 +1178,6 @@ pub(crate) fn migration_audit_rows(
         encode(&AuditMetadata::from(record))?,
     )])
 }
-pub(crate) fn migration_audit_authorizes(owner: &str, address: &Address) -> bool {
-    let Some(split) = address.key.len().checked_sub(8) else {
-        return false;
-    };
-    let Ok(parts) = keys::components(&address.key[..split], b'A') else {
-        return false;
-    };
-    if parts.len() != 2 || parts[0] != AUDIT.0 || parts[1] != owner.as_bytes() {
-        return false;
-    }
-    let Ok(sequence) = address.key[split..].try_into().map(u64::from_be_bytes) else {
-        return false;
-    };
-    audit_address(owner, sequence).is_ok_and(|expected| expected == *address)
-}
 
 impl<'a> Audit<'a> {
     pub(crate) fn authorized(store: &'a CoreStore, owner: &'a str) -> Self {

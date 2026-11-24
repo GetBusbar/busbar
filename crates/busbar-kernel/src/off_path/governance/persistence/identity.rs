@@ -1536,27 +1536,3 @@ pub(crate) fn migration_denied(
         })?),
     ))
 }
-
-/// Classify only exact canonical identity addresses for migration authorization.
-pub(crate) fn migration_authorizes(at: &Address) -> bool {
-    let Some(&tag) = at.key.first() else {
-        return false;
-    };
-    let Ok(parts) = keys::components(&at.key, tag) else {
-        return false;
-    };
-    if at.namespace == CONFIDENTIAL.0 {
-        return tag == b'C' && parts.len() == 1;
-    }
-    if at.namespace != NAMESPACE.0 {
-        return false;
-    }
-    match tag {
-        b'K' | b'C' | b'D' | b'T' => parts.len() == 1,
-        b'S' => parts.len() == 3 && parts[2].len() == 1 && parts[2][0] <= 1,
-        b'P' => parts.len() == 2,
-        b'R' => parts.len() == 3 && matches!(parts[0], [b'K'] | [b'C']) && parts[1].len() == 8,
-        b'V' => parts.is_empty(),
-        _ => false,
-    }
-}

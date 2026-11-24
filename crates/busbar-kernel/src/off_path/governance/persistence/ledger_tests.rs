@@ -496,7 +496,6 @@ async fn selected_roles_share_legacy_scan_prefix_without_merging_and_replay_once
             let components = keys::components(&at.key, b'M').unwrap();
             let row: MeteringRow = decode(value).unwrap();
             assert_eq!(components.len(), if row.pricing.is_some() { 12 } else { 8 });
-            assert!(migration_authorizes(at));
             let wire: Record<MeteringRow> =
                 busbar_contract::json::parse(value.expose(&crate::seal::lend())).unwrap();
             assert_eq!(wire.version, if row.pricing.is_some() { 2 } else { 1 });
@@ -526,8 +525,8 @@ fn a_metering_row_with_a_fixed_count_member_is_refused_never_read_short() {
     assert!(decode::<MeteringRow>(&Secret::new(earlier.into_bytes())).is_err());
 }
 
-#[test]
-fn selected_meter_address_refuses_malformed_suffix_and_envelope_downgrade() {
+#[tokio::test]
+async fn selected_meter_address_refuses_malformed_suffix_and_envelope_downgrade() {
     use busbar_contract::records::MeteringPricingV1 as Pricing;
     let mut delta = meter("key", 1);
     delta.requests = 0;
@@ -536,10 +535,24 @@ fn selected_meter_address_refuses_malformed_suffix_and_envelope_downgrade() {
     let mut row = empty_meter(&delta);
     row.checked_add_delta(&delta).unwrap();
     let address = meter_address(1, &row).unwrap();
-    assert!(migration_authorizes(&address));
-    let mut bad = address;
+    let mut bad = address.clone();
     bad.key.push(0);
-    assert!(!migration_authorizes(&bad));
+    // The live partition scan takes the canonical selected cell and refuses one whose suffix
+    // is malformed, rather than reading or pruning it as a metering row.
+    for (at, canonical) in [(address, true), (bad, false)] {
+        let backend = Arc::new(Backend::default());
+        let store = attach(backend.clone()).await;
+        {
+            let mut state = backend.0.lock().unwrap();
+            state.rows.insert(
+                index_address(METERING, 1).unwrap(),
+                Secret::new(index_bytes(1)),
+            );
+            state.rows.insert(at, Secret::new(encode(&row).unwrap()));
+        }
+        let pruned = store.ledger().prune_metering_before(2).await;
+        assert_eq!(pruned.ok(), canonical.then_some(1));
+    }
     let text = String::from_utf8(encode(&row).unwrap()).unwrap();
     let changed = text.replacen("\"version\":2", "\"version\":1", 1);
     assert!(decode::<MeteringRow>(&Secret::new(changed.into_bytes())).is_err());
