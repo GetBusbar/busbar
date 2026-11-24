@@ -82,6 +82,72 @@ rules. Core prepares operations and owns replay, arithmetic and domain relations
 not know which other plugin consumes their output. Automatic migration coordination belongs to
 core's migration path; a store supplies its native inspection and bootstrap adapter.
 
+## Hook signal, export stream and export field names
+
+A hook plugin that requests signals, and an export plugin that names streams or reads record fields, rebuild against these 1.6.0 names. Core names kinds, never a plugin, so the names that carried a plugin word changed; each 1.5.5 name has exactly one row (the same table, `abi-1.5.5-to-1.6.0.tsv`, is checked against the code by `abi_1_5_5_wire_mapping`). Export stream ids (`STREAM_*`) and field bits do not move: `STREAM_DECISIONS` is `STREAM_ROUTING` (4), `STREAM_PROMPTS` is `STREAM_REQUEST_CONTENT` (7), `STREAM_COMPLETIONS` is `STREAM_RESPONSE_CONTENT` (8). Hook signal bits after the removed `request_tool_count` move down by one, and the hook view no longer carries `REQUEST_HAS_TOOLS` or the `PJ_TOOL_COUNT` fact; a plane that has such a count states it as its own projection field.
+
+| Vocabulary | 1.5.5 name | 1.6.0 name | 1.6.0 number | Note |
+|---|---|---|---|---|
+| export-stream | `metrics` | `metrics` | 0 | unchanged |
+| export-stream | `logs` | `logs` | 1 | unchanged |
+| export-stream | `traces` | `traces` | 2 | unchanged |
+| export-stream | `costs` | `costs` | 3 | unchanged |
+| export-stream | `decisions` | `routing` | 4 | renamed |
+| export-stream | `events` | `events` | 5 | unchanged |
+| export-stream | `identity` | `identity` | 6 | unchanged |
+| export-stream | `prompts` | `request_content` | 7 | renamed; reserved, never produced, superseded by content; number 7/8 kept |
+| export-stream | `completions` | `response_content` | 8 | renamed; reserved, never produced, superseded by content; number 7/8 kept |
+| export-field | `correlation_id` | `correlation_id` | 0 | unchanged |
+| export-field | `ts` | `ts` | 1 | unchanged |
+| export-field | `ingress_protocol` | `ingress_protocol` | 2 | unchanged |
+| export-field | `pool` | `member_set` | 3 | renamed |
+| export-field | `model_requested` | `member_requested` | 4 | renamed |
+| export-field | `model_served` | `member_served` | 5 | renamed |
+| export-field | `provider` | `provider` | 6 | unchanged |
+| export-field | `outcome` | `outcome` | 7 | unchanged |
+| export-field | `status` | `status` | 8 | unchanged |
+| export-field | `latency_ms` | `latency_ms` | 9 | unchanged |
+| export-field | `trace_id` | `trace_id` | 10 | unchanged |
+| export-field | `span_id` | `span_id` | 11 | unchanged |
+| export-field | `parent_span_id` | `parent_span_id` | 12 | unchanged |
+| export-field | `name` | `name` | 13 | unchanged |
+| export-field | `start` | `start` | 14 | unchanged |
+| export-field | `duration_us` | `duration_us` | 15 | unchanged |
+| export-field | `ingress` | `ingress` | 16 | unchanged |
+| export-field | `op` | `op` | 17 | unchanged |
+| export-field | `lane` | `lane` | 18 | unchanged |
+| export-field | `model` | `member` | 19 | renamed |
+| export-field | `tokens_in` | `units_in` | 20 | renamed |
+| export-field | `tokens_out` | `units_out` | 21 | renamed |
+| export-field | `cost_cents` | `cost_cents` | 22 | unchanged |
+| export-field | `subject` | `subject` | 23 | unchanged |
+| export-field | `identity_provider` | `identity_provider` | 24 | unchanged |
+| export-field | `key_id` | `key_id` | 25 | unchanged |
+| export-field | `groups` | `groups` | 26 | unchanged |
+| export-field | `candidates` | `candidates` | 27 | unchanged |
+| export-field | `excluded` | `excluded` | 28 | unchanged |
+| export-field | `selected` | `selected` | 29 | unchanged |
+| export-field | `failovers` | `failovers` | 30 | unchanged |
+| export-field | `hooks` | `hooks` | 31 | unchanged |
+| export-field | `seq` | `seq` | 32 | unchanged |
+| export-field | `prev_hash` | `prev_hash` | 33 | unchanged |
+| export-field | `kind` | `kind` | 34 | unchanged |
+| export-field | `actor` | `actor` | 35 | unchanged |
+| export-field | `resource` | `resource` | 36 | unchanged |
+| export-field | `messages` | `request_items` | 37 | renamed |
+| export-field | `content` | `content` | 38 | unchanged |
+| export-field | `finish_reason` | `end_reason` | 39 | renamed |
+| hook-signal | `requested_model` | `requested_member` | 0 | renamed |
+| hook-signal | `request_total_chars` | `request_total_chars` | 1 | unchanged |
+| hook-signal | `request_message_count` | `request_message_count` | 2 | unchanged |
+| hook-signal | `request_tool_count` | removed | - | removed from core: no generic meaning; a plane that has a count of declared definitions states it as its own projection field |
+| hook-signal | `request_system_chars` | `request_system_chars` | 3 | unchanged |
+| hook-signal | `candidate_breaker_state` | `candidate_breaker_state` | 4 | unchanged |
+| hook-signal | `candidate_error_rate` | `candidate_error_rate` | 5 | unchanged |
+| hook-signal | `candidate_latency_p95_ms` | `candidate_latency_p95_ms` | 6 | unchanged |
+| hook-signal | `routing_policy` | `routing_policy` | 7 | unchanged |
+| hook-signal | `response_tokens_out` | `response_units_out` | 8 | renamed |
+
 ## Build and test
 
 Pin `busbar-plugin-abi` and `busbar-plugin-test` to one immutable engine revision, and record it in
