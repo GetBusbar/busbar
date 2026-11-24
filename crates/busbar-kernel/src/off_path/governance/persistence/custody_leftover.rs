@@ -32,9 +32,9 @@
 //!
 //! Bounded: one page per unit-checkpoint partition and, per recovery partition, pages only until
 //! the first page holding a pending head; the fleet cap namespace is read whole (one record per
-//! capped bucket and window). Not called yet: the SWITCH commit calls
-//! [`leftover_custody`] at boot, before the cold path writes, and refuses with
-//! [`CustodyLeftover::refusal`]. Today's pipeline still writes these rows.
+//! capped bucket and window). Boot calls [`leftover_custody`] before the journal opens and the
+//! cold path writes (`crates/busbar/src/root/boot.rs`, `boot_app::refuse_leftover_custody`) and
+//! refuses with [`CustodyLeftover::refusal`]. The cold path writes none of them.
 
 use std::sync::Arc;
 
