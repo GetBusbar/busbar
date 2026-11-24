@@ -143,8 +143,6 @@ fn a_keys_chain_has_no_readers_carriers_or_issued_credential() {
     .expect("a keys-only chain builds");
     assert!(mw.keys_in_chain);
     assert!(mw.chain.is_empty());
-    assert!(mw.readers.is_empty());
-    assert!(mw.reader_by_carrier.is_empty());
     assert!(mw.carriers.is_empty());
     assert!(mw.issued.kinds().next().is_none());
 }
@@ -163,7 +161,6 @@ fn an_anonymous_chain_builds_with_no_reader_and_no_keys() {
     .expect("a chain naming the built-in member anonymous builds");
     assert!(!mw.keys_in_chain);
     assert!(mw.chain.is_empty());
-    assert!(mw.readers.is_empty());
     assert!(mw.carriers.is_empty());
     assert!(mw.issued.kinds().next().is_none());
 }
@@ -184,7 +181,6 @@ fn an_empty_chain_has_no_carriers_or_issued_credential() {
     let mw = AuthMiddleware::new(&chain_of(Vec::new()), &registry(), &secrets())
         .expect("an empty chain builds");
     assert!(!mw.keys_in_chain);
-    assert!(mw.readers.is_empty());
     assert!(mw.carriers.is_empty());
     assert!(mw.issued.kinds().next().is_none());
 }

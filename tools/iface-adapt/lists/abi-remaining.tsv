@@ -15,8 +15,6 @@ crates/busbar-contract/src/abi/mechanism/decl.rs	525	abi::mechanism::decl	0
 crates/busbar-contract/src/abi/mechanism/door.rs	728	abi::mechanism::door	13
 crates/busbar-contract/src/abi/mechanism/endpoint.rs	36	abi::mechanism::endpoint	2
 crates/busbar-contract/src/abi/mechanism/extensions.rs	283	abi::mechanism::extensions	7
-crates/busbar-contract/src/abi/mechanism/layout.rs	48	abi::mechanism::layout	2
-crates/busbar-contract/src/abi/mechanism/lifecycle.rs	278	abi::mechanism::lifecycle	2
 crates/busbar-contract/src/abi/mechanism/mod.rs	138	abi::mechanism	63
 crates/busbar-contract/src/abi/mechanism/observe.rs	351	abi::mechanism::observe	2
 crates/busbar-contract/src/abi/mechanism/rendering/mod.rs	12	abi::mechanism::rendering	8
@@ -28,7 +26,6 @@ crates/busbar-contract/src/abi/plane/collections.rs	191	abi::plane::collections	
 crates/busbar-contract/src/abi/plane/mod.rs	2688	abi::plane	149
 crates/busbar-contract/src/abi/sdk/boundary.rs	11	abi::sdk::boundary	0
 crates/busbar-contract/src/abi/sdk/digest.rs	70	abi::sdk::digest	4
-crates/busbar-contract/src/abi/sdk/door.rs	50	abi::sdk::door	6
 crates/busbar-contract/src/abi/sdk/expiry.rs	184	abi::sdk::expiry	2
 crates/busbar-contract/src/abi/sdk/generation.rs	65	abi::sdk::generation	0
 crates/busbar-contract/src/abi/sdk/inspection_wire.rs	517	abi::sdk::inspection_wire	0
@@ -42,7 +39,6 @@ crates/busbar-contract/src/abi/sdk/store/mod.rs	6	abi::sdk::store	3
 crates/busbar-contract/src/abi/sdk/store/v4/mod.rs	6	abi::sdk::store::v4	1
 crates/busbar-contract/src/abi/sdk/store/v4/slot.rs	166	abi::sdk::store::v4::slot	1
 crates/busbar-contract/src/abi/sdk/test_support/canary.rs	301	abi::sdk::test_support::canary	1
-crates/busbar-contract/src/abi/sdk/test_support/cpu.rs	24	abi::sdk::test_support::cpu	0
 crates/busbar-contract/src/abi/sdk/test_support/metric-recording.json	208	abi::sdk::test_support::metric-recording.json	0
 crates/busbar-contract/src/abi/sdk/test_support/metric-snapshot.json	491	abi::sdk::test_support::metric-snapshot.json	0
 crates/busbar-contract/src/abi/sdk/test_support/metrics.rs	14	abi::sdk::test_support::metrics	1
@@ -51,10 +47,8 @@ crates/busbar-contract/src/abi/sdk/test_support/watch.rs	313	abi::sdk::test_supp
 crates/busbar-contract/src/abi/sdk/tests/store_conditional_tests.rs	667	abi::sdk::tests::store_conditional_tests	0
 crates/busbar-contract/src/abi/sdk/wipe.rs	92	abi::sdk::wipe	1
 crates/busbar-contract/src/abi/secret/mod.rs	174	abi::secret	21
-crates/busbar-contract/src/abi/shared.rs	242	abi::shared	1
 crates/busbar-contract/src/abi/store/mod.rs	22	abi::store	15
 crates/busbar-contract/src/abi/store/v4.rs	716	abi::store::v4	2
-crates/busbar-contract/src/abi/transport/adopted_session.rs	99	abi::transport::adopted_session	2
 crates/busbar-contract/src/abi/transport/check.rs	991	abi::transport::check	2
 crates/busbar-contract/src/abi/transport/datagram.rs	180	abi::transport::datagram	0
 crates/busbar-contract/src/abi/transport/fields.rs	45	abi::transport::fields	2

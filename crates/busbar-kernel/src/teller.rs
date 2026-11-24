@@ -62,10 +62,6 @@ impl Kernel {
         Origin::seal(&self.seal, kind)
     }
 
-    pub fn session_id(&self, id: u64) -> SessionId {
-        SessionId::mint(&self.seal, id)
-    }
-
     pub fn admit_token(&self) -> Grant<Admittance> {
         Grant::<Admittance>::mint(&self.seal)
     }
@@ -76,10 +72,6 @@ impl Kernel {
 
     pub fn durability_token(&self) -> Grant<DurableWrite> {
         Grant::<DurableWrite>::mint(&self.seal)
-    }
-
-    pub fn ledger_token(&self) -> Grant<WriteMoney> {
-        Grant::<WriteMoney>::mint(&self.seal)
     }
 
     pub fn usage_token(&self) -> Grant<Consumption> {

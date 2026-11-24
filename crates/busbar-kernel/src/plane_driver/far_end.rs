@@ -710,8 +710,6 @@ struct Live {
 
     stated: Option<StatedLabels>,
 
-    fault_reason: Option<String>,
-
     taken: bool,
 
     kept: bool,
@@ -759,6 +757,18 @@ struct Unjudged {
     /// The answer's head was already recorded as a success: a reading of the answer that is a
     /// success again records nothing more (one answer, one success).
     after_success: bool,
+    /// The plane's verdict on this reading, with its reason, once the plane classified it: held
+    /// BY VALUE with the reading, so whoever records the reading (the plane's judgement, or a
+    /// settle, retirement or drop that comes first) records the plane's verdict and its reason.
+    plane: Option<PlaneVerdict>,
+}
+
+/// The plane's failing verdict on a held reading (a `FAULT_*` code) and its reason in its own
+/// words (an operator diagnostic, `None` when it stated none).
+#[derive(Clone)]
+struct PlaneVerdict {
+    fault: u8,
+    reason: Option<Box<str>>,
 }
 
 impl Unjudged {
@@ -773,7 +783,23 @@ impl Unjudged {
             code: None,
             retry_after: None,
             after_success: true,
+            plane: None,
         }
+    }
+}
+
+impl Live {
+    /// Hold the plane's failing verdict `fault` and its `reason` on the reading in hand, by value.
+    /// No reading held: nothing for the verdict to ride, and nothing is kept.
+    fn hold_plane_verdict(&mut self, fault: u8, reason: Option<&str>) {
+        let Some(held) = self.unjudged.as_mut() else {
+            return;
+        };
+        held.plane = Some(PlaneVerdict {
+            fault,
+            reason: reason.map(Box::from),
+        });
+        self.plane_fault = true;
     }
 }
 
@@ -863,7 +889,7 @@ struct Retirement<'a, 'e> {
 
 impl Retirement<'_, '_> {
     fn finish(&mut self) {
-        self.owner.record_unjudged(&mut self.live, None);
+        self.owner.record_unjudged(&mut self.live);
         let e = self.owner.egress;
         if let Some(conn) = self.live.conn.take() {
             let _closed = e.conns.close(e.caller, conn);
@@ -903,7 +929,7 @@ struct Reading {
     passthrough: bool,
     probe: Option<u64>,
     stated: Option<StatedLabels>,
-    reason: Option<String>,
+    reason: Option<Box<str>>,
     call: CallId,
     breaker: Arc<dyn Breaker>,
     clock: HostClock,
@@ -918,7 +944,7 @@ impl Reading {
             destination: live.member.destination,
             passthrough: live.passthrough,
             stated: live.stated.clone(),
-            reason: live.fault_reason.take(),
+            reason: None,
             call: live.call,
             breaker: owner.breaker.clone(),
             clock: owner.egress.clock.clone(),
@@ -1561,13 +1587,20 @@ impl EgressFarEnd<'_> {
         drop(read);
     }
 
-    fn record_held(&self, read: &mut Reading, held: Unjudged, plane: Option<(&Pass<Route>, u8)>) {
+    /// Record the held reading. Its plane verdict, when the plane classified it, rides IN the held
+    /// value ([`Unjudged::plane`]), so the plane's judgement and any settle, retirement or drop that
+    /// records the reading first record the same verdict and the same reason. `token`: the plane's
+    /// judgement's own pass; `None` = the attempt is settled without one.
+    fn record_held(&self, read: &mut Reading, mut held: Unjudged, token: Option<&Pass<Route>>) {
         // A probe's verdict is the plane's (IF §8.6 FB_PROBES): the probe service reports the one finding of the
         // round, so the far end's own reading of the answer is never a second one.
         if self.probe_of.is_some() {
             return;
         }
-        let stated = plane.and_then(|(_, f)| WireFault::from_code(f));
+        let plane = held.plane.take();
+        let stated = plane
+            .as_ref()
+            .and_then(|verdict| WireFault::from_code(verdict.fault));
         // A caller-owned attempt (TGT_CALLER_OWNED: it presented the caller's own credential): the plane's
         // hard verdict is the caller's own failure, ATT_RELAY for the breaker, whatever the breaker's table
         // would read it as, so no plane's reading lets one caller bench a member every tenant shares
@@ -1575,7 +1608,11 @@ impl EgressFarEnd<'_> {
         if read.passthrough && stated == Some(WireFault::Hard) {
             return;
         }
-        read.reason = read.reason.take().filter(|_| stated.is_some());
+        // The plane's reason, by value from its verdict: a reading the plane stated no verdict on
+        // states no reason.
+        read.reason = plane
+            .and_then(|verdict| verdict.reason)
+            .filter(|_| stated.is_some());
         let classified = match stated {
             Some(fault) => self.breaker().classify(
                 read.destination,
@@ -1593,8 +1630,8 @@ impl EgressFarEnd<'_> {
         }
         let now = secs_of(self.egress.clock.now());
         let own;
-        let token = match plane {
-            Some((token, _)) => token,
+        let token = match token {
+            Some(token) => token,
             None => {
                 own = Pass::<Route>::mint_bound(&crate::seal::acquire(), read.call);
                 &own
@@ -1615,12 +1652,14 @@ impl EgressFarEnd<'_> {
         }
     }
 
-    fn record_unjudged(&self, live: &mut Live, plane: Option<(&Pass<Route>, u8)>) {
+    /// The attempt settles with its reading still held: it is recorded with the plane's verdict and
+    /// reason when the plane classified it ([`FarEnd::classified`]), else as the transport read it.
+    fn record_unjudged(&self, live: &mut Live) {
         let Some(held) = live.unjudged.take() else {
             return;
         };
         let mut read = Reading::take(self, live);
-        self.record_held(&mut read, held, plane);
+        self.record_held(&mut read, held, None);
         live.probe = read.probe.take();
     }
 
@@ -1710,7 +1749,6 @@ impl EgressFarEnd<'_> {
             unjudged: None,
             failing: None,
             stated: None,
-            fault_reason: None,
             taken: false,
             kept: false,
             call,
@@ -3457,6 +3495,7 @@ impl EgressFarEnd<'_> {
                     code: wire_code(piece),
                     retry_after: piece.retry_after_secs,
                     after_success: true,
+                    plane: None,
                 });
                 live.ended = true;
                 out.last = true;
@@ -3734,6 +3773,7 @@ impl EgressFarEnd<'_> {
                 code: status.code,
                 retry_after: status.retry_after,
                 after_success: false,
+                plane: None,
             });
             live.error_left = Some(e.error_body_max);
             let relayed = live.degraded;
@@ -3860,6 +3900,30 @@ impl FarEnd for EgressFarEnd<'_> {
         self.judged_stating(token, fault, reason);
     }
 
+    /// The plane classified the attempt in hand as failed: its verdict, its wait and its reason are
+    /// held with the reading, by value, before anything else can settle it. Nothing is recorded
+    /// here; the plane's judgement records it, or the settle, retirement or drop that comes first.
+    fn classified(
+        &self,
+        _token: &Pass<Route>,
+        fault: u8,
+        retry_after_s: Option<u64>,
+        reason: Option<&str>,
+    ) {
+        if fault == FAULT_NONE {
+            return;
+        }
+        self.hold_plane_reading();
+        let mut w = self.lock();
+        let Some(live) = w.live.as_mut() else {
+            return;
+        };
+        if let (Some(wait), Some(held)) = (retry_after_s, live.unjudged.as_mut()) {
+            held.retry_after = Some(held.retry_after.map_or(wait, |stated| stated.max(wait)));
+        }
+        live.hold_plane_verdict(fault, reason);
+    }
+
     fn taken(&self, _token: &Pass<Route>) {
         if let Some(live) = self.lock().live.as_mut() {
             live.taken = true;
@@ -3875,16 +3939,9 @@ impl FarEnd for EgressFarEnd<'_> {
             let Some(live) = w.live.as_mut() else {
                 return;
             };
-            if fault != FAULT_NONE && live.unjudged.is_some() {
-                live.plane_fault = true;
-                match reason {
-                    Some(reason) => {
-                        let text = live.fault_reason.get_or_insert_with(String::new);
-                        text.clear();
-                        text.push_str(reason);
-                    }
-                    None => live.fault_reason = None,
-                }
+            if fault != FAULT_NONE {
+                // The verdict and its reason ride in the held reading, by value, to its record.
+                live.hold_plane_verdict(fault, reason);
             }
             let refund = if fault != FAULT_NONE && (live.spent || live.kept) && !live.taken {
                 live.kept = false;
@@ -3912,7 +3969,7 @@ impl FarEnd for EgressFarEnd<'_> {
             self.breaker().refund_budget(destination);
         }
         if let (Some(held), Some(read)) = (held, read.as_mut()) {
-            self.record_held(read, held, Some((token, fault)));
+            self.record_held(read, held, Some(token));
         }
         let retired = {
             let mut w = self.lock();
