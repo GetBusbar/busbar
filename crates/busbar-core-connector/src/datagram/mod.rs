@@ -26,6 +26,7 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
+pub mod budget;
 pub mod paths;
 pub mod proof;
 
