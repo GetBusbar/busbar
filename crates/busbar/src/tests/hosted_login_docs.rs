@@ -196,3 +196,47 @@ fn token_exchange_says_a_headless_mint_is_audited_as_the_hosted_one() {
         );
     }
 }
+
+const BUSBAR_3177_MD: &str = include_str!("../../../../docs/errors/1.6/BUSBAR-3177.md");
+
+/// FINISH-g4 round 4 (5): the pages name the settings core reads as a redirect provider's
+/// authorization endpoint, the same three keys as the code (`authorize_base`,
+/// `authorization_endpoint`, `authorize_url`), and never an OIDC `issuer` (an issuer is not an
+/// authorization endpoint): an OIDC provider names its `authorization_endpoint`.
+#[test]
+fn the_pages_name_the_authorization_keys_the_code_reads_and_never_the_issuer() {
+    let row = CONFIGURATION_MD
+        .lines()
+        .find(|line| line.starts_with("| `browser_login` |"))
+        .expect("docs/configuration.md has the identity-providers `browser_login` row");
+    assert!(
+        row.contains("(`authorize_base`, `authorization_endpoint` or `authorize_url`;"),
+        "docs/configuration.md's `browser_login` row names the three keys the code reads: {row}"
+    );
+    let plugins = flat(section(CONFIGURATION_MD, "#### identity-provider plugins"));
+    assert!(
+        plugins.contains("(`authorize_base`, `authorization_endpoint` or `authorize_url`)"),
+        "docs/configuration.md's identity-provider plugins section names the three keys: {plugins}"
+    );
+    let login = flat(section(PLUGINS_MD, "### Login-capable auth plugins"));
+    assert!(
+        login.contains("`authorize_base`, `authorization_endpoint` or `authorize_url`"),
+        "docs/plugins.md's login section names the three keys: {login}"
+    );
+    let page = flat(BUSBAR_3177_MD);
+    assert!(
+        page.contains("`authorization_endpoint` for OIDC"),
+        "BUSBAR-3177 tells an OIDC provider to set authorization_endpoint: {page}"
+    );
+    for (what, text) in [
+        ("docs/configuration.md `browser_login` row", flat(row)),
+        ("docs/configuration.md identity-provider plugins", plugins),
+        ("docs/plugins.md login section", login),
+        ("docs/errors/1.6/BUSBAR-3177.md", page),
+    ] {
+        assert!(
+            !text.contains("or `issuer`") && !text.contains("`issuer` or "),
+            "{what} still offers the issuer as an authorization endpoint: {text}"
+        );
+    }
+}
