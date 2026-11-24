@@ -10,7 +10,8 @@
 //! - `busbar_ffi::vt::Call::new(mono_ns, head, texts, blobs)` and its readers `session()`, `mono_ns()`,
 //!   `head()`, `texts()`, `blobs()` (as on `house/iface-solo`; the session of a call is set by the host
 //!   handles, never here).
-//! - `busbar_ffi::Bytes::of_pairs`: a pair list lent as one blob, nothing rebuilt (as on `house/iface-solo`).
+//! - `busbar_ffi::Bytes::of_pairs`: a pair list lent as one blob, nothing rebuilt (as on `house/iface-solo`),
+//!   and `Call::pairs_at(at, list)`: that blob marked a pair list in the call (move row 14).
 //! - `busbar_ffi::host::Instance<K>`: `call(slot, &Call, lease)`, `open_session(slot, &Call, lease)`,
 //!   `start(slot, bufs, pack, lease)` where `pack` builds the call from the kept buffers; a slot past the image's `entries`
 //!   answers `Status::FAULT` without a call.
@@ -54,6 +55,13 @@ pub(crate) fn call<'a>(
 #[inline(always)]
 pub(crate) fn lend_pairs<'a>(list: &'a [Pair<'a>]) -> Bytes<'a> {
     Bytes::of_pairs(list)
+}
+
+/// The call with blob `at` marked the pair list `list` (the boundary crate marks it only when that blob
+/// is `list` itself); the plugin reads no unmarked blob as pairs (FFI-ARGS-PAIRS-UNSOUND).
+#[inline(always)]
+pub(crate) fn mark_pairs<'a>(call: &Call<'a>, at: usize, list: &'a [Pair<'a>]) -> Call<'a> {
+    call.pairs_at(at, list)
 }
 
 /// The live instance of kind `K` behind a host instance record; None when the record is another kind's.

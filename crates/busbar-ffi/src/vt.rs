@@ -22,8 +22,10 @@
 //!   throughout the call. Null is allowed only for the header entries `describe`, `open` and `resume`
 //!   (an open chain), and for `cancel` and `close`.
 //! - `call` and `out` satisfy their raw-view contracts for the entire call, and `call` follows the layout
-//!   the kind states for the method in that table position: every text is UTF-8, and every blob the layout
-//!   names a pair list is the borrowed array of `Pair` itself (`Bytes::of_pairs`).
+//!   the kind states for the method in that table position: every text is UTF-8, and every blob the call
+//!   marks a pair list (its `pairs` mask) is the borrowed array of `Pair` itself. A Rust host can mark
+//!   only that way (`Call::pairs_at` checks the blob is the list); the reader (`Args::pairs`) reads no
+//!   unmarked blob as pairs, whatever the layout says.
 //! - For an async start or a resume, every blob stays immutable and allocated until the chain retires;
 //!   `ChainBufs` owns that storage, and `Chain::drop` cancels before its buffers are freed.
 //! - A session or chain token (`Call::session`) has one active caller (I6), including cancellation and
@@ -51,6 +53,9 @@ pub struct Call<'a> {
     head: Bytes<'a>,
     texts: Slice<'a, Str<'a>>,
     blobs: Slice<'a, Bytes<'a>>,
+    /// Bit `i` set: `blobs[i]` is a pair list, the borrowed `Pair` array itself (FFI-ARGS-PAIRS-UNSOUND).
+    /// Decided where the call is built; a blob past bit 63 is never a pair list.
+    pairs: u64,
 }
 
 /// The only entry type. Every table is an array of these; `describe`, `open` and `resume` are of it too.
@@ -78,9 +83,13 @@ pub const CALL_HEAD_AT: usize = core::mem::offset_of!(Call<'static>, head);
 pub const CALL_TEXTS_AT: usize = core::mem::offset_of!(Call<'static>, texts);
 /// Byte offset of `Call::blobs`.
 pub const CALL_BLOBS_AT: usize = core::mem::offset_of!(Call<'static>, blobs);
+/// Byte offset of `Call::pairs` (the pair-blob mask, appended last).
+pub const CALL_PAIRS_AT: usize = core::mem::offset_of!(Call<'static>, pairs);
+/// The size of the call record: 64 bytes of views, then the 8-byte pair mask.
+pub const CALL_SIZE: usize = 72;
 const _: () = assert!(
-    size_of::<Call<'static>>() == 64,
-    "the call record is 64 bytes"
+    size_of::<Call<'static>>() == CALL_SIZE && CALL_PAIRS_AT == 64,
+    "the call record is 72 bytes, the pair mask last"
 );
 
 impl<'a> Call<'a> {
@@ -91,9 +100,11 @@ impl<'a> Call<'a> {
         head: Bytes::EMPTY,
         texts: Slice::EMPTY,
         blobs: Slice::EMPTY,
+        pairs: 0,
     };
     /// A plain call (session 0). `mono_ns` is the host's one clock reading for the operation (0: none).
     /// The session of a call is never chosen by the caller: the host's `Session` and `Chain` set it.
+    /// No blob is a pair list; the builder marks the ones that are with [`Call::pairs_at`].
     pub const fn new(
         mono_ns: u64,
         head: &'a [u8],
@@ -106,6 +117,27 @@ impl<'a> Call<'a> {
             head: Bytes::new(head),
             texts: Slice::new(texts),
             blobs: Slice::new(blobs),
+            pairs: 0,
+        }
+    }
+    /// The same call with blob `at` marked the pair list `list`. Marked only when that blob IS `list`
+    /// lent by `Bytes::of_pairs` (the same address and length), so a mark can never retype other bytes;
+    /// otherwise (no such blob, another blob, `at` past 63) the call is returned unmarked there and a
+    /// reader that wants pairs at `at` answers FAULT.
+    pub fn pairs_at(&self, at: usize, list: &'a [Pair<'a>]) -> Call<'a> {
+        let lent = Bytes::of_pairs(list);
+        let is_list = self
+            .blobs()
+            .get(at)
+            .is_some_and(|blob| blob.addr() == lent.addr() && blob.len() == lent.len());
+        let bit = u32::try_from(at)
+            .ok()
+            .and_then(|at| 1u64.checked_shl(at))
+            .filter(|_| is_list)
+            .unwrap_or(0);
+        Call {
+            pairs: self.pairs | bit,
+            ..*self
         }
     }
     /// The same call on session or chain `token` (the host handles only).
@@ -117,6 +149,7 @@ impl<'a> Call<'a> {
             head: self.head,
             texts: self.texts,
             blobs: self.blobs,
+            pairs: self.pairs,
         }
     }
     /// The same call at another clock reading.
@@ -127,7 +160,16 @@ impl<'a> Call<'a> {
             head: self.head,
             texts: self.texts,
             blobs: self.blobs,
+            pairs: self.pairs,
         }
+    }
+    /// The pair mask: bit `i` set when `blobs[i]` is a pair list.
+    pub const fn pair_mask(&self) -> u64 {
+        self.pairs
+    }
+    /// Whether blob `at` was marked a pair list where the call was built.
+    pub const fn is_pairs(&self, at: usize) -> bool {
+        at < u64::BITS as usize && self.pairs & (1u64 << at) != 0
     }
     /// The session or chain token; 0 for a plain call.
     pub const fn session(&self) -> u64 {
@@ -152,8 +194,7 @@ impl<'a> Call<'a> {
 }
 
 /// What a kind's sync adapter reads a call through. Minted only by this crate's shims, inside an entry:
-/// that the call follows the method's layout is the entry caller's obligation (the module contract), which
-/// is what makes `pairs` a safe read.
+/// `pairs` reads only a blob the call marks a pair list, which is what makes it a safe read.
 #[derive(Clone, Copy)]
 pub struct Args<'a> {
     call: &'a Call<'a>,
@@ -181,12 +222,18 @@ impl<'a> Args<'a> {
     pub fn blobs_from(&self, at: usize) -> Slice<'a, Bytes<'a>> {
         Slice::new(self.call.blobs().get(at..).unwrap_or(&[]))
     }
-    /// Blob `at` as the pair list its layout says it is. None: missing, or not a whole, aligned array.
+    /// Blob `at` as the pair list the host marked it. None: missing, not marked a pair list where the
+    /// call was built (FFI-ARGS-PAIRS-UNSOUND: request bytes are never retyped as pairs), or not a
+    /// whole, aligned array.
     pub fn pairs(&self, at: usize) -> Option<Slice<'a, Pair<'a>>> {
+        if !self.call.is_pairs(at) {
+            return None;
+        }
         let blob = self.blob(at)?;
-        // SAFETY: an `Args` exists only inside an entry, whose caller guarantees the call follows the
-        // method's layout (the module contract): a blob the layout names a pair list was built by
-        // `Bytes::of_pairs` from a `&'a [Pair<'a>]`. `as_pairs` checks length and alignment itself.
+        // SAFETY: blob `at` is marked a pair list. A Rust host marks only through `Call::pairs_at`, which
+        // checks the blob is a `&'a [Pair<'a>]` lent by `Bytes::of_pairs` (same address and length); any
+        // other caller of the entry marks under the module contract (a marked blob is that array). An
+        // `Args` exists only inside an entry. `as_pairs` checks length and alignment itself.
         unsafe { blob.as_pairs() }
     }
 }
@@ -317,8 +364,9 @@ mod tests {
             value: Bytes::new(b"*/*"),
         }];
         let blobs = [Bytes::new(b"body"), Bytes::of_pairs(&pairs)];
-        let call = Call::new(9, &head, &texts, &blobs);
+        let call = Call::new(9, &head, &texts, &blobs).pairs_at(1, &pairs);
         assert_eq!((call.session(), call.mono_ns()), (0, 9));
+        assert_eq!(call.pair_mask(), 0b10);
         let args = Args::new(&call);
         assert_eq!(args.head(), &head);
         assert_eq!(args.text(1).map(Str::get), Some("b"));
@@ -331,5 +379,82 @@ mod tests {
         assert_eq!(args.blobs_from(1).len(), 1);
         assert!(args.blobs_from(5).is_empty());
         assert!(Call::EMPTY.head().is_empty());
+    }
+
+    /// FFI-ARGS-PAIRS-UNSOUND: a blob the host did not build as a pair list (request bytes) is never
+    /// retyped as pairs, even when it is aligned and a whole number of pairs long. The answer is only
+    /// tested for `None`; nothing is read through it.
+    #[test]
+    fn pairs_refuses_a_blob_the_host_did_not_mark_as_a_pair_list() {
+        #[repr(C, align(8))]
+        struct Aligned([u8; 64]);
+        let mut request = Aligned([b' '; 64]);
+        let line = b"GET /admin HTTP/1.1\r\nHost: victim\r\nX-Forwarded-For: 1.2.3.4\r\n";
+        request.0[..line.len()].copy_from_slice(line);
+        assert!(request.0.len().is_multiple_of(size_of::<Pair<'static>>()));
+        let blobs = [Bytes::new(&request.0)];
+        let call = Call::new(0, &[], &[], &blobs);
+        let args = Args::new(&call);
+        assert_eq!(args.blob(0).map(Bytes::len), Some(64));
+        assert!(
+            args.pairs(0).is_none(),
+            "an unmarked request blob was retyped as pointer-and-length pairs"
+        );
+    }
+
+    /// FFI-ARGS-PAIRS-UNSOUND: a mark binds to the very list it names. Asking to mark a blob that is not
+    /// that list (other bytes, another list, a position the call does not have, a bit past 63) leaves
+    /// the call unmarked there, so the reader still refuses it.
+    #[test]
+    fn a_pair_mark_is_set_only_on_the_blob_that_is_the_list() {
+        let pairs = [Pair {
+            name: Str::new("accept"),
+            value: Bytes::new(b"*/*"),
+        }];
+        let other = [Pair {
+            name: Str::new("host"),
+            value: Bytes::new(b"victim"),
+        }];
+        let blobs = [Bytes::of_pairs(&pairs), Bytes::new(b"body")];
+        let call = Call::new(0, &[], &[], &blobs)
+            .pairs_at(0, &other)
+            .pairs_at(1, &pairs)
+            .pairs_at(2, &pairs)
+            .pairs_at(64, &pairs);
+        assert_eq!(
+            call.pair_mask(),
+            0,
+            "no blob is the list it was asked to be"
+        );
+        assert!(Args::new(&call).pairs(0).is_none());
+        let call = call.pairs_at(0, &pairs);
+        assert_eq!(call.pair_mask(), 0b1);
+        assert!(call.is_pairs(0) && !call.is_pairs(1) && !call.is_pairs(64));
+        let args = Args::new(&call);
+        assert_eq!(args.pairs(0).map(Slice::len), Some(1));
+        assert!(args.pairs(1).is_none());
+        // The mark survives a new clock reading, and an unmarked call stays unmarked.
+        assert_eq!(call.at(5).pair_mask(), 0b1);
+        assert_eq!(Call::EMPTY.pair_mask(), 0);
+    }
+
+    /// Move row 14: the record is 72 bytes, the five views where they were and the pair mask appended
+    /// at 64 (busbar_plugin.h's bb_call is asserted against these by C-HEADER, field by field).
+    #[test]
+    fn the_call_record_is_72_bytes_with_the_pair_mask_last() {
+        assert_eq!(size_of::<Call<'static>>(), CALL_SIZE);
+        assert_eq!(CALL_SIZE, 72);
+        assert_eq!(
+            [
+                CALL_SESSION_AT,
+                CALL_MONO_NS_AT,
+                CALL_HEAD_AT,
+                CALL_TEXTS_AT,
+                CALL_BLOBS_AT,
+                CALL_PAIRS_AT
+            ],
+            [0, 8, 16, 32, 48, 64]
+        );
+        assert_eq!(align_of::<Call<'static>>(), 8);
     }
 }

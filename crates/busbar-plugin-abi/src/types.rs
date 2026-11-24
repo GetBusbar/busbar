@@ -12,7 +12,8 @@ use crate::need::ChainBytes;
 
 pub use busbar_ffi::raw::{RAW_OUT_CAP_AT, RAW_OUT_LEN_AT, RAW_OUT_PTR_AT};
 pub use busbar_ffi::vt::{
-    CALL_BLOBS_AT, CALL_HEAD_AT, CALL_MONO_NS_AT, CALL_SESSION_AT, CALL_TEXTS_AT,
+    CALL_BLOBS_AT, CALL_HEAD_AT, CALL_MONO_NS_AT, CALL_PAIRS_AT, CALL_SESSION_AT, CALL_SIZE,
+    CALL_TEXTS_AT,
 };
 pub use busbar_ffi::{
     Bytes, Call, Entry, KindCode, Pair, RawOut, Slice, Status, Str, TOKEN_SESSION, Token, View,

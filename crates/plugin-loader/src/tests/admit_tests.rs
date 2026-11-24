@@ -76,6 +76,28 @@ static OUT_OF_PROCESS: busbar_ffi::LinkedPlugin = busbar_ffi::plugin::<
     { secret::ENTRIES },
 >(&TABLE, &STAMP_OOP, Str::EMPTY);
 
+/// The core fingerprint every image built against the 64-byte call record carries (core 2.0 before move
+/// row 14 appended the pair mask; ci/abi.pin's `mechanism` line at origin/dev f617b038dc).
+const CORE_FP_CALL_64: u64 = 0x4e55_7875_4a73_faf0;
+/// The fixture's stamp as an image built against that layout writes it: everything the engine's own,
+/// but `core_layout` (stamp offset 48) is the 64-byte record's fingerprint.
+static STAMP_CALL_64: busbar_ffi::StampBytes = {
+    let mut stamp = emit(&spec(false, "host"));
+    let old = CORE_FP_CALL_64.to_le_bytes();
+    let mut i = 0;
+    while i < old.len() {
+        stamp.0[48 + i] = old[i];
+        i += 1;
+    }
+    stamp
+};
+/// The same image built against the 64-byte call record.
+static CALL_64: busbar_ffi::LinkedPlugin = busbar_ffi::plugin::<
+    secret::Shim<Fx>,
+    secret::Marker,
+    { secret::ENTRIES },
+>(&TABLE, &STAMP_CALL_64, Str::EMPTY);
+
 const STUB: CryptoFacts = CryptoFacts {
     external_plugins: false,
     backend: "stub",
@@ -540,6 +562,37 @@ fn another_core_first_number_is_refused_before_the_kind_is_read() {
     });
     assert_eq!(refusal.code, RefusalCode::Mechanism);
     assert!(refusal.have.starts_with("built for core "));
+}
+
+#[test]
+fn an_image_built_against_the_call_record_without_the_pair_mask_is_refused_by_fingerprint() {
+    // Move row 14 (FFI-ARGS-PAIRS-UNSOUND): the 72-byte record moves CORE_FP, so the 64-byte layout's
+    // fingerprint is no longer this engine's.
+    assert_ne!(
+        CORE_CONTRACT.wire, CORE_FP_CALL_64,
+        "the pair mask moved the core fingerprint"
+    );
+    // Refused at admission, from the stamp alone: no `Admitted` exists, so no entry of the image (not
+    // even describe, which runs only on an admitted header) is ever called with a 72-byte record it
+    // would read as 64.
+    let refusal = admit_linked(&CALL_64).expect_err("an image of the 64-byte call record");
+    assert_eq!(
+        (refusal.code, refusal.field),
+        (RefusalCode::Layout, "core_layout")
+    );
+    assert!(refusal.have.starts_with("core "), "{}", refusal.have);
+    assert!(
+        refusal.want.ends_with("unreleased or altered contract"),
+        "{}",
+        refusal.want
+    );
+    assert_eq!(refusal.plugin.as_deref(), Some(NAME));
+    // The same through the stamp check alone.
+    let refusal = refused(|s| s.core_layout = CORE_FP_CALL_64);
+    assert_eq!(
+        (refusal.code, refusal.field),
+        (RefusalCode::Layout, "core_layout")
+    );
 }
 
 #[test]
