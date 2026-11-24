@@ -488,9 +488,12 @@ impl GovState {
 }
 
 /// The ledger refused `bucket_id` for the lease's window whatever is retried: mark the lease and
-/// report it ONCE for this bucket and window (the lease restarts with its window, and a refused
-/// lease makes no further claim, so the report cannot repeat within it). Admission keeps refusing
-/// on the lease: it holds no credit the ledger did not grant.
+/// report it ONCE for this bucket and window, coded BUSBAR-8032 and audited with the bucket, the
+/// window and the cause (`crate::cold::governance::fleet_cap::fleet_cap_bucket_refused`). This is
+/// the single refusal site: the lease restarts with its window, and a refused lease makes no
+/// further claim, so the report cannot repeat within it. Admission keeps refusing on the lease: it
+/// holds no credit the ledger did not grant. (After the switch this runs on the tick only,
+/// MONEY-COLD-PATH-SWITCH E3.)
 fn refuse_bucket(
     lease: &mut Lease,
     bucket_id: &str,
@@ -500,12 +503,7 @@ fn refuse_bucket(
         return;
     }
     lease.refused = true;
-    tracing::error!(
-        bucket = %bucket_id,
-        window = lease.window,
-        %error,
-        "fleet cap: the ledger refuses this bucket for its window; admissions on it are refused until the window ends"
-    );
+    crate::cold::governance::fleet_cap::fleet_cap_bucket_refused(bucket_id, lease.window, error);
 }
 
 impl Lease {
