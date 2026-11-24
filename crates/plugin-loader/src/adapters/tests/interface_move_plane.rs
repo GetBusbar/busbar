@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! INTERFACE-MOVE, plane part (rows 2, 8, 10, 11, 20): the loader's reading of the plane words the move retires
+//! and of the records it adds. The new and retired items are named here by number, so these tests state the
+//! rule before the words change: a retired number is refused wherever it is stated, never read as what it once
+//! meant; a new record decodes exactly once per answer, with its stated bounds.
+
+use crate::adapters::plane::{
+    decode_answer, decode_describe, Call, DescribeInvalid, PlaneDescribe,
+};
+use busbar_plugin_abi::plane::{self as p, tag as t};
+use busbar_plugin_abi::records::{Records, Reply, Writer};
+use busbar_ports::codec::fallback_usage::Declaration;
+
+// Row 8: the SIGN intent (SignRec { check, flags } + payload), retired by the move.
+const SIGN: u16 = 0x011F;
+// Row 2: the usage-observation scope intent (ObsScopeRec { check, op }), retired by the move.
+const OBS_SCOPE: u16 = 0x013B;
+// Row 11: the usage-unread answer record (one reason byte).
+const USAGE_UNREAD: u16 = 0x01CF;
+// Row 2: the run-usage answer record and its nested evidence digest; the run id rides WK_REF.
+const RUN_USAGE: u16 = 0x01D0;
+const RU_EVIDENCE: u16 = 0x01D1;
+// Row 2: the run lifetime nested in WORK_OPEN (U32Rec seconds).
+const WK_LIFETIME: u16 = 0x01D2;
+// Row 20: the usage sources the move retires.
+const ESTIMATED: u32 = 2;
+const FLOOR: u32 = 3;
+const THIRTY_DAYS_S: u32 = 2_592_000;
+
+/// The number of items `r` decodes to as an answer of `call`, or the fault.
+fn decoded(call: Call, r: &Reply) -> Result<usize, busbar_plugin_abi::fail::FaultReason> {
+    let mut items = 0usize;
+    decode_answer(
+        call,
+        false,
+        Declaration::legacy(),
+        None,
+        None,
+        Records::new(r.as_bytes()),
+        &mut |_| items += 1,
+    )
+    .map(|()| items)
+}
+
+fn usage(r: &mut Reply, tag: u16, source: u32) {
+    let rec = p::UsageRec {
+        amount: 3,
+        scale: 0,
+        source,
+    };
+    r.put_pod_tail(tag, &rec, b"tokens").unwrap();
+}
+
+fn forward(r: &mut Reply) {
+    r.put_pod(t::FORWARD, &p::Forward { flags: 0, _r: 0 })
+        .unwrap();
+}
+
+#[test]
+fn a_sign_intent_is_refused_as_retired() {
+    let mut r = Reply::new();
+    let mut body = Vec::new();
+    body.extend_from_slice(&1u32.to_le_bytes());
+    body.extend_from_slice(&1u32.to_le_bytes());
+    body.extend_from_slice(b"payload");
+    r.put(SIGN, &body).unwrap();
+    assert!(
+        decoded(Call::Request, &r).is_err(),
+        "SIGN left the plane interface: a plane stating it is refused, never signed for"
+    );
+}
+
+#[test]
+fn usage_stating_a_retired_source_is_refused() {
+    for source in [ESTIMATED, FLOOR] {
+        let mut r = Reply::new();
+        usage(&mut r, t::USAGE, source);
+        assert!(
+            decoded(Call::End, &r).is_err(),
+            "source {source} is retired: usage is reported or it is marked unread"
+        );
+    }
+    let mut r = Reply::new();
+    usage(&mut r, t::USAGE, p::SRC_REPORTED);
+    assert_eq!(decoded(Call::End, &r), Ok(1), "reported usage still reads");
+}
+
+#[test]
+fn an_expectation_states_source_zero_and_nothing_else() {
+    let expect = |source: u32| {
+        let mut r = Reply::new();
+        forward(&mut r);
+        usage(&mut r, t::EXPECT, source);
+        decoded(Call::Request, &r)
+    };
+    assert_eq!(expect(0), Ok(2), "EXPECT's source is reserved: 0");
+    for source in [p::SRC_REPORTED, ESTIMATED, FLOOR] {
+        assert!(expect(source).is_err(), "EXPECT source {source}");
+    }
+}
+
+#[test]
+fn usage_unread_is_one_reason_byte_at_most_once_per_answer() {
+    let unread = |reasons: &[&[u8]]| {
+        let mut r = Reply::new();
+        for reason in reasons {
+            r.put(USAGE_UNREAD, reason).unwrap();
+        }
+        decoded(Call::End, &r)
+    };
+    for reason in [1u8, 2, 3] {
+        assert_eq!(unread(&[&[reason]]), Ok(1), "reason {reason}");
+    }
+    assert!(unread(&[&[1], &[2]]).is_err(), "twice in one answer");
+    assert!(unread(&[&[0]]).is_err(), "no reason");
+    assert!(
+        unread(&[&[4]]).is_err(),
+        "expired is core's own reason, never a plane's"
+    );
+    assert!(unread(&[&[1, 0]]).is_err(), "one byte exactly");
+    assert!(unread(&[&[]]).is_err(), "one byte exactly");
+}
+
+fn run_usage(r: &mut Reply, run: &str, evidence: &[u8]) {
+    let mut tail = Reply::new();
+    tail.put_text(t::WK_REF, run).unwrap();
+    tail.put(RU_EVIDENCE, evidence).unwrap();
+    r.put(RUN_USAGE, tail.as_bytes()).unwrap();
+}
+
+#[test]
+fn run_usage_names_one_run_and_its_evidence_once_per_answer() {
+    let mut r = Reply::new();
+    run_usage(&mut r, "run-1", &[7u8; 32]);
+    usage(&mut r, t::USAGE, p::SRC_REPORTED);
+    assert_eq!(decoded(Call::Piece(p::FROM_UPSTREAM), &r), Ok(2));
+
+    let mut twice = Reply::new();
+    run_usage(&mut twice, "run-1", &[7u8; 32]);
+    run_usage(&mut twice, "run-2", &[7u8; 32]);
+    assert!(
+        decoded(Call::Piece(p::FROM_UPSTREAM), &twice).is_err(),
+        "at most one per answer"
+    );
+    for (run, evidence) in [
+        ("", &[7u8; 32][..]),
+        ("run-1", &[7u8; 31][..]),
+        ("run-1", &[7u8; 33][..]),
+    ] {
+        let mut bad = Reply::new();
+        run_usage(&mut bad, run, evidence);
+        assert!(
+            decoded(Call::Piece(p::FROM_UPSTREAM), &bad).is_err(),
+            "run {run:?}, evidence {} bytes",
+            evidence.len()
+        );
+    }
+    let mut long = Reply::new();
+    run_usage(&mut long, &"r".repeat(129), &[7u8; 32]);
+    assert!(decoded(Call::Piece(p::FROM_UPSTREAM), &long).is_err());
+}
+
+#[test]
+fn an_observation_scope_is_refused_as_retired() {
+    let mut r = Reply::new();
+    let mut body = Vec::new();
+    body.extend_from_slice(&1u32.to_le_bytes());
+    body.extend_from_slice(&1u32.to_le_bytes());
+    r.put(OBS_SCOPE, &body).unwrap();
+    assert!(decoded(Call::Request, &r).is_err());
+}
+
+#[test]
+fn a_work_open_states_its_run_lifetime_within_thirty_days() {
+    let open = |lifetime: Option<u32>| {
+        let mut inner = Reply::new();
+        inner.put_text(t::WK_TARGET, "/poll/run-1").unwrap();
+        if let Some(seconds) = lifetime {
+            let mut body = Vec::new();
+            body.extend_from_slice(&seconds.to_le_bytes());
+            body.extend_from_slice(&0u32.to_le_bytes());
+            inner.put(WK_LIFETIME, &body).unwrap();
+        }
+        let mut r = Reply::new();
+        r.put_pod_tail(
+            t::WORK,
+            &p::WorkRec {
+                check: 1,
+                op: p::WORK_OPEN,
+            },
+            inner.as_bytes(),
+        )
+        .unwrap();
+        decoded(Call::Request, &r)
+    };
+    assert_eq!(open(Some(3_600)), Ok(1));
+    assert_eq!(open(Some(THIRTY_DAYS_S)), Ok(1));
+    assert!(open(None).is_err(), "every run states its lifetime");
+    assert!(open(Some(0)).is_err(), "0 is no lifetime");
+    assert!(
+        open(Some(THIRTY_DAYS_S + 1)).is_err(),
+        "past core's 30 days"
+    );
+}
+
+/// A describe of one admitted route and one usage class whose reserved word is `word`.
+fn usage_class(word: u32) -> Result<PlaneDescribe, DescribeInvalid> {
+    let mut r = Reply::new();
+    r.put_pod(
+        t::D_ROUTE_CALLER,
+        &p::RouteCallerRec {
+            route: 1,
+            class: p::CALLER_HOLDER,
+        },
+    )
+    .unwrap();
+    let rec = p::RouteRec {
+        route: 1,
+        methods: 1 << 2,
+        flags: 0,
+        auth: 0,
+    };
+    r.put_pod_tail(t::D_ROUTE, &rec, b"/plane-a/{*rest}")
+        .unwrap();
+    let mut admission = Vec::new();
+    for word in [1u32, 2, 2, 1] {
+        admission.extend_from_slice(&word.to_le_bytes());
+    }
+    admission.extend_from_slice(b"agent");
+    r.put(t::D_ROUTE_ADMISSION, &admission).unwrap();
+    let mut body = Vec::new();
+    body.extend_from_slice(&p::UNIT_COUNT.to_le_bytes());
+    body.extend_from_slice(&word.to_le_bytes());
+    body.extend_from_slice(&f64::NAN.to_le_bytes());
+    body.extend_from_slice(b"tokens.in");
+    r.put(t::D_USAGE_CLASS, &body).unwrap();
+    decode_describe(Records::new(r.as_bytes()), p::ALL, 0)
+}
+
+#[test]
+fn a_usage_class_states_whether_its_price_is_optional() {
+    let required = usage_class(0).expect("a required class loads");
+    let optional = usage_class(1).expect("an optional class loads");
+    assert_eq!(required.usage_classes.len(), 1);
+    assert_eq!(optional.usage_classes.len(), 1);
+    assert_eq!(
+        usage_class(2).unwrap_err(),
+        DescribeInvalid("describe.usage_class"),
+        "no other flag"
+    );
+}
