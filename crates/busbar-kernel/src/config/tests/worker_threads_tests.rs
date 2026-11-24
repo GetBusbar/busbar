@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The data-plane worker count is `data_workers_for(advanced.worker_threads)`: the stated count,
-//! else `data_workers()`, the cores this process may use (PM-DECIDES-1124 item 13).
+//! The data-plane worker count is `data_workers_for(launch, advanced.worker_threads, fallback)`:
+//! with no launch variable, the stated count, else `data_workers()`, the cores this process may
+//! use (PM-DECIDES-1124 item 13; the variables' order: root::retired_env tests).
 
 use super::sections::{data_workers, data_workers_for, MAX_WORKER_THREADS};
 
@@ -33,7 +34,7 @@ fn the_stated_count_is_the_count_and_unset_is_one_per_core() {
     ] {
         let carried = advanced(yaml).expect("the key loads");
         assert_eq!(
-            data_workers_for(carried.worker_threads),
+            data_workers_for(None, carried.worker_threads, None),
             expected,
             "{yaml}: the data-plane worker count"
         );

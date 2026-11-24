@@ -1139,9 +1139,12 @@ async fn run(
 
     // Data workers are created after Store recovery, on their own runtimes. The
     // control runtime and bootstrap plugin dispatcher already exist and keep their own budgets.
-    // The count is `advanced.worker_threads` when the configuration states it, else the cores this
-    // process may use; read once here (a later change waits for a restart). No variable changes it.
-    let data_workers = config::sections::data_workers_for(deploy.advanced.worker_threads);
+    // The count is decided once here, in 1.5.5's order (`config::sections::data_workers_for`): the
+    // launcher's worker variables around `advanced.worker_threads`, else the cores this process may
+    // use. A later change waits for a restart.
+    let (launch, fallback) = root::retired_env::worker_counts(|n| std::env::var_os(n));
+    let data_workers =
+        config::sections::data_workers_for(launch, deploy.advanced.worker_threads, fallback);
     busbar_kernel::topology::set_data_workers(data_workers);
 
     let deregister_delay = deploy.shutdown.delay();
