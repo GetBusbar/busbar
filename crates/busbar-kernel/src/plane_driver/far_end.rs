@@ -281,6 +281,12 @@ impl AuthBinding {
         matches!(self, Self::Caller(_))
             || matches!(self, Self::Configured(binding) if binding.passthrough)
     }
+    pub(crate) fn credential_is_callers(&self) -> bool {
+        self.passthrough()
+    }
+    pub(crate) fn forwards_caller_credential(&self) -> bool {
+        self.passthrough()
+    }
 }
 
 pub type BreakerSource = Arc<dyn Fn() -> Arc<dyn Breaker> + Send + Sync>;
