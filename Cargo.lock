@@ -441,6 +441,7 @@ dependencies = [
  "busbar-contract",
  "busbar-kernel",
  "busbar-kernel-egress",
+ "busbar-openapi-gen",
  "busbar-plugin-abi",
  "flate2",
  "hex",
@@ -718,6 +719,20 @@ name = "busbar-openapi-diff"
 version = "1.6.0"
 dependencies = [
  "busbar-contract",
+]
+
+[[package]]
+name = "busbar-openapi-gen"
+version = "1.6.0"
+dependencies = [
+ "axum",
+ "busbar-contract",
+ "busbar-core-admin",
+ "busbar-kernel",
+ "jsonschema",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

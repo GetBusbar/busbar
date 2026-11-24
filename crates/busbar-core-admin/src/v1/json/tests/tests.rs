@@ -69,7 +69,7 @@ async fn respond_maps_ok_and_err() {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn openapi_doc_is_31_and_v1_prefixed() {
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     assert!(
         doc["openapi"].as_str().unwrap().starts_with("3.1"),
         "discovery doc is OpenAPI 3.1"
@@ -129,7 +129,7 @@ fn openapi_document_names_no_empty_member_where_no_plane_is_seated() {
             _ => {}
         }
     }
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let mut found = Vec::new();
     walk("", &doc, &mut found);
     assert!(
@@ -147,7 +147,7 @@ fn emit_openapi_artifact() {
     // `served_openapi_equals_committed_file` pins it; O2 / C5). The fixture plane's sum `tokens` is
     // declared so the limit and budget forms list a unit.
     busbar_kernel::governance::units::install_fixture_plane_units();
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     assert!(
         doc["openapi"]
             .as_str()
@@ -181,7 +181,7 @@ fn openapi_paths_annotate_required_scope() {
         "full"
     }
 
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let paths = doc["paths"].as_object().expect("paths object");
     assert!(!paths.is_empty());
     let mut checked = 0usize;
@@ -246,7 +246,7 @@ fn openapi_never_emits_a_boolean_items_subschema() {
             _ => {}
         }
     }
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let mut offenders = Vec::new();
     walk(&doc, "", &mut offenders);
     assert!(
@@ -259,7 +259,7 @@ fn openapi_never_emits_a_boolean_items_subschema() {
 #[test]
 fn openapi_error_enum_matches_admin_error_codes() {
     use std::collections::BTreeSet;
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let enum_codes: BTreeSet<String> = doc["components"]["schemas"]["Error"]["properties"]["error"]
         ["properties"]["code"]["x-busbar-known-values"]
         .as_array()
@@ -307,7 +307,7 @@ fn openapi_error_enum_matches_admin_error_codes() {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn openapi_documents_the_loops_503_on_every_operation_it_walks() {
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let codes = &doc["components"]["schemas"]["Error"]["properties"]["error"]["properties"]["code"]
         ["x-busbar-known-values"];
     assert!(
@@ -394,7 +394,7 @@ fn openapi_documents_the_loops_503_on_every_operation_it_walks() {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn trust_decision_operations_document_receipt_recovery() {
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     for path in ["/api/v1/admin/trust/approve", "/api/v1/admin/trust/revoke"] {
         let op = &doc["paths"][path]["post"];
         let statuses = &op[OAS_OPERATION_STATUSES];
@@ -428,7 +428,7 @@ fn trust_decision_operations_document_receipt_recovery() {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn openapi_hook_escalation_endpoints_document_403() {
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let cases = [
         ("/api/v1/admin/hooks", "post"),
         ("/api/v1/admin/hooks/{name}", "put"),
@@ -446,7 +446,7 @@ fn openapi_hook_escalation_endpoints_document_403() {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn restart_unreachable_is_documented_on_every_restart_scoped_route() {
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     // The `/export/{name}` writes left with `/export` (ADMIN-API-1.6 §0.2, CON-6): an export section
     // is written through `/config/settings`, which carries the refusal.
     let (path, method) = ("/api/v1/admin/config/settings", "put");
@@ -462,7 +462,7 @@ fn restart_unreachable_is_documented_on_every_restart_scoped_route() {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn restart_request_body_is_documented_optional() {
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let required = &doc["paths"]["/api/v1/admin/restart"]["post"]["requestBody"]["required"];
     assert_eq!(
         required.as_bool(),
@@ -545,7 +545,7 @@ fn typed_success_response_counts(doc: &serde_json::Value) -> (usize, usize) {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn openapi_every_operation_has_a_typed_response_schema() {
-    let (op_count, with_body) = typed_success_response_counts(&openapi_doc());
+    let (op_count, with_body) = typed_success_response_counts(&busbar_openapi_gen::openapi_doc());
     assert!(op_count >= 30, "unexpectedly few operations: {op_count}");
     assert!(
         with_body >= 28,
@@ -656,58 +656,8 @@ fn err_kind_bridges_every_admin_error_variant() {
 
 #[cfg(feature = "openapi-schema")]
 #[test]
-fn declared_errors_is_total_and_well_formed() {
-    use crate::v1::contract::taxonomy::{declared_errors, declared_responses, MethodTag};
-    let doc = openapi_doc();
-    let prefix = crate::v1::contract::ADMIN_PREFIX;
-    for (path, methods) in doc["paths"].as_object().expect("paths") {
-        let rel = path.strip_prefix(prefix).unwrap_or(path);
-        for (key, op) in methods.as_object().expect("methods") {
-            let Some(method) = MethodTag::from_op_key(key) else {
-                continue;
-            };
-            let declared = declared_errors(method, rel);
-            let mut seen = std::collections::BTreeSet::new();
-            for de in declared {
-                assert!(
-                    (400..500).contains(&de.kind.status()),
-                    "{key} {rel} declares {:?}, whose status {} is not a 4xx — only client-visible \
-                     failures are per-endpoint declarable",
-                    de.kind,
-                    de.kind.status()
-                );
-                assert!(
-                    !de.cond.phrase().is_empty(),
-                    "{key} {rel}: {:?} has no phrase",
-                    de.cond
-                );
-                assert!(
-                    seen.insert((de.kind, de.cond)),
-                    "{key} {rel} declares {:?}/{:?} twice",
-                    de.kind,
-                    de.cond
-                );
-            }
-
-            let by_status = op[OAS_OPERATION_STATUSES]
-                .as_object()
-                .expect("documented statuses");
-            for (status, description) in declared_responses(method, rel) {
-                assert_eq!(
-                    by_status[&status]["description"].as_str(),
-                    Some(description.as_str()),
-                    "{key} {rel} {status} is not the projection of its declaration — a response \
-                     body was hand-written instead of projected"
-                );
-            }
-        }
-    }
-}
-
-#[cfg(feature = "openapi-schema")]
-#[test]
 fn openapi_summaries_do_not_advertise_forbidden_body_fields() {
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let schemas = doc["components"]["schemas"].as_object().expect("schemas");
     let paths = doc["paths"].as_object().expect("paths");
 
@@ -912,7 +862,7 @@ async fn inspect_plugin_unpacks_the_candidate_off_the_async_worker() {
 }
 
 /// The two named-definition view schemas as the document generator emits them (same generator
-/// settings). `openapi_doc()` only carries them when a plane with a named-definition list is
+/// settings). `busbar_openapi_gen::openapi_doc()` only carries them when a plane with a named-definition list is
 /// installed, and the generating test binary installs none.
 #[cfg(feature = "openapi-schema")]
 fn named_view_schemas() -> serde_json::Value {
@@ -931,7 +881,7 @@ fn named_view_schemas() -> serde_json::Value {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn openapi_existing_sdk_routes_named_mutations_include_restart_metadata() {
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let schemas = &named_view_schemas();
     // The per-kind admin routes of identity-providers and export are gone (ADMIN-API-1.6: /kinds);
     // the sections that still route are the planes'.
@@ -973,7 +923,7 @@ fn openapi_existing_sdk_routes_named_mutations_include_restart_metadata() {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn openapi_existing_sdk_routes_cache_flush_accepts_absent_body() {
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let body = &doc["paths"]["/api/v1/admin/auth/cache/flush"]["post"]["requestBody"];
     assert_eq!(body["required"], false);
     assert_eq!(
@@ -995,7 +945,7 @@ fn openapi_existing_sdk_routes_cache_flush_accepts_absent_body() {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn openapi_existing_sdk_routes_money_describes_each_wire_representation() {
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let schemas = &doc["components"]["schemas"];
     assert_eq!(
         schemas["KeyMeteringView"]["properties"]["spend_cents"]["type"],
@@ -1393,7 +1343,7 @@ fn admin_decode_errors_go_through_the_renderer() {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn restart_answer_does_not_carry_supervisor_detected() {
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let view = &doc["components"]["schemas"]["RestartView"];
     assert!(view.is_object(), "RestartView is documented");
     assert!(
@@ -1470,7 +1420,7 @@ async fn malformed_if_match_names_the_generation_etag() {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn openapi_store_restore_states_its_refusal_is_audited_and_budgeted() {
-    let doc = openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let op = &doc["paths"]["/api/v1/admin/store-restore"]["post"];
     assert_eq!(op["x-busbar-audit-action"], "store_restore");
     let text = op["description"]

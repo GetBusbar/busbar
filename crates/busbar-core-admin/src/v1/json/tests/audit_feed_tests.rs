@@ -165,7 +165,7 @@ async fn audit_feed_combines_filters_before_selecting_rows() {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn audit_action_catalogue_closed() {
-    let doc = crate::v1::json::handlers::openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let table = doc["components"]["x-busbar-audit-actions"]
         .as_object()
         .expect("components.x-busbar-audit-actions is generated");

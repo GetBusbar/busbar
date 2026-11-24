@@ -25,7 +25,7 @@ pub enum ErrKind {
     Conflict,
     /// The `forbidden` (403) kind. After the 1.5.2 scope collapse there is NO per-endpoint
     /// `Forbidden` declaration left (the hook-escalation refinement — its only site — is gone; every
-    /// 403 is now the generic under-scope response `openapi_doc` stamps algorithmically). The variant
+    /// 403 is now the generic under-scope response `busbar_openapi_gen::openapi_doc` stamps algorithmically). The variant
     /// stays real for the `ErrKind ↔ AdminError` bridge (`err_kind_of`, test-only), so it is only
     /// CONSTRUCTED under `test`; narrow-suppress the dead-code lint in the openapi-schema-only build
     /// rather than deleting a kind the frozen taxonomy still recognizes.
@@ -201,112 +201,6 @@ impl Cond {
             Cond::PluginRejected => "plugin_rejected",
             Cond::TelemetryDisabled => "telemetry_disabled",
             Cond::ConfigCandidateRefused => "config_candidate_refused",
-        }
-    }
-
-    #[cfg(feature = "openapi-schema")]
-    pub fn phrase(self) -> &'static str {
-        match self {
-            Cond::ArchiveChanged => "reviewed plugin archive changed or is missing",
-            Cond::StaleIfMatch => "stale `If-Match` (re-read and retry)",
-            Cond::MalformedIfMatch => "malformed `If-Match` header",
-            Cond::MalformedIdempotencyKey => {
-                "malformed `Idempotency-Key` header (1..128 of `A-Z a-z 0-9 . _ : -`); nothing was done"
-            }
-            Cond::UnknownResource => "unknown resource",
-            Cond::MalformedBody => "malformed body / unknown field",
-            Cond::InvalidTree => "invalid tree: dangling/cyclic parent or depth",
-            Cond::BaseDefined => "base-defined (edit config.yaml)",
-            Cond::GrantChange => "grant change on an existing definition",
-            Cond::BoundKeys => "one or more keys are still bound (rebind/delete them first)",
-            Cond::StillParent => "another group still names it as parent",
-            Cond::GovernanceOff => "governance is not enabled on this server",
-            Cond::NoSigningKey => "no signing key is configured for signed-token minting",
-            Cond::RecoveryConflict => {
-                "the retained operation, recovery version, verdict or resolution authority conflicts with the request"
-            }
-            Cond::IdempotencyInFlight => "an `Idempotency-Key` request is already in flight",
-            Cond::AtKeyCap => "the group is at the `limits.max_keys_per_principal` cap",
-            Cond::KeyRevoked => "the key is revoked, and a revoked key is never re-enabled",
-            Cond::ParentWithoutGroup => "`parent` was given without `group`",
-            Cond::KeyExpiryFields => "bad `expires_in` / `expires_at`",
-            Cond::RebindTargetMissing => "the rebind target group does not exist",
-            Cond::HookNoAck => "the hook did not acknowledge; nothing committed",
-            Cond::SettingsPush => "a config change landed during the settings push; retry",
-            Cond::MalformedCursor => "malformed pagination `cursor`",
-            Cond::CursorMismatch => {
-                "pagination `cursor` issued for another operation or another set of filters"
-            }
-            Cond::MissingRequiredQuery => "missing or unknown required query parameter",
-            Cond::InvalidQueryValue => "invalid query-parameter value",
-            Cond::NonNumericPath => "non-numeric path segment",
-            Cond::InvalidConfig => "invalid config; nothing changed",
-            Cond::UnknownModule => "unknown module / malformed body",
-            Cond::LockoutSelf => "the new chain would lock the caller out",
-            Cond::NoDiskBase => {
-                "ephemeral busbar: no disk config to read, merge onto, or revert to"
-            }
-            Cond::UntrustedUpload => "the upload is untrusted and not opted-in",
-            Cond::InvalidFilename => "invalid plugin filename",
-            Cond::NotLoadable => {
-                "the artifact is not loadable: bad archive/manifest, or it fails structure/trust \
-                 validation"
-            }
-            Cond::Overlong => "an id or name exceeds its length cap",
-            Cond::NoSupervisor => {
-                "no process supervisor was detected, so exiting would leave busbar down; re-send \
-                 with `confirm: true` if a supervisor will restart it"
-            }
-            Cond::NotRestartable => {
-                "this process has no shutdown channel, so it cannot restart itself"
-            }
-            Cond::UnknownSection => {
-                static PROSE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-                    format!(
-                        "unknown overlay section (expected one of {})",
-                        busbar_kernel::config::overlay::OverlaySection::valid_names()
-                    )
-                });
-                PROSE.as_str()
-            }
-            Cond::InvalidLabels => {
-                "invalid mint-time `labels`: a reserved or invalid metric label name, or too \
-                 many/too long"
-            }
-            Cond::TrustCeilingRaise => {
-                "raising `max_admin_scope` is refused over the admin API; the trust ceiling is \
-                 operator file policy; lower it here, raise it in config.yaml"
-            }
-            Cond::OperatorFilePolicy => {
-                "the operator credential is operator file policy; set or change it in config.yaml \
-                 and POST /config/reload"
-            }
-            Cond::StillReferenced => {
-                "another config section still references this definition by bare name (remove the \
-                 reference first)"
-            }
-            Cond::Unpriced => {
-                "a rate card is configured and names no price for a class this usage reached \
-                 (an unpriced class refuses; it never reads 0)"
-            }
-            Cond::RestartUnreachable => {
-                "restart-only change on an in-memory Store (set it in config.yaml or configure a \
-                 durable store)"
-            }
-            Cond::NameCollision => {
-                "the plugin name/alias collides with an already-installed plugin under a different \
-                 filename"
-            }
-            Cond::PluginRejected => {
-                "a plugin refused the request in its own words (its text and condition are in `details`)"
-            }
-            Cond::TelemetryDisabled => {
-                "the operator set telemetry.enabled: false, so the metric registry is off"
-            }
-            Cond::ConfigCandidateRefused => {
-                "the configuration candidate was refused (another instance did not open, or the \
-                 candidate is invalid); nothing committed"
-            }
         }
     }
 }
@@ -782,45 +676,6 @@ fn named_map_declared_errors(
         (Get, NamedMapShape::Item) => de![NotFound / UnknownResource],
         _ => &[],
     }
-}
-
-#[cfg(feature = "openapi-schema")]
-pub fn declared_responses(method: MethodTag, rel: &str) -> Vec<(String, String)> {
-    let declared = declared_errors(method, rel);
-
-    let mut by_status: Vec<(u16, Vec<(&'static str, &'static str)>)> = Vec::new();
-    for de in declared {
-        let (status, code, phrase) = (de.kind.status(), de.kind.code(), de.cond.phrase());
-        let slot = match by_status.iter_mut().find(|(s, _)| *s == status) {
-            Some(slot) => &mut slot.1,
-            None => {
-                by_status.push((status, Vec::new()));
-                &mut by_status.last_mut().expect("just pushed").1
-            }
-        };
-        if !slot.contains(&(code, phrase)) {
-            slot.push((code, phrase));
-        }
-    }
-    by_status.sort_by_key(|(status, _)| *status);
-    by_status
-        .into_iter()
-        .map(|(status, clauses)| {
-            let mut by_code: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
-            for (code, phrase) in clauses {
-                match by_code.iter_mut().find(|(c, _)| *c == code) {
-                    Some((_, phrases)) => phrases.push(phrase),
-                    None => by_code.push((code, vec![phrase])),
-                }
-            }
-            let description = by_code
-                .into_iter()
-                .map(|(code, phrases)| format!("`{code}`: {}", phrases.join(", ")))
-                .collect::<Vec<_>>()
-                .join(" | ");
-            (status.to_string(), description)
-        })
-        .collect()
 }
 
 #[cfg(test)]

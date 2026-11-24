@@ -619,7 +619,7 @@ plane_behaviour! {
     registry_contains: Option<RegistryContainsHook>,
 
     /// ATTACH THIS PLANE'S ADMIN TRUST-VERB SCHEMAS to the OpenAPI document — the plane half of the
-    /// schema pass in `busbar_core_admin::v1::json::handlers::openapi_doc`. Handed the SHARED response
+    /// schema pass in `busbar_openapi_gen::openapi_doc` (tools/openapi-gen). Handed the SHARED response
     /// and request [`schemars::SchemaGenerator`]s and the `paths` map, it registers its own view/body
     /// types into `#/components/schemas` and attaches their `$ref`s onto the paths its [`Self::openapi`]
     /// fragment inserted — so `handlers` names no plane's view type and the document

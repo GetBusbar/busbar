@@ -274,8 +274,8 @@ fn a_budget_of_a_unit_round_trips_through_the_admin_write_and_read_paths() {
 
     // The accepted form: the published Group form takes the budget of the unit, and refuses `of`
     // beside a metric that is not a budget, exactly as the parser does.
-    let defs = crate::v1::json::config_forms::schema_document()["$defs"].clone();
-    let form = crate::v1::json::config_forms::validator(&json!({
+    let defs = busbar_openapi_gen::schema_document()["$defs"].clone();
+    let form = busbar_openapi_gen::validator(&json!({
         "$schema":"https://json-schema.org/draft/2020-12/schema",
         "x-busbar-settings-profile":"integer-token-v1",
         "$defs":defs,

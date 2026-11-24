@@ -68,7 +68,7 @@ fn kinds_lists_root_terms_from_declarations() {
 #[cfg(feature = "openapi-schema")]
 #[test]
 fn kinds_lists_root_terms_usage_has_no_token_fields() {
-    let doc = crate::v1::json::openapi_doc();
+    let doc = busbar_openapi_gen::openapi_doc();
     let schemas = &doc["components"]["schemas"];
     let breakdown = &schemas["UsageBreakdown"]["properties"];
     assert!(
