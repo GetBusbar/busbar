@@ -153,8 +153,14 @@ impl GovState {
         {
             // R0: one receipt-restore snapshot for the batch, under the flushing lock (this
             // function's only caller holds it), dropped at the end of this block, before the
-            // batch's first keep (see `UnitReceiptSnapshot`).
-            let mut receipts = crate::governance::recovery::UnitReceiptSnapshot::default();
+            // batch's first keep (see `UnitReceiptSnapshot`). R0b: it reads only the heads of the
+            // terminal operations of the batch's live units sealed here, by key, together.
+            let mut receipts = crate::governance::recovery::UnitReceiptSnapshot::of_batch(
+                items
+                    .iter()
+                    .filter(|item| !item.recovered && item.sealed_here)
+                    .flat_map(|item| item.snapshot.terminal.iter().flatten().cloned()),
+            );
             for (at, item) in items.iter_mut().enumerate() {
                 let start = intents.len();
                 // A recovered unit, or one whose terminal this process did not seal, takes the
