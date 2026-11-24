@@ -9,7 +9,11 @@
 //! 2. a config with no `auth:` block is written the explicit open chain and the 1.5.5 reach, and
 //!    the upgraded document boots again;
 //! 3. a 1.5.5 admin token reference passes `--validate`, and its value is never printed;
-//! 4. a provider's loopback `http://` token_url keeps answering (its acceptance is written).
+//! 4. a provider's loopback `http://` token_url keeps answering (its acceptance is written);
+//! 5. `auth.chain: []` is upgraded as a config with no `auth:` block is, and the same chain in a
+//!    stamped document is refused;
+//! 6. the scorekeeper's recorded deployment (an admin token, no data-plane chain) serves its data
+//!    plane after the upgrade.
 //!
 //! The 1.5.5 hook and exporter shapes are in `export_env_secrets.rs` (they need the dropped-in
 //! images); the published benchmark's deployment is `benchmark_configuration_boots.rs`.
@@ -25,7 +29,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use busbar_contract::yaml::prelude::{Value, ValueExt};
+use busbar_contract::yaml::prelude::{MappingExt, Value, ValueExt};
 
 /// An OpenAI chat completion, the shape the mock answers.
 const COMPLETION: &str = r#"{"id":"chatcmpl-mig","object":"chat.completion","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
@@ -379,5 +383,192 @@ fn a_1_5_5_loopback_http_token_url_migrates_boots_and_its_mint_is_refused() {
             .is_mapping(),
         "the provider's own acceptance is written:\n{migrated}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The 1.5.5 document with `auth.chain: []` (its Docker default's open front door).
+const EMPTY_CHAIN_1_5_5: &str = include_str!("fixtures/upgrade_1_5_5/empty_chain.yaml");
+/// The scorekeeper's recorded 1.5.5 deployment: an admin token and no data-plane chain.
+const ADMIN_TOKEN_ONLY_1_5_5: &str = include_str!("fixtures/upgrade_1_5_5/admin_token_only.yaml");
+/// The public benchmark's catalog, which the recorded deployment reads.
+const BENCHMARK_PROVIDERS: &str = include_str!("fixtures/benchmark-busbar/providers.gen.yaml.tmpl");
+
+/// The document the first boot wrote in `dir`: stamped, with the one open form of the 1.5.5 empty
+/// chain (`auth.chain: [anonymous]` and the 1.5.5 reach, every pool); `log` holds the BUSBAR-8014
+/// line naming the 1.5.5 `spelling` it found.
+fn upgraded_to_the_open_chain(dir: &Path, log: &Path, spelling: &str) -> Value {
+    let migrated = std::fs::read_to_string(dir.join("config.yaml")).expect("config.yaml");
+    let doc: Value = busbar_contract::yaml::from_str(&migrated).expect("the migrated YAML");
+    assert!(
+        doc.get("config_version").is_some(),
+        "the first boot stamped the document:\n{migrated}"
+    );
+    assert_eq!(
+        words(doc.at("auth").at("chain")),
+        Some(vec!["anonymous".to_owned()]),
+        "the 1.5.5 empty chain is written as the explicit open chain:\n{migrated}"
+    );
+    assert_eq!(
+        words(
+            doc.at("auth")
+                .at("role_bindings")
+                .at("anonymous")
+                .at("*")
+                .at("allowed_pools")
+        ),
+        Some(vec!["*".to_owned()]),
+        "the 1.5.5 reach (every pool) is written:\n{migrated}"
+    );
+    let said = std::fs::read_to_string(log).unwrap_or_default();
+    assert!(
+        said.lines()
+            .any(|line| line.contains("BUSBAR-8014") && line.contains(spelling)),
+        "the upgrade says loudly which 1.5.5 spelling of the empty chain it opened ({spelling}):\n{said}"
+    );
+    doc
+}
+
+/// Boot the deployment in `dir`, logging to `log`: it must exit non-zero without ever answering
+/// `/healthz` on `data`. Its log.
+fn refused_at_boot(dir: &Path, log: &Path, data: u16, env: &[(&str, &str)]) -> String {
+    let file = std::fs::File::create(log).expect("the node's log");
+    let mut node = common::boot::Reap(
+        command(dir, env)
+            .stdout(file.try_clone().expect("the log, twice"))
+            .stderr(file)
+            .spawn()
+            .expect("boot the 1.6 document"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = node.0.try_wait().expect("try_wait") {
+            break status;
+        }
+        let said = std::fs::read_to_string(log).unwrap_or_default();
+        assert!(
+            !common::boot::healthz_answers(data),
+            "the 1.6 document boots and serves; log:\n{said}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "the 1.6 document neither serves nor exits; log:\n{said}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let said = std::fs::read_to_string(log).unwrap_or_default();
+    assert!(
+        !status.success(),
+        "the 1.6 document is refused ({status:?}); log:\n{said}"
+    );
+    said
+}
+
+/// Shape 5 (designer 2A, YAML-3.0-MOVE r3 ruling: MATCH): `auth.chain: []` in a 1.5.5 document is
+/// the open front door 1.5.5 booted (1.5.5 `main.rs:3057-3066`, "an explicit empty chain (operator
+/// opted in)"). The first boot upgrades it to the one open form a config with no `auth:` block
+/// gets, serves a caller that presents no credential, and says so in a BUSBAR-8014 line. The 1.6
+/// reader stays strict: the same chain in the stamped document is refused, naming `auth.chain`.
+#[test]
+fn a_1_5_5_empty_chain_boots_open_with_the_1_5_5_reach_and_in_a_1_6_document_is_refused() {
+    let dir = workdir("empty-chain");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let upstream = mock(Arc::clone(&seen));
+    let data = common::boot::free_port();
+    std::fs::write(
+        dir.join("config.yaml"),
+        EMPTY_CHAIN_1_5_5.replace("{DATA_PORT}", &data.to_string()),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("providers.yaml"),
+        format!("open:\n  protocol: openai\n  base_url: http://127.0.0.1:{upstream}\n"),
+    )
+    .unwrap();
+    let log = dir.join("node.log");
+    let node = serve(&dir, &log, data, &[]);
+    let dump = common::boot::DumpOnPanic(&log);
+    let (status, raw) = chat(data).expect("the call is answered");
+    assert_eq!(
+        status, 200,
+        "a caller presenting no credential is served as on 1.5.5; answer:\n{raw}"
+    );
+    drop(node);
+    let mut doc = upgraded_to_the_open_chain(&dir, &log, "`auth.chain: []`");
+
+    // The same chain written in the stamped (1.6) document: refused at boot, never served.
+    let auth = doc
+        .get_mut("auth")
+        .and_then(|auth| auth.as_mapping_mut())
+        .expect("the upgraded `auth:` block");
+    auth.insert_key("chain", Value::Array(Vec::new()));
+    auth.remove_key("role_bindings");
+    let stamped = busbar_contract::yaml::to_string(&doc).expect("the 1.6 document");
+    std::fs::write(dir.join("config.yaml"), &stamped).unwrap();
+    let refused_log = dir.join("refused.log");
+    let said = refused_at_boot(&dir, &refused_log, data, &[]);
+    assert!(
+        said.contains("auth.chain is empty: no verifier"),
+        "the 1.6 document's empty chain is refused, naming `auth.chain`:\n{said}\n\
+         the document:\n{stamped}"
+    );
+    drop(dump);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Shape 6 (PT1-NEW-FROM-SCOREKEEPER): the scorekeeper's recorded 1.5.5 deployment states an
+/// admin token and no data-plane chain (`auth: { admin_auth: [admin-tokens] }`). 1.5.5 ran its
+/// data plane open; dev migrated it to an EMPTY chain and answered nothing. The upgraded node
+/// keeps the admin chain as written, serves a data request from a caller that presents no
+/// credential, and dials the upstream with the provider's own key.
+#[test]
+fn the_recorded_1_5_5_admin_token_only_deployment_boots_open_and_serves_a_data_request() {
+    let dir = workdir("admin-token-only");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let upstream = mock(Arc::clone(&seen));
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    std::fs::write(
+        dir.join("config.yaml"),
+        ADMIN_TOKEN_ONLY_1_5_5
+            .replace("{GW_PORT}", &data.to_string())
+            .replace("{ADMIN_PORT}", &admin.to_string()),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("providers.yaml"),
+        BENCHMARK_PROVIDERS.replace("{MOCK_PORT}", &upstream.to_string()),
+    )
+    .unwrap();
+    let env = [
+        ("BENCH_MOCK_KEY", "sk-mig-bench"),
+        (
+            "BENCH_BEDROCK_KEY",
+            "AKIAMOCKACCESSKEY:mock-secret-access-key",
+        ),
+        ("BUSBAR_ADMIN_TOKEN", "mig-155-bench-admin-token"),
+        ("BUSBAR_STATE_FILE", ""),
+    ];
+    let log = dir.join("node.log");
+    let node = serve(&dir, &log, data, &env);
+    let dump = common::boot::DumpOnPanic(&log);
+    let (status, raw) = chat(data).expect("the data request is answered");
+    drop(node);
+    assert_eq!(
+        status, 200,
+        "the 1.5.5 open data plane is served after the upgrade; answer:\n{raw}"
+    );
+    let sent = heads(&seen);
+    assert!(
+        sent.iter().any(|head| {
+            head.starts_with("POST ") && head.to_ascii_lowercase().contains("bearer sk-mig-bench")
+        }),
+        "the upstream is dialled with the provider's key; requests: {sent:?}"
+    );
+    let doc = upgraded_to_the_open_chain(&dir, &log, "an `auth:` block with no `chain:`");
+    assert_eq!(
+        words(doc.at("auth").at("admin_auth")),
+        Some(vec!["admin-tokens".to_owned()]),
+        "the admin chain is kept as written"
+    );
+    drop(dump);
     let _ = std::fs::remove_dir_all(&dir);
 }

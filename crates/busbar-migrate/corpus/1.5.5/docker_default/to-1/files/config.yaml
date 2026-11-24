@@ -27,8 +27,13 @@ identity-providers:
   admin-tokens: {module: admin-tokens, settings: {sha256: e128c9f699f7001271dd416294593f0d4216983db396a11a56007f658696fe8a}}
 
 auth:
-  chain: []                                            # open data-plane relay — see the note above
+  chain: [anonymous]                                            # open data-plane relay — see the note above
   admin_auth: [admin-tokens]                           # bare NAME into identity-providers: above
+  role_bindings:
+    anonymous:
+      "*":
+        allowed_pools:
+        - "*"
 
 providers:
   anthropic:
