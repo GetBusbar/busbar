@@ -242,8 +242,17 @@ fn unit_rows_dropped_with_their_unit_are_held_by_the_queue() {
         "degraded",
         "key:k",
     ));
-    let before = PENDING_AUDIT.lock_rows().queued.len() + PENDING_AUDIT.held_len();
     drop(rows);
-    let after = PENDING_AUDIT.lock_rows().queued.len() + PENDING_AUDIT.held_len();
-    assert!(after >= before + 1, "the queue took the row");
+    let named = |p: &PendingAudit| {
+        p.suffix
+            .windows(b"unit:dropped".len())
+            .any(|w| w == b"unit:dropped")
+    };
+    let q = PENDING_AUDIT.lock_rows();
+    let in_queue = q.queued.iter().any(named) || q.held.iter().any(named);
+    drop(q);
+    let in_chain = !AUDIT_LOG
+        .list_filtered(0, 10, None, Some("unit:dropped"))
+        .is_empty();
+    assert!(in_queue || in_chain, "the queue took the row");
 }

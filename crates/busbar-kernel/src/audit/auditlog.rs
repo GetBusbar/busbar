@@ -2259,6 +2259,131 @@ pub fn emit_unit_row_now(action: &str, resource: &str, outcome: &str, principal:
     submit_row(ADMIN_LOG, suffix, EventOrigin::Mutation, AuditClass::Unit);
 }
 
+/// ONE AUDIT ROW ABOUT A UNIT, IN THAT UNIT'S CUSTODY (PERF-1-AUDIT C.2): its facts and the
+/// second it was written are final when it is made, so the row it becomes when the unit's
+/// retirement hands it to the queue is the row it would have been at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnitAuditRow {
+    ts: u64,
+    action: String,
+    resource: String,
+    outcome: &'static str,
+    principal: String,
+}
+
+impl UnitAuditRow {
+    /// The row `action` on `resource`, written now.
+    #[must_use]
+    pub fn new(action: &str, resource: &str, outcome: &'static str, principal: &str) -> Self {
+        Self {
+            ts: busbar_kernel::store::now(),
+            action: action.into(),
+            resource: resource.into(),
+            outcome,
+            principal: principal.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+
+    #[must_use]
+    pub fn resource(&self) -> &str {
+        &self.resource
+    }
+
+    #[must_use]
+    pub const fn outcome(&self) -> &'static str {
+        self.outcome
+    }
+
+    #[must_use]
+    pub fn principal(&self) -> &str {
+        &self.principal
+    }
+
+    /// The bytes the row keeps in its unit's custody.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.action.len() + self.resource.len() + self.principal.len()
+    }
+
+    fn original(&self) -> PendingAudit {
+        let (suffix, _) = admin_suffix(
+            self.ts,
+            &self.action,
+            &self.resource,
+            self.outcome,
+            &self.principal,
+        );
+        pending_audit_of(ADMIN_LOG, suffix, EventOrigin::Mutation, AuditClass::Unit)
+    }
+
+    /// No unit keeps it (the unit is gone, or the sink has no units): the queue's own hold
+    /// takes it, in order. Never dropped.
+    pub fn hold(self) {
+        drain_pending_audit();
+        match PENDING_AUDIT.offer(self.original()) {
+            Offered::Queued | Offered::Held => {}
+        }
+        drain_pending_audit();
+    }
+}
+
+/// THE AUDIT ROWS ONE UNIT HOLDS, in the order it wrote them: the fifth join of its retirement
+/// (PERF-1-AUDIT C.2). [`Self::transfer`] hands them to the queue; the unit may retire only once
+/// it answers `true`. Dropped with rows still in it (a unit removed by another path than its
+/// retirement), it hands them to the queue's hold: a unit never takes its evidence with it.
+#[derive(Debug, Default)]
+pub struct UnitAuditRows {
+    rows: VecDeque<UnitAuditRow>,
+}
+
+impl UnitAuditRows {
+    pub fn push(&mut self, row: UnitAuditRow) {
+        self.rows.push_back(row);
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// Hand every row to the bounded queue, oldest first. `false` when the queue refused one:
+    /// it and the rows after it stay here, the join does not hold and the unit stays retained.
+    /// Takes only the queue's own lock (safe under the unit's book lock); never waits.
+    #[must_use]
+    pub fn transfer(&mut self) -> bool {
+        let mut moved = false;
+        while let Some(row) = self.rows.front() {
+            if PENDING_AUDIT.try_enqueue_original(row.original()).is_err() {
+                return false;
+            }
+            self.rows.pop_front();
+            moved = true;
+        }
+        if moved {
+            drain_pending_audit();
+        }
+        true
+    }
+}
+
+impl Drop for UnitAuditRows {
+    fn drop(&mut self) {
+        for row in std::mem::take(&mut self.rows) {
+            row.hold();
+        }
+    }
+}
+
 pub fn emit_admin_hostless_now(action: &str, resource: &str, outcome: &str, principal: &str) {
     let ts = busbar_kernel::store::now();
     emit_admin_hostless(ts, action, resource, outcome, principal);

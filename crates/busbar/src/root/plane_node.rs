@@ -1140,7 +1140,43 @@ impl serde::Serialize for HookFacts<'_> {
     }
 }
 
+impl NodeEndPost {
+    /// A row about unit `unit`: kept in the unit's own custody (PERF-1-AUDIT C.2), else held by
+    /// the admin audit queue. Never dropped, never waited for.
+    fn keep_unit_row(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
+        let row = match self.node() {
+            Some(node) => match node.hold_unit_row(unit, row) {
+                Ok(()) => return,
+                Err(row) => row,
+            },
+            None => row,
+        };
+        row.hold();
+    }
+}
+
+/// The plane driver's audit sink of this Node's units: a unit's rows stay in its custody.
+impl busbar_kernel::plane_driver::AuditSink for NodeEndPost {
+    fn record(&self, action: &str, resource: &str, outcome: &'static str, principal: &str) {
+        busbar_kernel::plane_driver::AuditSink::record(
+            &busbar_kernel::plane_driver::CoreAudit,
+            action,
+            resource,
+            outcome,
+            principal,
+        );
+    }
+
+    fn record_unit(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
+        self.keep_unit_row(unit, row);
+    }
+}
+
 impl busbar_kernel::plane_driver::EndPost for NodeEndPost {
+    fn audit_unit(&self, unit: UnitKey, row: busbar_kernel::audit::auditlog::UnitAuditRow) {
+        self.keep_unit_row(unit, row);
+    }
+
     fn checkpoint_decoded(&self, key: UnitKey, class: OpClassId) {
         if let Some(open) = self.lock(key).get_mut(&key) {
             open.checkpoint_class = Some(class);
