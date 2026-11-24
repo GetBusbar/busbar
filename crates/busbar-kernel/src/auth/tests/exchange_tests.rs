@@ -686,3 +686,72 @@ async fn suppressed_exchange_refusal_repeats_are_counted_not_lost() {
         "the count was reset after it was stated"
     );
 }
+
+/// CODES-C4 (designer 1, point 1): `SelfMintDisabled` and `Unbound` are raised before the subject
+/// safety check, so an unsafe subject refused for either reason must still never be written: the
+/// row is attributed to the host and the window is keyed by module alone.
+#[tokio::test]
+async fn an_unsafe_subject_is_never_written_whatever_the_refusal_reason() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let gov = exchange_gov().await;
+
+    let f = Fixture::new("unsafe-off");
+    let subject = format!("vk_{}", f.id);
+    let policy = crate::governance::mint_policy::MintPolicy {
+        self_mint: Some(false),
+        ..Default::default()
+    };
+    let verdict = f.verdict(&subject);
+    assert_eq!(
+        run_admit(&verdict, &f.bindings(), &policy, &gov, true).await,
+        Err(ExchangeError::SelfMintDisabled)
+    );
+    let rows = rows_for(&f.resource("self_mint_disabled")).await;
+    assert_eq!(rows.len(), 1, "self_mint_disabled: {rows:?}");
+    assert_eq!(
+        rows[0].principal,
+        crate::audit::auditlog::PLUGIN_REFUSAL_PRINCIPAL,
+        "an unsafe subject refused as disabled is attributed to the host"
+    );
+
+    let f = Fixture::new("unsafe-unbound");
+    let unbound_subject = format!("{}/route", f.id);
+    let verdict = f.verdict(&unbound_subject);
+    assert_eq!(
+        run_admit(
+            &verdict,
+            &Default::default(),
+            &Default::default(),
+            &gov,
+            true
+        )
+        .await,
+        Err(ExchangeError::Unbound)
+    );
+    let rows = rows_for(&f.resource("unbound")).await;
+    assert_eq!(rows.len(), 1, "unbound: {rows:?}");
+    assert_eq!(
+        rows[0].principal,
+        crate::audit::auditlog::PLUGIN_REFUSAL_PRINCIPAL,
+        "an unsafe subject refused as unbound is attributed to the host"
+    );
+
+    for written in [&subject, &unbound_subject] {
+        assert!(
+            crate::audit::auditlog::AUDIT_LOG
+                .list_filtered(0, usize::MAX, Some("self_serve.mint"), None)
+                .iter()
+                .all(|row| !row.principal.contains(written.as_str())
+                    && !row.resource.contains(written.as_str())),
+            "the unsafe subject {written:?} is in no audit row"
+        );
+        assert!(
+            REFUSAL_WINDOWS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .keys()
+                .all(|(_, principal, _)| principal != written),
+            "the unsafe subject {written:?} is no window key"
+        );
+    }
+}
