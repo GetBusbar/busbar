@@ -1124,7 +1124,9 @@ impl PlaneAuditLog {
         // Placed as `place` places a Store read: at its chain's running instant over the chain in
         // (seq, hash) order, the latest of its own and its kept predecessors' (a same-seq fork with a
         // lower hash is a predecessor).
-        let chain_order = |kept: &KeptAuditEntry| (kept.entry.seq, kept.entry.hash.as_str());
+        fn chain_order(kept: &KeptAuditEntry) -> (u64, &str) {
+            (kept.entry.seq, kept.entry.hash.as_str())
+        }
         let own_order = (entry.seq, entry.hash.as_str());
         let at_ms = ring
             .kept
