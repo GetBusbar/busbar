@@ -1040,7 +1040,9 @@ pub struct AppHandle {
     publication: std::sync::Mutex<()>,
     /// The admission gate: a publication sequence, not a lock (`state::admission_gate`). Every
     /// final admission reads it before and after its synchronous decision
-    /// ([`Self::admit_current`]) and writes nothing shared; a publication opens its exclusive
+    /// ([`Self::admit_current`]); the gate itself writes nothing shared for it (what `authorize`
+    /// reads may: the role-binding key table takes its read lock, `state::bound_keys`); a
+    /// publication opens its exclusive
     /// section while it writes the next generation's process-wide effects (selected policy, limits,
     /// generation cell, request budgets, trust admissions) and stores the App
     /// ([`Self::swap_with_commit`]). A decision that overlapped a section is judged again, so each
@@ -1249,7 +1251,8 @@ impl AppHandle {
     /// `authorize` checks the exact frozen request against this App. It must not perform I/O,
     /// call a plugin or consume replay. A successful replay owner retains the returned lease.
     ///
-    /// The decision runs between two reads of the publication sequence and takes no lock: when no
+    /// The decision runs between two reads of the publication sequence; the gate takes no lock
+    /// (what `authorize` reads may: the role-binding key table, `state::bound_keys`). When no
     /// publication section opened in between, `authorize` read one generation and every
     /// process-wide effect its publication wrote, and its verdict stands. When one did, the
     /// verdict (an admission or a refusal) is discarded and the decision is made again, from the
