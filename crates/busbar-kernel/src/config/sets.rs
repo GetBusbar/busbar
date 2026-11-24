@@ -203,7 +203,7 @@ pub fn default_max_hops() -> usize {
 /// the plane declares for its sets (so each plane's customers write their own word).
 const FALLBACK_KEY_PREFIX: &str = "fallback_";
 
-/// The one structured fallback key (`fallback_set`, core's kind word; a 1.5.5 `fallback_pool` is
+/// The one structured fallback key (`fallback_set`, core's kind word; the 1.5.5 spelling is
 /// moved to it once by the migrator's key-move data, never read here).
 const FALLBACK_KEY_WORD: &str = "set";
 
