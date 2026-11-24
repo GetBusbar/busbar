@@ -1031,12 +1031,12 @@ pub fn canonical_manifest_bytes(m: &Manifest) -> Vec<u8> {
         former_names,
     } = m;
     let mut sorted = BTreeMap::new();
-    macro_rules! include {
+    macro_rules! insert_fields {
         ($($field:ident),+) => {$(
             sorted.insert(stringify!($field), json::to_value($field).expect("manifest field is serializable"));
         )+};
     }
-    include!(
+    insert_fields!(
         name,
         alias,
         kind,
@@ -1051,19 +1051,19 @@ pub fn canonical_manifest_bytes(m: &Manifest) -> Vec<u8> {
         schema_derived
     );
     if host.is_some() {
-        include!(host);
+        insert_fields!(host);
     }
     if settings_schema.is_some() {
-        include!(settings_schema);
+        insert_fields!(settings_schema);
     }
     if !declares.is_empty() {
-        include!(declares);
+        insert_fields!(declares);
     }
     if statement.is_some() {
-        include!(statement);
+        insert_fields!(statement);
     }
     if !former_names.is_empty() {
-        include!(former_names);
+        insert_fields!(former_names);
     }
     json::to_vec(&sorted).expect("canonical manifest serializes")
 }
