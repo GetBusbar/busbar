@@ -691,18 +691,22 @@ impl Breaker for BreakerAdapter {
         }
     }
 
+    /// Every admitted request is debited, even past the last slot (AUDIT-RING-AND-SPEND-BUDGET);
+    /// `true` only when it took a unit that was left, so only such a unit is ever refunded.
     fn spend_budget(&self, destination: DestinationId) -> bool {
-        if let Some(routes) = &self.retained {
-            if !routes.contains_key(&destination) {
-                return false;
+        match &self.retained {
+            Some(routes) => {
+                routes.contains_key(&destination)
+                    && self
+                        .budgets
+                        .get(&destination)
+                        .is_none_or(|budget| budget.debit_admitted())
             }
-            if let Some(budget) = self.budgets.get(&destination) {
-                budget.debit_admitted();
-            }
-        } else if let Some(budget) = self.unit.budget(destination) {
-            budget.debit_admitted();
+            None => self
+                .unit
+                .budget(destination)
+                .is_none_or(|budget| budget.debit_admitted()),
         }
-        true
     }
 
     fn refund_budget(&self, destination: DestinationId) {
