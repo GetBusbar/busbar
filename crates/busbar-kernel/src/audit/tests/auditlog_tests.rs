@@ -1869,3 +1869,7 @@ async fn serving_observers_keep_the_bootstrap_audit_original_on_its_exact_attach
         "publication cannot reframe a retained original"
     );
 }
+
+/// PERF-1-AUDIT C: the queue holds or refuses, never drops.
+#[path = "audit_backpressure_tests.rs"]
+mod backpressure;
