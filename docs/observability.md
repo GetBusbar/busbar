@@ -196,6 +196,7 @@ operator-chosen and not listed.
 | `busbar_budget_overshoot_micros_total` | counter | `limit` | none | Micros live sessions and streams ran past an on_exhaustion: finish budget limit, by limit id; each checkpoint adds what it overshoots beyond the last |
 | `busbar_build_info` | gauge | `version` | none | Build identity: always 1, labelled with the running version |
 | `busbar_card_history_alarms_total` | counter | none | none | Rate-card history alarms raised by the prices runtime |
+| `busbar_credential_issues_total` | counter | `outcome`, `reason` | none | Credentials planes asked core to issue (I_ISSUE_FOR_RESOURCE), by outcome (issued, denied, not_trusted) and reason |
 | `busbar_export_audit_integrity_failures_total` | counter | `instance` | none | Export audit integrity failure occurrences by instance |
 | `busbar_export_capture_refusals_total` | counter | `instance`, `reason` | none | Export capture admission refusals by instance and bounded reason |
 | `busbar_export_custody_total` | counter | `instance`, `stream`, `level` | none | Accepted export lines by instance, stream and checked custody level |

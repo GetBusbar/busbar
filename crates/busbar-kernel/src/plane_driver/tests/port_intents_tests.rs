@@ -27,8 +27,8 @@ use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::PortError;
 
 use super::{
-    DurableDecider, DurableWork, IntentHost, Looked, Namespace, Resolver, TrustItems, WorkDecider,
-    WorkIntent, WorkOutcome,
+    DurableDecider, DurableWork, IntentHost, IssueRecord, Looked, Namespace, Resolver, TrustItems,
+    WorkDecider, WorkIntent, WorkOutcome,
 };
 use crate::plane_driver::port_channels::Held;
 use crate::plane_driver::port_services::ObservationIn;
@@ -420,6 +420,8 @@ struct Host {
     mirrored: Option<&'static str>,
     obs_status: u32,
     work_identity: Mutex<Vec<u8>>,
+    /// The issue outcomes recorded (`IntentHost::issue_recorded`): `outcome reason resource principal`.
+    audited: std::sync::Arc<Mutex<Vec<String>>>,
 }
 
 impl Host {
@@ -429,6 +431,10 @@ impl Host {
 
     fn seen(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
+    }
+
+    fn audited(&self) -> Vec<String> {
+        self.audited.lock().unwrap().clone()
     }
 }
 
@@ -493,6 +499,13 @@ impl IntentHost for Host {
 
     fn mint<'a>(&'a self, m: TicketMint<'a>) -> BoxFut<'a, Result<(Box<str>, u64), u32>> {
         Box::pin(async move { self.mint_now(m) })
+    }
+
+    fn issue_recorded(&self, issue: &IssueRecord<'_>) {
+        self.audited.lock().unwrap().push(format!(
+            "{} {} {} {}",
+            issue.outcome, issue.reason, issue.resource, issue.principal
+        ));
     }
 
     fn sign<'a>(&'a self, payload: &'a [u8], detached: bool) -> BoxFut<'a, Result<SignedJws, u32>> {
@@ -1561,7 +1574,10 @@ fn run_as(
     identity: &[u8],
 ) -> Result<Vec<crate::plane_driver::port_session::Answer>, SessionError> {
     let (mut task, first) = Task::begin(script, &req(), b"", &Quiet)?;
-    let resolver = Resolver::new(host, None).with_principal("alice", identity);
+    // A request its route's chain verified, holding its own seat at its instance's ticket desk.
+    let resolver = Resolver::new(host, None)
+        .with_principal("alice", identity)
+        .with_own_seat(true);
     let mut answers = Vec::new();
     finish(task.resolve(first, &mut answers, &resolver, &Quiet))?;
     Ok(answers)
@@ -1783,6 +1799,159 @@ fn the_anonymous_principal_is_never_issued_a_credential() {
         host.seen()
     );
     assert_eq!(issued(&script), (9, R_DENIED, 0, Vec::new()));
+}
+
+/// A credential is issued only for a request that holds its own seat at its plane instance's ticket
+/// desk. The seat is keyed by subject, so without this a request a ticket admitted (which holds
+/// none) would be issued one whenever another request of its subject is served on the instance: a
+/// ticket would mint the next one. Refused before the grant or the ticket store is asked, audited.
+#[test]
+fn a_request_without_its_own_seat_is_denied_and_nothing_is_minted() {
+    let script = issue(Some(b"rec"));
+    let host = Host {
+        granted: vec![RESOURCE],
+        ..Host::default()
+    };
+    let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+    let resolver = Resolver::new(&host, None)
+        .with_principal("alice", b"ID")
+        .with_own_seat(false);
+    finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
+    assert!(
+        host.seen().is_empty(),
+        "neither the grant nor the ticket store is asked: {:?}",
+        host.seen()
+    );
+    assert_eq!(issued(&script), (9, R_DENIED, 0, Vec::new()));
+    assert_eq!(
+        host.audited(),
+        ["denied no_own_seat streams:test-model alice"]
+    );
+}
+
+/// Every issue is recorded (`IntentHost::issue_recorded`: its audit row and its metric), the
+/// credential issued and each refusal alike, never the credential text.
+#[test]
+fn an_issued_credential_and_each_refused_one_are_recorded() {
+    let host = Host {
+        granted: vec![RESOURCE],
+        ..Host::default()
+    };
+    run_as(&issue(Some(b"rec")), &host, b"ID").unwrap();
+    assert_eq!(host.audited(), ["issued issued streams:test-model alice"]);
+
+    let host = Host {
+        granted: vec!["streams:other-model"],
+        ..Host::default()
+    };
+    run_as(&issue(Some(b"rec")), &host, b"ID").unwrap();
+    assert_eq!(
+        host.audited(),
+        ["denied not_granted streams:test-model alice"]
+    );
+
+    let host = Host {
+        granted: vec![RESOURCE],
+        refuse: Some(R_UNSUPPORTED),
+        ..Host::default()
+    };
+    run_as(&issue(None), &host, b"ID").unwrap();
+    assert_eq!(
+        host.audited(),
+        ["denied store_refused streams:test-model alice"]
+    );
+
+    let host = Host {
+        granted: vec![RESOURCE],
+        ..Host::default()
+    };
+    let script = issue(None);
+    let (mut task, first) = Task::begin(&script, &req(), b"", &Quiet).unwrap();
+    let anonymous = Resolver::new(&host, None)
+        .with_principal(crate::auth::native_chain::ANONYMOUS, b"ID")
+        .with_own_seat(true);
+    finish(task.resolve(first, &mut Vec::new(), &anonymous, &Quiet)).unwrap();
+    assert_eq!(
+        host.audited(),
+        [format!(
+            "denied anonymous streams:test-model {}",
+            crate::auth::native_chain::ANONYMOUS
+        )]
+    );
+}
+
+/// The recorded `busbar_credential_issues_total` for `outcome` and `reason`.
+fn issues_counted(outcome: &str, reason: &str) -> u64 {
+    crate::snapshot::snapshot()
+        .expect("the actual recorder is installed")
+        .iter()
+        .flat_map(|family| &family.samples)
+        .filter(|sample| {
+            sample.name == "busbar_credential_issues_total"
+                && sample
+                    .labels
+                    .iter()
+                    .any(|(k, v)| k == "outcome" && v == outcome)
+                && sample
+                    .labels
+                    .iter()
+                    .any(|(k, v)| k == "reason" && v == reason)
+        })
+        .map(|sample| {
+            sample
+                .value
+                .parse::<f64>()
+                .expect("a numeric sample")
+                .round() as u64
+        })
+        .sum()
+}
+
+/// An issue's record is one audit row in the audit sink (action `credential.issue`, the resource,
+/// the outcome, the subject) and one count on `busbar_credential_issues_total` by outcome and
+/// reason: for the credential issued, for core's own refusal, and for a DATA unit's not-trusted one.
+#[test]
+fn an_issue_record_writes_its_audit_row_and_counts_it() {
+    crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    #[derive(Default)]
+    struct Rows(Mutex<Vec<String>>);
+    impl crate::plane_driver::AuditSink for Rows {
+        fn record(&self, action: &str, resource: &str, outcome: &'static str, principal: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("{action} {resource} {outcome} {principal}"));
+        }
+    }
+    let rows = Rows::default();
+    for (outcome, reason) in [
+        ("issued", "issued"),
+        ("denied", "no_own_seat"),
+        ("not_trusted", "before_forward"),
+    ] {
+        let before = issues_counted(outcome, reason);
+        super::record_issue(
+            &rows,
+            &IssueRecord {
+                resource: RESOURCE,
+                principal: "alice",
+                outcome,
+                reason,
+            },
+        );
+        assert!(
+            issues_counted(outcome, reason) > before,
+            "{outcome} {reason}: counted"
+        );
+    }
+    assert_eq!(
+        *rows.0.lock().unwrap(),
+        [
+            "credential.issue streams:test-model issued alice",
+            "credential.issue streams:test-model denied alice",
+            "credential.issue streams:test-model not_trusted alice",
+        ]
+    );
 }
 
 #[test]
