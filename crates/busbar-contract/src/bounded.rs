@@ -11,7 +11,7 @@ pub const MAX_KEYS: usize = 32;
 /// The most usage lines one unit may settle.
 pub const MAX_USAGE_LINES: usize = 16;
 
-/// The most bytes one fixed-size journal record may occupy.
+/// The maximum payload size in bytes for one [`RecordBytes`](crate::kinds::RecordBytes) value.
 pub const MAX_RECORD_BYTES: usize = 512;
 
 /// The per-connection read cursor ceiling, in bytes, credential slab included.

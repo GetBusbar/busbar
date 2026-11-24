@@ -77,7 +77,18 @@ impl Dedupe {
         Self { body: f.0.finish() }
     }
 
-    /// The op's answer from what its async body found: `None` = it applied the op and recorded its
+    /// Interpret the outcome of a store operation that already ran.
+    ///
+    /// The caller must keep the fingerprint lookup, the decision whether to apply the operation,
+    /// and any writes in one atomic transaction or equivalent exclusive scope.
+    /// Pass `Ok(None)` only after a miss and a commit of both the operation's effect and its
+    /// fingerprint under the same `op_id`. Pass `Ok(Some(body))` when the store found a
+    /// fingerprint under that `op_id` and skipped the write. A matching fingerprint succeeds.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the store's error and returns [`OpRefused::Conflict`] if the recorded fingerprint
+    /// fails to prove a replay.
     pub fn answer<B: AsRef<[u8]>>(&self, ran: OpResult<Option<B>>) -> OpResult<()> {
         let found = ran?;
         match self.seen(found.as_ref().map(|b| b.as_ref())) {
@@ -86,7 +97,18 @@ impl Dedupe {
         }
     }
 
-    /// RUN THE OP DEDUPED over the store's log `log`, in ONE atomic step the store holds (its lock,
+    /// Look up an operation in the store's dedupe log and apply it if it is new.
+    ///
+    /// The caller must keep the lookup and any writes within one atomic store operation, using a
+    /// lock or transaction as appropriate. `recorded` looks up the fingerprint under the operation's
+    /// `op_id`. On a miss, `apply` must write both the operation's effect and the supplied
+    /// fingerprint under that same `op_id` atomically. A matching fingerprint succeeds without
+    /// calling `apply`. The store must roll back the change if `apply` refuses the operation.
+    ///
+    /// # Errors
+    ///
+    /// Propagates errors from `recorded` and `apply`. An existing fingerprint that fails to prove
+    /// a replay returns [`OpRefused::Conflict`] without calling `apply`.
     pub fn run<L, B: AsRef<[u8]>>(
         &self,
         log: &mut L,
