@@ -67,11 +67,11 @@ notes = "Unchanged sonic-simd 0.1.4 from the sonic-rs fork repository; see the s
 
 [policy.str0m]
 audit-as-crates-io = true
-notes = "MattJackson/str0m fork at 36833da (str0m 0.24.1 plus `set_fill`, the Host random source for ICE credentials); not yet proposed upstream. See the str0m exemption."
+notes = "MattJackson/str0m fork at 2457006 (str0m 0.24.1 plus `set_fill`, the Host random source for ICE credentials); not yet proposed upstream. See the str0m exemption."
 
 [policy.str0m-proto]
 audit-as-crates-io = true
-notes = "str0m-proto 0.7.0 from the MattJackson/str0m fork at 36833da, the crate that gains `set_fill`; see the str0m exemption."
+notes = "str0m-proto 0.7.0 from the MattJackson/str0m fork at 2457006, the crate that gains `set_fill`; see the str0m exemption."
 
 [policy.tungstenite]
 audit-as-crates-io = true
@@ -462,7 +462,7 @@ version = "2.12.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.is]]
-version = "0.11.1@git:36833da71bb86b5dfc9a88e3f56afa3353bb70db"
+version = "0.11.1@git:245700604d971660eaa591a4e7ef5154aefc9801"
 criteria = "safe-to-deploy"
 notes = "Unchanged is 0.11.1 from the allow-listed MattJackson/str0m fork revision (str0m 0.24.1 plus `set_fill`), required by the linked webrtc image. No self-audit is claimed."
 
@@ -998,12 +998,12 @@ criteria = "safe-to-run"
 notes = "Test-only allocation counter: a dev-dependency of the root tests the distribution builds (a68e05861e). The workspace root already exempts the same version. No self-audit is claimed."
 
 [[exemptions.str0m]]
-version = "0.24.1@git:36833da71bb86b5dfc9a88e3f56afa3353bb70db"
+version = "0.24.1@git:245700604d971660eaa591a4e7ef5154aefc9801"
 criteria = "safe-to-deploy"
 notes = "Allow-listed MattJackson/str0m fork revision: str0m 0.24.1 plus one commit adding `str0m_proto::set_fill` (the media stack's random source points at the host, so every ICE credential is Host-random). Not yet proposed upstream. Required by the linked webrtc image. No self-audit is claimed."
 
 [[exemptions.str0m-proto]]
-version = "0.7.0@git:36833da71bb86b5dfc9a88e3f56afa3353bb70db"
+version = "0.7.0@git:245700604d971660eaa591a4e7ef5154aefc9801"
 criteria = "safe-to-deploy"
 notes = "str0m-proto 0.7.0 at the allow-listed MattJackson/str0m fork revision, the crate that gains `set_fill`; see the str0m exemption. No self-audit is claimed."
 
