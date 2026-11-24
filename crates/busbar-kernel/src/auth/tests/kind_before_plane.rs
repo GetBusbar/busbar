@@ -506,3 +506,100 @@ fn the_table_judges_the_grant_before_the_upgrade_request_and_the_body() {
     facts.body = Some(BodyRead::Taken);
     assert_eq!(decide(walk, &facts), Decision::Run(Step::Scope));
 }
+
+/// The settings schema of the `pools` grammar's plane (as `request_admission_tests` states it).
+const POOLS_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
+
+/// The seat `seat`'s routes over a provider catalog of two member sets: `p`, whose member is a
+/// Caller source (BYOK-MODEL: its carrier fixed at assembly), and `q`, an Operator-source set. The
+/// seat's own kind is `pool`.
+fn caller_source_routes() -> Arc<RequestRoutes> {
+    use crate::config::{self, providers};
+    use crate::plane_driver::provider_catalog::ProviderPlane;
+    let grammar = crate::tests::pools_grammar("seat");
+    let definitions = providers::catalog_from_str(
+        "provider:\n  protocol: wire\n  base_url: https://upstream.example\n",
+        &grammar,
+    )
+    .unwrap();
+    let deployment = config::deploy_from_yaml_str("providers:\n  provider: {api_key: none}\npools:\n  models:\n    m:\n      provider: provider\n      upstream_model: wire-m\n  p: {members: [m]}\n  q: {members: [m]}\n", &grammar).unwrap();
+    let mut resolved = config::resolve_with_provider_planes(
+        &deployment,
+        &definitions,
+        &[ProviderPlane {
+            instance: "seat".into(),
+            image: "image".into(),
+            protocols: ["wire".into()].into(),
+            schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+            member_paths: vec!["/models/*".into()],
+            group_paths: vec!["/*".into()],
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            want_keys: vec!["context_max".into()],
+            settings_schema: Some(POOLS_SETTINGS_SCHEMA.into()),
+            caller_carriers: Vec::new(),
+        }],
+    )
+    .unwrap();
+    let mut plan = resolved.catalogs.remove("seat").unwrap();
+    let walk = plan.select("p").expect("the set `p` is held").to_owned();
+    let carrier = crate::auth_bindings::caller_source::choose_carrier(
+        &[busbar_ports::auth::DeclaredCarrier {
+            place: busbar_ports::auth::CarrierPlace::Header,
+            field: "x-upstream-key".into(),
+            scheme: None,
+            proof: false,
+        }],
+        &[],
+    )
+    .expect("a header carrier no chain position reads");
+    for ((at, _), target) in plan.targets.iter_mut() {
+        if *at == walk {
+            target.caller_carrier = Some(carrier.clone());
+        }
+    }
+    Arc::new(
+        RequestRoutes::new("seat", Some(Arc::from("pool")), Some(Arc::new(plan)), None).unwrap(),
+    )
+}
+
+/// A binding that grants only `allow_caller_credential` (no `allowed_<root term>` list).
+fn caller_grant(sets: &[&str]) -> RoleBindingCfg {
+    RoleBindingCfg {
+        allow_caller_credential: sets.iter().map(|set| (*set).to_owned()).collect(),
+        ..binding(&[])
+    }
+}
+
+/// [`kinded`] on a walk route of kind `pool` whose seat walks [`caller_source_routes`].
+fn caller_walked(grant: RoleBindingCfg) -> Fixture {
+    let mut f = kinded(grant, "pool", None);
+    let route = Arc::get_mut(&mut f.route).expect("the fixture's route is held once");
+    route.owners.routes = caller_source_routes();
+    f
+}
+
+/// BYOK K1 (designer 2A-sec 15:44): a verified caller whose grant is `allow_caller_credential`
+/// naming a Caller-source set of the route's seat holds the grant that set is reached under, so it
+/// passes Approve's kind half (the walk then admits it to that set alone, as itself). A grant naming
+/// no Caller-source set of the seat, and no grant, are refused 403 at Approve, before any replay
+/// claim. Red before: the kind half asked only for the route's own kind (`pool`), so the grant that
+/// is the ONLY way to reach a Caller-source set could never get past it.
+#[tokio::test]
+async fn with_the_grant_it_is_served_as_itself() {
+    let f = caller_walked(caller_grant(&["p"]));
+    assert_eq!(
+        completed(&f, 1).await,
+        Ok(()),
+        "the caller-credential grant of `p` passes Approve on the seat that walks `p`"
+    );
+    for (stream, grant) in [(3, caller_grant(&["elsewhere"])), (5, binding(&[]))] {
+        let f = caller_walked(grant);
+        assert_eq!(completed(&f, stream).await, Err(DataRefused::Scope));
+        assert_eq!(f.replay.0.load(Ordering::SeqCst), 0, "stream {stream}");
+    }
+}

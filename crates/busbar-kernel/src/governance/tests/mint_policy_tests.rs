@@ -443,3 +443,84 @@ fn mint_ttl_ceiling_clamps_over_long_default() {
         "the 90-day default is clamped to the 7-day policy ceiling"
     );
 }
+
+/// BYOK K3 (designer 2A-sec 15:44): the caller-credential grant (kind `caller_credential`, written
+/// `allow_caller_credential`) is capped by a minter's ceiling only through that one field. A ceiling
+/// that does not NAME it caps it at none: the ceiling stating no grant field at all (which caps no
+/// plane grant) and a ceiling of plane grants alike. Under a ceiling naming it, only the listed sets
+/// may be minted, `*` only under `["*"]`. A minter that holds no ceiling is not capped by one.
+#[test]
+fn a_delegated_minter_cannot_mint_the_grant_past_its_ceiling() {
+    let roles = vec!["app-admin".to_string()];
+    let caller = |set: &str| {
+        vec![ScopeRef::of(
+            crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND,
+            set,
+        )]
+    };
+    let named = |list: &[&str]| {
+        std::collections::BTreeMap::from([(
+            crate::config::auth::ALLOW_CALLER_CREDENTIAL.to_string(),
+            list.iter().map(|s| (*s).to_string()).collect::<Vec<_>>(),
+        )])
+    };
+    let mint = |ceiling: RoleCeiling, set: &str| {
+        role_policy("app-admin", ceiling, None).check_mint(&req(
+            &roles,
+            Some(&caller(set)),
+            DAY,
+            true,
+        ))
+    };
+
+    let ttl_only = RoleCeiling {
+        max_ttl_secs: Some(7 * DAY),
+        ..Default::default()
+    };
+    assert!(
+        mint(ttl_only, "byok").is_err(),
+        "a ceiling stating no grant field caps the caller-credential grant at none"
+    );
+    assert!(
+        mint(
+            RoleCeiling {
+                grants: carried(vec!["*".to_string()]),
+                ..Default::default()
+            },
+            "byok"
+        )
+        .is_err(),
+        "a ceiling of plane grants only does not name it"
+    );
+    let listed = || RoleCeiling {
+        grants: named(&["byok"]),
+        ..Default::default()
+    };
+    assert!(mint(listed(), "byok").is_ok(), "a set the ceiling names");
+    assert!(mint(listed(), "other").is_err(), "a set it does not name");
+    assert!(
+        mint(listed(), "*").is_err(),
+        "`*` only under a ceiling stating `[\"*\"]`"
+    );
+    let every = || RoleCeiling {
+        grants: named(&["*"]),
+        ..Default::default()
+    };
+    assert!(mint(every(), "*").is_ok());
+    assert!(mint(every(), "byok").is_ok());
+    let unceilinged = vec!["someone-else".to_string()];
+    assert!(role_policy("app-admin", listed(), None)
+        .check_mint(&req(&unceilinged, Some(&caller("other")), DAY, true))
+        .is_ok());
+
+    // The ceiling is written in configuration under the same one word.
+    let parsed: crate::config::MintCeilingCfg =
+        busbar_contract::yaml::from_str("allow_caller_credential: [byok]\n").unwrap_or_default();
+    assert_eq!(
+        parsed
+            .plane_grants
+            .get(crate::config::auth::ALLOW_CALLER_CREDENTIAL),
+        Some(&vec!["byok".to_string()]),
+        "a mint ceiling states `allow_caller_credential`"
+    );
+}
