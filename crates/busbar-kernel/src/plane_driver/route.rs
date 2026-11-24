@@ -311,10 +311,12 @@ pub trait FarEnd: Sync {
         false
     }
 
-    /// Whether an attempt of the walk was refused at its handshake because its far end is not the
-    /// destination configured (its key moved from its pin, or its certificate does not name the
-    /// host): an exhausted walk then ends not trusted (`R_NOT_TRUSTED`, 403), never "no upstream"
-    /// (OWNER RULING 6).
+    /// Whether the walk's outcome is NOT TRUSTED: at least one attempt was refused at its handshake
+    /// because its far end is not the destination configured (its key moved from its pin, or its
+    /// certificate does not name the host), and EVERY attempt was: none served and none failed for any
+    /// other reason. An exhausted walk then ends not trusted (`R_NOT_TRUSTED`, 403), never "no upstream"
+    /// (OWNER RULING 6). A mixed walk (one not trusted, another down) is the ordinary 503; each
+    /// not-trusted member is audited and counted either way, and never charged to the breaker.
     fn untrusted(&self, token: &Pass<Route>) -> bool {
         let _ = token;
         false

@@ -161,17 +161,23 @@ impl WalkTelemetry {
 
     /// A member's dial was refused as not trusted (OWNER RULING 6): its far end's key moved from its
     /// pin, or its certificate does not name the host (`why`; `text` the handshake's own words).
-    /// Counted on `busbar_upstream_untrusted_total` under the member's pool and lane and the
-    /// trigger, and held for `/stats` until a far end of the member answers again
+    /// Counted on `busbar_upstream_untrusted_total` under the member set (the plane's kind-level
+    /// member-set label, as `busbar_failovers_total` carries it), the lane and the trigger, and held
+    /// for `/stats` until a far end of the member answers again
     /// ([`Self::answered`]).
     pub fn untrusted(
         &self,
-        pool: &str,
+        set: &str,
         destination: DestinationId,
         why: busbar_contract::conn::Untrusted,
         text: &str,
     ) {
-        crate::telemetry::upstream_untrusted_on(pool, self.lane(destination), why.word());
+        crate::telemetry::upstream_untrusted_on(
+            self.plane_key(),
+            set,
+            self.lane(destination),
+            why.word(),
+        );
         let reason = crate::cold::far_end::untrusted_reason(why, text);
         self.untrusted
             .lock()

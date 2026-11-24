@@ -578,7 +578,8 @@ impl Egress {
                 local: None,
                 credential_refused: false,
                 connect_required: None,
-                untrusted: false,
+                attempts: 0,
+                untrusted_refused: 0,
                 sent: false,
                 failed: None,
                 probe_read: None,
@@ -662,7 +663,8 @@ impl Egress {
                 local: None,
                 credential_refused: false,
                 connect_required: None,
-                untrusted: false,
+                attempts: 0,
+                untrusted_refused: 0,
                 sent: false,
                 failed: None,
                 probe_read: None,
@@ -872,10 +874,14 @@ struct State {
     /// §12.12): the `RF_CONNECT_URL` minted for the caller, empty when none could be. Attempt-scoped, as
     /// `credential_refused` is.
     connect_required: Option<Box<str>>,
-    /// An attempt of this walk was refused at its handshake because its far end is not the destination
-    /// configured (`ConnCause::untrusted`). Walk-scoped, never cleared by a later attempt: an exhausted
-    /// walk that met one is refused not trusted (403), never "no upstream" (503).
-    untrusted: bool,
+    /// The attempts this walk installed, one per member dialled (`EgressFarEnd::claim_member`).
+    /// Walk-scoped, never cleared by a later attempt.
+    attempts: u32,
+    /// Of `attempts`, those refused at the handshake because the far end is not the destination
+    /// configured (`ConnCause::untrusted`). Walk-scoped. The walk ends not trusted (403) only when at
+    /// least one was and every attempt was: none served and none failed for any other reason (a mixed
+    /// walk is the ordinary 503, PM ruling UNTRUSTED-SIGNOFF point 3). [`FarEnd::untrusted`].
+    untrusted_refused: u32,
 
     sent: bool,
 
@@ -1810,6 +1816,7 @@ impl EgressFarEnd<'_> {
             w.credential_refused = false;
             w.connect_required = None;
             w.unsent = None;
+            w.attempts = w.attempts.saturating_add(1);
             w.live.replace(live)
         };
         self.retire(old);
@@ -2017,8 +2024,10 @@ impl EgressFarEnd<'_> {
     /// no transient upstream failure is stated against it. It is audited [`AUDIT_UPSTREAM_UNTRUSTED`]
     /// (`busbar::audit`, at WARN), counted on `busbar_upstream_untrusted_total`, and named on the
     /// lane's `/stats` `dead_reason` until a far end of the member answers again. The walk moves on (a
-    /// member that verifies may still serve); once none does, the unit is refused not trusted (403,
-    /// `R_NOT_TRUSTED`), never no route (503).
+    /// member that verifies may still serve). The refusal is counted (`untrusted_refused`), not a walk-wide
+    /// mark: the unit is refused not trusted (403, `R_NOT_TRUSTED`) only when every attempt of the walk was
+    /// refused so; a walk where another member failed otherwise ends the ordinary 503. The audit event,
+    /// the metric and the failover fire for this member either way.
     fn refuse_untrusted(&self, why: busbar_contract::conn::Untrusted, text: &str) -> FarPiece {
         let e = self.egress;
         let _retirement = self.retiring();
@@ -2042,7 +2051,7 @@ impl EgressFarEnd<'_> {
             e.telemetry.failover(member_set, net::UNTRUSTED);
             {
                 let mut w = self.lock();
-                w.untrusted = true;
+                w.untrusted_refused = w.untrusted_refused.saturating_add(1);
                 w.failed = Some(net::UNTRUSTED);
             }
             // The member's probe, if this attempt held it, is released untried: no verdict either way.
@@ -4408,7 +4417,8 @@ impl FarEnd for EgressFarEnd<'_> {
     }
 
     fn untrusted(&self, _token: &Pass<Route>) -> bool {
-        self.lock().untrusted
+        let w = self.lock();
+        w.untrusted_refused > 0 && w.untrusted_refused == w.attempts
     }
 
     fn connect_required(&self, _token: &Pass<Route>) -> Option<Box<str>> {
