@@ -2193,6 +2193,9 @@ Redirect sign-in starts (GitHub, OIDC) and credential form submissions draw from
 per-source budget, `per_source.max_submissions_per_minute`: each start calls the login plugin, so
 once one source has spent that many of either kind in a minute, the next of either kind is
 answered 429 with `Retry-After` before the plugin is called.
+On top of that, one node starts at most 20 x `per_source.max_submissions_per_minute` (600 by
+default) redirect sign-ins a minute, whatever their sources and even with `per_source.enabled:
+false`; the next start is answered 429 the same way.
 A provider's `browser_login.max_failures` / `failure_window` override `per_account` for that
 provider. An out-of-range value is refused (BUSBAR-3133).
 
@@ -2211,7 +2214,9 @@ provider. An out-of-range value is refused (BUSBAR-3133).
   sAMAccountName and a UPN with a different prefix) are two budgets; `CORP\alice` and `EMEA\alice`
   share one (only stricter).
 - **Per source.** An IPv4 address, or an IPv6 /64 with /48 (100) and /32 (500) aggregates. See
-  `client_address.trusted_proxies`. Unknown sources skip this limiter only.
+  `client_address.trusted_proxies`. Unknown sources skip this limiter for credential submissions
+  only; their redirect starts share one per-source budget. While the node's source table (65,536
+  buckets) is full of live sources, a new source shares that one budget too.
 - **Answer.** 429 "Too many sign-in attempts" with `Retry-After` = the method's window in whole
   minutes (60..=900), identical whichever limiter tripped and whether the account exists. A wrong
   password stays 401. A method whose provider answered five outages in a minute is held 30 s (503).
