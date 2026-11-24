@@ -61,9 +61,11 @@ pub(crate) fn public_url_refusal(name: &str, public_url: Option<&str>) -> Option
 /// URLs (`http` only on a loopback IP) with no user info among the top-level text settings the
 /// provider names (its issuer, its authorization endpoint or base), deduplicated in settings order.
 /// A credential-like key (a secret, a password, a token) is never read, nor is any nested value.
+/// With them, whether one of those origins is given by a setting that configures the authorization
+/// endpoint ([`AUTHORIZATION_KEYS`]); a redirect login without one is refused at bind.
 pub(crate) fn declared_origins(
     settings: &busbar_contract::plugin_settings::Settings,
-) -> Arc<[Box<str>]> {
+) -> (Arc<[Box<str>]>, bool) {
     let public: std::collections::BTreeSet<String> = settings
         .key_names()
         .into_iter()
@@ -71,10 +73,11 @@ pub(crate) fn declared_origins(
         .collect();
     let view = settings.public_view(&crate::seal::acquire(), &public);
     let Ok(serde_json::Value::Object(map)) = serde_json::to_value(&view) else {
-        return Arc::from(Vec::new());
+        return (Arc::from(Vec::new()), false);
     };
     let mut origins: Vec<Box<str>> = Vec::new();
-    for value in map.values() {
+    let mut authorization = false;
+    for (key, value) in &map {
         let serde_json::Value::String(text) = value else {
             continue;
         };
@@ -93,13 +96,25 @@ pub(crate) fn declared_origins(
         if !allowed {
             continue;
         }
+        authorization |= AUTHORIZATION_KEYS.contains(&key.as_str());
         let origin: Box<str> = parsed.origin().ascii_serialization().into();
         if !origins.contains(&origin) {
             origins.push(origin);
         }
     }
-    Arc::from(origins)
+    (Arc::from(origins), authorization)
 }
+
+/// The provider settings that configure where a redirect login sends the browser to sign in:
+/// GitHub's `authorize_base`, an OAuth or OIDC `authorization_endpoint` (or the `issuer` it is
+/// discovered from), and an `authorize_url`. Another URL setting (GitHub's `api_base`, a
+/// `token_endpoint`, a `jwks_url`) declares an origin, but never the one sign-in starts on.
+const AUTHORIZATION_KEYS: [&str; 4] = [
+    "authorize_base",
+    "authorization_endpoint",
+    "authorize_url",
+    "issuer",
+];
 
 /// [`crate::auth::login::bind_native_logins`]: every method of `methods` is checked against
 /// `public_url` and its opened instance first, and only when all pass is each bound, so a refused
@@ -152,15 +167,18 @@ pub(crate) fn bind<'a>(
                 ));
             }
         };
-        if kind == busbar_contract::auth::LoginKind::Redirect && method.authorize_origins.is_empty()
+        if kind == busbar_contract::auth::LoginKind::Redirect
+            && !method.declares_authorization_origin
         {
             return Err(browser_login_refusal(
                 name,
                 &format!(
-                    "a redirect login sends the browser only to an origin the provider's settings \
-                     declare, and these name none: set the identity provider's absolute `https` URL \
-                     in `identity-providers.{name}.settings` (for example `issuer`, \
-                     `authorization_endpoint` or `authorize_base`)"
+                    "hosted login for provider {name} needs authorize_base (GitHub: set it \
+                     explicitly, even to the default `https://github.com`), or \
+                     authorization_endpoint or issuer (OIDC, OAuth): a redirect login sends the \
+                     browser only to the origin of the absolute `https` URL in \
+                     `identity-providers.{name}.settings` that configures its authorization \
+                     endpoint, and these name none"
                 ),
             ));
         }
@@ -206,10 +224,13 @@ impl LoginMethods {
                              `auth.signing_key` on every node, or remove `browser_login`",
                         ));
                     }
+                    let (authorize_origins, declares_authorization_origin) =
+                        declared_origins(&mc.settings);
                     methods.insert(
                         name.clone(),
                         LoginMethod {
-                            authorize_origins: declared_origins(&mc.settings),
+                            authorize_origins,
+                            declares_authorization_origin,
                             ..LoginMethod::unbound()
                         },
                     );
