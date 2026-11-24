@@ -889,3 +889,25 @@ fn the_held_client_key_and_every_read_buffer_wipe_on_drop() {
         wipes_on_drop(text);
     }
 }
+
+/// SECRETS-AUDIT SA-2 (designer review 15:27, iii): a serialized configuration writes `<redacted>`
+/// in place of an inline client key; written back as the key, that placeholder is refused with the
+/// cause named (the key must be supplied again), not as a PEM that holds no key.
+#[test]
+fn a_key_written_back_as_the_redaction_placeholder_is_refused_naming_the_cause() {
+    let private = ca("Client CA");
+    let (chain, _key) = private.issue("busbar-client");
+    let cert = pem_of("CERTIFICATE", chain[0].as_ref());
+    let why = refused_with(
+        &format!(
+            "destinations:\n  - match: ccp.corp.example\n    trust_anchors: [{}]\n    client_identity: {{ cert: {}, key: \"<redacted>\" }}\n",
+            inline(&private.pem()),
+            inline(&cert)
+        ),
+        "BUSBAR-3148",
+    );
+    assert!(
+        why.contains("client_identity") && why.contains("must be supplied again"),
+        "the refusal names the redacted key: {why}"
+    );
+}

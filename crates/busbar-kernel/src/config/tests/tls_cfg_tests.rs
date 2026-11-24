@@ -169,3 +169,33 @@ fn an_inline_source_leaves_no_copy_once_dropped() {
     }
     proof.assert_absent("an inline TLS source and its clone");
 }
+
+/// SECRETS-AUDIT SA-2 (designer review 15:27, i): serializing the outbound block redacts the client
+/// identity's private key ONLY. An inline CA and an inline certificate chain are public material and
+/// are written as they were read, so two different inline CAs never serialize the same.
+#[test]
+fn only_the_inline_client_key_is_redacted_when_serialized() {
+    const CA_MARKER: &str = "MIIBinlineCAcertificatebodyAAAA";
+    const CHAIN_MARKER: &str = "MIIBinlineleafcertificatebodyAA";
+    let cfg = advanced(&format!(
+        "tls:\n  trust_anchors:\n    - \"-----BEGIN CERTIFICATE-----\\n{CA_MARKER}\\n-----END CERTIFICATE-----\\n\"\n  destinations:\n    - match: ccp.corp.example\n      client_identity:\n        cert: \"-----BEGIN CERTIFICATE-----\\n{CHAIN_MARKER}\\n-----END CERTIFICATE-----\\n\"\n        key: \"-----BEGIN PRIVATE KEY-----\\n{INLINE_KEY_MARKER}\\n-----END PRIVATE KEY-----\\n\"\n"
+    ))
+    .expect("an inline CA, chain and key parse");
+    let json = serde_json::to_string(&cfg).expect("the outbound block serializes");
+    let yaml = busbar_contract::yaml::to_string(&cfg).expect("the outbound block serializes");
+    for written in [&json, &yaml] {
+        assert!(
+            written.contains(CA_MARKER),
+            "an inline CA is written as read: {written}"
+        );
+        assert!(
+            written.contains(CHAIN_MARKER),
+            "an inline certificate chain is written as read: {written}"
+        );
+        assert!(
+            !written.contains(INLINE_KEY_MARKER) && !written.contains("PRIVATE KEY"),
+            "the inline key is serialized: {written}"
+        );
+        assert!(written.contains("<redacted>"), "{written}");
+    }
+}
