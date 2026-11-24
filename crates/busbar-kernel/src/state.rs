@@ -11,6 +11,7 @@ pub use busbar_kernel::topology::{worker_stripe, worker_stripes};
 pub use busbar_kernel::plane_driver::slots::runtime_slot_key;
 
 pub mod activation;
+mod admission_gate;
 mod bound_keys;
 mod selected_rates;
 pub use selected_rates::SelectedRateAdmission;
@@ -1025,8 +1026,10 @@ pub struct AppHandle {
     /// next generation's process-wide effects (selected policy, limits, generation cell, request
     /// budgets, trust admissions) and stores the App ([`Self::swap_with_commit`]). So each decision
     /// is judged under exactly one generation, all of whose effects are in place, and admissions
-    /// never wait on each other. Neither side holds it across an await.
-    admission: std::sync::RwLock<()>,
+    /// never wait on each other. Neither side holds it across an await. A publication that asks for
+    /// it is never starved by admissions: the gate prefers a waiting publication by its own stated
+    /// policy, not the platform lock's (`state::admission_gate`).
+    admission: admission_gate::AdmissionGate,
     application: tokio::sync::Mutex<()>,
     async_appliers: std::sync::Mutex<Vec<Arc<AsyncApplier>>>,
 
@@ -1062,7 +1065,7 @@ impl AppHandle {
             config_publication: std::sync::atomic::AtomicU8::new(0),
             current: arc_swap::ArcSwap::new(app),
             publication: std::sync::Mutex::new(()),
-            admission: std::sync::RwLock::new(()),
+            admission: admission_gate::AdmissionGate::default(),
             application: tokio::sync::Mutex::new(()),
             async_appliers: std::sync::Mutex::new(Vec::new()),
             #[cfg(debug_assertions)]
@@ -1227,10 +1230,7 @@ impl AppHandle {
         invocation: InvocationId,
         authorize: impl FnOnce(&App) -> Result<(), E>,
     ) -> Result<AdmissionLease, AdmissionRefusal<E>> {
-        let _admission = self
-            .admission
-            .read()
-            .unwrap_or_else(|error| error.into_inner());
+        let _admission = self.admission.shared();
         if !Arc::ptr_eq(expected, &self.current.load()) {
             return Err(AdmissionRefusal::StaleGeneration);
         }
@@ -1344,10 +1344,7 @@ impl AppHandle {
         // Final policy either observes the prior App and retains it, or observes this swap: the
         // gate is held exclusively, so no admission is deciding while the effects below are
         // written, and none starts until the App is stored.
-        let admission = self
-            .admission
-            .write()
-            .unwrap_or_else(|error| error.into_inner());
+        let admission = self.admission.exclusive();
         let next = if let Some(mut candidate) = selected_candidate {
             let governance = prior
                 .governance
