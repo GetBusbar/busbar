@@ -156,9 +156,9 @@ pub enum LoginStep {
 }
 
 /// What one login step came to, as only the kernel can tell it: the plugin was NEVER ENTERED (no
-/// offload permit inside the wait, or no such method), it FAULTED, or it answered. Callers that
-/// only render pages fold the first two into `Reject`; the attempt limiter must not, because it
-/// refunds an attempt the directory never judged and keeps one it may have.
+/// offload permit inside the wait, or no such method), it FAULTED, or it answered. A redirect
+/// BEGIN folds the first two into an `Outage` ([`begin_redirect`]); the attempt limiter must not
+/// fold them, because it refunds an attempt the directory never judged and keeps one it may have.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LoginJudged {
     /// Core knows the plugin was never entered.
@@ -442,7 +442,9 @@ pub(crate) async fn begin_redirect_judged(
 /// BEGIN of `method`'s redirect login: the plugin is handed core's `state_key` and `nonce` and the
 /// `redirect_uri` (also its `return_to`); its Redirect answer is the URL to send the browser to
 /// and its STATE, sealed. An identity or a grant at BEGIN is refused; a port error maps through
-/// [`login_failure`]; a step that never ran or faulted is `Reject`.
+/// [`login_failure`]; a step that never ran (no login permit inside its wait, no bound method) or
+/// faulted (a panic, a faulted call) is an `Outage` with no stated retry, as a step past core's
+/// deadline is: the plugin gave no answer, so nothing declined the sign-in.
 pub async fn begin_redirect(
     app: &App,
     method: &str,
@@ -454,7 +456,9 @@ pub async fn begin_redirect(
         .await
         .map_err(|judged| match judged {
             LoginJudged::Plugin(outcome) => outcome,
-            LoginJudged::NotRun | LoginJudged::Faulted => LoginOutcome::Reject,
+            LoginJudged::NotRun | LoginJudged::Faulted => LoginOutcome::Outage {
+                retry_after_secs: None,
+            },
         })
 }
 

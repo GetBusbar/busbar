@@ -167,7 +167,7 @@ async fn begin(
             // (`allowed_location`) is refused, and audited, by `begin_answer`.
             match begin_redirect(app, method, &redirect_uri, &state, &nonce).await {
                 Ok(start) => Begun::Redirect(start),
-                Err(outcome) => Begun::Refused(begin_fail_reason(&outcome)),
+                Err(outcome) => refused_begin(outcome),
             }
         }
         LoginKind::Credential => {
@@ -183,7 +183,7 @@ async fn begin(
                     remember_login_form(app, method, &form);
                     Begun::Prompt(form)
                 }
-                outcome => Begun::Refused(begin_fail_reason(&outcome)),
+                outcome => refused_begin(outcome),
             }
         }
     };
@@ -208,11 +208,12 @@ fn token_redirect_uri(app: &App) -> String {
 }
 
 /// How a method's sign-in began: the identity provider's authorization URL with the plugin's
-/// STATE as the kernel sealed it, core's credential form, or no start at all (and why, as its
-/// audit row states it).
+/// STATE as the kernel sealed it, core's credential form, or no start at all: an outage (with the
+/// retry the plugin stated), or a refusal (and why, as its audit row states it).
 enum Begun {
     Redirect(RedirectStart),
     Prompt(LoginForm),
+    Outage { retry_after_secs: Option<u64> },
     Refused(FailReason),
 }
 
@@ -340,6 +341,15 @@ fn begin_answer(
                 set_cookie(&cookie).parse().expect("cookie"),
             );
             resp
+        }
+
+        // As the callback answers an outage: retryable, with the stated (clamped) Retry-After.
+        Begun::Outage { retry_after_secs } => {
+            audit(&LoginAudit::Failed {
+                method: method.to_owned(),
+                reason: FailReason::Outage,
+            });
+            provider_unavailable(method, retry_after_secs)
         }
 
         Begun::Refused(reason) => refused(reason),
@@ -626,14 +636,14 @@ impl FailReason {
     }
 }
 
-/// Why a BEGIN the plugin answered without a start sent the browser nowhere, as its audit row
-/// states it: a failed security check (an authorization URL on an undeclared origin), an outage,
-/// or a refusal.
-fn begin_fail_reason(outcome: &LoginOutcome) -> FailReason {
+/// How a BEGIN that started no sign-in ended: an outage (the plugin, its identity provider or
+/// core could not answer, a step that never ran or faulted included), with the retry it stated; a
+/// failed security check (an authorization URL on an undeclared origin); or a refusal.
+fn refused_begin(outcome: LoginOutcome) -> Begun {
     match outcome {
-        LoginOutcome::SecurityCheckFailed => FailReason::SecurityCheck,
-        LoginOutcome::Outage { .. } => FailReason::Outage,
-        _ => FailReason::Declined,
+        LoginOutcome::Outage { retry_after_secs } => Begun::Outage { retry_after_secs },
+        LoginOutcome::SecurityCheckFailed => Begun::Refused(FailReason::SecurityCheck),
+        _ => Begun::Refused(FailReason::Declined),
     }
 }
 
