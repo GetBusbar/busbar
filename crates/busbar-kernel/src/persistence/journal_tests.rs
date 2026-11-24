@@ -106,6 +106,8 @@ struct Backend {
     accepted_byte_limit: std::sync::atomic::AtomicUsize,
     /// How many commits `accepted_byte_limit` refused.
     capacity_refused: std::sync::atomic::AtomicUsize,
+    /// How many times core asked this store for its declared bound (`max_commit_bytes`).
+    bound_reads: std::sync::atomic::AtomicUsize,
 }
 impl PersistenceBackend for Backend {
     fn info(&self) -> BackendInfo {
@@ -199,6 +201,7 @@ impl PersistenceBackend for Backend {
         Box::pin(async { Err(Failure::Unavailable) })
     }
     fn max_commit_bytes(&self) -> Option<usize> {
+        self.bound_reads.fetch_add(1, Ordering::SeqCst);
         match self.commit_byte_limit.load(Ordering::SeqCst) {
             0 => None,
             limit => Some(limit),
@@ -1920,6 +1923,61 @@ async fn a_store_accepting_less_than_it_declares_refuses_with_no_effect_and_a_la
         "every run committed exactly once"
     );
     assert!(runs.iter().all(|run| owner.is_confirmed(run).unwrap()));
+}
+
+/// M16 CHANGE 1 (designer 1A, decide once): the store's declared bound is fixed per store instance, so the
+/// journal reads it ONCE, when it opens, and sizes every staged run and group by that one value. Staging is on
+/// the request path: it never asks the store for its bound again.
+#[tokio::test]
+async fn the_declared_commit_bound_is_decided_once_when_the_journal_opens() {
+    let backend = Arc::new(Backend::default());
+    backend
+        .commit_byte_limit
+        .store(256 * 1024, Ordering::SeqCst);
+    let store = CoreStore::attach(
+        backend.clone(),
+        WriterAuthority {
+            writer_epoch: 2,
+            writer: [4; 16],
+            execution_epoch: 3,
+        },
+        Limits {
+            pending_operations: 8,
+            conflict_retries: 1,
+            scan_items: 4,
+            scan_bytes: 1024 * 1024,
+        },
+    )
+    .await
+    .unwrap();
+    let owner = RuntimeJournal::open(
+        Arc::new(store),
+        7,
+        BufferBudget {
+            records: 64,
+            bytes: 1024 * 1024,
+        },
+    )
+    .await
+    .unwrap();
+    let at_open = backend.bound_reads.load(Ordering::SeqCst);
+    let runs: Vec<_> = (0..3u8)
+        .map(|n| {
+            owner
+                .stage_run(&[busbar_kernel_wal::Entry::new(
+                    RecordClass::Transaction,
+                    vec![n; 1024],
+                )])
+                .unwrap()
+        })
+        .collect();
+    owner.flush().await.unwrap();
+    assert!(runs.iter().all(|run| owner.is_confirmed(run).unwrap()));
+    assert_eq!(
+        backend.bound_reads.load(Ordering::SeqCst),
+        at_open,
+        "staging and flushing never re-read the store's declared bound"
+    );
 }
 
 /// M16: the clamp itself. No declared bound changes nothing; a bound lowers `scan_bytes` so that `scan_items`
