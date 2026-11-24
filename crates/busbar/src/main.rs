@@ -213,10 +213,6 @@ fn die_list<T: std::fmt::Display>(head: &str, items: impl IntoIterator<Item = T>
 
 const OPTION_CONFIG_ONLY: &str = "--config-only";
 
-fn config_only_requested(mut args: impl Iterator<Item = String>) -> bool {
-    args.any(|a| a == OPTION_CONFIG_ONLY)
-}
-
 /// A store refusal preserves ordinary boot detail and redacts principal transitions.
 fn store_boot_refusal(transition: bool, error: String) -> String {
     if transition {
@@ -297,10 +293,10 @@ mod recovered_worker_tests {
                 .unwrap();
             assert!(!data.is_finished());
             release_tx.send(()).unwrap();
-            tokio::task::spawn_blocking(move || data.join())
+            assert!(tokio::task::spawn_blocking(move || data.join())
                 .await
                 .unwrap()
-                .unwrap();
+                .unwrap());
             assert!(finished.load(std::sync::atomic::Ordering::Acquire));
             assert_eq!(tokio::spawn(async { 42 }).await.unwrap(), 42);
         });
@@ -324,9 +320,8 @@ fn register_root() {
     // Its refusal (an invalid trust policy or archive in plugins.dir) is the start refusal, as the scan's is:
     // boot refuses with it, --validate reports it and exits 1, --list-plugins still inventories the
     // manifests (docs/operations.md "Validating configuration"; docs/plugins.md "Inspecting and validating").
-    let published = root::boot::images::publish_start();
-    let scan = root::boot::start_scan();
-    let dropped = root::boot::install_start(scan, published.err());
+    let (scan, refusal) = root::boot::start_scan();
+    let dropped = root::boot::install_start(scan, refusal);
     busbar_kernel::preflight::install_operator(root::auth_bindings::operator_binding());
     root::linked::register_dropped(dropped);
 
@@ -449,7 +444,7 @@ fn main() {
         busbar_kernel::rt::current_thread()
             .enable_all()
             .build()
-            .expect("failed to build the tokio control runtime")
+            .unwrap_or_else(|error| die(format!("failed to build the control runtime: {error}")))
             .block_on(run(control_work, trace_publisher));
     }
     #[cfg(not(unix))]
@@ -460,7 +455,7 @@ fn main() {
             .on_thread_start(move || worker_work.register())
             .enable_all()
             .build()
-            .expect("failed to build the tokio control runtime")
+            .unwrap_or_else(|error| die(format!("failed to build the control runtime: {error}")))
             .block_on(run(control_work, trace_publisher));
     }
     // Every return from `run` (a one-shot command, a serve-and-shutdown) leaves here, so an
@@ -510,13 +505,14 @@ impl ControlWork {
         busbar_kernel::detached::set_worker_shutdown(self.shutdown_rx.clone());
     }
 
-    async fn drain(&self) {
+    async fn drain(&self) -> bool {
         let _ = self.shutdown_tx.send(true);
-        let _ = tokio::time::timeout(
+        tokio::time::timeout(
             busbar_kernel::detached::DETACHED_DRAIN_GRACE,
             self.detached.drained(),
         )
-        .await;
+        .await
+        .is_ok()
     }
 }
 
@@ -655,7 +651,7 @@ async fn run(
     let providers_override = root::migrate::catalog_override(argv);
     let config_path =
         std::path::PathBuf::from(root::cli::resolve_config_path(argv.config.as_deref()));
-    let ignore_overlay = config_only_requested(std::env::args());
+    let ignore_overlay = argv.ignore_overlay;
     if ignore_overlay {
         busbar_kernel::appbuild::IGNORE_OVERLAY_FLAG
             .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1312,14 +1308,7 @@ async fn run(
             .map(|store| store.authoring(&authoring_seal)),
     )
     .unwrap_or_else(|error| die(format!("effective Store settings: {error}")));
-    let boot_store = if serde_json::to_value(
-        cfg.store
-            .as_ref()
-            .map(|store| store.authoring(&authoring_seal)),
-    )
-    .unwrap_or_else(|error| die(format!("effective Store settings: {error}")))
-        == base_store_settings
-    {
+    let boot_store = if record_bootstrap_store == base_store_settings {
         Some(anchor_store)
     } else {
         if principal_transition
@@ -1333,6 +1322,7 @@ async fn run(
         )
     };
 
+    drop(base_store_settings);
     let _boot_store_binding = boot_store;
     let native_bootstrap_sources = bootstrap_ready.sources();
     let serving_ready = root::min3_boot::prepare_serving(
@@ -1418,7 +1408,7 @@ async fn run(
         .unwrap_or_else(|error| die(error));
     // The one flusher of every core's audit state (design 2, A3): it starts with the bound journal
     // and before any listener loop makes a core.
-    tokio::spawn(root::plane_node::node().run_core_flusher());
+    let core_flusher = tokio::spawn(root::plane_node::node().run_core_flusher());
     let book = Some(book);
     // The same durably confirmed generation becomes live before any producer starts.
     boot_limits.keep().notify();
@@ -1487,6 +1477,8 @@ async fn run(
             .await
             .unwrap_or_else(|error| die(format!("cold record bootstrap refused: {error}")));
     }
+
+    drop(record_bootstrap_store);
 
     let observation_reservation = export_observers
         .reserve(serving_ready.export_names())
@@ -1711,18 +1703,15 @@ async fn run(
     busbar_kernel::detached::set_worker_shutdown(worker_shutdown_rx.clone());
     let line_shutdown = line_served.as_ref().map(|_| shutdown_tx.subscribe());
     busbar_core_admin::restart::publish_shutdown(shutdown_request.clone());
-    {
+    let _ = signal_handoff.send(Box::new(move || {
+        use busbar_kernel::governance::drain::ShutdownIntent;
+        shutdown_request.request(ShutdownIntent::Operator);
         tokio::spawn(async move {
-            use busbar_kernel::governance::drain::ShutdownIntent;
-            shutdown_signal().await;
-            shutdown_request.request(ShutdownIntent::Operator);
             shutdown_signal().await;
             tracing::warn!("second shutdown signal: the drain deadline is now");
             shutdown_request.request(ShutdownIntent::Force);
         });
-    }
-    // The listener's handler drains on a signal from here on.
-    let _ = signal_handoff.send(());
+    }));
 
     // Governed admission keeps its fixed terminal-backlog cap
     // (`governance::drain::MAX_PENDING_CHECKPOINTS`), set when the gate is built.
@@ -1747,8 +1736,11 @@ async fn run(
             Some(core_watch.tick()),
         ))
     });
-    let work_recovery =
-        recovery_served.spawn_work_recovery(app_handle.clone(), shutdown_tx.subscribe());
+    let work_recovery = recovery_served.spawn_work_recovery(
+        app_handle.clone(),
+        Arc::clone(&generation_workers),
+        shutdown_tx.subscribe(),
+    );
     drop(recovery_served);
 
     busbar_kernel::boot::start_planes(&app_handle).unwrap_or_else(|e| die(e));
@@ -1777,7 +1769,7 @@ async fn run(
         );
     }
 
-    let mut threads: Vec<std::thread::JoinHandle<()>> = Vec::new();
+    let mut threads: Vec<std::thread::JoinHandle<bool>> = Vec::new();
     let mut admin: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + '_>>> = None;
     let mut lines: Option<std::pin::Pin<Box<dyn std::future::Future<Output = i32>>>> = None;
     if let Some(served) = line_served {
@@ -1834,13 +1826,13 @@ async fn run(
             );
             native_listeners.push((bind, native, native_alpn));
         }
-        // The admin listener binds before any data listener starts answering, so the admin API is
-        // up by the time /healthz is (the sort is stable: the rest keep their plan order).
+        // Bind the admin socket first. Each listener answers probes once its own loop starts.
         native_listeners.sort_by_key(|(bind, ..)| bind.at != "admin_listen");
         for (bind, native, native_alpn) in native_listeners {
             let addr = bind.listen.to_string();
             #[cfg(unix)]
             let limits = native_bind_limits(bind.max_conns, native_handshake_timeout);
+            let tls = listener_tls(&addr, bind.tls.as_ref(), &tls_secret_resolver, &native_alpn);
             if bind.at == "admin_listen" {
                 #[cfg(unix)]
                 let listener = Listening::bind_stream_counted(
@@ -1856,9 +1848,7 @@ async fn run(
                     listener,
                     native,
                     root::plane_node::node(),
-                    native_alpn,
-                    bind.tls.clone(),
-                    Arc::clone(&tls_secret_resolver),
+                    tls,
                     addr,
                     recv_shutdown(shutdown_tx.subscribe()),
                     None,
@@ -1872,17 +1862,13 @@ async fn run(
                     addr,
                     limits,
                     native,
-                    native_alpn,
-                    bind.tls.clone(),
-                    Arc::clone(&tls_secret_resolver),
+                    tls,
                     &shutdown_tx,
                     worker_shutdown_rx.clone(),
                     &core_watch,
                 ));
                 #[cfg(not(unix))]
                 {
-                    let resolver = Arc::clone(&tls_secret_resolver);
-                    let tls = bind.tls.clone();
                     let shutdown = shutdown_tx.subscribe();
                     threads.push(spawn_multithread_data(
                         data_workers,
@@ -1894,9 +1880,7 @@ async fn run(
                                 listener,
                                 native,
                                 root::plane_node::node(),
-                                native_alpn,
                                 tls,
-                                resolver,
                                 addr,
                                 recv_shutdown(shutdown),
                                 None,
@@ -1922,6 +1906,7 @@ async fn run(
         export_captures,
         control_drain: Box::pin(control_work.drain()),
         node_lease: node_lease_task,
+        core_flusher,
         flusher: budget_flusher,
         governance,
         late: Arc::clone(&services),
@@ -2049,7 +2034,7 @@ fn spawn_multithread_data(
     workers: usize,
     shutdown: tokio::sync::watch::Receiver<bool>,
     serve: impl std::future::Future<Output = ()> + Send + 'static,
-) -> std::thread::JoinHandle<()> {
+) -> std::thread::JoinHandle<bool> {
     std::thread::Builder::new()
         .name("busbar-data-runtime".into())
         .spawn(move || {
@@ -2068,13 +2053,14 @@ fn spawn_multithread_data(
             runtime
                 .block_on(runtime.spawn(async move {
                     serve.await;
-                    let _ = tokio::time::timeout(
+                    tokio::time::timeout(
                         busbar_kernel::detached::DETACHED_DRAIN_GRACE,
                         detached.drained(),
                     )
-                    .await;
+                    .await
+                    .is_ok()
                 }))
-                .expect("data listener task panicked");
+                .expect("data listener task panicked")
             // The owning OS thread drops the runtime only after listener and detached drain.
         })
         .unwrap_or_else(|e| die(format!("cannot spawn data runtime thread: {e}")))
@@ -2088,20 +2074,11 @@ fn serve_thread_per_core(
     bind_at: String,
     limits: AcceptLimits,
     native: Arc<root::listener_native::NativeListener>,
-    alpn: Vec<Box<str>>,
-    tls_cfg: Option<busbar_kernel::config::sections::TlsCfg>,
-    secret_resolver: Arc<busbar_kernel::config::secret::SecretResolver>,
+    tls: Option<ListenerTls>,
     shutdown_tx: &tokio::sync::broadcast::Sender<()>,
     worker_shutdown: tokio::sync::watch::Receiver<bool>,
     watch: &Arc<root::core_watch::CoreWatch>,
-) -> Vec<std::thread::JoinHandle<()>> {
-    if tls_cfg.is_some() {
-        let protocols: Vec<_> = alpn.iter().map(|value| value.as_bytes()).collect();
-        let _ = busbar_core_connector::tls::prepare_for_alpn::<
-            busbar_core_connector::raw_progress::TcpCarrier,
-        >(&addr, tls_cfg.as_ref(), &secret_resolver, true, &protocols)
-        .unwrap_or_else(|e| die(e.to_string()));
-    }
+) -> Vec<std::thread::JoinHandle<bool>> {
     let core_ids = core_affinity::get_core_ids().unwrap_or_default();
     let cores: Vec<Option<core_affinity::CoreId>> =
         (0..n).map(|i| core_ids.get(i).copied()).collect();
@@ -2127,9 +2104,7 @@ fn serve_thread_per_core(
         let count = Arc::clone(&count);
         let watch = Arc::clone(watch);
         let native = Arc::clone(&native);
-        let alpn = alpn.clone();
-        let tls = tls_cfg.clone();
-        let resolver = secret_resolver.clone();
+        let tls = tls.clone();
         let listen = addr.clone();
         let shutdown_rx = shutdown_tx.subscribe();
         let worker_shutdown = worker_shutdown.clone();
@@ -2162,15 +2137,22 @@ fn serve_thread_per_core(
                              runtime {i}): {e}"
                             ))
                         });
-                    watch.enrol(listener.stopper());
+                    let stop = listener.stopper().unwrap_or_else(|e| {
+                        die(format!(
+                            "cannot retain the stop handle for data listener '{listen}' \
+                             (per-core runtime {i}): {e}"
+                        ))
+                    });
+                    if let Some(balance) = &balancer {
+                        balance.watch_listener(stop.clone());
+                    }
+                    watch.enrol(stop);
                     tracing::debug!(listen = %listen, "data door listening through the connector");
                     serve_listener(
                         listener,
                         native,
                         root::plane_node::node(),
-                        alpn,
                         tls,
-                        resolver,
                         listen,
                         recv_shutdown(shutdown_rx),
                         balancer,
@@ -2178,12 +2160,13 @@ fn serve_thread_per_core(
                     )
                     .await;
 
-                    let _ = tokio::time::timeout(
+                    tokio::time::timeout(
                         busbar_kernel::detached::DETACHED_DRAIN_GRACE,
                         detached.drained(),
                     )
-                    .await;
-                });
+                    .await
+                    .is_ok()
+                })
             })
             .unwrap_or_else(|e| die(format!("cannot spawn per-core data thread {i}: {e}")));
         handles.push(spawned);
@@ -2191,13 +2174,35 @@ fn serve_thread_per_core(
     handles
 }
 
+#[derive(Clone)]
+struct ListenerTls {
+    security:
+        Arc<busbar_core_connector::tls::Security<busbar_core_connector::raw_progress::TcpCarrier>>,
+    mtls: bool,
+}
+
+fn listener_tls(
+    label: &str,
+    tls: Option<&busbar_kernel::config::sections::TlsCfg>,
+    resolver: &busbar_kernel::config::secret::SecretResolver,
+    alpn: &[Box<str>],
+) -> Option<ListenerTls> {
+    let tls = tls?;
+    let protocols: Vec<_> = alpn.iter().map(|value| value.as_bytes()).collect();
+    let security =
+        busbar_core_connector::tls::prepare_for_alpn(label, Some(tls), resolver, true, &protocols)
+            .unwrap_or_else(|error| die(error.to_string()));
+    Some(ListenerTls {
+        security,
+        mtls: tls.client_ca.is_some(),
+    })
+}
+
 async fn serve_listener(
     listener: impl busbar_core_connector::listen::Admits,
     native: Arc<root::listener_native::NativeListener>,
     node: Arc<root::plane_node::Node>,
-    alpn: Vec<Box<str>>,
-    tls_cfg: Option<busbar_kernel::config::sections::TlsCfg>,
-    secret_resolver: Arc<busbar_kernel::config::secret::SecretResolver>,
+    tls: Option<ListenerTls>,
     label: String,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 
@@ -2205,7 +2210,7 @@ async fn serve_listener(
 
     log_at_info: bool,
 ) {
-    let security = match tls_cfg {
+    let security = match tls {
         None => {
             if log_at_info {
                 tracing::info!(listen = %label, "busbar listening");
@@ -2214,13 +2219,7 @@ async fn serve_listener(
             }
             None
         }
-        Some(tls) => {
-            let protocols: Vec<_> = alpn.iter().map(|value| value.as_bytes()).collect();
-            let security = busbar_core_connector::tls::prepare_for_alpn::<
-                busbar_core_connector::raw_progress::TcpCarrier,
-            >(&label, Some(&tls), &secret_resolver, true, &protocols)
-            .unwrap_or_else(|e| die(e.to_string()));
-            let mtls = tls.client_ca.is_some();
+        Some(ListenerTls { security, mtls }) => {
             if log_at_info {
                 tracing::info!(listen = %label, mtls, "busbar listening (TLS)");
             } else {

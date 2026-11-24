@@ -730,6 +730,7 @@ pub struct Harness {
     binder: Arc<MemBinder>,
     identity: String,
     kind: KindCode,
+    image_kinds: HashMap<String, KindCode>,
     refusals: Mutex<Vec<String>>,
     /// Every ENDPOINT a successful `check` declared, in order (the generic match reads them).
     declared: Mutex<Vec<DeclaredEndpoint>>,
@@ -827,6 +828,10 @@ impl Harness {
                 "process resources",
             )
         })?;
+        let image_kinds = admitted
+            .iter()
+            .map(|image| (image.identity().to_owned(), image.kind()))
+            .collect();
         let mut images = ImagesBuilder::new(&HOST, Arc::clone(process.slots()), Ceilings::DEFAULT);
         for image in admitted {
             images.admit(image)?;
@@ -844,6 +849,7 @@ impl Harness {
             binder,
             identity,
             kind,
+            image_kinds,
             refusals: Mutex::new(Vec::new()),
             declared: Mutex::new(Vec::new()),
             rt,
@@ -1001,7 +1007,15 @@ impl Harness {
     /// Conversion intent is supplied by the test, never inferred from settings.
     pub fn open_spec(&self, spec: &InstanceSpec<'_>) -> Result<OpenedPort, OpenError> {
         self.noted(self.block_on(async {
-            match self.kind {
+            let identity = self
+                .registry
+                .identity_of(spec.identity)
+                .ok_or_else(|| OpenError::Unknown(spec.identity.to_owned()))?;
+            let kind = self
+                .image_kinds
+                .get(&identity)
+                .ok_or_else(|| OpenError::Unknown(spec.identity.to_owned()))?;
+            match kind {
                 KindCode::Store => self
                     .registry
                     .open_store(spec, &self.needs, &self.refs, test_store_seal()?)

@@ -291,10 +291,9 @@ signed by the owner (spec: `docs/design/BUSBAR-1.6.0.md`).
 - **A store refuses a different record at an already-used task-event sequence as a fork**, where the
   published store plugin overwrote it (spec lines 1200-1202, Q79-fork-refusal, "signed as an accepted
   difference").
-- **`allow_unsigned` no longer admits a plugin signed by a retired release key.**
-  1.6.0 Changed: a first-party plugin signed by a retired busbar release key is refused (`retired_key`) even under `plugins.trust.allow_unsigned`, with a message naming the key and saying allow_unsigned does not admit it; an unsigned plugin under `allow_unsigned` still loads as unverified.
-  A retired key is a revocation, not a missing signature; naming the key under
-  `plugins.trust.publishers` remains the one explicit opt-in (owner-signed 2026-10-30).
+- **A plugin signed by a retired Busbar release key is refused** (`retired_key`), including when
+  `plugins.trust.allow_untrusted` is enabled or the key is listed under another publisher. The
+  refusal names the retired key.
 - **A virtual key whose stored `expires_at` has passed is refused.**
   1.6.0 Changed: a request whose key row carries an `expires_at` at or before now is refused with the same `401` as an expired token, and the refusal is audited like every other credential refusal; the admin views still show the stored `expires_at`.
   1.5.5 stored the field but enforced only the signed token's own `exp`, so a key row expired out of
@@ -1046,14 +1045,8 @@ silently lost every counter. Reaching a recorder is no longer representable from
 **A plugin built for 1.6.0 speaks the memory ABI.** Every kind has exactly one ABI version and the
 host accepts only the current one.
 
-**A new `plugins.logs` block is accepted and checked, and plugin log lines move to per-plugin log files.** The block
-names the directory for per-plugin log files (`dir`, default `logs/plugins`), the default level
-(`level`, default `info`), per-instance levels (`levels`), and rotation (`rotate_mb` and `keep`).
-A level word that names no level, or a `rotate_mb` of `0`, refuses the boot and names the key.
-
-- 1.6.0 Changed: a plugin's log lines, the LLM plane's included (it is a plugin in 1.6.0), are written to that plugin's own log file under `plugins.logs.dir` (for example `logs/plugins/llm.log`), not to the Busbar log.
-  In 1.5.5 the plane's warnings (for example `dropping image_url.detail: ...`) were lines of the
-  Busbar log. **Migration:** point log collection at `plugins.logs.dir` as well as the Busbar log.
+**Console logging** uses the top-level `log:` filter (default `info`). Use `--log <filter>` to
+override it for one run. See [Observability](docs/observability.md).
 
 ### Spec fidelity
 

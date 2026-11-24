@@ -317,6 +317,7 @@ fn the_book_holds_no_signing_capability() {
     impl NoSigner for busbar_kernel::persistence::journal::BufferBudget {}
     impl NoSigner for busbar_kernel_audit::AuditChain {}
     impl NoSigner for crate::root::durability::AuditRing {}
+    impl NoSigner for crate::root::durability::audit_page::PageIndex {}
     impl NoSigner for crate::root::durability::HeadFeed {}
     impl NoSigner for busbar_kernel::governance::GovState {}
     impl<T: NoSigner> NoSigner for Arc<T> {}
@@ -337,6 +338,7 @@ fn the_book_holds_no_signing_capability() {
             voided_claims,
             amendments_through,
             history_budget,
+            page_index,
             resumed,
             audit_hints,
             head,
@@ -351,6 +353,7 @@ fn the_book_holds_no_signing_capability() {
         no_signer(voided_claims);
         no_signer(amendments_through);
         no_signer(history_budget);
+        no_signer(page_index);
         no_signer(resumed);
         no_signer(audit_hints);
         no_signer(head);
@@ -435,7 +438,10 @@ async fn ephemeral_journal_is_bounded_after_n_requests() {
             .unwrap();
         assert!(base_seq > 0);
         assert_eq!(page["returned_from"], (base_seq + 1).to_string());
-        assert!(page["gaps"].as_array().unwrap().is_empty());
+        assert_eq!(page["gaps"][0]["from"], "1");
+        assert_eq!(page["gaps"][0]["to"], base_seq.to_string());
+        assert_eq!(page["complete"], false);
+        assert_eq!(page["incomplete"], true);
     }
     let end = task.stop().await.unwrap();
     assert!(end.halted.is_none(), "{:?}", end.halted);

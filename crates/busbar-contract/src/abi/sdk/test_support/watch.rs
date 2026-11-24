@@ -2,25 +2,20 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE WATCH ROW (SDK-SAFE-TEST-HOST §3.4): the one `GlobalAlloc` in test code. While a test holds
-//! it armed, every allocation is counted, and every block freed is counted and scanned, inside
-//! `dealloc`, for a canary and for non-zero bytes. One block the test names ([`Watch::block`]) is
-//! read as it is freed, on any thread. The scan writes only atomics: it never allocates, never
-//! panics and calls no user code, and a thread-local guard keeps it from re-entering itself.
+//! it armed, allocations and frees contribute their size. Byte observations cover only initialized
+//! prefixes registered with [`Watch::block`]. The scope serializes registration and observations
+//! so a callback cannot read a later scope's canary or registration.
 //!
 //! ```ignore
 //! #[global_allocator]
 //! static A: Watch = Watch::new();
-//! let freed = A.armed(b"canary-0123456789", || drop(secret));
-//! assert_eq!(freed.blocks_containing_canary, 0);
-//! let here = A.armed_here(b"", || parse(input));          // this thread's allocations only
+//! let here = A.armed_here(b"", || parse(input));
 //! assert_eq!(here.allocs, 0);
-//! let wiped = A.armed(b"", || { A.block(key.as_ptr(), key.len()); drop(key) });
-//! assert_eq!(wiped.block, Some(Block { nonzero: false, canary: false }));
 //! ```
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 /// What one armed scope allocated and freed.
@@ -30,9 +25,11 @@ pub struct Freed {
     pub count: usize,
     /// Their bytes.
     pub bytes: usize,
-    /// Blocks that still held the canary when freed.
+    /// Registered initialized prefixes inspected when their allocation was freed.
+    pub inspected_blocks: usize,
+    /// Of the inspected prefixes, those that still held the canary.
     pub blocks_containing_canary: usize,
-    /// Blocks that held any non-zero byte when freed.
+    /// Of the inspected prefixes, those that held any non-zero byte.
     pub nonzero_blocks: usize,
     /// Blocks allocated (`alloc`, `alloc_zeroed`, and the new block of each `realloc`, whose old
     /// block is counted freed).
@@ -58,30 +55,23 @@ pub struct Block {
 /// The system allocator, watched while armed.
 #[derive(Debug)]
 pub struct Watch {
-    armed: AtomicBool,
-    here_only: AtomicBool,
-    canary: AtomicPtr<u8>,
-    canary_len: AtomicUsize,
-    count: AtomicUsize,
-    bytes: AtomicUsize,
-    canary_blocks: AtomicUsize,
-    nonzero_blocks: AtomicUsize,
-    allocs: AtomicUsize,
-    alloc_bytes: AtomicUsize,
-    largest: AtomicUsize,
-    block_at: AtomicPtr<u8>,
-    block_len: AtomicUsize,
-    /// 0 = not freed; else 1 | 2 (non-zero) | 4 (canary).
-    block_seen: AtomicUsize,
+    // Even values are disarmed; each armed scope has a different odd value.
+    epoch: AtomicUsize,
+    state: Mutex<Option<Scope>>,
 }
 
-/// One armed scope at a time per process (scopes on two threads would share the counters).
-static SCOPE: Mutex<()> = Mutex::new(());
+#[derive(Debug)]
+struct Scope {
+    here: bool,
+    canary: &'static [u8],
+    watched: Option<(usize, usize)>,
+    freed: Freed,
+}
 
+static SCOPE: Mutex<()> = Mutex::new(());
 std::thread_local! {
-    static SCANNING: Cell<bool> = const { Cell::new(false) };
-    /// This thread runs an `armed_here` scope.
     static HERE: Cell<bool> = const { Cell::new(false) };
+    static INSIDE: Cell<bool> = const { Cell::new(false) };
 }
 
 impl Default for Watch {
@@ -91,223 +81,249 @@ impl Default for Watch {
 }
 
 impl Watch {
-    /// Unarmed: a plain system allocator until [`Watch::armed`].
+    /// An unarmed system allocator.
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            armed: AtomicBool::new(false),
-            here_only: AtomicBool::new(false),
-            canary: AtomicPtr::new(std::ptr::null_mut()),
-            canary_len: AtomicUsize::new(0),
-            count: AtomicUsize::new(0),
-            bytes: AtomicUsize::new(0),
-            canary_blocks: AtomicUsize::new(0),
-            nonzero_blocks: AtomicUsize::new(0),
-            allocs: AtomicUsize::new(0),
-            alloc_bytes: AtomicUsize::new(0),
-            largest: AtomicUsize::new(0),
-            block_at: AtomicPtr::new(std::ptr::null_mut()),
-            block_len: AtomicUsize::new(0),
-            block_seen: AtomicUsize::new(0),
+            epoch: AtomicUsize::new(0),
+            state: Mutex::new(None),
         }
     }
 
-    /// Runs `f` armed with `canary` (empty: counts and non-zero only), counting every thread,
-    /// and answers what was allocated and freed meanwhile. A panic in `f` disarms and propagates;
-    /// it never aborts.
+    /// Count allocations and frees across all threads. Inspect only registered initialized prefixes.
     pub fn armed(&self, canary: &'static [u8], f: impl FnOnce()) -> Freed {
         self.scope(canary, false, f)
     }
 
-    /// [`Watch::armed`], counting only what the calling thread allocates and frees (a watched
-    /// [`Watch::block`] is still read on any thread).
+    /// As [`Self::armed`], counting the calling thread only. A named block is inspected on any thread.
     pub fn armed_here(&self, canary: &'static [u8], f: impl FnOnce()) -> Freed {
         self.scope(canary, true, f)
     }
 
-    /// Inside an armed scope: read the first `len` bytes of the block at `at` when it is freed,
-    /// on whichever thread frees it. Nothing is read unless a block at exactly `at` is freed.
-    pub fn block(&self, at: *const u8, len: usize) {
-        self.block_seen.store(0, Ordering::SeqCst);
-        self.block_len.store(len, Ordering::SeqCst);
-        self.block_at.store(at.cast_mut(), Ordering::SeqCst);
+    /// Inside an armed scope, observe the prefix of the block at `at` when it is freed.
+    ///
+    /// # Safety
+    /// `at` must be the base of a live allocation from this watch. Its first `len` bytes must
+    /// remain initialized through deallocation or reallocation while registered. This includes
+    /// any type padding. Registering another block replaces the previous registration.
+    pub unsafe fn block(&self, at: *const u8, len: usize) {
+        self.observe(|scope| {
+            scope.freed.block = None;
+            scope.watched = Some((at.addr(), len));
+        });
     }
 
     fn scope(&self, canary: &'static [u8], here: bool, f: impl FnOnce()) -> Freed {
-        let _scope = SCOPE
+        let _serial = SCOPE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for c in [
-            &self.count,
-            &self.bytes,
-            &self.canary_blocks,
-            &self.nonzero_blocks,
-            &self.allocs,
-            &self.alloc_bytes,
-            &self.largest,
-            &self.block_seen,
-        ] {
-            c.store(0, Ordering::SeqCst);
-        }
-        self.block_at.store(std::ptr::null_mut(), Ordering::SeqCst);
-        self.canary
-            .store(canary.as_ptr().cast_mut(), Ordering::SeqCst);
-        self.canary_len.store(canary.len(), Ordering::SeqCst);
-        self.here_only.store(here, Ordering::SeqCst);
+        *self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Scope {
+            here,
+            canary,
+            watched: None,
+            freed: Freed::default(),
+        });
         struct Disarm<'a>(&'a Watch);
-        impl Drop for Disarm<'_> {
-            fn drop(&mut self) {
-                self.0.armed.store(false, Ordering::SeqCst);
-                self.0
-                    .block_at
-                    .store(std::ptr::null_mut(), Ordering::SeqCst);
-                let _ = HERE.try_with(|h| h.set(false));
+        impl Disarm<'_> {
+            fn finish(&self) -> Option<Scope> {
+                let mut state = self
+                    .0
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if state.is_some() {
+                    self.0.epoch.fetch_add(1, Ordering::SeqCst);
+                    let _ = HERE.try_with(|h| h.set(false));
+                }
+                state.take()
             }
         }
-        let disarm = Disarm(self);
+        impl Drop for Disarm<'_> {
+            fn drop(&mut self) {
+                let _ = self.finish();
+            }
+        }
+        let guard = Disarm(self);
         let _ = HERE.try_with(|h| h.set(here));
-        self.armed.store(true, Ordering::SeqCst);
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         f();
-        drop(disarm);
-        let seen = self.block_seen.load(Ordering::SeqCst);
-        Freed {
-            count: self.count.load(Ordering::SeqCst),
-            bytes: self.bytes.load(Ordering::SeqCst),
-            blocks_containing_canary: self.canary_blocks.load(Ordering::SeqCst),
-            nonzero_blocks: self.nonzero_blocks.load(Ordering::SeqCst),
-            allocs: self.allocs.load(Ordering::SeqCst),
-            alloc_bytes: self.alloc_bytes.load(Ordering::SeqCst),
-            largest_alloc: self.largest.load(Ordering::SeqCst),
-            block: (seen != 0).then_some(Block {
-                nonzero: seen & 2 != 0,
-                canary: seen & 4 != 0,
-            }),
-        }
+        let state = guard.finish().expect("armed scope");
+        state.freed
     }
 
-    /// Whether this thread's allocations and frees count now.
+    fn observe(&self, record: impl FnOnce(&mut Scope)) {
+        self.observe_at(self.epoch.load(Ordering::SeqCst), record);
+    }
+
+    fn observe_at(&self, epoch: usize, record: impl FnOnce(&mut Scope)) {
+        if epoch.is_multiple_of(2) {
+            return;
+        }
+        let _ = INSIDE.try_with(|inside| {
+            if inside.replace(true) {
+                return;
+            }
+            {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if self.epoch.load(Ordering::SeqCst) == epoch {
+                    if let Some(scope) = &mut *state {
+                        record(scope);
+                    }
+                }
+            }
+            inside.set(false);
+        });
+    }
+}
+
+impl Scope {
     fn counting(&self) -> bool {
-        self.armed.load(Ordering::SeqCst)
-            && (!self.here_only.load(Ordering::SeqCst) || HERE.try_with(Cell::get).unwrap_or(false))
+        !self.here || HERE.try_with(Cell::get).unwrap_or(false)
     }
 
-    fn allocated(&self, size: usize) {
+    fn allocated(&mut self, size: usize) {
         if self.counting() {
-            self.allocs.fetch_add(1, Ordering::SeqCst);
-            self.alloc_bytes.fetch_add(size, Ordering::SeqCst);
-            self.largest.fetch_max(size, Ordering::SeqCst);
+            self.freed.allocs = self.freed.allocs.saturating_add(1);
+            self.freed.alloc_bytes = self.freed.alloc_bytes.saturating_add(size);
+            self.freed.largest_alloc = self.freed.largest_alloc.max(size);
         }
     }
 
-    /// The canary of the armed scope; empty for none.
-    fn canary(&self) -> &'static [u8] {
-        let len = self.canary_len.load(Ordering::SeqCst);
-        let at = self.canary.load(Ordering::SeqCst);
-        if len == 0 || at.is_null() {
-            return &[];
+    fn released(&mut self, ptr: *mut u8, size: usize) {
+        let count = self.counting();
+        let prefix = self
+            .watched
+            .filter(|(at, _)| *at == ptr.addr())
+            .map(|(_, len)| len.min(size));
+        if !count && prefix.is_none() {
+            return;
         }
-        // SAFETY: `canary`/`canary_len` were stored together from a `&'static [u8]` before the
-        // scope armed, and are only replaced by the next scope, which `SCOPE` serializes.
-        unsafe { std::slice::from_raw_parts(at.cast_const(), len) }
-    }
-
-    /// Counts and scans one block about to be freed. Atomics only; never panics or allocates.
-    fn scan(&self, block: &[u8]) {
-        self.count.fetch_add(1, Ordering::SeqCst);
-        self.bytes.fetch_add(block.len(), Ordering::SeqCst);
-        if block.iter().any(|b| *b != 0) {
-            self.nonzero_blocks.fetch_add(1, Ordering::SeqCst);
+        if prefix.is_some() {
+            self.watched = None;
         }
-        if holds(block, self.canary()) {
-            self.canary_blocks.fetch_add(1, Ordering::SeqCst);
+        if count {
+            self.freed.count = self.freed.count.saturating_add(1);
+            self.freed.bytes = self.freed.bytes.saturating_add(size);
         }
-    }
-
-    /// Reads the watched block's prefix as it is freed, once.
-    fn read_block(&self, prefix: &[u8]) {
-        let mut seen = 1;
-        if prefix.iter().any(|b| *b != 0) {
-            seen |= 2;
+        if let Some(len) = prefix {
+            // SAFETY: registration requires this prefix to stay initialized until the allocating
+            // watch frees the block. The scope lock protects the registration and the callback
+            // still owns the live allocation. No other bytes of the allocation are inspected.
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+            let block = Block {
+                nonzero: bytes.iter().any(|&b| b != 0),
+                canary: !self.canary.is_empty()
+                    && bytes.windows(self.canary.len()).any(|w| w == self.canary),
+            };
+            self.freed.block = Some(block);
+            self.freed.inspected_blocks = self.freed.inspected_blocks.saturating_add(1);
+            self.freed.nonzero_blocks = self
+                .freed
+                .nonzero_blocks
+                .saturating_add(usize::from(block.nonzero));
+            self.freed.blocks_containing_canary = self
+                .freed
+                .blocks_containing_canary
+                .saturating_add(usize::from(block.canary));
         }
-        if holds(prefix, self.canary()) {
-            seen |= 4;
-        }
-        self.block_seen.store(seen, Ordering::SeqCst);
     }
 }
 
-fn holds(block: &[u8], canary: &[u8]) -> bool {
-    !canary.is_empty()
-        && canary.len() <= block.len()
-        && block.windows(canary.len()).any(|w| w == canary)
-}
-
-// SAFETY: every call forwards to `System` with the caller's own arguments (a watched `realloc`
-// as the documented default: a new block, the old one copied and then freed through `dealloc`);
-// `dealloc` only reads the block before forwarding it.
+// SAFETY: successful allocations and deallocations use System and their original layouts.
 unsafe impl GlobalAlloc for Watch {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        self.allocated(layout.size());
-        // SAFETY: the caller's contract, forwarded.
+        self.observe(|s| s.allocated(layout.size()));
+        // SAFETY: forwarded caller contract.
         unsafe { System.alloc(layout) }
     }
-
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        self.allocated(layout.size());
-        // SAFETY: the caller's contract, forwarded.
+        self.observe(|s| s.allocated(layout.size()));
+        // SAFETY: forwarded caller contract.
         unsafe { System.alloc_zeroed(layout) }
     }
-
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        self.observe(|s| s.released(ptr, layout.size()));
+        // SAFETY: the caller owns this block with this layout.
+        unsafe { System.dealloc(ptr, layout) }
+    }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if !self.armed.load(Ordering::SeqCst) {
-            // SAFETY: the caller's contract, forwarded.
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        if epoch.is_multiple_of(2) {
+            // SAFETY: forwarded caller contract.
             return unsafe { System.realloc(ptr, layout, new_size) };
         }
-        // SAFETY: the caller's contract: `new_size` is non-zero and, rounded up to `layout`'s
-        // alignment, does not overflow `isize`, so this layout is valid.
-        let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
-        // SAFETY: a non-zero-sized layout, as above.
-        let new = unsafe { self.alloc(new_layout) };
+        // The realloc contract guarantees this layout is valid, so the checked constructor
+        // never refuses it; a refusal would be an allocation failure.
+        let Ok(new_layout) = Layout::from_size_align(new_size, layout.align()) else {
+            return std::ptr::null_mut();
+        };
+        // SAFETY: caller guarantees nonzero size.
+        let new = unsafe { System.alloc(new_layout) };
         if !new.is_null() {
-            // SAFETY: `ptr` is live for `layout.size()` bytes and `new` for `new_size`; they are
-            // distinct blocks. The old block is then freed with the layout it was allocated with.
+            self.observe_at(epoch, |s| {
+                s.allocated(new_size);
+                s.released(ptr, layout.size());
+            });
+            // SAFETY: disjoint live blocks of the stated sizes. Raw copy preserves initialization.
             unsafe {
                 std::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
-                self.dealloc(ptr, layout);
+                System.dealloc(ptr, layout);
             }
         }
         new
     }
+}
 
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if self.armed.load(Ordering::SeqCst) {
-            let entered = SCANNING.try_with(|s| !s.replace(true)).unwrap_or(false);
-            if entered {
-                // SAFETY: the caller's contract: `ptr` is a live block of `layout.size()` bytes
-                // this allocator handed out, not yet freed. Bytes the program never wrote are
-                // read as whatever the allocator left there, as every allocator probe does.
-                let whole = unsafe { std::slice::from_raw_parts(ptr, layout.size()) };
-                if self.counting() {
-                    self.scan(whole);
-                }
-                if !ptr.is_null()
-                    && self
-                        .block_at
-                        .compare_exchange(
-                            ptr,
-                            std::ptr::null_mut(),
-                            Ordering::SeqCst,
-                            Ordering::SeqCst,
-                        )
-                        .is_ok()
-                {
-                    let len = self.block_len.load(Ordering::SeqCst).min(whole.len());
-                    self.read_block(&whole[..len]);
-                }
-                let _ = SCANNING.try_with(|s| s.set(false));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_callback_from_a_finished_scope_cannot_change_the_next_report() {
+        let watch = Watch::new();
+        let mut previous = 0;
+        watch.armed(b"first", || previous = watch.epoch.load(Ordering::SeqCst));
+        let report = watch.armed(b"second", || {
+            watch.observe_at(previous, |scope| scope.allocated(10));
+            watch.observe(|scope| scope.allocated(3));
+        });
+        assert_eq!(report.allocs, 1);
+        assert_eq!(report.alloc_bytes, 3);
+    }
+
+    #[test]
+    fn only_the_registered_initialized_prefix_contributes_content_observations() {
+        let watch = Watch::new();
+        let layout = Layout::from_size_align(64, 1).unwrap();
+        let report = watch.armed_here(b"known", || {
+            // SAFETY: these nonzero layouts are allocated and released through the same watch.
+            // Only the explicitly initialized prefix is registered.
+            unsafe {
+                let opaque = watch.alloc(layout);
+                assert!(!opaque.is_null());
+                watch.dealloc(opaque, layout);
+                let owned = watch.alloc(layout);
+                assert!(!owned.is_null());
+                std::ptr::copy_nonoverlapping(b"known".as_ptr(), owned, 5);
+                watch.block(owned, 5);
+                watch.dealloc(owned, layout);
             }
-        }
-        // SAFETY: the caller's contract, forwarded.
-        unsafe { System.dealloc(ptr, layout) }
+        });
+        assert_eq!(report.count, 2);
+        assert_eq!(report.bytes, 128);
+        assert_eq!(report.inspected_blocks, 1);
+        assert_eq!(report.blocks_containing_canary, 1);
+        assert_eq!(
+            report.block,
+            Some(Block {
+                nonzero: true,
+                canary: true
+            })
+        );
     }
 }

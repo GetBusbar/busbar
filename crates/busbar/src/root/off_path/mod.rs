@@ -11,6 +11,8 @@ pub(crate) mod auth_bindings;
 pub(crate) mod door_steps;
 pub(crate) mod exports;
 pub(crate) mod hooks;
+// Only the unix thread-per-core data plane (main.rs serve_cores) and the tests use these.
+#[cfg(any(unix, test))]
 pub(crate) mod listener;
 pub(crate) mod native_nests;
 pub(crate) mod native_secrets;

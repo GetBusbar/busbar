@@ -304,6 +304,7 @@ struct Target {
     bucket: Text,
     incarnation: u64,
     window: Option<u64>,
+    first: u64,
     last: u64,
     covered: u64,
     captures: [Option<Arc<FeeCapture>>; CAPTURES_PER_TARGET],
@@ -327,7 +328,7 @@ impl Target {
         // marker at or below a cut is published under the cell lock before that cut is frozen, so
         // `covered` is the greatest held cut: a capture already held is refused here, and the
         // capture that consumes a held deferred witness is reached through that witness's link.
-        if self.last <= self.covered || self.covered >= capture.cut {
+        if capture.cut < self.first || self.last <= self.covered || self.covered >= capture.cut {
             return;
         }
         match self.captures.get_mut(self.filled) {
@@ -476,6 +477,7 @@ impl FeeDebtObserver {
                 bucket,
                 incarnation: 0,
                 window: None,
+                first: 0,
                 last: 0,
                 covered: 0,
                 captures: Default::default(),
@@ -506,6 +508,9 @@ impl FeeDebtObserver {
         }
         target.incarnation = incarnation;
         target.window = Some(window);
+        if target.first == 0 {
+            target.first = seq;
+        }
         target.last = seq;
     }
 

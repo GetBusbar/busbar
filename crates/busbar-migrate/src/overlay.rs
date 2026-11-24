@@ -521,16 +521,21 @@ pub(crate) fn read(selected: &Selected, ignore_overlay: bool) -> Result<Read, Re
         }
     };
     let doc = match &state {
-        State::Fold { bytes, .. } => {
+        State::Fold { bytes, at } => {
+            let source = match at {
+                At::Overlay(_) => o,
+                At::Folding => &folding,
+                At::Backup => &backup,
+            };
             if ignore_overlay {
                 return Err(Refusal::Config(format!(
                     "a 1.5.5 overlay is pending its fold into config.yaml ({}); boot once \
                      without --config-only, or move the file aside to drop it; nothing was \
                      written",
-                    o.display()
+                    source.display()
                 )));
             }
-            Some(parse(bytes, selected)?)
+            Some(parse(bytes, source)?)
         }
         _ => None,
     };
@@ -595,8 +600,8 @@ fn read_bounded(path: &Path) -> Result<(Vec<u8>, FileId), Refusal> {
 }
 
 /// The overlay as JSON, its top level an object with a `version` 1.5.5 read.
-fn parse(bytes: &[u8], selected: &Selected) -> Result<json::Value, Refusal> {
-    let o = selected.path.display().to_string();
+fn parse(bytes: &[u8], source: &Path) -> Result<json::Value, Refusal> {
+    let o = source.display().to_string();
     let doc = json::parse_typed(bytes).map_err(|error| {
         Refusal::Config(format!(
             "the 1.5.5 overlay {o} is not valid JSON (at byte {}: {error}); 1.5.5 then booted on \
@@ -861,14 +866,13 @@ pub(crate) fn backup_absent_or_equal(read: &Read) -> Result<(), Refusal> {
         return Ok(());
     };
     let backup = sibling(&read.selected.path, BACKUP_SUFFIX);
-    match fs::read(&backup) {
-        Ok(held) if held == bytes => Ok(()),
-        Ok(_) => Err(Refusal::Config(format!(
+    match crate::files::absent_or_matches(&backup, bytes) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Refusal::Config(format!(
             "{} exists and differs from the 1.5.5 overlay being folded (a rollback whose overlay \
              was edited since?); move one of them aside, then boot again; nothing was written",
             backup.display()
         ))),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         Err(error) => Err(io_refusal(&backup, "cannot read", &error)),
     }
 }
@@ -879,15 +883,63 @@ pub(crate) fn sweep(selected: &Selected) {
     let (Some(dir), Some(name)) = (o.parent(), o.file_name()) else {
         return;
     };
-    let prefix = format!("{}{BUILDING}", name.to_string_lossy());
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().starts_with(&prefix) {
-            let _ = fs::remove_dir_all(entry.path());
+        let file = entry.file_name();
+        let Some((pid, nonce)) = file
+            .as_encoded_bytes()
+            .strip_prefix(name.as_encoded_bytes())
+            .and_then(|tail| tail.strip_prefix(BUILDING.as_bytes()))
+            .and_then(|tail| std::str::from_utf8(tail).ok())
+            .and_then(|tail| tail.split_once('.'))
+        else {
+            continue;
+        };
+        if crate::files::temporary_pid(pid)
+            && (nonce == "0" || matches!(nonce.as_bytes().first(), Some(b'1'..=b'9')))
+            && nonce.parse::<u64>().is_ok()
+        {
+            remove_building(&entry.path());
         }
     }
+}
+
+/// A crashed build leaves an empty directory or one regular marker, possibly partly written.
+/// Preserve anything else in its entirety; never descend into nested directories.
+fn remove_building(building: &Path) {
+    if !fs::symlink_metadata(building).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    let Ok(mut entries) = fs::read_dir(building) else {
+        return;
+    };
+    if let Some(entry) = entries.next() {
+        let Ok(marker) = entry else { return };
+        if marker.file_name() != MARKER
+            || entries.next().is_some()
+            || !marker.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            return;
+        }
+        let mut bytes = Vec::new();
+        if File::open(marker.path())
+            .and_then(|file| {
+                file.take(MARKER_TEXT.len() as u64 + 1)
+                    .read_to_end(&mut bytes)
+            })
+            .is_err()
+            || !MARKER_TEXT.as_bytes().starts_with(&bytes)
+        {
+            return;
+        }
+        if fs::remove_file(marker.path()).is_err() {
+            return;
+        }
+    }
+    drop(entries);
+    let _ = fs::remove_dir(building);
 }
 
 /// 5c, the overlay guard, whenever 1b selected a writable path (present or absent): P built as T
@@ -905,7 +957,8 @@ pub(crate) fn guard(read: &Read) -> Result<(), Refusal> {
     let folding = sibling(o, FOLDING_SUFFIX);
     let backup = sibling(o, BACKUP_SUFFIX);
     if kind(o) == Kind::Poison {
-        // A re-run after a crash: P is in place.
+        // A previous rename may be visible even if its parent sync failed.
+        sync_parent(o)?;
         return settle(o, &folding, &backup);
     }
     let building = build(o)?;
@@ -917,7 +970,7 @@ pub(crate) fn guard(read: &Read) -> Result<(), Refusal> {
     {
         before_move();
         if let Err(error) = fs::rename(o, &folding) {
-            let _ = fs::remove_dir_all(&building);
+            remove_building(&building);
             return Err(if error.kind() == ErrorKind::NotFound {
                 guard_live(o)
             } else {
@@ -932,7 +985,7 @@ pub(crate) fn guard(read: &Read) -> Result<(), Refusal> {
             if fs::hard_link(&folding, o).is_ok() {
                 let _ = fs::remove_file(&folding);
             }
-            let _ = fs::remove_dir_all(&building);
+            remove_building(&building);
             return Err(guard_live(o));
         }
     }
@@ -976,7 +1029,7 @@ fn build(o: &Path) -> Result<PathBuf, Refusal> {
         crate::files::sync_directory(&building)
     })();
     if let Err(error) = made {
-        let _ = fs::remove_dir_all(&building);
+        remove_building(&building);
         return Err(io_refusal(&building, "cannot write", &error));
     }
     Ok(building)
@@ -987,7 +1040,7 @@ fn place(building: &Path, o: &Path) -> Result<(), Refusal> {
     let Err(error) = fs::rename(building, o) else {
         return Ok(());
     };
-    let _ = fs::remove_dir_all(building);
+    remove_building(building);
     Err(match error.kind() {
         ErrorKind::NotADirectory
         | ErrorKind::IsADirectory

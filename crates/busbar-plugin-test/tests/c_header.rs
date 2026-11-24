@@ -32,6 +32,12 @@ fn the_static_asserts_compile_with_the_header() {
 /// host's `<arch>-<os>-<env>`), with the same compiler and flags as `cc`, plus `-shared -fPIC`.
 #[cfg(unix)]
 pub(crate) fn fixture_library() -> std::path::PathBuf {
+    static LIBRARY: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    LIBRARY.get_or_init(build_fixture_library).clone()
+}
+
+#[cfg(unix)]
+fn build_fixture_library() -> std::path::PathBuf {
     let abi =
         std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../busbar-plugin-abi"));
     let target = busbar_plugin_abi::stamp::target_now();
@@ -39,15 +45,16 @@ pub(crate) fn fixture_library() -> std::path::PathBuf {
     let target = std::str::from_utf8(&target[..end]).expect("an ASCII target");
     let out = cc::scratch().join("libbusbar_secret_c_fixture.so");
     let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
-    let run = std::process::Command::new(&compiler)
+    let mut command = std::process::Command::new(&compiler);
+    command
         .args(["-std=c11", "-Wall", "-Werror", "-shared", "-fPIC", "-I"])
         .arg(abi.join("include"))
         .arg(format!("-DBB_FIXTURE_TARGET=\"{target}\""))
         .arg(abi.join("tests/c_header/fixture.c"))
         .arg("-o")
-        .arg(&out)
-        .output()
-        .unwrap_or_else(|e| panic!("C-HEADER needs a C compiler ({compiler:?}, set CC): {e}"));
+        .arg(&out);
+    let run =
+        crate::arena_rig::output_with_deadline(&mut command, std::time::Duration::from_secs(120));
     assert!(
         run.status.success(),
         "{compiler:?} -shared -fPIC fixture.c failed:\n{}{}",

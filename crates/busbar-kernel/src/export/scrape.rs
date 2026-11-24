@@ -141,35 +141,8 @@ pub fn hook_families_budgeted(
     crate::limits::output::Captured<Vec<busbar_contract::export_calls::Family>>,
     crate::limits::output::OutputError,
 > {
-    let mut scope = crate::limits::output::CaptureScope::new(request)?;
-    let families = hook_families(app);
-    scope.reserve_requested(families_bytes(&families))?;
-    Ok(scope.finish(families))
-}
-
-/// What a family list holds, as the output account charges it: every name, label and value byte plus each
-/// family and sample record.
-fn families_bytes(families: &[busbar_contract::export_calls::Family]) -> usize {
-    families.iter().fold(0usize, |bytes, family| {
-        family.samples.iter().fold(
-            bytes
-                .saturating_add(std::mem::size_of::<busbar_contract::export_calls::Family>())
-                .saturating_add(family.name.len()),
-            |bytes, sample| {
-                sample.labels.iter().fold(
-                    bytes
-                        .saturating_add(std::mem::size_of::<busbar_contract::export_calls::Sample>())
-                        .saturating_add(sample.name.len())
-                        .saturating_add(sample.value.len()),
-                    |bytes, (key, value)| {
-                        bytes
-                            .saturating_add(std::mem::size_of::<(String, String)>())
-                            .saturating_add(key.len())
-                            .saturating_add(value.len())
-                    },
-                )
-            },
-        )
+    crate::recorder::capture_hook_families(crate::recorder::process(), request, |instance| {
+        app.hook_registry.contains_key(instance)
     })
 }
 

@@ -288,3 +288,34 @@ async fn push_delivery_a_push_queued_before_the_worker_started_is_delivered() {
     );
     worker.abort();
 }
+
+#[tokio::test]
+async fn a_failed_scheduling_scan_preserves_a_completed_delivery() {
+    use crate::persistence::test_backend;
+    let backend = Arc::new(test_backend::Backend::default());
+    let store = Arc::new(test_backend::attach(backend.clone()).await);
+    let queue = StorePushQueue::new(store, Arc::new(Policy::default()));
+    let who = namespace("scheduling-read-failure");
+    queue
+        .enqueue(&who.caller(), 60, &push("https://callback.test/ready"))
+        .await
+        .unwrap();
+    let (asked, _attempts) = mpsc::unbounded_channel();
+    let fetch = Arc::new(Fetch {
+        answer: Answer::Accepted,
+        asked,
+        urls: Mutex::default(),
+    });
+    let sink = ConnectorPushSink::new(Arc::new(fetch.plane_fetch()));
+    let mut observed = Vec::new();
+    let scheduled = worker::once(&queue, &who, &sink, async |round| {
+        observed.extend(round.finished.iter().map(|finished| finished.outcome));
+        backend
+            .fail_next_scan
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    })
+    .await;
+    assert!(scheduled.is_err());
+    assert_eq!(observed, [busbar_plugin_abi::plane::PUSH_DELIVERED]);
+    assert_eq!(queue.queued(&who.caller()).await.unwrap(), 0);
+}

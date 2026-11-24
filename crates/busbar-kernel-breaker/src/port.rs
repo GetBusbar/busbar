@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The disposition-plus-outcome answer the egress unit's `Breaker::classify` port needs, and the
+//! Classify upstream readings into routing dispositions, breaker outcomes, and metric labels.
 
 use crate::classify::{self, Disposition, Reading, WireFault};
 use crate::Outcome;
@@ -28,7 +28,7 @@ pub struct Classified {
     pub label: &'static str,
 }
 
-/// The metric label literals, read off the contract's disposition table — the same rows the egress
+/// Metric label literals from the contract's disposition table, shared with egress classification.
 pub mod label {
     use busbar_contract::upstream::Disposition;
     /// A transient upstream failure.
@@ -37,13 +37,13 @@ pub mod label {
     pub const HARD_DOWN: &str = Disposition::HardDown.label();
     /// The request was too large for this destination's window.
     pub const CONTEXT_LENGTH: &str = Disposition::ContextLength.label();
-    /// The caller's own fault. Never read as a telemetry label by the reference caller (a
+    /// The caller's own fault; the reference caller does not emit it as a failure metric label.
     pub const CLIENT_FAULT: &str = Disposition::ClientFault.label();
-    /// A healthy destination's answer, recorded as a success. Never a failure's label: a
+    /// A healthy destination's answer, recorded as a success rather than a failure metric.
     pub const HEALTHY: &str = "healthy";
 }
 
-/// Fold a classified [`Disposition`] into the [`Outcome`] this unit's state machine acts on and the
+/// Fold a classified [`Disposition`] into the breaker [`Outcome`] and its metric label.
 #[must_use]
 pub fn outcome_and_label(
     disposition: Disposition,
@@ -63,7 +63,7 @@ pub fn outcome_and_label(
     }
 }
 
-/// Classify one upstream answer and fold it straight through to the [`Outcome`] and label a caller
+/// Classify an upstream answer into its routing disposition, breaker [`Outcome`], and metric label.
 #[must_use]
 pub fn classify_upstream(status: UpstreamStatus) -> Classified {
     let disposition = classify::classify(status.reading);

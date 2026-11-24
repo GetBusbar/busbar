@@ -58,9 +58,15 @@ impl ContainedChild {
         command.kill_on_drop(true);
         let mut child = command.spawn().map_err(|_| Error::Spawn)?;
         if let Err(error) = job.attach(&child) {
-            let _ = job.stop();
-            let _ = child.start_kill();
-            let _ = child.wait().await;
+            let stopped = job.stop();
+            let killed = child.start_kill();
+            // Let the job's fallback run before observing/reaping the leader.
+            drop(job);
+            if killed.is_err() && !matches!(child.try_wait(), Ok(Some(_))) {
+                return Err(Error::Cleanup);
+            }
+            child.wait().await.map_err(|_| Error::Cleanup)?;
+            stopped?;
             return Err(error);
         }
         Ok(Self { _job: job, child })
@@ -93,8 +99,13 @@ pub fn run_tied(command: &mut std::process::Command) -> Result<std::process::Exi
     let job = platform::Job::tie(command)?;
     let mut child = command.spawn().map_err(|_| Error::Spawn)?;
     if let Err(error) = job.contain(child.as_raw_handle(), child.id()) {
-        let _ = child.kill();
-        let _ = child.wait();
+        let killed = child.kill();
+        // Closing the job is a fallback when the child was assigned but never resumed.
+        drop(job);
+        if killed.is_err() && !matches!(child.try_wait(), Ok(Some(_))) {
+            return Err(Error::Cleanup);
+        }
+        child.wait().map_err(|_| Error::Cleanup)?;
         return Err(error);
     }
     let status = child.wait().map_err(|_| Error::Observation);
@@ -104,7 +115,7 @@ pub fn run_tied(command: &mut std::process::Command) -> Result<std::process::Exi
 }
 
 /// The soft open-files limit; `None` when there is none. Here, beside the crate's other OS calls,
-/// for the listener's derived connection cap; read through rustix, not unsafe libc.
+/// for the listener's derived connection cap; read through rustix, never raw libc.
 #[cfg(unix)]
 pub(crate) fn open_files_limit() -> Option<usize> {
     rustix::process::getrlimit(rustix::process::Resource::Nofile)
@@ -190,6 +201,10 @@ mod platform {
         },
         Storage::FileSystem::CreateDirectoryW,
         System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
+                THREADENTRY32,
+            },
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
                 SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -202,26 +217,6 @@ mod platform {
             },
         },
     };
-
-    // kernel32 thread-snapshot API (tlhelp32.h), declared locally with its exact C layout.
-    const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
-    #[repr(C)]
-    #[derive(Default)]
-    struct ThreadEntry32 {
-        size: u32,
-        _usage: u32,
-        thread_id: u32,
-        owner_process_id: u32,
-        _base_priority: i32,
-        _delta_priority: i32,
-        _flags: u32,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> HANDLE;
-        fn Thread32First(snapshot: HANDLE, entry: *mut ThreadEntry32) -> i32;
-        fn Thread32Next(snapshot: HANDLE, entry: *mut ThreadEntry32) -> i32;
-    }
 
     fn owned(handle: HANDLE) -> Result<OwnedHandle, Error> {
         if handle.is_null() || handle == INVALID_HANDLE_VALUE {
@@ -336,13 +331,13 @@ mod platform {
             }
             let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) })
                 .map_err(|_| Error::PrimaryThread)?;
-            let mut entry = ThreadEntry32::default();
-            entry.size = std::mem::size_of::<ThreadEntry32>() as u32;
+            let mut entry = THREADENTRY32::default();
+            entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
             let mut found = None;
             let mut present = unsafe { Thread32First(raw(&snapshot), &mut entry) };
             while present != 0 {
-                if entry.owner_process_id == pid {
-                    if found.replace(entry.thread_id).is_some() {
+                if entry.th32OwnerProcessID == pid {
+                    if found.replace(entry.th32ThreadID).is_some() {
                         return Err(Error::PrimaryThread);
                     }
                 }

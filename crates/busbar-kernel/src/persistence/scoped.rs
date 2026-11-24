@@ -237,6 +237,7 @@ pub struct Cursor {
     private: bool,
     schema: String,
     prefix: Vec<u8>,
+    maintenance: bool,
     inner: super::host_records::Cursor,
 }
 #[derive(Debug)]
@@ -411,19 +412,48 @@ impl ScopedStore {
         prefix: &[u8],
         after: Option<&Cursor>,
     ) -> Result<Page, Error> {
+        self.read_page(schema, prefix, after, false).await
+    }
+
+    /// Walk a live key range for maintenance, without a snapshot claim.
+    ///
+    /// A cursor advances past its last key even when that row is removed. Changes
+    /// at or before that key are left for the next sweep. Callers must revalidate
+    /// mutations against current records rather than acting on the scan alone.
+    pub async fn maintenance_page(
+        &self,
+        schema: &str,
+        prefix: &[u8],
+        after: Option<&Cursor>,
+    ) -> Result<Page, Error> {
+        self.read_page(schema, prefix, after, true).await
+    }
+
+    async fn read_page(
+        &self,
+        schema: &str,
+        prefix: &[u8],
+        after: Option<&Cursor>,
+        maintenance: bool,
+    ) -> Result<Page, Error> {
         if after.is_some_and(|c| {
             c.dataset != self.store.info().dataset
                 || c.instance != self.instance
                 || c.private != self.private
                 || c.schema != schema
                 || c.prefix != prefix
+                || c.maintenance != maintenance
         }) {
             return Err(Error::Unauthorized);
         }
-        let page = self
-            .owner()?
-            .scan(schema, &self.key(prefix), after.map(|c| &c.inner))
-            .await?;
+        let owner = self.owner()?;
+        let prefix_key = self.key(prefix);
+        let after = after.map(|c| &c.inner);
+        let page = if maintenance {
+            owner.scan_maintenance(schema, &prefix_key, after).await?
+        } else {
+            owner.scan(schema, &prefix_key, after).await?
+        };
         let skip = self.key(&[]).len();
         Ok(Page {
             generation: page.generation,
@@ -438,6 +468,7 @@ impl ScopedStore {
                 private: self.private,
                 schema: schema.into(),
                 prefix: prefix.into(),
+                maintenance,
                 inner,
             }),
         })

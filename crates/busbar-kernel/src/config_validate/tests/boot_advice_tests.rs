@@ -65,10 +65,8 @@ fn the_scope_travels_with_the_future_not_the_thread() {
         "no scope on the first thread between polls"
     );
     let (seen, after_on_other) = std::thread::spawn(move || {
-        let seen = loop {
-            if let Poll::Ready(seen) = poll_once(fut.as_mut()) {
-                break seen;
-            }
+        let Poll::Ready(seen) = poll_once(fut.as_mut()) else {
+            panic!("the wrapped future must complete on its second poll");
         };
         (seen, boot_advised())
     })

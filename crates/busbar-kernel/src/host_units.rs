@@ -36,6 +36,7 @@ struct UnitEntry {
     prepared: Option<crate::host_outbound::Prepared>,
     outbound: Option<crate::host_outbound::Bound>,
     record: Option<Arc<UnitRecord>>,
+    observation_contexts: Option<Box<crate::host_services::UnitObservations>>,
     lent: Option<crate::auth::CallerCredential>,
     /// What admitted the unit, for `ticket.take`: `Some(Some(record))` the record of the ticket
     /// the gate spent admitting it, `Some(None)` a key; `None` never stated, or taken. The unit's
@@ -104,6 +105,16 @@ impl UnitRecords {
             .unwrap_or_else(|e| e.into_inner())
     }
 
+    pub(crate) fn with_observations<R>(
+        &self,
+        unit: u64,
+        visit: impl FnOnce(&mut Option<Box<crate::host_services::UnitObservations>>) -> R,
+    ) -> Option<R> {
+        let mut guard = self.lock(unit);
+        let entry = guard.get_mut(&unit)?;
+        entry.record.as_ref()?.principal.as_ref()?;
+        Some(visit(&mut entry.observation_contexts))
+    }
     pub fn admitted(&self, unit: u64, record: UnitRecord) {
         let mut units = self.lock(unit);
         let entry = units.entry(unit).or_default();
@@ -113,6 +124,7 @@ impl UnitRecords {
         entry.admission_phase = Some(Arc::new(
             crate::plane_driver::request_admission::AdmissionPhase::admitted(),
         ));
+        entry.observation_contexts = None;
         entry.record = Some(Arc::new(record));
     }
 
@@ -131,6 +143,7 @@ impl UnitRecords {
         entry.admission_phase = Some(Arc::new(
             crate::plane_driver::request_admission::AdmissionPhase::admitted(),
         ));
+        entry.observation_contexts = None;
         entry.record = Some(Arc::new(record));
     }
 

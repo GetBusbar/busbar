@@ -14,28 +14,14 @@
 //!   and are skipped here (`decode_metrics` reads them).
 
 use busbar_plugin_abi::host_side::answer::Answer;
-use busbar_plugin_abi::kinds::export::export::FamilyRec;
 use busbar_plugin_abi::kinds::export::export::{
     tag, Ack, AppendRec, CustodyRec, DeliveryRec, CUSTODY_ACCEPTED, CUSTODY_INDEXED, M_CONFIRM,
     SAMPLE_BUCKET, SAMPLE_QUANTILE, STREAM_CONTENT,
 };
+use busbar_plugin_abi::kinds::export::export::{FamilyRec, SampleRec};
 use busbar_plugin_abi::records::{tag as generic, Full, RecErr, Records, Writer};
 
 use crate::export::FamilyIn;
-
-/// A record head and body into `out`, padded to the 8-byte record grid (the layout `Records` reads).
-fn put_rec(out: &mut Vec<u8>, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
-    let len = parts.iter().map(|p| p.len()).sum::<usize>();
-    let len32 = u32::try_from(len).map_err(|_| Full)?;
-    out.extend_from_slice(&tag.to_le_bytes());
-    out.extend_from_slice(&[0, 0]);
-    out.extend_from_slice(&len32.to_le_bytes());
-    for part in parts {
-        out.extend_from_slice(part);
-    }
-    out.resize(out.len() + (8 - len % 8) % 8, 0);
-    Ok(())
-}
 
 /// A `deliver` request: one `TEXT` record per line.
 pub fn encode_batch(w: &mut impl Writer, lines: &[&[u8]]) -> Result<(), Full> {
@@ -48,50 +34,49 @@ pub fn encode_batch(w: &mut impl Writer, lines: &[&[u8]]) -> Result<(), Full> {
 /// A `render` request: the metric snapshot, one `M_FAMILY` per family.
 pub fn encode_snapshot(w: &mut impl Writer, families: &[FamilyIn<'_>]) -> Result<(), Full> {
     for family in families {
-        let mut tail = Vec::new();
-        put_rec(&mut tail, tag::M_NAME, &[family.name.as_bytes()])?;
-        put_rec(&mut tail, tag::M_HELP, &[family.help.as_bytes()])?;
-        for sample in family.samples {
-            let mut labels = Vec::new();
-            for (name, value) in sample.labels {
-                let name_len = u32::try_from(name.len()).map_err(|_| Full)?;
-                put_rec(
-                    &mut labels,
-                    tag::M_LABEL,
-                    &[
-                        &name_len.to_le_bytes(),
-                        &[0; 4],
-                        name.as_bytes(),
-                        value.as_bytes(),
-                    ],
-                )?;
-            }
-            // `bound` is the bucket `le` or the quantile `q`; NaN for every other role.
-            let bound = if sample.role == SAMPLE_BUCKET || sample.role == SAMPLE_QUANTILE {
-                sample.bound
-            } else {
-                f64::NAN
-            };
-            put_rec(
-                &mut tail,
-                tag::M_SAMPLE,
-                &[
-                    &sample.value.to_le_bytes(),
-                    &bound.to_le_bytes(),
-                    &sample.ts_ms.to_le_bytes(),
-                    &sample.role.to_le_bytes(),
-                    &[0; 4],
-                    &labels,
-                ],
-            )?;
-        }
-        w.put_pod_tail(
+        w.put_pod_nested(
             tag::M_FAMILY,
             &FamilyRec {
                 kind: family.kind,
                 _r: 0,
             },
-            &tail,
+            |family_out| {
+                family_out.put_text(tag::M_NAME, family.name)?;
+                family_out.put_text(tag::M_HELP, family.help)?;
+                for sample in family.samples {
+                    let bound = if sample.role == SAMPLE_BUCKET || sample.role == SAMPLE_QUANTILE {
+                        sample.bound
+                    } else {
+                        f64::NAN
+                    };
+                    family_out.put_pod_nested(
+                        tag::M_SAMPLE,
+                        &SampleRec {
+                            value: sample.value,
+                            bound,
+                            ts_ms: sample.ts_ms,
+                            role: sample.role,
+                            _r: 0,
+                        },
+                        |sample_out| {
+                            for (name, value) in sample.labels {
+                                let name_len = u32::try_from(name.len()).map_err(|_| Full)?;
+                                sample_out.put_parts(
+                                    tag::M_LABEL,
+                                    &[
+                                        &name_len.to_le_bytes(),
+                                        &[0; 4],
+                                        name.as_bytes(),
+                                        value.as_bytes(),
+                                    ],
+                                )?;
+                            }
+                            Ok(())
+                        },
+                    )?;
+                }
+                Ok(())
+            },
         )?;
     }
     Ok(())
@@ -472,5 +457,54 @@ mod tests {
         assert!(rec.bound.is_nan());
         assert!(labels.is_empty());
         assert!(nested.next().is_none());
+    }
+    #[test]
+    fn a_snapshot_rolls_back_a_family_when_nested_output_is_full() {
+        use busbar_plugin_abi::records::Fixed;
+        let samples = [SampleIn {
+            value: 3.0,
+            bound: 0.5,
+            ts_ms: 7,
+            role: SAMPLE_BUCKET,
+            labels: &[("le", "0.5")],
+        }];
+        let families = [FamilyIn {
+            kind: 3,
+            name: "latency",
+            help: "how long",
+            samples: &samples,
+        }];
+        let mut bytes = [0u8; 64];
+        let mut fixed = Fixed::new(&mut bytes);
+        fixed.put_text(generic::TEXT, "kept").unwrap();
+        let before = fixed.as_bytes().to_vec();
+        assert!(encode_snapshot(&mut fixed, &families).is_err());
+        assert_eq!(fixed.as_bytes(), before);
+        let used = fixed.len();
+        assert!(bytes[used..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn an_empty_snapshot_family_preserves_its_wire_bytes() {
+        let families = [FamilyIn {
+            kind: 3,
+            name: "n",
+            help: "h",
+            samples: &[],
+        }];
+        let mut expected_tail = Reply::new();
+        expected_tail.put_text(tag::M_NAME, "n").unwrap();
+        expected_tail.put_text(tag::M_HELP, "h").unwrap();
+        let mut expected = Reply::new();
+        expected
+            .put_pod_tail(
+                tag::M_FAMILY,
+                &FamilyRec { kind: 3, _r: 0 },
+                expected_tail.as_bytes(),
+            )
+            .unwrap();
+        let mut actual = Reply::new();
+        encode_snapshot(&mut actual, &families).unwrap();
+        assert_eq!(actual.as_bytes(), expected.as_bytes());
     }
 }

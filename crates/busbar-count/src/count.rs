@@ -19,7 +19,7 @@ pub const MAX: Count = Count(i128::MAX);
 /// The smallest quantity a [`Count`] can hold: `-170141183460469231731687303715884.105728`.
 pub const MIN: Count = Count(i128::MIN);
 
-/// The largest quantity whose mantissa still fits a SIGNED 64-BIT store column — about `9.2e12`
+/// The largest quantity whose mantissa still fits a signed 64-bit store column, about 9.2 trillion whole units.
 pub const MAX_ACROSS_A_64_BIT_COLUMN: Count = Count(i64::MAX as i128);
 
 /// The smallest quantity whose mantissa still fits a signed 64-bit store column.
@@ -113,19 +113,20 @@ impl<'de> serde::de::Visitor<'de> for CountVisitor {
     }
 
     fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Count, E> {
-        Self::read(&value.to_string())
+        Count::from_integer(i128::from(value)).map_err(E::custom)
     }
 
     fn visit_i128<E: serde::de::Error>(self, value: i128) -> Result<Count, E> {
-        Self::read(&value.to_string())
+        Count::from_integer(value).map_err(E::custom)
     }
 
     fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Count, E> {
-        Self::read(&value.to_string())
+        Ok(Count::from(value))
     }
 
     fn visit_u128<E: serde::de::Error>(self, value: u128) -> Result<Count, E> {
-        Self::read(&value.to_string())
+        let value = i128::try_from(value).map_err(|_| E::custom(CountError::OutOfRange))?;
+        Count::from_integer(value).map_err(E::custom)
     }
 
     fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Count, E> {
@@ -135,19 +136,80 @@ impl<'de> serde::de::Visitor<'de> for CountVisitor {
     }
 
     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Count, A::Error> {
-        if map.next_key::<NumberKey>()?.is_none() {
-            return Err(serde::de::Error::invalid_type(
-                serde::de::Unexpected::Map,
-                &self,
-            ));
+        let key = map.next_key::<NumberKey>()?.ok_or_else(|| {
+            <A::Error as serde::de::Error>::invalid_type(serde::de::Unexpected::Map, &self)
+        })?;
+        let count = match key {
+            NumberKey::Sonic => Self::read(&map.next_value::<String>()?)?,
+            NumberKey::Legacy => map.next_value::<LegacyLexeme>()?.0,
+        };
+        if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+            return Err(serde::de::Error::custom("expected a single number field"));
         }
-        let lexeme = map.next_value::<String>()?;
-        Self::read(&lexeme)
+        Ok(count)
     }
 }
 
-/// The key of a raw-number token map: either library's token, refused otherwise.
-struct NumberKey;
+/// The old JSON reader supplies its synthetic map value through Serde's owned string
+/// deserializer. At the wire, the RawValue protocol instead reports a physical value as
+/// a map. Only the former may supply a legacy decimal lexeme.
+struct LegacyLexeme(Count);
+
+impl<'de> serde::Deserialize<'de> for LegacyLexeme {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Legacy;
+        impl<'de> serde::de::Visitor<'de> for Legacy {
+            type Value = LegacyLexeme;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a legacy number lexeme")
+            }
+
+            fn visit_string<E: serde::de::Error>(self, text: String) -> Result<Self::Value, E> {
+                CountVisitor::read(&text).map(LegacyLexeme)
+            }
+
+            fn visit_newtype_struct<D: serde::Deserializer<'de>>(
+                self,
+                de: D,
+            ) -> Result<Self::Value, D::Error> {
+                de.deserialize_newtype_struct(sonic_rs::NUMBER_TOKEN, Buffered)
+            }
+        }
+
+        // Sonic recognizes its native number newtype at the wire. Its scalar callback
+        // cannot take this branch. Serde's buffered replay forwards an ordinary newtype
+        // to the underlying content. By then a physical map shaped exactly like the old
+        // transport is indistinguishable from a real buffered serde_json number.
+        struct Buffered;
+        impl<'de> serde::de::Visitor<'de> for Buffered {
+            type Value = LegacyLexeme;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a buffered legacy number lexeme")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom("expected a buffered legacy number lexeme"))
+            }
+
+            fn visit_newtype_struct<D: serde::Deserializer<'de>>(
+                self,
+                de: D,
+            ) -> Result<Self::Value, D::Error> {
+                let text = <String as serde::Deserialize>::deserialize(de)?;
+                CountVisitor::read(&text).map(LegacyLexeme)
+            }
+        }
+
+        de.deserialize_newtype_struct("$serde_json::private::RawValue", Legacy)
+    }
+}
+
+enum NumberKey {
+    Sonic,
+    Legacy,
+}
 
 impl<'de> serde::Deserialize<'de> for NumberKey {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -161,8 +223,10 @@ impl<'de> serde::Deserialize<'de> for NumberKey {
             }
 
             fn visit_str<E: serde::de::Error>(self, key: &str) -> Result<NumberKey, E> {
-                if key == LEXEME_NUMBER || key == OLD_LEXEME_NUMBER {
-                    Ok(NumberKey)
+                if sonic_rs::is_number_token(key) {
+                    Ok(NumberKey::Sonic)
+                } else if key == OLD_LEXEME_NUMBER {
+                    Ok(NumberKey::Legacy)
                 } else {
                     Err(E::custom("expected field with custom name"))
                 }
@@ -296,28 +360,32 @@ impl Count {
 
     /// The total of a sequence, exactly.
     pub fn total<I: IntoIterator<Item = Count>>(counts: I) -> Result<Count, CountError> {
-        let mut acc = Count::ZERO;
-        for c in counts {
-            acc = acc.checked_add(c)?;
+        // A later quantity may cancel an out-of-range prefix, so the sum is kept exactly as
+        // `sum + carry * 2^128`: `sum` wraps, and each wrap moves `carry` one step in the
+        // direction of the addend's sign (an i128 addition can only overflow that way). The
+        // true total fits an i128 exactly when `carry` is zero. No bignum (Decision 224).
+        let mut sum = 0i128;
+        let mut carry = 0i128;
+        for count in counts {
+            let (next, wrapped) = sum.overflowing_add(count.0);
+            if wrapped {
+                let step = if count.0 > 0 { 1 } else { -1 };
+                // Bounded by the item count; checked rather than left to wrap silently.
+                carry = carry.checked_add(step).ok_or(CountError::Overflow)?;
+            }
+            sum = next;
         }
-        Ok(acc)
+        if carry == 0 {
+            Ok(Count(sum))
+        } else {
+            Err(CountError::Overflow)
+        }
     }
 
     /// The canonical decimal spelling of this quantity.
     #[must_use]
     pub fn to_decimal_string(self) -> String {
-        let magnitude = self.0.unsigned_abs();
-        let whole = magnitude / (SCALE_FACTOR as u128);
-        let fraction = magnitude % (SCALE_FACTOR as u128);
-        let sign = if self.0 < 0 { "-" } else { "" };
-        if fraction == 0 {
-            return format!("{sign}{whole}");
-        }
-        let mut places = format!("{fraction:0width$}", width = COUNT_SCALE as usize);
-        while places.ends_with('0') {
-            places.pop();
-        }
-        format!("{sign}{whole}.{places}")
+        self.to_string()
     }
 
     /// Read decimal TEXT as an exact count.
@@ -328,26 +396,43 @@ impl Count {
     /// Read decimal text as an exact count, from bytes.
     pub fn parse_bytes(text: &[u8]) -> Result<Count, CountError> {
         let lexed = lex(text)?;
-        if lexed.all_zero {
+        let Some(first_nonzero) =
+            (0..lexed.digits.len()).find(|&index| lexed.digits.at(index) != b'0')
+        else {
             return Ok(Count::ZERO);
-        }
+        };
 
         let shift = (COUNT_SCALE as i64)
             .checked_add(lexed.exponent)
             .and_then(|v| v.checked_sub(lexed.fraction_len))
             .ok_or(CountError::OutOfRange)?;
-        mantissa(lexed.digits, shift, lexed.negative)
+        mantissa(lexed.digits, first_nonzero, shift, lexed.negative)
     }
 
     /// Read a JSON number located by pointer, straight out of a body's bytes.
     pub fn read_at(body: &[u8], pointer: &str) -> Result<Option<Count>, CountError> {
         match resolve_pointer(body, pointer) {
             Resolved::Found(span) => {
+                if pointer.is_empty()
+                    && body[span.end..]
+                        .iter()
+                        .any(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+                {
+                    return Err(CountError::Malformed);
+                }
                 let raw = span.of(body);
                 let trimmed = trim_ascii_whitespace(raw);
                 read_count_bytes(trimmed).map(Some)
             }
             Resolved::Missing => Ok(None),
+            Resolved::NeedMore if pointer.is_empty() => {
+                // The prefix scanner waits for a delimiter after a number. EOF also
+                // terminates a complete root number for this whole-body API.
+                match read_count_bytes(trim_ascii_whitespace(body)) {
+                    Err(CountError::Empty | CountError::Malformed) => Err(CountError::Truncated),
+                    result => result.map(Some),
+                }
+            }
             Resolved::NeedMore => Err(CountError::Truncated),
             Resolved::Malformed => Err(CountError::Malformed),
         }
@@ -417,13 +502,28 @@ impl std::error::Error for CountError {}
 
 impl fmt::Display for Count {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_decimal_string())
+        let magnitude = self.0.unsigned_abs();
+        let whole = magnitude / SCALE_FACTOR as u128;
+        let mut fraction = magnitude % SCALE_FACTOR as u128;
+        if self.is_negative() {
+            f.write_str("-")?;
+        }
+        write!(f, "{whole}")?;
+        if fraction != 0 {
+            let mut width = COUNT_SCALE as usize;
+            while fraction % 10 == 0 {
+                fraction /= 10;
+                width -= 1;
+            }
+            write!(f, ".{fraction:0width$}")?;
+        }
+        Ok(())
     }
 }
 
 impl fmt::Debug for Count {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Count({})", self.to_decimal_string())
+        write!(f, "Count({self})")
     }
 }
 
@@ -435,13 +535,12 @@ impl std::str::FromStr for Count {
     }
 }
 
-/// What the grammar found: the significant digits as written, how many of them sat after the point,
+/// Parsed significand, fractional precision, sign, and decimal exponent.
 struct Lexed<'a> {
     negative: bool,
     digits: DigitRun<'a>,
     fraction_len: i64,
     exponent: i64,
-    all_zero: bool,
 }
 
 /// The digits of a number as two runs of the original bytes — the integer part and the fraction —
@@ -468,7 +567,7 @@ impl DigitRun<'_> {
     }
 }
 
-/// An exponent magnitude no mantissa can survive being shifted by, used when the exponent literal
+/// Saturation magnitude for an exponent too large to affect a nonzero representable count.
 const ABSURD_EXPONENT: i64 = 1 << 40;
 
 /// The byte at `i`, by value, or `None` past the end.
@@ -567,27 +666,26 @@ fn lex(text: &[u8]) -> Result<Lexed<'_>, CountError> {
     }
 
     let digits = DigitRun { whole, fraction };
-    let all_zero = (0..digits.len()).all(|k| digits.at(k) == b'0');
     Ok(Lexed {
         negative,
         digits,
         fraction_len: fraction.len() as i64,
         exponent,
-        all_zero,
     })
 }
 
 /// Turn a digit run and a decimal shift into the mantissa at [`COUNT_SCALE`].
-fn mantissa(digits: DigitRun<'_>, shift: i64, negative: bool) -> Result<Count, CountError> {
-    let mut lo = 0usize;
-    while lo < digits.len() && digits.at(lo) == b'0' {
-        lo += 1;
-    }
+fn mantissa(
+    digits: DigitRun<'_>,
+    first_nonzero: usize,
+    shift: i64,
+    negative: bool,
+) -> Result<Count, CountError> {
     let mut hi = digits.len();
     let mut shift = shift;
 
     while shift < 0 {
-        if hi == lo || digits.at(hi - 1) != b'0' {
+        if hi == first_nonzero || digits.at(hi - 1) != b'0' {
             return Err(CountError::TooFine);
         }
         hi -= 1;
@@ -595,7 +693,7 @@ fn mantissa(digits: DigitRun<'_>, shift: i64, negative: bool) -> Result<Count, C
     }
 
     let mut value: i128 = 0;
-    for k in lo..hi {
+    for k in first_nonzero..hi {
         value = value
             .checked_mul(10)
             .and_then(|v| v.checked_sub(i128::from(digits.at(k) - b'0')))

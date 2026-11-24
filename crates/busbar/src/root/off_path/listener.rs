@@ -12,7 +12,7 @@ impl ConnBalancer {
     /// each worker's own receiver.
     pub(crate) fn build(n: usize) -> Vec<ConnBalancer> {
         let counts: Arc<[PaddedCount]> = (0..n)
-            .map(|_| PaddedCount(std::sync::atomic::AtomicU32::new(0)))
+            .map(|_| PaddedCount(std::sync::atomic::AtomicU32::new(0), Default::default()))
             .collect();
         let mut txs = Vec::with_capacity(n);
         let mut rxs = Vec::with_capacity(n);

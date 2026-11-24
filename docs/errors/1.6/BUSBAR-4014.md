@@ -10,7 +10,7 @@ slug: docs/1.6/errors/BUSBAR-4014
 
 ## What it means
 
-RETIRED. Nothing emits this code: a minted egress credential comes from the OAuth auth plugin, which reports a minted token with bytes invalid in a header value under its own `BUSBAR-<plugin>-NNNN` code.
+RETIRED. Nothing emits this code: a minted egress credential comes from the credential-minting auth plugin, which reports a minted token with bytes invalid in a header value under its own `BUSBAR-<plugin>-NNNN` code.
 
 ## How to fix it
 

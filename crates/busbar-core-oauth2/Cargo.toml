@@ -32,6 +32,7 @@ form_urlencoded = { workspace = true }
 serde_json = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
+http-body-util = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing = { workspace = true }
 serde = { workspace = true }
@@ -39,7 +40,6 @@ zeroize = { workspace = true }
 unicode-normalization = { workspace = true }
 
 [dev-dependencies]
-http-body-util = { workspace = true }
 jsonschema = { workspace = true }
 busbar-kernel = { path = "../busbar-kernel", default-features = false, features = ["test-support"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "test-util"] }

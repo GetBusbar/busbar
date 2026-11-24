@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE ONE HTML PAGE ANSWER of the authorization server and hosted login: every consent, device and
-//! login page refuses to render inside another origin's frame (#359 SEC-L8, anti-clickjacking).
+//! The shared HTML response for authorization and hosted login. Consent, device and login
+//! pages refuse to render in frames, including same-origin frames.
 
 use axum::http::{header, HeaderValue};
 use axum::response::{Html, IntoResponse, Response};
 
-/// An HTML page that no other origin may frame.
+/// An HTML page that disallows framing from every origin.
 pub(crate) struct Page<T>(pub(crate) T);
 
 impl<T> IntoResponse for Page<T>

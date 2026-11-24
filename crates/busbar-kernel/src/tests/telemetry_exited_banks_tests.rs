@@ -100,18 +100,28 @@ fn the_metering_tick_takes_every_unretained_cell_and_keeps_the_retained_ones() {
         &mut flight,
         |(k, v)| (v != 0).then_some((k, v)),
     );
-    let mut taken: Vec<_> = flight.into_iter().map(|(k, _)| k).collect();
-    taken.sort();
-    let expected: Vec<u32> = (1..32).filter(|k| ![1, 6, 11].contains(k)).collect();
-    assert_eq!(taken, expected, "key 0 has a zero count and is dropped");
-    let mut left: Vec<u32> = shards
-        .iter()
-        .flat_map(|s| s.lock().unwrap().keys().copied().collect::<Vec<_>>())
+    let mut taken: Vec<_> = flight.into_iter().collect();
+    taken.sort_unstable();
+    let expected: Vec<_> = (1..32)
+        .filter(|k| ![1, 6, 11].contains(k))
+        .map(|k| (k, k * 10))
         .collect();
-    left.sort();
+    assert_eq!(taken, expected, "only nonzero, unretained counts are taken");
+
+    let mut left: Vec<_> = shards
+        .iter()
+        .flat_map(|s| {
+            s.lock()
+                .unwrap()
+                .iter()
+                .map(|(&key, &count)| (key, count))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    left.sort_unstable();
     assert_eq!(
         left,
-        vec![1, 6, 11],
-        "retained keys stay and keep coalescing"
+        vec![(1, 10), (6, 60), (11, 110)],
+        "retained cells keep their counts for further coalescing"
     );
 }

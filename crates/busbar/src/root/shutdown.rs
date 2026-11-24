@@ -529,7 +529,7 @@ pub(crate) struct PostServe<'a> {
     /// The line server (line mode); its code is the exit code of a clean retirement.
     pub(crate) lines: Option<Pin<Box<dyn Future<Output = i32> + 'a>>>,
     /// Data runtimes and transport-plugin listener threads: requests like any other.
-    pub(crate) threads: Vec<std::thread::JoinHandle<()>>,
+    pub(crate) threads: Vec<std::thread::JoinHandle<bool>>,
     pub(crate) work_recovery: JoinHandle<()>,
     pub(crate) generation_workers: Arc<super::min3_candidate::Workers>,
     pub(crate) exports: super::exports::ports::Exports,
@@ -537,8 +537,9 @@ pub(crate) struct PostServe<'a> {
     pub(crate) export_observers: Arc<super::export_observer::ExportObservers>,
     pub(crate) export_observer_retry: ExportRetry,
     /// The control runtime's detached-task drain.
-    pub(crate) control_drain: Pin<Box<dyn Future<Output = ()> + 'a>>,
+    pub(crate) control_drain: Pin<Box<dyn Future<Output = bool> + 'a>>,
     pub(crate) node_lease: Option<crate::root::boot::NodeLeaseTask>,
+    pub(crate) core_flusher: JoinHandle<()>,
     /// The flusher: in drain mode it is the money driver [M].
     pub(crate) flusher: Option<JoinHandle<()>>,
     pub(crate) governance: Option<Arc<GovState>>,
@@ -581,6 +582,7 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
         export_observer_retry,
         control_drain,
         node_lease,
+        core_flusher,
         flusher,
         governance,
         late,
@@ -644,23 +646,41 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
             failures.push("generation workers did not stop by the request cut".into());
         }
     }
-    let mut detached_joins: Vec<DrainHandle<Result<(), JoinError>>> = Vec::new();
-    let threads = DrainHandle::spawn(tokio::task::spawn_blocking(move || {
-        for handle in threads {
-            let _ = handle.join();
+    let mut detached_joins = Vec::new();
+    let threads = DrainHandle::adopt(tokio::task::spawn_blocking(move || {
+        let mut failures = Vec::new();
+        for worker in threads {
+            let name = worker.thread().name().unwrap_or("unnamed").to_owned();
+            match worker.join() {
+                Ok(true) => {}
+                Ok(false) => {
+                    failures.push(format!("worker {name} exceeded its detached-work grace"))
+                }
+                Err(_) => failures.push(format!("worker {name} panicked")),
+            }
         }
+        failures
     }));
     let recovery = DrainHandle::adopt(work_recovery);
     let controlled = drain.wait_requests(control_drain).await;
-    if !matches!(controlled, Outcome::Done(())) {
+    if !matches!(controlled, Outcome::Done(true)) {
         capture_quiescent = false;
-        failures.push("control tasks did not drain by the request cut".into());
+        failures.push(
+            match controlled {
+                Outcome::Done(false) => "control tasks exceeded their detached-work grace",
+                _ => "control tasks did not drain by the request cut",
+            }
+            .into(),
+        );
     }
     match drain.bounded_requests(threads).await {
-        Joined::Done(Ok(Ok(()))) => {}
-        Joined::Done(_) => {
+        Joined::Done(Ok(worker_failures)) => {
+            capture_quiescent &= worker_failures.is_empty();
+            failures.extend(worker_failures);
+        }
+        Joined::Done(Err(error)) => {
             capture_quiescent = false;
-            failures.push("request thread join driver did not complete".into());
+            failures.push(format!("request thread join driver failed: {error}"));
         }
         Joined::Detached(handle) => detached_joins.push(handle),
     }
@@ -739,6 +759,24 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
     // from its final flush.
     capture_quiescent &= gov.is_none_or(|g| g.admissions().live() == 0)
         && detached_joins.iter().all(DrainHandle::is_finished);
+    for handle in detached_joins {
+        if handle.is_finished() {
+            match drain.bounded(Phase::Settle, handle, Cut::Settle).await {
+                Joined::Done(Ok(worker_failures)) => {
+                    capture_quiescent &= worker_failures.is_empty();
+                    failures.extend(worker_failures);
+                }
+                Joined::Done(Err(error)) => {
+                    capture_quiescent = false;
+                    failures.push(format!("request thread join driver failed: {error}"));
+                }
+                Joined::Detached(_) => {
+                    capture_quiescent = false;
+                    failures.push("request thread results unavailable at the settle cut".into());
+                }
+            }
+        }
+    }
     if !settled {
         failures.push("requests or governed units still running at the settle cut".into());
     }
@@ -1014,6 +1052,23 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
 
     // [5] Close staging, flush the journal, drain the admin audit queue, then the checks.
     drain.enter(Phase::Journal);
+    match drain
+        .bounded(
+            Phase::Journal,
+            DrainHandle::adopt(core_flusher),
+            Cut::Deadline,
+        )
+        .await
+    {
+        Joined::Done(Ok(())) => {}
+        Joined::Done(Err(error)) => {
+            failures.push(format!("periodic core audit flusher failed: {error}"))
+        }
+        Joined::Detached(_) => {
+            failures.push("periodic core audit flusher still owns staging at the deadline".into());
+            return incomplete(drain, gov, &late, "core_flusher", &failures);
+        }
+    }
     let runtime = book.as_ref().map(|book| book.runtime_journal.clone());
     if let Some(runtime) = &runtime {
         // The cores' last lines are staged while staging is still open: a line handed over just
@@ -1035,7 +1090,8 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
                 failures.push(format!("final audit flush of the cores failed: {error}"))
             }
             Joined::Detached(_) => {
-                failures.push("final audit flush of the cores reached the deadline".into())
+                failures.push("final audit flush of the cores reached the deadline".into());
+                return incomplete(drain, gov, &late, "core_flush", &failures);
             }
         }
         if let Err(error) = runtime.stop_staging() {

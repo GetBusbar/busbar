@@ -4,7 +4,7 @@ version = "1.6.0"
 publish = false            # internal workspace crate; never goes to crates.io
 edition = "2021"
 rust-version = "1.97"
-description = "The busbar admin API service (`/api/v1/admin/*`). Depends one-way on busbar-core."
+description = "The busbar admin API service (`/api/v1/admin/*`). Builds on busbar-kernel and busbar-contract."
 license = "Apache-2.0"
 
 [lib]
@@ -17,6 +17,7 @@ busbar-kernel = { path = "../busbar-kernel", default-features = false }
 busbar-contract = { path = "../busbar-contract", features = ["axum"] }
 busbar-plugin-abi = { path = "../busbar-plugin-abi", features = ["host"] }
 axum = { workspace = true }
+http-body-util = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "sync"] }
@@ -35,7 +36,6 @@ openapi-schema = ["dep:schemars", "busbar-kernel/openapi-schema"]
 
 [dev-dependencies]
 jsonschema = { workspace = true }
-http-body-util = { workspace = true }
 busbar-kernel = { path = "../busbar-kernel", default-features = false, features = ["test-support"] }
 busbar-kernel-egress = { path = "../busbar-kernel-egress" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "test-util"] }

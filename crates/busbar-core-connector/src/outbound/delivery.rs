@@ -879,9 +879,31 @@ mod tests {
     }
 
     #[test]
-    fn a_stream_cut_mid_body_is_part() {
+    fn all_body_bytes_without_an_end_mark_are_part() {
         let mut ledger = answer();
         ledger.accepted(110);
+        ledger.gone(Reason::CallerGone);
+        assert_eq!(
+            ledger.take(1),
+            Some(Delivery {
+                state: State::Part,
+                reason: Some(Reason::CallerGone),
+                body_bytes: 100
+            })
+        );
+    }
+
+    #[test]
+    fn a_stream_cut_mid_body_is_part() {
+        let mut ledger = answer();
+        ledger.asked_end(1);
+        ledger.part_at(control(1), 5, 115).unwrap();
+        ledger.end(end(1, END_FLUSH, 0)).unwrap();
+
+        ledger.accepted(10);
+        // The final write stopped after the head and 50 of the 100 body bytes.
+        ledger.reached(60);
+        assert_eq!(ledger.verdict(1), None);
         ledger.gone(Reason::CallerGone);
         assert_eq!(
             ledger.take(1),

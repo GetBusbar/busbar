@@ -121,6 +121,21 @@ struct ChanKey {
     subject: Option<[u8; 32]>,
 }
 
+enum ChannelEntry {
+    // A declared child retains its respawn history between generations.
+    Command(Arc<Channel>),
+    Held(std::sync::Weak<Channel>),
+}
+
+impl ChannelEntry {
+    fn get(&self) -> Option<Arc<Channel>> {
+        match self {
+            Self::Command(channel) => Some(channel.clone()),
+            Self::Held(channel) => channel.upgrade(),
+        }
+    }
+}
+
 struct Channel {
     state: tokio::sync::Mutex<ChanState>,
     _key: Charge,
@@ -168,7 +183,8 @@ impl Generation {
 pub struct ChannelDriver {
     shared: Arc<Shared>,
     wires: Arc<dyn Wires>,
-    channels: Mutex<HashMap<ChanKey, Arc<Channel>>>,
+    channels: Mutex<HashMap<ChanKey, ChannelEntry>>,
+    held_generations: AtomicU64,
 }
 
 impl ChannelDriver {
@@ -194,6 +210,7 @@ impl ChannelDriver {
             }),
             wires,
             channels: Mutex::new(HashMap::new()),
+            held_generations: AtomicU64::new(0),
         }
     }
 
@@ -222,7 +239,7 @@ impl ChannelDriver {
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .filter(|(key, _)| &*key.upstream == upstream)
-            .map(|(_, channel)| Arc::clone(channel))
+            .filter_map(|(_, entry)| entry.get())
             .collect();
         for channel in channels {
             channel.state.lock().await.respawn.redeclared();
@@ -236,14 +253,18 @@ impl ChannelDriver {
         policy: JoinPolicy,
     ) -> Result<Arc<Channel>, RecordsDenied> {
         let mut channels = self.channels.lock().unwrap_or_else(PoisonError::into_inner);
-        channels.retain(|key, _| key.command.as_ref().is_none_or(|proof| proof.is_live()));
-        if let Some(channel) = channels.get(&key) {
+        channels.retain(|key, entry| match entry {
+            ChannelEntry::Command(_) => key.command.as_ref().is_some_and(|proof| proof.is_live()),
+            ChannelEntry::Held(channel) => channel.strong_count() > 0,
+        });
+        if let Some(channel) = channels.get(&key).and_then(ChannelEntry::get) {
             return if channel.policy == policy {
-                Ok(channel.clone())
+                Ok(channel)
             } else {
                 Err(RecordsDenied::Invalid)
             };
         }
+        channels.remove(&key);
         if channels.len() >= 64 {
             return Err(RecordsDenied::Unavailable);
         }
@@ -261,7 +282,12 @@ impl ChannelDriver {
             _key: charge,
             policy,
         });
-        channels.insert(key, channel.clone());
+        let entry = if key.command.is_some() {
+            ChannelEntry::Command(channel.clone())
+        } else {
+            ChannelEntry::Held(Arc::downgrade(&channel))
+        };
+        channels.insert(key, entry);
         Ok(channel)
     }
 
@@ -317,13 +343,22 @@ impl ChannelDriver {
             framing,
             self.shared.budget.link(),
         );
-        state.generations = state
-            .generations
-            .checked_add(1)
-            .ok_or(RecordsDenied::Unavailable)?;
+        let number = if stdio {
+            state.generations = state
+                .generations
+                .checked_add(1)
+                .ok_or(RecordsDenied::Unavailable)?;
+            state.generations
+        } else {
+            // Held keys are released on end. A later attach still receives a fresh generation.
+            self.held_generations
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .map_err(|_| RecordsDenied::Unavailable)?
+                + 1
+        };
         let generation = Arc::new(Generation {
             command: key.command.clone(),
-            number: state.generations,
+            number,
             link,
             slots: Mutex::new(HashMap::new()),
             next_slot: AtomicU64::new(1),
@@ -688,12 +723,34 @@ impl Run {
         let tx = self.generation.slots().get(&slot).cloned();
         match tx {
             Some(tx) => {
-                if tx.try_send(ChannelMsg::Message(message)).is_err() {
+                if slot_queue_full(&tx, message) {
                     metrics::counter!(crate::snapshot::PLANE_CHANNEL_SLOT_FULL_TOTAL).increment(1);
                 }
             }
             None => tracing::debug!(slot, "a channel message named a slot that is gone"),
         }
+    }
+}
+
+/// Deliver once; only a live receiver with no room contributes to SLOT_FULL.
+fn slot_queue_full(tx: &mpsc::Sender<ChannelMsg>, message: bytes::Bytes) -> bool {
+    matches!(
+        tx.try_send(ChannelMsg::Message(message)),
+        Err(mpsc::error::TrySendError::Full(_))
+    )
+}
+
+#[cfg(test)]
+mod slot_queue_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_full_slot_counts_as_backpressure() {
+        let (tx, rx) = mpsc::channel(1);
+        assert!(!slot_queue_full(&tx, bytes::Bytes::new()));
+        assert!(slot_queue_full(&tx, bytes::Bytes::new()));
+        drop(rx);
+        assert!(!slot_queue_full(&tx, bytes::Bytes::new()));
     }
 }
 

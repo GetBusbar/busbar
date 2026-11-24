@@ -4,7 +4,7 @@
 //! The stamp scan, moved from the abi (IF §7.4, §11.1), and the error-code identity grammar (round 34, §50).
 //!
 //! `stamp` finds exactly one stamp in an image's bytes and validates every field before anything uses it (r10
-//! §2.3.1 step 3 with round 28's format 2: 272 bytes, flags `STAMP_FLAGS_KNOWN` only). The bytes are untrusted
+//! §2.3.1 step 3 with [`STAMP_FORMAT`], [`STAMP_SIZE`] bytes, flags `STAMP_FLAGS_KNOWN` only). The bytes are untrusted
 //! and later printed, so a failure names the byte offset inside the stamp and the rule, never the bytes.
 
 use busbar_plugin_abi::stamp::{Stamp, STAMP_FLAGS_KNOWN, STAMP_LOCAL_BUILD, STAMP_MAGIC};
@@ -97,6 +97,9 @@ pub fn check(bytes: &[u8; STAMP_SIZE]) -> Result<Stamp, StampScanErr> {
     if stamp.flags & !STAMP_FLAGS_KNOWN != 0 {
         return Err(malformed(36, "an unknown flag is set"));
     }
+    if let Some(i) = stamp._reserved2.iter().position(|&b| b != 0) {
+        return Err(malformed(64 + i as u32, "a reserved byte is not zero"));
+    }
     if stamp.engine_min._reserved != 0 {
         return Err(malformed(78, "a reserved byte is not zero"));
     }
@@ -138,9 +141,6 @@ pub fn check(bytes: &[u8; STAMP_SIZE]) -> Result<Stamp, StampScanErr> {
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'))
     {
         return Err(malformed(248, "crypto is not 1 to 8 bytes of [a-z0-9-]"));
-    }
-    if let Some(i) = stamp._reserved2.iter().position(|&b| b != 0) {
-        return Err(malformed(64 + i as u32, "a reserved byte is not zero"));
     }
     if let Some(i) = stamp._reserved.iter().position(|&b| b != 0) {
         return Err(malformed(256 + i as u32, "a reserved byte is not zero"));
@@ -201,13 +201,17 @@ fn malformed(byte: u32, rule: &'static str) -> StampScanErr {
 /// The ASCII text before the first NUL of a field at stamp offset `at`, every byte after it zero.
 fn padded<'a>(field: &'a [u8], at: u32, rule: &'static str) -> Result<&'a str, StampScanErr> {
     let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    let text = core::str::from_utf8(&field[..end])
+        .ok()
+        .filter(|text| text.is_ascii());
+    let text = text.ok_or_else(|| {
+        let i = field[..end].iter().position(|b| !b.is_ascii()).unwrap_or(0);
+        malformed(at + i as u32, "text before NUL must be ASCII")
+    })?;
     if let Some(i) = field[end..].iter().position(|&b| b != 0) {
         return Err(malformed(at + (end + i) as u32, rule));
     }
-    match core::str::from_utf8(&field[..end]) {
-        Ok(text) if text.is_ascii() => Ok(text),
-        _ => Err(malformed(at, rule)),
-    }
+    Ok(text)
 }
 
 /// r10 `valid_semver` plus the step-3 charset `[0-9A-Za-z.+-]` (at most the field's 32 bytes).
@@ -268,5 +272,18 @@ impl core::fmt::Display for IdentityFault {
             IdentityFault::Length { len } => write!(f, "length {len} > 64"),
             IdentityFault::TrailingDash => f.write_str("ends in '-'"),
         }
+    }
+}
+
+#[cfg(test)]
+mod text_diagnostics {
+    use super::*;
+
+    #[test]
+    fn non_ascii_text_reports_its_offset_before_later_padding() {
+        assert_eq!(
+            padded(b"abc\xff\0x", 88, "padding"),
+            Err(malformed(91, "text before NUL must be ASCII"))
+        );
     }
 }

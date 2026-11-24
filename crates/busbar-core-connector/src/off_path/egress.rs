@@ -220,14 +220,15 @@ pub(crate) mod fetch {
     ) -> Result<Vec<u8>, String> {
         busbar_kernel::preflight::plugin_fetch_admits(url, blocked)?;
         std::thread::scope(|s| {
-            let joined = s
-                .spawn(|| -> Result<Vec<u8>, String> {
+            let joined = std::thread::Builder::new()
+                .spawn_scoped(s, || -> Result<Vec<u8>, String> {
                     let rt = busbar_kernel::rt::current_thread()
                         .enable_all()
                         .build()
                         .map_err(|e| format!("fetch runtime: {e}"))?;
                     rt.block_on(get(table, url, cap))
                 })
+                .map_err(|e| format!("could not start the plugins.fetch download thread: {e}"))?
                 .join()
                 .map_err(|_| "plugins.fetch download thread panicked".to_owned());
             joined?

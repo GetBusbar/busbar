@@ -186,11 +186,15 @@ fn validate(header: &Header, limits: Limits) -> Result<(), Error> {
     Ok(())
 }
 fn append(out: &mut Vec<u8>, bytes: &[u8], budget: usize) -> Result<(), Error> {
-    if out.len().checked_add(bytes.len()).ok_or(Error::Budget)? > budget {
+    let needed = out.len().checked_add(bytes.len()).ok_or(Error::Budget)?;
+    if needed > budget {
         return Err(Error::Budget);
     }
-    out.try_reserve_exact(bytes.len())
-        .map_err(|_| Error::Allocation)?;
+    if needed > out.capacity() {
+        let target = out.capacity().saturating_mul(2).max(needed).min(budget);
+        out.try_reserve_exact(target - out.len())
+            .map_err(|_| Error::Allocation)?;
+    }
     out.extend_from_slice(bytes);
     Ok(())
 }
@@ -525,6 +529,7 @@ impl<W: Write> Writer<W> {
         if self.keys.contains(&identity) {
             return Err(Error::Integrity);
         }
+        self.keys.try_reserve(1).map_err(|_| Error::Allocation)?;
         self.put(&[ROW])?;
         self.put(&(length as u64).to_le_bytes())?;
         self.put(&table.to_le_bytes())?;
@@ -805,7 +810,7 @@ pub fn read<R: Read + Seek + Send>(
                 .try_reserve_exact(index.len())
                 .map_err(|_| Error::Allocation)?;
             lookup.extend(0..index.len());
-            lookup.sort_by_key(|ordinal| {
+            lookup.sort_unstable_by_key(|ordinal| {
                 let entry = &index[*ordinal];
                 (entry.table, entry.key_hash)
             });

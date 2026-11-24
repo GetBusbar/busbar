@@ -75,10 +75,34 @@ fn admitted(
     peer: std::net::SocketAddr,
 ) -> busbar_core_connector::listen::Admitted {
     busbar_core_connector::listen::Admitted {
+        accepted_at: std::time::Instant::now(),
         stream: s.into_std().unwrap(),
         peer,
         hold: None,
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn handoff_skips_the_stopped_worker_and_preserves_accept_time() {
+    use busbar_core_connector::listen::{AcceptLimits, Listening};
+    let mut workers = super::ConnBalancer::build(3);
+    let mut healthy = workers.pop().unwrap();
+    let mut stopped = workers.pop().unwrap();
+    let local = workers.pop().unwrap();
+    let guards = [local.place_local(), local.place_local()];
+    let listener = Listening::bind_stream("127.0.0.1:0", AcceptLimits::default()).unwrap();
+    let stop = listener.stopper().unwrap();
+    stopped.watch_listener(stop.clone());
+    stop.stop();
+    let incoming = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (_client, socket, peer) = socket_pair(&incoming).await;
+    let socket = admitted(socket, peer);
+    let accepted_at = socket.accepted_at;
+    assert!(local.try_hand_off(socket).is_none());
+    assert_eq!(healthy.rx.try_recv().unwrap().accepted_at, accepted_at);
+    assert!(stopped.rx.try_recv().is_err());
+    drop((guards, healthy.adopt()));
 }
 
 #[tokio::test]

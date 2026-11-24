@@ -257,5 +257,6 @@ fn the_handle_free_reading_is_the_system_clock_s() {
     let first = system_now();
     let then = HostClock::system(no_sleep).now();
     assert!(then.mono_ns >= first.mono_ns);
-    assert!(then.wall_ns >= first.wall_ns || then.wall_ns > 0);
+    assert!(first.wall_ns > 0);
+    assert!(then.wall_ns > 0);
 }

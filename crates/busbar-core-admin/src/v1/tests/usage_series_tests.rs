@@ -18,13 +18,12 @@ const D2: u64 = D1 + DAY;
 fn cost() -> Arc<busbar_kernel::cost::CostBasis> {
     let rates = std::collections::BTreeMap::from([(
         LANE.to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 1.0,
-            output_utok: 0.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
+        ]),
     )]);
     Arc::new(busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&rates),
@@ -123,6 +122,17 @@ fn usage_series_equals_daily_sum() {
 
 #[test]
 fn usage_group_by_each_dim() {
+    // An unqualified lane's row is read under the fallback plane; core names none of its own.
+    use busbar_kernel::test_hooks::member_sets::{bind, Described};
+    bind(&[Described {
+        key: "series-fallback",
+        fallback: true,
+        root_term: "series_fallback",
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        scope_kinds: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+    }]);
     let rows = vec![(
         D1,
         vec![

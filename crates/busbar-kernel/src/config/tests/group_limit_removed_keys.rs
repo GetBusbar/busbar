@@ -56,6 +56,7 @@ fn removed_budget_options_are_refused_as_unknown() {
 
 #[test]
 fn a_1_5_5_shaped_group_still_parses() {
+    crate::tests::bind_llm_plane();
     let group: GroupCfg = busbar_contract::yaml::from_str(
         "limits:\n  - { requests: 500, per: minute }\n  - { tokens: 20000000, per: day }\n  \
          - { budget: 1000, per: month, pool: cheap, on_exhaust: downgrade, downgrade_to: value }\n  \

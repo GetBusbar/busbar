@@ -77,7 +77,11 @@ async fn observation_during_lease_release_still_refuses_writer_retirement() {
             .observe(ExportObservation::Held { lines: 1 });
         gate.release();
     };
-    tokio::join!(finished, late);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(finished, late);
+    })
+    .await
+    .expect("shutdown and lease release must both finish");
     assert_eq!(observers.late_callbacks(), 1);
     seen.still_admitted().await;
 }

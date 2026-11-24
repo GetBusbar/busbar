@@ -51,6 +51,7 @@ const SWITCHING_PROTOCOLS: u32 = 101;
 /// answers are cached here for the instance's life (a different offer is a reconfigure, so a new instance).
 pub struct TransportAdapter {
     proxy: Proxy,
+    metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
     /// The image's error book (§11.2), for the ERROR number of a REFUSED or FAILED answer.
     errors: &'static ErrorBook,
     /// The undeclared-number WARN latch `ErrorBook::resolve` takes.
@@ -75,12 +76,23 @@ impl TransportAdapter {
         protocols: Box<[Box<str>]>,
         listener_slots: Box<[Box<str>]>,
     ) -> Result<Self, PortError> {
+        Self::open_recording(proxy, errors, protocols, listener_slots, None)
+    }
+
+    pub(crate) fn open_recording(
+        proxy: Proxy,
+        errors: &'static ErrorBook,
+        protocols: Box<[Box<str>]>,
+        listener_slots: Box<[Box<str>]>,
+        metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
+    ) -> Result<Self, PortError> {
         let (facts, max_out) = {
             let inst = proxy.instance();
             (inst.facts, inst.max_out)
         };
         let mut adapter = TransportAdapter {
             proxy,
+            metrics,
             errors,
             warned: AtomicBool::new(false),
             max_out,
@@ -118,7 +130,8 @@ impl TransportAdapter {
             if !a.is_ok() {
                 return Err(self.refusal(&a));
             }
-            decode_offer(&a, role).map_err(|e| self.fault(Bad::Rec(e)))
+            let offer = decode_offer(&a, role).map_err(|e| self.fault(Bad::Rec(e)))?;
+            super::accepted(&a, self.metrics.as_deref(), offer)
         })
     }
 
@@ -147,7 +160,8 @@ impl TransportAdapter {
         if !a.is_ok() {
             return Err(self.refusal(a));
         }
-        decode(a.records(), call, wire, sink).map_err(|bad| self.fault(bad))
+        decode(a.records(), call, wire, sink).map_err(|bad| self.fault(bad))?;
+        super::accepted(a, self.metrics.as_deref(), ())
     }
 
     /// A REFUSED or FAILED answer as the port's error. Until W1-L2 lands the one shared builder (§11.3, no
@@ -649,6 +663,9 @@ fn walk(
     for rec in recs {
         let rec = rec?;
         if rec.tag == generic::METRIC {
+            if wire.is_some() {
+                busbar_plugin_abi::host_side::answer::decode_metric(rec.body)?;
+            }
             continue;
         }
         if alone || (matches!(call, Call::Begin) && !stated && rec.tag != tag::SESSION) {

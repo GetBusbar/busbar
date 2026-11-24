@@ -58,6 +58,11 @@ fn actual_model_definition_and_target_retain_only_the_configured_resource() {
     for resource in [None, Some("shared-model")] {
         let (cfg, plan) = configured_resource(resource);
         let staged = stage(&cfg, &plan, &allocated(&plan)).unwrap();
+        assert!(!plan.targets().is_empty(), "the fixture plans targets");
+        assert!(
+            staged.rows.keys().eq(plan.targets().keys()),
+            "all targets are staged"
+        );
         for row in staged.rows.values() {
             assert_eq!(row.definition.resource.as_deref(), resource);
             assert_eq!(row.target.resource.as_deref(), resource);
@@ -185,6 +190,11 @@ fn actual_definition_is_retained_in_the_model_table_and_exact_target_association
     let (cfg, plan) = configured();
     let allocations = allocated(&plan);
     let staged = stage(&cfg, &plan, &allocations).unwrap();
+    assert!(!plan.targets().is_empty(), "the fixture plans targets");
+    assert!(
+        staged.rows.keys().eq(plan.targets().keys()),
+        "all targets are staged"
+    );
     for (key, row) in &staged.rows {
         // The staged upstreams table went with its unread fields (d86e447ebb); the target still
         // retains the row's exact definition.

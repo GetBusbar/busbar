@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! ADMIN-API-1.6 section 6: ETags on every GET, `If-Match` against the durable config generation,
-//! `Idempotency-Key` on every mutation, and `GET /operations/{key}`.
+//! ADMIN-API-1.6 section 6: GET validators, `If-Match` against the durable config generation,
+//! `Idempotency-Key` on mutations, and `GET /operations/{key}`.
 //!
-//! One router layer, [`preconditions`], does all three so no handler changes: config resources
-//! carry `"<deployment_id>.<config_generation>"`; every other GET carries a weak digest ETag and
-//! answers `If-None-Match` with 304; a mutation with an `Idempotency-Key` retains its exact intent
-//! in the Store before it runs. A complete answer replays afterwards; an unknown effect stays held.
+//! The [`preconditions`] layer uses `"<deployment_id>.<config_generation>"` for config resources.
+//! For a successful non-config GET, it preserves an existing ETag and passes event streams
+//! through. Otherwise it adds a weak digest ETag and returns 304 when `If-None-Match` matches.
+//! For mutations it handles itself, the layer retains the exact intent in the Store before
+//! running the handler. A completed answer can replay, and an unknown effect remains held.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -154,6 +155,29 @@ fn config_resource(rel: &str) -> bool {
             .any(|section| under(rel, section.path_root().as_ref()))
 }
 
+/// An admin read whose body includes live data beyond the installed config generation.
+fn live_read(rel: &str, uri: &axum::http::Uri) -> bool {
+    let include = match rel {
+        "/hooks" => "status",
+        "/groups" => "usage",
+        _ => {
+            let mut path = rel.split('/');
+            return matches!(
+                (path.next(), path.next(), path.next(), path.next(), path.next()),
+                (Some(""), Some("hooks"), Some(name), Some("status"), None)
+                    | (Some(""), Some("groups"), Some(name), Some("usage"), None)
+                    if !name.is_empty()
+            );
+        }
+    };
+    uri.query().is_some()
+        && Query::<HashMap<String, String>>::try_from_uri(uri).is_ok_and(|Query(query)| {
+            query
+                .get("include")
+                .is_some_and(|items| items.split(',').any(|item| item == include))
+        })
+}
+
 /// A guarded mutation: the config writes that take `If-Match`.
 fn guarded(method: &Method, rel: &str) -> bool {
     config_resource(rel)
@@ -280,6 +304,7 @@ pub(crate) async fn preconditions(mut req: Request, next: Next) -> Response {
     let method = req.method().clone();
     let is_read = matches!(method, Method::GET | Method::HEAD);
     let config = config_resource(&rel);
+    let generation_etag = config && (!is_read || !live_read(&rel, req.uri()));
 
     if config && !is_read {
         let original = OriginalConfigPrecondition::capture(req.headers());
@@ -312,7 +337,7 @@ pub(crate) async fn preconditions(mut req: Request, next: Next) -> Response {
             return *response;
         }
     }
-    if config && is_read {
+    if generation_etag && is_read {
         let etag = config_etag(&app);
         if if_none_match(req.headers().get(header::IF_NONE_MATCH), &etag) {
             return not_modified(&etag);
@@ -321,12 +346,12 @@ pub(crate) async fn preconditions(mut req: Request, next: Next) -> Response {
     let request_if_none = req.headers().get(header::IF_NONE_MATCH).cloned();
     let mut response = next.run(req).await;
     if method != Method::GET || !response.status().is_success() {
-        if config && response.status().is_success() {
+        if generation_etag && response.status().is_success() {
             restamp(&mut response, &handle);
         }
         return response;
     }
-    if config {
+    if generation_etag {
         restamp(&mut response, &handle);
         return response;
     }

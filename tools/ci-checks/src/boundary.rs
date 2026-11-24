@@ -367,6 +367,66 @@ fn test_ranges(items: &[Item], out: &mut Vec<(usize, usize)>) {
     }
 }
 
+/// The lines of every RETIRED entry of a `diagnostics!` catalogue table (its doc attributes through its
+/// `;`): a published code keeps its number, slug and text once retired, so S2 does not read it (D9: a
+/// retired item keeps its number). Only an entry whose `retired` field is the literal `true` is skipped;
+/// a live entry is read like any other code.
+fn retired_entry_ranges(items: &[Item], out: &mut Vec<(usize, usize)>) {
+    for item in items {
+        let Item::Macro(table) = item else {
+            continue;
+        };
+        if !table
+            .mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "diagnostics")
+        {
+            continue;
+        }
+        let toks: Vec<TokenTree> = table.mac.tokens.clone().into_iter().collect();
+        let mut start: Option<usize> = None;
+        let mut retired = false;
+        for (at, tok) in toks.iter().enumerate() {
+            let line = tok.span().start().line;
+            let start_line = *start.get_or_insert(line);
+            match tok {
+                TokenTree::Punct(p) if p.as_char() == '=' && entry_is_retired(&toks[at + 1..]) => {
+                    retired = true;
+                }
+                TokenTree::Punct(p) if p.as_char() == ';' => {
+                    if retired {
+                        out.push((start_line, line));
+                    }
+                    start = None;
+                    retired = false;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Whether the tokens after an entry's `=` are `code, Class, Severity, "slug", "since", true`: the
+/// catalogue row of a retired code.
+fn entry_is_retired(rest: &[TokenTree]) -> bool {
+    let comma = |at: usize| matches!(rest.get(at), Some(TokenTree::Punct(p)) if p.as_char() == ',');
+    let literal = |at: usize| matches!(rest.get(at), Some(TokenTree::Literal(_)));
+    let ident = |at: usize| matches!(rest.get(at), Some(TokenTree::Ident(_)));
+    literal(0)
+        && comma(1)
+        && ident(2)
+        && comma(3)
+        && ident(4)
+        && comma(5)
+        && literal(6)
+        && comma(7)
+        && literal(8)
+        && comma(9)
+        && matches!(rest.get(10), Some(TokenTree::Ident(id)) if id == "true")
+}
+
 fn span_lines(node: &impl Spanned) -> (usize, usize) {
     let span = node.span();
     (span.start().line, span.end().line)
@@ -384,6 +444,7 @@ pub(crate) fn concept_hits(
     let mut skip = Vec::new();
     if let Some(file) = file {
         test_ranges(&file.items, &mut skip);
+        retired_entry_ranges(&file.items, &mut skip);
     }
     let mut hits = Vec::new();
     for (index, line) in text.lines().enumerate() {
@@ -1356,27 +1417,14 @@ fn package_name(manifest: &str) -> Option<String> {
 /// Whether a `Cargo.toml` declares the filesystem need: `needs = [.. "filesystem" ..]` under
 /// `[package.metadata.busbar]`.
 pub(crate) fn declares_fs_need(manifest: &str) -> bool {
-    let mut inside = false;
-    for line in manifest.lines().map(str::trim) {
-        if line.starts_with('[') {
-            inside = line == "[package.metadata.busbar]";
-            continue;
-        }
-        if inside {
-            if let Some(rest) = line.strip_prefix("needs") {
-                if let Some(value) = rest.trim_start().strip_prefix('=') {
-                    let value = value.split('#').next().unwrap_or("");
-                    return value
-                        .trim()
-                        .trim_start_matches('[')
-                        .trim_end_matches(']')
-                        .split(',')
-                        .any(|need| quoted(need) == FS_NEED);
-                }
-            }
-        }
-    }
-    false
+    let Ok(doc) = toml_edit::ImDocument::parse(manifest) else {
+        return false;
+    };
+    ["package", "metadata", "busbar", "needs"]
+        .into_iter()
+        .try_fold(doc.as_item(), |item, key| item.get(key))
+        .and_then(toml_edit::Item::as_array)
+        .is_some_and(|needs| needs.iter().any(|need| need.as_str() == Some(FS_NEED)))
 }
 
 /// S7 over one plane source file: the fixed authn words, and each issuer entry's protected-resource paths.

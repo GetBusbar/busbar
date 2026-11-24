@@ -172,9 +172,9 @@ pub fn canonical_ledger(row: &mut UsageLedger) -> Result<(), &'static str> {
 }
 
 fn validate_ledger(row: &UsageLedger) -> Result<(), &'static str> {
-    let mut checked = row.clone();
-    checked
-        .normalize_scale6()
+    row.lanes
+        .iter()
+        .try_for_each(|lane| lane.validate_quantities())
         .map_err(|_| "usage correction count scale or range is invalid")?;
     if row.lanes.iter().any(|lane| {
         lane.usage_units.is_empty() || lane.usage_units.values().any(|count| *count == 0)
@@ -200,7 +200,7 @@ fn metering_identity(
     &str,
     &str,
     u64,
-    Option<super::MeteringRole>,
+    Option<(u8, Option<&str>)>,
 ) {
     (
         &row.key_id,
@@ -209,7 +209,9 @@ fn metering_identity(
         &row.key_group_at_use,
         &row.pricing_version,
         row.priced_from_ms,
-        row.pricing.as_ref().map(|pricing| pricing.identity()),
+        row.pricing
+            .as_ref()
+            .map(|pricing| pricing.borrowed_identity()),
     )
 }
 
@@ -285,10 +287,27 @@ mod exact_count_validation_tests {
 
     #[test]
     fn exact_count_validation_preserves_legacy_and_scaled_wire_fingerprints() {
-        for (scale, quantity) in [(0, 2), (6, 123_456), (6, i128::MAX)] {
+        for (scale, quantity, digest_hex) in [
+            (
+                0,
+                2,
+                "667d2e01c1847494ad3098af1eda1062af9ede3d2ebdb41f227bda8e2c97474f",
+            ),
+            (
+                6,
+                123456,
+                "0ba562c316dbfcb496a333e63d20f1995b80ed77a75724262ddb9ab6e9597a27",
+            ),
+            (
+                6,
+                i128::MAX,
+                "d50ba9c9e39a0bb393ea6b5f7f5543f7b434a258f8666338ba040fe6a71a84c4",
+            ),
+        ] {
             let original = request(scale, quantity);
             let bytes = crate::json::to_vec(&original).unwrap();
             let fingerprint = original.fingerprint();
+            assert_eq!(hex::encode(fingerprint), digest_hex);
             original.validate().unwrap();
             assert_eq!(original.encode().unwrap(), bytes);
             let decoded = Request::decode(&bytes).unwrap();
@@ -297,7 +316,13 @@ mod exact_count_validation_tests {
             assert_eq!(decoded.usage[0].expected.lanes[0].scale, scale);
             assert_eq!(decoded.metering[0].scale, scale);
             if scale == 0 {
-                assert!(!String::from_utf8(bytes).unwrap().contains("\"scale\""));
+                assert_eq!(
+                    bytes,
+                    include_str!("tests/correction-legacy.json")
+                        .trim_end()
+                        .as_bytes()
+                );
+                assert_ne!(fingerprint, request(scale, quantity + 1).fingerprint());
             }
         }
     }

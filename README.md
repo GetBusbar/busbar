@@ -208,6 +208,7 @@ One binary and one YAML file. No interpreter, no database, no sidecar.
 curl -fsSL https://getbusbar.com/install.sh | sh      # busbar + providers.yaml into ./
 
 cat > config.yaml <<'EOF'
+config_version: 1
 listen: "127.0.0.1:8080"                              # loopback: plaintext is accepted here without a TLS block
 store: { module: memory }
 auth:                                              # open local trial; use chain: [keys] before exposing the port
@@ -217,9 +218,9 @@ auth:                                              # open local trial; use chain
       "*": { allowed_pools: ["*"] }
 providers:
   anthropic: { api_key: { env: ANTHROPIC_KEY } }   # the NAME of the env var, never the key
-models:
-  claude: { provider: anthropic, upstream_model: claude-sonnet-4-5 }
 pools:
+  models:
+    claude: { provider: anthropic, upstream_model: claude-sonnet-4-5 }
   fast:
     members:
       - { model: claude, weight: 1 }
@@ -235,12 +236,12 @@ curl -s localhost:8080/v1/chat/completions -H 'content-type: application/json' \
 Or the container, which ships a bootable default config, so one line is the whole thing:
 
 ```bash
-docker run --rm -p 8080:8080 -e ANTHROPIC_KEY -e BUSBAR_ADMIN_TOKEN_SHA256 getbusbar/busbar   # the SHA-256 (hex) of your admin token
+docker run --rm -p 127.0.0.1:8080:8080 -e ANTHROPIC_KEY -e BUSBAR_ADMIN_TOKEN_SHA256 getbusbar/busbar   # the SHA-256 (hex) of your admin token
 ```
 
 `busbar --validate` checks the selected config and provider catalog, plugin declarations and local artifacts, and built-in `env:` / `file:` secret references without starting the server or opening a Store. It makes no network calls and does not read the Store-backed admin overlay. A pass checks those operator inputs; boot separately recovers and validates the effective configuration and opens its runtime dependencies. Full walkthrough: [Getting started](https://getbusbar.com/docs/getting-started/).
 
-Runs on x86_64 and 64-bit ARM Linux, macOS (Apple silicon and x86_64), Windows (x86_64 only), and Docker. On ARM Linux there are two builds of equal standing: the default (ARMv8.1+ — any cloud ARM, Raspberry Pi 5) and an `-armv8.0` compat build for Raspberry Pi 4-class boards — the ["which ARM build?" table](https://getbusbar.com/getting-started/) picks for you in one glance.
+Runs on x86_64 and 64-bit ARM Linux, macOS (Apple silicon and x86_64), Windows (x86_64 only), and Docker. On ARM Linux the unsuffixed archive runs on ARMv8.0 and newer, including Raspberry Pi 4. The installer selects the optional `-armv8.1` archive when the CPU reports LSE atomics and the release includes it.
 
 ### Persistence
 
@@ -271,16 +272,23 @@ kind: ConfigMap
 metadata: { name: busbar-config }
 data:
   config.yaml: |
+    config_version: 1
     listen: "0.0.0.0:8080"
+    listen_insecure_transport: { accept: [plaintext], reason: "cluster-internal HTTP trial" }
     config: { locked: true }          # GitOps: config changes ship as a new ConfigMap
-    store: { module: memory }          # required; this example uses ephemeral RAM
+    store: { module: memory }          # this example uses ephemeral RAM
+    auth:
+      chain: [anonymous]
+      role_bindings:
+        anonymous:
+          "*": { allowed_pools: [fast] }
     providers:
       anthropic: { api_key: { env: ANTHROPIC_KEY } }
       openai:    { api_key: { env: OPENAI_KEY } }
-    models:
-      claude: { provider: anthropic, upstream_model: claude-sonnet-4-5, max_concurrent: 20 }
-      gpt:    { provider: openai,    upstream_model: gpt-4o,            max_concurrent: 20 }
     pools:
+      models:
+        claude: { provider: anthropic, upstream_model: claude-sonnet-4-5, max_concurrent: 20 }
+        gpt:    { provider: openai,    upstream_model: gpt-4o,            max_concurrent: 20 }
       fast:
         members:
           - { model: claude, weight: 8 }
@@ -334,7 +342,7 @@ spec:
   ports: [ { name: http, port: 80, targetPort: http } ]
 ```
 
-`config: { locked: true }` declares this deployment immutable through the admin API. Runtime config mutations otherwise use the configured Store; a read-only config directory does not require a writable overlay path. Choose a durable Store if mutations must survive restart; memory Store state is ephemeral. This Service is cluster-internal and the data plane has no auth chain, so turn on virtual keys before you expose it ([Governance](https://getbusbar.com/docs/guides/governance/)).
+`config: { locked: true }` declares this deployment immutable through the admin API. Runtime config mutations otherwise use the configured Store; a read-only config directory does not require a writable overlay path. Choose a durable Store if mutations must survive restart; memory Store state is ephemeral. This cluster-internal Service admits anonymous callers to the `fast` pool. Enable TLS and virtual keys before exposing it ([Governance](https://getbusbar.com/docs/guides/governance/)).
 
 </details>
 

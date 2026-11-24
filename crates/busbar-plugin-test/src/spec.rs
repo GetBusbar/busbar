@@ -1687,7 +1687,11 @@ impl ProtoShape {
             else {
                 continue;
             };
-            if value.is_null() && field.ty != "google.protobuf.Value" {
+            if value.is_null()
+                && (field.ty != "google.protobuf.Value"
+                    || field.repeated
+                    || field.map_key.is_some())
+            {
                 continue;
             }
             if let Some(key_ty) = &field.map_key {
@@ -2582,6 +2586,7 @@ pub fn cells(text: &str) -> Result<Vec<Cell>, SpecError> {
         "caller", "upstream", "op", "mode", "case", "expect", "refusal", "audit",
     ];
     let mut out: Vec<Cell> = Vec::new();
+    let mut seen = std::collections::HashMap::new();
     for (line, c) in tsv_rows(FILE, text, &header)? {
         let mode = match c[3] {
             "whole" => Mode::Whole,
@@ -2641,16 +2646,16 @@ pub fn cells(text: &str) -> Result<Vec<Cell>, SpecError> {
             case: name_column(FILE, line, "case", c[4])?,
             expect,
         };
-        if let Some(twin) = out.iter().find(|o| {
-            o.caller == cell.caller
-                && o.upstream == cell.upstream
-                && o.op == cell.op
-                && o.mode == cell.mode
-                && o.case == cell.case
-        }) {
+        let key = (
+            cell.caller.clone(),
+            cell.upstream.clone(),
+            cell.op.clone(),
+            cell.mode.word(),
+            cell.case.clone(),
+        );
+        if let Some(line_of_twin) = seen.insert(key, cell.line) {
             return Err(SpecError::new(format!(
-                "{FILE}:{line}: the cell of line {} again",
-                twin.line
+                "{FILE}:{line}: the cell of line {line_of_twin} again"
             )));
         }
         out.push(cell);
@@ -2841,6 +2846,14 @@ pub fn case(name: &str, bytes: &[u8]) -> Result<Case, SpecError> {
             value,
         });
     }
+    for member in ["set", "units_by_upstream"] {
+        if !doc[member].is_null() && !doc[member].is_object() {
+            return Err(SpecError::new(format!("{name}: `{member}` is an object")));
+        }
+    }
+    if !doc["dropped"].is_null() && !doc["dropped"].is_array() {
+        return Err(SpecError::new(format!("{name}: `dropped` is a list")));
+    }
     let mut set = BTreeMap::new();
     if let Some(object) = doc["set"].as_object() {
         for (protocol, entries) in object.iter() {
@@ -3007,7 +3020,20 @@ fn load_case(dir: &Path, root: Option<&Path>, id: &str) -> Result<Case, SpecErro
                 dropped.doc
             ))
         })?;
-        let doc = read_text(&root.join(&dropped.doc))?;
+        let canonical_root = root
+            .canonicalize()
+            .map_err(|error| SpecError::new(error.to_string()))?;
+        let path = root
+            .join(&dropped.doc)
+            .canonicalize()
+            .map_err(|error| SpecError::new(format!("{}: {error}", dropped.doc)))?;
+        if !path.starts_with(&canonical_root) {
+            return Err(SpecError::new(format!(
+                "{}: dropped documentation is outside the plane repository",
+                dropped.doc
+            )));
+        }
+        let doc = read_text(&path)?;
         named_line(&dropped.doc, &doc, &dropped.says)?;
     }
     Ok(read)
@@ -3091,6 +3117,10 @@ impl Table {
             for id in required {
                 if !cases.contains_key(&id) {
                     let prerequisite = load_case(dir, root.as_deref(), &id)?;
+                    cases.insert(id.clone(), prerequisite);
+                    pending.push(id.clone());
+                }
+                if let Some(prerequisite) = cases.get(&id) {
                     if prerequisite
                         .caller
                         .values()
@@ -3098,8 +3128,6 @@ impl Table {
                     {
                         return Err(SpecError::new(format!("{id}: prerequisites cannot nest")));
                     }
-                    cases.insert(id.clone(), prerequisite);
-                    pending.push(id);
                 }
             }
         }
@@ -3581,6 +3609,34 @@ mod tests {
     }
 
     #[test]
+    fn proto_null_value_collections_are_unset_but_entries_and_singular_null_are_values() {
+        let shape = proto(
+            "null-collections.proto",
+            br#"syntax = "proto3"; message Wire {
+                repeated google.protobuf.Value values = 1;
+                map<string, google.protobuf.Value> labels = 2;
+                google.protobuf.Value scalar = 3;
+            }"#,
+            "Wire",
+        )
+        .expect("shape");
+        let unset = tree_of(r#"{"values":null,"labels":null}"#);
+        shape.check(&unset).expect("null collections are omitted");
+        assert!(shape
+            .encode(&unset)
+            .expect("null collections encode")
+            .is_empty());
+        let entries = tree_of(r#"{"values":[null],"labels":{"a":null},"scalar":null}"#);
+        shape.check(&entries).expect("null Value entries are valid");
+        let encoded = shape.encode(&entries).expect("Value null entries encode");
+        assert!(!encoded.is_empty());
+        assert_eq!(
+            shape.decode(&encoded).expect("Value null roundtrip"),
+            entries
+        );
+    }
+
+    #[test]
     fn proto_wire_timestamp_normalizes_offsets_and_checks_bounds() {
         let shape = proto(
             "time.proto",
@@ -3649,7 +3705,7 @@ mod tests {
 
     #[test]
     fn shapes_reader_refuses_a_path_out_of_vendor_spec_and_an_unknown_kind() {
-        let head = "protocol\top\tkind\tdocument\tsha256\treader\tpointer\n";
+        let head = "dialect\top\tkind\tdocument\tsha256\treader\tpointer\n";
         let digest = "0".repeat(64);
         assert!(shape_rows(&format!(
             "{head}a\tgenerate\trequest\td.json\t{digest}\tschema\t-\n"
@@ -3667,6 +3723,38 @@ mod tests {
             "{head}a\tgenerate\trequest\td.json\tbad\tschema\t-\n"
         ))
         .is_err());
+    }
+
+    #[test]
+    fn optional_case_collections_refuse_wrong_types_instead_of_disappearing() {
+        let base = json!({"id":"c1","op":"generate","caller":{"a":{}},
+            "upstream":{"b":{}},"facts":[],"units":{}});
+        for (member, wrong) in [
+            ("set", json!([])),
+            ("set", json!(false)),
+            ("dropped", json!({})),
+            ("dropped", json!("omitted")),
+            ("units_by_upstream", json!([])),
+            ("units_by_upstream", json!(5)),
+        ] {
+            let mut document = base.clone();
+            document[member] = wrong;
+            let bytes = json::to_vec(&document).expect("fixture JSON");
+            let error = case("c1.json", &bytes).expect_err("wrong collection type");
+            assert!(error.why().contains(member), "{error}");
+        }
+        for (member, empty) in [
+            ("set", json!({})),
+            ("dropped", json!([])),
+            ("units_by_upstream", json!({})),
+        ] {
+            for value in [empty, Value::new_null()] {
+                let mut document = base.clone();
+                document[member] = value;
+                let bytes = json::to_vec(&document).expect("fixture JSON");
+                case("c1.json", &bytes).expect("empty or absent collection");
+            }
+        }
     }
 
     #[test]
@@ -3691,5 +3779,87 @@ mod tests {
             "facts":[],"dropped":[{"fact":"x","caller":"a","upstream":"b","doc":"d","says":"s","audit":"a.b"}],
             "units":{}}"#;
         assert!(case("c1.json", dropped_unknown.as_bytes()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod table_regressions {
+    use super::*;
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "busbar-spec-regression-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&path).expect("unique fixture directory");
+            let fixture = Self(path);
+            let table = fixture.table();
+            std::fs::create_dir_all(table.join("cases")).expect("fixture cases");
+            std::fs::write(fixture.0.join("plane/Cargo.toml"), "[workspace]\n").expect("workspace");
+            std::fs::write(
+                table.join("shapes.tsv"),
+                "dialect\top\tkind\tdocument\tsha256\treader\tpointer\n",
+            )
+            .expect("empty shapes");
+            std::fs::write(table.join("deploy.yaml"), "{}").expect("deploy");
+            fixture
+        }
+        fn table(&self) -> PathBuf {
+            self.0.join("plane/tests/vendor_spec/table")
+        }
+        fn cases(&self, rows: &str) {
+            std::fs::write(
+                self.table().join("cells.tsv"),
+                format!("caller\tupstream\top\tmode\tcase\texpect\trefusal\taudit\n{rows}"),
+            )
+            .expect("cells");
+        }
+        fn case(&self, id: &str, before: &str) {
+            let document = r#"{"id":"$ID","op":"generate","caller":{"a":{"whole":{}$BEFORE}},"upstream":{"b":{"whole":{}}},"facts":[],"units":{}}"#
+                .replace("$ID", id).replace("$BEFORE", before);
+            std::fs::write(
+                self.table().join("cases").join(format!("{id}.json")),
+                document,
+            )
+            .expect("case");
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    #[test]
+    fn preloaded_prerequisite_still_cannot_have_its_own_prerequisite() {
+        let fixture = Fixture::new();
+        fixture.cases(
+            "a\tb\tgenerate\twhole\tc1\tserved\t-\t-\na\tb\tgenerate\twhole\tc2\tserved\t-\t-\n",
+        );
+        fixture.case("c1", r#", "before":[{"case":"c2"}]"#);
+        fixture.case("c2", r#", "before":[{"case":"c3"}]"#);
+        fixture.case("c3", "");
+        let error = Table::load(&fixture.table())
+            .err()
+            .expect("nested preloaded case refused");
+        assert!(error.why().contains("prerequisites cannot nest"), "{error}");
+    }
+    #[test]
+    fn dropped_document_must_stay_inside_the_plane_repository() {
+        let fixture = Fixture::new();
+        fixture.cases("a\tb\tgenerate\twhole\tc1\tserved\t-\t-\n");
+        std::fs::write(fixture.0.join("outside.md"), "the stated limitation\n")
+            .expect("outside fixture doc");
+        let case = r#"{"id":"c1","op":"generate","caller":{"a":{"whole":{}}},"upstream":{"b":{"whole":{}}},"facts":[{"id":"x","on":"request","at":{"a":"/body/x"}}],"dropped":[{"fact":"x","caller":"a","upstream":"b","doc":"../outside.md","says":"the stated limitation","audit":"fixture.dropped"}],"units":{}}"#;
+        std::fs::write(fixture.table().join("cases/c1.json"), case).expect("case");
+        let error = Table::load(&fixture.table())
+            .err()
+            .expect("outside documentation refused");
+        assert!(
+            error.why().contains("outside the plane repository"),
+            "{error}"
+        );
     }
 }

@@ -929,14 +929,34 @@ impl Registry {
             let opened = self
                 .open_reserved_instance::<k::Store, N>(prepared, &needs, &*refs)
                 .await?;
+            let metrics = metric_sink(KindCode::Store, spec.name, &opened.described.metrics)?;
             let proxy = crate::call::kinds::store::Proxy::bind(opened.instance)
                 .ok_or_else(not_this_kind)?;
-            let adapter = crate::adapters::store::StoreAdapter::new(
-                proxy,
-                Arc::clone(&needs),
-                &tokio::runtime::Handle::current(),
-                seal(),
-            )?;
+            let blocking = proxy.instance().facts
+                & busbar_plugin_abi::kinds::store::store::F_BLOCKING_FILE
+                != 0;
+            let runtime = tokio::runtime::Handle::current();
+            let adapter_needs = Arc::clone(&needs);
+            let adapter_seal = seal();
+            let build = move || {
+                crate::adapters::store::StoreAdapter::new_recording(
+                    proxy,
+                    adapter_needs,
+                    &runtime,
+                    adapter_seal,
+                    metrics,
+                    opened.errors,
+                )
+            };
+            let adapter = if blocking {
+                tokio::task::spawn_blocking(build).await.map_err(|_| {
+                    OpenError::Call(CallError::Fault(
+                        busbar_plugin_abi::fail::FaultReason::Panic,
+                    ))
+                })??
+            } else {
+                build()?
+            };
             self.remember(
                 &spec,
                 KindCode::Store,
@@ -976,14 +996,18 @@ impl Registry {
             let opened = self
                 .open_reserved_instance::<k::Secret, N>(prepared, &needs, &*refs)
                 .await?;
+            let metrics = metric_sink(KindCode::Secret, spec.name, &opened.described.metrics)?;
             let proxy = crate::call::kinds::secret::Proxy::bind(opened.instance)
                 .ok_or_else(not_this_kind)?;
             self.remember(&spec, KindCode::Secret, &needs, &refs, None);
-            let port: Arc<dyn SecretPort> = Arc::new(crate::adapters::secret::SecretAdapter::new(
-                proxy,
-                Arc::clone(&needs),
-                opened.errors,
-            ));
+            let port: Arc<dyn SecretPort> = Arc::new(
+                crate::adapters::secret::SecretAdapter::new(
+                    proxy,
+                    Arc::clone(&needs),
+                    opened.errors,
+                )
+                .recording(metrics),
+            );
             Ok(port)
         })
     }
@@ -1024,6 +1048,7 @@ impl Registry {
             let opened = self
                 .open_reserved_instance::<k::Auth, N>(prepared, &needs, &*refs)
                 .await?;
+            let metrics = metric_sink(KindCode::Auth, spec.name, &opened.described.metrics)?;
             let proxy =
                 crate::call::kinds::auth::Proxy::bind(opened.instance).ok_or_else(not_this_kind)?;
             let limits = proxy.instance().limits;
@@ -1041,7 +1066,7 @@ impl Registry {
                 ))
             })?;
             self.remember(&spec, KindCode::Auth, &needs, &refs, None);
-            let port: Arc<dyn AuthPort> = Arc::new(adapter);
+            let port: Arc<dyn AuthPort> = Arc::new(adapter.recording(metrics));
             Ok(AuthOpening {
                 port,
                 limits,
@@ -1143,6 +1168,7 @@ impl Registry {
             let opened = self
                 .open_reserved_instance::<k::Export, N>(prepared, &needs, &*refs)
                 .await?;
+            let metrics = metric_sink(KindCode::Export, spec.name, &opened.described.metrics)?;
             let proxy = crate::call::kinds::export::Proxy::bind(Arc::clone(&opened.instance))
                 .ok_or_else(not_this_kind)?;
             let frame = chains::frame(&opened.described.items);
@@ -1164,7 +1190,7 @@ impl Registry {
             )
             .map_err(OpenError::Call)?;
             self.remember(&spec, KindCode::Export, &needs, &refs, None);
-            let port: Arc<dyn ExportPort> = Arc::new(adapter);
+            let port: Arc<dyn ExportPort> = Arc::new(adapter.recording(metrics));
             Ok(port)
         })
     }
@@ -1206,13 +1232,17 @@ impl Registry {
             .map_err(|e| {
                 OpenError::Unknown(format!("{}: the plane's describe: {}", spec.name, e.0))
             })?;
+            let metrics = metric_sink(KindCode::Plane, spec.name, &opened.described.metrics)?;
             self.remember(&spec, KindCode::Plane, &needs, &refs, None);
-            let port: Arc<dyn PlanePort> = Arc::new(crate::adapters::plane::PlaneAdapter::new(
-                proxy,
-                Arc::clone(&needs),
-                describe,
-                opened.errors,
-            ));
+            let port: Arc<dyn PlanePort> = Arc::new(
+                crate::adapters::plane::PlaneAdapter::new(
+                    proxy,
+                    Arc::clone(&needs),
+                    describe,
+                    opened.errors,
+                )
+                .recording(metrics),
+            );
             Ok(port)
         })
     }
@@ -1243,6 +1273,7 @@ impl Registry {
             let opened = self
                 .open_reserved_instance::<k::Transport, N>(prepared, &needs, &*refs)
                 .await?;
+            let metrics = metric_sink(KindCode::Transport, spec.name, &opened.described.metrics)?;
             let proxy = crate::call::kinds::transport::Proxy::bind(opened.instance)
                 .ok_or_else(not_this_kind)?;
             let protocols: Box<[Box<str>]> = opened
@@ -1274,11 +1305,12 @@ impl Registry {
             .map_err(|_| {
                 OpenError::Unknown(format!("{}: invalid transport declarations", spec.name))
             })?;
-            let adapter = crate::adapters::transport::TransportAdapter::open(
+            let adapter = crate::adapters::transport::TransportAdapter::open_recording(
                 proxy,
                 opened.errors,
                 protocols,
                 listener_slots,
+                metrics,
             )
             .map_err(crate::answer::open_error)?
             .with_declares(declares);
@@ -2939,8 +2971,7 @@ fn not_this_kind() -> OpenError {
 
 /// The metrics an opened instance's METRIC observations go to (IF §12.17, DES-NATIVE-HOOKS-PARITY §B.2(5)): the
 /// process recorder core made, asked with the instance's admitted D_METRIC declarations under its configured
-/// name. `None` when core made no recorder or the image declared no metric, so such an instance pays nothing
-/// per call. A recorder that refuses declarations admission accepted fails the open.
+/// name. `None` when core made no recorder. A hook consults this sink only on an answer with metrics. A recorder that refuses declarations admission accepted fails the open.
 fn metric_sink(
     kind: KindCode,
     name: &str,
@@ -2949,9 +2980,6 @@ fn metric_sink(
     let Some(recorder) = busbar_ports::metric::installed() else {
         return Ok(None);
     };
-    if metrics.is_empty() {
-        return Ok(None);
-    }
     let keys: Vec<Vec<&str>> = metrics
         .iter()
         .map(|m| m.label_keys.iter().map(|k| &**k).collect())
@@ -2966,12 +2994,15 @@ fn metric_sink(
             label_keys: keys,
         })
         .collect();
-    recorder.sink(kind, name, &decls).map_err(|why| {
-        OpenError::Unknown(format!(
-            "{} `{name}` declared metrics the recorder refuses: {why:?}",
-            kind.word()
-        ))
-    })
+    recorder
+        .open_sink(kind, name, &decls)
+        .map(Some)
+        .map_err(|why| {
+            OpenError::Unknown(format!(
+                "{} `{name}` declared metrics the recorder refuses: {why:?}",
+                kind.word()
+            ))
+        })
 }
 
 /// Every `{"$secret": n}` handle in a bound config.

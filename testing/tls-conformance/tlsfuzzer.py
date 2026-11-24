@@ -268,15 +268,24 @@ class Profile:
             leg["error"] = str(error)
             return [f"TLSfuzzer {label}: {error}; see {log}"]
         finally:
-            if log.exists():
-                text = log.read_text(errors="replace")
-                executed = re.findall(r"^(.+) \.\.\.$", text, re.M)
-                leg["observed_case_count"] = len(executed)
-                leg["observed_roster_sha256"] = hashlib.sha256(
-                    json.dumps(sorted(executed)).encode()).hexdigest()
-                leg["partial_summary"] = {
-                    name: re.findall(rf"^{name}: (\d+)$", text, re.M)
-                    for name in ("TOTAL", "SKIP", "PASS", "XFAIL", "FAIL", "XPASS")}
+            try:
+                if log.exists():
+                    executed = []
+                    summary = {name: [] for name in ("TOTAL", "SKIP", "PASS", "XFAIL", "FAIL", "XPASS")}
+                    with log.open(errors="replace") as source:
+                        for line in source:
+                            match = re.fullmatch(r"(.+) \.\.\.\n?", line)
+                            if match:
+                                executed.append(match.group(1))
+                            for name in summary:
+                                match = re.fullmatch(rf"{name}: (\d+)\n?", line)
+                                if match:
+                                    summary[name].append(match.group(1))
+                    leg["observed_case_count"] = len(executed)
+                    leg["observed_roster_sha256"] = hashlib.sha256(json.dumps(sorted(executed)).encode()).hexdigest()
+                    leg["partial_summary"] = summary
+            except OSError as error:
+                leg["diagnostic_error"] = f"could not read final log: {error}"
             self.save()
 
     def finish(self):

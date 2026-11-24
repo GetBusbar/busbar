@@ -490,6 +490,7 @@ async fn try_build_application(
         // serves nothing.
         if document.get("tools").is_none() {
             document["tools"] = serde_json::json!({
+                "format": 2,
                 "canonical_uri": deployment.public_url,
                 "routes": { "2": { "audience": deployment.public_url } },
             });

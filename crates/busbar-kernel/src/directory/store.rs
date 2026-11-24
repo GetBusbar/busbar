@@ -349,8 +349,7 @@ impl<'s> Tx<'s> {
         !self.writes.is_empty() || !self.ranges.is_empty()
     }
 
-    /// Ok(true) = applied; Ok(false) = another writer moved something this attempt read; Err(TOO_MANY marker) =
-    /// the store refused the commit's size.
+    /// Returns the applied, conflict, or too-large verdict. An unresolved outcome returns Unavailable.
     pub async fn commit(self, store: &CoreStore) -> Result<Committed, NeedErr> {
         let op = store
             .record_op()
@@ -361,11 +360,11 @@ impl<'s> Tx<'s> {
             op,
             predicates: self
                 .seen
-                .iter()
+                .into_iter()
                 .map(|(schema, key, raw)| Predicate {
-                    schema: (*schema).to_string(),
-                    key: key.clone(),
-                    expected: raw.clone().map_or(Expected::Absent, Expected::Exact),
+                    schema: schema.to_string(),
+                    key,
+                    expected: raw.map_or(Expected::Absent, Expected::Exact),
                 })
                 .collect(),
             mutations: self

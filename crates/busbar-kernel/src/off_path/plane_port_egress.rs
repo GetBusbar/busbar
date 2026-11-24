@@ -113,7 +113,8 @@ impl SeatMemberSet {
         }
         // The member set is keyed by its own name: one shared text for both.
         let mut sets = foldhash::HashMap::default();
-        let set = busbar_kernel_egress::MemberSet::new(instance, walked);
+        let mut set = busbar_kernel_egress::MemberSet::new(instance, walked);
+        set.once = true;
         sets.insert(set.name.clone(), set);
         Ok(Self {
             member_set: instance.to_owned(),
@@ -272,7 +273,7 @@ impl crate::plane_driver::port_egress::PortEgress {
     /// and busbar never substitutes its own credential for one.
     pub(crate) fn operator_reachable(&self, named: &str) -> bool {
         self.egress.member_sets.get(self.member_set.as_str()).is_some_and(|set| {
-            set.members.iter().any(|member| {
+            set.members().iter().any(|member| {
                 crate::plane_driver::port_egress::operator_name(member.name.as_bytes()) == named.as_bytes()
                     && !member.passthrough
                     && !matches!(

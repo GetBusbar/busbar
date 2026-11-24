@@ -171,9 +171,13 @@ pub fn price_dated_cohorts_raw<'r>(
             let at = day
                 .map_or(window_start_ms, |start| start.saturating_mul(1_000))
                 .max(era.effective_from);
-            let (seq, rate_card) = view
-                .rate_card_for_raw_era(era, at)
-                .ok_or(MoneyError::NoRateCardInForce { at })?;
+            let (seq, rate_card) = view.rate_card_for_raw_era(era, at).ok_or_else(|| {
+                if era.entry_id.is_none() && era.effective_from == 0 {
+                    MoneyError::NoRateCardInForce { at }
+                } else {
+                    MoneyError::UnresolvedRateEra { era, at }
+                }
+            })?;
             Ok((Some(seq), rate_card))
         };
     let (rows, fees) = (rows.into_iter(), fees.into_iter());

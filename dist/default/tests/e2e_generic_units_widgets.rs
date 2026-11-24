@@ -351,12 +351,18 @@ fn retry_after(refused: &Reply) -> u64 {
     seconds
 }
 
-/// The refusal a dry budget of [`WIDGET_POINTS`] answers: 429, the quota text naming the unit, a wait no longer
-/// than a month.
+/// The status a dry budget answers on this plane: core's own `R_BUDGET` row, 402 (IF §12.15, the core refusal table
+/// in `busbar-kernel` `refusal.rs`; admission table row 17). A plane may render a budget refusal in its own protocol
+/// (the llm plane answers OpenAI callers 429 `insufficient_quota`, docs/operations.md); the widgets fixture renders
+/// no refusal, so core's answer is the one served.
+const BUDGET_STATUS: u16 = 402;
+
+/// The refusal a dry budget of [`WIDGET_POINTS`] answers: [`BUDGET_STATUS`], the quota text naming the unit, a wait
+/// no longer than a month.
 fn assert_budget_refusal(refused: &Reply) {
     assert_eq!(
         refused.status,
-        429,
+        BUDGET_STATUS,
         "a dry budget of widget_points: {}",
         refused.text()
     );
@@ -556,7 +562,7 @@ fn admitted(node: &Node, key: &Key, widgets: u64, far: &FarEnd, reached: usize) 
     let deadline = Instant::now() + WAIT;
     loop {
         let reply = order(node.data, &key.token, widgets);
-        if reply.status != 429 {
+        if reply.status != BUDGET_STATUS {
             return reply;
         }
         assert_budget_refusal(&reply);
@@ -747,12 +753,17 @@ fn three_surfaces_accept_every_listed_unit_and_refuse_a_made_up_one() {
     }
 
     // The registry's one list, as the budget refusal prints it: every unit any admitted plane ledgers, the sum
-    // included.
+    // included. A coded refusal ends `<detail>. See <docs link>` (busbar-contract `Diagnostic::coded`):
+    // the list ends at that sentence's period, which is no part of the last name.
     let (_, budget) = &refusals[2].1;
     let marker = format!("`{MADE_UP}` is not a unit any admitted plane ledgers; the units are: ");
     let list = budget
         .split_once(marker.as_str())
         .map(|(_, rest)| rest.lines().next().unwrap_or(""))
+        .map(|line| {
+            let sentence = line.split_once(". See ").map_or(line, |(list, _)| list);
+            sentence.strip_suffix('.').unwrap_or(sentence)
+        })
         .unwrap_or_else(|| panic!("the budget refusal lists the units:\n{budget}"));
     let names: Vec<&str> = list
         .split(", ")

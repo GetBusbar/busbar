@@ -314,17 +314,15 @@ pub fn full_total() -> u64 {
         .get()
         .map_or(0, |table| table.full.load(Ordering::Relaxed))
 }
-/// For the loader's watchdog thread (scan every 100 ms; the only code here that reads a clock). It keeps,
-/// per thread, the last word seen, the scan tick at which it first saw it and (round 14) the slot epoch it read
-/// right after first seeing it (`ceiling(slot, entry).1`, one Acquire load). A word unchanged for
-/// `ticks * 100 ms >= ceiling(slot, entry).0` is reported once as `(slot, epoch, entry, busy_ms)`. Ceilings are
-/// therefore enforced to +100 ms.
-/// **Round 14: the ceiling and the quarantine target come from the slot, not from an Instance.** `ceiling` is the
-/// registry's `SlotTable::watch_view` (§11.2): `ceilings_us[entry]` (Relaxed) and `epoch` (Acquire) of the slot's
-/// `SlotCell`, the row the registry wrote when it allocated the slot, so every entry kind (describe, migrate, open,
-/// their resumes and cancels, kind methods, close) has its real ceiling, store-lane rows included (a store plugin's
-/// first `migrate` gets its declared 3,600 s, never the 5 s default). `report` is `SlotTable::hung` (§11.2), which
-/// quarantines exactly the owner of that slot epoch. Both are plain fn pointers: `scan` reads no Instance.
+/// Tracks each thread's observed entry and the slot epoch sampled when that entry first appears.
+/// Each subsequent scan of the same entry represents another nominal 100 ms. When the resulting
+/// age in milliseconds reaches the slot's microsecond ceiling (rounded up to milliseconds), the
+/// scanner reports the slot, epoch, entry and observed age once. Elapsed wall time also depends
+/// on when the entry first becomes visible to a scan and when the loader schedules later scans.
+///
+/// The registry's `SlotTable::watch_view` supplies the entry ceiling and slot epoch. Plugin
+/// migration runs under the open entry's ceiling. `SlotTable::hung` quarantines the owner of the
+/// reported epoch.
 /// Why the epoch is the owner's: the word is unchanged from first sight to report, so that one entry ran the whole
 /// time, so its lease was held the whole time (a lease is released only after the last entry under it returns,
 /// I10 (d)); the epoch read between those two loads is therefore the owner's (the epoch is bumped with Release

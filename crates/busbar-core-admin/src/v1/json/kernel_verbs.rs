@@ -843,6 +843,20 @@ struct VerbDoc {
 }
 
 #[cfg(feature = "openapi-schema")]
+fn instance_parameters(path: &[&str], query: &[&str]) -> Vec<Value> {
+    let mut parameters: Vec<_> = path
+        .iter()
+        .map(|name| {
+            json!({
+                "name": name, "in": "path", "required": true, "schema": {"type": "string"}
+            })
+        })
+        .collect();
+    parameters.extend(super::kinds::doc::query(query));
+    parameters
+}
+
+#[cfg(feature = "openapi-schema")]
 fn gated_403() -> (&'static str, String) {
     (
         "403",
@@ -1025,7 +1039,7 @@ fn doc_for(
                 "A page of instances",
             ),
             request: None,
-            query: super::kinds::doc::query(&["cursor", "limit"]),
+            query: instance_parameters(&["kind"], &["cursor", "limit"]),
             errors: vec![unavailable_503("the node could not take the read")],
         },
         KernelVerb::GetKindInstance => VerbDoc {
@@ -1045,7 +1059,7 @@ fn doc_for(
                 "The instance",
             ),
             request: None,
-            query: Vec::new(),
+            query: instance_parameters(&["kind", "id"], &[]),
             errors: vec![unavailable_503("the node could not take the read")],
         },
         KernelVerb::GetKindInstanceView => VerbDoc {
@@ -1053,17 +1067,23 @@ fn doc_for(
             description: "`{fields, rows, next_cursor, as_of}`: each row a positional array in \
                 `fields` order, each cell in its type's one wire encoding. \
                 `filter=<field>:<value>` (repeatable) is an exact match on a dimension or id \
-                field. Times are in milliseconds, steps in seconds."
+                field. Times are in milliseconds, steps in seconds. \
+                The cursor is valid while the ordered filtered rows and fields are unchanged. On 410, restart without a cursor."
                 .to_string(),
             success: Success::Json(
                 schema_of(gen.subschema_for::<super::kinds::doc::ViewPage>()),
                 "A page of rows",
             ),
             request: None,
-            query: super::kinds::doc::query(&[
-                "from_ms", "to_ms", "step_s", "filter", "cursor", "limit",
-            ]),
-            errors: vec![unavailable_503("the view could not be read")],
+            query: instance_parameters(&["kind", "id", "view"], &["from_ms", "to_ms", "step_s", "filter", "cursor", "limit"]),
+            errors: vec![
+                (
+                    "410",
+                    "`cursor_expired`: the view snapshot changed or the cursor uses the former format; restart the view."
+                        .to_string(),
+                ),
+                unavailable_503("the view could not be read"),
+            ],
         },
         KernelVerb::RecoveryList => VerbDoc {
             summary: "Inspect retained raw ledger operations requiring recovery",

@@ -9,7 +9,7 @@ use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn, UsageClass};
 use busbar_ports::PortError;
 use std::num::NonZeroU32;
 
-struct Declared(Vec<UsageClass>, Vec<Box<str>>);
+struct Declared(Vec<UsageClass>, Vec<Box<str>>, u64);
 impl Declared {
     fn new() -> Self {
         Self(
@@ -26,17 +26,14 @@ impl Declared {
                 },
             ],
             vec!["tokens.custom".into()],
+            busbar_plugin_abi::plane::FB_ATTEMPT_USAGE,
         )
     }
 }
 impl Calls for Declared {
     type Session = ();
     fn usage_metadata(&self) -> (u64, Arc<[UsageClass]>, Arc<[Box<str>]>) {
-        (
-            busbar_plugin_abi::plane::FB_ATTEMPT_USAGE,
-            self.0.as_slice().into(),
-            self.1.as_slice().into(),
-        )
+        (self.2, self.0.as_slice().into(), self.1.as_slice().into())
     }
     fn request(
         &self,
@@ -99,7 +96,9 @@ impl Effects for RootEffects {
     }
 }
 fn declaration(context: &InvocationContext) -> RequestDeclaration {
-    let calls = Declared::new();
+    declaration_with(context, Declared::new())
+}
+fn declaration_with(context: &InvocationContext, calls: Declared) -> RequestDeclaration {
     let effects = RootEffects(context.clone());
     let input = PlaneIn {
         route: 1,
@@ -151,6 +150,21 @@ async fn selected_fixture_with_post(
     NativeInvocationAdmission,
     CommittingRequest,
 ) {
+    selected_fixture_options(unit, post, false, false).await
+}
+
+async fn selected_fixture_options(
+    unit: u64,
+    post: Arc<dyn EndPost>,
+    counted: bool,
+    exhausted: bool,
+) -> (
+    Arc<PlaneMoney>,
+    Arc<GovState>,
+    InvocationContext,
+    NativeInvocationAdmission,
+    CommittingRequest,
+) {
     let key = Arc::new(VirtualKey {
         id: "selected-payer".into(),
         enabled: true,
@@ -162,17 +176,23 @@ async fn selected_fixture_with_post(
         "g".into(),
         GroupCfg {
             enabled: true,
+            limits: if exhausted {
+                vec![busbar_contract::yaml::from_str("{ budget: 0, per: month }").unwrap()]
+            } else {
+                vec![]
+            },
             ..Default::default()
         },
     )]);
     let cost = Arc::new(CostBasis::resolve_parts(None, 5, &groups));
     let routes = RequestRoutes::new("seat", None, None, None).unwrap();
-    let request = RequestAllocation::new(context.clone(), cost, 100)
-        .unwrap()
-        .local(&routes)
-        .unwrap()
-        .begin()
-        .unwrap();
+    let allocation = RequestAllocation::new(context.clone(), cost, 100).unwrap();
+    let allocation = if counted {
+        allocation.counted()
+    } else {
+        allocation
+    };
+    let request = allocation.local(&routes).unwrap().begin().unwrap();
     let gov = Arc::new(
         GovState::new_with_core(crate::real_store::core().await, None, None)
             .await
@@ -420,6 +440,16 @@ async fn selected_session_reports_keep_source_precedence_and_reject_attempt_clas
     );
     usage
         .answer(
+            "calls.custom",
+            UsageRec {
+                amount: 12,
+                scale: 0,
+                source: SRC_REPORTED,
+            },
+        )
+        .unwrap();
+    usage
+        .answer(
             "tokens.custom",
             UsageRec {
                 amount: 100,
@@ -604,4 +634,112 @@ async fn selected_startup_rollback_preserves_original_fee_marker_after_initial_a
     );
     assert!(matches!(parts.fee, CapturedFee::ResolvedOwner { result: FeeResult::Charged, .. }),
         "the original fee-unit policy decides its original fee, independently of quantity disposition");
+}
+
+#[tokio::test]
+async fn prepared_estimates_only_keeps_legacy_tokens_out_of_attempt_partitions() {
+    let (money, _, context, _lease, request) = selected_fixture(104, true).await;
+    let mut calls = Declared::new();
+    calls.1.clear();
+    calls.2 = busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES;
+    let selected = money
+        .admit_existing_selected(
+            request,
+            declaration_with(&context, calls),
+            context.generation().routing_generation().unwrap(),
+            NonZeroU32::new(1).unwrap(),
+            FeeRefund::CallerStatus,
+        )
+        .unwrap();
+    let view = money.usage_view(selected.request().unit()).unwrap();
+    let UsageView::Partitioned(snapshot) = view.as_ref() else {
+        panic!("selected view")
+    };
+    let parts = snapshot.partitions.as_ref().unwrap();
+    assert!(parts.attempt_classes.is_empty());
+    assert!(parts.physical_classes.is_empty());
+    assert!(parts.declared_classes.contains("tokens.custom"));
+}
+
+#[tokio::test]
+async fn counted_selected_admission_bypasses_exhausted_money_budget() {
+    let (money, _, context, _lease, request) =
+        selected_fixture_options(105, Arc::new(CapturedPost(true)), true, true).await;
+    assert!(!request.charges_money());
+    let selected = money
+        .admit_existing_selected(
+            request,
+            declaration(&context),
+            context.generation().routing_generation().unwrap(),
+            NonZeroU32::new(1).unwrap(),
+            FeeRefund::CallerStatus,
+        )
+        .expect("a counted route is admitted despite an exhausted money budget");
+    assert!(!selected.request().charges_money());
+}
+
+#[tokio::test]
+async fn selected_session_refuses_observation_owned_and_out_of_range_facts() {
+    use crate::plane_driver::usage::SessionUsage;
+    use crate::plane_driver::NativeAttemptError;
+    use busbar_plugin_abi::plane::{UsageRec, SRC_ESTIMATED, SRC_REPORTED};
+    let (money, _, context, _lease, request) = selected_fixture(198, true).await;
+    let descriptor = declaration(&context);
+    let selected = money
+        .admit_existing_selected(
+            request,
+            descriptor.clone(),
+            context.generation().routing_generation().unwrap(),
+            NonZeroU32::new(1).unwrap(),
+            FeeRefund::CallerStatus,
+        )
+        .unwrap();
+    let key = selected.request().unit();
+    {
+        let mut all = money.shard(key);
+        let open = all.get_mut(&key).unwrap();
+        let index = open
+            .money
+            .classes
+            .iter()
+            .position(|c| c == "calls.custom")
+            .unwrap() as u32;
+        open.observation_classes.insert(index);
+    }
+    let mut usage = SessionUsage::declaring(&["calls.custom"]);
+    usage
+        .answer(
+            "calls.custom",
+            UsageRec {
+                amount: 1,
+                scale: 0,
+                source: SRC_REPORTED,
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        selected.observe_session(&descriptor, &usage),
+        Err(NativeAttemptError::Usage)
+    ));
+    money
+        .shard(key)
+        .get_mut(&key)
+        .unwrap()
+        .observation_classes
+        .clear();
+    let mut usage = SessionUsage::declaring(&["calls.custom"]);
+    usage
+        .answer(
+            "calls.custom",
+            UsageRec {
+                amount: i64::MAX as u64 + 1,
+                scale: 6,
+                source: SRC_ESTIMATED,
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        selected.observe_session(&descriptor, &usage),
+        Err(NativeAttemptError::Usage)
+    ));
 }

@@ -235,10 +235,16 @@ fn a_black_holed_stream_send_times_out_at_the_ceiling_and_records_the_failure() 
 
     let outcome = route_over(&node, &real_egress(&node, &real), "primary");
 
+    // Headers that never come are the first answer, bounded by the attempt cap and by the stream
+    // ceiling (it bounds the whole streamed send, the header wait included), never beyond what the
+    // walk has left (far_end.rs, "Deadlines"; failover.md, a hang eats the whole budget). This
+    // ceiling is past the walk's budget, so the budget ends it; `cut_after` holds a shorter one.
+    let walk_budget_ms = node.timeout_secs * 1000;
+    assert!(walk_budget_ms < CEILING_MS);
     assert_eq!(
         node.clock.now_millis() - started,
-        u128::from(CEILING_MS),
-        "the stream send resolves at the ceiling"
+        u128::from(walk_budget_ms),
+        "the stream send's headers resolve at the walk's budget, never past it"
     );
     assert_eq!(
         outcome.shed(),
@@ -262,7 +268,7 @@ fn a_black_holed_stream_send_times_out_at_the_ceiling_and_records_the_failure() 
         .iter()
         .map(|(_, cap)| *cap)
         .collect();
-    assert_eq!(caps, vec![CEILING_MS]);
+    assert_eq!(caps, vec![walk_budget_ms]);
 }
 
 fn cut_after(secs: u64) -> u128 {
@@ -280,6 +286,22 @@ fn cut_after(secs: u64) -> u128 {
             busbar_kernel_egress::wire::STATUS_SERVICE_UNAVAILABLE
         )),
         "a cut stream is an upstream failure: {outcome:?}"
+    );
+    // The ceiling is shorter than the walk's budget: a silent far end holds its socket for the
+    // configured seconds, not the budget.
+    assert!(secs < node.timeout_secs);
+    let caps: Vec<u64> = node
+        .conns
+        .opened
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, cap)| *cap)
+        .collect();
+    assert_eq!(
+        caps,
+        vec![secs * 1000],
+        "the socket opens with the ceiling as its cap"
     );
     node.clock.now_millis() - started
 }

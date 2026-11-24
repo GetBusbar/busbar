@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Every group-limit name the operator docs print is a name the parser knows. The names are read
-//! from the code at test time: the accepted keys from `LIMIT_KEYS`, the metrics from
-//! `LimitMetric::ALL`, the refused ones from the removed-keys test. A removed name may appear only
-//! in a sentence that says it was removed.
+//! Check backticked removed group-limit names and names beginning with `tokens_` in the operator
+//! docs. Current keys and metrics pass. A removed name must appear in a sentence that describes
+//! its removal.
 
 use super::group_limit_removed_keys::{REMOVED_BUDGET_OPTIONS, REMOVED_METRICS};
 use super::*;
@@ -65,7 +64,7 @@ fn check(file: &str, text: &str) {
 }
 
 #[test]
-fn docs_name_only_limit_keys_the_parser_accepts() {
+fn docs_describe_removed_limits_and_use_known_tokens_names() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let read =
         |p: &str| std::fs::read_to_string(root.join(p)).unwrap_or_else(|e| panic!("read {p}: {e}"));

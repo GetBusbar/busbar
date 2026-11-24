@@ -177,20 +177,29 @@ def cmd_judge(a: dict) -> int:
     (out / f"assertions-{a['variant']}.json").write_text(json.dumps(doc, indent=2) + "\n")
     # The one file the site reads (signed by ModernCI as a check output): every variant of this
     # image, each assertion named `<variant>/<name>`.
-    parts = [json.loads(f.read_text()) for f in sorted(out.glob("assertions-*.json"))]
-    parts = [d for d in parts if d["version"] == a["version"] and d["image_digest"] == a["image-digest"]]
-    if any(d.get("tool") != doc["tool"] or not d.get("tool_evidence") for d in parts):
+    parts = []
+    try:
+        for path in sorted(out.glob("assertions-*.json")):
+            part = json.loads(path.read_text())
+            if part["version"] != doc["version"] or part["image_digest"] != doc["image_digest"]:
+                continue
+            if (part.get("host") != doc["host"] or path.name != f"assertions-{part['variant']}.json"
+                    or part.get("tool") != doc["tool"] or not part.get("tool_evidence")):
+                raise ValueError(f"conflicting scan identity in {path.name}")
+            parts.append(part)
+        combined = [dict(r, name=f"{part['variant']}/{r['name']}") for part in parts for r in part["assertions"]]
+        fails = [r for r in combined if r["result"] == "fail"]
+    except (OSError, ValueError, TypeError, KeyError) as error:
         (out / "assertions.json").unlink(missing_ok=True)
-        print("tls-assess: cannot aggregate variants with unknown or conflicting scanner versions")
+        print(f"tls-assess: cannot aggregate variant scans: {error}")
         return 3
     (out / "assertions.json").write_text(json.dumps({
         "version": a["version"], "image_digest": a["image-digest"], "host": a["host"],
         "date": max(d["date"] for d in parts), "tool": doc["tool"],
         "tool_evidence": {d["variant"]: d["tool_evidence"] for d in parts},
-        "assertions": [dict(r, name=f"{d['variant']}/{r['name']}") for d in parts for r in d["assertions"]],
+        "assertions": combined,
     }, indent=2) + "\n")
-    fails = [r for r in res if r["result"] == "fail"]
-    for r in res:
+    for r in combined:
         print(f"{r['result'].upper():12} {r['name']}: {r['detail']}")
     print(f"tls-assess: {len(fails)} failed assertion(s)")
     return 1 if fails else 0
@@ -228,7 +237,7 @@ def main(argv: list) -> int:
             return 2
         a[k[2:]] = next(it, "")
     need = ["host", "version", "image-digest", "variant", "out"] + (["testssl"] if argv[0] == "judge" else [])
-    if any(not a.get(k) for k in need):
+    if any(not a.get(k) for k in need) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", a["variant"]):
         print(__doc__)
         return 2
     return cmd_run(a) if argv[0] == "run" else cmd_judge(a)

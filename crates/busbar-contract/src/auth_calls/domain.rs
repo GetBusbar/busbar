@@ -72,8 +72,10 @@ pub fn domain_fingerprint(
             return Err("required principal domain field is absent or null".into());
         }
         // Admission rejects undeclared SecretRefs; also reject them locally so this helper
-        // never fingerprints an unresolved reference if called before that validation.
-        if crate::secret_fields::undeclared_reference(value, &[]).is_some() {
+        // never fingerprints an unresolved reference if called before that validation. The
+        // selected field is a slot, so its root is judged too (a reference or a `{literal: ..}`
+        // wrapper there is refused), never passed to the settings-object walker.
+        if crate::secret_fields::slot_holds_reference(value) {
             return Err(
                 "principal domain fields must contain non-secret configuration values".into(),
             );

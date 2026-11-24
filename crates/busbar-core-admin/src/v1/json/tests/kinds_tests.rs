@@ -198,6 +198,95 @@ fn runtime_plane_facts_match_the_declaration() {
     assert_eq!(facts["fallback"], json!(false));
 }
 
+/// A plane declaring two classes and, through [`install_unit_sums`], one sum over them. Its key is
+/// this test's alone, so no other test's sum lands on its row.
+///
+/// [`install_unit_sums`]: busbar_kernel::governance::units::install_unit_sums
+static SUMS_PLANE: busbar_kernel::plane_driver::registry::PlaneDeclaration =
+    busbar_kernel::plane_driver::registry::PlaneDeclaration {
+        key: "kinds-units-sums-plane",
+        fallback: false,
+        config_section: "examples",
+        scope_kinds: &["example"],
+        subject_noun: "example",
+        admin_noun: "example",
+        audit_kind: "example",
+        signing_domain: None,
+        signing_kid_prefix: None,
+        owned_config_sections: &[],
+        billable_classes: &[
+            busbar_kernel::plane_driver::registry::BillableClass {
+                class: "widgets",
+                family: "count",
+            },
+            busbar_kernel::plane_driver::registry::BillableClass {
+                class: "gadgets",
+                family: "count",
+            },
+        ],
+        class_parents: &[],
+        fee_units: &[],
+        metric_families: &[],
+        served_op_classes: &[],
+        record_attributes: &[],
+        record_kinds: &[],
+        required_config_sections: &[],
+        trust_keys: &[],
+        caller_credential_refusal: None,
+        metric_labels: &[],
+        member_paths: &[],
+        member_set_paths: &[],
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        want_keys: &[],
+    };
+
+/// GENERIC-UNITS: a plane's facts list the sums it declared, with their member classes, and one
+/// flat `units` list of every name its rate card, limits and budgets accept: its classes, then
+/// its sums. A sum another plane declared is not on this row.
+#[test]
+fn plane_facts_list_the_plane_sums_and_its_units() {
+    busbar_kernel::governance::units::install_unit_sums(vec![
+        busbar_kernel::governance::units::UnitSum {
+            name: "widget_points".into(),
+            plane: SUMS_PLANE.key.into(),
+            fallback: false,
+            classes: vec![Box::<str>::from("widgets"), Box::<str>::from("gadgets")].into(),
+        },
+        busbar_kernel::governance::units::UnitSum {
+            name: "kinds_units_elsewhere".into(),
+            plane: "kinds-units-other-plane".into(),
+            fallback: false,
+            classes: vec![Box::<str>::from("widgets")].into(),
+        },
+    ])
+    .expect("the test's sums install");
+    let facts = plane_facts(&SUMS_PLANE);
+    assert_eq!(
+        facts["billable_classes"],
+        json!([
+            {"class": "widgets", "family": "count"},
+            {"class": "gadgets", "family": "count"}
+        ])
+    );
+    assert_eq!(
+        facts["unit_sums"],
+        json!([{"name": "widget_points", "classes": ["widgets", "gadgets"]}])
+    );
+    assert_eq!(
+        facts["units"],
+        json!(["widgets", "gadgets", "widget_points"])
+    );
+}
+
+/// GENERIC-UNITS: a plane that declared no sum lists none, and its `units` are its classes that
+/// are not fee units.
+#[test]
+fn plane_facts_without_a_sum_list_its_classes_as_units() {
+    let facts = plane_facts(&FACTS_PLANE);
+    assert_eq!(facts["unit_sums"], json!([]));
+    assert_eq!(facts["units"], json!(["calls"]));
+}
+
 /// D110: a plane kind's `/kinds` row names its plane by the registry key, exactly as declared: the
 /// row's `kind` is the key folded to the kind grammar, which a client cannot fold back.
 #[test]
@@ -399,6 +488,32 @@ fn provider_deployment_schema_publishes_operator_consent_grammar() {
 /// no plane admitted, core's kind words name a still-valid view.
 #[test]
 fn the_routing_view_reads_the_fallback_plane_s_words() {
+    // The fixture replaces the process-wide plane registry. Confine both publications to a
+    // child so parallel schema and configuration tests cannot observe either fixture.
+    const CHILD: &str = "BUSBAR_ROUTING_VIEW_PLANE_WORDS";
+    if std::env::var_os(CHILD).is_none() {
+        let full = concat!(
+            module_path!(),
+            "::the_routing_view_reads_the_fallback_plane_s_words"
+        );
+        let (_, name) = full.split_once("::").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success()
+                && stdout
+                    .lines()
+                    .any(|line| line.starts_with("test result: ok. 1 passed;")),
+            "{name} did not pass in the child:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
     use busbar_kernel::test_hooks::member_sets::{bind, Described};
     bind(&[]);
     let core = views::validate(&routing_descriptor()).expect("core's words make a valid view");
@@ -425,4 +540,91 @@ fn the_routing_view_reads_the_fallback_plane_s_words() {
     assert_eq!(descriptor["fields"][0]["label"], "Pool");
     assert_eq!(descriptor["default_sort"], "pool");
     assert_eq!(descriptor["filters"], json!(["pool", "member"]));
+}
+
+fn view_window(cursor: Option<String>) -> super::super::cursor::Window {
+    let mut query = HashMap::from([("limit".into(), "2".into())]);
+    if let Some(cursor) = cursor {
+        query.insert("cursor".into(), cursor);
+    }
+    super::super::cursor::window(&query, "view.core.process.nodes", "filter", 200)
+        .ok()
+        .expect("cursor is well formed and belongs to the view")
+}
+
+#[tokio::test]
+async fn view_continuation_only_pages_the_same_ordered_projection() {
+    let op = "view.core.process.nodes";
+    let fields = json!([{"name": "node"}]);
+    let rows = vec![json!(["b"]), json!(["b"]), json!(["d"]), json!(["e"])];
+    let first = view_page(&fields, rows.clone(), &view_window(None), op, "filter").unwrap();
+    assert_eq!(first.items, rows[..2]);
+    let cursor = first.next_cursor.unwrap();
+    let second = view_page(
+        &fields,
+        rows.clone(),
+        &view_window(Some(cursor.clone())),
+        op,
+        "filter",
+    )
+    .unwrap();
+    assert_eq!(second.items, rows[2..]);
+    assert!(second.next_cursor.is_none());
+
+    let mut inserted = rows.clone();
+    inserted.insert(0, json!(["a"]));
+    let mut deleted = rows.clone();
+    deleted.remove(0);
+    let mut reordered = rows.clone();
+    reordered.swap(1, 2);
+    let changed_fields = json!([{"name": "different"}]);
+    for (fields, current) in [
+        (&fields, inserted),
+        (&fields, deleted),
+        (&fields, reordered),
+        (&changed_fields, rows),
+    ] {
+        let expired = view_page(
+            fields,
+            current.clone(),
+            &view_window(Some(cursor.clone())),
+            op,
+            "filter",
+        )
+        .err()
+        .expect("changed views must not resume from the old position");
+        assert_eq!(expired.status(), StatusCode::GONE);
+        let bytes = axum::body::to_bytes(expired.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let error: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let restart = error["error"]["details"]["oldest_available"]
+            .as_str()
+            .expect("the expired response includes a restart cursor");
+        let restarted = view_page(
+            fields,
+            current.clone(),
+            &view_window(Some(restart.to_owned())),
+            op,
+            "filter",
+        )
+        .unwrap();
+        assert_eq!(restarted.items, current[..2]);
+    }
+}
+
+#[test]
+fn legacy_view_ordinal_requires_a_restart() {
+    let op = "view.core.process.nodes";
+    let legacy = super::super::cursor::encode(op, "filter", "00000000000000000001");
+    let expired = view_page(
+        &json!([{"name": "node"}]),
+        vec![json!(["a"]), json!(["b"]), json!(["c"])],
+        &view_window(Some(legacy)),
+        op,
+        "filter",
+    )
+    .err()
+    .expect("old position-only cursors cannot establish snapshot identity");
+    assert_eq!(expired.status(), StatusCode::GONE);
 }

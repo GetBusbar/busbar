@@ -26,6 +26,14 @@ pub struct ConfigVersion {
     pub global_hooks: Vec<String>,
 }
 
+#[derive(Serialize)]
+pub(crate) struct ListedVersion {
+    pub(crate) version: u64,
+    ts: u64,
+    principal: String,
+    summary: String,
+}
+
 const MAX_VERSIONS: usize = 100;
 
 #[derive(Default)]
@@ -61,6 +69,19 @@ impl VersionLog {
     pub fn list(&self, offset: usize, limit: usize) -> Vec<ConfigVersion> {
         let q = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         q.iter().rev().skip(offset).take(limit).cloned().collect()
+    }
+
+    pub(crate) fn list_metadata(&self) -> Vec<ListedVersion> {
+        let q = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        q.iter()
+            .rev()
+            .map(|v| ListedVersion {
+                version: v.version,
+                ts: v.ts,
+                principal: v.principal.clone(),
+                summary: v.summary.clone(),
+            })
+            .collect()
     }
 
     pub fn get(&self, version: u64) -> Option<ConfigVersion> {

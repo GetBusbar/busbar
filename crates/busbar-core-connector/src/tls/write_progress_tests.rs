@@ -8,6 +8,7 @@ use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use busbar_contract::crypto::{testing::rcgen, tls};
 use busbar_contract::response_delivery::{CarrierFault, CarrierProgressReader};
@@ -153,19 +154,31 @@ async fn established_with_peer() -> PeerFixture {
         .unwrap();
     let acceptor = tokio_rustls::TlsAcceptor::from(server_config);
     let connector = tokio_rustls::TlsConnector::from(client_config);
-    let (client, server) = tokio::join!(
-        connector.connect(
-            rustls_pki_types::ServerName::try_from("localhost").unwrap(),
-            client_io
-        ),
-        super::write_progress::handshake(credit, || acceptor.accept(ScriptIo {
-            io: server_io,
-            script: script.clone()
-        })),
-    );
-    let peer = client.unwrap().into_inner().0;
-    let mut server = server.unwrap();
-    server.stream_mut().flush().await.unwrap();
+    let (server, peer) = tokio::time::timeout(Duration::from_secs(10), async {
+        let (client, server) = tokio::join!(
+            connector.connect(
+                rustls_pki_types::ServerName::try_from("localhost").unwrap(),
+                client_io
+            ),
+            super::write_progress::handshake(credit, || acceptor.accept(ScriptIo {
+                io: server_io,
+                script: script.clone()
+            })),
+        );
+        let peer = client
+            .expect("the fixture client handshake must succeed")
+            .into_inner()
+            .0;
+        let mut server = server.expect("the fixture server handshake must succeed");
+        server
+            .stream_mut()
+            .flush()
+            .await
+            .expect("the fixture server flush must succeed");
+        (server, peer)
+    })
+    .await
+    .expect("the fixture TLS handshakes and initial flush must complete");
     let (tracked, reader) = TrackedTls::new(server, plan).unwrap();
     script.lock().unwrap().enabled = true;
     (tracked, reader, script, peer)

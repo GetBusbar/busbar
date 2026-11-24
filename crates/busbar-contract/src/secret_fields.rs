@@ -42,15 +42,21 @@ pub fn covers(path: &str, at: &[String]) -> bool {
             .all(|(s, a)| *s == WILDCARD || *s == a.as_str())
 }
 
-/// The first position (`.`-joined) in `settings` that holds a secret reference no path in
+/// The first position (`.`-joined) in the settings OBJECT `settings` that holds a secret
+/// reference no path in `declared` covers. The root's own keys always name settings, so the root
+/// itself is never read as a reference or a `{literal: ..}` wrapper. A single value (a slot, such
+/// as one selected field) goes to [`slot_holds_reference`], never here: this walker would skip
+/// that slot's own shape.
 #[must_use]
-pub fn undeclared_reference(settings: &Value, declared: &[String]) -> Option<String> {
+pub fn undeclared_settings_reference(settings: &Value, declared: &[String]) -> Option<String> {
     fn walk(v: &Value, at: &mut Vec<String>, declared: &[String]) -> Option<String> {
-        if is_reference(v) {
+        if !at.is_empty() && is_reference(v) {
             return (!declared.iter().any(|p| covers(p, at))).then(|| at.join("."));
         }
         match v {
-            Value::Object(m) if m.len() == 1 && m.contains_key(LITERAL_KEY) => None,
+            Value::Object(m) if !at.is_empty() && m.len() == 1 && m.contains_key(LITERAL_KEY) => {
+                None
+            }
             Value::Object(m) => m.iter().find_map(|(k, item)| {
                 at.push(k.clone());
                 let found = walk(item, at, declared);
@@ -67,6 +73,24 @@ pub fn undeclared_reference(settings: &Value, declared: &[String]) -> Option<Str
         }
     }
     walk(settings, &mut Vec::new(), declared)
+}
+
+/// Whether the single VALUE `value` (a slot, not a settings object), or anything inside it, is a
+/// secret reference or a `{literal: ..}` wrapper. Unlike [`undeclared_settings_reference`], the
+/// root is judged too, and an escape is refused rather than crossed: a slot that must hold plain
+/// configuration holds neither.
+#[must_use]
+pub fn slot_holds_reference(value: &Value) -> bool {
+    if is_reference(value) {
+        return true;
+    }
+    match value {
+        Value::Object(m) => {
+            (m.len() == 1 && m.contains_key(LITERAL_KEY)) || m.values().any(slot_holds_reference)
+        }
+        Value::Array(a) => a.iter().any(slot_holds_reference),
+        _ => false,
+    }
 }
 
 /// The refusal for a secret reference at `field` (the operator's path to it) in the settings of
@@ -177,7 +201,7 @@ pub fn resolve_declared_fields(
     if let Some(path) = contradiction(declared, reference) {
         return Err(contradiction_refusal(&path, plugin));
     }
-    if let Some(at) = undeclared_reference(tree, &[declared, reference].concat()) {
+    if let Some(at) = undeclared_settings_reference(tree, &[declared, reference].concat()) {
         return Err(undeclared_refusal(&format!("settings.{at}"), plugin));
     }
     if let Some(at) = declared_literal(tree, declared) {

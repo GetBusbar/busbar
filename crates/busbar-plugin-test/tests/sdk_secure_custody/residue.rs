@@ -31,12 +31,15 @@ fn first_unwind(name: &str, what: &str, proof: fn() -> WipeProof, body: impl FnO
         return;
     }
     let exe = std::env::current_exe().expect("test binary path");
-    let child = std::process::Command::new(exe)
+    let mut command = std::process::Command::new(exe);
+    command
         .args(["--exact", name, "--nocapture", "--test-threads=1"])
         .env(CHILD, name)
-        .env_remove("LD_BIND_NOW")
-        .output()
-        .expect("run the cold-unwind child");
+        .env_remove("LD_BIND_NOW");
+    let child = crate::fixture_process::output_with_deadline(
+        &mut command,
+        std::time::Duration::from_secs(120),
+    );
     let stdout = String::from_utf8_lossy(&child.stdout);
     let stderr = String::from_utf8_lossy(&child.stderr);
     assert!(

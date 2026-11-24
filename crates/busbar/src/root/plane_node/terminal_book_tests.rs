@@ -39,6 +39,7 @@ fn unit(node: &super::super::Node) -> RetainedUnit {
             receipt: None,
             credit: None,
         },
+        queued: super::super::retire_queue::Queued::Out,
     }
 }
 
@@ -494,4 +495,42 @@ fn saturated_data_terminal_storage_keeps_operator_reservations() {
         )
         .expect("the Operator reserve remains available");
     drop(operator);
+}
+
+#[test]
+fn a_live_partition_releases_its_peak_backing_after_a_burst() {
+    let node = super::super::Node::new();
+    let account = budget(128, 1);
+    let mut book = book(&account);
+    for key in 1..=32 {
+        assert!(book
+            .insert(AdmissionClass::Data, UnitKey::new(key), unit(&node))
+            .is_ok());
+    }
+    for key in 1..=28 {
+        assert!(book
+            .remove(AdmissionClass::Data, UnitKey::new(key))
+            .is_some());
+    }
+    assert_eq!(book.len(), 4);
+    assert_eq!(book.data.entries.capacity(), 8);
+    assert_eq!(
+        book.data.credit.as_ref().unwrap().len(),
+        8 * Layout::new::<Entry>().size()
+    );
+    for key in 29..=32 {
+        assert!(book.data.holds(UnitKey::new(key)));
+    }
+}
+
+#[tokio::test]
+async fn a_pulse_resumes_only_through_its_original_horizon() {
+    let node = super::super::Node::new();
+    install_reserved(&node, AdmissionClass::Data, 1..=100);
+    let mut cursor = None;
+    node.drive_native_through(&mut cursor, 64).await;
+    assert_eq!(cursor, Some(64));
+    node.drive_native_through(&mut cursor, 64).await;
+    assert!(cursor.is_none());
+    assert_eq!(node.terminal_pending(), 100);
 }

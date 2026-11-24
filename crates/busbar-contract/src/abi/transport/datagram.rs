@@ -15,7 +15,7 @@ pub const LANE_SECURED: u32 = 2;
 pub const PATH_REQUEST_NONE: u32 = 0;
 /// [`DatagramYield::request`]: bind `request_to` (nothing is bound yet).
 pub const PATH_REQUEST_BIND: u32 = 1;
-/// [`DatagramYield::request`]: move the association from the bound `request_from` to
+/// [`DatagramYield::request`]: move the association from the bound `request_from` to `request_to`.
 pub const PATH_REQUEST_REBIND: u32 = 2;
 
 /// [`RendezvousTerms::role`]: this answer carries no terms.

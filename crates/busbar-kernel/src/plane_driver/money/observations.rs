@@ -35,11 +35,26 @@ pub enum ObservationRuntimeError {
     Unpriced,
     AlreadyBound,
     LegacyOverlap,
+    /// Creation committed; its retained scope still needs local attachment.
+    RecoveringScope,
     Store(crate::persistence::observations::Error),
 }
 impl From<crate::persistence::observations::Error> for ObservationRuntimeError {
     fn from(error: crate::persistence::observations::Error) -> Self {
         Self::Store(error)
+    }
+}
+
+/// A failed backend read can be retried against the committed ID. A definitive
+/// binding, ownership or data error must still reach the caller.
+fn attachment_error(error: crate::persistence::observations::Error) -> ObservationRuntimeError {
+    use crate::persistence::observations::Error;
+    use busbar_contract::persistence::Failure;
+    match error {
+        Error::Backend(
+            Failure::Refused | Failure::Overloaded | Failure::Unknown | Failure::Unavailable,
+        ) => ObservationRuntimeError::RecoveringScope,
+        other => ObservationRuntimeError::Store(other),
     }
 }
 
@@ -75,6 +90,27 @@ fn attempt_owned(open: &Open, class: &str) -> Result<bool, ObservationRuntimeErr
 }
 
 impl PlaneMoney {
+    fn observation_lock(
+        &self,
+        unit: UnitKey,
+    ) -> Result<Arc<tokio::sync::Mutex<()>>, ObservationRuntimeError> {
+        self.shard(unit)
+            .get_mut(&unit)
+            .map(|open| {
+                open.observation_lock
+                    .get_or_insert_with(Default::default)
+                    .clone()
+            })
+            .ok_or(ObservationRuntimeError::Unauthorized)
+    }
+
+    fn release_observation_create(&self, unit: UnitKey) {
+        if let Some(open) = self.shard(unit).get_mut(&unit) {
+            open.observation_started = false;
+            open.observation_classes.clear();
+        }
+    }
+
     fn observation_error(
         &self,
         unit: UnitKey,
@@ -89,6 +125,8 @@ impl PlaneMoney {
                     scope: *scope,
                 });
             }
+        } else if kind == PendingKind::Create {
+            self.release_observation_create(unit);
         }
         ObservationRuntimeError::Store(error)
     }
@@ -107,46 +145,65 @@ impl PlaneMoney {
         if pending.kind != kind {
             return Err(ObservationRuntimeError::AlreadyBound);
         }
-        let result = self
+        use crate::persistence::observations::Error;
+        let result = match self
             .observation_store()?
             .retry(pending.operation, pending.scope)
             .await
-            .map_err(|_| {
-                // A failed reconciliation read cannot turn an already unknown commit
-                // into a definitive refusal or authorize another paid create.
-                ObservationRuntimeError::Store(crate::persistence::observations::Error::Pending {
+        {
+            Ok(applied) => applied,
+            // A facade lookup failure did not establish whether the original mutation applied.
+            Err(Error::Store(_) | Error::Pending { .. }) => {
+                return Err(ObservationRuntimeError::Store(Error::Pending {
                     operation: pending.operation,
                     scope: pending.scope,
-                })
-            })?;
+                }));
+            }
+            // The facade retires a NoEffect or a definitive decision. Its exact ID cannot be
+            // retried; release the local claim when the original create did not apply.
+            Err(error) => {
+                if let Some(open) = self.shard(unit).get_mut(&unit) {
+                    open.observation_pending = None;
+                }
+                return Err(self.observation_error(unit, kind, error));
+            }
+        };
         if let Some(open) = self.shard(unit).get_mut(&unit) {
             open.observation_pending = None;
+            if result && kind == PendingKind::Create {
+                open.observation_created = Some(pending.scope);
+            }
         }
         if result {
             Ok(Some(pending.scope))
         } else {
+            if kind == PendingKind::Create {
+                self.release_observation_create(unit);
+            }
             Err(ObservationRuntimeError::Unpriced)
         }
     }
     async fn refresh_observation_views(&self, unit: UnitKey) {
-        let Some(bound) = self
+        let Some(binding) = self
             .shard(unit)
             .get(&unit)
-            .and_then(|o| o.observation.clone())
+            .and_then(|o| o.observation_binding.clone())
         else {
             return;
         };
         let Ok(store) = self.observation_store() else {
             return;
         };
-        let Ok(binding) = store.binding(&bound).await else {
-            return;
-        };
-        for budget in binding.budgets {
+        for budget in &binding.budgets {
             let Ok((id, window)) = busbar_contract::json::parse_str::<(String, u64)>(&budget.id)
             else {
                 continue;
             };
+            let _claim = self
+                .gov
+                .observation_claims
+                .claim_async(budget.id.clone())
+                .await;
             let total = store.budget(&budget.id).await.unwrap_or_else(|_| {
                 crate::persistence::observations::BudgetTotal {
                     spent_nanos: u128::MAX,
@@ -215,14 +272,23 @@ impl PlaneMoney {
         unit: UnitKey,
         policy: &ObservationPolicy,
     ) -> Result<ScopeId, ObservationRuntimeError> {
+        let _operation = self.observation_lock(unit)?.lock_owned().await;
         let (money, principal) = self.observation_identity(unit, policy)?;
         if let Some(scope) = self.observation_scope(unit) {
             return Ok(scope);
         }
-        if let Some(scope) = self.resume_observation(unit, PendingKind::Create).await? {
+        let resumed = self.resume_observation(unit, PendingKind::Create).await?;
+        let created = self
+            .shard(unit)
+            .get(&unit)
+            .and_then(|open| open.observation_created);
+        if let Some(scope) = resumed.or(created) {
             let store = self.observation_store()?;
-            let bound = store.bind_scope(scope, principal).await?;
-            let binding = store.binding(&bound).await?;
+            let bound = store
+                .bind_scope(scope, principal)
+                .await
+                .map_err(attachment_error)?;
+            let binding = store.binding(&bound).await.map_err(attachment_error)?;
             self.install_observation_scope(unit, bound, &binding)?;
             self.refresh_observation_views(unit).await;
             return Ok(scope);
@@ -284,7 +350,7 @@ impl PlaneMoney {
             .map_err(|_| ObservationRuntimeError::Unpriced)?;
         let ordinary = self
             .gov
-            .budget_state(&money.cost, &money.key, money.arrived);
+            .ordinary_budget_state(&money.cost, &money.key, money.arrived);
         let budgets = chain
             .iter()
             .filter(|b| b.applies_to(plane, set))
@@ -350,8 +416,14 @@ impl PlaneMoney {
             .create_scope(binding)
             .await
             .map_err(|e| self.observation_error(unit, PendingKind::Create, e))?;
-        let bound = store.bind_scope(scope, principal).await?;
-        let binding = store.binding(&bound).await?;
+        if let Some(open) = self.shard(unit).get_mut(&unit) {
+            open.observation_created = Some(scope);
+        }
+        let bound = store
+            .bind_scope(scope, principal)
+            .await
+            .map_err(attachment_error)?;
+        let binding = store.binding(&bound).await.map_err(attachment_error)?;
         self.install_observation_scope(unit, bound, &binding)?;
         self.refresh_observation_views(unit).await;
         Ok(scope)
@@ -365,7 +437,15 @@ impl PlaneMoney {
         policy: &ObservationPolicy,
         scope: ScopeId,
     ) -> Result<(), ObservationRuntimeError> {
+        let _operation = self.observation_lock(unit)?.lock_owned().await;
         let (_, principal) = self.observation_identity(unit, policy)?;
+        if self
+            .shard(unit)
+            .get(&unit)
+            .is_none_or(|open| open.observation_started)
+        {
+            return Err(ObservationRuntimeError::AlreadyBound);
+        }
         let store = self.observation_store()?;
         let bound = store.bind_scope(scope, principal).await?;
         let binding = store.binding(&bound).await?;
@@ -405,6 +485,8 @@ impl PlaneMoney {
             }
         }
         open.observation_classes.extend(binding.classes.keys());
+        open.observation_binding = Some(Arc::new(binding.clone()));
+        open.observation_created = None;
         open.observation = Some(Arc::new(bound));
         Ok(())
     }
@@ -456,6 +538,7 @@ impl PlaneMoney {
         observation: &Observation<'_>,
         observed_at: u64,
     ) -> Result<Receipt, ObservationRuntimeError> {
+        let _operation = self.observation_lock(unit)?.lock_owned().await;
         let bound = self
             .shard(unit)
             .get(&unit)
@@ -476,12 +559,20 @@ impl PlaneMoney {
         &self,
         unit: UnitKey,
     ) -> Result<(), ObservationRuntimeError> {
+        let _operation = self.observation_lock(unit)?.lock_owned().await;
         let bound = self
             .shard(unit)
             .get(&unit)
             .and_then(|o| o.observation.clone())
             .ok_or(ObservationRuntimeError::Unauthorized)?;
-        self.resume_observation(unit, PendingKind::Close).await?;
+        if self
+            .resume_observation(unit, PendingKind::Close)
+            .await?
+            .is_some()
+        {
+            self.refresh_observation_views(unit).await;
+            return Ok(());
+        }
         self.observation_store()?
             .close_scope(&bound)
             .await

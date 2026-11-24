@@ -335,7 +335,7 @@ carry is refused with 400 instead of being dropped (see its row below).
 | Key | Values | Default | What it changes |
 |---|---|---|---|
 | `max_output_key` | `max_tokens` \| `max_completion_tokens` | `max_tokens` | The key an **OpenAI-protocol** upstream receives a translated output-token cap under. OpenAI's own API deprecates `max_tokens`, and its o-series and gpt-5 models reject it. Many OpenAI-compatible hosts understand only `max_tokens`, and a host that ignored `max_completion_tokens` would run with no output cap at all. |
-| `anthropic_adaptive_thinking` | `true` \| `false` | `false` | How an **Anthropic-protocol** upstream receives a reasoning ask given as an effort word (OpenAI `reasoning_effort`, Responses `reasoning: {effort: ...}`). `true`: `thinking: {type: adaptive}` plus `output_config.effort`. `false`: `thinking.budget_tokens`, from the `limits.reasoning_effort_budgets` table. Opus 4.7 and later, Sonnet 5 and Fable accept only adaptive thinking; older Claude models accept only `budget_tokens`. |
+| `anthropic_adaptive_thinking` | `true` \| `false` | `false` | How an **Anthropic-protocol** upstream receives a reasoning ask given as an effort word (OpenAI `reasoning_effort`, Responses `reasoning: {effort: ...}`). `true`: `thinking: {type: adaptive}` plus `output_config.effort`. `false`: `thinking.budget_tokens`, from the model plane's `reasoning_effort_budgets` table (a limit inside its own root block; see [models plane configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#limits)). Opus 4.7 and later, Sonnet 5 and Fable accept only adaptive thinking; older Claude models accept only `budget_tokens`. |
 | `native_structured_output` | `true` \| `false` | `false` | How an **Anthropic-protocol** upstream receives a JSON output mode with a schema. `true`: native `output_config.format`. `false`: the request is refused with 400 `invalid_request`. A JSON output mode without a schema has no Anthropic form and is refused with 400 on every lane. Each refusal writes a `rejected` `egress.unrepresentable` audit row naming the member. |
 
 A provider that serves models of several generations declares per-model overrides under
@@ -385,7 +385,7 @@ requests and their billing.
 
 ## Non-standard endpoints
 
-Some backends don't serve the protocol's default path or native auth:
+Some backends use a custom path or auth style. Put their endpoint definitions in `providers.yaml`:
 
 ```yaml
 # Version embedded in base_url, endpoint is /chat/completions (no /v1):
@@ -410,17 +410,15 @@ azure-entra:
   auth: oauth-client-credentials
   token_url: https://login.microsoftonline.com/MY-TENANT/oauth2/v2.0/token
   scope: https://cognitiveservices.azure.com/.default
-  api_key: { env: AZURE_ENTRA_CREDS }      # value = "client_id:client_secret"
 
 # Google Vertex AI (Gemini): the same gemini protocol at a project/location-scoped URL, authed with a
 # self-minting OAuth token instead of an API key. `path_base` reshapes the URL; `auth: jwt-bearer`
-# mints + auto-refreshes a bearer from the service-account key the `api_key` reference resolves to (inline JSON or a path).
+# mints + auto-refreshes a bearer from the service-account JSON supplied by the deployment.
 gemini-vertex:
   protocol: gemini
   base_url: https://us-central1-aiplatform.googleapis.com
   path_base: /v1/projects/YOUR_PROJECT/locations/us-central1/publishers/google/models
   auth: jwt-bearer
-  api_key: { env: VERTEX_SA_KEY }
   error_map:
     RESOURCE_EXHAUSTED: rate_limit
 
@@ -431,8 +429,17 @@ claude-vertex:
   base_url: https://us-central1-aiplatform.googleapis.com
   path_base: /v1/projects/YOUR_PROJECT/locations/us-central1/publishers/anthropic/models
   auth: jwt-bearer
-  api_key: { env: VERTEX_SA_KEY }
   error_map: {}
+```
+
+In `config.yaml`, supply the credential for each provider you enable. An environment reference
+for Vertex must contain the service-account JSON. Use a file reference to read it from disk.
+
+```yaml
+providers:
+  azure-entra: { api_key: { env: AZURE_ENTRA_CREDS } }      # client_id:client_secret
+  gemini-vertex: { api_key: { env: VERTEX_SA_KEY } }        # service-account JSON
+  claude-vertex: { api_key: { file: /run/secrets/vertex.json } }
 ```
 
 See the [configuration reference](/docs/configuration/) for every field and default.

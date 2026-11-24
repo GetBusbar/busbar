@@ -88,7 +88,10 @@ async fn a_waiter_takes_the_first_slot_freed_on_any_of_its_members() {
 #[tokio::test]
 async fn a_wait_over_an_unlimited_member_answers_at_once() {
     let permits = permits([(A, 0)]);
-    let got = permits.acquire_any(&[A, FREE]).await.map(|(d, _)| d);
+    let got = tokio::time::timeout(Duration::from_secs(5), permits.acquire_any(&[A, FREE]))
+        .await
+        .expect("the unlimited member must be available")
+        .map(|(d, _)| d);
     assert_eq!(got, Some(FREE));
 }
 

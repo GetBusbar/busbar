@@ -140,21 +140,23 @@ fn default_config_makes_no_outbound_connection() {
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
     let log_err = log.try_clone().unwrap();
-    let mut child = Command::new(common::boot::exe())
-        .env("BUSBAR_CONFIG", dir.join("config.yaml"))
-        .arg("--providers")
-        .arg(repo_root().join("providers.yaml"))
-        .env("BUSBAR_ADMIN_TOKEN", "default-config-no-outbound-admin")
-        .env(
-            "BUSBAR_ADMIN_TOKEN_SHA256",
-            busbar_contract::redacted::sha256_hex(b"default-config-no-outbound-admin"),
-        )
-        .env("ANTHROPIC_KEY", "sk-not-a-real-key")
-        .current_dir(&dir)
-        .stdout(log)
-        .stderr(log_err)
-        .spawn()
-        .expect("spawn busbar");
+    let mut child = common::boot::Reap(
+        Command::new(common::boot::exe())
+            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .arg("--providers")
+            .arg(repo_root().join("providers.yaml"))
+            .env("BUSBAR_ADMIN_TOKEN", "default-config-no-outbound-admin")
+            .env(
+                "BUSBAR_ADMIN_TOKEN_SHA256",
+                busbar_contract::redacted::sha256_hex(b"default-config-no-outbound-admin"),
+            )
+            .env("ANTHROPIC_KEY", "sk-not-a-real-key")
+            .current_dir(&dir)
+            .stdout(log)
+            .stderr(log_err)
+            .spawn()
+            .expect("spawn busbar"),
+    );
     let _dump = common::boot::DumpOnPanic(&log_path);
     let pid = child.id();
     let own = [data, admin];

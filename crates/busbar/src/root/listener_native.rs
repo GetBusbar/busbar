@@ -188,16 +188,24 @@ impl NativeListener {
         &self,
         stream: tokio::net::TcpStream,
         security: Option<&Security<TcpCarrier>>,
+        accepted_at: Instant,
     ) -> Result<OpenedConnection, InputError> {
         let Some(security) = security else {
-            return self.plain(stream, Instant::now());
+            return self.plain(stream, accepted_at);
         };
         let peer = Address::capture(stream.peer_addr().map_err(InputError::Io)?)?;
         let local = Address::capture(stream.local_addr().map_err(InputError::Io)?)?;
         // A TLS peer speaks first (its ClientHello): nothing of the handshake (the connection's
         // storage account, the rustls session and its buffers) is made until its first byte
         // arrives, inside the same handshake bound a silent peer was always held to.
-        let mut secured = tokio::time::timeout(self.limits.handshake_timeout, async {
+        let handshake_due = accepted_at
+            .checked_add(self.limits.handshake_timeout)
+            .ok_or(InputError::Capacity)?;
+        let handshake_due = tokio::time::Instant::from_std(handshake_due);
+        if tokio::time::Instant::now() >= handshake_due {
+            return Err(InputError::Io(std::io::ErrorKind::TimedOut.into()));
+        }
+        let mut secured = tokio::time::timeout_at(handshake_due, async {
             stream.readable().await?;
             security.wrap(self.raw(stream)).await
         })
@@ -236,20 +244,25 @@ impl NativeListener {
         let due = opened
             .checked_add(self.limits.request_timeout)
             .ok_or(InputError::Capacity)?;
-        let mut due = std::pin::pin!(tokio::time::sleep_until(tokio::time::Instant::from_std(
-            due
-        )));
+        let due = tokio::time::Instant::from_std(due);
+        if tokio::time::Instant::now() >= due {
+            return Err(InputError::Delivery(
+                busbar_contract::response_delivery::ResponseStop::Deadline,
+            ));
+        }
+        let mut due = std::pin::pin!(tokio::time::sleep_until(due));
         loop {
             if *stopped.borrow() {
                 return Ok(false);
             }
             tokio::select! {
-                ready = stream.readable() => return ready.map(|()| true).map_err(InputError::Io),
+                biased;
                 () = due.as_mut() => {
                     return Err(InputError::Delivery(
                         busbar_contract::response_delivery::ResponseStop::Deadline,
                     ));
                 },
+                ready = stream.readable() => return ready.map(|()| true).map_err(InputError::Io),
                 changed = stopped.changed() => {
                     if changed.is_err() {
                         return Ok(false);
@@ -598,9 +611,16 @@ impl NativeIngress {
                 // A full gateway answers (refusal row 1): the head is taken under a lease that
                 // holds no place in the process count and room for one head only, the request is
                 // answered 503 on its own stream, and the connection and its other requests go on.
-                let (request, shed) = match self.budget.try_enter(self.class) {
+                // Held audit evidence past its byte bound is backpressure too (PERF-1-AUDIT C.2,
+                // I4): a new unit is refused before it acts, so no unit row is ever dropped.
+                let entered = if busbar_kernel::audit::auditlog::audit_backpressured() {
+                    Err(())
+                } else {
+                    self.budget.try_enter(self.class).map_err(|_| ())
+                };
+                let (request, shed) = match entered {
                     Ok(request) => (request, false),
-                    Err(_) => (
+                    Err(()) => (
                         self.budget
                             .shed_lease(self.class)
                             .map_err(|_| InputError::Capacity)?,
@@ -957,15 +977,23 @@ impl InputBody {
         if length > max {
             return Err(InputError::TooLarge);
         }
-        if bytes.is_empty() {
-            return Ok(());
+        if length <= self.bytes.capacity() {
+            return self.bytes.extend(bytes).map_err(|_| InputError::Capacity);
         }
         // Full replacement overlaps the old request allocation and the original callback owner.
-        let credit = request
-            .try_reserve(length)
-            .map_err(|_| InputError::Capacity)?;
-        let mut replacement = SecureVec::with_capacity(length).map_err(|_| InputError::Capacity)?;
-        if replacement.capacity() > length {
+        let preferred = length.max(self.bytes.capacity().saturating_mul(2).min(max));
+        // Under quota pressure back off the spare capacity before refusing the required bytes.
+        let mut extent = preferred;
+        let credit = loop {
+            match request.try_reserve(extent) {
+                Ok(credit) => break credit,
+                Err(_) if extent > length => extent = length + (extent - length) / 2,
+                Err(_) => return Err(InputError::Capacity),
+            }
+        };
+        let mut replacement =
+            SecureVec::with_capacity(credit.len()).map_err(|_| InputError::Capacity)?;
+        if replacement.capacity() > credit.len() {
             return Err(InputError::Capacity);
         }
         replacement

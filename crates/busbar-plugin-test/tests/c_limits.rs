@@ -57,6 +57,10 @@ async fn timeout_ms_and_max_inflight_at_port_call_sites() {
     assert_eq!(out, Err(PortError::Call(CallError::Deadline)));
     assert!(started.elapsed() < Duration::from_secs(10));
     let given = seen.lock().expect("lock").expect("the port ran");
+    assert!(
+        given >= started + Duration::from_millis(50),
+        "configured cap was shortened"
+    );
     assert!(given <= started + Duration::from_millis(100));
 
     let gate = Arc::new(PortGate::new(limits(5_000, 1)));

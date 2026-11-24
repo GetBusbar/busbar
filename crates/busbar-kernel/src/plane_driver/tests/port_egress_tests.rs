@@ -1222,11 +1222,12 @@ fn a_provider_model_is_billed_under_its_model_name_and_a_model_the_card_does_not
     // The models plane's own card, composed under its plane as the configuration composes it.
     let plane_card: std::collections::BTreeMap<String, crate::config::RateEntryCfg> = [(
         "priced".to_string(),
-        crate::config::RateEntryCfg {
-            input_utok: 2000.0,
-            output_utok: 8000.0,
-            ..Default::default()
-        },
+        crate::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 2000000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 8000000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 2000000),
+        ]),
     )]
     .into();
     let card = busbar_kernel_ledger::cost::compose_plane_rate_cards(
@@ -1355,8 +1356,7 @@ async fn an_operator_egress_reaches_only_the_one_named_member_an_operator_may_re
         .member_sets
         .get_mut("p")
         .unwrap()
-        .members[0]
-        .passthrough = true;
+        .edit_members(|members| members[0].passthrough = true);
     let walk = walk_over(&rig);
     let far = walk.operator_far_end("m0", &wants);
     assert!(

@@ -58,6 +58,11 @@ pub trait EndPost: Send + Sync {
     fn audit(&self, action: &str, resource: &str, outcome: &'static str, principal: &str) {
         super::CoreAudit.record(action, resource, outcome, principal);
     }
+    /// One audit row about unit `unit` (PERF-1-AUDIT C.2): a root that keeps units holds it in the
+    /// unit's custody until its retirement; by default it is written as [`Self::audit`] writes it.
+    fn audit_unit(&self, _unit: UnitKey, row: crate::audit::auditlog::UnitAuditRow) {
+        self.audit(row.action(), row.resource(), row.outcome(), row.principal());
+    }
 }
 
 /// HOW A UNIT'S ANSWER ENDED, as the composition root hands it to [`PlaneMoney::settle_end_as`].
@@ -543,14 +548,19 @@ impl Drop for FeeParticipation {
     }
 }
 
-struct Open {
+pub(super) struct Open {
     ordinary_terminal: Option<Arc<NativeOrdinaryTerminalSlot>>,
     native: Option<native_attempt::NativeMoney>,
     spend_ceiling_micros: Option<u64>,
     observation: Option<Arc<crate::persistence::observations::BoundScope>>,
     observation_started: bool,
+    // A committed create remains recoverable until all attachment reads succeed.
+    observation_created: Option<busbar_contract::observation::ScopeId>,
+    observation_binding: Option<Arc<crate::persistence::observations::Binding>>,
+    // One exact pending operation per unit; serialize across backend awaits.
+    observation_lock: Option<Arc<tokio::sync::Mutex<()>>>,
     observation_pending: Option<observations::PendingObservation>,
-    observation_classes: std::collections::BTreeSet<u32>,
+    pub(super) observation_classes: std::collections::BTreeSet<u32>,
     checkpoint_id: [u8; 16],
     /// The unit's last captured audit facts, shared with every checkpoint taken from them.
     checkpoint_audit: Option<AuditFacts>,
@@ -560,7 +570,7 @@ struct Open {
     /// budget shard guards ([`FeeParticipation`]'s drop), after this Open posted its counts.
     fee: FeeParticipation,
     grant: Option<Arc<AdmitGrant>>,
-    money: Arc<UnitMoney>,
+    pub(super) money: Arc<UnitMoney>,
     last: Vec<UnitCount>,
     /// Bumped whenever a checkpoint replaces [`Self::last`].
     rev: u32,
@@ -574,7 +584,7 @@ struct Open {
 
     finished: bool,
 
-    session: bool,
+    pub(super) session: bool,
 
     /// The unit committed a live message session on the port driver ([`MoneySeam::session_live`]):
     /// a running checkpoint that dries a hard budget limit cuts it, as it cuts a session opened
@@ -595,15 +605,23 @@ struct Open {
     /// The `on_exhaustion: finish` limit this live session last ran past, and the overshoot in micros
     /// already counted against it: a crossing is audited once, and each checkpoint counts only
     /// what it adds.
-    overshoot: Option<(busbar_contract::kept::Text, u64)>,
+    pub(super) overshoot: Option<(busbar_contract::kept::Text, u64)>,
 
     /// Per `on_exhaustion: finish` budget of a UNIT this live session ran past: the limit, the
     /// unit, and the overshoot of that unit already recorded. A crossing is audited once per
     /// (limit, unit), as [`Self::overshoot`] keeps it for money.
-    unit_overshoot: smallvec::SmallVec<[(busbar_contract::kept::Text, &'static str, Count); 1]>,
+    pub(super) unit_overshoot:
+        smallvec::SmallVec<[(busbar_contract::kept::Text, &'static str, Count); 1]>,
 }
 
 impl Open {
+    fn releases_request(&self, end: UnitEnd) -> bool {
+        end.refused_unspent
+            && !self.dialled
+            && !self.ledgered
+            && self.last.iter().all(|unit| unit.amount == 0)
+    }
+
     fn new(
         money: Arc<UnitMoney>,
         grant: Option<Arc<AdmitGrant>>,
@@ -616,6 +634,9 @@ impl Open {
             spend_ceiling_micros: None,
             observation: None,
             observation_started: false,
+            observation_created: None,
+            observation_binding: None,
+            observation_lock: None,
             observation_pending: None,
             observation_classes: Default::default(),
             checkpoint_id: crate::door::op_id().0,
@@ -710,7 +731,7 @@ impl UsageFold {
 
 const SHARDS: usize = 16;
 
-struct Shard {
+pub(super) struct Shard {
     units: foldhash::HashMap<UnitKey, Open>,
     measurement_requests: foldhash::HashMap<UnitKey, Arc<()>>,
     /// The count of open units over all shards, kept current by this shard's insert and remove.
@@ -905,7 +926,9 @@ impl PlaneMoney {
         )
     }
 
-    fn shard(&self, key: UnitKey) -> std::sync::MutexGuard<'_, Shard> {
+    // The request-admission tests (plane_driver::tests) hold a unit's shard to stage its open state (the
+    // Shard, Open and the five Open fields they set or read are pub(super) for them, plane_driver only).
+    pub(super) fn shard(&self, key: UnitKey) -> std::sync::MutexGuard<'_, Shard> {
         locked(&self.units[(key.get() % SHARDS as u64) as usize])
     }
 
@@ -1383,18 +1406,8 @@ impl PlaneMoney {
     }
 
     fn settle_removed(&self, key: UnitKey, mut open: Open, end: UnitEnd) {
-        let UnitEnd {
-            caller_status,
-            refused_unspent,
-            ..
-        } = end;
-        // A REFUSED, UNSPENT UNIT IS NOT COUNTED: no units reported (nor a cancel bill ledgered),
-        // and no far end dialled (a dialled far end ran, whatever the owner says).
-        if refused_unspent
-            && !open.dialled
-            && !open.ledgered
-            && open.last.iter().all(|u| u.amount == 0)
-        {
+        let caller_status = end.caller_status;
+        if open.releases_request(end) {
             self.gov.release_request(&open.money.charge);
         }
         if !open.ledgered {
@@ -1785,11 +1798,14 @@ impl PlaneMoney {
         if crossed {
             let resource =
                 crate::cold::money::unit_budget_overshoot_resource(unit.get(), limit, of, over);
-            self.post.audit(
-                ACTION_BUDGET_OVERSHOOT,
-                &resource,
-                busbar_contract::vocab::OUTCOME_DEGRADED,
-                principal,
+            self.post.audit_unit(
+                unit,
+                crate::audit::auditlog::UnitAuditRow::new(
+                    ACTION_BUDGET_OVERSHOOT,
+                    &resource,
+                    busbar_contract::vocab::OUTCOME_DEGRADED,
+                    principal,
+                ),
             );
         }
     }
@@ -1853,11 +1869,14 @@ impl PlaneMoney {
         };
         if crossed {
             let resource = crate::cold::money::budget_overshoot_resource(unit.get(), limit, over);
-            self.post.audit(
-                ACTION_BUDGET_OVERSHOOT,
-                &resource,
-                busbar_contract::vocab::OUTCOME_DEGRADED,
-                principal,
+            self.post.audit_unit(
+                unit,
+                crate::audit::auditlog::UnitAuditRow::new(
+                    ACTION_BUDGET_OVERSHOOT,
+                    &resource,
+                    busbar_contract::vocab::OUTCOME_DEGRADED,
+                    principal,
+                ),
             );
         }
         if added != 0 {

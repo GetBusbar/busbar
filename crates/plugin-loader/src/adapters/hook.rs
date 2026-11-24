@@ -46,7 +46,7 @@ pub struct HookAdapter<N: Needs> {
     /// The image declared `M_ON_IO` (exactly one of `on` / `on_io` is declared).
     io: bool,
     /// Where the METRIC records of an OK answer go (core's recorder, by the instance's configured name); `None`
-    /// when the image declared no metric or core made no recorder.
+    /// when core made no recorder.
     metrics: Option<Arc<InstanceMetrics>>,
 }
 
@@ -100,12 +100,8 @@ impl<N: Needs> HookAdapter<N> {
         let inst = self.proxy.instance();
         let status = answer.status;
         if status == Status::OK {
-            if let Some(metrics) = &self.metrics {
-                record_metrics(answer, metrics)
-                    .map_err(|e| PortError::Call(CallError::Fault(e)))?;
-            }
-            return decode_answer(answer.records(), &inst.scrub)
-                .map_err(|e| PortError::Call(CallError::Fault(fault(e))));
+            return decode_ok(answer, &inst.scrub, self.metrics.as_deref())
+                .map_err(|e| PortError::Call(CallError::Fault(e)));
         }
         let refused = status == Status::REFUSED;
         if !refused && status != Status::FAILED {
@@ -199,29 +195,45 @@ fn fault(e: RecErr) -> FaultReason {
     }
 }
 
-/// The most label values one METRIC carries that core records (a declaration names at most 8 keys); an
-/// observation with more cannot fit any declaration, so it is handed over cut and the recorder drops it as a
-/// label-count misfit.
-const MAX_METRIC_LABELS: usize = 8;
-
 /// Hands the METRIC records of an OK answer to `sink`, through the one generic decoder (§12.17): all or nothing,
 /// so a malformed METRIC (the plugin broke the §3 shape) is a FAULT and records nothing. The label values are
 /// borrowed from the answer into a fixed array: no allocation per observation.
 pub fn record_metrics(answer: &Answer<'_>, sink: &InstanceMetrics) -> Result<(), FaultReason> {
-    decode_metrics(answer, &mut |m| {
-        let mut labels = [""; MAX_METRIC_LABELS + 1];
-        let mut count = 0;
-        for value in m.labels().take(MAX_METRIC_LABELS + 1) {
-            labels[count] = value;
-            count += 1;
-        }
-        sink.record(m.id, m.op, m.value, &labels[..count]);
-    })
+    decode_metrics(answer, &mut |m| sink.record_wire(m))
 }
 
-/// The VERDICT then the answer's data records (IF §8.4); METRIC records are skipped here (`record_metrics` hands
-/// them to core's recorder, §12.17). Anything else is `RecErr`.
+/// Decode the hook result once. Ordinary replies incur no extra walk for metrics.
+pub(crate) fn decode_ok(
+    answer: &Answer<'_>,
+    scrub: &Scrub,
+    sink: Option<&InstanceMetrics>,
+) -> Result<HookAnswer, FaultReason> {
+    let (out, has_metrics) = decode_fields(answer.records(), scrub).map_err(fault)?;
+    if has_metrics {
+        match sink {
+            Some(sink) => record_metrics(answer, sink)?,
+            None => decode_metrics(answer, &mut |_| {})?,
+        }
+    }
+    Ok(out)
+}
+
+/// The verdict and hook-specific records. Validate any generic METRIC bodies as well.
 pub fn decode_answer(recs: Records<'_>, scrub: &Scrub) -> Result<HookAnswer, RecErr> {
+    let (out, has_metrics) = decode_fields(recs, scrub)?;
+    if has_metrics {
+        for rec in recs {
+            let rec = rec?;
+            if rec.tag == gtag::METRIC {
+                busbar_plugin_abi::host_side::answer::decode_metric(rec.body)?;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn decode_fields(recs: Records<'_>, scrub: &Scrub) -> Result<(HookAnswer, bool), RecErr> {
+    let mut has_metrics = false;
     let mut recs = recs;
     let first = recs.next().ok_or(RecErr::Truncated)??;
     if first.tag != tag::VERDICT {
@@ -272,11 +284,11 @@ pub fn decode_answer(recs: Records<'_>, scrub: &Scrub) -> Result<HookAnswer, Rec
                 }
                 out.rewrite = Some(rec.body.to_vec());
             }
-            gtag::METRIC => {}
+            gtag::METRIC => has_metrics = true,
             t => return Err(RecErr::Unknown(t)),
         }
     }
-    Ok(out)
+    Ok((out, has_metrics))
 }
 
 /// A REFUSED or FAILED answer as a `PortError`. The text is scrubbed whole, then cut (I14). The facts are the
@@ -405,6 +417,7 @@ mod tests {
         r.put(gtag::METRIC, b"short").unwrap();
         let answer = Answer::parse(Status::OK, r.as_bytes()).unwrap();
         assert!(record_metrics(&answer, &metrics).is_err());
+        assert!(decode_ok(&answer, &Scrub::new(), None).is_err());
         assert!(
             recorder
                 .snapshot(Scope::Hooks)
