@@ -659,6 +659,62 @@ impl Ledger<'_> {
             },
         ))
     }
+    /// RESOLVE-EVIDENCE: each named ledger cell's address and whether it holds a row, usage cells
+    /// first, then metering cells, in order. A raw operation writes every cell it names in one CAS, and a row
+    /// is deleted only by the dated-usage horizon prune, so an absent cell that prune cannot have
+    /// reached proves the operation never applied. A present cell proves nothing either way:
+    /// cells are aggregates every writer adds to, with no per-operation mark.
+    pub(crate) async fn recovery_cells_present(
+        &self,
+        usage: &[(&str, u64)],
+        metering: &[MeteringDelta],
+    ) -> RecordStoreResult<Vec<(Address, bool)>> {
+        let addresses = || -> Result<Vec<Address>> {
+            let mut addresses = Vec::new();
+            addresses
+                .try_reserve_exact(usage.len().saturating_add(metering.len()))
+                .map_err(|_| invalid("ledger read allocation exhausted"))?;
+            for (bucket, window) in usage {
+                addresses.push(usage_address(bucket, *window)?);
+            }
+            for delta in metering {
+                let mut delta = delta.clone();
+                delta.normalize_scale6()?;
+                addresses.push(meter_address(delta.bucket, &empty_meter(&delta))?);
+            }
+            Ok(addresses)
+        };
+        let addresses = addresses().map_err(RecordStoreError::from)?;
+        if addresses.is_empty() {
+            return Ok(Vec::new());
+        }
+        let count = addresses.len();
+        let result = self
+            .store
+            .backend()
+            .read(Arc::new(Read {
+                dataset: self.store.info().dataset,
+                addresses: addresses.clone(),
+                time: None,
+            }))
+            .await
+            .map_err(Error::from)
+            .map_err(RecordStoreError::from)?;
+        let ReadResult::Values {
+            observed_at,
+            values,
+        } = result
+        else {
+            return Err(RecordStoreError("unexpected ledger cell read".into()));
+        };
+        if observed_at.authority != self.store.info().clock_authority || values.len() != count {
+            return Err(RecordStoreError("invalid ledger cell observation".into()));
+        }
+        Ok(addresses
+            .into_iter()
+            .zip(values.iter().map(Option::is_some))
+            .collect())
+    }
     async fn change(
         &self,
         change: Change<'_>,
