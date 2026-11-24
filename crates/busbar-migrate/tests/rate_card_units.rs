@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use busbar_contract::yaml::{self, Value, ValueExt as _};
 use busbar_kernel::config::RateEntryCfg;
 use busbar_kernel_ledger::cost::UnitRate;
-use busbar_migrate::{plan, Facts, Inputs, LegacyPlane, Moves};
+use busbar_migrate::{plan, Facts, Inputs, LegacyPlane, LegacyReach, Moves};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -142,6 +142,13 @@ fn facts_with(rows: &[(&str, &str)]) -> Facts {
                 .chain(rows.iter())
                 .map(|(from, class)| ((*from).to_owned(), (*class).to_owned()))
                 .collect(),
+        }),
+        // Where the plane declares its 1.5.5 routed entries sit (`D_ADOPTS_ROOT`), as a real plane
+        // states them: the lane's provider, and so its 1.5.5 protocol, is read from `models`.
+        reach: Some(LegacyReach {
+            term: TERM.to_owned(),
+            kind: "widget".to_owned(),
+            routed: vec![vec!["models".to_owned()]],
         }),
         ..Moves::default()
     };
