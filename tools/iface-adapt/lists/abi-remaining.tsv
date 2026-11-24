@@ -50,7 +50,6 @@ crates/busbar-contract/src/abi/sdk/wipe.rs	92	abi::sdk::wipe	1
 crates/busbar-contract/src/abi/secret/mod.rs	174	abi::secret	21
 crates/busbar-contract/src/abi/store/mod.rs	22	abi::store	15
 crates/busbar-contract/src/abi/store/v4.rs	716	abi::store::v4	2
-crates/busbar-contract/src/abi/transport/adopted_session.rs	99	abi::transport::adopted_session	2
 crates/busbar-contract/src/abi/transport/check.rs	991	abi::transport::check	2
 crates/busbar-contract/src/abi/transport/datagram.rs	180	abi::transport::datagram	0
 crates/busbar-contract/src/abi/transport/fields.rs	45	abi::transport::fields	2

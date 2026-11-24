@@ -19,7 +19,6 @@ const HOST_SIDE: &[&str] = &[
     "auth",
     "auth_calls",
     "conn",
-    "framing_scope",
     "host_records",
     "observation",
     "services",
