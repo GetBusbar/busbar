@@ -2648,7 +2648,7 @@ A plugin failed a call or wrote a log line with an error number that is not in i
 **What to do:** Report the plugin to its author with the logged `number`: the plugin's docs/diagnostics.json and its declared numbers disagree (its C-ERRORS conformance case catches this in its own CI).
 
 <a id="plugin-settled-host-refused"></a>
-### BUSBAR-6020 — A plugin's settled configuration names a host the operator did not write
+### BUSBAR-6020 — A plugin's settled configuration names a host or port the operator did not write
 
 - **Severity:** fatal
 - **Since:** 1.6.0

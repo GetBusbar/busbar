@@ -1,5 +1,5 @@
 ---
-title: "BUSBAR-6020: A plugin's settled configuration names a host the operator did not write"
+title: "BUSBAR-6020: A plugin's settled configuration names a host or port the operator did not write"
 description: "What Busbar error BUSBAR-6020 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-6020
 ---
