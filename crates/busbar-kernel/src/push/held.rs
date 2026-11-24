@@ -1080,7 +1080,7 @@ impl StorePushQueue {
         };
         let records = self.targets_scope(who)?;
         let label = label(who);
-        let _write = table.write.lock().await;
+        let write = table.write.lock().await;
         let now = (self.clock)();
         let held = table.by_ref.load_full();
         let mut next = HashMap::new();
@@ -1132,7 +1132,23 @@ impl StorePushQueue {
                 tracing::warn!(instance = %who.name, ?denied, "expired push targets were not removed");
             }
         }
-        Ok(count)
+        drop(write);
+        // DATA-PUSH-HELD-TARGET point 5: a subject that no longer stands (revoked, disabled, erased) loses its
+        // targets here, within one refresh interval, whether or not a callback ever arrives.
+        let mut lapsed: Vec<Box<str>> = Vec::new();
+        for target in table.by_ref.load().values() {
+            if !lapsed.contains(&target.subject) && !self.stands(&target.key_id) {
+                lapsed.push(target.subject.clone());
+            }
+        }
+        for subject in &lapsed {
+            self.remove_subject(who, &table, subject).await;
+        }
+        Ok(if lapsed.is_empty() {
+            count
+        } else {
+            table.by_ref.load().len()
+        })
     }
 
     /// The worker's half: every target's waiting bodies into the durable queue, one store request per [`BATCH`]
