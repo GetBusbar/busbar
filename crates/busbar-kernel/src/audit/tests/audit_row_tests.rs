@@ -917,14 +917,6 @@ const VERB_TABLE_ACTIONS: &[&str] = &[
     "trust_revoke",
 ];
 
-/// Published ahead of their emitters (section 17's engine events): listed, not yet written.
-const PUBLISHED_AHEAD: &[&str] = &[
-    "plugin.health",
-    "plugin.reloaded",
-    "store.connected",
-    "store.disconnected",
-];
-
 /// One production source file: `text` with its comments blanked, and `shape`, the same bytes with
 /// the inside of every string and char literal also blanked, so structure is read from `shape` and a
 /// literal's value from `text` at the same offsets.
@@ -1413,7 +1405,7 @@ fn audit_action_catalogue_closed() {
         }
     }
     for action in AUDIT_ACTIONS {
-        if !written.contains(*action) && !PUBLISHED_AHEAD.contains(action) {
+        if !written.contains(*action) {
             problems.push(format!("`{action}` is catalogued but nothing writes it"));
         }
     }
@@ -1422,6 +1414,26 @@ fn audit_action_catalogue_closed() {
         "the audit action catalogue is not the set the engine writes:\n  {}",
         problems.join("\n  ")
     );
+}
+
+/// The catalogue scan sees an engine event's constructor in events.rs; the row is written only where
+/// the constructor is called. Each section 17 event the closed catalogue relies on has a production
+/// caller outside events.rs (the audit flusher's stall and recovery, the plugin health sink).
+#[test]
+fn engine_event_constructors_have_production_callers() {
+    let sources = production_sources();
+    for call in [
+        "events::store_disconnected()",
+        "events::store_connected()",
+        "events::plugin_health(",
+    ] {
+        let callers = sources
+            .iter()
+            .filter(|src| src.path != "busbar-kernel/src/audit/events.rs")
+            .filter(|src| src.text.windows(call.len()).any(|w| w == call.as_bytes()))
+            .count();
+        assert!(callers > 0, "no production code calls `{call}`");
+    }
 }
 
 fn egress_literals(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) {

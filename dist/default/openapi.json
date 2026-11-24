@@ -11778,13 +11778,6 @@
         },
         "noun": "plugin"
       },
-      "plugin.reloaded": {
-        "data_schema": {
-          "additionalProperties": true,
-          "type": "object"
-        },
-        "noun": "plugin"
-      },
       "plugin.remove": {
         "data_schema": {
           "additionalProperties": true,
