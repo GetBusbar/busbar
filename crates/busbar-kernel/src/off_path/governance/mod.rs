@@ -8,6 +8,9 @@
 // ratchet (tests/arch/escapes.json) admits no new `expect(dead_code)`.
 #[cfg(test)]
 pub(crate) mod correction_candidate;
+// M10 cold path (step C2): corrections as their own signed row kind; test-only until SW.
+#[cfg(test)]
+pub(crate) mod correction_rows;
 pub(crate) mod drain;
 pub(crate) mod ledger;
 pub(crate) mod ledger_correction;

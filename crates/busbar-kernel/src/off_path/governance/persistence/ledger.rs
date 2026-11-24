@@ -165,6 +165,49 @@ fn receipt_address(op: OpId) -> Result<Address> {
         &[&LOGICAL_RECEIPTS.0, &op.0],
     )
 }
+// M10 step C2 (`off_path::governance::correction_rows`): the shared rows' formats, for the one
+// three-source reader and the correction rows' candidate. Additive; test-only until the SWITCH.
+
+/// The shared usage row's address (the frozen base after the switch).
+#[cfg(test)]
+pub(crate) fn usage_row_address(bucket: &str, window: u64) -> RecordStoreResult<Address> {
+    usage_address(bucket, window).map_err(Into::into)
+}
+/// A shared usage row decoded as `Ledger::get_usage` reads it (scale 6).
+#[cfg(test)]
+pub(crate) fn decode_usage_row(bytes: &Secret<Vec<u8>>) -> RecordStoreResult<UsageLedger> {
+    let read = || -> Result<UsageLedger> {
+        let mut row: UsageLedger = decode(bytes)?;
+        UsageLedger::normalize_scale6(&mut row)?;
+        Ok(row)
+    };
+    read().map_err(Into::into)
+}
+/// The shared metering rows' partition of one UTC day.
+#[cfg(test)]
+pub(crate) fn metering_partition(day: u64) -> NamespaceId {
+    time_namespace(METERING, day)
+}
+/// The logical receipt's address of `op` (`busbar.logical1`).
+#[cfg(test)]
+pub(crate) fn receipt_row_address(op: OpId) -> RecordStoreResult<Address> {
+    receipt_address(op).map_err(Into::into)
+}
+/// A logical receipt's stored bytes.
+#[cfg(test)]
+pub(crate) fn receipt_row(digest: [u8; 32], result: u8) -> RecordStoreResult<Secret<Vec<u8>>> {
+    Ok(Secret::new(encode(&Receipt { digest, result })?))
+}
+/// The intent digest a stored logical receipt holds.
+#[cfg(test)]
+pub(crate) fn receipt_digest(bytes: &Secret<Vec<u8>>) -> RecordStoreResult<[u8; 32]> {
+    let found: Receipt = decode(bytes)?;
+    if found.result > 1 {
+        return Err(corrupt().into());
+    }
+    Ok(found.digest)
+}
+
 fn index_address(family: NamespaceId, time: u64) -> Result<Address> {
     address(family, b'P', &[&time.to_be_bytes()])
 }

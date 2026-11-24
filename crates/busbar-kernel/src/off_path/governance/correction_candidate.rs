@@ -61,7 +61,8 @@ pub(crate) const REDRIVES: usize = 3;
 
 const INTENT_DOMAIN: &[u8] = b"busbar.correction-intent/1";
 const OP_DOMAIN: &[u8] = b"busbar.correction-op/1";
-const OTHER_INTENT: &str =
+/// The refusal of an operation id that already names another correction (its receipt's digest differs).
+pub(crate) const OTHER_INTENT: &str =
     "usage correction refused: its operation id already names another correction";
 const UNKNOWN: &str = "usage correction unresolved: an earlier send's outcome is unknown; \
      retry with the same operation id";
@@ -251,6 +252,19 @@ pub(crate) async fn apply_correction_candidate<C: CorrectionCells>(
         }
     }
     Err(RecordStoreError::fixed(EXHAUSTED))
+}
+
+/// The one candidate `apply_correction_candidate` would send first (or its refusal), unsent: for
+/// a caller that drives the store crossing itself (the retry-safety tests at store level).
+pub(crate) async fn plan_correction<C: CorrectionCells>(
+    cells: &C,
+    op: OpId,
+    adj: &Adjustment<'_, Count>,
+    targets: &[(String, u64)],
+    history: Option<&History>,
+) -> RecordStoreResult<Result<CorrectionCandidate<C::Guard>, AdjustRefused>> {
+    let day = metering_bucket(adj.rate_card_epoch_ms / 1_000);
+    plan(cells, op, intent_digest(adj), adj, targets, history, day).await
 }
 
 /// Send `candidate`; on an uncertain outcome send the IDENTICAL candidate again. Returns the

@@ -1,0 +1,830 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! M10 C2: corrections as their own signed row kind, on the real in-memory Store. The batch's own
+//! rows are written here exactly as a tick writes them (`node_cell_puts`: blind Puts of absolute
+//! totals); corrections go through C1's candidate over [`NodeCorrectionCells`]. Fixtures count
+//! made-up units (widgets, gadgets).
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use busbar_contract::count::Count;
+use busbar_contract::persistence::{
+    BackendInfo, Call, ClockObservation, CommitKey, DatasetId, Page, PersistenceBackend, Scan,
+};
+use busbar_contract::records::correction::canonical_ledger;
+use busbar_contract::records::{LaneTokensDelta, MeteringDelta, UsageDelta, VirtualKey};
+use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
+
+use super::*;
+use crate::cost::CostBasis;
+use crate::governance::batch::compact::Compactor;
+use crate::governance::state::ledger_adjust::{
+    AdjustRefused, Adjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
+};
+use crate::governance::{cohort_lane, metering_bucket, BudgetEra, GovState};
+use crate::off_path::governance::correction_candidate::{
+    apply_correction_candidate, correction_targets, CorrectionOutcome, OTHER_INTENT,
+};
+use crate::off_path::governance::persistence::node_cells::node_cell_puts;
+use crate::persistence::boot_identity::BootIdentity;
+
+const KEY: &str = "vk_c2_widgets";
+const BUCKET: &str = "acme-widgets";
+const WINDOW: u64 = 1_764_000_000;
+const LANE: &str = "widget-lane";
+const WIDGETS: &str = "widgets";
+const GADGETS: &str = "gadgets";
+/// The corrected epoch: fixed, so a retried correction names the same intent.
+const EPOCH_MS: u64 = 1_764_000_000_000;
+
+const fn units(n: i128) -> i128 {
+    n * 1_000_000
+}
+
+fn day() -> u64 {
+    metering_bucket(EPOCH_MS / 1_000)
+}
+
+fn widget_cell() -> UsageCell {
+    UsageCell {
+        bucket: BUCKET.into(),
+        window: WINDOW,
+        lane: LANE.into(),
+        counter: Counter::Unit(WIDGETS.into()),
+        era: String::new(),
+    }
+}
+
+fn delta(changes: &[(&str, i128)]) -> BTreeMap<String, Count> {
+    changes
+        .iter()
+        .map(|(unit, micros)| ((*unit).to_owned(), Count::from_micros(*micros)))
+        .collect()
+}
+
+fn adjustment(changes: &BTreeMap<String, Count>) -> Adjustment<'_, Count> {
+    Adjustment {
+        key_id: KEY,
+        set: "",
+        lane: LANE,
+        entry_era: 0,
+        entry_id: None,
+        rate_card_epoch_ms: EPOCH_MS,
+        delta: changes,
+        now: crate::store::now(),
+    }
+}
+
+fn unit_delta(lane: &str, unit: &str, micros: i128) -> UsageDelta {
+    UsageDelta {
+        lanes: vec![LaneTokensDelta {
+            scale: COUNT_SCALE,
+            lane: lane.to_owned(),
+            usage_units: BTreeMap::from([(unit.to_owned(), micros)]),
+        }],
+        ..Default::default()
+    }
+}
+
+/// The key and the day's metering a correction needs (frozen shared rows).
+async fn admin(store: &CoreStore) {
+    let key = VirtualKey {
+        id: KEY.into(),
+        generation_hash: format!("h:{KEY}"),
+        name: KEY.into(),
+        enabled: true,
+        revision: 1,
+        ..Default::default()
+    };
+    store
+        .identity()
+        .put_key(&key)
+        .await
+        .expect("the key persists");
+    store
+        .ledger()
+        .add_metering(&MeteringDelta {
+            pricing: None,
+            scale: COUNT_SCALE,
+            key_id: KEY.into(),
+            bucket: day(),
+            lane: LANE.into(),
+            provider: String::new(),
+            requests: 1,
+            billable_requests: 1,
+            key_group_at_use: String::new(),
+            pricing_version: String::new(),
+            priced_from_ms: 0,
+            usage_units: BTreeMap::from([
+                (WIDGETS.to_owned(), units(100)),
+                (GADGETS.to_owned(), units(100)),
+            ]),
+        })
+        .await
+        .expect("the day's metering");
+}
+
+async fn seeded() -> Arc<CoreStore> {
+    let store = crate::real_store::core().await;
+    admin(&store).await;
+    store
+}
+
+async fn correct(
+    store: &Arc<CoreStore>,
+    node: u64,
+    op: OpId,
+    changes: &[(&str, i128)],
+) -> RecordStoreResult<Result<CorrectionOutcome, AdjustRefused>> {
+    let changes = delta(changes);
+    let cells = NodeCorrectionCells::new(store.clone(), node);
+    apply_correction_candidate(
+        &cells,
+        op,
+        &adjustment(&changes),
+        &[(BUCKET.to_owned(), WINDOW)],
+        None,
+        crate::store::now_ms(),
+    )
+    .await
+}
+
+fn applied(outcome: &RecordStoreResult<Result<CorrectionOutcome, AdjustRefused>>) -> bool {
+    matches!(outcome, Ok(Ok(CorrectionOutcome::Applied(_))))
+}
+
+/// One tick of `node` as the batch writes it: the blind absolute Put of its own widget row,
+/// computed from its own committed totals `own` (no predicate on the row).
+async fn batch(store: &CoreStore, node: u64, own: &mut BTreeMap<UsageCell, i128>, micros: i128) {
+    let cell = widget_cell();
+    let write = node_cell_puts(node, [(&cell, micros)], own).expect("the batch's rows");
+    let candidate = prepare(store, Vec::new(), write.mutations).expect("a candidate");
+    let result = store.submit(candidate).await.expect("admitted").result;
+    assert!(
+        matches!(decided(&result), Ok(Some(Commit::Applied))),
+        "the batch lands: {result:?}"
+    );
+    own.extend(write.totals);
+}
+
+async fn reading(store: &CoreStore) -> Reading {
+    read_ledger_cell(store, BUCKET, WINDOW)
+        .await
+        .expect("the bucket-window reads")
+        .reading()
+        .expect("the bucket-window sums")
+}
+
+fn units_of(row: &UsageLedger, unit: &str) -> i128 {
+    row.lanes
+        .iter()
+        .filter(|lane| lane.lane == LANE)
+        .filter_map(|lane| lane.usage_units.get(unit))
+        .sum()
+}
+
+fn correction_totals(cell: &LedgerCell) -> BTreeMap<(UsageCell, u64), i128> {
+    cell.corrections
+        .iter()
+        .map(|row| ((row.cell.clone(), row.node), row.total))
+        .collect()
+}
+
+// ---- the row kind ----
+
+/// CN4 hole 1: a correction served by node 1 is never erased by node 1's next batch, which writes
+/// its own usage row as a blind absolute total built from its committed totals.
+#[tokio::test]
+async fn a_correction_lands_in_its_own_row_kind_and_the_same_nodes_batch_never_erases_it() {
+    let store = seeded().await;
+    let mut own = BTreeMap::new();
+    batch(&store, 1, &mut own, units(5)).await;
+    let debit = correct(&store, 1, OpId::from_parts(21, 1), &[(WIDGETS, units(-2))]).await;
+    assert!(applied(&debit), "{debit:?}");
+    let credit = correct(&store, 1, OpId::from_parts(21, 2), &[(WIDGETS, units(4))]).await;
+    assert!(applied(&credit), "{credit:?}");
+    batch(&store, 1, &mut own, units(3)).await;
+
+    let cell = read_ledger_cell(&store, BUCKET, WINDOW)
+        .await
+        .expect("reads");
+    assert_eq!(
+        units_of(&cell.reading().expect("sums").plain, WIDGETS),
+        units(5 - 2 + 4 + 3),
+        "every correction survives the batch"
+    );
+    assert_eq!(
+        cell.usage
+            .iter()
+            .map(|row| (row.node, row.total))
+            .collect::<Vec<_>>(),
+        vec![(1, units(8))],
+        "the usage row is the batch's alone"
+    );
+    assert!(
+        cell.corrections.iter().all(|row| row.node == 1),
+        "the corrections are node 1's own correction rows"
+    );
+    assert_eq!(
+        cell.corrections.iter().map(|row| row.total).sum::<i128>(),
+        units(2),
+        "-2 undated, +4 dated"
+    );
+}
+
+/// A frozen base of 10 corrected by -3 reads 7 (base + node rows + correction rows); -11 is
+/// refused with the bucket's Exceeds at the total it read, and writes nothing.
+#[tokio::test]
+async fn a_frozen_base_of_10_corrected_by_minus_3_reads_7_and_minus_11_is_refused_whole() {
+    let store = seeded().await;
+    store
+        .ledger()
+        .add_usage(BUCKET, WINDOW, &unit_delta(LANE, WIDGETS, units(10)))
+        .await
+        .expect("the frozen base");
+    let first = correct(&store, 2, OpId::from_parts(22, 1), &[(WIDGETS, units(-3))]).await;
+    assert!(applied(&first), "{first:?}");
+    assert_eq!(units_of(&reading(&store).await.plain, WIDGETS), units(7));
+    assert_eq!(
+        store
+            .ledger()
+            .get_usage(BUCKET, WINDOW)
+            .await
+            .map(|row| units_of(&row, WIDGETS))
+            .expect("the base reads"),
+        units(10),
+        "the frozen base is never written"
+    );
+
+    let before = correction_totals(
+        &read_ledger_cell(&store, BUCKET, WINDOW)
+            .await
+            .expect("reads"),
+    );
+    let op = OpId::from_parts(22, 2);
+    let refused = correct(&store, 2, op, &[(WIDGETS, units(-11))]).await;
+    assert!(
+        matches!(&refused, Ok(Err(AdjustRefused::Exceeds { bucket, count, .. }))
+            if bucket == BUCKET && *count == Count::from_micros(units(7))),
+        "{refused:?}"
+    );
+    let after = correction_totals(
+        &read_ledger_cell(&store, BUCKET, WINDOW)
+            .await
+            .expect("reads"),
+    );
+    assert_eq!(before, after, "nothing written");
+    assert_eq!(
+        NodeCorrectionCells::new(store.clone(), 2)
+            .receipt(op)
+            .await
+            .expect("the receipt reads"),
+        None,
+        "no receipt for a refusal"
+    );
+    assert_eq!(units_of(&reading(&store).await.plain, WIDGETS), units(7));
+}
+
+/// RACE: two nodes debit 6 each from a total of 10 at once. Each candidate guards the correction
+/// partition it read: one lands, the other rebuilds from a fresh read and is refused at 4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_nodes_debiting_at_once_never_drive_the_sum_below_zero() {
+    let store = seeded().await;
+    store
+        .ledger()
+        .add_usage(BUCKET, WINDOW, &unit_delta(LANE, WIDGETS, units(10)))
+        .await
+        .expect("the frozen base");
+    let tasks: Vec<_> = [(3u64, 1u64), (4, 2)]
+        .into_iter()
+        .map(|(node, op)| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                correct(
+                    &store,
+                    node,
+                    OpId::from_parts(23, op),
+                    &[(WIDGETS, units(-6))],
+                )
+                .await
+            })
+        })
+        .collect();
+    let mut outcomes = Vec::new();
+    for task in tasks {
+        outcomes.push(task.await.expect("the task ends"));
+    }
+    assert_eq!(
+        outcomes.iter().filter(|outcome| applied(outcome)).count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert!(
+        outcomes.iter().any(|outcome| matches!(outcome,
+            Ok(Err(AdjustRefused::Exceeds { count, .. })) if *count == Count::from_micros(units(4)))),
+        "{outcomes:?}"
+    );
+    assert_eq!(units_of(&reading(&store).await.plain, WIDGETS), units(4));
+}
+
+/// An operation id names one intent: reused with another delta it is refused and writes nothing;
+/// reused with the same delta it applies nothing more.
+#[tokio::test]
+async fn a_reused_operation_id_is_refused_with_another_intent_and_applies_once_with_its_own() {
+    let store = seeded().await;
+    let op = OpId::from_parts(24, 1);
+    assert!(applied(
+        &correct(&store, 5, op, &[(WIDGETS, units(1))]).await
+    ));
+    let before = correction_totals(
+        &read_ledger_cell(&store, BUCKET, WINDOW)
+            .await
+            .expect("reads"),
+    );
+    let other = correct(&store, 5, op, &[(WIDGETS, units(2))]).await;
+    assert!(
+        matches!(&other, Err(error) if error.0 == OTHER_INTENT),
+        "{other:?}"
+    );
+    let same = correct(&store, 6, op, &[(WIDGETS, units(1))]).await;
+    assert!(
+        matches!(same, Ok(Ok(CorrectionOutcome::AlreadyApplied))),
+        "{same:?}"
+    );
+    let after = correction_totals(
+        &read_ledger_cell(&store, BUCKET, WINDOW)
+            .await
+            .expect("reads"),
+    );
+    assert_eq!(before, after, "nothing more written");
+    assert_eq!(units_of(&reading(&store).await.plain, WIDGETS), units(1));
+}
+
+// ---- frozen equivalence with today's path (designer point 3) ----
+
+struct Case {
+    historical: i128,
+    dated: i128,
+    metered: i128,
+    changes: &'static [(&'static str, i128)],
+}
+
+const CASES: &[Case] = &[
+    // A debit drains the dated day first.
+    Case {
+        historical: units(7),
+        dated: units(3),
+        metered: units(10),
+        changes: &[(WIDGETS, units(-2))],
+    },
+    // The dated day to zero, the remainder from the historical segment.
+    Case {
+        historical: units(7),
+        dated: units(3),
+        metered: units(10),
+        changes: &[(WIDGETS, units(-5))],
+    },
+    // A credit lands on the dated day.
+    Case {
+        historical: units(7),
+        dated: units(3),
+        metered: units(10),
+        changes: &[(WIDGETS, units(4))],
+    },
+    // Exceeds on the bucket: a debit is never taken past the total it reads.
+    Case {
+        historical: units(7),
+        dated: units(3),
+        metered: units(20),
+        changes: &[(WIDGETS, units(-11))],
+    },
+    // Exceeds on the day's metering.
+    Case {
+        historical: units(7),
+        dated: units(3),
+        metered: units(5),
+        changes: &[(WIDGETS, units(-6))],
+    },
+    // Fractional, two classes, one never seen before.
+    Case {
+        historical: units(7),
+        dated: units(3),
+        metered: units(10),
+        changes: &[(WIDGETS, -2_500_000), (GADGETS, 1_500_000)],
+    },
+    // Unplaced: the window holds no segment of the lane.
+    Case {
+        historical: 0,
+        dated: 0,
+        metered: units(5),
+        changes: &[(WIDGETS, units(-1))],
+    },
+];
+
+fn canonical(mut row: UsageLedger) -> UsageLedger {
+    canonical_ledger(&mut row).expect("a canonical row");
+    row
+}
+
+/// Seed one store with the case's frozen rows, as C1's equivalence test does.
+async fn seed_case(store: &CoreStore, id: &str, case: &Case, raw: RawRateEra, now: u64) {
+    let key = VirtualKey {
+        id: id.to_owned(),
+        generation_hash: format!("h:{id}"),
+        name: id.to_owned(),
+        enabled: true,
+        revision: 1,
+        ..Default::default()
+    };
+    store.identity().put_key(&key).await.expect("key persists");
+    let plain = case.historical + case.dated;
+    if plain != 0 {
+        store
+            .ledger()
+            .add_usage(id, 0, &unit_delta(LANE, WIDGETS, plain))
+            .await
+            .expect("plain row");
+        let mut dated = unit_delta(
+            &cohort_lane(BudgetEra::from(raw), LANE),
+            WIDGETS,
+            case.historical,
+        );
+        dated.lanes.extend(
+            unit_delta(
+                &cohort_lane(BudgetEra::at(raw, now), LANE),
+                WIDGETS,
+                case.dated,
+            )
+            .lanes,
+        );
+        dated
+            .lanes
+            .retain(|lane| lane.usage_units.values().all(|n| *n != 0));
+        store
+            .ledger()
+            .add_usage(&era_bucket(id), 0, &dated)
+            .await
+            .expect("dated row");
+    }
+    store
+        .ledger()
+        .add_metering(&MeteringDelta {
+            pricing: None,
+            scale: COUNT_SCALE,
+            key_id: id.to_owned(),
+            bucket: metering_bucket(now),
+            lane: LANE.into(),
+            provider: String::new(),
+            requests: 1,
+            billable_requests: 1,
+            key_group_at_use: String::new(),
+            pricing_version: EntryId([91; 12]).metering_version(),
+            priced_from_ms: 0,
+            usage_units: BTreeMap::from([(WIDGETS.to_owned(), case.metered)]),
+        })
+        .await
+        .expect("metering row");
+}
+
+/// The candidate over per-node correction rows decides and reads exactly as today's path over
+/// the shared rows: same outcome, same plain and dated rows, same audit rows, for every case
+/// (dated eras and fractions included).
+#[tokio::test]
+async fn the_correction_rows_match_todays_path_for_a_table_of_cases() {
+    let raw = RawRateEra::entry(0, EntryId([91; 12]));
+    for (index, case) in CASES.iter().enumerate() {
+        let today_store = crate::real_store::core().await;
+        let rows_store = crate::real_store::core().await;
+        let gov = GovState::new_with_core(today_store.clone(), None, None)
+            .await
+            .expect("a native store");
+        let id = format!("vk_c2_eq_{index}");
+        let now = crate::store::now();
+        seed_case(&today_store, &id, case, raw, now).await;
+        seed_case(&rows_store, &id, case, raw, now).await;
+        let key = VirtualKey {
+            id: id.clone(),
+            ..Default::default()
+        };
+        let cost = CostBasis::resolve_parts(None, 0, &BTreeMap::new());
+        let changes = delta(case.changes);
+        let adjustment = Adjustment {
+            key_id: &id,
+            set: "",
+            lane: LANE,
+            entry_era: raw.effective_from,
+            entry_id: raw.entry_id,
+            rate_card_epoch_ms: now * 1_000,
+            delta: &changes,
+            now,
+        };
+        let today = gov
+            .adjust_usage_exact_async(&cost, &adjustment)
+            .await
+            .expect("today's path reads");
+        let targets = correction_targets(&cost, &key, "", now);
+        let history = crate::rate_apply::dated_history();
+        let on_rows = apply_correction_candidate(
+            &NodeCorrectionCells::new(rows_store.clone(), 2),
+            OpId::from_parts(25, u64::try_from(index).expect("a small index")),
+            &adjustment,
+            &targets,
+            history.as_deref(),
+            crate::store::now_ms(),
+        )
+        .await
+        .expect("the correction rows read");
+        match (&today, &on_rows) {
+            (Ok(()), Ok(CorrectionOutcome::Applied(_))) => {}
+            (Err(was), Err(got)) => assert_eq!(was, got, "case {index}: the same refusal"),
+            (was, got) => panic!("case {index}: today {was:?}, candidate {got:?}"),
+        }
+        let (plain, dated) = today_store
+            .ledger()
+            .get_usage_pair(&id, &era_bucket(&id), 0)
+            .await
+            .expect("today's rows");
+        let read = read_ledger_cell(&rows_store, &id, 0)
+            .await
+            .expect("reads")
+            .reading()
+            .expect("sums");
+        assert!(read.deficits.is_empty(), "case {index}: no deficit");
+        assert_eq!(
+            canonical(read.plain),
+            canonical(plain),
+            "case {index}: plain"
+        );
+        assert_eq!(
+            canonical(read.dated),
+            canonical(dated),
+            "case {index}: dated"
+        );
+        let day = metering_bucket(now);
+        for bucket in [ADJUST_UP_BUCKET, ADJUST_DOWN_BUCKET] {
+            let was = today_store
+                .ledger()
+                .get_usage(bucket, day)
+                .await
+                .expect("today's audit row");
+            let got = read_adjustment(&rows_store, 2, bucket, day)
+                .await
+                .expect("the audit rows read")
+                .ledger;
+            assert_eq!(canonical(got), canonical(was), "case {index}: {bucket}");
+        }
+    }
+}
+
+// ---- one observation (designer point 1) ----
+
+/// The real Store, a scan of one armed namespace paused before its second page until released.
+struct Pausing {
+    inner: Arc<dyn PersistenceBackend>,
+    armed: Mutex<Option<[u8; 16]>>,
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl PersistenceBackend for Pausing {
+    fn info(&self) -> BackendInfo {
+        self.inner.info()
+    }
+    fn read(&self, request: Arc<Read>) -> Call<'_, ReadResult> {
+        self.inner.read(request)
+    }
+    fn scan(&self, request: Arc<Scan>) -> Call<'_, Page> {
+        Box::pin(async move {
+            let pause = request.after.is_some() && {
+                let mut armed = lock(&self.armed);
+                let hit = *armed == Some(request.namespace.0);
+                if hit {
+                    *armed = None;
+                }
+                hit
+            };
+            if pause {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            self.inner.scan(request).await
+        })
+    }
+    fn commit(&self, candidate: PreparedCandidate, key: CommitKey) -> Call<'_, Decision> {
+        self.inner.commit(candidate, key)
+    }
+    fn clock(&self, dataset: DatasetId) -> Call<'_, ClockObservation> {
+        self.inner.clock(dataset)
+    }
+}
+
+/// A writer over `backend` whose scans page one row at a time.
+async fn paged_over(backend: Arc<dyn PersistenceBackend>) -> Arc<CoreStore> {
+    use crate::persistence::startup::{Progress, Startup};
+    let mut startup = Startup::new(
+        backend,
+        crate::persistence::facade::Limits {
+            pending_operations: 1024,
+            conflict_retries: 8,
+            scan_items: 1,
+            scan_bytes: 1024 * 1024,
+        },
+        true,
+    )
+    .expect("valid native test storage authority");
+    loop {
+        match startup.advance().await.expect("native storage startup") {
+            Progress::Advanced => {}
+            Progress::Admitted => break,
+            other => panic!("test startup did not admit: {other:?}"),
+        }
+    }
+    startup.store().expect("admitted core store")
+}
+
+/// A correction committed while a reader pages through the correction rows is seen whole or not
+/// at all: never one of its two cells without the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_correction_committed_during_a_paged_read_is_seen_whole_or_not_at_all() {
+    let backend = Arc::new(Pausing {
+        inner: crate::real_store::native_backend().await,
+        armed: Mutex::new(None),
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    let shared: Arc<dyn PersistenceBackend> = backend.clone();
+    let writer = crate::real_store::started_over(shared.clone()).await;
+    admin(&writer).await;
+    let both = [(WIDGETS, units(1)), (GADGETS, units(1))];
+    assert!(applied(
+        &correct(&writer, 7, OpId::from_parts(26, 1), &both).await
+    ));
+    let paged = paged_over(shared).await;
+    *lock(&backend.armed) = Some(time_partition(NODE_CORRECTION, WINDOW).0);
+    let reader = tokio::spawn({
+        let paged = paged.clone();
+        async move {
+            read_ledger_cell(&paged, BUCKET, WINDOW)
+                .await
+                .and_then(|cell| cell.reading())
+        }
+    });
+    backend.entered.notified().await;
+    assert!(applied(
+        &correct(&writer, 7, OpId::from_parts(26, 2), &both).await
+    ));
+    backend.release.notify_one();
+    let read = reader
+        .await
+        .expect("the reader ends")
+        .expect("the reader reads");
+    let (widgets, gadgets) = (
+        units_of(&read.plain, WIDGETS),
+        units_of(&read.plain, GADGETS),
+    );
+    assert_eq!(widgets, gadgets, "never half a correction");
+    assert!(
+        widgets == units(1) || widgets == units(2),
+        "{widgets} {gadgets}"
+    );
+}
+
+// ---- compaction ----
+
+/// Two dead nodes' correction rows of one cell fold into one anchor row: every sum is kept.
+#[tokio::test]
+async fn a_dead_correcting_nodes_rows_compact_and_every_sum_is_kept() {
+    let backend = crate::real_store::native_backend().await;
+    let dead = crate::real_store::started_over(backend.clone()).await;
+    admin(&dead).await;
+    let registry = Arc::new(BootIdentity::new(dead.clone()).expect("registry opens"));
+    let mut nodes = Vec::new();
+    for host in ["widget-host-1", "widget-host-2"] {
+        nodes.push(registry.take_node(host).await.expect("node taken").id);
+    }
+    for (at, node) in nodes.iter().enumerate() {
+        let op = OpId::from_parts(27, u64::try_from(at).expect("small"));
+        let outcome = correct(&dead, *node, op, &[(WIDGETS, units(2))]).await;
+        assert!(applied(&outcome), "{outcome:?}");
+    }
+    let before = reading(&dead).await;
+    let live = crate::real_store::started_over(backend).await;
+    let authority = dead.authority().expect("the writer's authority");
+    crate::real_store::take_over(&live, authority)
+        .await
+        .expect("the takeover");
+    let compacted = Compactor::new(&live, None)
+        .compact_usage(&live, &[NODE_USAGE, NODE_CORRECTION])
+        .await;
+    assert!(compacted.is_ok(), "{compacted:?}");
+    let cell = read_ledger_cell(&live, BUCKET, WINDOW)
+        .await
+        .expect("reads");
+    assert_eq!(cell.reading().expect("sums"), before, "every sum is kept");
+    assert_eq!(cell.corrections.len(), 1, "one anchor row per cell");
+    assert_eq!(units_of(&before.plain, WIDGETS), units(4));
+}
+
+// ---- a refund racing a correction (designer M10-REFUND-AFTER-CORRECTION) ----
+
+/// Node 2 accrues 5; node 1 corrects it away (-5); node 2, not yet having read the correction,
+/// refunds the same 5. The cell sums to -5: it reads 0 with deficit 5, never a refusal.
+async fn refund_race() -> (Arc<CoreStore>, BTreeMap<UsageCell, i128>) {
+    let store = seeded().await;
+    let mut own = BTreeMap::new();
+    batch(&store, 2, &mut own, units(5)).await;
+    let debit = correct(&store, 1, OpId::from_parts(28, 1), &[(WIDGETS, units(-5))]).await;
+    assert!(applied(&debit), "{debit:?}");
+    batch(&store, 2, &mut own, units(-5)).await;
+    (store, own)
+}
+
+#[tokio::test]
+async fn the_refund_race_reads_zero_and_one_repair_row_settles_it() {
+    let (store, mut own) = refund_race().await;
+    let read = reading(&store).await;
+    assert_eq!(
+        units_of(&read.plain, WIDGETS),
+        0,
+        "below zero reads as zero"
+    );
+    assert_eq!(
+        read.deficits,
+        BTreeMap::from([(widget_cell(), units(5))]),
+        "the deficit beside it"
+    );
+    let repairs = repair_below_zero(&store, 3, BUCKET, WINDOW)
+        .await
+        .expect("the repair lands");
+    assert_eq!(
+        repairs,
+        vec![Repair {
+            cell: widget_cell(),
+            deficit: units(5)
+        }]
+    );
+    let cell = read_ledger_cell(&store, BUCKET, WINDOW)
+        .await
+        .expect("reads");
+    assert!(cell.reading().expect("sums").deficits.is_empty());
+    assert!(
+        cell.corrections
+            .iter()
+            .any(|row| row.node == 3 && row.cell == widget_cell() && row.total == units(5)),
+        "one signed +5 row in the correction family"
+    );
+    assert_eq!(
+        repair_below_zero(&store, 3, BUCKET, WINDOW)
+            .await
+            .expect("reads"),
+        Vec::new(),
+        "repaired once"
+    );
+    batch(&store, 2, &mut own, units(4)).await;
+    assert_eq!(
+        units_of(&reading(&store).await.plain, WIDGETS),
+        units(4),
+        "later usage counts in full, not 4 - 5"
+    );
+}
+
+#[tokio::test]
+async fn two_nodes_detecting_one_deficit_at_once_land_one_repair() {
+    let (store, _) = refund_race().await;
+    let (three, four) = tokio::join!(
+        repair_below_zero(&store, 3, BUCKET, WINDOW),
+        repair_below_zero(&store, 4, BUCKET, WINDOW)
+    );
+    let landed = three.expect("node 3").len() + four.expect("node 4").len();
+    assert_eq!(landed, 1, "one repair");
+    let read = reading(&store).await;
+    assert!(read.deficits.is_empty());
+    assert_eq!(units_of(&read.plain, WIDGETS), 0);
+}
+
+/// RED until step J3's readers re-point at [`read_ledger_cell`] (designer points 4 and 5): hydrate's
+/// bucket reader still sums base + usage rows only, so it reads node 2's 5 while the correction
+/// rows say 0, and it must never refuse the race.
+#[tokio::test]
+async fn hydrate_reads_the_correction_rows_and_never_refuses_the_refund_race() {
+    let store = seeded().await;
+    let mut own = BTreeMap::new();
+    batch(&store, 2, &mut own, units(5)).await;
+    let debit = correct(&store, 1, OpId::from_parts(29, 1), &[(WIDGETS, units(-5))]).await;
+    assert!(applied(&debit), "{debit:?}");
+    let totals = crate::governance::batch::hydrate::bucket_totals(&store, BUCKET, WINDOW)
+        .await
+        .expect("hydrate's reader reads");
+    assert_eq!(
+        units_of(&totals.plain, WIDGETS),
+        0,
+        "a hard limit sees the correction no later than the usage"
+    );
+    batch(&store, 2, &mut own, units(-5)).await;
+    let totals = crate::governance::batch::hydrate::bucket_totals(&store, BUCKET, WINDOW)
+        .await
+        .expect("below zero is read as zero, never refused");
+    assert_eq!(units_of(&totals.plain, WIDGETS), 0);
+}
