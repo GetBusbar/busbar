@@ -2130,6 +2130,13 @@ diagnostics! {
         "The durability journal refuses to stage spend (the store's in-flight queue is exhausted, or its flush is stalled or over its budget). /readyz answers 503 and GET /info readiness names this reason with the time the refusal began (since_ms).",
         "Check the store's latency and availability; readiness returns once the journal stages again.";
 
+    /// The store refused a durability journal commit group with no effect; the journal sends it again
+    /// on every flush and does not advance until it is accepted (M16).
+    JOURNAL_GROUP_REFUSED = 1019, Durability, Actionable, "journal-group-refused", "1.6.0", false,
+        "The store refused a journal commit with no effect; the journal waits on it",
+        "The store refused a group of durability journal records with no effect: nothing was applied, no record is lost or written twice, and the journal sends the same group again on every flush. Until the store accepts it the journal does not advance, and once its flush has stalled past the stall limit money-bearing work is refused (BUSBAR-1016). The line names the node; the kind of refusal (size: the encoded commit request is larger than the request bound the store declares, so it was not sent; refused: the store refused it, for example a store instance that accepts less than the bound it declares; overloaded: the store was busy or not attached; fenced or stale: this writer's authority or its queue slot moved); the bound the store declares (declared); the encoded size of the refused request (encoded); the runs in the group; and how many groups were refused since the journal opened (refused). It is reported once per run of refusals; the next group the store applies re-arms it.",
+        "For size or refused, the store must accept every request up to the bound it declares: raise the store's request size limit, or correct the bound its plugin declares. For overloaded, check the store's health and availability. For fenced, another writer took over this dataset; see the store's writer lines. If it repeats and the stall does not clear, keep the log lines and the store as evidence.";
+
     /// Readiness reason: a configured plane's door did not open.
     READINESS_PLANE_NOT_OPEN = 7112, Plane, Actionable, "readiness-plane-not-open", "1.6.0", false,
         "Not ready: a configured plane is not open",
