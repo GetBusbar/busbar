@@ -485,6 +485,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "plugin.need",
     "plugin.op",
     "plugin.open",
+    "plugin.private_reach_refused",
     "plugin.refusals",
     "plugin.reload",
     "plugin.reloaded",

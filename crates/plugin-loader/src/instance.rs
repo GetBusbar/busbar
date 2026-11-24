@@ -1794,6 +1794,16 @@ impl Described {
         busbar_plugin_abi::records::Rec { tag: *t, body }.pod().ok()
     }
 
+    /// INTERFACE-MOVE row 17 (row 13 folded in): the image's D_ENDPOINT_PATH positions in describe order, each with
+    /// its purpose (`fetch` | `browser-redirect`). Judged at admission (`decode_described`), so this read cannot
+    /// fail for an admitted image; read at check time only. A browser login reads its `browser-redirect` ones.
+    pub fn endpoint_paths(&self) -> Box<[busbar_ports::codec::endpoint_paths::EndpointPath]> {
+        busbar_ports::codec::endpoint_paths::decode_endpoint_paths(
+            self.items.iter().map(|(t, b)| (*t, b.as_slice())),
+        )
+        .unwrap_or_default()
+    }
+
     /// Exact describe texts, in image order. Admission validates D_UPSTREAM_PATH before exposing it.
     pub fn paths(&self, wanted: u16) -> impl Iterator<Item = &str> {
         self.items.iter().filter_map(move |(tag, body)| {
@@ -3169,8 +3179,9 @@ mod legacy_class_tests;
 #[cfg(test)]
 mod route_auth_tests;
 
-/// OPERATOR-INFRASTRUCTURE R1: private-reach CHECK endpoints against the operator-written settings.
-pub(crate) mod operator_hosts;
+/// OPERATOR-INFRASTRUCTURE R1: private-reach CHECK endpoints against the values the operator wrote at the image's
+/// declared `fetch` endpoint positions (INTERFACE-MOVE row 17), its audit sink and the `--validate` notes.
+pub mod operator_hosts;
 
 #[cfg(test)]
 mod operator_hosts_tests;

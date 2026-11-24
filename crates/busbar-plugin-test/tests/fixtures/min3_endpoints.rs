@@ -87,7 +87,11 @@ fn opened(config: &ChainBytes) -> Result<(), Fail> {
 }
 
 fn describe_object(d: &mut Describe<'_>) {
-    d.schema(r#"{"type":"object"}"#);
+    // INTERFACE-MOVE row 17: the `hosts` list is where these fixtures' configs name the hosts they declare.
+    d.schema(r#"{"type":"object"}"#).endpoint_path(
+        busbar_plugin_abi::records::endpoint_purpose::FETCH,
+        "/hosts/*",
+    );
 }
 
 /// `Open` for one endpoint-declaring fixture type, with the describe items its kind needs.
@@ -325,6 +329,17 @@ pub mod raw {
                     },
                 )
                 .and_then(|()| items.put_text(tag::D_SCHEMA, r#"{"type":"object"}"#))
+                // INTERFACE-MOVE row 17: the cases' hosts are named in the config's `hosts` list.
+                .and_then(|()| {
+                    items.put_pod_tail(
+                        tag::D_ENDPOINT_PATH,
+                        &busbar_plugin_abi::records::EndpointPathRec {
+                            purpose: busbar_plugin_abi::records::endpoint_purpose::FETCH,
+                            _r: 0,
+                        },
+                        b"/hosts/*",
+                    )
+                })
                 .and_then(|()| {
                     items.put_text(
                         busbar_plugin_abi::secret::tag::D_REF_SCHEMA,

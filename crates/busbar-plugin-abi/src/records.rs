@@ -112,6 +112,18 @@ pub const D_ERRORS: u16 = 0x004C;
     /// `--list-plugins`. `FMT_CHECK_SETTLES` in `flags` lets `check` answer with CONFIG and CORE_CFG records.
     pub const D_FORMATS: u16 = 0x004E;
 
+    /// INTERFACE-MOVE row 17 (row 13 folded in): one config position whose operator-written value names a host,
+    /// and what that host is for. Body: Pod EndpointPathRec (`purpose` one of `endpoint_purpose::*`, `_r` 0) + the
+    /// RFC 6901 JSON Pointer as tail, the D_UPSTREAM_PATH token grammar (`~0`, `~1`; a `*` token = every array
+    /// element or object member; never `""`, the whole bag). At most `ENDPOINT_PATH_MAX`, each pointer once. Any
+    /// kind. Core reads them at check (validate, boot, apply), never per request: only a value the operator wrote
+    /// at a FETCH position names a host a private-reach CHECK endpoint (operator infrastructure, loopback allowed)
+    /// may dial; a value anywhere else grants nothing. A FETCH value states its port (`host:port`, or a URL, its
+    /// explicit port or its scheme's default). BROWSER_REDIRECT positions name the origins a browser login may be
+    /// sent to; they grant no reach. A bad item (unknown purpose, nonzero `_r`, not a pointer, `""`, repeated,
+    /// over the bound, or at a D_TRUST_PATH position) is DescribeInvalid.
+    pub const D_ENDPOINT_PATH: u16 = 0x004F;
+
     /// Describe: one metric this plugin may report (Pod MetricDecl; tail = nested TEXT name, TEXT help,
     /// TEXT label key*). Any kind may declare metrics; core owns the series, retention and exposition (§12.17).
     pub const D_METRIC: u16 = 0x0047;
@@ -130,6 +142,25 @@ pub const D_ERRORS: u16 = 0x004C;
     /// Pod BootLineRec + the UTF-8 line as tail. Only from an image whose D_FORMATS states FMT_NARRATES and only
     /// in that answer; core refuses it from any other image.
     pub const BOOT_LINE: u16 = 0x0076;
+}
+/// D_ENDPOINT_PATH body (INTERFACE-MOVE row 17): `purpose` is one of `endpoint_purpose::*`; `_r` must be 0. The
+/// pointer follows as tail.
+#[repr(C)]
+#[derive(Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+pub struct EndpointPathRec {
+    pub purpose: u32,
+    pub _r: u32,
+}
+/// The most D_ENDPOINT_PATH items one describe may state.
+pub const ENDPOINT_PATH_MAX: usize = 16;
+/// What the host at a D_ENDPOINT_PATH position is for.
+pub mod endpoint_purpose {
+    /// Core dials it for the instance (an OPEN or FETCH endpoint the instance declares at check): the only purpose
+    /// whose operator-written value names a host for private reach.
+    pub const FETCH: u32 = 1;
+    /// A URL the browser is sent to (an authorization endpoint): the origin a browser login may redirect to. Never
+    /// dialled by core for the instance; grants no reach.
+    pub const BROWSER_REDIRECT: u32 = 2;
 }
 /// BOOT_LINE body: `kind` is `BOOT_LINE_STDERR` or `BOOT_LINE_INFO`; `_r` must be 0.
 #[repr(C)]
@@ -341,6 +372,7 @@ pub mod commit {
 
 impl Pod for RecHead {}
 impl Pod for EndpointRec {}
+impl Pod for EndpointPathRec {}
 impl Pod for BootLineRec {}
 impl Pod for FailRec {}
 impl Pod for TokenRec {}
