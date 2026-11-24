@@ -537,3 +537,44 @@ async fn provisioning_guard_errors_carry_the_envelope() {
         assert_eq!(body["error"]["code"], code);
     }
 }
+
+/// C5: the reason table is closed over what a handler raises. `read_budget` (no admin read budget
+/// exists), `currency_change` (cost is unitless, #66; a body naming `currency` is a 400), and
+/// `instance_not_configured` and `restart_required` (no handler names either) were published in the
+/// table, the generated document and the committed `openapi.json`, yet nothing raised them.
+#[cfg(feature = "openapi-schema")]
+#[test]
+fn no_reason_is_published_that_nothing_raises() {
+    const NEVER_RAISED: [&str; 4] = [
+        "read_budget",
+        "currency_change",
+        "instance_not_configured",
+        "restart_required",
+    ];
+    let table = reasons_table();
+    let committed: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../dist/default/openapi.json"
+        ))
+        .expect("read the committed openapi.json"),
+    )
+    .expect("the committed document parses");
+    let published = committed["components"]["x-busbar-reasons"]
+        .as_object()
+        .expect("the committed document carries x-busbar-reasons");
+    for reason in NEVER_RAISED {
+        assert!(
+            busbar_kernel::admin::reasons::row(reason).is_none(),
+            "{reason}: in the kernel reason table, but no handler raises it"
+        );
+        assert!(
+            !table.contains_key(reason),
+            "{reason}: in the generated x-busbar-reasons, but no handler raises it"
+        );
+        assert!(
+            !published.contains_key(reason),
+            "{reason}: in the committed openapi.json, but no handler raises it"
+        );
+    }
+}
