@@ -331,33 +331,67 @@ async fn attempt_owned_scope_class_refuses_before_paid_observation_create_or_att
     assert_eq!(totals(&gov, &unit).await, (1, 5));
 }
 
-/// What each cell a charge reached holds: (requests, billable requests).
+/// What each cell a charge reached holds, as the tail's cell keys spell it: the requests and the
+/// fee segments (flat base by cohort) under the cell's window. Zero rows left out.
 fn charged_cells(
     gov: &GovState,
     charge: &crate::governance::FeeCharge,
-) -> BTreeMap<String, (u64, u64)> {
-    charge
-        .cells
-        .iter()
-        .map(|(bucket, _)| {
-            let cells = gov.budget.read(bucket.as_str());
-            let held = cells
-                .get(bucket.as_str())
-                .map_or((0, 0), |cell| (cell.requests, cell.billable_requests));
-            (String::from(bucket.as_str()), held)
-        })
-        .collect()
+) -> BTreeMap<crate::governance::batch::CellKey, i128> {
+    use crate::governance::batch::build::era_tag;
+    use crate::governance::batch::{CellKey, Segment};
+    let mut out = BTreeMap::new();
+    for (bucket, _) in &charge.cells {
+        let cells = gov.budget.read(bucket.as_str());
+        let Some(cell) = cells.get(bucket.as_str()) else {
+            continue;
+        };
+        let mut add = |segment: Segment, n: i128| {
+            if n != 0 {
+                *out.entry(CellKey {
+                    bucket: String::from(bucket.as_str()),
+                    window: cell.window_start,
+                    segment,
+                })
+                .or_default() += n;
+            }
+        };
+        add(Segment::Requests, i128::from(cell.requests));
+        let mut dated = 0i128;
+        for (era, n) in cell.fee_eras.dated() {
+            add(Segment::Fee { era: era_tag(*era) }, i128::from(*n));
+            dated += i128::from(*n);
+        }
+        add(
+            Segment::Fee { era: None },
+            i128::from(cell.billable_requests) - dated,
+        );
+    }
+    out
+}
+
+/// `after` less `before`, per cell key (zero left out).
+fn moved_cells(
+    before: &BTreeMap<crate::governance::batch::CellKey, i128>,
+    after: &BTreeMap<crate::governance::batch::CellKey, i128>,
+) -> BTreeMap<crate::governance::batch::CellKey, i128> {
+    let mut delta = after.clone();
+    for (key, n) in before {
+        *delta.entry(key.clone()).or_default() -= *n;
+    }
+    delta.retain(|_, n| *n != 0);
+    delta
 }
 
 /// M10 B2c, under the designer's ruling (M10-RT-FINDINGS point B: a tail is appended when its unit
 /// FINISHES and carries its NET result; an admission-time fee is in memory only): a pending
-/// admission builds no tail, and its rollback before its unit opened gives back, CELL BY CELL,
-/// exactly the request and the fee it charged, in the same step that ends the admission, so it
-/// nets to nothing and builds no tail. A crash at any point bills nothing. Dark, the counts are
-/// today's.
+/// admission builds no tail, and its rollback before its unit opened gives back, CELL KEY BY CELL
+/// KEY, exactly what the admission's own tail states it charged (`build::admitted`: the request
+/// and the fee on every cell, at the window and cohort it landed on), in the same step that ends
+/// the admission, so it nets to nothing and builds no tail. A crash at any point bills nothing.
+/// Dark, the counts are today's.
 #[tokio::test]
 async fn a_rolled_back_pending_admission_nets_to_nothing_and_builds_no_tail() {
-    use crate::governance::batch::seam;
+    use crate::governance::batch::{build, seam, MoneyTail};
     let (gov, _money, unit) = fixture().await;
     // The cells an admission reaches, and what they hold before this one.
     let probe = pending(&gov, &unit);
@@ -381,17 +415,21 @@ async fn a_rolled_back_pending_admission_nets_to_nothing_and_builds_no_tail() {
         "the rollback nets the charge to nothing: no tail"
     );
     let after_rollback = charged_cells(&gov, &charge);
-    for (bucket, (requests, billable)) in &after_admission {
-        let (was_requests, was_billable) = before[bucket];
-        let (now_requests, now_billable) = after_rollback[bucket];
-        let charged = (requests - was_requests, billable - was_billable);
-        let given_back = (requests - now_requests, billable - now_billable);
-        assert_eq!(charged, (1, 1), "{bucket}: one request and one fee charged");
-        assert_eq!(
-            given_back, charged,
-            "{bucket}: the rollback gave back exactly what was charged on this cell"
-        );
-    }
+    // What the admission's own tail states it charged, cell key by cell key.
+    let mut stated = MoneyTail::new();
+    build::admitted(&mut stated, &charge).expect("the admission's tail");
+    let stated: BTreeMap<_, i128> = stated.cells().map(|(key, n)| (key.clone(), *n)).collect();
+    assert!(!stated.is_empty(), "the admission charged its cells");
+    let charged = moved_cells(&before, &after_admission);
+    let given_back = moved_cells(&after_rollback, &after_admission);
+    assert_eq!(
+        charged, stated,
+        "the cells moved by the admission are its tail's"
+    );
+    assert_eq!(
+        given_back, charged,
+        "the rollback gave back exactly what was charged, cell key by cell key"
+    );
     assert_eq!(totals(&gov, &unit).await, (0, 0));
     drop(capture);
 
