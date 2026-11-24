@@ -11,8 +11,6 @@ pub mod endpoint;
 pub mod extensions;
 /// Negotiated generic read-only host observations through main-call extensions.
 pub use crate::abi::sdk::inspection_wire as inspection;
-pub mod layout;
-pub mod lifecycle;
 pub mod observe;
 pub mod rendering;
 pub mod route;
@@ -36,11 +34,11 @@ pub mod kind {
     pub const TRANSPORT: &str = "transport";
 }
 
-/// The mechanism's version, stamped in every [`door::Door`]. v1.5.5 called it `TRANSPORT_VERSION`.
+/// The mechanism's version, stamped in every legacy door. v1.5.5 called it `TRANSPORT_VERSION`.
 /// The number is [`super::versions::MECHANISM`]: the v1.5.5 value plus one.
 pub const MECHANISM_VERSION: u32 = super::versions::MECHANISM.raw();
 
-/// The seven kinds, as the number a [`door::Door`] carries in `kind`. Read off the wire with
+/// The seven kinds, as the number a legacy door carries in `kind`. Read off the wire with
 /// [`KindCode::from_raw`]: an unknown number is a refused load, never a guess.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
