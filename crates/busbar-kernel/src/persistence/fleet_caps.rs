@@ -50,7 +50,35 @@ const PRE_RELEASE_VERSION: u32 = 2;
 
 /// The entry name of the count figure for a caller that does not name its unit ([`FleetCapStore::
 /// claim_units`], [`FleetCapStore::release_units`], [`FleetCapStore::granted`]).
-const UNNAMED_COUNT: &str = "count";
+/// It starts with `#`, a byte outside the unit grammar every unit name a configuration writes
+/// passes (`off_path::governance::units::is_unit_name`), so no unit, whatever it is named, can
+/// share this entry.
+const UNNAMED_COUNT: &str = "#count";
+
+/// FAIL CLOSED on the cap list a claim, release or renewal names: the count's entry (`None` when
+/// the count is not read) and each further unit. Every name must be a unit name (the one grammar,
+/// `off_path::governance::units::is_unit_name`; the count may also be [`UNNAMED_COUNT`]), and no
+/// name may appear twice: two caps naming one unit would read and write ONE entry. Configuration
+/// already folds two limits on one unit into one cap (`cost.rs` `min_unit_cap`,
+/// `min_unit_budget`) and governance lists each unit once (`governance/fleet_cap.rs`
+/// `extras_of`); this is the ledger's own refusal.
+fn check_units(count: Option<&'static str>, units: &[(&'static str, u128)]) -> Result<(), Error> {
+    let is_unit_name = crate::off_path::governance::units::is_unit_name;
+    if let Some(name) = count {
+        if name != UNNAMED_COUNT && !is_unit_name(name) {
+            return Err(Error::UnitList(name));
+        }
+    }
+    for (at, &(name, _)) in units.iter().enumerate() {
+        if !is_unit_name(name)
+            || count == Some(name)
+            || units[..at].iter().any(|&(earlier, _)| earlier == name)
+        {
+            return Err(Error::UnitList(name));
+        }
+    }
+    Ok(())
+}
 
 /// The figures of a bucket's named units beyond its first count cap, in the order of the unit
 /// list the caller passes beside its [`Caps`]. A missing figure reads 0.
@@ -182,6 +210,9 @@ pub enum Error {
     /// no unit name is attached to, so nothing is granted over it; its bucket is refused at
     /// admission until the window ends.
     PreRelease,
+    /// The cap list names this unit twice (or a name no unit can have): two caps would share one
+    /// entry, so nothing is granted, returned or written for it.
+    UnitList(&'static str),
     /// The commit's outcome is unknown or was refused: treated as nothing granted (credit it may
     /// have recorded stays counted against the fleet, never handed out twice).
     Unsettled,
@@ -196,11 +227,26 @@ impl std::fmt::Display for Error {
                 "fleet cap ledger: the record was written by a pre-release build and cannot be \
                  attributed to its units; nothing is granted on this bucket until its window ends",
             ),
+            Self::UnitList(name) => write!(
+                f,
+                "fleet cap ledger: the cap list names the unit `{name}` twice, or a name no unit \
+                 can have; nothing is granted on this bucket"
+            ),
             _ => write!(f, "fleet cap ledger: {self:?}"),
         }
     }
 }
 impl std::error::Error for Error {}
+
+impl Error {
+    /// Whether this answer refuses its bucket for the rest of the window whatever is retried: a
+    /// pre-release record or a cap list naming a unit twice. Governance reports such a refusal once
+    /// per bucket per window and stops asking.
+    #[must_use]
+    pub fn refuses_bucket(&self) -> bool {
+        matches!(self, Self::PreRelease | Self::UnitList(_))
+    }
+}
 impl From<super::facade::AccessError> for Error {
     fn from(e: super::facade::AccessError) -> Self {
         Self::Store(e)
@@ -356,6 +402,16 @@ impl Record {
                 let record =
                     busbar_contract::json::parse::<RecordIn>(bytes).map_err(|_| Error::Corrupt)?;
                 debug_assert_eq!(record.version, RECORD_VERSION);
+                // One entry per unit: a record holding two entries of one name is not one this
+                // node wrote, and reading either would let two caps share a figure.
+                for (at, entry) in record.units.iter().enumerate() {
+                    if record.units[..at]
+                        .iter()
+                        .any(|earlier| earlier.unit == entry.unit)
+                    {
+                        return Err(Error::Corrupt);
+                    }
+                }
                 Ok(Record {
                     requests: record.requests,
                     spend: record.spend,
@@ -515,6 +571,7 @@ impl FleetCapStore {
         ask: &Ask,
         floor: &Figures,
     ) -> Result<(Claimed, Figures), Error> {
+        check_units(count_entry(&capped.caps, capped.count), capped.units)?;
         let address = address(bucket, window);
         loop {
             let (current, record) = self.read(&address).await?;
@@ -562,6 +619,9 @@ impl FleetCapStore {
         if unused.is_zero() {
             return Ok(());
         }
+        // The count's entry is read only when there is count to return (a bucket capping no
+        // count names no unit for it).
+        check_units((unused.tokens_micros != 0).then_some(count), units)?;
         let address = address(bucket, window);
         loop {
             let (current, record) = self.read(&address).await?;
@@ -688,9 +748,53 @@ impl FleetCapStore {
 /// How many stored fleet cap records were written by a pre-release (1.6.0-dev) build. A
 /// pre-release record refuses its bucket until its window rolls, and a lifetime window never
 /// rolls, so the boot refusal of pre-release stores (BUSBAR-9029) counts these.
+/// One coherent scan of the fleet cap namespace (pages checked against one generation); a record
+/// that is neither pre-release nor current counts nothing here (claims refuse it as corrupt).
 pub async fn pre_release_fleet_records(store: &CoreStore) -> Result<usize, Error> {
-    let _ = store;
-    Ok(0)
+    let limits = store.limits();
+    let (mut after, mut generation, mut found) = (None::<Vec<u8>>, None::<u64>, 0_usize);
+    loop {
+        let page = store
+            .backend()
+            .scan(Arc::new(busbar_contract::persistence::Scan {
+                dataset: store.info().dataset,
+                namespace: NS,
+                prefix: Vec::new(),
+                after: after.clone(),
+                generation,
+                allow_change: false,
+                max_items: limits.scan_items,
+                max_bytes: limits.scan_bytes,
+            }))
+            .await?;
+        if generation.is_some_and(|seen| seen != page.generation) {
+            return Err(Error::Backend(
+                busbar_contract::persistence::Failure::StaleScan,
+            ));
+        }
+        generation = Some(page.generation);
+        if page.rows.len() > limits.scan_items
+            || page
+                .next
+                .as_ref()
+                .is_some_and(|next| page.rows.last().map(|(at, _)| &at.key) != Some(next))
+        {
+            return Err(Error::Corrupt);
+        }
+        let seal = crate::seal::lend();
+        for (at, value) in &page.rows {
+            if at.namespace != NS.0 {
+                return Err(Error::Corrupt);
+            }
+            if matches!(Record::decode(value.expose(&seal)), Err(Error::PreRelease)) {
+                found += 1;
+            }
+        }
+        match page.next {
+            Some(next) => after = Some(next),
+            None => return Ok(found),
+        }
+    }
 }
 
 fn address(bucket: &str, window: u64) -> Address {
