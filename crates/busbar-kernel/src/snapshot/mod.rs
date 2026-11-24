@@ -462,6 +462,10 @@ pub const PASSTHROUGH_REFUSED_TOTAL: &str = "busbar_passthrough_refused_total";
 
 pub const METERING_PENDING_COALESCED_TOTAL: &str = "busbar_metering_pending_coalesced_total";
 
+/// M10 SW-A4, BUSBAR-8034: money steps at a unit's end that answered an error (their money was not
+/// carried; the step is retried), by `site`.
+pub const MONEY_RESULTS_REFUSED_TOTAL: &str = "busbar_money_results_refused_total";
+
 pub const PLUGIN_REQUEST_HEADERS_TRUNCATED_TOTAL: &str =
     "busbar_plugin_request_headers_truncated_total";
 
