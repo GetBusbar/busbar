@@ -270,9 +270,34 @@ impl SessionCursor {
         &mut self,
         cumulative: &BTreeMap<String, Count>,
     ) -> Result<BTreeMap<String, Count>, TailError> {
-        let _ = cumulative;
-        // M10 B2 red: the session cursor tails nothing yet.
-        Err(TailError::Meter(CountError::Negative))
+        let mut delta = BTreeMap::new();
+        for (class, held) in &self.tailed {
+            let now = cumulative.get(class).copied().unwrap_or_default();
+            if now < *held {
+                return Err(TailError::Meter(CountError::Negative));
+            }
+        }
+        for (class, now) in cumulative {
+            if now.is_negative() {
+                return Err(TailError::Meter(CountError::Negative));
+            }
+            let held = self.tailed.get(class).copied().unwrap_or_default();
+            let step = now.checked_sub(held).map_err(TailError::Meter)?;
+            if step.is_negative() {
+                return Err(TailError::Meter(CountError::Negative));
+            }
+            if !step.is_zero() {
+                delta.insert(class.clone(), step);
+            }
+        }
+        let mut tailed = BTreeMap::new();
+        for (class, now) in cumulative {
+            if !now.is_zero() {
+                tailed.insert(class.clone(), *now);
+            }
+        }
+        self.tailed = tailed;
+        Ok(delta)
     }
 }
 
