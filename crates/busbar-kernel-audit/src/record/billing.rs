@@ -41,7 +41,7 @@ tags! { /// Original logical fee outcome, independent of request counters.
 tags! { /// Captured target kind.
     TargetKind { /// Original host session.
         Session => "session", /// Selected lane target.
-        Model => "model", /// Selected registration target.
+        Lane => "lane", /// Selected registration target.
         Registration => "registration" }
 }
 tags! { /// Whether a preparation committed a dispatch.
@@ -469,8 +469,8 @@ fn visit_facts(b: &BillingFacts, classes: u64, f: &mut impl FieldSink) {
         );
         opt_text(
             f,
-            "billing_partitions[].selected_pool_present",
-            "billing_partitions[].selected_pool",
+            "billing_partitions[].selected_set_present",
+            "billing_partitions[].selected_set",
             p.selected_member_group.as_deref(),
         );
         opt_text(

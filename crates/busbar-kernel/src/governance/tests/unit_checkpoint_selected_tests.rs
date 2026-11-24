@@ -36,7 +36,7 @@ fn attempt(
     json::json!({
         "preparation": preparation,
         "dispatch": dispatch,
-        "kind": "model",
+        "kind": "lane",
         "instance": "plane",
         "selected_set": "plane\u{1f}pool",
         "resource": model,
@@ -111,9 +111,9 @@ fn every_name(cancelled: bool) -> UnitCheckpoint {
 }
 
 /// The stored bytes of a selected checkpoint do not change with how its names are held. The
-/// expected bytes are what this same fixture wrote at a3456db589, when every name in the
-/// partition records was an owned `String`; the records now hold shared text and must write
-/// the same bytes, and read them back to the same record.
+/// expected bytes are what this same fixture wrote at a3456db589 (with its 1.6.0 stored names),
+/// when every name in the partition records was an owned `String`; the records now hold shared
+/// text and must write the same bytes, and read them back to the same record.
 #[test]
 fn selected_checkpoint_stored_bytes_are_the_bytes_written_before_shared_names() {
     let snapshots = [every_name(false), every_name(true)];
@@ -135,9 +135,9 @@ fn selected_checkpoint_stored_bytes_are_the_bytes_written_before_shared_names() 
     }
 }
 
-/// What a3456db589 wrote for [`every_name`], up to the disposition (the two cases differ only
-/// from there).
-const STORED_BODY: &str = r#"{"id":[162,162,162,162,162,162,162,162,162,162,162,162,162,162,162,162],"revision":1,"unit":17,"principal":"race-principal","group":"","arrived":1700000000,"lane":"","provider":null,"era_at":42,"era_entry":null,"units":{},"targets":[{"bucket":"race-principal","window":0,"group":null}],"metered":true,"ended":true,"terminal":null,"audit":[123,125],"partitions":{"version":1,"request_pool":"plane\u001fpool","routing_generation":0,"attempt_limit":3,"declared_classes":["session.seconds","work"],"attempt_classes":["work"],"physical_classes":["work"],"session_origin":{"instance":"plane","lane":"plane\u001f","provider":null},"fee":{"state":"not_owner","basis":{"lane":null,"era":{"effective_from":42,"entry_id":null}}},"session":{"lane":"plane\u001f","provider":null,"classes":{"session.seconds":{"reported":3,"floor":null,"estimated":null,"rate_high_water":3}}},"attempts":[{"preparation":1,"dispatch":null,"kind":"model","instance":"plane","selected_pool":"plane\u001fpool","resource":"declined","usage":{"lane":"plane\u001fdeclined","provider":"provider-declined","classes":{"work":{"reported":null,"floor":null,"estimated":null,"rate_high_water":0}}},"transport":"no_send","finality":"unknown"},{"preparation":2,"dispatch":1,"kind":"model","instance":"plane","selected_pool":"plane\u001fpool","resource":"A","usage":{"lane":"plane\u001fA","provider":"provider-A","classes":{"work":{"reported":12,"floor":18,"estimated":20,"rate_high_water":20}}},"transport":"committed","finality":"complete"},{"preparation":3,"dispatch":2,"kind":"model","instance":"plane","selected_pool":"plane\u001fpool","resource":"B","usage":{"lane":"plane\u001fB","provider":"provider-B","classes":{"work":{"reported":8,"floor":null,"estimated":null,"rate_high_water":8}}},"transport":"committed","finality":"complete"}],"far_end_answered":true,"caller_bytes_committed":true,"#;
+/// What a3456db589 wrote for [`every_name`], under the 1.6.0 stored names (`request_set`,
+/// `selected_set`, kind `lane`), up to the disposition (the two cases differ only from there).
+const STORED_BODY: &str = r#"{"id":[162,162,162,162,162,162,162,162,162,162,162,162,162,162,162,162],"revision":1,"unit":17,"principal":"race-principal","group":"","arrived":1700000000,"lane":"","provider":null,"era_at":42,"era_entry":null,"units":{},"targets":[{"bucket":"race-principal","window":0,"group":null}],"metered":true,"ended":true,"terminal":null,"audit":[123,125],"partitions":{"version":1,"request_set":"plane\u001fpool","routing_generation":0,"attempt_limit":3,"declared_classes":["session.seconds","work"],"attempt_classes":["work"],"physical_classes":["work"],"session_origin":{"instance":"plane","lane":"plane\u001f","provider":null},"fee":{"state":"not_owner","basis":{"lane":null,"era":{"effective_from":42,"entry_id":null}}},"session":{"lane":"plane\u001f","provider":null,"classes":{"session.seconds":{"reported":3,"floor":null,"estimated":null,"rate_high_water":3}}},"attempts":[{"preparation":1,"dispatch":null,"kind":"lane","instance":"plane","selected_set":"plane\u001fpool","resource":"declined","usage":{"lane":"plane\u001fdeclined","provider":"provider-declined","classes":{"work":{"reported":null,"floor":null,"estimated":null,"rate_high_water":0}}},"transport":"no_send","finality":"unknown"},{"preparation":2,"dispatch":1,"kind":"lane","instance":"plane","selected_set":"plane\u001fpool","resource":"A","usage":{"lane":"plane\u001fA","provider":"provider-A","classes":{"work":{"reported":12,"floor":18,"estimated":20,"rate_high_water":20}}},"transport":"committed","finality":"complete"},{"preparation":3,"dispatch":2,"kind":"lane","instance":"plane","selected_set":"plane\u001fpool","resource":"B","usage":{"lane":"plane\u001fB","provider":"provider-B","classes":{"work":{"reported":8,"floor":null,"estimated":null,"rate_high_water":8}}},"transport":"committed","finality":"complete"}],"far_end_answered":true,"caller_bytes_committed":true,"#;
 const STORED_END: &str = r#""disposition":"end","final_target":3}}"#;
 const STORED_CANCEL: &str =
     r#""disposition":{"cancel":{"reason":"client_gone"}},"final_target":null}}"#;
