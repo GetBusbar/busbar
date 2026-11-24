@@ -28,13 +28,13 @@ use busbar_plugin_abi::host_side::needs::Needs;
 use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, BufQueues};
 use busbar_plugin_abi::host_side::scrub::fail_text;
 use busbar_plugin_abi::kinds::export::export::{
-    tag, CustodyRec, RecorderRec, ScopeRec, CUSTODY_ACCEPTED, FB_SPAN_RECORDS, M_CONFIRM, M_RENDER,
-    STREAM_AUDIT, STREAM_CONTENT, STREAM_COSTS, STREAM_COUNT, STREAM_EVENTS, STREAM_IDENTITY,
-    STREAM_LOGS, STREAM_METRICS, STREAM_REQUEST_CONTENT, STREAM_RESPONSE_CONTENT, STREAM_ROUTING,
-    STREAM_TRACES,
+    tag, AuditBatchRec, CustodyRec, RecorderRec, ScopeRec, CUSTODY_ACCEPTED, FB_SPAN_RECORDS,
+    M_CONFIRM, M_RENDER, STREAM_AUDIT, STREAM_CONTENT, STREAM_COSTS, STREAM_COUNT, STREAM_EVENTS,
+    STREAM_IDENTITY, STREAM_LOGS, STREAM_METRICS, STREAM_REQUEST_CONTENT, STREAM_RESPONSE_CONTENT,
+    STREAM_ROUTING, STREAM_TRACES,
 };
 use busbar_plugin_abi::records::Records;
-use busbar_plugin_abi::records::{tag as generic, RecErr};
+use busbar_plugin_abi::records::{record_size, tag as generic, RecErr};
 use busbar_plugin_abi::types::{KindCode, Status};
 
 use crate::instance::ErrorBook;
@@ -303,10 +303,22 @@ pub fn trusted_audit_heads(
     Ok(heads)
 }
 
-/// Row 21 (W5): whether the largest batch D_AUDIT states fits the instance's request buffer. Red stub: always.
+/// Row 21 (W5): whether the largest batch D_AUDIT states fits the instance's request buffer (`max_out`) framed:
+/// the AUDIT_BATCH record, then per line its record head, the body and at most `ALIGN - 1` padding bytes, so at
+/// most `record_size(AuditBatchRec) + max_lines * (record_size(1) - 1) + max_bytes`. A bound that cannot fit
+/// would fail every batch for ever (and stall line-creating traffic), so it is refused at open.
 pub fn audit_fits(bounds: AuditBounds, max_out: usize) -> bool {
-    let _ = (bounds, max_out);
-    true
+    let (Some(head), Some(one)) = (
+        record_size(core::mem::size_of::<AuditBatchRec>()),
+        record_size(1),
+    ) else {
+        return false;
+    };
+    let worst = u128::from(bounds.max_lines)
+        .checked_mul((one - 1) as u128)
+        .and_then(|lines| lines.checked_add(u128::from(bounds.max_bytes)))
+        .and_then(|body| body.checked_add(head as u128));
+    worst.is_some_and(|worst| worst <= max_out as u128)
 }
 
 /// Row 21 (W8): whether core built `batch` so it can be sent under `bounds`. Red stub: the old shape (a retryable
@@ -377,6 +389,12 @@ impl<N: Needs> ExportAdapter<N> {
         let heads = decode_audit_heads(opened, described.audit.is_some())
             .and_then(|heads| trusted_audit_heads(heads, dest_count))
             .map_err(|e| CallError::Fault(FaultReason::BadRecords(e)))?;
+        // W5: D_AUDIT's bounds must fit the instance's request buffer, else no batch could ever be sent.
+        if let Some(bounds) = described.audit {
+            if !audit_fits(bounds, proxy.instance().max_out) {
+                return Err(CallError::Fault(FaultReason::BadRecords(RecErr::Size)));
+            }
+        }
         Ok(Self {
             proxy,
             metrics: None,
