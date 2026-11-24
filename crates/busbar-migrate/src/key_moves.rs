@@ -31,6 +31,10 @@ pub(crate) const DATA: &str = include_str!("../formats/1.5.5/key-moves.tsv");
 /// The scope that names every key of a mapping at its level.
 const WILDCARD: &str = "*";
 
+/// The scope segment that names every mapping item of a sequence at its level. Distinct from `*`
+/// (mapping values only), so a row walks a list only where it says so.
+const ITEMS: &str = "[*]";
+
 /// The scope that names the document root.
 const ROOT: &str = ".";
 
@@ -56,7 +60,8 @@ pub enum Surface {
 pub struct KeyMove {
     /// Where the key lives.
     pub surface: Surface,
-    /// `Config`: the parent mapping's path, one key per segment (`*` every key; empty: the root).
+    /// `Config`: the parent mapping's path, one key per segment (`*` every key of a mapping, `[*]`
+    /// every mapping item of a sequence; empty: the root).
     /// `Record`: one segment, the record kind.
     pub scope: Vec<String>,
     /// The 1.5.5 spelling.
@@ -78,10 +83,12 @@ impl KeyMove {
     }
 }
 
-/// A key name a row may carry: not empty, no `.`, no whitespace or control character, not `*`.
+/// A key name a row may carry: not empty, no `.`, no whitespace or control character, not `*` or
+/// `[*]`.
 fn plain_key(name: &str) -> bool {
     !name.is_empty()
         && name != WILDCARD
+        && name != ITEMS
         && !name
             .chars()
             .any(|c| c == '.' || c.is_whitespace() || c.is_control())
@@ -144,11 +151,11 @@ pub fn parse(text: &str) -> Result<Vec<KeyMove>, String> {
                 }
                 if segments
                     .iter()
-                    .any(|segment| segment != WILDCARD && !plain_key(segment))
+                    .any(|segment| segment != WILDCARD && segment != ITEMS && !plain_key(segment))
                 {
                     return Err(bad(&format!(
-                        "scope `{}` is not a dotted path of keys (`*` for every key, `.` for the \
-                         root)",
+                        "scope `{}` is not a dotted path of keys (`*` for every key, `[*]` for \
+                         every sequence item, `.` for the root)",
                         escape_control(scope)
                     )));
                 }
@@ -167,7 +174,7 @@ pub fn parse(text: &str) -> Result<Vec<KeyMove>, String> {
         };
         if !plain_key(old) || !plain_key(new) {
             return Err(bad(
-                "old and new must each be one key: no `.`, no whitespace, not `*`",
+                "old and new must each be one key: no `.`, no whitespace, not `*` or `[*]`",
             ));
         }
         if old == new {
@@ -325,8 +332,8 @@ fn set_scopes(root: &Pairs, sets: &[Vec<String>], rest: &[String]) -> Vec<Vec<St
     out
 }
 
-/// Walk `scope` from `at` (a `*` segment visits every mapping value at its level, in order), and
-/// rename at each parent reached.
+/// Walk `scope` from `at` (a `*` segment visits every mapping value at its level, in order; a `[*]`
+/// segment every mapping item of a sequence, named by its index), and rename at each parent reached.
 fn rename_under(
     at: &mut Pairs,
     scope: &[String],
@@ -338,17 +345,50 @@ fn rename_under(
         return rename_here(at, walked, row, report);
     };
     for (key, value) in at.iter_mut() {
-        let (Value::Text(name), Value::Map(inner)) = (&*key, value) else {
+        let Value::Text(name) = &*key else {
             continue;
         };
-        if first != WILDCARD && name != first {
+        if first == ITEMS || (first != WILDCARD && name != first) {
             continue;
         }
         walked.push(name.clone());
-        rename_under(inner, rest, walked, row, report)?;
+        rename_in_value(value, rest, walked, row, report)?;
         walked.pop();
     }
     Ok(())
+}
+
+/// [`rename_under`] at `value`, the node a scope segment reached: a mapping is walked on; a
+/// sequence is entered only by a `[*]` segment (each mapping item, in order, its index the path
+/// segment); anything else holds no key.
+fn rename_in_value(
+    value: &mut Value,
+    scope: &[String],
+    walked: &mut Vec<String>,
+    row: &KeyMove,
+    report: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    match value {
+        Value::Map(inner) => rename_under(inner, scope, walked, row, report),
+        Value::Array(items) => {
+            let Some((first, rest)) = scope.split_first() else {
+                return Ok(());
+            };
+            if first != ITEMS {
+                return Ok(());
+            }
+            for (index, item) in items.iter_mut().enumerate() {
+                let Value::Map(inner) = item else {
+                    continue;
+                };
+                walked.push(index.to_string());
+                rename_under(inner, rest, walked, row, report)?;
+                walked.pop();
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Rename `row.old` to `row.new` in the parent `at` (reached by `walked`), if `old` is there.
