@@ -44,10 +44,10 @@ pub const CHANNEL: &str = "oai-events";
 pub const LOOPBACK: &str =
     "  insecure_transport: { accept: plaintext, reason: \"loopback test provider\" }\n";
 
-/// The SDP door's media listener (`routes.<id>.media`, core route config; the SDP door is the
-/// streaming plane's route 2, `POST /v1/realtime/calls`): the address the caller's media arrives
-/// on, loopback here. Each media session binds its own port on it.
-pub const MEDIA: &str = "  routes:\n    \"2\": { media: \"127.0.0.1:0\" }\n";
+/// The SDP door's media listener (`routes.<id>.media.listen`, core route config; the SDP door is the
+/// streaming plane's route 2, `POST /v1/realtime/calls`): the IP address, no port, the caller's media
+/// arrives on, loopback here. Each media session binds its own UDP port on it.
+pub const MEDIA: &str = "  routes:\n    \"2\": { media: { listen: \"127.0.0.1\" } }\n";
 
 /// `deployment` serving realtime calls on `provider`: the streaming plane's section with the
 /// provider's plaintext acceptance and the SDP door's media listener; `extra` is appended inside it.
