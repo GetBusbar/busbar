@@ -15,6 +15,7 @@
 
 use std::collections::BTreeMap;
 
+use busbar_contract::json::JsonValueTrait as _;
 use busbar_contract::member_set::{
     MemberSetWords, MEMBER_ATTEMPT_TIMEOUT_KEY, MEMBER_NAME_KEY, MEMBER_PROTOCOL_KEYS,
     MEMBER_PROVIDER_KEY, MEMBER_TAGS_KEY, MEMBER_TIER_KEY, MEMBER_WEIGHT_KEY, SET_MEMBERS_KEY,
@@ -215,9 +216,9 @@ impl SchemaKeys {
     #[must_use]
     pub fn of<'p>(schema: Option<&str>, pointers: impl IntoIterator<Item = &'p str>) -> Self {
         let mut out = SchemaKeys::default();
-        let Some(root) = schema.and_then(|text| {
-            busbar_contract::json::parse_foreign::<serde_json::Value>(text.as_bytes()).ok()
-        }) else {
+        let Some(root) =
+            schema.and_then(|text| busbar_contract::json::parse_value(text.as_bytes()).ok())
+        else {
             return out;
         };
         for pointer in pointers {
@@ -231,10 +232,10 @@ impl SchemaKeys {
                 let Some(properties) = node.get("properties").and_then(|p| p.as_object()) else {
                     continue;
                 };
-                for (key, property) in properties {
-                    out.keys.insert(key.clone());
+                for (key, property) in properties.iter() {
+                    out.keys.insert(key.to_owned());
                     if let Some(role) = property.get(SCHEMA_ROLE_KEY).and_then(|r| r.as_str()) {
-                        out.roles.insert(key.clone(), role.to_owned());
+                        out.roles.insert(key.to_owned(), role.to_owned());
                     }
                 }
             }
@@ -261,10 +262,10 @@ impl SchemaKeys {
 /// `node` and every schema it stands for: its `$ref` target (inside `root`), its `allOf` / `anyOf`
 /// / `oneOf` branches and its `then` / `else`, each in turn.
 fn schema_expand<'s>(
-    root: &'s serde_json::Value,
-    node: &'s serde_json::Value,
+    root: &'s busbar_contract::json::Value,
+    node: &'s busbar_contract::json::Value,
     depth: usize,
-    out: &mut Vec<&'s serde_json::Value>,
+    out: &mut Vec<&'s busbar_contract::json::Value>,
 ) {
     let Some(object) = node.as_object() else {
         return;
@@ -277,7 +278,7 @@ fn schema_expand<'s>(
         .get("$ref")
         .and_then(|reference| reference.as_str())
         .and_then(|reference| reference.strip_prefix('#'))
-        .and_then(|pointer| root.pointer(pointer))
+        .and_then(|pointer| busbar_contract::json::pointer(root, pointer))
     {
         schema_expand(root, target, depth - 1, out);
     }
@@ -301,10 +302,10 @@ fn schema_expand<'s>(
 /// The schemas of the child `token` (`*`: any child) of an entry each of `nodes` describes: its
 /// named property, else what its `additionalProperties`, `patternProperties` and `items` state.
 fn schema_step<'s>(
-    root: &'s serde_json::Value,
-    nodes: &[&'s serde_json::Value],
+    root: &'s busbar_contract::json::Value,
+    nodes: &[&'s busbar_contract::json::Value],
     token: &str,
-) -> Vec<&'s serde_json::Value> {
+) -> Vec<&'s busbar_contract::json::Value> {
     let mut next = Vec::new();
     for &node in nodes {
         let named = (token != "*")
@@ -323,7 +324,7 @@ fn schema_step<'s>(
             .get("patternProperties")
             .and_then(|patterns| patterns.as_object())
             .into_iter()
-            .flat_map(|patterns| patterns.values())
+            .flat_map(|patterns| patterns.iter().map(|(_, child)| child))
         {
             schema_expand(root, child, SCHEMA_DEPTH, &mut next);
         }

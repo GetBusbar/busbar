@@ -223,11 +223,11 @@ async fn the_money_rows_carry_no_unit_facts_and_serialize_byte_identically() {
         remaining: None,
     };
     assert_eq!(
-        serde_json::to_string(&money).expect("serializes"),
+        busbar_contract::json::to_string(&money).expect("serializes"),
         r#"{"bucket_id":"k","budget_group":null,"spend_micros_at_current_rate":5,"remaining_micros":7,"window_start":0,"budget_period":"total"}"#
     );
     let read: busbar_contract::hooks::BudgetBucketState =
-        serde_json::from_str(r#"{"bucket_id":"k","budget_group":null,"spend_micros_at_current_rate":5,"remaining_micros":7,"window_start":0,"budget_period":"total"}"#)
+        busbar_contract::json::parse_str(r#"{"bucket_id":"k","budget_group":null,"spend_micros_at_current_rate":5,"remaining_micros":7,"window_start":0,"budget_period":"total"}"#)
             .expect("a row without the unit fields reads");
     assert_eq!(read, money);
 
@@ -240,13 +240,13 @@ async fn the_money_rows_carry_no_unit_facts_and_serialize_byte_identically() {
         spend_micros_at_current_rate: 0,
         ..money
     };
-    let unit_json = serde_json::to_string(&unit).expect("serializes");
+    let unit_json = busbar_contract::json::to_string(&unit).expect("serializes");
     assert!(
         unit_json.contains(r#""unit":"widget_points","used":40,"remaining":60"#),
         "{unit_json}"
     );
     let back: busbar_contract::hooks::BudgetBucketState =
-        serde_json::from_str(&unit_json).expect("reads back");
+        busbar_contract::json::parse_str(&unit_json).expect("reads back");
     assert_eq!(back, unit);
 }
 

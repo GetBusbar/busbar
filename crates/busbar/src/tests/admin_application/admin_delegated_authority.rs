@@ -440,7 +440,7 @@ async fn test_admin_v1_equal_subjects_from_distinct_issuers_cannot_replay_secret
         "max_admin_scope": "full",
     });
     let mut settings_b = crate::distribution::fixture_verifier::settings(AUDIENCE);
-    settings_b.insert("issuer".into(), serde_json::json!(issuer_b));
+    settings_b.insert("issuer", json::json!(issuer_b));
     document["identity-providers"]["second-issuer"] = json::json!({
         "module": verifier_module, "settings": settings_b, "max_admin_scope": "full",
     });
@@ -576,7 +576,7 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
         "max_admin_scope": "full",
     });
     let mut settings_b = crate::distribution::fixture_verifier::settings(AUDIENCE);
-    settings_b.insert("issuer".into(), serde_json::json!(issuer_b));
+    settings_b.insert("issuer", json::json!(issuer_b));
     document["identity-providers"]["second-issuer"] = json::json!({
         "module": verifier_module, "settings": settings_b, "max_admin_scope": "full",
     });
