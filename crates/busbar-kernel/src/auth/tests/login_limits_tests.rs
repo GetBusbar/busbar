@@ -864,3 +864,85 @@ fn a_suppressed_login_count_is_written_without_another_refusal_and_at_shutdown()
         "the shutdown write takes the count inside its minute"
     );
 }
+
+// ---- the redirect BEGIN, per source (design-review condition 5) ----------------------------
+
+static BEGIN_AUDITED: Mutex<Vec<(String, String, String)>> = Mutex::new(Vec::new());
+
+fn capture_begin(action: &str, resource: &str, _: &'static str, principal: &str) {
+    lock(&BEGIN_AUDITED).push((action.into(), resource.into(), principal.into()));
+}
+
+/// Every anonymous redirect BEGIN calls the login plugin under one of the node's few offload
+/// permits, so one source may begin at most `per_source.max_submissions_per_minute` sign-ins a
+/// minute: the next is throttled before any plugin call, with the method's Retry-After, and the
+/// first throttle of the window is audited `auth.login_throttled` under the source. Another source,
+/// a source a minute later, an unknown source and a disabled per-source limiter are not throttled.
+#[test]
+fn a_source_that_begins_too_many_redirect_logins_is_throttled_before_the_plugin() {
+    let guard = LoginGuard::with_sink(capture_begin);
+    let mut policy = LoginLimitsPolicy::default();
+    policy.source.submissions_per_minute = 3;
+    guard.configure(policy.clone());
+    let a = ClientSource::Known("203.0.113.7".parse().unwrap());
+    let b = ClientSource::Known("198.51.100.9".parse().unwrap());
+    for begin in 1..=3 {
+        assert_eq!(
+            guard.begin_throttled("corp-sso", a, T0),
+            None,
+            "begin {begin} of the minute is admitted"
+        );
+    }
+    assert_eq!(
+        guard.begin_throttled("corp-sso", a, T0 + 1),
+        Some(policy.retry_after_secs("corp-sso")),
+        "the 4th begin inside the minute is throttled with the method's Retry-After"
+    );
+    assert_eq!(
+        guard.begin_throttled("corp-sso", a, T0 + 2),
+        Some(policy.retry_after_secs("corp-sso")),
+        "and stays throttled inside the minute"
+    );
+    assert_eq!(
+        guard.begin_throttled("corp-sso", b, T0 + 2),
+        None,
+        "another source is not throttled"
+    );
+    assert_eq!(
+        guard.begin_throttled(
+            "corp-sso",
+            ClientSource::Unknown(UnknownSource::NoPeer),
+            T0 + 2
+        ),
+        None,
+        "per-source limits do not apply to an unknown source (BUSBAR-4036)"
+    );
+    assert_eq!(
+        guard.begin_throttled("corp-sso", a, T0 + 61),
+        None,
+        "a minute later the source begins again"
+    );
+    let rows = lock(&BEGIN_AUDITED).clone();
+    let throttles: Vec<_> = rows
+        .iter()
+        .filter(|(action, resource, _)| action == "auth.login_throttled" && resource == "corp-sso")
+        .collect();
+    assert_eq!(
+        throttles.len(),
+        1,
+        "the first throttle of the window is audited: {rows:?}"
+    );
+    assert!(
+        throttles[0].2.contains("203.0.113"),
+        "the row names the source: {rows:?}"
+    );
+
+    let off = LoginGuard::with_sink(no_audit);
+    let mut disabled = LoginLimitsPolicy::default();
+    disabled.source.enabled = false;
+    disabled.source.submissions_per_minute = 1;
+    off.configure(disabled);
+    for _ in 0..5 {
+        assert_eq!(off.begin_throttled("corp-sso", a, T0), None);
+    }
+}
