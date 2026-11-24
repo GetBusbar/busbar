@@ -36,7 +36,7 @@ A role may instead (or as well) be granted admin verbs ONE BY ONE with `verbs:` 
 | Class | Budget | Covers |
 |---|---|---|
 | config | 10/min | `POST /config/apply`, `PUT /config/settings`, `POST /config/reload`, `POST /config/rollback`, `PUT /admin-auth`, `DELETE /overlay/{section}`, `POST /plugins/reload`, `POST /plugins/rollback`, `POST /restart`, `PUT|DELETE /hooks/{name}/attachments/{target}`, the writes of every named-definition map a running plane declares (PUT, PATCH of its settings and DELETE on /&lt;section&gt;/{name}; served only when such a plane runs), plus `POST /{term}/{name}/approve` and every trust verb a running plane serves (the blast-radius set: each rebuilds and swaps the whole App. A trust verb does not rebuild it, but it reaches an operator-named endpoint on the estate and replaces the recorded observation, which can demote a definition or move a registration into service, so it takes the same 10/min budget rather than the 6x-looser CRUD one) |
-| CRUD | 60/min | every other mutation: hooks, keys, groups, cache flush, and the 1.6.0 mutating verbs (`adjust`, `ledger/amend-rate-history`, `ledger/recovery/list`, `ledger/recovery/resolve`, `plane-record-write`, `commit-upgrade`, `chain-break`, `store-restore`, `trust/approve`, `trust/revoke`), **and `/config/validate`** (a dry-run never contends with the config budget) |
+| CRUD | 60/min | every other mutation: hooks, keys, groups, cache flush, and the 1.6.0 mutating verbs (`adjust`, `ledger/amend-rate-history`, `plane-record-write`, `commit-upgrade`, `chain-break`, `store-restore`, `trust/approve`, `trust/revoke`), **and `/config/validate`** (a dry-run never contends with the config budget) |
 | plugin-inspect | 30/min | `POST /plugins/inspect` ONLY. It gets its own dedicated bucket, not the shared CRUD budget (decompressing + parsing an attacker-controlled archive is a heavier, mutation-like cost profile per call than an ordinary CRUD mutation, and a fleet-wide upgrade preview would otherwise burn the same 60/min an operator needs for real mutating work in that window) and not unmetered either, despite being `read-only` scope |
 
 Over-budget is `429 rate_limited` with a **`Retry-After: 60`** header, and the event is audited. Reads are unmetered.
@@ -354,7 +354,7 @@ A loaded plane's own admin routes (for example the llm plane's pools and models 
 
 ### The API revision: `GET /info` `api_revision`
 
-`version` names the release and does not change between builds of one release, so two engines that both report `1.6.0` can serve different admin API documents. `api_revision` (an integer, `1` or more) tells them apart: the engine raises it by one every time its admin API document changes shape (an operation, parameter, header, response member, schema member, type or enum value is added; from 1.6.0 on the API is frozen against removing or renaming anything, so a change is always an addition). Description-only changes do not raise it. The current 1.6.0 build serves revision **22**; revisions 1 to 8 were only ever reported by 1.6.0 pre-release builds, and some of them removed members that revision 9 no longer carries. A test pins the revision to a digest of the committed document's structure, so the document cannot change shape without the revision moving.
+`version` names the release and does not change between builds of one release, so two engines that both report `1.6.0` can serve different admin API documents. `api_revision` (an integer, `1` or more) tells them apart: the engine raises it by one every time its admin API document changes shape (an operation, parameter, header, response member, schema member, type or enum value is added; from 1.6.0 on the API is frozen against removing or renaming anything, so a change is always an addition). Description-only changes do not raise it. The current 1.6.0 build serves revision **24** (revision 24 removed the two retained-operation recovery routes before release); revisions 1 to 8 were only ever reported by 1.6.0 pre-release builds, and some of them removed members that revision 9 no longer carries. A test pins the revision to a digest of the committed document's structure, so the document cannot change shape without the revision moving.
 
 What a client does with it:
 
@@ -454,8 +454,6 @@ The 1.6.0 kernel verbs (each is served, `store_restore` only to refuse it; every
 | `get_kind_instance_view` | `GET /api/v1/admin/kinds/{kind}/instances/{id}/views/{view}` | `read-only` | One view's rows, positional in `fields` order (for example `core/routing` view `pools`: live per-member pool status) |
 | `plane_record_write` | `POST /api/v1/admin/plane-record-write` | `full` | Upsert one record, by `(kind, id)`, of a kind the named plane declares. `body` must be present and must not be JSON null; omission or null returns `400 invalid_request` (`body is required`). Honors `Idempotency-Key` |
 | `adjust` | `POST /api/v1/admin/adjust` | `full` | Correct a recorded unit's counts (below) |
-| `recovery_list` | `POST /api/v1/admin/ledger/recovery/list` | `full` | Inspect retained ledger operations whose landing outcome needs an operator verdict (below); observation only, spends the ordinary CRUD rate budget |
-| `recovery_resolve` | `POST /api/v1/admin/ledger/recovery/resolve` | `full` | Record an explicit landed or not-landed verdict for the exact retained operation and recovery version (below) |
 | `amend_rate_history` | `POST /api/v1/admin/ledger/amend-rate-history` | `full` | Append an attributed, back-dated correction to the dated rate-card history (below) |
 | `commit_upgrade` | `POST /api/v1/admin/commit-upgrade` | `full` | Commit the fleet to the release this node runs; a release this node does not run is refused. Honors `Idempotency-Key` |
 | `chain_break` | `POST /api/v1/admin/chain-break` | `full` | Deliberately break the journal chain (disaster recovery). `204` |
@@ -464,111 +462,15 @@ The 1.6.0 kernel verbs (each is served, `store_restore` only to refuse it; every
 | `trust_approve` | `POST /api/v1/admin/trust/approve` | `full` | Approve one trust key at what it was last sighted at. Durable across restart; idempotent with the optional `Idempotency-Key` header (1..128 of `A-Z a-z 0-9 . _ : -`, declared on the operation in the OpenAPI document) |
 | `trust_revoke` | `POST /api/v1/admin/trust/revoke` | `full` | Revoke one trust key: refused until approved again. Durable across restart; idempotent with the optional `Idempotency-Key` header (as approve) |
 
-### Retained ledger operation recovery
+### Ledger views (no retained-operation recovery)
 
-`POST /api/v1/admin/ledger/recovery/list` observes operations retained by the configured Store when
-an operation was sent but its landing outcome could not be established within the Store's receipt
-retention window. The list contains identifiers, immutable body fingerprints and recovery versions;
-it does not expose the retained bodies or a mutable dollar balance. Listing an operation grants no
-resolution authority. Both recovery endpoints require `full` scope and spend the ordinary CRUD
-request budget, including the observation-only list.
-
-`POST /api/v1/admin/ledger/recovery/resolve` requires the exact `operation_id`, `body_fingerprint`
-and `recovery_version` inspected by the operator, an explicit `verdict` (`landed` or `not_landed`),
-and a nonempty `reason` (at most 1024 bytes). Unknown fields are rejected. A verdict must follow an
-independent check of the Store's authoritative records. An expired receipt is never evidence that
-an operation did not land. The node refuses a stale version, a different immutable body, conflicting
-verdicts and an operation it has no current authority to resolve. Cross-node or old-owner operations
-require explicit fencing; observing them in a list cannot bypass it.
-
-**After a removal the ledger cells are the evidence, never the receipt.** When a settled unit is
-removed, its operations' ledger receipts and recovery heads are deleted together and no tombstone
-is kept. If one of those operations is later selected again, it is listed as `landed_unknown` with
-no receipt, although its usage and metering are already in the ledger. A missing receipt does not
-mean the operation did not land, and `not_landed` would charge it a second time under a new
-operation id. So the node checks the ledger itself before it accepts `not_landed` for a usage or
-metering operation:
-
-- the operation's receipt is present: it applied, and `not_landed` is refused;
-- otherwise `not_landed` is accepted only when one of the ledger cells the operation writes (its
-  usage cell for the bucket and window, or its metering row) holds no row at all. The operation
-  writes all its cells in one step, so an empty cell proves it never applied. Usage rows older
-  than the 31-day horizon are pruned, so an empty cell in such a window is not taken as proof;
-- in every other case `not_landed` is refused with `409 recovery_conflict`. The message says the
-  ledger cells, not the receipt, are the evidence. The attempt is audited as rejected and nothing
-  is posted.
-
-A refused operation stays `landed_unknown`. Read the ledger cells it writes (the key's or group's
-usage for that bucket and window, and the key's metering rows for that day) and compare them with
-the usage every other writer recorded there. If the cells hold its effect, resolve `landed`: that
-settles it and charges nothing more. Cells are totals with no per-operation mark, so this is the
-only way to tell. An operation that really did not land, in a bucket that other usage has already
-filled, can no longer be resolved `not_landed`. Resolving it `landed` leaves that chunk unbilled; it
-never bills it twice. Corrections keep their receipts and are not judged this way.
-
-**Boot adoption applies the same rule, and holds what it cannot decide.** When a node boots and
-finds operations owned by a node whose writer has stopped, it retires that writer permanently and
-takes over its operations. For a usage or metering operation with no recorded verdict, it decides
-exactly as the resolve verb would. If the receipt is present, the operation is settled as landed.
-If the receipt is absent and a ledger cell it writes holds no row, the operation never applied, so
-it is posted once. In every other case, the operation was usually removed with its unit and then
-selected again, and its receipt is gone while its cells already hold its effect. The node does not
-decide and does not post it. The operation stays with its old owner, unresolved, and appears in
-`list` with that `owner_node` and state `intent` or `landed_unknown`. The node also logs one
-error line (`recovery adoption held an operation of a permanently retired writer and did not
-post it`, with the operation id, origin node and origin writer) and increments the counter
-`busbar_recovery_adoption_held_total`. The gauge `busbar_recovery_adoption_held_operations` reads
-how many operations the node holds now. It is set at each boot or recovery replay and goes down as
-soon as an operator resolves one. Alert on the gauge: it stays above zero until the work is done.
-A held operation does not slow boot, block new traffic or hold back this node's journal trimming.
-
-When a not_landed decision posts an operation again, the post commits only if the receipt and
-the empty cell it relied on are still absent at that moment. This holds both for boot adoption and
-for an operator's verdict on an operation another node owns. If a write lands in between (a late
-apply by the old owner, or another node's post), nothing is posted. The operator's verdict fails
-with `409 recovery_conflict`, and boot adoption logs a warning and judges the operation again at
-the next replay.
-
-The alarm means a charge is waiting for an operator. Nothing has been billed twice, and nothing
-more is billed until someone resolves it. The node logs the hold and counts it again at each boot
-or recovery replay until the operation is resolved. Treat any increase as work to do:
-
-1. Find the held operation in `list` by the logged operation id; its `owner_node` is the retired
-   node's.
-2. Confirm that nothing the retired node sent for this operation is still running. Retiring its
-   writer stops its new writes, but not a backend call it had already started. Only then are both
-   quiescence attestations true.
-3. Read the ledger cells the operation writes, as described above. If they hold its effect,
-   resolve `landed`. That adopts the operation under this node, settles it and charges nothing
-   more. `not_landed` is refused with `409 recovery_conflict` for the same reason the node held it.
-
-**The audit row records what may be unbilled.** A `landed` verdict on an operation whose receipt
-is absent and whose cells all hold rows may leave its usage unbilled, because the cells cannot
-show it was ever charged. For that verdict, the `recovery_resolve` audit row carries
-`data.possibly_unbilled`: the `operation_id`, its `kind` (`usage` or `metering`), and its counts
-exactly as the operation states them. For usage that is one entry per cell, with the `bucket`,
-the `window` and the `delta` (requests, billable requests, and units by class per lane). For
-metering it is each metering delta. Busbar records the counts and prices nothing. Finance can
-price them against the rate card that applied at the time and decide whether to bill them by
-hand. Other verdicts leave `data` empty.
-
-The listing shows `can_resolve: false` for every operation another node owns, including held ones.
-Resolving still works: resolving an operation another node owns adopts it, after the two
-quiescence attestations.
-
-Both `sender_quiesced: true` and `backend_quiesced: true` are required explicit operator attestations: all senders for this operation have been retired or disarmed, and all outstanding backend mutations for it have settled. The durable verdict records both attestations and its operator evidence. A node lease or recovery-head change does not cancel an already-running backend write; a disconnect or matching aggregate count does not prove quiescence or whether the operation landed. A local in-flight sender still prevents resolution even when the operator attests quiescence.
-
-A foreign entry includes `owner_node` as 16 lower-case hexadecimal characters, so its sender can be identified without JSON integer rounding. Foreign inspection is read-only. Explicit resolution can adopt its selected custody under the new node only after both quiescence attestations; ordinary replay never adopts another live node's operations. Handover of an already definitive outcome preserves that outcome and its original audit; an opposite verdict is refused. A journal ownership change never proves that a backend call stopped.
-
-
-
-The Store confirms the durable, attributed verdict before the kernel can repost retained work or
-release a dependent negative correction. Retrying the same resolution returns its durable outcome;
-cancelling an HTTP request does not cancel a verdict already being recorded. No short-lived HTTP
-idempotency cache authorizes a second posting. Until an explicit verdict is durable, the original
-sent operation stays retained and is never automatically replayed with a fresh operation id. Fresh
-positive usage can continue; a dependent negative correction stays retained. Money continues to be
-the raw ledger counts priced against their historical rate cards.
+1.6.0 Removed (admin API revision 24): `POST /api/v1/admin/ledger/recovery/list` and
+`POST /api/v1/admin/ledger/recovery/resolve`. Money is written as one batch per node per flush
+interval (and a correction as its own candidate with its receipt), so no ledger operation is ever
+left "landed or not": there is nothing to list or resolve. Both paths answer the ordinary unknown
+route refusal, and their audit actions (`recovery_list`, `recovery_resolve`) are no longer
+written. A store still holding custody from a pre-release 1.6.0 build refuses the boot
+(`BUSBAR-9029`).
 
 The ledger views and audit-chain reads:
 

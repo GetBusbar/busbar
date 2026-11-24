@@ -577,6 +577,17 @@ impl FeeDebtObserver {
         if !state.prepared {
             return FeeDebtStatus::Pending;
         }
+        // THE SWITCH (C2): no flush capture ever arrives (the shared cells are not written); every
+        // charged target's fee left in a money tail when it was applied (the admission's own tail,
+        // or its release tail), so the original target set is complete. Whether that tail is
+        // COMMITTED is the native entry's retire rule (designer M10-SW-Q1), not this receipt's.
+        if crate::governance::batch::seam::building() {
+            let applied = u16::try_from(state.targets.len()).unwrap_or(u16::MAX);
+            return FeeDebtStatus::Complete(FeeDebtReceipt {
+                applied,
+                cancelled_before_send: 0,
+            });
+        }
         let mut receipt = FeeDebtReceipt {
             applied: 0,
             cancelled_before_send: 0,

@@ -109,8 +109,6 @@ const fn audit_action_of(verb: KernelVerb) -> Option<&'static str> {
         V::CommitUpgrade => "commit_upgrade",
         V::Adjust => "adjust",
         V::AmendRateHistory => "amend_rate_history",
-        V::RecoveryList => "recovery_list",
-        V::RecoveryResolve => "recovery_resolve",
         V::PutHooksNameAttachmentsTarget => "hook.attach",
         V::DeleteHooksNameAttachmentsTarget => "hook.detach",
         V::TrustApprove | V::MemberApprove => "trust_approve",
@@ -289,8 +287,6 @@ pub enum KernelVerb {
     CommitUpgrade,
     Adjust,
     AmendRateHistory,
-    RecoveryList,
-    RecoveryResolve,
     GetTrust,
     TrustApprove,
     TrustRevoke,
@@ -380,8 +376,6 @@ pub const TABLE: &[VerbRow] = table! {
     New CommitUpgrade "POST" "/api/v1/admin/commit-upgrade" "commit_upgrade";
     New Adjust "POST" "/api/v1/admin/adjust" "adjust";
     New AmendRateHistory "POST" "/api/v1/admin/ledger/amend-rate-history" "amend_rate_history";
-    New RecoveryList "POST" "/api/v1/admin/ledger/recovery/list" "recovery_list";
-    New RecoveryResolve "POST" "/api/v1/admin/ledger/recovery/resolve" "recovery_resolve";
     New GetOperationsKey "GET" "/api/v1/admin/operations/{key}" "get_operations_key";
     New GetWhoami "GET" "/api/v1/admin/whoami" "get_whoami";
     New PutHooksNameAttachmentsTarget "PUT" "/api/v1/admin/hooks/{name}/attachments/{target}" "put_hooks_name_attachments_target";

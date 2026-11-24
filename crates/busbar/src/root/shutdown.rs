@@ -59,7 +59,6 @@ pub(crate) enum Phase {
     Settle,
     Records,
     Money,
-    MoneyFallback,
     Seal,
     Journal,
     Audit,
@@ -67,12 +66,11 @@ pub(crate) enum Phase {
 }
 
 /// Every phase, in discriminant order: the progress line stores the current one as its index.
-const PHASES: [Phase; 9] = [
+const PHASES: [Phase; 8] = [
     Phase::Requests,
     Phase::Settle,
     Phase::Records,
     Phase::Money,
-    Phase::MoneyFallback,
     Phase::Seal,
     Phase::Journal,
     Phase::Audit,
@@ -86,7 +84,6 @@ impl Phase {
             Phase::Settle => "settle",
             Phase::Records => "records",
             Phase::Money => "money",
-            Phase::MoneyFallback => "money_fallback",
             Phase::Seal => "seal",
             Phase::Journal => "journal",
             Phase::Audit => "audit",
@@ -840,8 +837,9 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
         }
     }
 
-    // [2] money_stop, then the money driver's join, until C3. A panicked driver is replaced by
-    // the fallback; nothing is aborted.
+    // [2] money_stop, then the money driver's join, until C3. THE SWITCH: the driver writes no
+    // money (its last pass releases fleet leases only); money rides the core flusher's batches and
+    // the final batch below. There is no fallback: a driver that failed wrote nothing.
     drain.clock().stop_money();
     drain.enter(Phase::Money);
     if let Some(flusher) = flusher {
@@ -854,24 +852,6 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
                 failures.push(format!(
                     "background accounting flusher did not complete: {error}"
                 ));
-                if let Some(gov) = &governance {
-                    match drain
-                        .bounded(
-                            Phase::MoneyFallback,
-                            DrainHandle::spawn(money_fallback(gov.clone(), drain.clock().clone())),
-                            Cut::Seal,
-                        )
-                        .await
-                    {
-                        Joined::Done(Ok(failed)) => failures.extend(failed),
-                        Joined::Done(Err(error)) => {
-                            failures.push(format!("money fallback failed: {error}"))
-                        }
-                        Joined::Detached(_) => {
-                            failures.push("money fallback did not finish by the seal cut".into())
-                        }
-                    }
-                }
             }
             Joined::Detached(_) => {
                 failures.push("money driver did not finish by the seal cut".into());
@@ -1071,50 +1051,63 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
     }
     let runtime = book.as_ref().map(|book| book.runtime_journal.clone());
     if let Some(runtime) = &runtime {
-        // The cores' last lines are staged while staging is still open: a line handed over just
-        // before shutdown is committed by the flush below, not left in its core.
+        // THE SWITCH (B6): ONE awaited final batch. The cores' last lines and every money tail
+        // still held are staged while staging is open and committed in one pass (retried within
+        // the deadline); only an applied batch closes staging and drains the journal's own last
+        // originals. The periodic flusher above has returned and never flushes after the seal.
         let node = Arc::clone(drain.node());
+        let journal = runtime.clone();
+        let until = drain.until(Cut::Deadline).unwrap_or_else(Instant::now);
+        let retry =
+            Duration::from_millis(busbar_kernel::limits::usage_flush_interval_ms().clamp(1, 1_000));
         match drain
             .bounded(
                 Phase::Journal,
-                DrainHandle::spawn(async move { node.flush_cores().await }),
+                DrainHandle::spawn(async move {
+                    let passes = Arc::clone(&node);
+                    node.final_flush
+                        .run(
+                            || (),
+                            move || {
+                                let node = Arc::clone(&passes);
+                                async move { node.final_pass().await }
+                            },
+                            move || async move {
+                                journal.stop_staging().map_err(|error| {
+                                    format!("journal staging did not close: {error:?}")
+                                })?;
+                                journal.flush().await.map_err(|error| {
+                                    format!("journal originals remain unresolved: {error:?}")
+                                })
+                            },
+                            until,
+                            retry,
+                        )
+                        .await
+                }),
                 Cut::Deadline,
             )
             .await
         {
-            Joined::Done(Ok(Ok(()))) => {}
-            Joined::Done(Ok(Err(error))) => {
-                failures.push(format!("audit lines of the cores were not staged: {error}"))
+            Joined::Done(Ok(ended)) => {
+                use busbar_kernel::governance::batch::final_flush::Ended;
+                match ended {
+                    Ended::Retired { .. } => {}
+                    Ended::NotRetired { reason, .. } => failures.push(reason),
+                    Ended::Fenced { reason, .. } | Ended::Unavailable { reason, .. } => {
+                        failures.push(format!("the final batch was not applied: {reason}"));
+                        return incomplete(drain, gov, &late, "final_flush", &failures);
+                    }
+                }
             }
             Joined::Done(Err(error)) => {
-                failures.push(format!("final audit flush of the cores failed: {error}"))
+                failures.push(format!("final batch driver failed: {error}"));
+                return incomplete(drain, gov, &late, "final_flush", &failures);
             }
             Joined::Detached(_) => {
-                failures.push("final audit flush of the cores reached the deadline".into());
-                return incomplete(drain, gov, &late, "core_flush", &failures);
+                failures.push("the final batch reached the deadline".into());
+                return incomplete(drain, gov, &late, "final_flush", &failures);
             }
-        }
-        if let Err(error) = runtime.stop_staging() {
-            failures.push(format!("journal staging did not close: {error:?}"));
-        }
-        let journal = runtime.clone();
-        match drain
-            .bounded(
-                Phase::Journal,
-                DrainHandle::spawn(async move { journal.flush().await }),
-                Cut::Deadline,
-            )
-            .await
-        {
-            Joined::Done(Ok(Ok(()))) => {}
-            Joined::Done(Ok(Err(error))) => {
-                failures.push(format!("journal originals remain unresolved: {error:?}"))
-            }
-            Joined::Done(Err(error)) => {
-                failures.push(format!("journal final driver failed: {error}"))
-            }
-            Joined::Detached(_) => failures
-                .push("journal flush deadline reached; exact originals remain retained".into()),
         }
         if runtime.pending_records() != 0 {
             failures.push("native journal still owns unpublished originals".into());
@@ -1238,7 +1231,19 @@ fn incomplete(
     failures: &[String],
 ) -> i32 {
     let custody = gov.map(|g| g.spend_custody()).unwrap_or_default();
-    let code = custody.exit_code();
+    // THE SWITCH (E4): money is unsaved while the final batch did not apply, or, before the final
+    // batch ran, while the node still holds a money tail no commit has taken. In-memory cells are
+    // never evidence: their counts left in tails when they were applied.
+    let node = drain.node();
+    let money_unsaved = match node.final_flush.ended() {
+        Some(ended) => !ended.applied(),
+        None => node.tails.holds(),
+    };
+    let code = if money_unsaved {
+        busbar_kernel::governance::drain::EXIT_SPEND_UNSAVED
+    } else {
+        custody.exit_code()
+    };
     let live = gov.map_or(0, |g| g.admissions().live());
     busbar_kernel::diag_warn!(
         busbar_kernel::diagnostics::SHUTDOWN_DRAIN_INCOMPLETE,
@@ -1267,7 +1272,7 @@ fn incomplete(
             eprintln!("busbar: shutdown {list} {} {}", item.kind, item.detail);
         }
     }
-    if custody.spend_unsaved() {
+    if money_unsaved || custody.spend_unsaved() {
         busbar_kernel::diag_error!(
             busbar_kernel::diagnostics::SHUTDOWN_SPEND_UNPERSISTED,
             unpersisted = custody.unpersisted.len(),
@@ -1352,68 +1357,6 @@ fn audit_failure(joined: Joined<Result<(), String>>) -> Option<String> {
         Joined::Done(Ok(Err(error))) => Some(error),
         Joined::Done(Err(error)) => Some(format!("administrative audit driver failed: {error}")),
         Joined::Detached(_) => Some("administrative audit drain did not finish by its cut".into()),
-    }
-}
-
-/// The panic fallback for [M]: today's three drives, budgets final and metering final first,
-/// then the unit drive under the paced C3 halt. It never closes staging or flushes the journal,
-/// so the seal phase can still stage its final page.
-async fn money_fallback(gov: Arc<GovState>, clock: Arc<DrainClock>) -> Vec<String> {
-    let mut failures = Vec::new();
-    let c3 = clock
-        .armed_at()
-        .map_or_else(Instant::now, |at| clock.limit(at, Cut::Seal));
-    let budget_owner = gov.clone();
-    match tokio::spawn(async move { budget_owner.flush_budgets_final().await }).await {
-        Ok(flushed) => tracing::info!(flushed, "budget shutdown flush completed"),
-        Err(error) => failures.push(format!("budget final driver failed: {error}")),
-    }
-    let metering_owner = gov.clone();
-    match tokio::spawn(async move { metering_owner.flush_metering_final().await }).await {
-        Ok(flushed) => tracing::info!(flushed, "metering shutdown flush completed"),
-        Err(error) => failures.push(format!("metering final driver failed: {error}")),
-    }
-    let paced = PacedHalt::new(clock, c3);
-    match tokio::spawn(async move { gov.flush_unit_checkpoints_until(&|| paced.halt()).await })
-        .await
-    {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => failures.push(format!("unit checkpoints remain unresolved: {error}")),
-        Err(error) => failures.push(format!("unit checkpoint driver failed: {error}")),
-    }
-    failures
-}
-
-/// Stops before a batch that, at the previous batch's pace, would end after C3. A batch slower
-/// than the one before it can still cross C3; [2] then detaches the fallback (stated limit).
-pub(crate) struct PacedHalt {
-    clock: Arc<DrainClock>,
-    c3: Instant,
-    origin: Instant,
-    /// Nanoseconds since `origin` of the previous read; `u64::MAX` before the first.
-    last_ns: AtomicU64,
-}
-
-impl PacedHalt {
-    pub(crate) fn new(clock: Arc<DrainClock>, c3: Instant) -> Self {
-        Self {
-            clock,
-            c3,
-            origin: Instant::now(),
-            last_ns: AtomicU64::new(u64::MAX),
-        }
-    }
-
-    pub(crate) fn halt(&self) -> bool {
-        let now = Instant::now();
-        let at = u64::try_from(now.duration_since(self.origin).as_nanos()).unwrap_or(u64::MAX);
-        let prev = self.last_ns.swap(at, Ordering::Relaxed);
-        let step = if prev == u64::MAX {
-            Duration::ZERO
-        } else {
-            Duration::from_nanos(at.saturating_sub(prev))
-        };
-        self.clock.expired() || now + step >= self.c3
     }
 }
 
