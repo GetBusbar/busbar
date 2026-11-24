@@ -278,3 +278,25 @@ fn a_row_reads_the_label_keys_and_help_words_the_plane_states() {
         }
     }
 }
+
+/// MET-04: a catalogued family is a promise that a production path records it. The 1.6 Store
+/// journal has no quarantine: a damaged original fails the replay closed (`Error::Verification`,
+/// then `IncompleteReplay`; `replay_checks_middle_records_and_requires_completion`) and nothing
+/// moves a damaged remainder aside or counts it (the local `.wal` segments and quarantine files
+/// are retired, docs/migration-1.6.md). `busbar_journal_quarantined_total` could therefore only
+/// ever read 0, and its documented "incremented once per quarantine, at boot" was false: an alert
+/// on it would stay silent through real journal damage. It is retired from the catalogue, its name
+/// constant and both docs/observability.md tables, and stays out.
+#[test]
+fn the_never_recorded_journal_quarantine_family_is_neither_catalogued_nor_documented() {
+    const RETIRED: &str = "busbar_journal_quarantined_total";
+    assert!(
+        HOST_METRICS.iter().all(|d| d.name != RETIRED),
+        "{RETIRED} is catalogued but no production path records it"
+    );
+    let docs = include_str!("../../../../docs/observability.md");
+    assert!(
+        !docs.contains(RETIRED),
+        "docs/observability.md documents {RETIRED}, which nothing records"
+    );
+}
