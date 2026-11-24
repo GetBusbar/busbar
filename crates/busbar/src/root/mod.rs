@@ -159,6 +159,7 @@ pub(crate) mod port_mount;
 /// `busbar --store-kit` (DES-STOREKIT r2): the kernel's store kit against one store pack; harness
 /// builds only.
 #[cfg(feature = "test-harness")]
+#[path = "tests/store_kit_runner.rs"]
 pub(crate) mod store_kit_run;
 // The request-path modules' code that runs off the request path: once per configuration, generation
 // or process lifecycle, never per request.

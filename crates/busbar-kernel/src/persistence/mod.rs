@@ -40,9 +40,11 @@ pub mod scoped;
 mod slot_seal;
 pub mod startup;
 #[cfg(any(test, feature = "test-support"))]
+#[path = "tests/test_backend.rs"]
 pub mod test_backend;
 pub mod unpersisted;
 // The store kit: kernel-level Startup conformance run against a store (DES-STOREKIT r2: the
 // harness build's `--store-kit` runner, through the `store-kit` feature).
 #[cfg(any(test, feature = "test-support", feature = "store-kit"))]
+#[path = "tests/store_kit.rs"]
 pub mod store_kit;

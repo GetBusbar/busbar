@@ -3,4 +3,5 @@
 
 mod manifest_rows;
 use manifest_rows::{metadata_map, metadata_value};
+#[path = "tests/test_source_gen.rs"]
 mod test_source_gen;
