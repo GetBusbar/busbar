@@ -309,10 +309,14 @@ where
     E: From<TxnError> + Send + 'static,
 {
     let context = crate::auth::effect::current();
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("txn.lock");
     let guard = admit_effect(handle, context.as_ref())
         .await
         .map_err(E::from)?;
     let snapshot = handle.load();
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("txn.body");
     if mode == TransactionMode::Mutation {
         if let Some(overlay) = &snapshot.overlay_path {
             // A mutation may rebuild against a reopened Store. Judge the serving
@@ -329,8 +333,10 @@ where
     })?;
     let handle = Arc::clone(handle);
 
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("txn.apply_spawn");
     let audit_request = crate::audit::auditlog::current_request();
-    tokio::spawn(crate::audit::auditlog::scope_request(
+    let joined = tokio::spawn(crate::audit::auditlog::scope_request(
         audit_request,
         crate::auth::effect::scope(context.clone(), async move {
             let result = super::generation::scoped_async(
@@ -338,13 +344,19 @@ where
                 apply(&handle, outcome, mode, context.as_ref(), guard.authority),
             )
             .await;
+            #[cfg(any(test, feature = "test-support"))]
+            crate::test_hooks::diag_stall::mark("txn.release");
             drop(guard);
             crate::export::plugin::refresh_pending(&handle.load().exports);
+            #[cfg(any(test, feature = "test-support"))]
+            crate::test_hooks::diag_stall::mark("txn.task_end");
             result
         }),
     ))
-    .await
-    .map_err(|_| E::from(TxnError::Internal))?
+    .await;
+    #[cfg(any(test, feature = "test-support"))]
+    crate::test_hooks::diag_stall::mark("txn.joined");
+    joined.map_err(|_| E::from(TxnError::Internal))?
 }
 
 async fn apply<T, E>(
@@ -365,6 +377,8 @@ where
         // and preserve the receipt even if a provider revokes this credential during completion.
         if !committed && !matches!(outcome, Outcome::Value(_)) {
             if let Some(context) = context {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::test_hooks::diag_stall::mark("apply.revalidate");
                 authority = Some(context.revalidate(&handle.load()).await.map_err(E::from)?);
             }
         }
@@ -460,13 +474,19 @@ where
                 rates,
                 then,
             } => {
+                #[cfg(any(test, feature = "test-support"))]
+                crate::test_hooks::diag_stall::mark("apply.commit_async.admit");
                 super::security_policy::admit(&handle.load(), &next, context, authority)
                     .map_err(E::from)?;
                 handle
                     .check_candidate_generation(&next)
                     .map_err(swap_error::<E>)?;
                 let expected = handle.load();
+                #[cfg(any(test, feature = "test-support"))]
+                crate::test_hooks::diag_stall::mark("apply.commit_async.persist");
                 persist.await.map_err(swap_error::<E>)?;
+                #[cfg(any(test, feature = "test-support"))]
+                crate::test_hooks::diag_stall::mark("apply.commit_async.persisted");
                 if !Arc::ptr_eq(&expected, &handle.load()) {
                     if let Some(overlay) = &expected.overlay_path {
                         overlay.require_reload();
@@ -498,6 +518,8 @@ where
                         .map_err(swap_error::<E>)?,
                 }
                 committed = true;
+                #[cfg(any(test, feature = "test-support"))]
+                crate::test_hooks::diag_stall::mark("apply.commit_async.swapped");
                 outcome = Outcome::Async(then);
             }
             Outcome::Blocking(f) => {
@@ -528,7 +550,11 @@ where
                 .map_err(|_| E::from(TxnError::Internal))??;
             }
             Outcome::Async(future) => {
-                outcome = super::security_policy::scoped_async(authority, future).await?
+                #[cfg(any(test, feature = "test-support"))]
+                crate::test_hooks::diag_stall::mark("apply.async");
+                outcome = super::security_policy::scoped_async(authority, future).await?;
+                #[cfg(any(test, feature = "test-support"))]
+                crate::test_hooks::diag_stall::mark("apply.async.done");
             }
         }
     }
