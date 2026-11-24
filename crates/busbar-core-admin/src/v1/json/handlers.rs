@@ -2060,6 +2060,17 @@ async fn get_audit_as(
                 Cond::MalformedCursor,
             );
         }
+        // A restart is a cursor too: none is minted where it would not verify on every node that
+        // serves (Designer 2A 15:10 row 4).
+        match log.cursor_key_shared().await {
+            Ok(()) => {}
+            Err(AuditReadError::Unshared) => return cursor::unshared(),
+            Err(_) => {
+                return err_json(&AdminError::Unavailable(
+                    "the audit Store is unavailable".into(),
+                ))
+            }
+        }
         return restart_at(&AuditPosition::walk_start());
     }
     let after = match &w.after {
