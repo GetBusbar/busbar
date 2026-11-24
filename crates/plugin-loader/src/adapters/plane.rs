@@ -1195,11 +1195,72 @@ fn decode_recording(
     if call == Call::Upstream
         && declaration.facts() & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0
     {
+        tally_walk();
         declaration
             .validate_preparation(selected, recs)
             .map_err(fault)?;
     }
     walk(call, demux, declaration, exchange, recs, sink, metrics)
+}
+
+/// One pass over a plane answer's records (`perf/work-budget.toml`: one per plane answer).
+#[inline]
+fn tally_walk() {
+    busbar_contract::work_count::tally(busbar_contract::work_count::Work::PlaneAnswerWalk);
+}
+
+/// One plane answer reached the adapter, and the envelope walk (`Answer::parse`) that built it.
+#[inline]
+fn tally_answer(_answer: &Answer<'_>) {
+    busbar_contract::work_count::tally(busbar_contract::work_count::Work::PlaneAnswer);
+    tally_walk();
+}
+
+/// What judging a plane answer refused: `Envelope` is the generic answer check (`Answer::parse`), which the call
+/// layer charges to the instance (quarantine, `plugin_fault`); `Decode` is the plane decode's own refusal, handed
+/// back as the call's FAULT.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Judged {
+    Envelope(FaultReason),
+    Decode(FaultReason),
+}
+
+/// The host's whole judgement of one plane answer, as the shim and `PlaneAdapter::finish` make it: the envelope
+/// (a session opener's answer may lead with its TOKEN), then, for an OK answer, the plane decode into `sink`.
+/// A REFUSED or FAILED answer that passed the envelope is `Ok` here (its `PortError` is the adapter's).
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn judge(
+    status: Status,
+    bytes: &[u8],
+    opener: bool,
+    call: Call,
+    declaration: Declaration<'_>,
+    exchange: Option<u32>,
+    sink: &mut dyn FnMut(PlaneOut<'_>),
+) -> Result<(), Judged> {
+    let answer = if opener {
+        Answer::parse_opener(status, bytes)
+    } else {
+        Answer::parse(status, bytes)
+    }
+    .map_err(Judged::Envelope)?;
+    tally_answer(&answer);
+    if !answer.is_ok() {
+        return Ok(());
+    }
+    decode_recording(
+        call,
+        false,
+        declaration,
+        None,
+        exchange,
+        answer.records(),
+        sink,
+        None,
+    )
+    .map_err(Judged::Decode)
 }
 
 fn walk(
@@ -1211,6 +1272,7 @@ fn walk(
     sink: &mut dyn FnMut(PlaneOut<'_>),
     metrics: Option<&busbar_ports::metric::InstanceMetrics>,
 ) -> Result<(), FaultReason> {
+    tally_walk();
     let mut s = Seen {
         head: matches!(call, Call::Upstream | Call::Probe),
         ..Seen::default()
@@ -2433,6 +2495,7 @@ impl<N: Needs> PlaneAdapter<N> {
         selected: Option<SelectedResource<'_>>,
         exchange: Option<u32>,
     ) -> Result<(), PortError> {
+        tally_answer(answer);
         self.failure(answer)?;
         let demux = self.proxy.instance().methods & p::M_DEMUX != 0;
         decode_recording(
@@ -4629,6 +4692,10 @@ mod tests {
 #[cfg(test)]
 #[path = "plane_fallback_tests.rs"]
 mod fallback_tests;
+
+#[cfg(test)]
+#[path = "plane_answer_walk_tests.rs"]
+mod answer_walk_tests;
 
 /// The per-route describe items: the admission is required and judged by the contract's load rules and kept as
 /// written; the retired route challenge is refused.

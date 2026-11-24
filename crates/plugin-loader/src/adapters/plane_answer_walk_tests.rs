@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! PERF-ANSWER-ONE-WALK pins: every refusal the host's judgement of a plane answer makes (the envelope check, the
+//! plane decode, the cross-record rules) is the same value from the same answer, an envelope refusal is still
+//! told apart from a decode refusal (the first is charged to the instance), and a refused answer hands nothing to
+//! the sink (whole or nothing), however the judgement walks the records.
+
+use super::*;
+use busbar_plugin_abi::fail::fact::FACT_RETRY_AFTER_S;
+use busbar_plugin_abi::fail::{failed, refused, FAIL_TEXT_WIRE_MAX};
+use busbar_plugin_abi::records::{FailRec, TokenRec};
+
+/// The answer judged as `call`'s, with no usage classes declared: the result and the items the sink saw.
+fn run(status: Status, bytes: &[u8], opener: bool, call: Call) -> (Result<(), Judged>, usize) {
+    let describe = PlaneDescribe::default();
+    let declaration =
+        Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+    let mut seen = 0usize;
+    let got = judge(status, bytes, opener, call, declaration, None, &mut |_| {
+        seen += 1
+    });
+    (got, seen)
+}
+
+/// An OK `request` answer: the refusal (or Ok) and the sink count.
+fn ok(bytes: &[u8]) -> (Result<(), Judged>, usize) {
+    run(Status::OK, bytes, false, Call::Request)
+}
+
+/// RESPOND 200, `pairs` header PAIRs, a BODY and END: `3 + pairs` items.
+fn served(pairs: usize) -> Reply {
+    let mut r = Reply::new();
+    r.put_pod(
+        t::RESPOND,
+        &p::Respond {
+            status: 200,
+            flags: 0,
+        },
+    )
+    .unwrap();
+    for at in 0..pairs {
+        r.put_pair(g::PAIR, "x-pin", format!("{at}").as_bytes())
+            .unwrap();
+    }
+    r.put(t::BODY, b"{\"ok\":true}").unwrap();
+    r.put(t::END, b"").unwrap();
+    r
+}
+
+fn forward(r: &mut Reply) {
+    r.put_pod(t::FORWARD, &p::Forward { flags: 0, _r: 0 })
+        .unwrap();
+}
+
+fn token() -> Reply {
+    let mut r = Reply::new();
+    r.put_pod(
+        g::TOKEN,
+        &TokenRec {
+            token: (1 << 63) | 5,
+        },
+    )
+    .unwrap();
+    r
+}
+
+fn joined(first: &Reply, then: &Reply) -> Vec<u8> {
+    let mut bytes = first.as_bytes().to_vec();
+    bytes.extend_from_slice(then.as_bytes());
+    bytes
+}
+
+fn envelope(reason: FaultReason) -> (Result<(), Judged>, usize) {
+    (Err(Judged::Envelope(reason)), 0)
+}
+
+fn decode(reason: FaultReason) -> (Result<(), Judged>, usize) {
+    (Err(Judged::Decode(reason)), 0)
+}
+
+fn misplaced_tag(tag: u16) -> FaultReason {
+    FaultReason::BadRecords(RecErr::Unknown(tag))
+}
+
+#[test]
+fn a_whole_answer_reaches_the_sink_item_by_item() {
+    assert_eq!(ok(served(2).as_bytes()), (Ok(()), 5));
+    // Longer than any answer the adapter holds back on its stack: every item still arrives, once.
+    assert_eq!(ok(served(40).as_bytes()), (Ok(()), 43));
+    // A session opener's leading TOKEN is the session's, not an item.
+    let opener = joined(&token(), &served(1));
+    assert_eq!(run(Status::OK, &opener, true, Call::Request), (Ok(()), 4));
+}
+
+#[test]
+fn a_broken_frame_is_an_envelope_fault_and_reaches_nobody() {
+    let whole = served(1);
+    let mut truncated = whole.as_bytes().to_vec();
+    truncated.truncate(truncated.len() - 4);
+    assert_eq!(
+        ok(&truncated),
+        envelope(FaultReason::BadRecords(RecErr::Truncated))
+    );
+    let mut reserved = whole.as_bytes().to_vec();
+    reserved[2] = 1;
+    assert_eq!(
+        ok(&reserved),
+        envelope(FaultReason::BadRecords(RecErr::Reserved))
+    );
+    // A frame broken after many good items: still nothing delivered.
+    let mut late = served(40).as_bytes().to_vec();
+    late.truncate(late.len() - 4);
+    assert_eq!(
+        ok(&late),
+        envelope(FaultReason::BadRecords(RecErr::Truncated))
+    );
+}
+
+#[test]
+fn a_tag_no_ok_answer_may_carry_is_an_envelope_fault() {
+    // A TOKEN outside a session opener's first record is a forged context (P079B).
+    let tokened = joined(&token(), &served(1));
+    assert_eq!(ok(&tokened), envelope(FaultReason::UnknownTag(g::TOKEN)));
+    let late_token = joined(&served(1), &token());
+    assert_eq!(
+        run(Status::OK, &late_token, true, Call::Request),
+        envelope(FaultReason::UnknownTag(g::TOKEN))
+    );
+    for tag in [g::ERROR, g::FAIL, g::NEED, 0x0048, 0x000A, 0x5000, 0xFFFF] {
+        let mut r = served(1);
+        r.put(tag, b"").unwrap();
+        assert_eq!(
+            ok(r.as_bytes()),
+            envelope(FaultReason::UnknownTag(tag)),
+            "{tag:#06x}"
+        );
+    }
+}
+
+#[test]
+fn a_record_the_plane_may_not_answer_is_a_decode_fault() {
+    // A generic describe item and an undefined kind tag pass the envelope; the plane decode refuses them.
+    for tag in [g::D_METHODS, 0x4FFF] {
+        let mut r = served(1);
+        r.put(tag, b"").unwrap();
+        assert_eq!(
+            ok(r.as_bytes()),
+            decode(FaultReason::UnknownTag(tag)),
+            "{tag:#06x}"
+        );
+    }
+    // A malformed field: a status outside 100..=599.
+    let mut r = Reply::new();
+    r.put_pod(
+        t::RESPOND,
+        &p::Respond {
+            status: 99,
+            flags: 0,
+        },
+    )
+    .unwrap();
+    r.put(t::END, b"").unwrap();
+    assert_eq!(
+        ok(r.as_bytes()),
+        decode(FaultReason::BadRecords(RecErr::Size))
+    );
+    // An END with a payload.
+    let mut r = served(0);
+    r.put(t::END, b"x").unwrap();
+    assert_eq!(
+        ok(r.as_bytes()),
+        decode(FaultReason::BadRecords(RecErr::Size))
+    );
+    // A METRIC body too short for its observation: no item, no metric.
+    let mut r = served(1);
+    r.put(g::METRIC, b"abc").unwrap();
+    assert_eq!(
+        ok(r.as_bytes()),
+        decode(FaultReason::BadRecords(RecErr::Size))
+    );
+}
+
+#[test]
+fn a_duplicate_or_late_record_is_a_decode_fault_and_reaches_nobody() {
+    let mut twice = Reply::new();
+    forward(&mut twice);
+    forward(&mut twice);
+    assert_eq!(ok(twice.as_bytes()), decode(misplaced_tag(t::FORWARD)));
+    // FORWARD beside client records is judged only at the end of the answer.
+    let mut late = served(40);
+    forward(&mut late);
+    assert_eq!(ok(late.as_bytes()), decode(misplaced_tag(t::FORWARD)));
+    // A render answer without its END, also judged at the end.
+    let mut render = Reply::new();
+    render
+        .put_pod(
+            t::RESPOND,
+            &p::Respond {
+                status: 503,
+                flags: 0,
+            },
+        )
+        .unwrap();
+    render.put(t::BODY, b"down").unwrap();
+    assert_eq!(
+        run(Status::OK, render.as_bytes(), false, Call::Render),
+        decode(misplaced_tag(t::END))
+    );
+}
+
+#[test]
+fn an_envelope_fault_anywhere_outranks_an_earlier_decode_fault() {
+    let mut twice = Reply::new();
+    forward(&mut twice);
+    forward(&mut twice);
+    let mut truncated = joined(&twice, &served(1));
+    truncated.truncate(truncated.len() - 4);
+    assert_eq!(
+        ok(&truncated),
+        envelope(FaultReason::BadRecords(RecErr::Truncated))
+    );
+    let mut error = Reply::new();
+    error.put(g::ERROR, b"").unwrap();
+    assert_eq!(
+        ok(&joined(&twice, &error)),
+        envelope(FaultReason::UnknownTag(g::ERROR))
+    );
+    let mut describe = Reply::new();
+    describe.put(g::D_METHODS, b"").unwrap();
+    assert_eq!(
+        ok(&joined(&describe, &token())),
+        envelope(FaultReason::UnknownTag(g::TOKEN))
+    );
+}
+
+fn fail(status: Status, code: u32, text: &[u8]) -> Reply {
+    let mut r = Reply::new();
+    r.put_pod_tail(
+        g::FAIL,
+        &FailRec {
+            status: status.0,
+            code,
+        },
+        text,
+    )
+    .unwrap();
+    r
+}
+
+#[test]
+fn a_refused_or_failed_answer_is_judged_whole_by_its_envelope() {
+    let refused_ok = fail(Status::REFUSED, refused::R_INVALID, b"no");
+    assert_eq!(
+        run(Status::REFUSED, refused_ok.as_bytes(), false, Call::Request),
+        (Ok(()), 0)
+    );
+    assert_eq!(
+        run(Status::REFUSED, &[], false, Call::Request),
+        envelope(FaultReason::MissingFail)
+    );
+    let mut refused_fact = fail(Status::REFUSED, refused::R_INVALID, b"no");
+    refused_fact.put_fact(FACT_RETRY_AFTER_S, 5).unwrap();
+    assert_eq!(
+        run(
+            Status::REFUSED,
+            refused_fact.as_bytes(),
+            false,
+            Call::Request
+        ),
+        envelope(misplaced_tag(g::FACT))
+    );
+    let mut twice = fail(Status::FAILED, failed::F_UPSTREAM, b"down");
+    twice.put_fact(FACT_RETRY_AFTER_S, 5).unwrap();
+    twice.put_fact(FACT_RETRY_AFTER_S, 6).unwrap();
+    assert_eq!(
+        run(Status::FAILED, twice.as_bytes(), false, Call::Request),
+        envelope(misplaced_tag(g::FACT))
+    );
+    let long = vec![b'x'; FAIL_TEXT_WIRE_MAX + 1];
+    let oversized = fail(Status::FAILED, failed::F_UPSTREAM, &long);
+    assert_eq!(
+        run(Status::FAILED, oversized.as_bytes(), false, Call::Request),
+        envelope(FaultReason::BadRecords(RecErr::Size))
+    );
+    let crossed = fail(Status::REFUSED, refused::R_INVALID, b"no");
+    assert_eq!(
+        run(Status::FAILED, crossed.as_bytes(), false, Call::Request),
+        envelope(FaultReason::BadStatus(Status::REFUSED.0))
+    );
+    let bad_text = fail(Status::FAILED, failed::F_UPSTREAM, &[0xFF, 0xFE]);
+    assert_eq!(
+        run(Status::FAILED, bad_text.as_bytes(), false, Call::Request),
+        envelope(FaultReason::BadRecords(RecErr::Utf8))
+    );
+    for (status, reason) in [
+        (Status::NEED, FaultReason::NeedOutsideAsync),
+        (Status::FAULT, FaultReason::Panic),
+        (Status(77), FaultReason::BadStatus(77)),
+    ] {
+        assert_eq!(
+            run(status, served(1).as_bytes(), false, Call::Request),
+            envelope(reason)
+        );
+    }
+}
