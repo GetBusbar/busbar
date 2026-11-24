@@ -377,7 +377,7 @@ async fn a_record_the_full_queue_refuses_is_recorded_once_the_queue_drains() {
     settle_races_a_driving_retire(&rig, || {
         assert_eq!(
             fill_admin_queue(),
-            crate::audit::auditlog::MAX_PENDING_AUDIT
+            crate::audit::auditlog::MAX_PENDING_AUDIT - crate::audit::auditlog::OPERATOR_AUDIT_ROOM
         );
     })
     .await;

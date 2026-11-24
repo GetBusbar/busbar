@@ -98,7 +98,7 @@ fn a_record_the_full_queue_refuses_is_held_and_named() {
     // Fill the drained admin audit queue to its bound; with no runtime here nothing drains it.
     assert_eq!(
         fill_admin_queue(),
-        crate::audit::auditlog::MAX_PENDING_AUDIT
+        crate::audit::auditlog::MAX_PENDING_AUDIT - crate::audit::auditlog::OPERATOR_AUDIT_ROOM
     );
     let seen = writer(ObservedBy::ExpiredLeasePass);
     ledger.retain(&seen);

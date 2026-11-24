@@ -37,7 +37,7 @@ The thousands digit is the area.
 | [BUSBAR-2041](/docs/1.6/errors/BUSBAR-2041/) | Per-task provenance chain failed hash-chain verification on restore (tamper) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-2042](/docs/1.6/errors/BUSBAR-2042/) | Plane per-call records failed hash-chain verification on restore (tamper evidence) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-2043](/docs/1.6/errors/BUSBAR-2043/) | Admin audit records failed hash-chain verification on restore (tamper evidence) | 1.6.0 |
-| [BUSBAR-2044](/docs/1.6/errors/BUSBAR-2044/) | Admin audit record could not be written through the durable journal seam (evidence lost) | 1.6.0 |
+| [BUSBAR-2044](/docs/1.6/errors/BUSBAR-2044/) | Admin audit record could not be written through the durable journal seam (evidence lost) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-2045](/docs/1.6/errors/BUSBAR-2045/) | Persisted plane per-call record could not be decoded on restore (skipped, not dropped) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-2046](/docs/1.6/errors/BUSBAR-2046/) | Persisted journal record could not be reframed on restore (skipped, not dropped) | 1.6.0 |
 | [BUSBAR-2047](/docs/1.6/errors/BUSBAR-2047/) | Persisted admin audit record could not be decoded on restore (skipped, not dropped) | 1.6.0 |

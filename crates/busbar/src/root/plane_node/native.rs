@@ -50,6 +50,9 @@ pub(super) struct NativeUnit {
     // The request this unit answers: its flight ends (its place goes back) at physical
     // retirement with a terminal elected, while its bytes stay charged (PERF-1 B).
     request: RequestLease,
+    // The unit's own audit rows (PERF-1-AUDIT C.2): held here until the retirement join hands
+    // them to the admin audit queue (the fifth join); never dropped with the entry.
+    audit_rows: busbar_kernel::audit::auditlog::UnitAuditRows,
 }
 
 /// A loan to one installed original. It neither owns Node nor creates a second entry.
@@ -232,6 +235,7 @@ impl Node {
                     ordinary: ordinary.clone(),
                     billing: billing.clone(),
                     request,
+                    audit_rows: busbar_kernel::audit::auditlog::UnitAuditRows::default(),
                 }),
                 queued: Queued::Out,
             },
@@ -852,6 +856,37 @@ fn join_owner(book: &mut super::terminal_book::TerminalBook, item: Item) -> Opti
 }
 
 impl Node {
+    /// KEEP ONE AUDIT ROW IN ITS UNIT'S CUSTODY (PERF-1-AUDIT C.2): appended to the native entry
+    /// of `key`, handed to the queue by its retirement (the fifth join). `Err(row)` when no native
+    /// entry holds `key` (the unit already left the book, or is no native unit): the caller hands
+    /// it to the queue's own hold, so does a book lock already held (a row written under the
+    /// entry lock, on this thread or another): the row is never waited for and never dropped,
+    /// and no caller can deadlock on it. Never waits on the audit queue.
+    pub(crate) fn hold_unit_row(
+        &self,
+        key: UnitKey,
+        row: busbar_kernel::audit::auditlog::UnitAuditRow,
+    ) -> Result<(), busbar_kernel::audit::auditlog::UnitAuditRow> {
+        let mut guard = match self.lost.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return Err(row),
+        };
+        let Some(book) = guard.as_mut() else {
+            return Err(row);
+        };
+        for class in [AdmissionClass::Data, AdmissionClass::Operator] {
+            if let Some(native) = book
+                .get_mut(class, key)
+                .and_then(|entry| entry.state.native_mut())
+            {
+                native.audit_rows.push(row);
+                return Ok(());
+            }
+        }
+        Err(row)
+    }
+
     /// The terminal book's lock, as a retirement pass takes it (counted under test: T-A2).
     fn retire_lock(&self) -> std::sync::MutexGuard<'_, Option<super::terminal_book::TerminalBook>> {
         #[cfg(test)]
@@ -1070,6 +1105,12 @@ impl Node {
             .zip(native.original_receipt.as_ref())
             .is_some_and(|(staged, receipt)| receipt.confirms(staged));
         if !(money && notary && native.journal_confirmed && native.physical_retired()) {
+            return Err(Unjoined::Held);
+        }
+        // THE FIFTH JOIN (PERF-1-AUDIT C.2): the unit's own audit rows reach the admin audit queue
+        // before it may leave the book. A full queue keeps the unit (and its rows) retained for the
+        // next tick; nothing waits and nothing is dropped.
+        if !native.audit_rows.transfer() {
             return Err(Unjoined::Held);
         }
         if native

@@ -91,11 +91,35 @@ fn coalesced_is_added_only_when_events_were_folded() {
 
 #[test]
 fn engine_event_actions_are_in_the_closed_catalogue() {
-    for event in [node_boot(&[]), node_drain(), diagnostic_raised(1, "x", 1)] {
+    for event in [
+        node_boot(&[]),
+        node_drain(),
+        diagnostic_raised(1, "x", 1),
+        audit_backpressure("unit"),
+    ] {
         assert!(
             super::super::auditlog::AUDIT_ACTIONS.contains(&event.action),
             "{}",
             event.action
         );
     }
+}
+
+/// PERF-1-AUDIT C.2: an engine row the queue refused stays due in its coalescer; every later
+/// event of its key folds into it (`data.coalesced`), and nothing is lost.
+#[test]
+fn a_refused_engine_row_stays_due_and_counts_what_folds_into_it() {
+    let mut c = Coalescer::default();
+    assert_eq!(c.admit("node.boot", "", 1), Some(0));
+    c.hold(node_boot(&[]), 0);
+    assert_eq!(c.admit("node.boot", "", 2), None, "held: the event folds");
+    assert_eq!(c.admit("node.boot", "", 3), None);
+    assert_eq!(c.held(), 1, "one held row per key");
+    let held = c.take_held();
+    assert_eq!(held.len(), 1);
+    assert_eq!(
+        held[0].1, 2,
+        "both later events are counted in the held row"
+    );
+    assert_eq!(c.held(), 0);
 }

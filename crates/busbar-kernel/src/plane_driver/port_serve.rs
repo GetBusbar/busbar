@@ -148,7 +148,11 @@ impl Books for UnitBooks<'_> {
     }
 
     fn audit(&self, row: &AuditRow) {
-        if self.money.audit(row, self.principal).is_err() {
+        if self
+            .money
+            .audit_for(self.ctx.key, row, self.principal)
+            .is_err()
+        {
             tracing::warn!(action = &*row.action, "a plane audit row was not accepted");
         }
     }
