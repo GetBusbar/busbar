@@ -320,6 +320,12 @@ pub struct Egress {
     /// The request body limit (`limits.request_body_max_bytes`): it bounds what an open-body attempt writes
     /// before its head (the opening and the `upstream` answer's queued messages).
     pub request_body_max: usize,
+
+    /// SEC-01 LOCK 1: this seat's plane is admitted for `upstream_credentials: passthrough` (the
+    /// catalog-plane predicate: the plane walks provider-backed members), stated by the root where
+    /// the plane is known. On a plane outside it no attempt relays the caller's credential, whatever
+    /// a member or binding was configured to do.
+    pub passthrough_admitted: bool,
 }
 
 /// What one unit's walk is told at its start.
@@ -1933,6 +1939,18 @@ impl EgressFarEnd<'_> {
         self.lock().live.as_ref().is_some_and(|l| l.passthrough)
     }
 
+    /// SEC-01: whether this unit may relay its caller's credential at all: only on a plane admitted
+    /// for passthrough (LOCK 1, [`Egress::passthrough_admitted`]), and only a credential Busbar did
+    /// not accept as its own (LOCK 2, [`crate::auth::CallerCredential::is_busbar_own`]).
+    fn may_relay_caller_credential(&self) -> bool {
+        self.egress.passthrough_admitted
+            && !self
+                .route
+                .caller_credential
+                .as_ref()
+                .is_some_and(crate::auth::CallerCredential::is_busbar_own)
+    }
+
     async fn native_credential(
         &self,
         binding: &crate::auth_bindings::native::NativeBinding,
@@ -2095,7 +2113,10 @@ impl EgressFarEnd<'_> {
             headers,
             defaults,
 
-            caller_credential: if binding.passthrough || self.live_passthrough() {
+            // Lent only where a relay may happen at all (SEC-01): the send refused any other first.
+            caller_credential: if (binding.passthrough || self.live_passthrough())
+                && self.may_relay_caller_credential()
+            {
                 Some(self.route.caller_credential.as_ref().map_or_else(
                     busbar_contract::SharedSecret::default,
                     crate::auth::CallerCredential::lend,
@@ -2175,10 +2196,12 @@ impl EgressFarEnd<'_> {
                     live.member_set.clone(),
                     live.member.name.clone(),
                     live.record.clone(),
+                    live.member.passthrough,
                 )
             })
         };
-        let Some((destination, selected_set, qualified_member, record)) = live else {
+        let Some((destination, selected_set, qualified_member, record, member_relays)) = live
+        else {
             self.lock().unsent = Some(RefusalCode::UnsentNoAttempt);
             return false;
         };
@@ -2195,6 +2218,23 @@ impl EgressFarEnd<'_> {
             self.lock().unsent = Some(RefusalCode::UnsentNoRoute);
             return false;
         };
+        // SEC-01, the locks at use, whatever the config said: an attempt that would relay the caller's
+        // credential (its member or its binding is passthrough) is never sent on a plane outside the
+        // passthrough predicate (LOCK 1), nor with a credential Busbar accepted as its own (LOCK 2).
+        // The unit is refused before anything is dialled, as a credential it cannot present is.
+        let relays = member_relays
+            || matches!(&route.auth, Some(AuthBinding::Configured(binding)) if binding.passthrough);
+        if relays && !self.may_relay_caller_credential() {
+            tracing::warn!(
+                provider = %route.provider,
+                plane_admitted = e.passthrough_admitted,
+                "a passthrough attempt was refused: the caller's credential is relayed only on a plane \
+                 admitted for passthrough, and never when Busbar accepted it as its own"
+            );
+            self.lock().refused = Some(ReasonCode::CredentialUnavailable);
+            self.settle_attempt(&record);
+            return false;
+        }
 
         // A request that rides the member's message transport names no need of its own: it is the member's
         // need whose transport spells the base URL `ws://` or `wss://`. A member with none bound is not sent
