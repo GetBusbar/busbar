@@ -208,7 +208,7 @@ crate::kind! {
             pub code: u32,
         }
         /// Billable usage. `amount` × 10^-`scale` units of the declared class (D_USAGE_CLASS); scale 0..=9.
-        /// source = SRC_*. Tail = class text (`[a-z0-9_.:]{1,64}`). Core maps it to the ledger (§12.4).
+        /// source = SRC_REPORTED (the one source). Tail = class text (`[a-z0-9_.:]{1,64}`). Core maps it to the ledger (§12.4).
         /// Round 11: **cumulative**. A USAGE states the session's running total for (class, source) so
         /// far; a later USAGE for the same (class, source) in any answer of the same session replaces it,
         /// never adds. Core posts only the last value per (class, source), once, when the session ends
@@ -663,8 +663,9 @@ crate::kind! {
             /// per-attempt outcome (AttemptRec + reason), compliance audit row (AuditRec + action + resource).
             ATTEMPT = 0x0138;
             AUDIT = 0x0139;
-            /// `request` answer: expected usage of one class for this request (UsageRec + class text; source
-            /// must be SRC_ESTIMATED). Core prices it per candidate into C_COST_TERM (§8.4). Plane-local.
+            /// `request` answer: expected usage of one class for this request (UsageRec + class text; `source`
+            /// is reserved and must be 0: core refuses anything else). Core prices it per candidate into
+            /// C_COST_TERM (§8.4). Plane-local.
             EXPECT = 0x013A;
             /// Selected preparation input/echo; upstream answer only (SelectedResourceRec + resource).
             SELECTED_RESOURCE = 0x0160;
@@ -1221,10 +1222,11 @@ crate::kind! {
             RENDER_CATALOG: u32 = 2;
             RV_ACCEPT: u32 = 1;
             RV_REMOTE: u32 = 2;
-        /// usage sources (map 1:1 to the ledger's existing sources, §12.4) and units.
+        /// usage sources (map 1:1 to the ledger's existing sources, §12.4) and units. INTERFACE-MOVE row 20: 2 was
+        /// SRC_ESTIMATED and 3 SRC_FLOOR, both retired (RETIRED_VALUES), never reused: usage a plane read is
+        /// SRC_REPORTED; usage it could not read is stated with USAGE_UNREAD, never estimated or floored. A USAGE
+        /// stating 2 or 3 is refused (BUSBAR-7115).
             SRC_REPORTED: u32 = 1;
-            SRC_ESTIMATED: u32 = 2;
-            SRC_FLOOR: u32 = 3;
             UNIT_COUNT: u32 = 1;
         /// 2 was UNIT_TOKENS: retired. A plane states every counted class as UNIT_COUNT and names a total of some of
         /// them with D_UNIT_SUM; a describe stating unit 2 is refused. Never reused.
@@ -1267,7 +1269,13 @@ crate::kind! {
         /// 0x100: retired, never reused (the requested member is W_MEMBER 0x106; the old name is in RETIRED_VALUES).
         /// 0x103 was W_MAX_TOKENS: retired (nothing read it). A request cap is a projection field the plane states under
         /// its own name (`PROJECT_FIELD`); the number is never reused and core reads no want of it.
-            RETIRED_VALUES: &[(&str, u32)] = &[("W_MODEL", 0x100), ("W_MAX_TOKENS", 0x103), ("UNIT_TOKENS", 2)];
+            RETIRED_VALUES: &[(&str, u32)] = &[
+                ("W_MODEL", 0x100),
+                ("W_MAX_TOKENS", 0x103),
+                ("UNIT_TOKENS", 2),
+                ("SRC_ESTIMATED", 2),
+                ("SRC_FLOOR", 3),
+            ];
             W_UPSTREAM: u32 = 0x104;
             W_AFFINITY: u32 = 0x105;
         /// protocol facts. 0x201..=0x205 and 0x20A (round 2's token counts and F_REQUESTS) are retired: usage is

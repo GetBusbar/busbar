@@ -391,7 +391,7 @@ async fn callback_rollback_owns_only_original_admission_until_handoff_commits() 
 #[tokio::test]
 async fn selected_session_reports_keep_source_precedence_and_reject_attempt_classes_atomically() {
     use crate::plane_driver::usage::SessionUsage;
-    use busbar_plugin_abi::plane::{UsageRec, SRC_ESTIMATED, SRC_FLOOR, SRC_REPORTED};
+    use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED};
     let (money, _, context, _lease, request) = selected_fixture(98, true).await;
     let descriptor = declaration(&context);
     let selected = money
@@ -405,7 +405,8 @@ async fn selected_session_reports_keep_source_precedence_and_reject_attempt_clas
         .unwrap();
     // The plane described both; the request declaration refuses `tokens.custom` (an attempt class).
     let mut usage = SessionUsage::declaring(&["calls.custom", "tokens.custom"]);
-    for (amount, source) in [(20, SRC_ESTIMATED), (16, SRC_FLOOR), (8, SRC_REPORTED)] {
+    // INTERFACE-MOVE row 20 (doctor-authorised): reported is the one source a session keeps.
+    for (amount, source) in [(8, SRC_REPORTED)] {
         usage
             .answer(
                 "calls.custom",
@@ -682,7 +683,7 @@ async fn counted_selected_admission_bypasses_exhausted_money_budget() {
 async fn selected_session_refuses_observation_owned_and_out_of_range_facts() {
     use crate::plane_driver::usage::SessionUsage;
     use crate::plane_driver::NativeAttemptError;
-    use busbar_plugin_abi::plane::{UsageRec, SRC_ESTIMATED, SRC_REPORTED};
+    use busbar_plugin_abi::plane::{UsageRec, SRC_REPORTED};
     let (money, _, context, _lease, request) = selected_fixture(198, true).await;
     let descriptor = declaration(&context);
     let selected = money
@@ -734,7 +735,7 @@ async fn selected_session_refuses_observation_owned_and_out_of_range_facts() {
             UsageRec {
                 amount: i64::MAX as u64 + 1,
                 scale: 6,
-                source: SRC_ESTIMATED,
+                source: SRC_REPORTED,
             },
         )
         .unwrap();

@@ -203,7 +203,8 @@ impl Plane for WidgetsPlane {
         let widgets = requested_widgets(req)?;
         out.put_pod(t::FORWARD, &p::Forward { flags: 0, _r: 0 })?;
         out.put_fact_text(p::W_MEMBER, GROUP)?;
-        count_of(WIDGETS, widgets, p::SRC_ESTIMATED, t::EXPECT, out)?;
+        // EXPECT's source is reserved: 0 (INTERFACE-MOVE row 20).
+        count_of(WIDGETS, widgets, 0, t::EXPECT, out)?;
         Ok(Order {
             widgets,
             body: body.get().to_vec(),

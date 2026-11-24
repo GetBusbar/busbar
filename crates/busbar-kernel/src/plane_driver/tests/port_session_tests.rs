@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RELAY, ATT_RETRY, AUDIT_APPLIED, AUDIT_REJECTED, FROM_CLIENT,
-    FROM_CORE, FROM_UPSTREAM, SRC_ESTIMATED, SRC_REPORTED,
+    FROM_CORE, FROM_UPSTREAM, SRC_REPORTED,
 };
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, FactVal, PortError};
@@ -1187,10 +1187,8 @@ fn usage_is_cumulative_across_answers_and_the_last_value_stands() {
     let script = Script {
         classes: declared(&[TOKENS]),
         request: vec![It::Usage(TOKENS, 5, 0, SRC_REPORTED)],
-        end: vec![
-            It::Usage(TOKENS, 9, 0, SRC_REPORTED),
-            It::Usage(TOKENS, 2, 0, SRC_ESTIMATED),
-        ],
+        // INTERFACE-MOVE row 20 (doctor-authorised): reported is the one source; the last value stands.
+        end: vec![It::Usage(TOKENS, 9, 0, SRC_REPORTED)],
         ..Script::default()
     };
     pieces(&script, vec![vec![It::Usage(TOKENS, 7, 0, SRC_REPORTED)]]);
@@ -1206,7 +1204,7 @@ fn usage_is_cumulative_across_answers_and_the_last_value_stands() {
         .iter()
         .map(|r| (r.amount, r.source))
         .collect();
-    assert_eq!(kept, vec![(9, SRC_REPORTED), (2, SRC_ESTIMATED)]);
+    assert_eq!(kept, vec![(9, SRC_REPORTED)]);
 }
 
 /// The usage classes a scripted plane declares at describe (unit 0: no attempt-usage rule applies).
