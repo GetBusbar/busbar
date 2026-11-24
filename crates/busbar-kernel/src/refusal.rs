@@ -307,8 +307,10 @@ mod tests {
         clean(&r);
         let r = map.for_port(1, &PortError::Call(CallError::Deadline));
         assert_eq!((r.code, r.status), (F_TIMEOUT, 504));
+        // PLUGIN-FAULT-POLICY v3 N7: an open plugin instance is temporarily unavailable, not a failed request.
         let r = map.for_port(1, &PortError::Call(CallError::Quarantined));
-        assert_eq!((r.code, r.status), (F_INTERNAL, 502));
+        assert_eq!((r.code, r.status), (F_UNAVAILABLE, 503));
+        clean(&r);
     }
 
     /// C-CRYPTO-SELFTEST (e) / C-PANIC-HOST round 24 (kernel half): a crypto self-test failure or a panic inside a
