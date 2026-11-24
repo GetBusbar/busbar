@@ -1351,24 +1351,11 @@ pub struct ClassUsage {
 /// The raw consumption counts + the derived spend estimate: the one shape shared by `total`,
 /// `by_member` rows, and `by_key` rows, so a consumer writes ONE aggregation reader.
 ///
-/// The four `tokens_*` members are read-path accounting only (the legacy ledger columns the
-/// pricing reads, and their derived totals); they are never served. Every counted class,
-/// those four included under their unit words, is served in `classes` (D3, D4b).
+/// Every counted class is served in `classes` under the name its plane declared (D3, D4b); the
+/// breakdown names no class of its own.
 #[derive(Debug, Clone, Default, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct UsageBreakdown {
-    #[serde(skip)]
-    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
-    pub tokens_input: busbar_contract::count::Count,
-    #[serde(skip)]
-    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
-    pub tokens_output: busbar_contract::count::Count,
-    #[serde(skip)]
-    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
-    pub tokens_cache_read: busbar_contract::count::Count,
-    #[serde(skip)]
-    #[cfg_attr(feature = "openapi-schema", schemars(skip))]
-    pub tokens_cache_creation: busbar_contract::count::Count,
     pub requests: u64,
     /// Busbar's derived cost estimate in MICRO-units of the ABSTRACT cost unit (1e-6 unit -
     /// integer math, sub-cent precise, no float drift), recomputed at read time from the counts x
