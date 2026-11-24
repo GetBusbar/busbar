@@ -45,7 +45,8 @@
 //! a tested rule: the frozen-text home `FROZEN_TEXT_HOME` (frozen 1.5.5 customer text only, its shape
 //! checked instead). S2 also leaves, each by a tested rule on registry data (`plugins.yaml`): the 1.5.5
 //! customer-contract metric label keys `contract_metric_labels:` (that key literal of that metric only, G09c).
-//! S2 does not read the config migrator's crate `MIGRATOR_HOME` (its input is 1.5.5 config, G08; KEEP).
+//! S2 does not read the config migrator's crate `MIGRATOR_HOME` (its input is 1.5.5 config, G08; KEEP),
+//! a retired `diagnostics!` row, or a `RETIRED_VALUES` table declaration (D9: a retired item keeps its name, G13).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -457,6 +458,42 @@ fn entry_is_retired(rest: &[TokenTree]) -> bool {
         && matches!(rest.get(10), Some(TokenTree::Ident(id)) if id == "true")
 }
 
+/// The lines of every `RETIRED_VALUES` table declaration (`RETIRED_VALUES: <type> = <entries>;`, in a kind's
+/// value list or a `const`) through its `;`: a retired value keeps its old name (D9, E01: a retired number
+/// with its old name), so S2 does not read the table, as it does not read a retired `diagnostics!` row. A
+/// use of the table (`plane::RETIRED_VALUES.len()`) and every live value beside it are read as any code.
+fn retired_value_ranges(items: &[Item], out: &mut Vec<(usize, usize)>) {
+    for item in items.iter().filter(|item| !is_test(item_attrs(item))) {
+        retired_value_tokens(item.to_token_stream(), out);
+    }
+}
+
+fn retired_value_tokens(stream: TokenStream, out: &mut Vec<(usize, usize)>) {
+    let toks: Vec<TokenTree> = stream.into_iter().collect();
+    let colon = |at: usize| matches!(toks.get(at), Some(TokenTree::Punct(p)) if p.as_char() == ':');
+    let mut at = 0;
+    while at < toks.len() {
+        match &toks[at] {
+            // The declaration's `NAME:` (a type follows), never a path's `NAME::`.
+            TokenTree::Ident(id) if id == "RETIRED_VALUES" && colon(at + 1) && !colon(at + 2) => {
+                let start = id.span().start().line;
+                let mut end = start;
+                while let Some(tok) = toks.get(at) {
+                    end = tok.span().end().line;
+                    if matches!(tok, TokenTree::Punct(p) if p.as_char() == ';') {
+                        break;
+                    }
+                    at += 1;
+                }
+                out.push((start, end));
+            }
+            TokenTree::Group(g) => retired_value_tokens(g.stream(), out),
+            _ => {}
+        }
+        at += 1;
+    }
+}
+
 fn span_lines(node: &impl Spanned) -> (usize, usize) {
     let span = node.span();
     (span.start().line, span.end().line)
@@ -478,6 +515,7 @@ pub(crate) fn concept_hits(
     if let Some(file) = file {
         test_ranges(&file.items, &mut skip);
         retired_entry_ranges(&file.items, &mut skip);
+        retired_value_ranges(&file.items, &mut skip);
     }
     let mut hits = Vec::new();
     for (index, line) in text.lines().enumerate() {
