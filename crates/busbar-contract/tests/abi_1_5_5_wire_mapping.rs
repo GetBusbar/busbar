@@ -18,6 +18,7 @@ use std::collections::HashSet;
 use busbar_contract::export_calls::codes::ExportField;
 use busbar_contract::export_stream::ExportStream;
 use busbar_contract::hook_wire::reply::{parse_rewrite, REWRITE_REPLY_KEYS};
+use busbar_contract::json::json;
 use busbar_contract::signal::Signal;
 
 const WAS: &str = include_str!("../../busbar-plugin-abi/tests/fixtures/abi-1.5.5.tsv");
@@ -299,12 +300,8 @@ fn a_rewrite_reply_carrying_a_renamed_1_5_5_key_is_refused_not_ignored() {
         .collect();
     assert!(!renamed.is_empty());
     for row in renamed {
-        for held in [
-            serde_json::json!([]),
-            serde_json::json!(null),
-            serde_json::json!([{}]),
-        ] {
-            let mut reply = serde_json::json!({"messages": [{}]});
+        for held in [json!([]), json!(null), json!([{}])] {
+            let mut reply = json!({"messages": [{}]});
             reply[row.was] = held.clone();
             assert!(
                 parse_rewrite(&reply).is_none(),
@@ -313,7 +310,7 @@ fn a_rewrite_reply_carrying_a_renamed_1_5_5_key_is_refused_not_ignored() {
                 row.now
             );
             if row.now != "-" {
-                reply[row.now] = serde_json::json!([]);
+                reply[row.now] = json!([]);
                 assert!(
                     parse_rewrite(&reply).is_none(),
                     "hook-reply {}: the old key beside the new one is refused",
@@ -322,5 +319,5 @@ fn a_rewrite_reply_carrying_a_renamed_1_5_5_key_is_refused_not_ignored() {
             }
         }
     }
-    assert!(parse_rewrite(&serde_json::json!({"messages": [{}], "definitions": []})).is_some());
+    assert!(parse_rewrite(&json!({"messages": [{}], "definitions": []})).is_some());
 }
