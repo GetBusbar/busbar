@@ -1724,7 +1724,7 @@ pub(crate) const METERING_OVERFLOW_LABEL: &str = "__aggregated__";
 pub(crate) struct MeterKeyRef<'a> {
     pub(crate) key_id: &'a str,
     pub(crate) bucket: u64,
-    pub(crate) model: &'a str,
+    pub(crate) lane: &'a str,
     pub(crate) provider: &'a str,
     pub(crate) priced_from_ms: u64,
     pub(crate) key_group_at_use: &'a str,
