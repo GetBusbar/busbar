@@ -85,7 +85,7 @@ impl Told {
             PlaneOut::ObsScope { .. } | PlaneOut::Observe { .. } => self.unserved.push("OBSERVE"),
             PlaneOut::Work { .. } => self.unserved.push("WORK"),
             PlaneOut::Credential { .. } => self.unserved.push("CREDENTIAL"),
-            PlaneOut::PoolHealth { .. } => self.unserved.push("POOL_HEALTH"),
+            PlaneOut::MemberSetHealth { .. } => self.unserved.push("POOL_HEALTH"),
             PlaneOut::Channel { .. } | PlaneOut::ChReady { .. } => self.unserved.push("CHANNEL"),
             // Everything else is output (headers, bodies, messages, usage, audit, facts, wants, upstream
             // request pieces, ...): the suite compares the status only.
