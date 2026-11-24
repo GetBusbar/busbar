@@ -3056,10 +3056,31 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 return Err(SessionError::UnverifiedCallerChain);
             }
         }
-        if let (Some(forward), Some((admitted, routes))) = (&answer.forward, &self.admitted) {
+        // A FORWARD walks what its unit was admitted on, and an answer-first session's FORWARD restates the walk its
+        // accept stated (INTERFACE-MOVE row 25): never a second admission. Refused loudly, with the route, the walks
+        // admitted and accepted and the one stated (operator names only, never a credential).
+        if let Some(forward) = &answer.forward {
             let wants = super::port_upstream::Wants::from_facts(&forward.wants);
-            if !admitted.accepts_forward(routes, wants.member.as_deref(), wants.upstream.as_deref())
-            {
+            let admitted = self.admitted.as_ref().filter(|(admitted, routes)| {
+                !admitted.accepts_forward(
+                    routes,
+                    wants.member.as_deref(),
+                    wants.upstream.as_deref(),
+                )
+            });
+            let accepted = self.once.accept_walk.as_ref();
+            let restated = accepted.is_none_or(|accepted| {
+                accepted.member == wants.member && accepted.upstream == wants.upstream
+            });
+            if admitted.is_some() || !restated {
+                tracing::warn!(
+                    audit = "forward_walk_refused",
+                    route = self.once.media_route,
+                    admitted = ?admitted.map(|(admitted, _)| admitted.member_set()),
+                    accepted = ?accepted.and_then(|accepted| accepted.walk_selector()),
+                    stated = ?wants.walk_selector(),
+                    "a FORWARD names another walk than the one its unit was admitted on: the session is refused"
+                );
                 self.session = None;
                 return Err(SessionError::NotDriven);
             }
