@@ -1241,7 +1241,6 @@ fn extend_sections(
                 at.and_then(|at| declared.tiers.get(at).copied())
                     .unwrap_or(0),
                 at.and_then(|at| declared.config.members.get(at)),
-                &declared.config,
             )?);
         }
         let mut walk = member_set_walk(instance, name, members, &declared.config, &|fallback| {
@@ -1358,6 +1357,7 @@ fn extend_catalog(
     if catalog.sealed.instance != instance || catalog.plan.instance != instance {
         return Err("catalog belongs to another plane instance".into());
     }
+    let admitted = admits_passthrough(Some(catalog));
     for (name, configured) in &catalog.groups {
         if seat.member_sets.contains_key(name.as_str()) {
             return Err("catalog member group collides with the registration group".into());
@@ -1388,8 +1388,10 @@ fn extend_catalog(
                 .with_capacity_tags(member.tags.iter().map(String::as_str))?;
                 let mut walked = with_written_capacity(walked, member.name(), Some(member))?;
                 walked.attempt_timeout_ms = association.attempt_timeout_ms;
-                walked.passthrough = association.credential_mode
-                    == busbar_contract::config::UpstreamCreds::Passthrough;
+                // SEC-01 LOCK 1: marked only on a plane the passthrough predicate admits.
+                walked.passthrough = admitted
+                    && association.credential_mode
+                        == busbar_contract::config::UpstreamCreds::Passthrough;
                 Ok(walked)
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -1486,8 +1488,11 @@ fn with_written_capacity(
 
 /// THE SECTION MEMBER HALF: registration `member` of a section member set as its walk offers it, at
 /// `destination` and walk rung `tier`, with what its set member writes for it (`written`: its
-/// weight, per-attempt cap, capacity tags and the capacities its plane's want keys name) and its
-/// set's `upstream_credentials: passthrough`.
+/// weight, per-attempt cap, capacity tags and the capacities its plane's want keys name). It never
+/// relays its caller's credential (SEC-01 LOCK 1): a section set is read only on a plane outside
+/// the passthrough predicate (a plane that walks provider-backed members has its sets read by its
+/// provider catalog, [`section_groups`]), so whatever the set states for `upstream_credentials`,
+/// the member is never marked passthrough.
 ///
 /// # Errors
 /// A capacity tag core cannot read, or one capacity stated twice.
@@ -1497,7 +1502,6 @@ fn section_member(
     member: &str,
     tier: u32,
     written: Option<&busbar_kernel::config::member_sets::MemberRef>,
-    set: &busbar_kernel::config::member_sets::MemberSetCfg,
 ) -> Result<busbar_kernel_egress::Member, String> {
     let weight = written.map_or_else(busbar_kernel::config::default_weight, |written| {
         written.weight
@@ -1517,8 +1521,7 @@ fn section_member(
         walked.attempt_timeout_ms = written.attempt_timeout_ms;
     }
     walked.tier = tier;
-    walked.passthrough =
-        set.upstream_credentials == Some(busbar_contract::config::UpstreamCreds::Passthrough);
+    walked.passthrough = false;
     Ok(walked)
 }
 

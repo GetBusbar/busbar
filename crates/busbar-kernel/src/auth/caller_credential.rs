@@ -135,10 +135,25 @@ pub(super) fn verified_caller_credential(
     token.map(CallerCredential::verified)
 }
 
-/// SEC-01: whether the gate's verdict accepted the request's credential as Busbar's own.
-/// (Red-first stub: the gate marks nothing yet.)
-pub(super) fn accepted_as_busbar_own(_verdict: &super::ChainVerdict, _ticket_spent: bool) -> bool {
-    false
+/// SEC-01 LOCK 2: whether the gate accepted the request's credential as Busbar's own: a Busbar
+/// verifier identified the caller by it (the `keys` verifier, or an engine arm that verified a
+/// Busbar-minted credential and so resolved a virtual key: a virtual key, a delegated token), or the
+/// gate spent a Busbar ticket admitting it. A credential no Busbar verifier accepted (an open
+/// door's provider key, a third party's identity token) is the caller's own: passthrough may relay
+/// it. The admin door's credential is Busbar's own wherever it is judged (the gate marks it there).
+pub(super) fn accepted_as_busbar_own(verdict: &super::ChainVerdict, ticket_spent: bool) -> bool {
+    ticket_spent
+        || matches!(
+            verdict,
+            super::ChainVerdict::Identified {
+                module,
+                resolved,
+                signed_authority,
+                ..
+            } if resolved.is_some()
+                || signed_authority.is_some()
+                || *module == crate::config::KEYS_MODULE
+        )
 }
 
 impl std::fmt::Debug for CallerCredential {
