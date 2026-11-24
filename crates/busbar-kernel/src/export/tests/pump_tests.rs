@@ -1419,6 +1419,175 @@ fn observer_records_one_drop_after_zero_ack_exhausts_attempts() {
     assert_eq!(door.dropped(), 2);
 }
 
+/// One FAILED answer of `code`, with no Retry-After.
+fn failed(code: u32) -> PortError {
+    PortError::Failed {
+        code,
+        text: "the backend is down".into(),
+        retry_after_s: None,
+        backend_status: None,
+        error: None,
+    }
+}
+
+/// An observed door over a manual host clock (the pump's waits and the breaker's seconds both read it).
+fn on_manual_clock(
+    port: Arc<Double>,
+) -> (
+    Arc<PortDoor>,
+    Arc<Observations>,
+    busbar_contract::clock::Manual,
+) {
+    let (clock, manual) =
+        busbar_contract::clock::HostClock::manual(busbar_contract::clock::Reading {
+            wall_ns: 1_700_000_000_000_000_000,
+            mono_ns: 1_000_000_000_000,
+        });
+    let observer = Arc::new(Observations::default());
+    let door = PortDoor::prepare(
+        "breaker",
+        port,
+        Disk::at(0).bound(),
+        &InstanceLimits::default(),
+        observer.clone(),
+        clock,
+    );
+    (door, observer, manual)
+}
+
+/// Moves a manual clock 1 s every 25 ms and wakes the pump's resend wait, until dropped. A resend wait here is
+/// at most 500 ms, so it ends on the next tick; the breaker's cooldown (at least 270 s) needs over 6 s of ticks.
+struct Ticker {
+    run: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Ticker {
+    fn start(door: &PortDoor, manual: &busbar_contract::clock::Manual) -> Self {
+        let run = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (shared, manual, going) = (Arc::clone(&door.shared), manual.clone(), run.clone());
+        let thread = std::thread::spawn(move || {
+            while going.load(Ordering::Acquire) {
+                manual.advance(Duration::from_secs(1));
+                {
+                    let _queue = shared.lock();
+                    shared.wake.notify_all();
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        });
+        Self {
+            run,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Ticker {
+    fn drop(&mut self) {
+        self.run.store(false, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn dropped_lines(
+    observer: &Observations,
+) -> Vec<(busbar_contract::export_calls::ExportDropReason, u64)> {
+    observer
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|event| match event {
+            busbar_contract::export_calls::ExportObservation::Dropped { reason, lines } => {
+                Some((*reason, *lines))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// IF §8.5 round 33, §49: five consecutive FAILED answers open the instance's breaker; a later set is not offered
+/// to the sink until the cooldown ends, then one half-open probe goes out and a delivered answer closes it.
+#[test]
+fn a_failing_sink_is_backed_off_by_the_breaker_not_called_every_set() {
+    use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
+    let (port, calls) = Double::new(&[x::STREAM_LOGS]);
+    for _ in 0..3 * super::DELIVER_ATTEMPTS {
+        port.answer(Err(failed(F_UNAVAILABLE)));
+    }
+    let (door, observer, manual) = on_manual_clock(Arc::clone(&port));
+    {
+        let _ticking = Ticker::start(&door, &manual);
+        for _ in 0..3 {
+            door.shared
+                .deliver_set(x::STREAM_LOGS as u8, &retained_lines(1));
+        }
+    }
+    assert_eq!(
+        calls.try_iter().count(),
+        crate::export::delivery::BREAKER_OPENS_AFTER as usize,
+        "the open breaker keeps the 6th..9th attempt off a failing sink"
+    );
+    assert_eq!(door.delivered(), 0);
+    assert_eq!(door.dropped(), 3, "every set's line is dropped and counted");
+    assert_eq!(
+        dropped_lines(&observer).iter().map(|(_, n)| n).sum::<u64>(),
+        3
+    );
+
+    port.script.lock().unwrap().clear();
+    manual.advance(Duration::from_secs(super::RETRY_AFTER_CLAMP_S + 1));
+    door.shared
+        .deliver_set(x::STREAM_LOGS as u8, &retained_lines(1));
+    assert_eq!(
+        calls.try_iter().count(),
+        1,
+        "after the cooldown exactly one half-open probe reaches the sink"
+    );
+    assert_eq!(door.delivered(), 1);
+    door.shared
+        .deliver_set(x::STREAM_LOGS as u8, &retained_lines(1));
+    assert_eq!(
+        calls.try_iter().count(),
+        1,
+        "a delivered probe closes the breaker: the next set reaches the sink"
+    );
+    assert_eq!(door.delivered(), 2);
+    assert_eq!(door.dropped(), 3);
+}
+
+/// F_BUSY is overload, not a dead backend: it never opens the breaker, so every attempt still reaches the sink.
+#[test]
+fn busy_answers_never_open_the_export_breaker() {
+    use busbar_contract::export_calls::ExportDropReason;
+    use busbar_plugin_abi::fail::failed::F_BUSY;
+    let (port, calls) = Double::new(&[x::STREAM_LOGS]);
+    for _ in 0..3 * super::DELIVER_ATTEMPTS {
+        port.answer(Err(failed(F_BUSY)));
+    }
+    let (door, observer, manual) = on_manual_clock(Arc::clone(&port));
+    {
+        let _ticking = Ticker::start(&door, &manual);
+        for _ in 0..3 {
+            door.shared
+                .deliver_set(x::STREAM_LOGS as u8, &retained_lines(1));
+        }
+    }
+    assert_eq!(
+        calls.try_iter().count(),
+        3 * super::DELIVER_ATTEMPTS as usize,
+        "F_BUSY answers never hold a set back from the sink"
+    );
+    assert_eq!(
+        dropped_lines(&observer),
+        [(ExportDropReason::AttemptsExhausted, 1); 3]
+    );
+    assert_eq!(door.delivered(), 0);
+}
+
 // DES-454 r3.1 §4 (core #454): the export swap seam. The kernel's export lane keeps one door; a credential
 // rotation (and, reusing the seam, an export reload, #461) swaps the port and its disk lane under it together.
 
