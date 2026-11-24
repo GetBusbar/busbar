@@ -4,8 +4,8 @@
 //! A2A push notifications delivered end to end on the real binary (`docs/a2a.md` "Push
 //! notifications"): a caller's task is held live, the caller sets a push config on Busbar's task id
 //! with an `https` webhook and a credential, Busbar registers its OWN callback
-//! (`<public_url>/a2a/push`, `Bearer <token>`) with the agent, and the agent pushes an event to that
-//! callback. The push is queued (`202`), and core's push queue then delivers it: ONE POST to the
+//! (`<public_url>/a2a/push`, a per-task token in the push config's own `token` field) with the
+//! agent, and the agent pushes an event to that callback (the token in `X-A2A-Notification-Token`). The push is queued (`202`), and core's push queue then delivers it: ONE POST to the
 //! caller's webhook, carrying Busbar's task id and the caller's credential, never the agent's id.
 //!
 //! The webhook is judged with private reach refused (at set time and again for every delivery), so
@@ -38,7 +38,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use busbar_contract::crypto::ed25519::SigningKey;
 use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
-use e2e_support::{bearer, post_json, send, Deployment, Node, WAIT};
+use e2e_support::{post_json, send, Deployment, Node, WAIT};
 
 /// The registered agent.
 const AGENT: &str = "ledger";
@@ -635,7 +635,7 @@ fn queued_push(tag: &str, status: u16) -> Queued {
             "the agent received the caller's `{canary}`: {registration}"
         );
     }
-    let push_token = find_str(&registered, "credentials")
+    let push_token = find_str(&registered, "token")
         .unwrap_or_else(|| panic!("the registration carries the task's token: {registration}"))
         .to_owned();
     assert!(
@@ -649,13 +649,14 @@ fn queued_push(tag: &str, status: u16) -> Queued {
         "contextId": "ctx-far-1",
         "status": { "state": "TASK_STATE_INPUT_REQUIRED" },
     }});
-    let authorization = bearer(&push_token);
+    // PLANE-SIGN (1): the per-task token travels in the protocol's own token field, never in
+    // Authorization (core never lends a client credential field to a plane).
     let reply = send(
         node.data,
         "POST",
         "/a2a/push",
         &[
-            ("Authorization", authorization.as_str()),
+            ("X-A2A-Notification-Token", push_token.as_str()),
             ("Content-Type", "application/json"),
         ],
         event.to_string().as_bytes(),
