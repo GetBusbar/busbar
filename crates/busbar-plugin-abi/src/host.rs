@@ -113,12 +113,12 @@ fn append(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), CryptoErr> {
 /// when it is OK, exactly the tag. A block shorter than a status, and an OK status followed by a tag of
 /// any other length, are a host bug, never a short value (Err(Rng)); a non-OK status is its error whatever
 /// follows it.
-fn hmac_parts_answer(block: &[u8], len: usize) -> Result<Digest, CryptoErr> {
+fn hmac_parts_answer(block: &[u8], len: usize, out: &mut Digest) -> Result<(), CryptoErr> {
     let Some((status, tag)) = block.split_first_chunk::<4>() else {
         return Err(CryptoErr::Rng);
     };
     match u32::from_le_bytes(*status) {
-        crypto_status::OK => Digest::copied(tag, len),
+        crypto_status::OK => out.fill(tag, len),
         status => Err(crypto_err(status)),
     }
 }
@@ -232,7 +232,7 @@ pub enum Hash {
     Sha384,
     Sha512,
     Sha1,
-    Md5, /* digest only; hmac(Md5) is Invalid */
+    Md5, /* digest only; hmac_into(Md5) is Invalid */
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Sig {
@@ -272,40 +272,54 @@ pub enum CryptoErr {
     Rng,
 }
 
-/// A digest or MAC, owned, no allocation. Zeroized on drop. Filled and cloned byte by byte, never via `memcpy`.
+/// A digest or MAC, owned by the caller, no allocation. Zeroized on drop. The host writes it once, in place, into
+/// the caller's `&mut Digest` (`HostExt::digest_into` and its siblings) and nothing returns or clones one by value
+/// (DIGEST-INTO): every move of its 65 bytes is a `memcpy` that stages them in vector registers and leaves a stale
+/// copy on the stack nothing wipes. Filled and copied byte by byte, never via `memcpy`.
 pub struct Digest {
     len: u8,
     bytes: [u8; 64],
 }
 impl Digest {
+    /// No bytes yet: the value a caller hands to `HostExt::digest_into` (and its siblings) to be filled.
+    #[must_use]
+    pub const fn empty() -> Digest {
+        Digest {
+            len: 0,
+            bytes: [0; 64],
+        }
+    }
     pub fn as_slice(&self) -> &[u8] {
         &self.bytes[..usize::from(self.len)]
     }
     pub fn ct_eq(&self, other: &[u8]) -> bool {
         ct_eq(self.as_slice(), other)
     }
-    /// A host output of exactly `len` (≤ 64) bytes, copied out; any other length is Err(Rng).
-    fn copied(out: &[u8], len: usize) -> Result<Digest, CryptoErr> {
+    /// Copies this digest into `out` in place, byte by byte (the by-value `Clone` is gone, DIGEST-INTO);
+    /// whatever `out` held is wiped first.
+    pub fn copy_into(&self, out: &mut Digest) {
+        out.wipe();
+        busbar_secure::copy_bytes(&mut out.bytes, &self.bytes);
+        out.len = self.len;
+    }
+    /// Back to [`Digest::empty`]: every byte zeroed, no length.
+    fn wipe(&mut self) {
+        self.len = 0;
+        self.bytes.zeroize();
+    }
+    /// Fills this digest with a host output of exactly `len` (≤ 64) bytes, in place; any other length is
+    /// Err(Rng) and leaves it empty. Whatever it held is wiped first, so a failed call never leaves an
+    /// earlier answer readable as this one.
+    fn fill(&mut self, out: &[u8], len: usize) -> Result<(), CryptoErr> {
+        self.wipe();
         let src = sized(out, len)?;
-        let mut digest = Digest {
-            len: u8::try_from(len).map_err(|_| CryptoErr::Rng)?,
-            bytes: [0; 64],
-        };
-        match digest.bytes.get_mut(..len) {
+        let len_byte = u8::try_from(len).map_err(|_| CryptoErr::Rng)?;
+        match self.bytes.get_mut(..len) {
             Some(dst) => busbar_secure::copy_bytes(dst, src),
             None => return Err(CryptoErr::Rng),
         }
-        Ok(digest)
-    }
-}
-impl Clone for Digest {
-    fn clone(&self) -> Self {
-        let mut bytes = [0; 64];
-        busbar_secure::copy_bytes(&mut bytes, &self.bytes);
-        Digest {
-            len: self.len,
-            bytes,
-        }
+        self.len = len_byte;
+        Ok(())
     }
 }
 impl Drop for Digest {
@@ -393,9 +407,10 @@ impl fmt::Debug for Plaintext {
 /// fallback (round 20, I10): crypto and random Err(Rng), grow false, now/mono/log_level 0, deployment all
 /// zero, a dropped log line, `migrate_admit` REFUSED.
 ///
-/// The crypto methods (digest through rsa_oaep) are one `crypto` call each: a key form or AES key length the IF
-/// rules out, a tag-less `sealed`, and `hmac(Md5)` are Err(Invalid) before any call; an answer whose length is not
-/// the one the alg defines is Err(Rng), never a short value; every `*_into` appends as I11 requires.
+/// The crypto methods (digest_into through rsa_oaep) are one `crypto` call each: a key form or AES key length the
+/// IF rules out, a tag-less `sealed`, and `hmac_into(Md5)` are Err(Invalid) before any call; an answer whose length
+/// is not the one the alg defines is Err(Rng), never a short value; every `*_into` that takes a `Vec` appends as I11
+/// requires, and the four that take a `Digest` write it in place.
 pub trait HostExt {
     fn now_ns(&self) -> u64;
     fn now_s(&self) -> u64;
@@ -409,20 +424,36 @@ pub trait HostExt {
     fn random_vec(&self, len: usize) -> Result<Vec<u8>, CryptoErr>;
     /// Fills `buf` (1..=65,536 bytes) in place, no allocation. On Err, `buf` is zeroed and must not be used.
     fn random_into(&self, buf: &mut [u8]) -> Result<(), CryptoErr>;
-    fn digest(&self, h: Hash, data: &[u8]) -> Result<Digest, CryptoErr>;
-    fn hmac(&self, h: Hash, key: &[u8], data: &[u8]) -> Result<Digest, CryptoErr>;
-    /// `hmac` of `parts[0] || parts[1] || ...` under `key` (core 2.0, `core_service::HMAC_PARTS`): the host
-    /// MACs every part where it lies, so a signed body is never copied into one buffer and nothing is
-    /// allocated on either side. `hmac_parts(Md5)` and more than `core_service::HMAC_PARTS_MAX` parts are
-    /// Err(Invalid) before any call. A hash the host does not MAC parts with is Err(Unavailable): join the
-    /// message and use `hmac`. A host without the service is Err(Rng), like a null `crypto`.
-    fn hmac_parts(&self, h: Hash, key: &[u8], parts: &[&[u8]]) -> Result<Digest, CryptoErr>;
-    fn pbkdf2_sha256(
+    /// The digests, MACs and PBKDF2 write their answer once, in place, into the caller's `out` (DIGEST-INTO: no
+    /// secret 65-byte value is returned and moved). `out` is wiped first, so on Err it is empty, never an
+    /// earlier answer. One shape for all four: `let mut d = Digest::empty(); h.digest_into(.., &mut d)?;`.
+    fn digest_into(&self, h: Hash, data: &[u8], out: &mut Digest) -> Result<(), CryptoErr>;
+    fn hmac_into(
+        &self,
+        h: Hash,
+        key: &[u8],
+        data: &[u8],
+        out: &mut Digest,
+    ) -> Result<(), CryptoErr>;
+    /// `hmac_into` of `parts[0] || parts[1] || ...` under `key` (core 2.0, `core_service::HMAC_PARTS`): the
+    /// host MACs every part where it lies, so a signed body is never copied into one buffer and nothing is
+    /// allocated on either side. `hmac_parts_into(Md5)` and more than `core_service::HMAC_PARTS_MAX` parts
+    /// are Err(Invalid) before any call. A hash the host does not MAC parts with is Err(Unavailable): join
+    /// the message and use `hmac_into`. A host without the service is Err(Rng), like a null `crypto`.
+    fn hmac_parts_into(
+        &self,
+        h: Hash,
+        key: &[u8],
+        parts: &[&[u8]],
+        out: &mut Digest,
+    ) -> Result<(), CryptoErr>;
+    fn pbkdf2_sha256_into(
         &self,
         password: &[u8],
         salt: &[u8],
         iterations: u32,
-    ) -> Result<Digest, CryptoErr>;
+        out: &mut Digest,
+    ) -> Result<(), CryptoErr>;
     /// Ok(true) valid, Ok(false) invalid signature.
     fn verify(
         &self,
@@ -574,21 +605,36 @@ impl HostExt for Host {
             Ok(())
         })
     }
-    fn digest(&self, h: Hash, data: &[u8]) -> Result<Digest, CryptoErr> {
+    fn digest_into(&self, h: Hash, data: &[u8], out: &mut Digest) -> Result<(), CryptoErr> {
+        out.wipe();
         let (alg, len, _) = h.algs();
-        call(self, &req(alg, key_form::RAW, &[], data), |out| {
-            Digest::copied(out, len)
+        call(self, &req(alg, key_form::RAW, &[], data), |lent| {
+            out.fill(lent, len)
         })
     }
-    fn hmac(&self, h: Hash, key: &[u8], data: &[u8]) -> Result<Digest, CryptoErr> {
+    fn hmac_into(
+        &self,
+        h: Hash,
+        key: &[u8],
+        data: &[u8],
+        out: &mut Digest,
+    ) -> Result<(), CryptoErr> {
+        out.wipe();
         let (_, len, Some(alg)) = h.algs() else {
             return Err(CryptoErr::Invalid);
         };
-        call(self, &req(alg, key_form::RAW, key, data), |out| {
-            Digest::copied(out, len)
+        call(self, &req(alg, key_form::RAW, key, data), |lent| {
+            out.fill(lent, len)
         })
     }
-    fn hmac_parts(&self, h: Hash, key: &[u8], parts: &[&[u8]]) -> Result<Digest, CryptoErr> {
+    fn hmac_parts_into(
+        &self,
+        h: Hash,
+        key: &[u8],
+        parts: &[&[u8]],
+        out: &mut Digest,
+    ) -> Result<(), CryptoErr> {
+        out.wipe();
         let (_, len, Some(alg)) = h.algs() else {
             return Err(CryptoErr::Invalid);
         };
@@ -610,24 +656,26 @@ impl HostExt for Host {
         let mut answer = [0u8; busbar_ffi::RawOut::MIN];
         let (status, written) = self.service(core_service::HMAC_PARTS, &call, &mut answer);
         let mac = if status == Status::OK {
-            hmac_parts_answer(answer.get(..written).unwrap_or(&[]), len)
+            hmac_parts_answer(answer.get(..written).unwrap_or(&[]), len, out)
         } else {
             Err(CryptoErr::Rng)
         };
         answer.zeroize();
         mac
     }
-    fn pbkdf2_sha256(
+    fn pbkdf2_sha256_into(
         &self,
         password: &[u8],
         salt: &[u8],
         iterations: u32,
-    ) -> Result<Digest, CryptoErr> {
+        out: &mut Digest,
+    ) -> Result<(), CryptoErr> {
+        out.wipe();
         let r = CryptoReq {
             param: u64::from(iterations),
             ..req(alg::PBKDF2_HMAC_SHA256, key_form::RAW, password, salt)
         };
-        call(self, &r, |out| Digest::copied(out, 32))
+        call(self, &r, |lent| out.fill(lent, 32))
     }
     fn verify(
         &self,
@@ -848,6 +896,78 @@ mod tests {
     use busbar_ffi::host::Arena;
 
     use super::*;
+
+    /// The tests read each answer of the four `Digest` methods as a value, through the real in-place call;
+    /// production code never does (DIGEST-INTO, `no_host_method_returns_or_clones_a_digest_by_value`).
+    trait ByValue {
+        fn digest(&self, h: Hash, data: &[u8]) -> Result<Digest, CryptoErr>;
+        fn hmac(&self, h: Hash, key: &[u8], data: &[u8]) -> Result<Digest, CryptoErr>;
+        fn hmac_parts(&self, h: Hash, key: &[u8], parts: &[&[u8]]) -> Result<Digest, CryptoErr>;
+        fn pbkdf2_sha256(&self, pw: &[u8], salt: &[u8], n: u32) -> Result<Digest, CryptoErr>;
+    }
+    impl ByValue for Host {
+        fn digest(&self, h: Hash, data: &[u8]) -> Result<Digest, CryptoErr> {
+            let mut out = Digest::empty();
+            self.digest_into(h, data, &mut out).map(|()| out)
+        }
+        fn hmac(&self, h: Hash, key: &[u8], data: &[u8]) -> Result<Digest, CryptoErr> {
+            let mut out = Digest::empty();
+            self.hmac_into(h, key, data, &mut out).map(|()| out)
+        }
+        fn hmac_parts(&self, h: Hash, key: &[u8], parts: &[&[u8]]) -> Result<Digest, CryptoErr> {
+            let mut out = Digest::empty();
+            self.hmac_parts_into(h, key, parts, &mut out).map(|()| out)
+        }
+        fn pbkdf2_sha256(&self, pw: &[u8], salt: &[u8], n: u32) -> Result<Digest, CryptoErr> {
+            let mut out = Digest::empty();
+            self.pbkdf2_sha256_into(pw, salt, n, &mut out).map(|()| out)
+        }
+    }
+
+    /// An `out` that held an earlier answer is emptied by a failed call, never left readable as this one; a
+    /// copy is made in place and wipes what its target held.
+    #[test]
+    fn a_failed_call_empties_the_callers_digest_and_copy_into_replaces_it() {
+        reply(crypto_status::OK, &[5; 32]);
+        let mut out = Digest::empty();
+        assert_eq!(HOST.digest_into(Hash::Sha256, b"m", &mut out), Ok(()));
+        seen();
+        assert_eq!(out.as_slice(), &[5; 32]);
+        reply(crypto_status::OK, &[6; 31]);
+        assert_eq!(
+            HOST.digest_into(Hash::Sha256, b"m", &mut out),
+            Err(CryptoErr::Rng)
+        );
+        seen();
+        assert!(out.as_slice().is_empty(), "a short answer leaves nothing");
+        reply(crypto_status::OK, &[5; 64]);
+        assert_eq!(HOST.digest_into(Hash::Sha512, b"m", &mut out), Ok(()));
+        seen();
+        assert_eq!(
+            HOST.hmac_into(Hash::Md5, b"k", b"m", &mut out),
+            Err(CryptoErr::Invalid)
+        );
+        assert!(
+            out.as_slice().is_empty(),
+            "a refused request leaves nothing"
+        );
+        assert!(seen().is_empty(), "hmac_into(Md5) never reaches the host");
+        reply(crypto_status::OK, &[7; 20]);
+        let mut sha1 = Digest::empty();
+        assert_eq!(HOST.digest_into(Hash::Sha1, b"m", &mut sha1), Ok(()));
+        seen();
+        let mut copy = Digest::empty();
+        reply(crypto_status::OK, &[9; 64]);
+        assert_eq!(HOST.digest_into(Hash::Sha512, b"m", &mut copy), Ok(()));
+        seen();
+        sha1.copy_into(&mut copy);
+        assert_eq!(copy.as_slice(), &[7; 20]);
+        assert_eq!(
+            copy.bytes[20..],
+            [0; 44],
+            "the longer earlier digest is wiped"
+        );
+    }
 
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     struct Seen {
