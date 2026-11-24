@@ -1,3 +1,5 @@
+| [BUSBAR-1017](/docs/1.6/errors/BUSBAR-1017/) | The node's persisted identity does not read (boot refuses to start) | 1.6.0 |
+| [BUSBAR-1018](/docs/1.6/errors/BUSBAR-1018/) | Another live process already runs as this node (boot refuses to start) | 1.6.0 |
 ---
 title: "Error codes"
 description: "Every Busbar 1.6 error and warning code: what it means and how to fix it."

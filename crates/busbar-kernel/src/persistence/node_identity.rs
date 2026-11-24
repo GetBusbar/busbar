@@ -21,6 +21,9 @@
 
 /// The file the stable identity lives in, inside the node's data directory.
 pub const FILE: &str = "node-identity";
+const MAGIC: &[u8; 8] = b"BBNID001";
+const CHECK: usize = 8;
+const LEN: usize = MAGIC.len() + 16 + CHECK;
 /// The longest stable identity a node row or claim key carries.
 pub const MAX_LEN: usize = 63;
 
@@ -29,6 +32,10 @@ pub const MAX_LEN: usize = 63;
 pub struct StableNodeId(Box<str>);
 
 impl StableNodeId {
+    fn of_random(bytes: [u8; 16]) -> Self {
+        Self(format!("nid_{}", hex::encode(bytes)).into_boxed_str())
+    }
+
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -85,20 +92,114 @@ impl NodeIdentity {
 /// This boot's stable identity: kept in `BUSBAR_DATA_DIR` when it is set, minted for this boot
 /// otherwise.
 pub fn at_boot() -> Result<(StableNodeId, StableSource), String> {
-    Err(NOT_KEPT.into())
+    match crate::preflight::fleet_data_dir() {
+        Some(dir) => keep(&dir).map(|id| (id, StableSource::Persisted)),
+        None => Ok((ephemeral()?, StableSource::Ephemeral)),
+    }
 }
 
 /// A fresh identity for a node that keeps no node-local state.
 pub fn ephemeral() -> Result<StableNodeId, String> {
-    Err(NOT_KEPT.into())
+    random_id().map(StableNodeId::of_random)
 }
 
-/// The stable identity kept in `dir`.
-pub fn keep(_dir: &std::path::Path) -> Result<StableNodeId, String> {
-    Err(NOT_KEPT.into())
+/// The stable identity kept in `dir`: the one the file holds, or a fresh one written there when
+/// there is no file yet. A file that does not read is refused, never replaced.
+pub fn keep(dir: &std::path::Path) -> Result<StableNodeId, String> {
+    let path = dir.join(FILE);
+    if let Some(id) = read(&path)? {
+        return Ok(id);
+    }
+    mint(dir, &path)
 }
 
-const NOT_KEPT: &str = "the stable node identity is not kept yet";
+fn random_id() -> Result<[u8; 16], String> {
+    loop {
+        let mut id = [0; 16];
+        busbar_contract::crypto::fill(&mut id)
+            .map_err(|error| format!("node identity could not be minted: {error:?}"))?;
+        if id != [0; 16] {
+            return Ok(id);
+        }
+    }
+}
+
+fn check(id: &[u8; 16]) -> [u8; CHECK] {
+    let digest = busbar_contract::digest::sha256(&[MAGIC.as_slice(), id].concat());
+    let mut check = [0; CHECK];
+    check.copy_from_slice(&digest[..CHECK]);
+    check
+}
+
+fn file_bytes(id: &[u8; 16]) -> Vec<u8> {
+    [MAGIC.as_slice(), id, &check(id)].concat()
+}
+
+fn parse(bytes: &[u8]) -> Option<StableNodeId> {
+    if bytes.len() != LEN || &bytes[..MAGIC.len()] != MAGIC {
+        return None;
+    }
+    let id: [u8; 16] = bytes[MAGIC.len()..MAGIC.len() + 16].try_into().ok()?;
+    (id != [0; 16] && bytes[MAGIC.len() + 16..] == check(&id)).then(|| StableNodeId::of_random(id))
+}
+
+fn refused(path: &std::path::Path, why: impl std::fmt::Display) -> String {
+    crate::diagnostics::coded(
+        &crate::diagnostics::NODE_IDENTITY_UNREADABLE,
+        format_args!(
+            "the node identity {} {why}; boot refuses to start rather than mint a second identity \
+             for this node",
+            path.display()
+        ),
+    )
+}
+
+/// The identity the file holds; `None` only when there is no file.
+fn read(path: &std::path::Path) -> Result<Option<StableNodeId>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => parse(&bytes)
+            .map(Some)
+            .ok_or_else(|| refused(path, "does not read")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(refused(path, format_args!("could not be read: {error}"))),
+    }
+}
+
+/// Write a fresh identity: staged whole under a unique name, flushed, then linked to the file
+/// name, which never replaces a file already there (a concurrent first boot's identity wins and is
+/// read back).
+fn mint(dir: &std::path::Path, path: &std::path::Path) -> Result<StableNodeId, String> {
+    use std::io::Write as _;
+    let id = random_id().map_err(|why| refused(path, why))?;
+    let mut nonce = [0; 8];
+    busbar_contract::crypto::fill(&mut nonce)
+        .map_err(|error| refused(path, format_args!("could not be minted: {error:?}")))?;
+    let staged = dir.join(format!("{FILE}.{}.next", hex::encode(nonce)));
+    let written = (|| {
+        std::fs::create_dir_all(dir)?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staged)?;
+        file.write_all(&file_bytes(&id))?;
+        file.sync_all()?;
+        drop(file);
+        let linked = std::fs::hard_link(&staged, path);
+        let _ = std::fs::remove_file(&staged);
+        linked?;
+        #[cfg(unix)]
+        std::fs::File::open(dir)?.sync_all()?;
+        Ok::<_, std::io::Error>(())
+    })();
+    let _ = std::fs::remove_file(&staged);
+    match written {
+        Ok(()) => Ok(StableNodeId::of_random(id)),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            read(path)?.ok_or_else(|| refused(path, "vanished while it was written"))
+        }
+        Err(error) => Err(refused(path, format_args!("could not be written: {error}"))),
+    }
+}
 
 #[cfg(test)]
 #[path = "tests/node_identity_tests.rs"]

@@ -3,6 +3,12 @@
 
 //! Boot-owned node allocation and deployment keys. A host lease never transfers a
 //! journal: a new owner receives a fresh node even when a previous lease expired.
+//!
+//! Two node facts live here, never one in place of the other (NODE-IDENTITY-STABLE): the
+//! INCARNATION, the fresh journal node [`BootIdentity::take_node`] allocates at every boot (money
+//! keys on it: a restart is a fresh node), and the STABLE node identity
+//! ([`super::node_identity`]) the boot declares first, recorded beside each incarnation it boots
+//! (`stable:<incarnation>`) and claimed by one live incarnation at a time (`claim:<stable>`).
 use std::sync::{Arc, Mutex};
 
 use busbar_contract::Secret;
@@ -626,6 +632,15 @@ fn born_key(id: u64) -> Vec<u8> {
 fn stop_key(id: u64) -> Vec<u8> {
     [b"stop:".as_slice(), &id.to_be_bytes()].concat()
 }
+/// The stable node identity the node `id` booted as: written once, with its assignment.
+fn stable_key(id: u64) -> Vec<u8> {
+    [b"stable:".as_slice(), &id.to_be_bytes()].concat()
+}
+/// The one live incarnation of a stable node identity: its assignment, replaced only when that
+/// incarnation can no longer write (NODE-IDENTITY-STABLE: two live incarnations are a fork).
+fn claim_key(stable: &super::node_identity::StableNodeId) -> Vec<u8> {
+    [b"claim:".as_slice(), stable.as_str().as_bytes()].concat()
+}
 fn random<const N: usize>() -> Result<[u8; N], String> {
     let mut bytes = [0; N];
     busbar_contract::crypto::fill(&mut bytes).map_err(error)?;
@@ -704,6 +719,8 @@ pub struct BootIdentity {
     restore: std::sync::OnceLock<RestoreCheck>,
     /// The node-local restore witness, when the node was started with one.
     witness: std::sync::OnceLock<Arc<restore::Witness>>,
+    /// This boot's stable node identity, declared once before its node is taken.
+    stable: std::sync::OnceLock<super::node_identity::StableNodeId>,
 }
 impl BootIdentity {
     pub fn new(core: Arc<CoreStore>) -> Result<Self, String> {
@@ -722,15 +739,49 @@ impl BootIdentity {
             holder: random()?,
             restore: std::sync::OnceLock::new(),
             witness: std::sync::OnceLock::new(),
+            stable: std::sync::OnceLock::new(),
         })
     }
 
-    /// Declare this boot's stable node identity before its node is taken (NODE-IDENTITY-STABLE).
-    pub fn declare_stable(
-        &self,
-        _stable: super::node_identity::StableNodeId,
-    ) -> Result<(), String> {
+    /// Declare this boot's stable node identity before its node is taken (NODE-IDENTITY-STABLE):
+    /// decided once; a second, different declaration is refused.
+    pub fn declare_stable(&self, stable: super::node_identity::StableNodeId) -> Result<(), String> {
+        let held = self.stable.get_or_init(|| stable.clone());
+        if *held != stable {
+            return Err("this boot already declared another stable node identity".into());
+        }
         Ok(())
+    }
+
+    /// This boot's declared stable node identity, `None` before the boot declared it.
+    #[must_use]
+    pub fn stable(&self) -> Option<&super::node_identity::StableNodeId> {
+        self.stable.get()
+    }
+
+    /// Whether the incarnation that holds a stable identity's claim can still write: it has not
+    /// stopped and its writer lease is unexpired by the store's clock.
+    async fn claim_held(&self, holder: Assignment, now_ms: u64) -> Result<bool, String> {
+        let stopped = self
+            .records
+            .records
+            .get(NODE_SCHEMA, &stop_key(holder.id))
+            .await
+            .map_err(error)?;
+        if stopped.is_some() {
+            return Ok(false);
+        }
+        let lease = self
+            .records
+            .records
+            .get(NODE_SCHEMA, &writer_lease_key(holder.epoch, holder.writer))
+            .await
+            .map_err(error)?;
+        Ok(lease
+            .as_ref()
+            .map(|value| LeaseRow::parse(value.expose(&crate::seal::lend())))
+            .transpose()?
+            .is_some_and(|lease| lease.expires_ms > now_ms))
     }
 
     /// Compare the Store with this node's restore witness, once per identity (the caller holds the
@@ -868,6 +919,10 @@ impl BootIdentity {
             }
         }
     }
+    /// Allocate this boot's INCARNATION: a fresh journal node, never one an earlier boot held (a
+    /// restart is a fresh node; money keys on it). When the boot declared its stable node identity
+    /// ([`Self::declare_stable`]), the same commit records it beside the incarnation and claims
+    /// it; a claim held by an incarnation that can still write refuses the boot (BUSBAR-1018).
     pub async fn take_node(self: &Arc<Self>, host: &str) -> Result<TakenNode, String> {
         let _gate = self.records.gate.lock().await;
         self.records.resume().await?;
@@ -950,6 +1005,39 @@ impl BootIdentity {
             let mut predicates = vec![predicate(NODE_SCHEMA, reservation.clone(), None)];
             let mut mutations = vec![put(NODE_SCHEMA, reservation, assignment.clone())];
             mutations.push(put(NODE_SCHEMA, born_key(id), now.to_be_bytes().to_vec()));
+            if let Some(stable) = self.stable.get() {
+                // The incarnation claims its stable identity in the commit that allocates it: a
+                // claim held by an incarnation that can still write refuses this boot.
+                let claim = claim_key(stable);
+                let held = self
+                    .records
+                    .records
+                    .get(NODE_SCHEMA, &claim)
+                    .await
+                    .map_err(error)?;
+                if let Some(value) = held.as_ref() {
+                    let holder = Assignment::parse(value.expose(&crate::seal::lend()))?;
+                    if self.claim_held(holder, now).await? {
+                        return Err(crate::diagnostics::coded(
+                            &crate::diagnostics::NODE_IDENTITY_FORKED,
+                            format_args!(
+                                "node identity {stable} is held by live incarnation \
+                                 node_{:016x}; a copied data directory starts a second node \
+                                 with the same identity: give this node its own data directory",
+                                holder.id
+                            ),
+                        ));
+                    }
+                }
+                predicates.push(predicate(NODE_SCHEMA, claim.clone(), held));
+                mutations.push(put(NODE_SCHEMA, claim, assignment.clone()));
+                predicates.push(predicate(NODE_SCHEMA, stable_key(id), None));
+                mutations.push(put(
+                    NODE_SCHEMA,
+                    stable_key(id),
+                    stable.as_str().as_bytes().to_vec(),
+                ));
+            }
             predicates.push(predicate(NODE_SCHEMA, writer_key.clone(), writer_lease));
             mutations.push(put(
                 NODE_SCHEMA,
@@ -1161,6 +1249,7 @@ impl BootIdentity {
         let mut writer_leases: BTreeMap<(u64, [u8; 16]), LeaseRow> = BTreeMap::new();
         let mut born: BTreeMap<u64, u64> = BTreeMap::new();
         let mut stopped: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut stable: BTreeMap<u64, String> = BTreeMap::new();
         let mut cursor = None;
         loop {
             let page = {
@@ -1198,6 +1287,13 @@ impl BootIdentity {
                         <[u8; 8]>::try_from(bytes.as_slice()),
                     ) {
                         stopped.insert(u64::from_be_bytes(id), u64::from_be_bytes(at));
+                    }
+                } else if let Some(id) = key.strip_prefix(b"stable:") {
+                    if let (Ok(id), Some(identity)) = (
+                        <[u8; 8]>::try_from(id),
+                        super::node_identity::StableNodeId::from_row(bytes),
+                    ) {
+                        stable.insert(u64::from_be_bytes(id), identity.to_string());
                     }
                 } else if let Some(id) = key.strip_prefix(b"born:") {
                     if let (Ok(id), Ok(at)) = (
@@ -1242,7 +1338,7 @@ impl BootIdentity {
                 assignment.id,
                 NodeRow {
                     node_id: format!("node_{:016x}", assignment.id),
-                    stable_id: None,
+                    stable_id: stable.get(&assignment.id).cloned(),
                     started_at: started_ms / 1_000,
                     last_seen_at: last_seen_ms.max(started_ms) / 1_000,
                     state,
@@ -1275,12 +1371,19 @@ pub struct NodeRow {
 /// This process's identity as the admin surface serves it: published once at boot.
 pub struct LiveIdentity {
     owner: Arc<BootIdentity>,
-    node: u64,
+    identity: super::node_identity::NodeIdentity,
     deployment_id: String,
 }
 impl LiveIdentity {
+    /// THE ONE ACCESSOR of this process's node identity: the stable identity and this boot's
+    /// incarnation, decided once at boot (NODE-IDENTITY-STABLE).
+    #[must_use]
+    pub fn identity(&self) -> &super::node_identity::NodeIdentity {
+        &self.identity
+    }
+    /// This boot's incarnation as the admin surface names it (`node_` + 16 lowercase hex).
     pub fn node_id(&self) -> String {
-        format!("node_{:016x}", self.node)
+        self.identity.incarnation_id()
     }
     pub fn deployment_id(&self) -> &str {
         &self.deployment_id
@@ -1295,10 +1398,14 @@ impl LiveIdentity {
 }
 static LIVE: std::sync::OnceLock<LiveIdentity> = std::sync::OnceLock::new();
 /// Publishes this process's node and deployment identity (boot, once).
-pub fn publish_live(owner: Arc<BootIdentity>, node: u64, deployment_id: String) {
+pub fn publish_live(
+    owner: Arc<BootIdentity>,
+    identity: super::node_identity::NodeIdentity,
+    deployment_id: String,
+) {
     let _ = LIVE.set(LiveIdentity {
         owner,
-        node,
+        identity,
         deployment_id,
     });
 }
@@ -1672,6 +1779,8 @@ pub use retire_error::RetireError;
 mod predecessor_seal_tests;
 
 pub struct TakenNode {
+    /// This boot's incarnation (NODE-IDENTITY-STABLE): fresh at every boot, never the stable
+    /// node identity.
     pub id: u64,
     /// The store clock (ms) `take_node` read: a predecessor renewed no later than this (SEALING-FIX
     /// §3.6.2 "Dead at start").
