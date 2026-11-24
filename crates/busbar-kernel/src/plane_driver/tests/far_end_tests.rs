@@ -7069,3 +7069,176 @@ async fn a_walk_with_one_untrusted_and_one_healthy_member_is_served() {
         "and counted on busbar_upstream_untrusted_total"
     );
 }
+
+// ---- B13-ONE-PATH REVIEW: name_mismatch, and no caller data in the line or /stats ----
+
+/// A member whose far end's certificate does not name the host it was dialled at: the connector's
+/// `CAUSE_SECURITY` cause, classed not trusted `name_mismatch`.
+fn name_elsewhere() -> Script {
+    Script::ReadFault(ConnCause {
+        stage: busbar_contract::conn::codes::CAUSE_SECURITY,
+        text: "invalid peer certificate: certificate not valid for name \"a.test\"".into(),
+        outbound: false,
+        untrusted: Some(busbar_contract::conn::Untrusted::NameMismatch),
+    })
+}
+
+impl Series {
+    /// The sum of every `busbar_upstream_untrusted_total` series whose `trigger` is `trigger`.
+    fn untrusted_by(&self, trigger: &str) -> u64 {
+        let label = format!("trigger={trigger}");
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(series, _)| {
+                series.starts_with("busbar_upstream_untrusted_total{")
+                    && series.split([',', '{', '}']).any(|l| l == label)
+            })
+            .map(|(_, n)| n.load(Ordering::Relaxed))
+            .sum()
+    }
+}
+
+/// Every field of every `upstream_untrusted` line (`busbar::audit`), as text.
+#[derive(Clone, Default)]
+struct UntrustedLines(Arc<Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for UntrustedLines {
+    fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct All(String, bool);
+        impl tracing::field::Visit for All {
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                self.1 |= field.name() == "action" && value == "upstream_untrusted";
+                let _ = std::fmt::Write::write_fmt(
+                    &mut self.0,
+                    format_args!(" {}={value}", field.name()),
+                );
+            }
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                let value = format!("{value:?}");
+                self.1 |= field.name() == "action" && value.contains("upstream_untrusted");
+                let _ = std::fmt::Write::write_fmt(
+                    &mut self.0,
+                    format_args!(" {}={value}", field.name()),
+                );
+            }
+        }
+        if e.metadata().target() != "busbar::audit" {
+            return;
+        }
+        let mut all = All(String::new(), false);
+        e.record(&mut all);
+        if all.1 {
+            self.0.lock().unwrap().push(all.0);
+        }
+    }
+}
+
+/// B13 REVIEW binding test 1: every member's far end presents a certificate that does not name its
+/// host. As for a moved pin: no member is charged, each is named on one `upstream_untrusted` line and
+/// counted once under `trigger=name_mismatch`, `/stats` names the refusal, and the walk is refused
+/// `R_NOT_TRUSTED` (403), never "no upstream" (503).
+#[tokio::test]
+async fn a_walk_whose_every_member_names_another_host_is_refused_not_trusted_uncharged_and_counted()
+{
+    use busbar_plugin_abi::fail::refused::R_NOT_TRUSTED;
+    use tracing_subscriber::layer::SubscriberExt;
+    let audits = UntrustedAudits::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(audits.clone()));
+    let series = Series::default();
+    let _metrics = metrics::set_default_local_recorder(&series);
+
+    let hosts = [("a.test", name_elsewhere()), ("b.test", name_elsewhere())];
+    let r = rig(&hosts, OnExhausted::Status503, None);
+    let t = token();
+    let far = r.egress.unit(route());
+    let _ = attempt(&far, &t, 1).await;
+    let _ = attempt(&far, &t, 2).await;
+    assert!(
+        matches!(far.member(&t, 3).await, Pick::Exhausted { .. }),
+        "no member is left"
+    );
+    assert_eq!(
+        charged(&r),
+        Vec::<DestinationId>::new(),
+        "a certificate for another host is never charged to the member's breaker"
+    );
+    assert_eq!(
+        audits.members(),
+        vec!["m0".to_owned(), "m1".to_owned()],
+        "each member is named on one upstream_untrusted line"
+    );
+    assert_eq!(
+        series.untrusted_by("name_mismatch"),
+        2,
+        "counted per member"
+    );
+    assert_eq!(
+        series.untrusted_by("pin_mismatch"),
+        0,
+        "under its own trigger"
+    );
+    assert!(far.untrusted(&t), "every attempt was refused not trusted");
+    let reason = r
+        .egress
+        .telemetry
+        .untrusted_reason(DestinationId::new(1))
+        .expect("the lane names the refusal");
+    assert!(reason.starts_with("untrusted (name_mismatch)"), "{reason}");
+    assert_eq!(
+        walk_refusal_over(&hosts).await,
+        Some(R_NOT_TRUSTED),
+        "refused 403 not trusted, not 503"
+    );
+}
+
+/// B13 REVIEW binding test 3: the caller's header values, path and body never reach the
+/// `upstream_untrusted` line nor the lane's `/stats` reason: they carry the handshake's words and the
+/// configuration's names only.
+#[tokio::test]
+async fn no_caller_header_path_or_body_reaches_the_untrusted_line_or_the_stats_reason() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let lines = UntrustedLines::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+
+    let r = rig(&[("a.test", pin_moved())], OnExhausted::Status503, None);
+    let t = token();
+    let far = r.egress.unit(route());
+    let Pick::Member { .. } = far.member(&t, 1).await else {
+        panic!("a member")
+    };
+    let mut req = request();
+    req.target = b"/caller-path-b13".to_vec();
+    req.fields
+        .push((b"x-caller-secret".to_vec(), b"caller-header-b13".to_vec()));
+    req.body = b"caller-body-b13".to_vec();
+    assert!(far.send(&t, req).await);
+    assert!(far.next(&t).await.expect("a piece").fail_over);
+
+    let written = lines.0.lock().unwrap().clone();
+    assert_eq!(written.len(), 1, "one upstream_untrusted line: {written:?}");
+    let reason = r
+        .egress
+        .telemetry
+        .untrusted_reason(DestinationId::new(1))
+        .expect("the lane names the refusal");
+    for caller in ["caller-path-b13", "caller-header-b13", "caller-body-b13"] {
+        assert!(
+            !written[0].contains(caller),
+            "no caller data on the line: {}",
+            written[0]
+        );
+        assert!(
+            !reason.contains(caller),
+            "no caller data in /stats dead_reason: {reason}"
+        );
+    }
+    assert!(
+        written[0].contains("trigger=pin_mismatch"),
+        "the line names its trigger: {}",
+        written[0]
+    );
+}
