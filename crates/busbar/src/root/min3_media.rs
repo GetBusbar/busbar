@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use busbar_contract::abi::host::conn::connector::EGRESS_DEFAULT;
+use busbar_contract::conn::codes::EGRESS_DEFAULT;
 use busbar_core_connector::datagram::carrier::{ConnectorDatagramCarrier, MediaListeners};
 use busbar_core_connector::datagram::secure::DtlsHostCert;
 use busbar_core_connector::datagram::target::EgressTargets;
