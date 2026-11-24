@@ -1224,7 +1224,7 @@ pub(crate) fn mount(
 
                 let declared =
                     busbar_core_admin::admin_codec::verbs::resolve(req.method().as_str(), path)
-                        .is_some_and(|resolved| served_here(&resolved));
+                        .is_some();
                 if !claimed || !declared {
                     if claimed
                         && presents_retired_header_only(
@@ -1496,10 +1496,6 @@ pub(crate) fn mount_node(
             }
         },
     ))
-}
-
-pub(crate) fn served_here(resolved: &ResolvedVerb) -> bool {
-    kernel_verb(resolved).is_none_or(busbar_core_admin::verb::effect_bound)
 }
 
 #[cfg(test)]

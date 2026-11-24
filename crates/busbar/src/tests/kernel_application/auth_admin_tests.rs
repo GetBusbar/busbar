@@ -155,11 +155,6 @@ async fn admin_plugin_full_binding_allows_mutation() {
     )
     .await;
     let token = fixture_verifier::token_for("alice", &["minters"], "api://auth-self-groups");
-    assert!(
-        busbar_core_admin::verb::row_of(busbar_core_admin::verb::KernelVerb::PostHooks)
-            .is_some_and(|row| row.bound),
-        "the actual product binds the mutation verb"
-    );
     let (status, _) = call(
         served.addr,
         "POST",
@@ -191,11 +186,6 @@ async fn admin_max_admin_scope_caps_binding() {
     )
     .await;
     let token = fixture_verifier::token_for("alice", &["ops"], "api://auth-self-groups");
-    assert!(
-        busbar_core_admin::verb::row_of(busbar_core_admin::verb::KernelVerb::PostHooks)
-            .is_some_and(|row| row.bound),
-        "the actual product binds the mutation verb"
-    );
     let (status, _) = call(
         served.addr,
         "POST",
@@ -355,16 +345,6 @@ async fn the_admin_gate_admits_only_the_listed_verbs() {
     )
     .await;
     let token = fixture_verifier::token_for("ops", &["ops"], "api://auth-self-groups");
-    assert!(
-        [
-            busbar_core_admin::verb::KernelVerb::PostConfigApply,
-            busbar_core_admin::verb::KernelVerb::PostKeys,
-            busbar_core_admin::verb::KernelVerb::GetKeys,
-        ]
-        .into_iter()
-        .all(|verb| busbar_core_admin::verb::row_of(verb).is_some_and(|row| row.bound)),
-        "the actual closed product table binds the named and unlisted verbs"
-    );
     let (listed, _) = call(
         served.addr,
         "POST",

@@ -48788,422 +48788,338 @@
   "x-busbar-config-schemas": {
     "admin_verbs": [
       {
-        "bound": true,
         "name": "get_admin_auth",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "put_admin_auth",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_audit",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_auth",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "post_auth_cache_flush",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_config",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "post_config_apply",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_config_diff",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "post_config_reload",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "post_config_rollback",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_config_settings",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "put_config_settings",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "post_config_validate",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_config_versions",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_config_versions_v",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_groups",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "post_groups",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "delete_groups_name",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_groups_name",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "patch_groups_name",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "put_groups_name",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_groups_name_usage",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_hooks",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "post_hooks",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "delete_hooks_name",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_hooks_name",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "put_hooks_name",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_hooks_name_health",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_hooks_name_schema",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "patch_hooks_name_settings",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_hooks_name_status",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_info",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_keys",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "post_keys",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "delete_keys_id",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_keys_id",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "patch_keys_id",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "post_keys_id_revoke",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "post_keys_id_rotate",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_keys_id_usage",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_openapi_json",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "delete_overlay_section",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_plugins",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "post_plugins",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "post_plugins_inspect",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "post_plugins_reload",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "post_plugins_rollback",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "delete_plugins_file",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_plugins_file_schema",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "post_restart",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_usage",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "verify",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "plane_record_write",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "chain_break",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "store_restore",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "commit_upgrade",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "adjust",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "amend_rate_history",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "recovery_list",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "recovery_resolve",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_operations_key",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_whoami",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "put_hooks_name_attachments_target",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "delete_hooks_name_attachments_target",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_config_tree",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_kinds",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_kind_instances",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_kind_instance",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_kind_instance_view",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_trust",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "trust_approve",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "trust_revoke",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "member_approve",
         "scope": "full"
       },
       {
-        "bound": true,
         "name": "get_ledger_totals",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_ledger_checkpoints",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_ledger_reconciliation",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_ledger_migration",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_ledger_rate_history",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_audit_head",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_audit_range",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_audit_keys",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_records",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_metrics",
         "scope": "read-only"
       },
       {
-        "bound": true,
         "name": "get_metrics_hooks",
         "scope": "read-only"
       }
