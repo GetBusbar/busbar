@@ -123,12 +123,7 @@ impl Watchdog {
             .name("busbar-plugin-watchdog".into())
             .spawn(move || {
                 while !stopping.load(Ordering::Acquire) {
-                    busbar_plugin_abi::host_side::watch::scan_held(
-                        |slot, entry| table.watch_view(slot, entry),
-                        |slot, epoch, entry, busy_ms, held| {
-                            table.hung(slot, epoch, entry, busy_ms, &Holder::of(held))
-                        },
-                    );
+                    scan_once(&table);
                     #[cfg(feature = "crossing-witness")]
                     crate::abi_crossings::tick();
                     std::thread::park_timeout(Duration::from_millis(100));
@@ -140,6 +135,16 @@ impl Watchdog {
             thread: Some(thread),
         })
     }
+}
+
+/// One watchdog tick: one `scan_held` over the slot table, every report handed to `SlotTable::hung`.
+pub(crate) fn scan_once(table: &SlotTable) {
+    busbar_plugin_abi::host_side::watch::scan_held(
+        |slot, entry| table.watch_view(slot, entry),
+        |slot, epoch, entry, busy_ms, held| {
+            table.hung(slot, epoch, entry, busy_ms, &Holder::of(held))
+        },
+    );
 }
 
 impl Drop for Watchdog {
@@ -332,5 +337,111 @@ mod holder_tests {
         let holder = Holder::of(&held);
         assert_eq!(holder.name, Some("busbar-worker-3"));
         assert_eq!((holder.id, holder.word), (41, 7));
+    }
+}
+
+#[cfg(test)]
+mod soft_ceiling_tests {
+    use std::sync::atomic::AtomicBool;
+
+    use busbar_plugin_abi::host_side::scrub::Scrub;
+    use busbar_plugin_abi::host_side::watch::{enter, init, leave};
+
+    use super::*;
+    use crate::call::kinds;
+    use crate::instance::{ErrorBook, SlotLease, SlotRecord};
+
+    /// Slots below this are held by throwaway leases, so the case's word carries a slot no other registry of
+    /// this test binary allocates (slots are dense from 0) and no other watchdog thread's table answers for it.
+    const FAR_SLOT: u32 = 4_096;
+
+    /// Leaves the entry on drop, so a failed assertion cannot leave this thread's word busy.
+    struct Entered;
+
+    impl Entered {
+        fn at(slot: u32, entry: u8) -> Entered {
+            init();
+            enter(slot, entry);
+            Entered
+        }
+    }
+
+    impl Drop for Entered {
+        fn drop(&mut self) {
+            leave();
+        }
+    }
+
+    fn record(kind: KindCode, name: &str) -> SlotRecord {
+        SlotRecord {
+            kind,
+            name: Arc::from(name),
+            scrub: Arc::new(Scrub::new()),
+            errors: &ErrorBook::None,
+            undeclared_warned: AtomicBool::new(false),
+        }
+    }
+
+    /// An instance shaped like the admin-tokens one: an auth instance whose row takes the default method
+    /// ceiling (50 ms for `verify`), leased at `FAR_SLOT` or above. The throwaway leases come back too.
+    fn admin_tokens_like(table: &Arc<SlotTable>) -> (SlotLease, Vec<SlotLease>) {
+        let row = ceiling_row(&[], false).expect("the default row").row;
+        assert_eq!(
+            row[usize::from(kinds::auth::VERIFY)],
+            50_000,
+            "verify: 50 ms"
+        );
+        let mut held = Vec::new();
+        loop {
+            let lease = table.alloc(record(KindCode::Auth, "admin-tokens"), &row);
+            if lease.slot() >= FAR_SLOT {
+                return (lease, held);
+            }
+            held.push(lease);
+        }
+    }
+
+    /// PLUGIN-FAULT-POLICY N2 (R3): a `verify` that runs 120 ms against its 50 ms ceiling and then returns is
+    /// not a fault. The watchdog scans every 100 ms, so a 120 ms call is seen at first sight and at most two
+    /// more ticks (200 ms busy); after it returns, the instance is still LIVE and the next request is judged
+    /// by the plugin, not refused as quarantined.
+    #[test]
+    fn one_slow_call_changes_nothing() {
+        let table = Arc::new(SlotTable::new());
+        let (lease, _held) = admin_tokens_like(&table);
+        {
+            let _verify = Entered::at(lease.slot(), kinds::auth::VERIFY);
+            for _ in 0..3 {
+                scan_once(&table);
+            }
+        }
+        scan_once(&table);
+        assert!(
+            lease.is_live(),
+            "one slow call that returned quarantined the instance: the next request would be refused"
+        );
+        assert!(
+            lease.cell().is_live(lease.epoch()),
+            "the state word the call gate reads is still LIVE"
+        );
+        assert_eq!(table.hung_total(), 0, "a slow call is not a hang");
+    }
+
+    /// The control: a call that has not returned at the hard limit (the larger of 20 x the ceiling and 2 s)
+    /// still quarantines its instance, as before (until the breaker takes over).
+    #[test]
+    fn a_call_past_the_hard_limit_still_quarantines() {
+        let table = Arc::new(SlotTable::new());
+        let (lease, _held) = admin_tokens_like(&table);
+        let _verify = Entered::at(lease.slot(), kinds::auth::VERIFY);
+        // First sight, then 21 ticks of 100 ms: 2.1 s busy.
+        for _ in 0..22 {
+            scan_once(&table);
+        }
+        assert!(
+            !lease.is_live(),
+            "a call stuck past the hard limit quarantines"
+        );
+        assert_eq!(table.hung_total(), 1, "counted once as a hang");
     }
 }
