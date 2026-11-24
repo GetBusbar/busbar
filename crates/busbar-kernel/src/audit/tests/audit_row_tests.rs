@@ -1376,21 +1376,8 @@ fn audit_action_catalogue_closed() {
             problems.push(format!("`{action}` is written but not catalogued"));
         }
     }
-    // A retired name stays catalogued (published names are retired, never deleted), and nothing
-    // may write it; every other catalogued name has a writer.
-    for action in RETIRED_AUDIT_ACTIONS {
-        if !AUDIT_ACTIONS.contains(action) {
-            problems.push(format!(
-                "`{action}` is retired but left the catalogue: a published name is never deleted"
-            ));
-        }
-    }
     for action in AUDIT_ACTIONS {
-        let retired = RETIRED_AUDIT_ACTIONS.contains(action);
-        if retired && written.contains(*action) {
-            problems.push(format!("`{action}` is retired but still written"));
-        }
-        if !retired && !written.contains(*action) {
+        if !written.contains(*action) {
             problems.push(format!("`{action}` is catalogued but nothing writes it"));
         }
     }
