@@ -33,6 +33,7 @@ use busbar_plugin_abi::fail::refused::{
     R_DENIED, R_INVALID, R_NOT_FOUND, R_RATE_LIMITED, R_UNSUPPORTED,
 };
 use busbar_plugin_abi::host_side::caller::{BoxFut, CallStack, Caller, InstanceLimits};
+use busbar_plugin_abi::plane::tag::{PUSH as PLANE_PUSH, PUSH_TARGET as PLANE_PUSH_TARGET};
 use busbar_plugin_abi::plane::{
     DEST_INTERNAL, DISTRUST_UNKNOWN, FROM_CORE, ISSUE_ONCE, LK_CALLER, LK_CHAIN, LK_PREFIX,
     LK_RETAIN, P_CHANNEL, P_COMMITTED, P_ENTITLE, P_ERROR, P_ISSUED, P_JUDGED, P_LOOKUP,
@@ -40,8 +41,10 @@ use busbar_plugin_abi::plane::{
     RV_REMOTE, SIGNED_MALFORMED_ROOT, TRUST_SERVES, TRUST_STATE, WORK_FIND, WORK_LIVE, WORK_OPEN,
     WORK_SETTLE, WORK_SETTLED,
 };
+use busbar_plugin_abi::plane::{PT_DELETE, P_PUSH};
 use busbar_plugin_abi::records::{commit, tag, RecDelRec, RecPredRec, RecPutRec, Records, Reply};
 use busbar_plugin_abi::types::KindCode;
+use busbar_ports::codec::plane::encode_push_answers;
 use busbar_ports::codec::plane::{
     encode_chain_state, encode_chan_attach, encode_committed, encode_entitle_answers,
     encode_issued, encode_judged, encode_lookup_hits, encode_refusal, encode_set_answers,
@@ -216,6 +219,18 @@ pub enum Intent {
     /// `recs` = the nested records core's push queue copies and owns.
     Push {
         ttl_s: u64,
+        recs: Span,
+    },
+    /// PUSH_TARGET (DATA-PUSH-HELD-TARGET): set (flags 0) or delete (PT_DELETE) the held push target of a task;
+    /// `recs` = the nested records the adapter validated. Answered in P_PUSH.
+    PushTarget {
+        check: u32,
+        flags: u32,
+        ttl_s: u64,
+        recs: Span,
+    },
+    /// The held PUSH: `recs` = PUSH_REF (`<reference>.<task>`), BODY. Resolved in memory; answered in P_PUSH.
+    PushHeld {
         recs: Span,
     },
     Signal {
@@ -558,6 +573,22 @@ pub trait IntentHost: Send + Sync {
         Box::pin(std::future::ready(WorkOutcome::unsupported()))
     }
     fn push<'a>(&'a self, ttl_s: u64, recs: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>>;
+    /// PUSH_TARGET as `setter` (None: no verified, non-anonymous caller with a governed key): Ok = the target's
+    /// reference (a SET) or None (a DELETE); Err = a generic REFUSED code. The default refuses.
+    fn push_target<'a>(
+        &'a self,
+        _setter: Option<crate::push::held::Setter<'a>>,
+        _flags: u32,
+        _ttl_s: u64,
+        _recs: &'a [u8],
+    ) -> BoxFut<'a, Result<Option<Box<str>>, u32>> {
+        Box::pin(std::future::ready(Err(R_UNSUPPORTED)))
+    }
+    /// The held PUSH: resolved in memory, never a store call (a DATA unit's push). Err = a generic REFUSED code.
+    /// The default refuses.
+    fn push_held(&self, _recs: &[u8]) -> Result<(), u32> {
+        Err(R_UNSUPPORTED)
+    }
     /// SIGNAL: every session of this instance detached under `key` (only `subject`'s when it is Some).
     fn signal(&self, key: &[u8], subject: Option<[u8; 32]>);
     /// A command signal cannot fall back to instance or subject-wide delivery.
@@ -1062,6 +1093,21 @@ impl<'h> Resolver<'h> {
         scope
     }
 
+    /// The verified caller a PUSH_TARGET runs as: the principal's subject and the governed key its request was
+    /// admitted as (its standing is re-checked by it at every delivery). None for the anonymous caller, a
+    /// request with no principal, or one admitted as no key: core refuses the SET (DATA-PUSH-HELD-TARGET).
+    fn push_setter(&self) -> Option<crate::push::held::Setter<'h>> {
+        if self.anonymous {
+            return None;
+        }
+        let principal = self.principal?;
+        let key: &'h Arc<busbar_contract::records::VirtualKey> = self.admitted?;
+        Some(crate::push::held::Setter {
+            subject: principal.subject,
+            key_id: key.id.as_str(),
+        })
+    }
+
     /// Applies `intents` in answer order and returns the pieces to deliver, in the IF order. `reads` is the
     /// task's read buffer: what a LOOKUP, a TRUST_STATE or a TRUST_VERIFY reads from the host lies there until
     /// it is encoded.
@@ -1076,6 +1122,8 @@ impl<'h> Resolver<'h> {
         // A failed write's key is the first kind of piece, so it is delivered from here as it fails.
         let mut pieces = Pieces::new();
         let mut committed: Option<Reply> = None;
+        // P_PUSH: the PUSH_TARGET and held PUSH answers, in intent order (DATA-PUSH-HELD-TARGET).
+        let mut pushed: Option<Reply> = None;
         let mut channel_pieces: smallvec::SmallVec<[Piece<'i>; 4]> = smallvec::SmallVec::new();
         let mut rendezvous_pieces: smallvec::SmallVec<[Piece<'i>; 4]> = smallvec::SmallVec::new();
         // HANDLE before everything else: it decides the anonymous caller's scope for every intent here.
@@ -1121,6 +1169,37 @@ impl<'h> Resolver<'h> {
                     if let Err(denied) = self.host.push(*ttl_s, lent.bytes(*recs)).await {
                         tracing::warn!(?denied, "a plane push was not queued");
                     }
+                }
+                Intent::PushTarget {
+                    check,
+                    flags,
+                    ttl_s,
+                    recs,
+                } => {
+                    let answer = self
+                        .host
+                        .push_target(self.push_setter(), *flags, *ttl_s, lent.bytes(*recs))
+                        .await;
+                    let (status, reference) = match &answer {
+                        Ok(reference) => (0, reference.as_deref().unwrap_or("")),
+                        Err(status) => (*status, ""),
+                    };
+                    let put = encode_push_answers(
+                        pushed.get_or_insert_with(Reply::new),
+                        &[(PLANE_PUSH_TARGET, *check, status, reference)],
+                    );
+                    debug_assert!(put.is_ok(), "PUSH_TARGET answers fit a Reply");
+                }
+                Intent::PushHeld { recs } => {
+                    let status = match self.host.push_held(lent.bytes(*recs)) {
+                        Ok(()) => 0,
+                        Err(status) => status,
+                    };
+                    let put = encode_push_answers(
+                        pushed.get_or_insert_with(Reply::new),
+                        &[(PLANE_PUSH, 0, status, "")],
+                    );
+                    debug_assert!(put.is_ok(), "held PUSH answers fit a Reply");
                 }
                 Intent::Signal { flags, key } => {
                     let key = lent.bytes(*key);
@@ -1234,6 +1313,7 @@ impl<'h> Resolver<'h> {
                 self.lookups(intents, lent, &mut reads.looked).await,
             ),
             records_piece(P_COMMITTED, committed),
+            records_piece(P_PUSH, pushed),
             records_piece(P_WORK, self.works(intents, lent).await),
             records_piece(P_ENTITLE, self.entitles(intents, lent)),
             records_piece(P_JUDGED, self.judges(intents, lent).await),
@@ -2341,6 +2421,10 @@ impl Namespace {
 pub struct KernelIntents<R: PluginRecords> {
     records: Arc<R>,
     push: Arc<StorePushQueue>,
+    /// This instance's held push targets, resolved once at assembly (`with_held_push`): what a held PUSH is
+    /// admitted against, with no lookup on the request (DATA-PUSH-HELD-TARGET). None (the default): the plane
+    /// declares no held push (D_HELD_PUSH), and its PUSH_TARGET and held PUSH are R_UNSUPPORTED.
+    held: Option<Arc<crate::push::held::HeldTable>>,
     signals: Arc<dyn SessionSignals>,
     work: Arc<dyn WorkDecider>,
     services: Services,
@@ -2514,6 +2598,7 @@ impl<R: PluginRecords> KernelIntents<R> {
     ) -> Self {
         Self {
             records,
+            held: None,
             push,
             signals,
             work: Arc::new(NoWork),
@@ -2574,6 +2659,28 @@ impl<R: PluginRecords> KernelIntents<R> {
     pub fn with_ticket_prefix(mut self, prefix: &str) -> Self {
         self.ticket_prefix = prefix.into();
         self
+    }
+
+    /// The plane declares held push (D_HELD_PUSH, `PortDriver::held_push`): its instance's held-target table is
+    /// made here, once (assembly time). Not declared: none, and no table, refresh or drain exists for it.
+    #[must_use]
+    pub fn with_held_push(mut self, declared: bool) -> Self {
+        self.held = declared.then(|| self.push.held_table(&self.who.caller()));
+        self
+    }
+}
+
+/// The instance's destination judge as a SET's address judge: asked only after the setter stands.
+struct SetJudge<'k, R: PluginRecords>(&'k KernelIntents<R>);
+
+impl<R: PluginRecords> crate::push::held::Judge for SetJudge<'_, R> {
+    fn judge<'a>(&'a self, url: &'a str) -> BoxFut<'a, u32> {
+        self.0.judge(
+            url,
+            busbar_plugin_abi::need::egress::OPEN_WEB,
+            busbar_plugin_abi::plane::JUDGE_RESOLVE
+                | busbar_plugin_abi::plane::JUDGE_REFUSE_PRIVATE,
+        )
     }
 }
 
@@ -2721,6 +2828,47 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
             let who = self.who.caller();
             self.push.enqueue(&who, ttl_s, recs).await
         })
+    }
+
+    fn push_target<'a>(
+        &'a self,
+        setter: Option<crate::push::held::Setter<'a>>,
+        flags: u32,
+        ttl_s: u64,
+        recs: &'a [u8],
+    ) -> BoxFut<'a, Result<Option<Box<str>>, u32>> {
+        use crate::push::held::Refusal;
+        Box::pin(async move {
+            // Unconfigured = absent: a plane that declares no held push holds no target.
+            if self.held.is_none() {
+                return Err(R_UNSUPPORTED);
+            }
+            let who = self.who.caller();
+            let done = match flags {
+                // The address is judged at SET as a plane's JUDGE is (resolved, private reach refused), only once
+                // the setter stands (no resolution for a caller who cannot SET), and again at every delivery by
+                // the connector's guard on the address dialled.
+                0 => self
+                    .push
+                    .set_target(&who, setter.as_ref(), ttl_s, recs, SetJudge(self))
+                    .await
+                    .map(Some),
+                PT_DELETE => self
+                    .push
+                    .delete_target(&who, setter.as_ref(), recs)
+                    .await
+                    .map(|()| None),
+                _ => Err(Refusal::Invalid),
+            };
+            done.map_err(Refusal::status)
+        })
+    }
+
+    fn push_held(&self, recs: &[u8]) -> Result<(), u32> {
+        let Some(held) = &self.held else {
+            return Err(R_UNSUPPORTED);
+        };
+        held.admit(recs).map_err(crate::push::held::Refusal::status)
     }
 
     fn signal(&self, key: &[u8], subject: Option<[u8; 32]>) {

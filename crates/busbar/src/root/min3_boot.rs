@@ -2126,6 +2126,8 @@ impl Steps<'_> {
         // An offer is accepted, and a leg dialled, only on a route that declares D_ROUTE_MEDIA (the
         // resolver's re-check).
         .with_media_routes(driver.media_routes())
+        // DATA-PUSH-HELD-TARGET: the held-target table exists only for a plane that declares held push.
+        .with_held_push(driver.held_push())
         .with_services(entitle::install(
             Services {
                 media: seat_media(self.media.as_ref(), spec.name, driver.port()),
@@ -3593,7 +3595,14 @@ pub(super) async fn finish_with_store(
     // A push that names an operator CA (`PUSH_TRUST`) is resolved through the binder its instance was bound by.
     let push = Arc::new(
         StorePushQueue::new(Arc::clone(&core), Arc::new(RetryPolicyImpl::default()))
-            .with_binder(Arc::clone(&built.binder)),
+            .with_binder(Arc::clone(&built.binder))
+            // DATA-PUSH-HELD-TARGET: held push targets are sealed under keys derived from the node's signing
+            // secret and run as subjects the serving generation's standing re-check judges; without either no
+            // target is held.
+            .with_custody(
+                core_secrets.signing_key.as_ref().map(|key| key.as_slice()),
+                services.as_ref().and_then(|kernel| kernel.standing()),
+            ),
     );
     let shared = Arc::new(Shared::new(
         records.clone(),
@@ -4354,6 +4363,14 @@ pub(super) async fn finish_with_store(
     let push_policy: Arc<dyn busbar_kernel::retry::RetryPolicy> =
         Arc::new(RetryPolicyImpl::default());
     for seat in ticking {
+        // DATA-PUSH-HELD-TARGET (designer 2A B4): the held-target refresh is assembled only for an instance whose
+        // plane declares held push (D_HELD_PUSH); any other seat has no such task, timer or scan.
+        if seat.driver.held_push() {
+            workers.push(busbar_kernel::push::worker::refresh(
+                Arc::clone(&queue),
+                seat.who.clone(),
+            ));
+        }
         workers.push(busbar_kernel::push::worker::run(
             Arc::clone(&queue),
             seat.who.clone(),

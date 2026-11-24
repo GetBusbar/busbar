@@ -259,6 +259,20 @@ pub enum PlaneOut<'o> {
         ttl_s: u64,
         recs: Records<'o>,
     },
+    /// PUSH_TARGET: set (flags 0: H_METHOD, PUSH_URL, PUSH_TRUST?, PUSH_REF, PAIR*) or delete (PT_DELETE:
+    /// PUSH_REF) the held push target of a task, validated by the adapter; core answers in P_PUSH.
+    PushTarget {
+        check: u32,
+        flags: u32,
+        ttl_s: u64,
+        recs: Records<'o>,
+    },
+    /// A held PUSH (its tail opens with PUSH_REF: the target's reference and task, then BODY), validated by the
+    /// adapter; core answers in P_PUSH. Decided once, when the record is read: never an addressed push.
+    PushHeld {
+        ttl_s: u64,
+        recs: Records<'o>,
+    },
     WakeAt(u64),
     Detach {
         ttl_s: u64,
@@ -627,6 +641,12 @@ pub trait PlanePort: Send + Sync + 'static {
     /// (`P_LOW_BALANCE`) on its live sessions. Additive: a port that predates the item states it not,
     /// and core ends its held units with no last message from it.
     fn ending(&self) -> bool {
+        false
+    }
+    /// D_HELD_PUSH: the plane's sessions state PUSH_TARGET and the held PUSH. Core assembles held push for the
+    /// instance (its target table and the cold-path refresh) only then. `false` (the default, and a port that
+    /// predates the item): the instance has no held push at all.
+    fn held_push(&self) -> bool {
         false
     }
     /// D_ADMIN_OPENAPI: the OpenAPI fragment of the plane's ROUTE_ADMIN routes (round 8), for the admin document.

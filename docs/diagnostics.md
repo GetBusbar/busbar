@@ -2902,6 +2902,72 @@ A plane's WORK_OPEN stated no run lifetime, a lifetime of 0, or one past core's 
 
 **What to do:** Rebuild the plane against this release's plugin interface: its WORK_OPEN states the provider's retention of the run in whole seconds, from 1 second to 30 days.
 
+<a id="push-url-on-data-unit"></a>
+### BUSBAR-7120 — A data unit's plane stated a push with its own address (the session is refused)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `push-url-on-data-unit`
+
+A push that names its own address, method or headers is driven only on a verified caller's unit. A data unit (a public callback among them) may push only to a held target a verified caller set, naming its reference and task (DATA-PUSH-HELD-TARGET). Core refused the plane's answer and dropped the session; nothing was delivered.
+
+**What to do:** Update the plane: a callback it serves pushes to the held target (PUSH_TARGET at the caller's set, then the held PUSH). The caller's address and credential stay in core's custody.
+
+<a id="push-held-ref-refused"></a>
+### BUSBAR-7121 — A held push named a target reference this node does not hold (refused)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `push-held-ref-refused`
+
+A data unit's held push named a reference that is unknown here, expired, malformed or another instance's; all are answered alike, so a reference cannot be probed. A reference another node set only minutes ago may not be learned yet (the cold path reloads held targets every 30 seconds): the plane answers it as retryable. Reported at most once a minute per instance, with the count of repeats.
+
+**What to do:** None if it is rare. Repeated refusals mean a caller or agent presents references that were never set or have expired: check the plane's push configuration lifecycle.
+
+<a id="push-held-task-mismatch"></a>
+### BUSBAR-7122 — A held push named a task its target was not set for (refused)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `push-held-task-mismatch`
+
+A data unit's held push named a held target's reference with another task than the one the verified caller set it for. Nothing is delivered. Reported at most once a minute per instance, with the count of repeats.
+
+**What to do:** Investigate the plane: a reference and its task travel together. A mismatch from an outside caller is a probe and is refused.
+
+<a id="push-held-over-bound"></a>
+### BUSBAR-7123 — A push target or held push is over its bound (refused)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `push-held-over-bound`
+
+A SET would hold more live push targets than a subject (64) or an instance (4096) may, or a held push exceeded its reference's rate (60 a minute), its body cap (64 KiB) or its target's waiting bodies. Nothing more is taken until the bound frees. Reported at most once a minute per instance, with the count of repeats.
+
+**What to do:** None if it is rare. A flood on one reference is a replayed callback token: rotate the caller's push configuration.
+
+<a id="push-target-not-standing"></a>
+### BUSBAR-7124 — A push target's subject has no standing (refused, or its targets removed)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `push-target-not-standing`
+
+A SET came from a caller without a verified, standing subject, or a held target's subject was revoked, disabled or erased: it delivers nothing and every target it set is removed (one audit row each). Reported at most once a minute per instance, with the count of repeats.
+
+**What to do:** None: a subject that no longer stands has no deliveries. If it should stand, restore its key and have the caller set its push configuration again.
+
+<a id="push-target-refused"></a>
+### BUSBAR-7125 — A push target could not be set (its address, records or custody refused it)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `push-target-refused`
+
+A verified caller's SET named an address core does not deliver to (not https, with userinfo, or refused by the destination guard), malformed records or a zero expiry, or the node could not keep it (no signing key to seal the credential under, or the store did not take it). Nothing is held. Reported at most once a minute per instance, with the count of repeats.
+
+**What to do:** Use an https address without userinfo that the destination rules allow. Without auth.signing_key no push target can be held: set it on every node that shares the store.
+
 ## 8xxx — Governance & cost
 
 <a id="revocation-resync-outstanding"></a>
