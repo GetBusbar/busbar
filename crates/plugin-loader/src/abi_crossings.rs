@@ -189,14 +189,17 @@ pub fn tick() {
         return;
     };
     let now = crossings.crossings();
-    if WRITTEN.swap(now, std::sync::atomic::Ordering::Relaxed) == now {
+    if WRITTEN.load(std::sync::atomic::Ordering::Relaxed) == now {
         return;
     }
     let path = std::path::PathBuf::from(path);
     let mut staged = path.clone().into_os_string();
     staged.push(".part");
-    if std::fs::write(&staged, Verdict::of(crossings).to_text()).is_ok() {
-        let _ = std::fs::rename(&staged, &path);
+    if std::fs::write(&staged, Verdict::of(crossings).to_text())
+        .and_then(|()| std::fs::rename(&staged, &path))
+        .is_ok()
+    {
+        WRITTEN.store(now, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

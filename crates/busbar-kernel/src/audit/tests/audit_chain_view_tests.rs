@@ -199,6 +199,7 @@ fn rows_purged_below_an_unread_position_expire_the_cursor() {
         at_ms,
         chain: chain.into(),
         seq,
+        fork_hash: None,
     };
     assert_eq!(
         purged_past(&placed, &at("node_a", 1, 500), None),
@@ -265,5 +266,58 @@ fn a_position_key_refuses_anything_else() {
             None,
             "{bad:?}"
         );
+    }
+}
+
+#[test]
+fn tied_positions_page_in_both_directions_and_legacy_cursors_skip_the_sequence() {
+    let mut rows = vec![
+        row("node.a", 1, 1200, "fork.a"),
+        row("node.a", 1, 1200, "fork.b"),
+        row("node.a", 2, 1201, "next"),
+    ];
+    rows[0].hash = "first".into();
+    rows[1].hash = "second".into();
+    for chain in [Some("node.a"), None] {
+        for descending in [false, true] {
+            let mut cursor = None;
+            let mut seen = Vec::new();
+            loop {
+                let page = page_of(
+                    place(&rows),
+                    &AuditQuery {
+                        after: cursor,
+                        chain,
+                        descending,
+                        limit: 1,
+                        ..Default::default()
+                    },
+                );
+                if page.items.is_empty() {
+                    break;
+                }
+                seen.push(page.items[0].action.clone());
+                let next = page.last_position.unwrap();
+                cursor = AuditPosition::parse(&next.key());
+                assert_eq!(cursor.as_ref(), Some(&next));
+                assert!(seen.len() <= rows.len());
+            }
+            let mut expected = vec!["fork.a", "fork.b", "next"];
+            if descending {
+                expected.reverse();
+            }
+            assert_eq!(seen, expected);
+        }
+        let old = AuditPosition::parse("00000000000000001200.node.a.00000000000000000001").unwrap();
+        let page = page_of(
+            place(&rows),
+            &AuditQuery {
+                after: Some(old),
+                chain,
+                limit: 10,
+                ..Default::default()
+            },
+        );
+        assert_eq!(actions(&page), ["next"]);
     }
 }

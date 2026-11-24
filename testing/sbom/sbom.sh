@@ -45,7 +45,7 @@ case "$(uname -s)-$(uname -m)" in
 esac
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
 
-W="$(mktemp -d "${TMPDIR:-/tmp}/sbom-conf.XXXXXX")"; trap 'rm -rf "$W"' EXIT
+W="$(mktemp -d "${TMPDIR:-/tmp}/sbom-conf.XXXXXX")" || { echo "sbom: could not create fixture work directory" >&2; exit 1; }; trap 'rm -rf "$W"' EXIT
 why=()
 
 # ── the tools, sha256-pinned ───────────────────────────────────────────────────────────────────────

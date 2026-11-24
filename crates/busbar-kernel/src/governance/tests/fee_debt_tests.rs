@@ -573,3 +573,39 @@ async fn deletion_refuses_while_native_fee_obligations_live() {
         "dropping the observer releases its exact obligation"
     );
 }
+
+#[tokio::test]
+async fn a_deferred_witness_follows_the_zero_debt_flight_without_a_new_marker() {
+    let gov = governance().await;
+    let observer = observed(&gov, &["k"]).await;
+    let bucket = busbar_contract::kept::off_path::text("k");
+    observer.mark(0, "k", 5, 0, 1);
+    let first = FeeCapture::frozen(&gov.fee_debt, &bucket, 5, 0, 1, false);
+    associate(&gov, &observer, &first);
+    first.finish(true, true);
+    let mut cell = super::super::BudgetCell::fresh(60);
+    cell.fee_obligations = 1;
+    cell.fee_incarnation = 5;
+    cell.fee_sequence = 1;
+    cell.fee_captured = 1;
+    cell.fee_deferred.insert(0, Arc::downgrade(&first));
+    let mut flights = Vec::new();
+    let mut errors = Vec::new();
+    let settled = gov.capture_foreign_settled_snapshot().await;
+    gov.capture_budget_flushes(&bucket, &mut cell, &settled, &mut errors, |f| {
+        flights.push(f)
+    });
+    assert!(errors.is_empty());
+    assert_eq!(flights.len(), 1);
+    assert!(cell.fee_deferred.is_empty());
+    let (writes, error) = gov.drive_budget_flush_flight(&flights[0], false).await;
+    assert!(error.is_none());
+    assert_eq!(writes, 0);
+    assert_eq!(
+        observer.status(),
+        FeeDebtStatus::Complete(FeeDebtReceipt {
+            applied: 0,
+            cancelled_before_send: 1
+        })
+    );
+}

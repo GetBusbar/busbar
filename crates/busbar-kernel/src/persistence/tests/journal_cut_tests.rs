@@ -144,6 +144,27 @@ fn base_row_round_trips_and_refuses_damage() {
     );
 }
 
+#[tokio::test]
+async fn failed_base_encoding_drops_the_cut_and_next_trigger_replans() {
+    let backend = ephemeral();
+    let (_, owner) = owner_on(&backend).await;
+    append(&owner, RETAIN_TAIL + 3 * CUT_BATCH).await;
+    let before = rows(&backend);
+    let mut cut = owner.cutter().unwrap();
+
+    let progress = cut
+        .truncate_with_encoder(u64::MAX, |_| Err(Error::Budget))
+        .await;
+    assert_eq!(progress, CutProgress::Dropped);
+    assert!(!cut.retained());
+    assert!(base_row(&backend).is_none());
+    assert_eq!(rows(&backend), before);
+    assert!(matches!(
+        cut.truncate_through(u64::MAX).await,
+        CutProgress::Cut { .. }
+    ));
+}
+
 /// (a) `B@0` exists after a cut and a fresh `replay()` from it yields the same `VerifiedHead`
 /// (`head`, `records_seal`) as the owner's own, reading only head − base rows.
 #[tokio::test]

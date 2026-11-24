@@ -114,11 +114,43 @@ def free_port():
 
 
 def tail(path, n=12):
+    if n <= 0:
+        return ""
     try:
-        with open(path, errors="replace") as f:
-            return " | ".join(line.rstrip() for line in f.readlines()[-n:])
+        with open(path, "rb") as source:
+            source.seek(0, os.SEEK_END)
+            source.seek(max(0, source.tell() - 64 * 1024))
+            lines = source.read(64 * 1024).decode("utf-8", "replace").splitlines()
+        return " | ".join(line.rstrip() for line in lines[-n:])
     except OSError:
         return "(no log)"
+
+
+def collect_diagnostics(work, out):
+    """Diagnostic publication is fallible evidence, never a reason to skip teardown/verdict."""
+    errors = []
+    def copy(source, destination):
+        try:
+            shutil.copy(source, destination)
+        except OSError as error:
+            errors.append(f"could not retain diagnostic {source}: {error}")
+    try:
+        def unreadable(error):
+            errors.append(f"could not enumerate diagnostics: {error}")
+        for root, _, files in os.walk(work, onerror=unreadable):
+            if "busbar.log" in files:
+                copy(os.path.join(root, "busbar.log"), os.path.join(out, os.path.basename(root) + "-busbar.log"))
+        source = os.path.join(work, "subject-range.json")
+        if os.path.exists(source):
+            copy(source, out)
+    except OSError as error:
+        errors.append(f"could not collect diagnostics: {error}")
+    finally:
+        try:
+            shutil.rmtree(work)
+        except OSError as error:
+            errors.append(f"work directory retained at {work}: {error}")
+    return errors
 
 
 def run(argv, log, cwd=None, env=None):
@@ -1232,14 +1264,7 @@ def main():
         traceback.print_exc()
         why = [f"the rig failed: {type(e).__name__}: {e}"]
     finally:
-        for d in ("busbar.log",):
-            for root, _, files in os.walk(work):
-                if d in files:
-                    shutil.copy(os.path.join(root, d), os.path.join(out, os.path.basename(root) + "-" + d))
-        for f in ("subject-range.json",):
-            if os.path.exists(os.path.join(work, f)):
-                shutil.copy(os.path.join(work, f), out)
-        shutil.rmtree(work, ignore_errors=True)
+        why.extend(collect_diagnostics(work, out))
     v = {"suite": suite, "status": "fail" if why else "pass", "armed": True, "standard": standard, "plan": plan,
          "spec_version": "busbar dist/default from this checkout"}
     if which == "tls":

@@ -176,6 +176,7 @@ impl Drop for PreparedRateCard {
 }
 pub struct ConfirmedRateCard {
     prepared: PreparedRateCard,
+    active: Vec<(StoredEntry, Option<Activation>)>,
 }
 impl PreparedRateCard {
     pub async fn confirm_activation(self) -> Result<ConfirmedRateCard, String> {
@@ -212,30 +213,40 @@ impl PreparedRateCard {
                     .await?;
             }
         }
-        Ok(ConfirmedRateCard { prepared: self })
+        // Publication is synchronous. Capture every confirmed own entry through this
+        // key here, where waiting for a maintenance holder of its flow is possible.
+        let candidates: Vec<_> = self
+            .book
+            .lock()
+            .pending
+            .range(..=key)
+            .filter(|(_, p)| p.own && p.entry.writer == self.book.node)
+            .map(|(_, p)| p.clone())
+            .collect();
+        let mut active = Vec::new();
+        for pending in candidates {
+            let flow = pending.flow.lock().await;
+            if flow.phase == Some(Phase::Active) {
+                active.push((pending.entry.clone(), flow.activation));
+            }
+        }
+        if !active.iter().any(|(entry, _)| entry.key == key)
+            && !self.book.lock().snapshot.entries.contains_key(&key)
+        {
+            return Err(format!("price activation for {key} is not confirmed"));
+        }
+        Ok(ConfirmedRateCard {
+            prepared: self,
+            active,
+        })
     }
 }
 impl ConfirmedRateCard {
     pub fn commit(mut self) -> EntryKey {
         let key = self.prepared.key.take().expect("confirmed price identity");
         let mut state = self.prepared.book.lock();
-        let confirmed: Vec<_> = state
-            .pending
-            .iter()
-            .filter_map(|(held, pending)| {
-                (*held <= key && pending.own && pending.entry.writer == self.prepared.book.node)
-                    .then(|| {
-                        pending
-                            .flow
-                            .try_lock()
-                            .ok()
-                            .filter(|flow| flow.phase == Some(Phase::Active))
-                            .map(|flow| (*held, pending.entry.clone(), flow.activation))
-                    })
-                    .flatten()
-            })
-            .collect();
-        for (held, entry, activation) in confirmed {
+        for (entry, activation) in self.active {
+            let held = entry.key;
             if let Some(activation) = activation {
                 state.snapshot.activations.insert(held, activation);
             }
@@ -607,8 +618,24 @@ impl PriceTableStore {
         }
         Ok(())
     }
-    pub async fn rescan(&self, _deadline: Option<Instant>) -> Result<bool, String> {
-        self.observe().await.map_err(|failure| match failure {
+    pub async fn rescan(&self, deadline: Option<Instant>) -> Result<bool, String> {
+        let observation = if let Some(deadline) = deadline {
+            const TIMED_OUT: &str = "price history rescan timed out";
+            let deadline = tokio::time::Instant::from_std(deadline);
+            if deadline <= tokio::time::Instant::now() {
+                return Err(TIMED_OUT.to_owned());
+            }
+            // Observation only reads Store data across awaits. Publication of a complete
+            // snapshot is synchronous, so timeout cannot leave a partially published view.
+            tokio::select! {
+                biased;
+                () = tokio::time::sleep_until(deadline) => return Err(TIMED_OUT.to_owned()),
+                observed = self.observe() => observed,
+            }
+        } else {
+            self.observe().await
+        };
+        observation.map_err(|failure| match failure {
             ObservationError::Store(cause) => error(cause),
             ObservationError::Conflict(message) => message,
         })
@@ -1102,20 +1129,28 @@ impl PriceTableStore {
         self.publish(&state);
         Ok(())
     }
+    async fn retry_entry(&self, pending: &Pending) -> Result<(), String> {
+        let mut flow = pending.flow.lock().await;
+        self.resolve_current(pending, &mut flow).await?;
+        self.drive(pending, &mut flow, Operation::Prepare).await?;
+        if !pending.own && flow.phase == Some(Phase::Active) {
+            let mut state = self.lock();
+            state
+                .snapshot
+                .entries
+                .insert(pending.entry.key, pending.entry.clone());
+            state.pending.remove(&pending.entry.key);
+            self.publish(&state);
+        }
+        Ok(())
+    }
+
     pub async fn retry_pending(&self) -> Result<(), String> {
         let pending: Vec<_> = self.lock().pending.values().cloned().collect();
+        let mut first_error = None;
         for pending in pending {
-            let mut flow = pending.flow.lock().await;
-            self.resolve_current(&pending, &mut flow).await?;
-            self.drive(&pending, &mut flow, Operation::Prepare).await?;
-            if !pending.own && flow.phase == Some(Phase::Active) {
-                let mut state = self.lock();
-                state
-                    .snapshot
-                    .entries
-                    .insert(pending.entry.key, pending.entry.clone());
-                state.pending.remove(&pending.entry.key);
-                self.publish(&state);
+            if let Err(error) = self.retry_entry(&pending).await {
+                first_error.get_or_insert(error);
             }
         }
         let voids: Vec<_> = self
@@ -1125,9 +1160,11 @@ impl PriceTableStore {
             .map(|(key, pending)| (*key, pending.record.actor.clone()))
             .collect();
         for (key, actor) in voids {
-            self.void(key, &actor).await?;
+            if let Err(error) = self.void(key, &actor).await {
+                first_error.get_or_insert(error);
+            }
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
     /// Stop maintenance without discarding any semantic candidate or recovered intent.
     /// The retained handle survives cancellation of this waiter.
@@ -1200,5 +1237,48 @@ impl crate::rate_apply::PreparedRates for PreparedRateCard {
 impl crate::rate_apply::RateCommit for ConfirmedRateCard {
     fn commit(self: Box<Self>) {
         ConfirmedRateCard::commit(*self);
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::super::tests::{entry, runtime_book, Backend};
+    use super::*;
+
+    #[tokio::test]
+    async fn commit_keeps_its_confirmed_entry_while_maintenance_holds_the_flow() {
+        let (_, book) = runtime_book(Arc::new(Backend::default())).await;
+        book.stop_background().await.unwrap();
+        let card = RateCardFields {
+            per_request_fee: 2,
+            ..Default::default()
+        };
+        let prepared = book.prepare(&card, "reload").await.unwrap();
+        let key = prepared.key.unwrap();
+        let pending = book.lock().pending[&key].clone();
+        let confirmed = prepared.confirm_activation().await.unwrap();
+        let _maintenance = pending.flow.lock().await;
+        assert_eq!(confirmed.commit(), key);
+        assert_eq!(book.own().unwrap(), (key, card));
+    }
+
+    #[tokio::test]
+    async fn a_refused_price_entry_does_not_starve_a_later_confirmed_entry() {
+        let (_, book) = runtime_book(Arc::new(Backend::default())).await;
+        book.stop_background().await.unwrap();
+        let first = Arc::new(Pending::new(entry(10, None), false));
+        let second = Arc::new(Pending::new(entry(11, None), false));
+        first.flow.lock().await.stale_amendment = true;
+        second.flow.lock().await.phase = Some(Phase::Active);
+        {
+            let mut state = book.lock();
+            state.pending.insert(first.entry.key, first.clone());
+            state.pending.insert(second.entry.key, second.clone());
+        }
+        assert!(book.retry_pending().await.is_err());
+        let state = book.lock();
+        assert!(state.pending.contains_key(&first.entry.key));
+        assert!(!state.pending.contains_key(&second.entry.key));
+        assert!(state.snapshot.entries.contains_key(&second.entry.key));
     }
 }

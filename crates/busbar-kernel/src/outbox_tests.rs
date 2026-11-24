@@ -7,10 +7,11 @@ use super::*;
 async fn an_append_wakes_nobody_and_a_pull_takes_everything_in_order() {
     let wake = Arc::new(Notify::new());
     let outbox = CoreOutbox::new(wake.clone());
+    let mut woken = Box::pin(wake.notified());
+    assert!(futures::poll!(woken.as_mut()).is_pending());
     let first = outbox.append(1u32);
     let second = outbox.append(2);
     assert!(first < second);
-    let mut woken = Box::pin(wake.notified());
     assert!(
         futures::poll!(woken.as_mut()).is_pending(),
         "an ordinary append never wakes the flusher"

@@ -222,7 +222,8 @@ struct StopState {
     resume: AtomicBool,
     /// The listener's task while stopped, woken by a resume.
     waker: futures::task::AtomicWaker,
-    /// A second descriptor of the socket in service, once a stop was taken.
+    /// A second descriptor of the socket in service. Its lock serializes stop and resume
+    /// requests with the worker's replacement of the socket.
     socket: std::sync::Mutex<Option<socket2::Socket>>,
 }
 
@@ -242,15 +243,23 @@ impl ListenStop {
 
     /// Stop the listener (idempotent).
     pub fn stop(&self) {
+        let socket = self.state.socket();
+        self.state.resume.store(false, Ordering::Release);
         self.state.stopped.store(true, Ordering::Release);
-        if let Some(socket) = self.state.socket().as_ref() {
+        if let Some(socket) = socket.as_ref() {
             let _ = socket.shutdown(std::net::Shutdown::Both);
         }
     }
 
     /// Put a stopped listener back in service: its task, woken here, rejoins at its next poll.
     pub fn resume(&self) {
-        self.state.resume.store(true, Ordering::Release);
+        {
+            let _socket = self.state.socket();
+            if !self.is_stopped() {
+                return;
+            }
+            self.state.resume.store(true, Ordering::Release);
+        }
         self.state.waker.wake();
     }
 }
@@ -327,13 +336,17 @@ impl Listening {
 
     /// A stopped listener back in service, on its own worker: it binds a new socket at the same address, which
     /// joins the `SO_REUSEPORT` group (the shut socket is closed with the old handle).
-    fn rejoin(&mut self) -> std::io::Result<()> {
+    fn rejoin(&mut self) -> std::io::Result<bool> {
+        let mut socket = self.stop.socket();
+        if !self.stop.resume.swap(false, Ordering::AcqRel) {
+            return Ok(false);
+        }
         let local = crate::StackText::<{ crate::SOCKET_TEXT }>::of(&self.local);
         let fresh = reactor::register(socket::listen(local.as_str())?)?;
-        *self.stop.socket() = Some(fresh.socket().try_clone()?);
+        *socket = Some(fresh.socket().try_clone()?);
         self.sock = fresh;
         self.stop.stopped.store(false, Ordering::Release);
-        Ok(())
+        Ok(true)
     }
 
     /// The next admitted socket, as it arrived, non-blocking: one past the cap is accepted and
@@ -347,7 +360,7 @@ impl Listening {
                 // Stopped: nothing is admitted until a resume, which wakes this task to rejoin. A rejoin that
                 // cannot bind leaves it stopped; the next resume tries again.
                 self.stop.waker.register(cx.waker());
-                if !self.stop.resume.swap(false, Ordering::AcqRel) || self.rejoin().is_err() {
+                if !matches!(self.rejoin(), Ok(true)) {
                     return Poll::Pending;
                 }
             }

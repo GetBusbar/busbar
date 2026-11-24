@@ -38,6 +38,7 @@ pub struct State {
     pub pause_next_read: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 pub struct Backend {
+    pub fail_next_scan: AtomicBool,
     pub state: Mutex<State>,
     pub lose_reply: AtomicBool,
     pub fail_read_after_apply: AtomicBool,
@@ -58,6 +59,7 @@ impl Default for Backend {
             lose_reply: AtomicBool::new(false),
             fail_read_after_apply: AtomicBool::new(false),
             fail_next_read: AtomicBool::new(false),
+            fail_next_scan: AtomicBool::new(false),
             hang: AtomicBool::new(false),
             never_applies: AtomicBool::new(false),
             refuse_next: AtomicBool::new(false),
@@ -151,6 +153,9 @@ impl PersistenceBackend for Backend {
     }
     fn scan(&self, request: Arc<Scan>) -> Call<'_, busbar_contract::persistence::Page> {
         Box::pin(async move {
+            if self.fail_next_scan.swap(false, Ordering::SeqCst) {
+                return Err(Failure::Unavailable);
+            }
             let state = self.state.lock().unwrap();
             let generation = state
                 .generations
@@ -173,6 +178,9 @@ impl PersistenceBackend for Backend {
                 }
                 bytes += at.key.len() + value.expose(&seal).len();
                 if rows.len() == request.max_items || bytes > request.max_bytes {
+                    if rows.is_empty() {
+                        return Err(Failure::Refused);
+                    }
                     more = true;
                     break;
                 }

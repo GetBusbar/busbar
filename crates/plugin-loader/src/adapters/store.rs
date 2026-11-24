@@ -9,6 +9,7 @@
 use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, Waker};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,7 +20,6 @@ use busbar_contract::persistence::{
     Failure, Page, PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
 };
 use busbar_contract::plugin::KernelSeal;
-use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
 use busbar_plugin_abi::fail::refused::R_INVALID;
 use busbar_plugin_abi::fail::{CallError, FaultReason};
 use busbar_plugin_abi::host_side::answer::Answer;
@@ -27,14 +27,13 @@ use busbar_plugin_abi::host_side::caller::{CallStack, Caller};
 use busbar_plugin_abi::host_side::driver::{Driver, Instance};
 use busbar_plugin_abi::host_side::needs::Needs;
 use busbar_plugin_abi::host_side::out_bufs::{sync_bufs, BufQueues, HostOut};
-use busbar_plugin_abi::host_side::scrub::fail_text;
+use busbar_plugin_abi::host_side::scrub::Scrub;
 use busbar_plugin_abi::kinds::store::store as wire;
 use busbar_plugin_abi::records::Full;
 use busbar_plugin_abi::types::Status;
 
-use crate::instance::OpenError;
+use crate::instance::{ErrorBook, OpenError};
 use busbar_ports::codec::store::{self as codec, CommitVerdict, ScanOutcome};
-use busbar_ports::PortError;
 
 /// A store call's chain deadline when the operator set no `limits.timeout_ms` (today's store deadline).
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -94,6 +93,8 @@ struct State<N: Needs> {
     metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
     needs: Arc<N>,
     info: BackendInfo,
+    errors: &'static ErrorBook,
+    undeclared: AtomicBool,
     lane: Option<StoreLane>,
     seal: Box<dyn KernelSeal + Send + Sync>,
 }
@@ -117,7 +118,7 @@ impl<N: Needs> StoreAdapter<N> {
         rt: &tokio::runtime::Handle,
         seal: Box<dyn KernelSeal + Send + Sync>,
     ) -> Result<Self, OpenError> {
-        Self::new_recording(proxy, needs, rt, seal, None)
+        Self::new_recording(proxy, needs, rt, seal, None, &ErrorBook::None)
     }
 
     pub(crate) fn new_recording(
@@ -126,12 +127,14 @@ impl<N: Needs> StoreAdapter<N> {
         rt: &tokio::runtime::Handle,
         seal: Box<dyn KernelSeal + Send + Sync>,
         metrics: Option<std::sync::Arc<busbar_ports::metric::InstanceMetrics>>,
+        errors: &'static ErrorBook,
     ) -> Result<Self, OpenError> {
         let inst: &Instance = proxy.instance();
         let facts = inst.facts;
+        let undeclared = AtomicBool::new(false);
         let info = sync_bufs(inst.max_out, |_, out| {
             let answer = proxy.info(out).map_err(OpenError::Call)?;
-            let info = info_answer(&answer, inst)?;
+            let info = info_answer(&answer, &inst.scrub, errors, &undeclared)?;
             durability(facts, &info)?;
             super::record_metrics(&answer, metrics.as_deref())
                 .map_err(|e| OpenError::Call(CallError::Fault(e)))?;
@@ -142,6 +145,8 @@ impl<N: Needs> StoreAdapter<N> {
             metrics,
             needs,
             info,
+            errors,
+            undeclared,
             lane: lane_for(facts, rt),
             seal,
         };
@@ -263,7 +268,9 @@ impl<N: Needs> State<N> {
         .map_err(|e| call_failure(e, commit))?;
         busbar_contract::work_count::tally(busbar_contract::work_count::Work::StoreRoundTrip);
         let answer = answer.answer();
-        if let Some(e) = port_error(&answer, inst) {
+        if let Some(e) =
+            crate::answer::port_error(&inst.scrub, self.errors, &self.undeclared, &answer)
+        {
             tracing::warn!(plugin = %inst.identity, instance = %inst.name, error = ?e, "store call not answered OK");
         }
         if answer.status != Status::OK {
@@ -380,49 +387,20 @@ fn status_failure(status: Status, commit: bool) -> Failure {
     }
 }
 
-/// A REFUSED or FAILED answer as a `PortError` with the scrubbed text and (round 21) the FAILED facts; None for
-/// OK. W1-L2 gap: the one shared builder (ports/mod.rs, with `ErrorBook` resolution of `error`) is not on dev,
-/// so `error` is None here until it lands and this moves there.
-fn port_error(a: &Answer<'_>, inst: &Instance) -> Option<PortError> {
-    let (code, text) = a.fail()?;
-    let text: Box<str> = fail_text(&inst.scrub, text).into();
-    Some(if a.status == Status::REFUSED {
-        PortError::Refused {
-            code,
-            text,
-            error: None,
-        }
-    } else {
-        PortError::Failed {
-            code,
-            text,
-            retry_after_s: a.fail_fact(FACT_RETRY_AFTER_S),
-            backend_status: a.fail_fact(FACT_BACKEND_STATUS),
-            error: None,
-        }
-    })
-}
-
-/// The `info` answer: exactly one INFO, else the open fails (round 6).
-fn info_answer(a: &Answer<'_>, inst: &Instance) -> Result<BackendInfo, OpenError> {
-    match port_error(a, inst) {
-        None if a.is_ok() => {
-            codec::decode_info(a).map_err(|_| invalid("the store's `info` answer is malformed"))
-        }
-        Some(PortError::Refused { code, text, error }) => Err(OpenError::Config {
-            code,
-            text: text.into(),
-            error,
-        }),
-        Some(PortError::Failed {
-            code, text, error, ..
-        }) => Err(OpenError::Failed {
-            code,
-            text: text.into(),
-            error,
-        }),
-        _ => Err(invalid("the store's `info` answer is malformed")),
+/// Decode INFO or propagate the declared plugin diagnostic into the open failure.
+fn info_answer(
+    answer: &Answer<'_>,
+    scrub: &Scrub,
+    errors: &ErrorBook,
+    undeclared: &AtomicBool,
+) -> Result<BackendInfo, OpenError> {
+    if let Some(error) = crate::answer::port_error(scrub, errors, undeclared, answer) {
+        return Err(crate::answer::open_error(error));
     }
+    if !answer.is_ok() {
+        return Err(invalid("the store's `info` answer is malformed"));
+    }
+    codec::decode_info(answer).map_err(|_| invalid("the store's `info` answer is malformed"))
 }
 
 /// Round 12: `info` answers DUR_EPHEMERAL exactly when the describe facts carry `FB_EPHEMERAL`.

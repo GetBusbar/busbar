@@ -2460,7 +2460,7 @@ impl GovState {
         let mut map = self.budget.write(bucket_id);
         if let Some(cell) = map.get_mut(bucket_id) {
             cell.mutate(|cell| {
-                if cell.window_start >= window {
+                if cell.window_start == window {
                     let held = (cell.lanes.iter_mut())
                         .filter(|m| {
                             &*m.lane == lane
@@ -2473,6 +2473,52 @@ impl GovState {
                         take_one(&mut m.cur, unit);
                     }
                     cell.dirty = true;
+                } else if cell.window_start > window {
+                    // Without a charge witness the synchronous compatibility API can return
+                    // only a unit still represented in this window's parked balances.
+                    let plain_available = cell
+                        .rolled
+                        .iter()
+                        .filter(|(at, _)| *at == window)
+                        .flat_map(|(_, debt)| debt.lanes())
+                        .any(|row| {
+                            row.lane() == lane
+                                && row
+                                    .usage_units
+                                    .get(unit)
+                                    .is_some_and(|count| *count >= Count::ONE.micros())
+                        });
+                    if !plain_available {
+                        return;
+                    }
+                    let paid = cell
+                        .rolled_eras
+                        .iter()
+                        .filter(|(at, _)| *at == window)
+                        .flat_map(|(_, debt)| debt.lanes())
+                        .filter_map(|row| {
+                            let (tag, name) = row.lane().split_once(ERA_LANE_SEP)?;
+                            if name != lane
+                                || row.usage_units.get(unit).copied().unwrap_or_default()
+                                    < Count::ONE.micros()
+                            {
+                                return None;
+                            }
+                            let cohort = parse_cohort_tag(tag).ok()??;
+                            (cohort.day == Some(day)
+                                && era.is_none_or(|required| required == cohort.raw))
+                            .then_some(cohort)
+                        })
+                        .max();
+                    if let Some(paid) = paid {
+                        let (plain, dated) = crate::cold::governance::state::state_refund_debt(
+                            Some((lane, unit)),
+                            paid,
+                        );
+                        park_window(&mut cell.rolled, window, plain);
+                        park_window(&mut cell.rolled_eras, window, dated);
+                        cell.dirty = true;
+                    }
                 }
             });
         }
@@ -2540,7 +2586,13 @@ impl GovState {
                             if unflagged {
                                 report_unflagged_dirty_cell(id);
                             }
-                            self.capture_budget_flushes(id, cell, &foreign_settled, drop);
+                            self.capture_budget_flushes(
+                                id,
+                                cell,
+                                &foreign_settled,
+                                &mut errors,
+                                drop,
+                            );
                         }
                     }
                 }
@@ -2570,9 +2622,15 @@ impl GovState {
                         if self.budget_bucket_deleting(id) {
                             return true;
                         }
-                        self.capture_budget_flushes(id, cell, &foreign_settled, |flight| {
-                            flights.push(flight);
-                        });
+                        self.capture_budget_flushes(
+                            id,
+                            cell,
+                            &foreign_settled,
+                            &mut errors,
+                            |flight| {
+                                flights.push(flight);
+                            },
+                        );
                         cell.mutate(|cell| {
                             cell.dirty = cell.correction.is_some()
                                 || !ExactUsageDelta::of(cell, false).is_zero()
@@ -3122,5 +3180,37 @@ pub(crate) mod admit_pause {
         if let Some(step) = STEP.with(|slot| slot.borrow_mut().take()) {
             step();
         }
+    }
+}
+
+#[cfg(test)]
+mod historical_fee_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_explicit_fee_refund_uses_only_the_original_minute() {
+        let gov = GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .unwrap();
+        let mut cell = BudgetCell::fresh(60);
+        let counts = std::collections::BTreeMap::from([("fee".to_owned(), Count::ONE)]);
+        let era = BudgetEra::at(RawRateEra::legacy(1), 70);
+        cell.accrue_cohort("lane", era, &counts).unwrap();
+        cell.roll(120);
+        cell.accrue_cohort("lane", era, &counts).unwrap();
+        super::super::sharded::put(&mut gov.budget.write("bucket"), "bucket", cell);
+        for _ in 0..2 {
+            gov.refund_bucket(
+                "bucket",
+                super::super::WINDOW_MINUTE,
+                70,
+                ("lane", "fee"),
+                Some(era.raw),
+            );
+        }
+        let map = gov.budget.read("bucket");
+        let cell = &map["bucket"];
+        assert!(cell.rolled.is_empty() && cell.rolled_eras.is_empty());
+        assert_eq!(cell.lanes[0].cur["fee"], Count::ONE);
     }
 }

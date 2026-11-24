@@ -83,6 +83,26 @@ fn an_ask_made_outside_a_unit_scope_is_the_unkeyed_one() {
 }
 
 #[test]
+fn a_second_drain_ask_does_not_replace_the_pending_owner() {
+    let _turn = one_at_a_time();
+    drain_released_at_exit();
+
+    on_a_runtime(as_unit(7, async { begin_drain() }));
+    on_a_runtime(as_unit(9, async { begin_drain() }));
+    let first_released = release_asked_drain(7);
+    let second_released = release_asked_drain(9);
+
+    assert!(
+        first_released,
+        "the first accepted ask owns the pending drain"
+    );
+    assert!(
+        !second_released,
+        "the second ask must not replace the owner"
+    );
+}
+
+#[test]
 fn supervisor_detection_reads_the_known_markers() {
     assert!(
         !supervisor_detected_in(|_| false),

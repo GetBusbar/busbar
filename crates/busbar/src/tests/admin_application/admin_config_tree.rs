@@ -344,6 +344,26 @@ async fn config_tree_declared_round_trips() {
         text_of(&narrowed.body["layers"]["base"]["sections"]),
         text_of(&json!({"groups": {"team": team}})),
     );
+
+    let missing = s
+        .get("/config/tree?view=declared&layer=base&section=groups.no_such_group")
+        .await;
+    assert_eq!(missing.status, 404, "{}", missing.text);
+
+    std::fs::remove_file(s.dir.join("config.json")).unwrap();
+    for layer in ["base", "merged"] {
+        let unavailable = s
+            .get(&format!(
+                "/config/tree?view=declared&layer={layer}&section=groups.team"
+            ))
+            .await;
+        assert_eq!(unavailable.status, 200, "{}", unavailable.text);
+        assert_eq!(unavailable.body["layers"]["base"]["state"], "unavailable");
+        assert_eq!(
+            unavailable.body["layers"]["base"]["reason"],
+            "the configuration file could not be read"
+        );
+    }
     s.finish();
     println!("{WITNESS}");
 }

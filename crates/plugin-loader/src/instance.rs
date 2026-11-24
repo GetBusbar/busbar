@@ -921,6 +921,7 @@ impl Registry {
                 &tokio::runtime::Handle::current(),
                 seal(),
                 metrics,
+                opened.errors,
             )?;
             self.remember(
                 &spec,

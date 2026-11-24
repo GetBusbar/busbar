@@ -106,10 +106,19 @@ async fn begin(app: &App, method: &str, refresh: bool) -> Response {
         );
     }
     let redirect_uri = format!("{}/auth/token", app.public_url.as_deref().unwrap_or(""));
-    let code_verifier = mint(pkce::VERIFIER_BYTES);
+    let (Some(code_verifier), Some(state), Some(nonce)) = (
+        pkce::random_b64url(pkce::VERIFIER_BYTES),
+        pkce::random_b64url(pkce::STATE_BYTES),
+        pkce::random_b64url(pkce::STATE_BYTES),
+    ) else {
+        tracing::warn!("OS randomness unavailable for hosted sign-in");
+        return error_page(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Sign-in unavailable",
+            "This sign-in method couldn't be started right now. Please try again in a moment.",
+        );
+    };
     let code_challenge = pkce::code_challenge_s256(&code_verifier);
-    let state = mint(pkce::STATE_BYTES);
-    let nonce = mint(pkce::STATE_BYTES);
 
     let begin = BeginLogin {
         redirect_uri,
@@ -616,11 +625,6 @@ fn clear_and(mut resp: Response) -> Response {
     resp
 }
 
-// The verifier, state and nonce come from core's one minting module (`crate::pkce`, IF §12.12 round 22).
-fn mint(n_bytes: usize) -> String {
-    pkce::random_b64url(n_bytes).expect("OS randomness for PKCE/state/nonce")
-}
-
 fn parse_query(q: &str) -> Vec<(String, String)> {
     form_urlencoded::parse(q.as_bytes())
         .map(|(k, v)| (k.into_owned(), v.into_owned()))
@@ -937,13 +941,26 @@ fn seam_credential_form(handle: Arc<AppHandle>, req: Request<Body>) -> Answer<Fo
             req.headers(),
         );
 
-        let bytes = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
+        let bytes = match credential_form_body(req.into_body()).await {
             Ok(bytes) => bytes,
-            Err(_) => return Ok(StatusCode::PAYLOAD_TOO_LARGE.into_response()),
+            Err(status) => return Ok(status.into_response()),
         };
         let form = parse_query(&String::from_utf8_lossy(&bytes));
         Ok(credential_submit(&app, &handle, cookie, form, source).await)
     })
+}
+
+async fn credential_form_body(body: Body) -> Result<bytes::Bytes, StatusCode> {
+    axum::body::to_bytes(body, 64 * 1024)
+        .await
+        .map_err(|error| {
+            let cause = std::error::Error::source(&error);
+            if cause.is_some_and(|cause| cause.is::<http_body_util::LengthLimitError>()) {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            }
+        })
 }
 
 pub(crate) const SEAM: LoginSeam = LoginSeam {

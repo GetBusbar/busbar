@@ -62,17 +62,32 @@ record() {  # record <id> <PASS|FAIL|SKIP> <title> <detail>
 # workflow documents at length.
 FIXTURE_PIDS=()
 _reap_fixtures() {
-  local pid
+  local pid active failed=0 n
+  active=" $(jobs -pr | tr '\n' ' ') "
   for pid in "${FIXTURE_PIDS[@]:-}"; do
     [ -n "${pid:-}" ] || continue
-    kill "$pid" 2>/dev/null || true
+    # A previously waited PID can be reused; only this shell's current jobs may be signalled.
+    case "$active" in *" $pid "*) kill "$pid" 2>/dev/null || true ;; esac
   done
   for pid in "${FIXTURE_PIDS[@]:-}"; do
     [ -n "${pid:-}" ] || continue
+    case "$active" in
+      *" $pid "*)
+        n=0
+        while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 40 ]; do sleep 0.1; n=$((n+1)); done
+        if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid" 2>/dev/null || true; fi
+        n=0
+        while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 40 ]; do sleep 0.1; n=$((n+1)); done
+        if kill -0 "$pid" 2>/dev/null; then
+          echo "fixture child $pid did not exit after forced cleanup" >&2; failed=1; continue
+        fi
+        ;;
+    esac
     wait "$pid" 2>/dev/null || true
   done
+  return "$failed"
 }
-trap _reap_fixtures EXIT
+trap 'fixture_cleanup_status=$?; _reap_fixtures || { [ "$fixture_cleanup_status" -ne 0 ] || fixture_cleanup_status=1; }; exit "$fixture_cleanup_status"' EXIT
 
 track_pid() { FIXTURE_PIDS+=("$1"); }
 
@@ -139,7 +154,7 @@ oracle_write_control() {  # oracle_write_control <control-file> <mock-port> <val
   local file="$1" port="$2" val="$3" tmp got i=0
   tmp="$(mktemp "${file}.XXXXXX")" || return 1
   printf '%s' "$val" >"$tmp" || { rm -f "$tmp"; return 1; }
-  mv -f "$tmp" "$file" || return 1
+  mv -f "$tmp" "$file" || { rm -f "$tmp"; return 1; }
   while [ "$i" -lt 100 ]; do
     got="$(curl -sS -m 2 "http://127.0.0.1:${port}/__control" 2>/dev/null | jq -r '.raw // empty' 2>/dev/null)"
     [ "$got" = "$val" ] && return 0

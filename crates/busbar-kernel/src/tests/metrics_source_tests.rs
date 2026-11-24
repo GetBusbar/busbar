@@ -297,6 +297,52 @@ fn identity_values(families: &[Family], sample_name: &str) -> Vec<String> {
 }
 
 #[test]
+fn fallback_queue_depth_returns_after_idle_eviction() {
+    // The installed recorder and the fallback-plane registry are process-wide.
+    const CHILD: &str = "BUSBAR_TEST_QUEUE_GAUGE_IDLE_EVICTION";
+    if std::env::var_os(CHILD).is_none() {
+        let full = concat!(
+            module_path!(),
+            "::fallback_queue_depth_returns_after_idle_eviction"
+        );
+        let (_, name) = full.split_once("::").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    crate::snapshot::init_for_test(Duration::from_secs(3600));
+    assert!(crate::snapshot::recorder_installed());
+    let source: &'static Source = Box::leak(Box::new(Source::isolated(
+        Duration::from_secs(3600),
+        crate::snapshot::SUMMARY_BUCKETS,
+        Duration::ZERO,
+    )));
+    let plane = crate::plane_driver::dispatch::fallback_key();
+    let gauge = crate::snapshot::MEMBER_SET_QUEUED;
+    metrics::with_local_recorder(&source, || {
+        crate::telemetry::member_set_queued_on(plane, "idle-queue", 3);
+        assert_eq!(identity_values(&source.snapshot().unwrap(), gauge), ["3"]);
+
+        // Only elapsed idle time matters; this source evicts after any positive duration.
+        std::thread::sleep(Duration::from_millis(1));
+        assert!(identity_values(&source.snapshot().unwrap(), gauge).is_empty());
+
+        crate::telemetry::member_set_queued_on(plane, "idle-queue", 7);
+        assert_eq!(identity_values(&source.snapshot().unwrap(), gauge), ["7"]);
+    });
+}
+
+#[test]
 fn raw_label_values_keep_distinct_exported_series() {
     const COUNTER: &str = "busbar_identity_counter";
     const GAUGE: &str = "busbar_identity_gauge";

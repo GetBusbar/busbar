@@ -1687,7 +1687,11 @@ impl ProtoShape {
             else {
                 continue;
             };
-            if value.is_null() && field.ty != "google.protobuf.Value" {
+            if value.is_null()
+                && (field.ty != "google.protobuf.Value"
+                    || field.repeated
+                    || field.map_key.is_some())
+            {
                 continue;
             }
             if let Some(key_ty) = &field.map_key {
@@ -3578,6 +3582,34 @@ mod tests {
         ] {
             assert!(shape.decode(bytes).is_err(), "accepted {bytes:?}");
         }
+    }
+
+    #[test]
+    fn proto_null_value_collections_are_unset_but_entries_and_singular_null_are_values() {
+        let shape = proto(
+            "null-collections.proto",
+            br#"syntax = "proto3"; message Wire {
+                repeated google.protobuf.Value values = 1;
+                map<string, google.protobuf.Value> labels = 2;
+                google.protobuf.Value scalar = 3;
+            }"#,
+            "Wire",
+        )
+        .expect("shape");
+        let unset = tree_of(r#"{"values":null,"labels":null}"#);
+        shape.check(&unset).expect("null collections are omitted");
+        assert!(shape
+            .encode(&unset)
+            .expect("null collections encode")
+            .is_empty());
+        let entries = tree_of(r#"{"values":[null],"labels":{"a":null},"scalar":null}"#);
+        shape.check(&entries).expect("null Value entries are valid");
+        let encoded = shape.encode(&entries).expect("Value null entries encode");
+        assert!(!encoded.is_empty());
+        assert_eq!(
+            shape.decode(&encoded).expect("Value null roundtrip"),
+            entries
+        );
     }
 
     #[test]

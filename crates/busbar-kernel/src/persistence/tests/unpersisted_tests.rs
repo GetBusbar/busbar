@@ -128,3 +128,44 @@ async fn a_store_less_node_refuses_a_never_sighted_or_unapproved_member_at_its_s
          store-less node never runs (it binds its record above, and refuses to serve without one)"
     );
 }
+
+#[tokio::test]
+async fn a_matching_row_that_cannot_fit_is_not_end_of_scan() {
+    use busbar_contract::persistence::{Address, Failure, NamespaceId, Scan};
+    use busbar_contract::Secret;
+    let table = Unpersisted::open().unwrap();
+    let namespace = NamespaceId([7; 16]);
+    let address = |key: &[u8]| Address {
+        namespace: namespace.0,
+        key: key.to_vec(),
+    };
+    table
+        .lock()
+        .rows
+        .insert(address(b"a"), Secret::new(vec![1]));
+    table
+        .lock()
+        .rows
+        .insert(address(b"b"), Secret::new(vec![2; 8]));
+    let scan = |after, max_bytes| {
+        Arc::new(Scan {
+            dataset: table.info().dataset,
+            namespace,
+            prefix: vec![],
+            after,
+            generation: None,
+            allow_change: false,
+            max_items: 2,
+            max_bytes,
+        })
+    };
+    let first = table.scan(scan(None, 2)).await.unwrap();
+    assert_eq!(first.next.as_deref(), Some(&b"a"[..]));
+    assert!(matches!(
+        table.scan(scan(first.next.clone(), 2)).await,
+        Err(Failure::Refused)
+    ));
+    let second = table.scan(scan(first.next, 9)).await.unwrap();
+    assert_eq!(second.rows.len(), 1);
+    assert!(second.next.is_none());
+}

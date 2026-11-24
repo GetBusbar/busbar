@@ -320,7 +320,7 @@ During a rolling deploy, remove the draining node from rotation when readiness f
 | Status | Meaning | Operator action |
 |---|---|---|
 | 0 | Clean: the writer retired | none |
-| 75 | Spend saved; open streams were cut; the writer was not retired | safe to restart |
+| 75 | Completed spend is durable, but the writer did not retire | safe to restart |
 | 70 | Spend not persisted (`unpersisted` or `in_doubt` non-empty at the cut) | investigate the stderr evidence before restarting; money-loss signal |
 | 143 | Signalled before the listener came up | restart |
 

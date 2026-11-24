@@ -842,7 +842,7 @@ impl GovState {
             Ok(()) => Pending::terminal(snapshot, persisted),
             Err(failed) => {
                 tracing::error!(unit = snapshot.unit, error = %failed,
-                    "terminal unit hot accounting failed; exact durable custody retained");
+                    "terminal unit hot accounting failed; local terminal snapshot retained pending persistence");
                 Pending::recovered(snapshot, persisted)
             }
         };

@@ -2439,15 +2439,15 @@ Every member of every seat this generation published is suppressed by its breake
 ## 6xxx — Plugins
 
 <a id="plugins-fetch-reload-miss"></a>
-### BUSBAR-6001 — plugins.fetch missed on reload (keeping the current artifact)
+### BUSBAR-6001 — plugins.fetch missed on reload
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `plugins-fetch-reload-miss`
 
-During a reload, fetching a pinned plugin artifact missed (the source did not return a usable download for the pinned spec), so busbar kept the artifact already on disk and continued the reload. The running plugin is unchanged; the intended refresh did not land.
+A plugin fetch missed during reload. The fetch miss is a warning. A failed download leaves any existing artifact in place. If the artifact was absent, the failed download does not supply it.
 
-**What to do:** Check the plugin source (registry/URL) and the pinned spec for the named artifact — a transient fetch miss self-heals on the next reload, a persistent one means the pin no longer resolves. busbar keeps serving the current artifact until a fetch succeeds.
+**What to do:** Check the plugin source (registry/URL) and any configured pin for the named artifact, then retry the reload.
 
 <a id="plugin-skipped-trust-policy"></a>
 ### BUSBAR-6002 — Plugin present but NOT loaded (skipped by trust policy)

@@ -4,6 +4,9 @@
 use super::*;
 use crate::admin_state::AppAdmin as _;
 use crate::v1::service::manifest_schema;
+use axum::body::Bytes;
+use busbar_kernel::plane_driver::port::PortSeat;
+use std::sync::{Mutex, Weak};
 
 use busbar_kernel::diagnostics::{
     diag_error, PLUGIN_ROLLBACK_PIN_PERSIST_FAILED, PLUGIN_ROLLBACK_REVERT_FAILED,
@@ -2046,7 +2049,7 @@ pub(crate) async fn list_config_versions(
         "",
         crate::v1::contract::VERSIONS_LIMIT_DEFAULT
     ));
-    let versions = handle.load().versions().list(0, usize::MAX);
+    let versions = handle.load().versions().list_metadata();
     let page = cursor::keyset(
         versions,
         &w,
@@ -3758,14 +3761,8 @@ pub(crate) async fn plugin_schema(
         let restart_required_default = kind.as_deref().map(|k| kind_restart_default(&current, k));
         let mut selection = hook_schema_selection(
             &name,
-            (
-                loadable.as_ref().and_then(|p| p.settings_schema.as_deref()),
-                if loadable.as_ref().is_some_and(|p| p.linked) {
-                    "statement"
-                } else {
-                    "manifest"
-                },
-            ),
+            loadable.as_ref().and_then(|p| p.settings_schema.as_deref()),
+            loadable.as_ref().is_some_and(|p| p.linked),
             trust,
             kind.as_deref(),
             restart_required_default,
@@ -3818,13 +3815,15 @@ fn loaded_plugin_configuration(
 
 fn hook_schema_selection(
     name: &str,
-    (settings_schema, fallback_source): (Option<&str>, &str),
+    settings_schema: Option<&str>,
+    linked: bool,
     trust: &str,
     kind: Option<&str>,
     restart_required_default: Option<bool>,
 ) -> serde_json::Value {
     let (schema, schema_error) = manifest_schema(settings_schema);
-    json!({ "name": name, "schema": schema, "schema_error": schema_error, "trust": crate::v1::contract::PluginTrustView::from_verification(false, if trust == "trusted" {"trusted"} else if trust == "rejected" {"rejected"} else {"unverified"}, &Default::default()), "source": fallback_source, "kind": kind, "restart_required_default": restart_required_default })
+    let source = if linked { "statement" } else { "manifest" };
+    json!({ "name": name, "schema": schema, "schema_error": schema_error, "trust": crate::v1::contract::PluginTrustView::from_verification(false, if trust == "trusted" {"trusted"} else if trust == "rejected" {"rejected"} else {"unverified"}, &Default::default()), "source": source, "kind": kind, "restart_required_default": restart_required_default })
 }
 
 #[cfg(test)]
@@ -5899,11 +5898,47 @@ fn merge_plane_fragment(doc: &mut serde_json::Value, plane: &str, fragment: &str
     }
 }
 
+struct OpenapiCacheEntry {
+    seats: Weak<[PortSeat]>,
+    installed: bool,
+    body: Bytes,
+}
+
+static OPENAPI_RESPONSE_CACHE: Mutex<Option<OpenapiCacheEntry>> = Mutex::new(None);
+
+fn cached_openapi(cache: &Mutex<Option<OpenapiCacheEntry>>, seats: &Arc<[PortSeat]>) -> Bytes {
+    let mut entry = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let installed = openapi_installed();
+    if let Some(kept) = entry.as_ref() {
+        if kept.installed == installed
+            && kept
+                .seats
+                .upgrade()
+                .is_some_and(|previous| Arc::ptr_eq(&previous, seats))
+        {
+            return kept.body.clone();
+        }
+    }
+
+    // The driver's route declarations are immutable within this seat snapshot. Keep only one
+    // response body and no strong reference to the seats. Installation can change only once:
+    // a render racing that change is keyed on its earlier observation and will be rebuilt.
+    let body = Bytes::from(openapi_json_for(seats));
+    *entry = Some(OpenapiCacheEntry {
+        seats: Arc::downgrade(seats),
+        installed,
+        body: body.clone(),
+    });
+    body
+}
+
 /// `GET /openapi.json`: the one generated document, unfiltered (ADMIN-API-1.6 r5, #304), with the
 /// seated planes' admin routes ([`openapi_json_for`]). It is built off the async worker.
 pub(crate) async fn openapi(State(handle): State<Arc<AppHandle>>) -> Response {
     let app = handle.load();
-    render_openapi_with(move || openapi_json_for(&app.port_seats)).await
+    render_openapi_with(move || cached_openapi(&OPENAPI_RESPONSE_CACHE, &app.port_seats)).await
 }
 
 /// The core document alone (no seat), built the way the handler builds its document.
@@ -5912,7 +5947,10 @@ pub(super) async fn render_openapi() -> Response {
     render_openapi_with(openapi_json).await
 }
 
-async fn render_openapi_with(build: impl FnOnce() -> String + Send + 'static) -> Response {
+async fn render_openapi_with<B>(build: impl FnOnce() -> B + Send + 'static) -> Response
+where
+    B: Into<Bytes> + Send + 'static,
+{
     match tokio::task::spawn_blocking(build).await {
         Ok(body) => openapi_document_response(body),
         Err(join_err) => {
@@ -5927,11 +5965,11 @@ async fn render_openapi_with(build: impl FnOnce() -> String + Send + 'static) ->
     }
 }
 
-pub(super) fn openapi_document_response(body: String) -> Response {
+pub(super) fn openapi_document_response(body: impl Into<Bytes>) -> Response {
     (
         StatusCode::OK,
         [(CONTENT_TYPE, busbar_contract::protocol::APPLICATION_JSON)],
-        body,
+        body.into(),
     )
         .into_response()
 }
@@ -6143,4 +6181,21 @@ pub(super) fn fallback_words() -> busbar_contract::member_set::MemberSetWords {
     fallback_plane().map_or(busbar_contract::member_set::MemberSetWords::CORE, |decl| {
         decl.words
     })
+}
+
+#[cfg(test)]
+#[test]
+fn openapi_cache_reuses_only_the_same_seat_snapshot() {
+    let cache = Mutex::new(None);
+    let seats: Arc<[PortSeat]> = Arc::from([]);
+    let first = cached_openapi(&cache, &seats);
+    let same = cached_openapi(&cache, &Arc::clone(&seats));
+    assert_eq!(first.as_ptr(), same.as_ptr());
+    assert_eq!(Arc::strong_count(&seats), 1);
+
+    let replacement: Arc<[PortSeat]> = Arc::from([]);
+    let next = cached_openapi(&cache, &replacement);
+    assert_eq!(first, next);
+    assert_ne!(first.as_ptr(), next.as_ptr());
+    assert_eq!(Arc::strong_count(&replacement), 1);
 }

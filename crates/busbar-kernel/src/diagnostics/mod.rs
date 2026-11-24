@@ -258,11 +258,11 @@ diagnostics! {
         "A member set's members span more than one upstream protocol, so cross-protocol failover within the set translates requests and replies via busbar's internal representation (IR) and may not preserve every provider-specific feature. Advisory: the set is valid and serves, but mixed protocols carry a fidelity caveat.",
         "None required if intentional. If a feature is being lost across failover, split the set so each member set is single-protocol, keeping cross-protocol members in a fallback tier rather than the same failover set.";
 
-    /// A rate_card entry prices a lane at all-zero across every tier: it meters as FREE and uncapped.
+    /// All configured usage rates for the lane are zero.
     CONFIG_RATE_CARD_ALL_ZERO = 3020, Config, Actionable, "config-rate-card-all-zero", "1.6.0", false,
-        "rate_card entry prices a lane at ALL ZERO (metered as free, uncapped)",
-        "A lane has a `rate_card` entry present but every tier (input, output, cache_read, cache_write) is zero, so its token usage prices to $0: budget-group `budget:` limits never accrue token cost against it and it is effectively uncapped on spend. This is LEGAL (a deliberately free lane is a valid choice, e.g. a self-hosted upstream), so it is a WARNING, not a boot error — but an accidental all-zero entry (a paste of the completeness stub left unfilled) silently under-bills every request to that lane.",
-        "If the lane is intentionally free, ignore this. Otherwise fill in the lane's `rate_card` rates (micro-units per token) so its usage prices and counts against any `budget:` limit.";
+        "All configured usage rates for this lane are zero",
+        "Usage at these rates contributes zero usage-based cost. Configured request fees can still accrue against a budget, and request and usage limits still apply.",
+        "If zero usage-based cost is intentional, keep these rates. Otherwise set the lane's declared class rates in its rate card.";
 
     /// A configured lane lacks rates for declared billable classes; startup continues with a warning.
     CONFIG_RATE_CARD_MISSING = 3026, Config, Actionable, "config-rate-card-missing", "1.6.0", false,
@@ -628,11 +628,11 @@ diagnostics! {
         "During a /metrics scrape, reading a group budget bucket's ledger from the store failed, so busbar skips that bucket's gauges for this scrape and continues. Per-bucket, per-scrape.",
         "None — self-heals on the next scrape. Sustained failures indicate a governance-store problem.";
 
-    /// A plugin fetch missed on reload; busbar kept the current on-disk artifact. Boot/reload notice. Lives in `appbuild.rs`, but the subject is the plugin loader, so it is a 6000 code.
+    /// A plugin fetch missed on reload. Boot/reload notice. Lives in `appbuild.rs`, but the subject is the plugin loader, so it is a 6000 code.
     PLUGINS_FETCH_RELOAD_MISS = 6001, Plugins, Actionable, "plugins-fetch-reload-miss", "1.6.0", false,
-        "plugins.fetch missed on reload (keeping the current artifact)",
-        "During a reload, fetching a pinned plugin artifact missed (the source did not return a usable download for the pinned spec), so busbar kept the artifact already on disk and continued the reload. The running plugin is unchanged; the intended refresh did not land.",
-        "Check the plugin source (registry/URL) and the pinned spec for the named artifact — a transient fetch miss self-heals on the next reload, a persistent one means the pin no longer resolves. busbar keeps serving the current artifact until a fetch succeeds.";
+        "plugins.fetch missed on reload",
+        "A plugin fetch missed during reload. The fetch miss is a warning. A failed download leaves any existing artifact in place. If the artifact was absent, the failed download does not supply it.",
+        "Check the plugin source (registry/URL) and any configured pin for the named artifact, then retry the reload.";
 
     /// A plugin is present in the directory but not loaded because the trust policy skips it. Lives in `preflight.rs`, but the subject is plugin trust, so it is a 6000 code.
     PLUGIN_SKIPPED_TRUST_POLICY = 6002, Plugins, Actionable, "plugin-skipped-trust-policy", "1.6.0", false,

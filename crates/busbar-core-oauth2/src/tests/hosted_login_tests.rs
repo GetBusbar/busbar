@@ -5,6 +5,21 @@ use super::*;
 
 const NOW: u64 = 1_800_000_000;
 
+#[tokio::test]
+async fn credential_form_distinguishes_read_failure_from_size_limit() {
+    let read_error = Body::from_stream(futures::stream::iter([Err::<bytes::Bytes, _>(
+        std::io::Error::other("form body could not be read"),
+    )]));
+    assert_eq!(
+        credential_form_body(read_error).await,
+        Err(StatusCode::BAD_REQUEST)
+    );
+    assert_eq!(
+        credential_form_body(Body::from(vec![0; 64 * 1024 + 1])).await,
+        Err(StatusCode::PAYLOAD_TOO_LARGE)
+    );
+}
+
 fn seal() -> CookieSeal {
     CookieSeal {
         key: Arc::new(StateKey::derive(&[7; 32])),
@@ -192,7 +207,7 @@ fn key_page_has_copy_buttons_wired_to_clipboard() {
 
 #[test]
 fn pkce_code_challenge_is_s256_of_verifier() {
-    let verifier = mint(pkce::VERIFIER_BYTES);
+    let verifier = pkce::random_b64url(pkce::VERIFIER_BYTES).expect("OS randomness");
     let challenge = pkce::code_challenge_s256(&verifier);
     let expected = B64.encode(busbar_contract::crypto::sha256(verifier.as_bytes()));
     assert_eq!(challenge, expected);

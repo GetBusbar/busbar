@@ -5303,3 +5303,18 @@ fn the_canonical_amend_payload_signs_the_plane_it_names() {
         "naming the plane adds exactly that line"
     );
 }
+
+#[tokio::test]
+async fn cancelled_client_keeps_its_restart_guard_until_the_operation_finishes() {
+    let unit = a_fresh_unit();
+    let client = Arc::new(ExitPath { unit });
+    let operation = Arc::clone(&client);
+    drop(client);
+    busbar_core_admin::restart::UnitDrain::of_unit(unit)
+        .scoping(async {
+            busbar_core_admin::restart::begin_drain();
+        })
+        .await;
+    drop(operation);
+    assert!(!busbar_core_admin::restart::UnitDrain::of_unit(unit).release());
+}

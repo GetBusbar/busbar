@@ -549,11 +549,12 @@ pub(crate) fn audit_line(audit: &Audit) -> (&'static str, String) {
 /// The records step's report, as its audit line.
 pub(crate) fn report_line(report: &Report) -> String {
     format!(
-        "store format {} -> {}; rows per R0 table {:?}; headless cells {}; ignored {}; audit \
+        "store format {} -> {}; rows per R0 table {:?}; legacy rows {}; headless cells {}; ignored {}; audit \
          breaks {}; self_keys_unverified {}; source digest {}",
         report.physical_from,
         report.physical_to,
         &report.rows[1..],
+        report.legacy_rows,
         report.headless_cells,
         report.ignored,
         report.audit_breaks,
@@ -573,23 +574,27 @@ fn audit_key(audit: &Audit) -> Result<Vec<u8>, StoreFail> {
 
 /// What this directory shows of its own upgrade (§A6 "Attempts"): the stamp, the nonce in
 /// `<config>.busbar-attempt`, and config.yaml's SHA-256 now.
-pub(crate) fn local(config: &Path) -> attempts::Local {
-    let text = std::fs::read(config).unwrap_or_default();
-    let stamped = std::str::from_utf8(&text)
-        .ok()
-        .and_then(|text| busbar_contract::upgrade::config_version(text).ok())
-        .is_some_and(|version| version >= busbar_contract::upgrade::CONFIG_FORMAT);
-    let nonce = std::fs::read_to_string(busbar_migrate::attempt_file(config))
-        .ok()
-        .and_then(|text| {
-            let bytes = hex::decode(text.trim()).ok()?;
-            <[u8; 16]>::try_from(bytes.as_slice()).ok()
-        });
-    attempts::Local {
-        stamped,
+pub(crate) fn local(config: &Path) -> Result<attempts::Local, String> {
+    let text = std::fs::read_to_string(config)
+        .map_err(|e| format!("CONFIG: cannot read {}: {e}", config.display()))?;
+    let version = busbar_contract::upgrade::config_version(&text)
+        .map_err(|_| format!("CONFIG: cannot read the stamp in {}", config.display()))?;
+    let path = busbar_migrate::attempt_file(config);
+    let nonce = match std::fs::read_to_string(&path) {
+        Ok(marker) => Some(
+            hex::decode(marker.trim())
+                .ok()
+                .and_then(|raw| <[u8; 16]>::try_from(raw).ok())
+                .ok_or_else(|| format!("CONFIG: malformed attempt marker {}", path.display()))?,
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("CONFIG: cannot read {}: {e}", path.display())),
+    };
+    Ok(attempts::Local {
+        stamped: version >= busbar_contract::upgrade::CONFIG_FORMAT,
         nonce,
-        config_sha256: busbar_contract::crypto::sha256_parts(&[&text]),
-    }
+        config_sha256: busbar_contract::crypto::sha256_parts(&[text.as_bytes()]),
+    })
 }
 
 fn now() -> u64 {
@@ -618,6 +623,13 @@ impl Keys {
     }
 }
 
+fn has_import(store: &Store) -> Result<bool, String> {
+    store
+        .scan(IMPORT_NS, None, 1)
+        .map(|page| !page.rows.is_empty())
+        .map_err(|fail| format!("STORE: {}", fail.0))
+}
+
 /// Steps 4b and 4a over `store`, blocking. `Ok(None)` when IMPORT is empty (one one-row scan).
 ///
 /// # Errors
@@ -631,7 +643,13 @@ pub(crate) fn run_blocking(
     config: &Path,
     stamped: bool,
 ) -> Result<Option<Report>, String> {
-    run_blocking_renamed(store, keys, config, stamped, &[])
+    if !has_import(store)? {
+        return Ok(None);
+    }
+    busbar_migrate::with_recovery_lock(config, || {
+        run_blocking_renamed(store, keys, config, stamped, &[])
+    })
+    .map_err(|e| e.to_string())?
 }
 
 /// [`run_blocking`] with the groups the planes' answers renamed (`busbar_migrate::check_settled`):
@@ -645,14 +663,6 @@ fn run_blocking_renamed(
     stamped: bool,
     renamed: &[(String, String)],
 ) -> Result<Option<Report>, String> {
-    if store
-        .scan(IMPORT_NS, None, 1)
-        .map_err(|fail| format!("STORE: {}", fail.0))?
-        .rows
-        .is_empty()
-    {
-        return Ok(None);
-    }
     // The admitted plane that owned the 1.5.5 count columns converts them, and the legacy usage
     // rows, by its declared classes (`D_LEGACY_CLASS`), linked or dropped in alike. Every column
     // holding a stored count must have its class before anything is written (settled attempts
@@ -669,9 +679,14 @@ fn run_blocking_renamed(
             columns,
         });
     records::require_column_classes(store, legacy.as_ref()).map_err(|r| r.to_string())?;
-    let settled = attempts::settle(store, &local(config), now()).map_err(|r| r.to_string())?;
-    if !settled.is_empty() && local(config).stamped {
-        let _ = std::fs::remove_file(busbar_migrate::attempt_file(config));
+    let observed = local(config)?;
+    let settled = attempts::settle(store, &observed, now()).map_err(|r| r.to_string())?;
+    if settled.iter().any(|outcome| matches!(outcome, attempts::Settled::Completed {nonce,..} if Some(*nonce) == observed.nonce)) {
+        if let Err(e) = std::fs::remove_file(busbar_migrate::attempt_file(config)) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("CONFIG: cannot remove the completed migration marker: {e}"));
+            }
+        }
     }
     let seal = |meta: &busbar_contract::records::CredentialMeta, plain: &[u8]| {
         keys.at_rest
@@ -743,20 +758,39 @@ pub(crate) fn convert_and_write(
     config: &Path,
     stamped: bool,
 ) -> Result<busbar_migrate::Written, String> {
-    // Every refusal of step 5 is judged first, read-only, so it changes nothing (#328).
+    // Document acceptance and record conversion share the upgrade directory lock.
+    // A later publication failure can leave completed record pages in the store.
     // The groups the planes' answers renamed: the written role bindings grant their new names, and
     // the stored keys' grants are rewritten the same way in this conversion (MIG-RENAME-GRANTS).
-    let renamed = busbar_migrate::check_settled(plan, settled, check)
-        .map_err(|refusal| refusal.to_string())?;
-    if let Some(report) = run_blocking_renamed(store, keys, config, stamped, &renamed)? {
-        tracing::info!(
-            target: "busbar::migrate",
-            "the 1.5.5 records were migrated: {}",
-            report_line(&report)
-        );
-    }
-    busbar_migrate::write_with_attempt(store, plan, settled, check, config)
-        .map_err(|refusal| refusal.to_string())
+    let mut record_error = None;
+    let result = busbar_migrate::write_with_records(
+        store,
+        plan,
+        settled,
+        check,
+        config,
+        |renamed| {
+            match (|| {
+                if !has_import(store)? {
+                    return Ok(None);
+                }
+                run_blocking_renamed(store, keys, config, stamped, renamed)
+            })() {
+                Ok(Some(report)) => {
+                    tracing::info!(target: "busbar::migrate","the 1.5.5 records were migrated: {}",report_line(&report))
+                }
+                Ok(None) => (),
+                Err(error) => {
+                    record_error = Some(error);
+                    return Err(busbar_migrate::Refusal::Config(
+                        "record conversion refused".into(),
+                    ));
+                }
+            }
+            Ok(())
+        },
+    );
+    result.map_err(|refusal| record_error.unwrap_or_else(|| refusal.to_string()))
 }
 
 #[cfg(test)]

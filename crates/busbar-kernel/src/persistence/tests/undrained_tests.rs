@@ -151,3 +151,24 @@ fn the_record_names_the_writer() {
     assert!(resource.contains("epoch=3 node=7 other_nodes=[9] host=host-a"));
     assert!(resource.ends_with("observed_by=expired_lease_pass"));
 }
+
+#[test]
+fn a_new_refusal_between_flush_and_idle_keeps_the_worker_running() {
+    let seen = writer(ObservedBy::Successor);
+    let mut state = LedgerState {
+        retained: Default::default(),
+        recorded: Default::default(),
+        generation: 0,
+        record_failed: Default::default(),
+        unconfirmed: Default::default(),
+        retry: Retry::Running,
+        retried: 0,
+        confirmed: 0,
+    };
+    state.record_failed.insert(seen.target(), seen.clone());
+    assert!(!state.stop_retry_if_settled());
+    assert_eq!(state.retry, Retry::Running);
+    state.record_failed.remove(&seen.target());
+    assert!(state.stop_retry_if_settled());
+    assert_eq!(state.retry, Retry::Idle);
+}

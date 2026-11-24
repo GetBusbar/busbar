@@ -231,7 +231,40 @@ impl Partition {
                 self.close_up();
             }
         }
+        self.trim_backing();
         Some(unit)
+    }
+
+    /// A quarter-full partition can release its high-water allocation while leaving headroom.
+    /// If the replacement cannot be charged alongside the prior backing, keep custody in place.
+    fn trim_backing(&mut self) {
+        let held = self.held();
+        if self.entries.capacity() < 16
+            || held > self.entries.capacity() / 4
+            || !held.is_power_of_two()
+        {
+            return;
+        }
+        let capacity = held * 2;
+        let Ok(layout) = Layout::array::<Entry>(capacity) else {
+            return;
+        };
+        let Ok(credit) = self.source.try_reserve(layout.size()) else {
+            return;
+        };
+        let mut smaller = VecDeque::new();
+        if smaller.try_reserve_exact(capacity).is_err() {
+            return;
+        }
+        assert_eq!(
+            smaller.capacity(),
+            capacity,
+            "pinned allocation cohort changed"
+        );
+        smaller.extend(self.entries.drain(..).filter(|entry| entry.unit.is_some()));
+        self.entries = smaller;
+        self.removed = 0;
+        self.credit = Some(credit);
     }
 
     fn next(&self, after: Option<u64>, upper: u64) -> Option<UnitKey> {

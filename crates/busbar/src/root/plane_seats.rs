@@ -483,7 +483,13 @@ pub(crate) struct ContainedSpawn;
 impl ChildSpawn for ContainedSpawn {
     fn spawn<'a>(&'a self, command: &'a mut Command) -> BoxFut<'a, Option<Spawned>> {
         Box::pin(async move {
-            let mut child = ContainedChild::spawn(command).await.ok()?;
+            let mut child = match ContainedChild::spawn(command).await {
+                Ok(child) => child,
+                Err(error) => {
+                    tracing::warn!(?error, "could not start a contained helper");
+                    return None;
+                }
+            };
             let stdin = child.take_stdin()?;
             let stdout = child.take_stdout()?;
             Some(Spawned {

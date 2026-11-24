@@ -521,16 +521,21 @@ pub(crate) fn read(selected: &Selected, ignore_overlay: bool) -> Result<Read, Re
         }
     };
     let doc = match &state {
-        State::Fold { bytes, .. } => {
+        State::Fold { bytes, at } => {
+            let source = match at {
+                At::Overlay(_) => o,
+                At::Folding => &folding,
+                At::Backup => &backup,
+            };
             if ignore_overlay {
                 return Err(Refusal::Config(format!(
                     "a 1.5.5 overlay is pending its fold into config.yaml ({}); boot once \
                      without --config-only, or move the file aside to drop it; nothing was \
                      written",
-                    o.display()
+                    source.display()
                 )));
             }
-            Some(parse(bytes, selected)?)
+            Some(parse(bytes, source)?)
         }
         _ => None,
     };
@@ -595,8 +600,8 @@ fn read_bounded(path: &Path) -> Result<(Vec<u8>, FileId), Refusal> {
 }
 
 /// The overlay as JSON, its top level an object with a `version` 1.5.5 read.
-fn parse(bytes: &[u8], selected: &Selected) -> Result<json::Value, Refusal> {
-    let o = selected.path.display().to_string();
+fn parse(bytes: &[u8], source: &Path) -> Result<json::Value, Refusal> {
+    let o = source.display().to_string();
     let doc = json::parse_typed(bytes).map_err(|error| {
         Refusal::Config(format!(
             "the 1.5.5 overlay {o} is not valid JSON (at byte {}: {error}); 1.5.5 then booted on \
@@ -952,7 +957,8 @@ pub(crate) fn guard(read: &Read) -> Result<(), Refusal> {
     let folding = sibling(o, FOLDING_SUFFIX);
     let backup = sibling(o, BACKUP_SUFFIX);
     if kind(o) == Kind::Poison {
-        // A re-run after a crash: P is in place.
+        // A previous rename may be visible even if its parent sync failed.
+        sync_parent(o)?;
         return settle(o, &folding, &backup);
     }
     let building = build(o)?;

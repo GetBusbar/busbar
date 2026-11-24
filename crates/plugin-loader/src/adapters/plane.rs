@@ -3,8 +3,8 @@
 
 //! The plane adapter: `PlanePort` over the plane kind's `Proxy` (IF §11.3, §8.6).
 //!
-//! The plane-only describe items are decoded once (`decode_describe`, at `Registry::add`) under the §8.6 describe
-//! rules. Every answer is decoded straight into `PlaneOut` items for the sink. The adapter checks the whole answer
+//! Registry admission validates the plane describe under §8.6. Opening the instance decodes its describe
+//! again to construct the adapter. Every answer is decoded straight into `PlaneOut` items for the sink. The adapter checks the whole answer
 //! first and only then hands it over, so a sink never sees part of an answer that ends in a FAULT. It checks
 //! framing, the pod and tail rules and where a record may stand (§8.6 placement: TRAILERS, EMIT, WORK, JUDGE, the
 //! FORWARD rule, the DEMUX combinations). Session state (the once rule of a deferred FORWARD, the current target) is
@@ -76,7 +76,7 @@ pub struct UnitSumInfo {
     pub classes: Arc<[Box<str>]>,
 }
 
-/// The plane-only items of one image's describe answer (§8.6), decoded once at `Registry::add`.
+/// The plane-only items of one image's describe answer (§8.6), validated at admission and decoded at open.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlaneDescribe {
     /// The declared routes; each route's `auth` holds the core admission bits (`route_who`) derived from

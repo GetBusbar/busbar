@@ -42,3 +42,29 @@ fn plugins_fetch_refusal_is_the_1_5_5_bullet_list() {
         "plugins.fetch failed:\n  - no composition root installed the plugins fetch"
     );
 }
+
+#[test]
+fn reload_miss_warning_does_not_claim_an_artifact_was_present() {
+    let dir = crate::tests::tmp_plugin_dir("fetch-reload-warning");
+    let path = dir.join("warning.log");
+    let file = std::fs::File::create(&path).unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_target(false)
+        .with_ansi(false)
+        .with_writer(move || file.try_clone().unwrap())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        super::warn_plugin_fetch_reload_miss("https://example.invalid/plugin.tar.gz", "missing");
+    });
+    let log = std::fs::read_to_string(&path).unwrap();
+    assert!(log.contains("BUSBAR-6001"), "{log}");
+    assert!(log.contains("plugins.fetch: miss on reload"), "{log}");
+    assert!(!log.contains("keeping"), "{log}");
+    assert!(
+        log.contains("https://example.invalid/plugin.tar.gz"),
+        "{log}"
+    );
+    assert!(log.contains("missing"), "{log}");
+    let _ = std::fs::remove_dir_all(dir);
+}
