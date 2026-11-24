@@ -46,20 +46,6 @@ fn refusal(error_kind: u32, text: String) -> SecretRefused {
     SecretRefused { error_kind, text }
 }
 
-/// The fixed core text for a secret plugin's refusal class. Never the plugin's own text.
-fn refusal_class(error_kind: u32) -> &'static str {
-    use busbar_contract::secret::codes::{
-        ERROR_KIND_DENIED, ERROR_KIND_INTERNAL, ERROR_KIND_INVALID, ERROR_KIND_NOT_FOUND,
-    };
-    match error_kind {
-        ERROR_KIND_NOT_FOUND => "not found (the source cannot resolve it)",
-        ERROR_KIND_DENIED => "not entitled",
-        ERROR_KIND_INVALID => "invalid settings or value",
-        ERROR_KIND_INTERNAL => "internal fault in the source",
-        _ => "refused with an unclassified error kind",
-    }
-}
-
 impl SecretResolver {
     pub fn builtins_only() -> Self {
         Self {
@@ -188,7 +174,7 @@ impl SecretResolver {
                 format!(
                     "secret module '{module}' (a kind: secret plugin) failed to resolve {}: {}",
                     secret.describe(),
-                    refusal_class(r.error_kind)
+                    SecretRefused::class_text(r.error_kind)
                 ),
             )
         })?;
