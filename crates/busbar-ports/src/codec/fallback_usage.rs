@@ -215,22 +215,10 @@ impl<'a> Declaration<'a> {
         Ok(Some(prepared))
     }
 
-    /// Call for every session USAGE, OBS_COUNT and observation-scope class binding in an opted-in
+    /// Call for every session USAGE in an opted-in
     /// forwarded session, before creating/attaching a paid scope or publishing any side effect.
     pub fn validate_session_class(self, class: &str) -> Result<(), RecErr> {
         check(!self.is_attempt_class(class))
-    }
-
-    pub fn validate_observation_counts(self, records: Records<'_>) -> Result<(), RecErr> {
-        for record in records {
-            let record = record?;
-            check(record.tag == tag::OBS_COUNT)?;
-            let (usage, tail) = record.pod_tail::<p::UsageRec>()?;
-            check(usage.scale <= 9)?;
-            UsageSource::from_code(usage.source)?;
-            self.validate_session_class(wire::class_text(tail)?)?;
-        }
-        Ok(())
     }
 
     fn validate_current(self, state: AttemptState, attempt: u32) -> Result<(), RecErr> {

@@ -54,7 +54,6 @@
       "crates/busbar-kernel/src/plane_driver/port_channels.rs": ["ChannelHost"],
       "crates/busbar-kernel/src/plane_driver/port_intents.rs": ["DurableWork", "IntentHost"],
       "crates/busbar-kernel/src/plane_driver/port_probes.rs": ["ProbeFar"],
-      "crates/busbar-kernel/src/plane_driver/port_services.rs": ["UsageObservations"],
       "crates/busbar-kernel/src/plane_driver/port_session.rs": ["Calls"],
       "crates/busbar-kernel/src/plane_driver/registry.rs": ["PlaneBootCtx"],
       "crates/busbar-kernel/src/plane_driver/route.rs": ["FarEnd"],

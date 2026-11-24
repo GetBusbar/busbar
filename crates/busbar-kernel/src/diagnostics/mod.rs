@@ -1039,6 +1039,12 @@ diagnostics! {
         "A plane answer stated a record number or a value the plugin interface retired in 1.6.0 (the host-signing intent and its answer, the usage-observation intents and their answers, or a usage source estimated or floor). A retired number is never read as what it once meant: the answer is refused as a plane fault, the plane sees only that generic fault, and nothing in the answer takes effect. busbar logs this code with the instance name and the retired word (never the answer's bytes) on the first refusal and on each power of two after it, with the running count.",
         "Rebuild the plane against this release's plugin interface. A plane that signed with the host key, kept usage-observation custody or stated estimated or floor usage now states usage it read (reported), marks usage it could not read with the usage-unread record, and states a long run's final usage once with the run-usage record.";
 
+    /// A plane WORK_OPEN stated no run lifetime, 0, or past 30 days (INTERFACE-MOVE row 2); the loader refuses the answer.
+    PLANE_RUN_LIFETIME_INVALID = 7116, Plane, Actionable, "plane-run-lifetime-invalid", "1.6.0", false,
+        "A plane opened work without a valid run lifetime (its answer is refused)",
+        "A plane's WORK_OPEN stated no run lifetime, a lifetime of 0, or one past core's maximum of 30 days (2,592,000 seconds). Every run a plane opens states how long the provider keeps it, because the run's billing ceiling follows it; core never borrows a number of its own. The answer is refused as a plane fault and nothing in it takes effect: no work is opened and nothing is dispatched. busbar logs this code with the instance name on the first refusal and on each power of two after it, with the running count.",
+        "Rebuild the plane against this release's plugin interface: its WORK_OPEN states the provider's retention of the run in whole seconds, from 1 second to 30 days.";
+
     TRUST_VERIFY_REFUSED_ON_DRIFT = 7097, Plane, BenignRecurring, "trust-verify-refused-on-drift", "1.6.0", true,
         "Verify-on-call refused a call because the upstream's advertised surface drifted — RETIRED",
         "RETIRED. Nothing emits this code: the verify-on-call gate that refused a drifted call is deleted (Q128 p8#3); a registration whose upstream drifted is demoted by the trust book.",
