@@ -1521,6 +1521,21 @@ crate::kind! {
         /// (today's ROUTE_AUTHENTICATED + `authenticated_route`). Core proceeds exactly as after a FORWARD
         /// `request` answer (hooks, `rewrite`, candidates and pricing, `upstream`). A second FORWARD, FORWARD after
         /// RESPOND, FORWARD in a FROM_CLIENT or FROM_UPSTREAM answer, or FORWARD beside an intent = FAULT.
+        /// **Deferred FORWARD after the response (held rendezvous, MEDIA-ANSWER-FIRST):** a session that holds an
+        /// accepted rendezvous exchange (RENDEZVOUS RV_ACCEPT, still open) and has not forwarded may state its one
+        /// deferred FORWARD in a `piece(FROM_CORE)` answer after its client response has ended. A second FORWARD;
+        /// FORWARD beside an intent or a to-client record; FORWARD in a FROM_CLIENT or FROM_UPSTREAM answer;
+        /// FORWARD after the response on a session that holds no accepted rendezvous exchange (never accepted, or
+        /// already closed) = FAULT. Until a walk has admitted a member that exchange is inert: core delivers the
+        /// plane only its core-written stream heads (P_HEAD + STREAM_KIND), drops (and counts) the caller's
+        /// payloads, and any EX_MSG toward it = FAULT. An accept on a session that has not forwarded is admitted
+        /// only if the unit's money passes now (else no media session, and the caller is answered R_BUDGET).
+        /// With no FORWARD (or FINISH) within 15 s of the response's END, core ends the session (P_ENDING
+        /// END_DEADLINE, bridges closed). The walk runs as after any FORWARD; one that serves no member (a
+        /// hook's veto, no candidate, money or a member refused) ends the session in-session: bridges closed,
+        /// P_ENDING with the reason once (answered with FACT*, USAGE*, METRIC*, AUDIT* only; a to-client record
+        /// = FAULT), the unit settled by the walk's outcome; no P_EXHAUSTED, no REFUSAL rendering. Any to-client
+        /// record after the response = FAULT.
         sync fn piece(&self, h: &Host, s: &mut Session, from: u32, exchange: u32, flags: u32, bytes: Bytes<'_>, out: &mut Out<'_>) -> Result<(), Fail>;
         /// The request is over (normally, by FINISH, by DETACH ttl, or by a probe's response). Answer: final
         /// FACT*, USAGE*, OBSERVE* (fire-and-record: no P_OBSERVED follows `end`; core still writes them durably
