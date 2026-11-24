@@ -10,7 +10,7 @@ use crate::cost::{
     Tally, STANDARD_TIER_BP,
 };
 use crate::cost::{Count, Money, RawRateEra};
-use crate::usage::{price_dated_counts_raw, DatedHistory, FeeEras};
+use crate::usage::{price_dated_cohorts_raw, price_dated_counts_raw, DatedHistory, FeeEras};
 
 /// The instant the rate card is edited, in milliseconds.
 const EDIT_MS: u64 = 1_700_000_000_000;
@@ -353,6 +353,69 @@ fn an_amendment_uses_wall_window_and_never_the_live_configuration_card() {
     let mut voided = history.clone();
     voided.void(&amendment_key);
     assert_eq!(price_at(from, voided.current()), Ok(200 + 5));
+}
+
+#[test]
+fn a_one_day_amendment_reprices_only_that_days_quantities_and_admission_fees() {
+    let day_one = 86_400;
+    let day_two = 2 * day_one;
+    let window_ms = day_two * 1_000;
+    let original = rate_card(20.0, 5);
+    let mut history = History::opening(original.clone(), 0);
+    let era = RawRateEra::entry(0, history.entries()[0].id());
+    history.append(PriceEntryDraft {
+        effective_from: window_ms,
+        effective_until: Some(3 * day_one * 1_000),
+        rate_card: rate_card(3.0, 2),
+        appended_at: 4 * day_one * 1_000,
+        author: Author::Amend {
+            reason_hash: [3; 32],
+        },
+    });
+    let counts = |tokens: u64| BTreeMap::from([("input".to_owned(), Count::from(tokens))]);
+    let (first, second, residual) = (counts(100_000), counts(200_000), counts(300_000));
+    let price = |history: &History| {
+        price_dated_cohorts_raw(
+            [
+                ("m", era, Some(day_one), &first),
+                ("m", era, Some(day_two), &second),
+                ("m", era, None, &residual),
+            ],
+            [
+                (era, Some(day_one), 1),
+                (era, Some(day_two), 2),
+                (era, None, 4),
+            ],
+            window_ms,
+            &original,
+            Some(DatedHistory::of(history)),
+        )
+        .unwrap()
+        .minor_i64()
+    };
+    // The earlier charge landed in day two's window. Its known arrival day still governs.
+    // The old residual has no day and retains its original window-based lookup.
+    assert_eq!(price(&history), Ok((200 + 5) + (60 + 2 * 2) + (90 + 4 * 2)));
+    let amendment = history.entries()[1].key();
+    assert!(history.void(&amendment));
+    assert_eq!(price(&history), Ok(200 + 400 + 600 + 7 * 5));
+}
+
+#[test]
+fn fee_hydration_preserves_a_known_day_even_with_a_legacy_zero_era() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    struct EraDay(u64, Option<u64>);
+    impl From<u64> for EraDay {
+        fn from(era: u64) -> Self {
+            Self(era, None)
+        }
+    }
+    let day = EraDay(0, Some(0));
+    let undated = EraDay(0, None);
+    let mut fees = FeeEras::of([(day, 2), (undated, 3)]);
+    fees.charge(day);
+    fees.refund(day);
+    assert_eq!(fees.split(5).collect::<Vec<_>>(), [(day, 2), (undated, 3)]);
 }
 
 #[test]

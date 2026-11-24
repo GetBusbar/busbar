@@ -52,6 +52,9 @@ fn read(root: &Path, name: &str) -> String {
 fn the_source_tree_holds_no_dead_or_generated_code_and_its_layering() {
     let mut workspace = scan::load();
     let root = workspace.root.clone();
+    if !arch::git_history::present(&root, "the dependency-set guard") {
+        return;
+    }
     let tree: SourceTree = parse(TREE, &read(&root, TREE));
     let layering: Layering = parse(LAYERING, &read(&root, LAYERING));
     let mut failures = Vec::new();

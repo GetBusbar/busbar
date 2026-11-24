@@ -543,6 +543,7 @@ struct Applied {
     limits: InstanceLimits,
     public_url: Option<String>,
     caller_upstreams: Vec<Box<str>>,
+    token_exchange_upstreams: Vec<Box<str>>,
     route_auth: Option<json::Value>,
     version: u64,
 }
@@ -601,10 +602,11 @@ pub struct InstanceSpec<'a> {
     /// Round 14: core's top-level `public_url` (None = unset), the same value for every instance. The registry
     /// writes it only at a D_PUBLIC_URL_PATH a plane image declared (§12.7 core values); every other kind ignores it.
     pub public_url: Option<&'a str>,
-    /// Round 22: the configured upstream names whose resolved binding is caller-mode (`UpstreamAuth.caller`,
-    /// §12.1), sorted; the same slice for every instance. Written only at a D_CALLER_UPSTREAMS_PATH a plane image
-    /// declared; every other kind ignores it.
+    /// This plane instance's configured registrations whose resolved outbound binding uses the caller's
+    /// connection, sorted by name. The registry writes the names only at its D_CALLER_UPSTREAMS_PATH.
     pub caller_upstreams: &'a [Box<str>],
+    /// This plane's sorted, resolved own-mode scoped token-exchange registrations.
+    pub token_exchange_upstreams: &'a [Box<str>],
     /// 1.6 growth: the auth facts core's configuration binds to this plane instance's routes
     /// (`busbar_kernel::auth::route_auth_facts`). Written only at a D_ROUTE_AUTH_PATH a plane image declared;
     /// None for every other kind and for an open that states none.
@@ -1519,6 +1521,7 @@ impl Registry {
                 limits: stored.limits,
                 public_url: stored.public_url.as_deref(),
                 caller_upstreams: &stored.caller_upstreams,
+                token_exchange_upstreams: &stored.token_exchange_upstreams,
                 route_auth: stored.route_auth.as_ref(),
             };
             self.check_endpoints_with_refs(&spec, &stored.refs).await?;
@@ -1565,6 +1568,7 @@ impl Registry {
                 limits: stored.limits,
                 public_url: stored.public_url.as_deref(),
                 caller_upstreams: &stored.caller_upstreams,
+                token_exchange_upstreams: &stored.token_exchange_upstreams,
                 route_auth: stored.route_auth.as_ref(),
             };
             crate::reopen::reopen(&stored.opener, self, OwnedSpec::new(&spec), kind).await
@@ -1614,6 +1618,7 @@ impl Registry {
                 limits: s.limits,
                 public_url: s.public_url.map(str::to_owned),
                 caller_upstreams: s.caller_upstreams.to_vec(),
+                token_exchange_upstreams: s.token_exchange_upstreams.to_vec(),
                 route_auth: s.route_auth.cloned(),
                 version,
             },
@@ -1800,13 +1805,14 @@ impl Described {
         v: &mut json::Value,
         public_url: Option<&str>,
         caller_upstreams: &[Box<str>],
+        token_exchange_upstreams: &[Box<str>],
         route_auth: Option<&json::Value>,
         name: &str,
     ) -> Result<(), OpenError> {
         if self.kind == KindCode::Export {
             // The pull scopes core's metric producers declare, at each D_SCOPES_PATH (export only).
             for p in self.paths(busbar_plugin_abi::export::tag::D_SCOPES_PATH) {
-                chains::set_at(v, p, producer_scopes(), name)?;
+                chains::set_at(v, p, producer_scopes(), name, None)?;
             }
             return Ok(());
         }
@@ -1815,22 +1821,43 @@ impl Described {
         }
         if let Some(url) = public_url {
             for p in self.paths(busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH) {
-                chains::set_at(v, p, json::Value::from(url), name)?;
+                chains::set_at(v, p, json::Value::from(url), name, None)?;
             }
         }
         for p in self.paths(busbar_plugin_abi::plane::tag::D_CALLER_UPSTREAMS_PATH) {
-            let names = caller_upstreams
-                .iter()
-                .map(|n| json::Value::from(&**n))
-                .collect::<Vec<json::Value>>();
-            chains::set_at(v, p, json::Value::from(names), name)?;
+            let facts = self.upstream_binding_facts(caller_upstreams, token_exchange_upstreams);
+            // Accept the older array only when it still matches the resolved callers.
+            chains::set_at(v, p, facts, name, Some("caller_upstreams"))?;
         }
         if let Some(facts) = route_auth {
             for p in self.paths(busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH) {
-                chains::set_at(v, p, facts.clone(), name)?;
+                chains::set_at(v, p, facts.clone(), name, None)?;
             }
         }
         Ok(())
+    }
+
+    /// Both representations occupy the same protected position on every host.
+    pub(crate) fn upstream_binding_facts(
+        &self,
+        callers: &[Box<str>],
+        exchanges: &[Box<str>],
+    ) -> json::Value {
+        let names = |names: &[Box<str>]| {
+            json::Value::from(
+                names
+                    .iter()
+                    .map(|n| json::Value::from(&**n))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        if self.facts & busbar_plugin_abi::plane::FB_UPSTREAM_BINDING_FACTS == 0 {
+            return names(callers);
+        }
+        let mut facts = json::Map::new();
+        facts.insert("caller_upstreams", names(callers));
+        facts.insert("token_exchange_upstreams", names(exchanges));
+        json::Value::from(facts)
     }
 
     /// A plane image's describe, decoded under the plane rules its admission already held it to

@@ -496,37 +496,33 @@ impl RootHistory {
         seal(&draft.rate_card, base).map_err(AmendRefused::Seal)?;
 
         if let Some(store) = store {
+            use busbar_kernel::governance::persistence::prices::runtime::AmendError;
+
             let until = correction
                 .effective_until
                 .ok_or_else(|| AmendRefused::Store("an amend must name its end".to_string()))?;
             let original = store_base.ok_or(AmendRefused::NoSolePriceTable)?;
-            let base_rate_card = original.card;
-            let cells: Vec<(String, String, u64)> = correction
-                .cells
-                .iter()
-                .map(|(cell, nanos)| (cell.lane.clone(), cell.class.clone(), *nanos))
-                .collect();
-            let rate_card = match &correction.fee_plane {
-                None => cells_onto(&base_rate_card, &cells, correction.fee),
-                Some(plane) => {
-                    let mut rate_card = cells_onto(&base_rate_card, &cells, None);
+            let mut rate_card = original.card;
+            cells_onto(&mut rate_card, &correction.cells);
+            if let Some(fee) = correction.fee {
+                match &correction.fee_plane {
+                    None => rate_card.per_request_fee = fee.max(0),
                     // The plane's own request fee, exactly; its session fee is kept.
-                    if let Some(fee) = correction.fee {
+                    Some(plane) => {
                         rate_card
                             .plane_fees
                             .entry(plane.clone())
                             .or_default()
                             .per_request = fee.max(0);
                     }
-                    rate_card
                 }
-            };
+            }
             let reason_hash = match &correction.author {
                 busbar_kernel_ledger::cost::Author::Amend { reason_hash } => *reason_hash,
                 _ => [0; 32],
             };
             let key = store
-                .amend_from(
+                .amend_from_checked(
                     (correction.effective_from, until),
                     Some(original.key),
                     rate_card,
@@ -534,7 +530,10 @@ impl RootHistory {
                     actor,
                 )
                 .await
-                .map_err(AmendRefused::Store)?;
+                .map_err(|error| match error {
+                    AmendError::StaleBase => AmendRefused::StaleBase,
+                    AmendError::Store(why) => AmendRefused::Store(why),
+                })?;
             let history = store.history().ok_or(AmendRefused::NoHistory)?;
             return history
                 .entry(&key)
@@ -900,19 +899,104 @@ impl PriceTableForm {
             .filter_map(|(lane, class, nanos)| nanos.map(|n| (lane.clone(), class.clone(), n)))
             .chain(self.units.iter().cloned())
             .collect();
-        fields = cells_onto(&fields, &cells, None);
+        fields = legacy_cells_onto(&fields, &cells, None);
         fields
     }
 }
 
-fn micro_of(nanos: u64) -> f64 {
-    format!("{}.{:03}", nanos / 1000, nanos % 1000)
-        .parse()
-        .unwrap_or(0.0)
+/// Materialize amendments in the existing stored-card format wherever it can hold them.
+pub(crate) fn cells_onto(
+    card: &mut busbar_kernel::config::card::RateCardFields,
+    cells: &[(busbar_kernel_ledger::cost::LaneClass, u64)],
+) {
+    use busbar_contract::records::RESERVED_UNITS;
+    use busbar_kernel_ledger::cost::{split_measurement_lane, split_plane_lane, UnitRate};
+    use std::collections::{btree_map::Entry, BTreeMap};
+
+    let mut lanes: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
+    for (cell, nanos) in cells {
+        if let Some((kind, namespace)) = split_measurement_lane(&cell.lane) {
+            card.plugin_rate_cards
+                .entry(kind.to_string())
+                .or_default()
+                .entry(namespace.to_string())
+                .or_default()
+                .insert(cell.class.clone(), UnitRate::from_nanos(*nanos));
+        } else {
+            lanes
+                .entry(split_plane_lane(&cell.lane))
+                .or_default()
+                .insert(cell.class.as_str(), *nanos);
+        }
+    }
+
+    for ((plane, lane), rates) in lanes {
+        let target = if plane.is_empty() {
+            card.rate_card.get_or_insert_with(BTreeMap::new)
+        } else {
+            card.plane_rate_cards.entry(plane.to_string()).or_default()
+        };
+        let entry = match target.entry(lane.to_string()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry)
+                if RESERVED_UNITS.iter().all(|class| rates.contains_key(class)) =>
+            {
+                entry.insert(Default::default())
+            }
+            Entry::Vacant(entry) => {
+                // The old format always reconstructs four token cells for a named lane. Keep
+                // the historical encoding for a new lane that cannot round-trip sparsely.
+                let entry = entry.insert(Default::default());
+                for (class, nanos) in rates {
+                    set_legacy_cell(entry, class, nanos);
+                }
+                continue;
+            }
+        };
+        if !entry.prices_tokens_by_units()
+            && RESERVED_UNITS.iter().any(|class| rates.contains_key(class))
+        {
+            // Capture the original tiers, including the inherited cache-write price, before
+            // any correction can change how a tier resolves. Leave legacy source figures in
+            // place so history can still describe a sibling whose rate could not be represented.
+            let tiers = entry.raw_tier_rates();
+            entry
+                .units
+                .extend(tiers.units().into_iter().filter_map(|(class, nanos)| {
+                    nanos.map(|nanos| (class.to_string(), UnitRate::from_nanos(nanos)))
+                }));
+        }
+        entry.units.extend(
+            rates
+                .into_iter()
+                .map(|(class, nanos)| (class.to_string(), UnitRate::from_nanos(nanos))),
+        );
+    }
 }
 
+fn set_legacy_cell(entry: &mut busbar_kernel::config::RateEntryCfg, class: &str, nanos: u64) {
+    let micro = || {
+        format!("{}.{:03}", nanos / 1000, nanos % 1000)
+            .parse()
+            .unwrap_or(0.0)
+    };
+    match class {
+        busbar_contract::records::UNIT_INPUT => entry.input_utok = micro(),
+        busbar_contract::records::UNIT_OUTPUT => entry.output_utok = micro(),
+        busbar_contract::records::UNIT_CACHE_READ => entry.cache_read_utok = micro(),
+        busbar_contract::records::UNIT_CACHE_WRITE => entry.cache_write_utok = Some(micro()),
+        other => {
+            entry.units.insert(
+                other.to_string(),
+                busbar_kernel_ledger::cost::UnitRate::from_nanos(nanos),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 #[must_use]
-pub(crate) fn cells_onto(
+pub(crate) fn legacy_cells_onto(
     base: &busbar_kernel::config::card::RateCardFields,
     cells: &[(String, String, u64)],
     fee: Option<i64>,
@@ -932,20 +1016,7 @@ pub(crate) fn cells_onto(
             );
             continue;
         }
-        match class.as_str() {
-            busbar_contract::records::UNIT_INPUT => entry.input_utok = micro_of(*nanos),
-            busbar_contract::records::UNIT_OUTPUT => entry.output_utok = micro_of(*nanos),
-            busbar_contract::records::UNIT_CACHE_READ => entry.cache_read_utok = micro_of(*nanos),
-            busbar_contract::records::UNIT_CACHE_WRITE => {
-                entry.cache_write_utok = Some(micro_of(*nanos));
-            }
-            other => {
-                entry.units.insert(
-                    other.to_string(),
-                    busbar_kernel_ledger::cost::UnitRate::from_nanos(*nanos),
-                );
-            }
-        }
+        set_legacy_cell(entry, class, *nanos);
     }
     let present = base.rate_card.is_some()
         || !base.plane_rate_cards.is_empty()
@@ -1359,6 +1430,8 @@ pub enum AmendRefused<E> {
     /// No single rate card prices the whole window, or a named cell has no present rate card to
     /// land on.
     NoSolePriceTable,
+    /// The supplied base no longer prices the entire window in the durable history.
+    StaleBase,
     /// The fee it names is no fee the rate card over its window holds (ROOT-TERM-CUT): a flat fee
     /// on a rate card whose request fees are its planes' (name the `plane`), or a plane the rate
     /// rate card holds nothing for.

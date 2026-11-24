@@ -9,7 +9,7 @@
 mod dated;
 mod source;
 
-pub use dated::{by_lane, price_dated_counts_raw, DatedHistory, FeeEras};
+pub use dated::{by_lane, price_dated_cohorts_raw, price_dated_counts_raw, DatedHistory, FeeEras};
 pub use source::{Direction, LocatorPtr, QuantitySource};
 
 #[cfg(test)]

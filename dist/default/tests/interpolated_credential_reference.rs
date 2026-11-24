@@ -260,6 +260,7 @@ pools:
     /// dropped-in plane arrives, and return the `plugins:` line that admits it. The image is
     /// required: without it nothing a plane is handed can be read, so the proof cannot pass.
     fn stage_recording_plane(&self) -> String {
+        busbar_plugin_loader::test_host::needs_dropped_in_plugins(RECORDING_PLANE_IMAGE);
         let library = PathBuf::from(std::env::var_os(RECORDING_PLANE_IMAGE).unwrap_or_else(|| {
             panic!(
                 "{RECORDING_PLANE_IMAGE} names the recording plane image (scripts/test-libs.sh \

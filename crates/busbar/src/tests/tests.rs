@@ -217,6 +217,44 @@ fn signing_key_guidance_omits_secret() {
     );
 }
 
+/// RELBIN: the third `--version` line says what the binary is. A distribution names itself and its linked
+/// plugins; core alone names itself the core host with nothing linked. The release smoke parses this line.
+#[test]
+fn the_distribution_line_names_the_build_and_its_linked_plugins() {
+    assert_eq!(
+        distribution_text("busbar-default", "store-memory=busbar-store-memory secret-env=busbar-secret-env"),
+        "distribution: busbar-default linked=2 store-memory=busbar-store-memory secret-env=busbar-secret-env"
+    );
+    assert_eq!(
+        distribution_text("busbar", ""),
+        "distribution: core-host package=busbar linked=0 (no plugin linked; plugins load from plugins.dir)"
+    );
+}
+
+/// RELBIN: this crate's tests run in the default distribution (dist/default), so its own line names it and
+/// its default planes, the memory store and the env/file secrets.
+#[cfg(distribution_root)]
+#[test]
+fn the_default_distribution_says_so_in_its_version() {
+    let line = distribution_line();
+    assert!(
+        line.starts_with("distribution: busbar-default linked="),
+        "{line}"
+    );
+    for plugin in [
+        "store-memory=busbar-store-memory",
+        "secret-env=busbar-secret-env",
+        "secret-file=busbar-secret-file",
+        "plane-models-door=busbar-plane-models",
+        "auth-admin-tokens=busbar-auth-admin-tokens",
+    ] {
+        assert!(
+            line.split_whitespace().any(|w| w == plugin),
+            "{plugin} not in {line}"
+        );
+    }
+}
+
 #[test]
 fn build_info_line_format_is_locked() {
     let line = build_info_line();

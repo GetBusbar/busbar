@@ -50,6 +50,7 @@ fn unit(n: u64, unit: u64, targets: &[(&str, u64)], units: &[(&str, Count)]) -> 
         provider: None,
         era_at: 0,
         era_entry: None,
+        budget_by_arrival_day: true,
         units: units.iter().map(|(c, n)| ((*c).into(), *n)).collect(),
         targets: targets
             .iter()

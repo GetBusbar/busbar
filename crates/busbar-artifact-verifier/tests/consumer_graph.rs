@@ -3,12 +3,16 @@
 
 //! Resolve an external consumer: workspace feature unification must not hide a loader/YAML edge.
 use busbar_json::{self as json, JsonContainerTrait, JsonValueTrait};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 struct Scratch(PathBuf);
 impl Drop for Scratch {
     fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).expect("remove this test's isolated resolver fixture");
+        let cleanup = std::fs::remove_dir_all(&self.0);
+        if !std::thread::panicking() {
+            cleanup.expect("remove this test's isolated resolver fixture");
+        }
     }
 }
 
@@ -132,20 +136,27 @@ fn consumer_graph(host: bool, all_features: bool) {
             .count(),
         1
     );
+    let package_names: HashMap<_, _> = packages
+        .iter()
+        .map(|package| {
+            (
+                package["id"].as_str().unwrap(),
+                package["name"].as_str().unwrap(),
+            )
+        })
+        .collect();
     for node in metadata["resolve"]["nodes"].as_array().unwrap() {
         let id = node["id"].as_str().unwrap();
-        if id.contains("busbar-crypto") {
-            assert!(
+        match package_names[id] {
+            "busbar-crypto" | "busbar-crypto-backend" => assert!(
                 !node["features"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .any(|feature| matches!(feature.as_str(), Some("tls" | "test-support"))),
                 "OEM consumer requested unsupported provider services: {id}"
-            );
-        }
-        if id.contains("busbar-plugin-abi") || id.contains("busbar-ffi") {
-            assert_eq!(
+            ),
+            "busbar-plugin-abi" | "busbar-ffi" => assert_eq!(
                 node["features"]
                     .as_array()
                     .unwrap()
@@ -153,7 +164,8 @@ fn consumer_graph(host: bool, all_features: bool) {
                     .any(|feature| feature.as_str() == Some("host")),
                 host,
                 "consumer host feature selection differs: {id}"
-            );
+            ),
+            _ => {}
         }
     }
 }

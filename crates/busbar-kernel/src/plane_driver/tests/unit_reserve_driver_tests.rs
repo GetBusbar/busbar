@@ -23,7 +23,7 @@ use busbar_ports::{FactRef, PortError};
 
 use super::{Drive, Ran};
 use crate::config::groups::{GroupCfg, LimitCfg};
-use crate::cost::CostModel;
+use crate::cost::CostBasis;
 use crate::governance::unit_window::CellKey;
 use crate::governance::units::{install_unit_sums, UnitSum};
 use crate::governance::{budget_window, whole_count, GovState};
@@ -420,6 +420,14 @@ fn routes() -> RequestRoutes {
             schema: r#"{"type":"object","additionalProperties":false}"#.into(),
             member_paths: vec!["/models/*".into()],
             group_paths: vec!["/*".into()],
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            want_keys: Vec::new(),
+            settings_schema: None,
         }],
     )
     .unwrap();
@@ -433,7 +441,7 @@ fn routes() -> RequestRoutes {
 }
 
 /// Group `g` with a hard monthly budget of `cap` of the sum, through the limit grammar.
-fn budget(cap: u64) -> Arc<CostModel> {
+fn budget(cap: u64) -> Arc<CostBasis> {
     let limit = format!("{{ budget: {cap}, of: {SUM}, per: month }}");
     let groups = BTreeMap::from([(
         "g".to_string(),
@@ -443,13 +451,13 @@ fn budget(cap: u64) -> Arc<CostModel> {
             ..Default::default()
         },
     )]);
-    Arc::new(CostModel::resolve_parts(None, 0, &groups))
+    Arc::new(CostBasis::resolve_parts(None, 0, &groups))
 }
 
 struct Rig {
     gov: Arc<GovState>,
     money: Arc<PlaneMoney>,
-    cost: Arc<CostModel>,
+    cost: Arc<CostBasis>,
     key: Arc<VirtualKey>,
     routes: Arc<RequestRoutes>,
     plane: Plane,

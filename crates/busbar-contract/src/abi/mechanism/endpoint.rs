@@ -23,13 +23,16 @@ pub struct EndpointRequest {
     pub body: Vec<u8>,
 }
 
-/// A plugin's response to a dispatched [`EndpointRequest`], relayed verbatim by busbar (subject to
-/// the same response-body-size and header-count caps every other proxied response respects).
+/// A plugin's response to a dispatched [`EndpointRequest`]. Busbar substitutes `502 Bad Gateway`
+/// for an invalid status, normalizes accepted header names to lowercase, and skips entries with
+/// an invalid header name or value. It returns an empty `502 Bad Gateway` response if the plugin
+/// supplies more than 64 header entries or the HTTP response cannot be built. Otherwise it relays
+/// the body bytes as supplied.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EndpointResponse {
     /// The HTTP status code the plugin chose.
     pub status: u16,
-    /// The response headers the plugin set (bounded host-side on relay).
+    /// The response header entries the plugin supplied.
     pub headers: Vec<(String, String)>,
     /// The response body bytes.
     pub body: Vec<u8>,

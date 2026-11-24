@@ -236,11 +236,14 @@ impl PersistenceBackend for Backend {
     }
 }
 pub(crate) async fn attach(backend: Arc<Backend>) -> CoreStore {
+    attach_writer(backend, [4; 16]).await
+}
+async fn attach_writer(backend: Arc<Backend>, writer: [u8; 16]) -> CoreStore {
     CoreStore::attach(
         backend,
         WriterAuthority {
             writer_epoch: 2,
-            writer: [4; 16],
+            writer,
             execution_epoch: 3,
         },
         Limits {
@@ -276,6 +279,16 @@ fn entry(time: u64, base: Option<EntryKey>) -> StoredEntry {
             ..RateCardFields::default()
         },
         correction: Some(vec![0, 128, 255, 1]),
+    }
+}
+fn amendment(time: u64, base: EntryKey, from: u64, until: u64) -> StoredEntry {
+    StoredEntry {
+        effective_from: from,
+        effective_until: Some(until),
+        author: EntryAuthor::Amend {
+            reason: "ab".repeat(32),
+        },
+        ..entry(time, Some(base))
     }
 }
 async fn applied(prices: &Prices<'_>, mut plan: PricePlan) {
@@ -620,6 +633,83 @@ async fn historical_projection_uses_cutover_bounded_amendments_and_node_ownershi
 }
 
 #[tokio::test]
+async fn amendments_from_two_writers_guard_the_whole_window_and_keep_applied_replay() {
+    use busbar_kernel_ledger::cost::PlaneFees;
+
+    let backend = Arc::new(Backend::default());
+    let first = attach(backend.clone()).await;
+    let second = attach_writer(backend.clone(), [7; 16]).await;
+    let first = first.prices();
+    let second = second.prices();
+    opening(&first).await;
+
+    // Both amendments are lower than an unrelated head, so appending either
+    // one leaves H and the original price's bytes untouched.
+    let mut future = entry(90, Some(key(1)));
+    future.effective_from = 200;
+    applied(&first, first.prepare(future, false).await.unwrap()).await;
+
+    let mut flat_fee = amendment(2, key(1), 50, 75);
+    flat_fee.card.per_request_fee = 10;
+    let mut plane_fee = amendment(3, key(1), 25, 100);
+    plane_fee.writer = 7;
+    plane_fee.card.per_request_fee = 1;
+    plane_fee.card.plane_fees.insert(
+        "llm".into(),
+        PlaneFees {
+            per_request: 4,
+            per_session: 0,
+        },
+    );
+    let mut flat_fee_plan = first.prepare(flat_fee, false).await.unwrap();
+    let mut plane_fee_plan = second.prepare(plane_fee.clone(), false).await.unwrap();
+    backend.lose_reply.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        first.submit(&mut flat_fee_plan).await.unwrap(),
+        Outcome::Pending(_)
+    ));
+    assert!(flat_fee_plan.publication().is_none());
+    let original = backend.state.lock().unwrap().sent.last().unwrap().clone();
+
+    assert_eq!(
+        second.submit(&mut plane_fee_plan).await.unwrap(),
+        Outcome::Conflict
+    );
+    assert!(matches!(
+        second.prepare(plane_fee.clone(), false).await,
+        Err(Error::StaleAmendment)
+    ));
+    assert!(matches!(
+        second.prepare(amendment(0, key(1), 100, 150), false).await,
+        Err(Error::StaleAmendment)
+    ));
+
+    // The original is still the sole price immediately after the first edit.
+    plane_fee.effective_from = 75;
+    applied(&second, second.prepare(plane_fee, false).await.unwrap()).await;
+    assert_eq!(
+        first.submit(&mut flat_fee_plan).await.unwrap(),
+        Outcome::Applied
+    );
+    let replay = backend.state.lock().unwrap().sent.last().unwrap().clone();
+    assert_eq!(original.candidate().id, replay.candidate().id);
+    assert_eq!(original.fingerprint(), replay.fingerprint());
+    assert_eq!(flat_fee_plan.publication().unwrap().entry.key, key(2));
+
+    let snapshot = first.snapshot().await.unwrap();
+    assert_eq!(snapshot.head, Some(key(90)));
+    let history = snapshot.history(runtime_rates);
+    let view = history.current();
+    assert_eq!(view.rate_card_at(74).unwrap().0, key(2));
+    assert_eq!(view.rate_card_at(74).unwrap().1.fee(), 10);
+    assert_eq!(view.rate_card_at(75).unwrap().0, key(3));
+    assert_eq!(
+        snapshot.entries[&key(3)].card.plane_fees["llm"].per_request,
+        4
+    );
+}
+
+#[tokio::test]
 async fn void_is_future_only_and_retains_audit_without_deleting_entry() {
     let backend = Arc::new(Backend::default());
     let store = attach(backend).await;
@@ -680,6 +770,34 @@ async fn runtime_book(backend: Arc<Backend>) -> (Arc<CoreStore>, Arc<runtime::Pr
     .await
     .unwrap();
     (store, book)
+}
+
+#[tokio::test]
+async fn runtime_drops_a_definitively_stale_amendment_and_refreshes_the_window() {
+    let backend = Arc::new(Backend::default());
+    let (_, book) = runtime_book(backend.clone()).await;
+    book.stop_background().await.unwrap();
+    let (base, card) = book.own().unwrap();
+    let second = attach_writer(backend.clone(), [7; 16]).await;
+    let second = second.prices();
+    let mut foreign = amendment(base.t_ms() + 1, base, 50, 75);
+    foreign.writer = 7;
+    let foreign_key = foreign.key;
+    applied(&second, second.prepare(foreign, false).await.unwrap()).await;
+
+    assert_eq!(book.rate_card_at(50).unwrap().0, base);
+    let sent = backend.state.lock().unwrap().sent.len();
+    let refusal = book
+        .amend_from((50, 75), Some(base), card, [7; 32], "stale operator")
+        .await
+        .unwrap_err();
+    assert!(refusal.contains("sole rate card"));
+    assert_eq!(book.pending(), None);
+    assert!(!book.has_unconfirmed_operations());
+    book.retry_pending().await.unwrap();
+    assert_eq!(backend.state.lock().unwrap().sent.len(), sent);
+    assert!(book.rescan(None).await.unwrap());
+    assert_eq!(book.rate_card_at(50).unwrap().0, foreign_key);
 }
 
 #[tokio::test]

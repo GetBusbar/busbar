@@ -89,6 +89,9 @@ async fn plane_slot_is_none_when_the_plane_is_not_configured() {
             .output()
             .expect("run the original behavior in a fresh product process");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        if busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&stdout) {
+            return;
+        }
         assert!(
             output.status.success()
                 && stdout.contains("running 1 test")

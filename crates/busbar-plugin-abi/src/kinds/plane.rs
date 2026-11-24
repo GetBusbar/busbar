@@ -1538,6 +1538,12 @@ crate::kind! {
         sync fn channel(&self, h: &Host, s: &mut Session, target: &Target<'_>, out: &mut Out<'_>) -> Result<(), Fail> { let _ = (h, s, target, out); Err(crate::fail::Fail::unsupported()) }
 
         extras {
+            /// Optional, self-described config shape at D_CALLER_UPSTREAMS_PATH. An agreeing host
+            /// that knows this bit writes caller_upstreams and token_exchange_upstreams arrays in
+            /// one object. An agreeing host that ignores it writes the original caller-name array.
+            /// Both use the same protected slot. The bit adds no stamp or wire-layout requirement.
+            pub const FB_UPSTREAM_BINDING_FACTS: u64 = 1 << 6;
+
             pub use crate::vocab::route1::{
                 CALLERS_DISTINCT, CALLERS_SHARED, MONEY_NONE, MONEY_UNIT, ROUTE_ADMIN, ROUTE_CATALOG,
                 ROUTE_LINE, ROUTE_RECOVERY, ROUTE_UPGRADE, RouteAdmissionRec, RouteFault, RouteRec,

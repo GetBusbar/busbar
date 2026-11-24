@@ -62,7 +62,11 @@ impl AesGcm {
         }
     }
 
-    /// Write ciphertext followed by its 16-byte tag; return the bytes written.
+    /// Write the ciphertext followed by its 16-byte tag, returning the number of bytes written.
+    /// The caller must use a fresh nonce for every encryption with the same key, including
+    /// encryptions through other instances initialized with that key.
+    ///
+    /// On error, every byte of `output` is wiped.
     pub fn seal(
         &mut self,
         nonce: &[u8; GCM_NONCE_LEN],
@@ -89,7 +93,8 @@ impl AesGcm {
         result
     }
 
-    /// Authenticate ciphertext and its trailing 16-byte tag, then return plaintext length.
+    /// Authenticate the ciphertext and its trailing 16-byte tag, returning the plaintext length.
+    /// On error, every byte of `output` is wiped, including space beyond the plaintext length.
     pub fn open(
         &mut self,
         nonce: &[u8; GCM_NONCE_LEN],
@@ -197,10 +202,11 @@ mod tests {
         );
         let mut opened = [0xa5; 1];
         assert_eq!(
-            cipher.open(&[0; 12], b"wrong", &sealed, &mut opened),
+            cipher.open(&[0; 12], b"headeR", &sealed, &mut opened),
             Err(Refused)
         );
         assert_eq!(opened, [0]);
+        opened.fill(0xa5);
         assert_eq!(
             cipher.open(&[0; 12], b"header", &sealed[..15], &mut opened),
             Err(Refused)

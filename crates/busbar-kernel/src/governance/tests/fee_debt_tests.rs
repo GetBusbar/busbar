@@ -435,7 +435,11 @@ async fn an_unpinnable_transfer_is_unresolved() {
 
 /// One actual observed native admission: the original charge reached real cells under the
 /// fixture's key chain and published its markers.
-async fn observed_admission() -> (Arc<super::super::GovState>, Arc<FeeDebtObserver>) {
+async fn observed_admission() -> (
+    Arc<super::super::GovState>,
+    Arc<FeeDebtObserver>,
+    super::super::FeeCharge,
+) {
     use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric};
     let gov = governance().await;
     let groups = std::collections::BTreeMap::from([(
@@ -476,19 +480,19 @@ async fn observed_admission() -> (Arc<super::super::GovState>, Arc<FeeDebtObserv
         )
         .unwrap();
     // The grant's holds may go; the charged counts and markers stay in the cells.
+    let charge = grant.charge().clone();
     drop(grant);
-    (gov, observer)
+    (gov, observer, charge)
 }
 
-/// The observed extra fee-unit refund acts on exactly the legs the original charge reached and
+/// The observed refund acts on exactly the legs the original charge reached and
 /// publishes its marker there; a later capture must cover it. A recreated cell is Unresolved.
 #[tokio::test]
-async fn observed_fee_unit_refunds_use_the_charged_legs() {
-    let (gov, observer) = observed_admission().await;
+async fn observed_refunds_use_the_charged_legs() {
+    let (gov, observer, charge) = observed_admission().await;
     let (_, window, _) = observer.charged_leg(0).unwrap();
     assert!(window.is_some(), "the charge marked its leg");
-    let pool = format!("seat{}p", super::super::PLANE_LANE_SEP);
-    gov.refund_fee_unit_observed(&pool, "extra", None, &observer);
+    gov.refund_charge_observed(&charge, Some(&observer));
     assert_ne!(observer.status(), FeeDebtStatus::Unresolved);
     let mut leg = 0;
     while let Some((bucket, window, incarnation)) = observer.charged_leg(leg) {
@@ -510,18 +514,29 @@ async fn observed_fee_unit_refunds_use_the_charged_legs() {
         "the refund marker is newer than the charge capture"
     );
 
-    let (gov, observer) = observed_admission().await;
+    let (gov, observer, charge) = observed_admission().await;
     let (bucket, _, _) = observer.charged_leg(0).unwrap();
-    gov.budget.write(&bucket).remove(&*bucket);
-    gov.refund_fee_unit_observed(&pool, "extra", None, &observer);
+    let before = {
+        let mut map = gov.budget.write(&bucket);
+        let replacement = map.get_mut(&*bucket).unwrap();
+        // A different incarnation happens to hold the same quantity in the same wallet.
+        replacement.fee_incarnation = 0;
+        super::super::ExactUsageDelta::of(replacement, true)
+    };
+    gov.refund_charge_observed(&charge, Some(&observer));
     assert_eq!(observer.status(), FeeDebtStatus::Unresolved);
+    assert_eq!(
+        super::super::ExactUsageDelta::of(&gov.budget.read(&bucket)[&*bucket], true),
+        before,
+        "a foreign incarnation retained its own count"
+    );
 }
 
 /// Deleting a bucket whose original cell a live native observer still depends on reports the
 /// obligation unresolved instead of discarding the cell.
 #[tokio::test]
 async fn deletion_refuses_while_native_fee_obligations_live() {
-    let (gov, observer) = observed_admission().await;
+    let (gov, observer, _) = observed_admission().await;
     let (bucket, _, _) = observer.charged_leg(0).unwrap();
     let refused = gov
         .settle_budget_flush_for_delete_async(&bucket)

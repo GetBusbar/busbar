@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The per-destination LIFETIME request budget: a `total`-window cap scoped to the destination, not
+//! The lifetime request budget shared by the routes serving a destination.
 
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{PoisonError, RwLock};
 
-/// A destination's lifetime request budget. `-1` (or any negative value) means unlimited — spend
+/// A destination's lifetime request budget. Any negative configured value means unlimited.
 pub struct LifetimeBudget {
     remaining: AtomicI64,
-    limited: bool,
+    // Publishing a cap and clamping the balance must be one operation relative to refunds.
+    // Spends only decrease the balance and can race both through the atomic.
+    refund_ceiling: Option<RwLock<i64>>,
 }
 
 impl LifetimeBudget {
@@ -16,41 +19,48 @@ impl LifetimeBudget {
     pub fn unlimited() -> Self {
         Self {
             remaining: AtomicI64::new(-1),
-            limited: false,
+            refund_ceiling: None,
         }
     }
 
-    /// A budget capped at `max_requests`. A negative cap is the unlimited sentinel (1.5.5's `-1`,
+    /// A budget capped at `max_requests`. A negative cap means unlimited.
     pub fn limited(max_requests: i64) -> Self {
         if max_requests < 0 {
             return Self::unlimited();
         }
         Self {
             remaining: AtomicI64::new(max_requests),
-            limited: true,
+            refund_ceiling: Some(RwLock::new(max_requests)),
         }
     }
 
     /// Remaining budget, or `None` for an unlimited destination.
     pub fn remaining(&self) -> Option<i64> {
-        if self.limited {
-            Some(self.remaining.load(Ordering::Relaxed))
-        } else {
-            None
-        }
+        self.refund_ceiling
+            .as_ref()
+            .map(|_| self.remaining.load(Ordering::Relaxed))
     }
 
-    /// Carry a remaining figure across a rebuild. A no-op on an unlimited budget, which has no
+    /// Restore an explicit finite balance across a rebuild. Unlimited budgets ignore the snapshot.
     pub fn restore(&self, remaining: i64) {
-        if self.limited {
+        if self.refund_ceiling.is_some() {
             self.remaining.store(remaining.max(0), Ordering::Relaxed);
         }
     }
 
-    /// Atomically consume one unit. Returns `false` when the budget was already exhausted (the
+    /// Publish a finite cap. A reduction clamps the balance and an increase leaves it in place.
+    pub fn cap_remaining(&self, max_requests: i64) {
+        if let Some(ceiling) = &self.refund_ceiling {
+            let mut ceiling = ceiling.write().unwrap_or_else(PoisonError::into_inner);
+            *ceiling = max_requests.max(0);
+            self.remaining.fetch_min(*ceiling, Ordering::Relaxed);
+        }
+    }
+
+    /// Atomically consume one unit. Returns `false` when the finite budget is exhausted.
     #[must_use]
     pub fn spend(&self) -> bool {
-        if !self.limited {
+        if self.refund_ceiling.is_none() {
             return true;
         }
         let mut cur = self.remaining.load(Ordering::Relaxed);
@@ -70,11 +80,15 @@ impl LifetimeBudget {
         }
     }
 
-    /// Return one previously-spent unit — the inverse of a single [`Self::spend`], used to
+    /// Return one previously spent unit up to the currently published cap.
     pub fn refund(&self) {
-        if !self.limited {
-            return;
+        if let Some(ceiling) = &self.refund_ceiling {
+            let ceiling = ceiling.read().unwrap_or_else(PoisonError::into_inner);
+            let _ = self
+                .remaining
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    (n < *ceiling).then(|| n + 1)
+                });
         }
-        self.remaining.fetch_add(1, Ordering::Relaxed);
     }
 }
