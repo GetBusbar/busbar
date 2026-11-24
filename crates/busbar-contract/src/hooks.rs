@@ -174,10 +174,10 @@ pub struct BudgetBucketState {
     /// The budget-group name for a group bucket; `None` for the key's own bucket.
     pub budget_group: Option<String>,
     /// The bucket's member-set scope: `Some(name)` for a set-qualified limit's bucket (it accounts
-    /// only that set's traffic); `None` for a group-wide bucket. Additive - absent on the wire
-    /// from older busbars reads as `None`.
+    /// only that set's traffic); `None` for a group-wide bucket, absent on the wire. The 1.5.5 key
+    /// of this field is renamed outright (`abi-1.5.5-to-1.6.0.tsv`, kind `hook-budget`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pool: Option<String>,
+    pub member_set: Option<String>,
     /// The bucket's spend so far this window, derived at the CURRENT rate card.
     pub spend_micros_at_current_rate: i64,
     /// Micro-units remaining under the bucket's cap (`None` = uncapped bucket).

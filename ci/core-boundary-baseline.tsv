@@ -7,7 +7,6 @@ S2:concept-words	crates/busbar-contract/src/config/outbound_styles.rs	4
 S2:concept-words	crates/busbar-contract/src/conn/codes.rs	2
 S2:concept-words	crates/busbar-contract/src/export_stream.rs	9
 S2:concept-words	crates/busbar-contract/src/hook_wire/reply.rs	2
-S2:concept-words	crates/busbar-contract/src/hooks.rs	1
 S2:concept-words	crates/busbar-contract/src/records.rs	30
 S2:concept-words	crates/busbar-contract/src/section.rs	1
 S2:concept-words	crates/busbar-core-admin/src/keys.rs	14
@@ -26,7 +25,6 @@ S2:concept-words	crates/busbar-kernel/src/diagnostics/mod.rs	3
 S2:concept-words	crates/busbar-kernel/src/export/mod.rs	1
 S2:concept-words	crates/busbar-kernel/src/export/projection.rs	1
 S2:concept-words	crates/busbar-kernel/src/governance/mod.rs	1
-S2:concept-words	crates/busbar-kernel/src/governance/state.rs	1
 S2:concept-words	crates/busbar-kernel/src/hooks/strategy.rs	1
 S2:concept-words	crates/busbar-kernel/src/off_path/governance/runtime.rs	1
 S2:concept-words	crates/busbar-kernel/src/off_path/governance/state.rs	1
@@ -35,7 +33,6 @@ S2:concept-words	crates/busbar-kernel/src/off_path/plane_request_admission.rs	1
 S2:concept-words	crates/busbar-kernel/src/persistence/journal/head_cell.rs	2
 S2:concept-words	crates/busbar-kernel/src/plane_driver/far_end.rs	2
 S2:concept-words	crates/busbar-kernel/src/plane_driver/host.rs	3
-S2:concept-words	crates/busbar-kernel/src/plane_driver/native_hook_bindings.rs	1
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port.rs	4
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port_egress.rs	1
 S2:concept-words	crates/busbar-kernel/src/plane_driver/port_hooks.rs	3

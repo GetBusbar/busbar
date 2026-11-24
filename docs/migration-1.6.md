@@ -956,6 +956,13 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 | hook-signal | `response_tokens_out` | `response_units_out` | 8 | renamed |
 | hook-reply | `messages` | `messages` | 0 | unchanged |
 | hook-reply | `tools` | `definitions` | 1 | renamed: rewrite reply key; a reply still carrying the old key is refused, never ignored |
+| hook-budget | `bucket_id` | `bucket_id` | 0 | unchanged |
+| hook-budget | `budget_group` | `budget_group` | 1 | unchanged |
+| hook-budget | `pool` | `member_set` | 2 | renamed: the budget bucket's member-set scope in the hook routing context (`context.budget[]`); absent on a group-wide bucket, as in 1.5.5 |
+| hook-budget | `spend_micros_at_current_rate` | `spend_micros_at_current_rate` | 3 | unchanged |
+| hook-budget | `remaining_micros` | `remaining_micros` | 4 | unchanged |
+| hook-budget | `window_start` | `window_start` | 5 | unchanged |
+| hook-budget | `budget_period` | `budget_period` | 6 | unchanged |
 
 ### Requests and callers
 
