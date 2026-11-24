@@ -141,6 +141,9 @@ fn http_request(
                 .header("content-type", "application/json")
                 .body(b.to_string());
         }
+        if path == "/v1/systemone" {
+            req = req.header(reqwest::header::ACCEPT_ENCODING, "gzip, br");
+        }
         let resp = req.send().await.expect("request");
         let status = resp.status().as_u16();
         (status, resp.text().await.unwrap_or_default())
@@ -257,6 +260,13 @@ fn a_booted_busbar_serves_post_v1_systemone() {
         head.starts_with("POST /v1/systemone "),
         "the far end is asked at the plane's path: {head}"
     );
+    let coding: Vec<_> = head
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("accept-encoding"))
+        .map(|(_, value)| value.trim())
+        .collect();
+    assert_eq!(coding, ["identity"]);
     assert_eq!(
         body.as_slice(),
         REQUEST.as_bytes(),
