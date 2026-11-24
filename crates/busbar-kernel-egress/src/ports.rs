@@ -571,8 +571,8 @@ pub mod net {
     /// The operator's egress proxy failed or refused the tunnel: the member was never reached and is not
     /// charged.
     pub const PROXY: &str = "proxy";
-    /// The far end was not the destination configured (its key moved from its pin, or its certificate does
-    /// not name the host): a possible interception, never an outage. The member is not charged; the unit,
+    /// The far end was not the destination configured (its key moved from its pin, its certificate does
+    /// not name the host, or it chains to no root the destination trusts): a possible interception, never an outage. The member is not charged; the unit,
     /// once no member serves it, is refused not trusted.
     pub const UNTRUSTED: &str = "untrusted";
 }

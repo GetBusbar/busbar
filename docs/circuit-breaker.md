@@ -176,14 +176,18 @@ After an auth or billing hard-down, `/stats` shows the lane with `usable: false`
 
 A destination whose far end is not the one you configured is refused at its TLS handshake, before
 any byte of the request is sent, and the refusal is a hard, stated reason rather than a fault the
-breaker counts. Two triggers raise it:
+breaker counts. Three triggers raise it:
 
 - `pin_mismatch`: the far end presents a key other than the one pinned for it (`tls.pin_spki`, or a
   `pin_spki_sha256` in `outbound.tls.destinations`): its key moved from its pin.
 - `name_mismatch`: the far end's certificate chains to a root Busbar trusts for it but does not name
   the host the destination is written at.
+- `unknown_issuer`: the far end's certificate chains to no root Busbar trusts for the destination
+  (the CA configured for it under `outbound.tls`, or the bundled public roots). This is what a
+  TLS-intercepting proxy with its own CA presents, even on a pinned destination (the chain is checked
+  before the pin), and what a chain whose intermediate the far end does not send looks like.
 
-Either may be an interception, so it must never look like an outage, and it never trips the breaker.
+Any of them may be an interception, so it must never look like an outage, and it never trips the breaker.
 The member is not charged and records no transient failure, so the lane stays `usable` and every
 request dials and checks it again. The walk moves on to another member, which may still serve. When
 every member the walk tried was refused as not trusted, the caller gets **`403`**, refusal `R_NOT_TRUSTED` (the text is "the counterparty
@@ -210,10 +214,11 @@ The operator sees:
   refusal stands. It clears once a far end of the member answers again. `dead` stays `false` and
   `usable` stays `true`.
 
-Other certificate failures, such as an unknown issuer, an expired certificate or a protocol fault,
-are ordinary connection-security failures of the destination and are handled as transient faults. A
-certificate failure still writes its `egress.tls_verification_failed` record, with `trigger=other`; a
-protocol fault or a dropped connection writes none.
+Other certificate failures, such as an expired or not-yet-valid certificate or a CA certificate served
+as the leaf, are ordinary connection-security failures of the destination and are handled as
+transient faults. Such a failure still writes its `egress.tls_verification_failed` record, with
+`trigger=other`; a protocol fault or a dropped connection writes none. Revocation is not checked on an
+upstream dial: no CRL or OCSP response is consulted.
 
 The not-trusted class covers the member walks of a plane (upstreams, pools and registrations dialled
 through their member route). A plugin's own outbound connection (a need it opens itself) has no
@@ -222,8 +227,9 @@ failure, and its evidence is the same `egress.tls_verification_failed` record (B
 its trigger.
 
 To clear it, confirm the far end really is yours. If the server's key was rotated, write its new
-key into the pin. If the host moved, write the destination at the host its certificate names. If
-neither change was expected, treat the event as an interception.
+key into the pin. If the host moved, write the destination at the host its certificate names. If the
+server's certificate is issued by a private CA, list that CA under `outbound.tls.destinations` for the
+host. If none of these changes was expected, treat the event as an interception.
 
 ## Circuit breaker configuration
 

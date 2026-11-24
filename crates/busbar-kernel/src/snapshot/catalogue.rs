@@ -201,7 +201,7 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         Counter,
         &[SET, "lane", "trigger"],
         None,
-        "Upstream dials refused as not trusted (a possible interception: the far end's key moved from its pin, or its certificate does not name the host), by {set}, lane and trigger (pin_mismatch, name_mismatch); never counted as an outage",
+        "Upstream dials refused as not trusted (a possible interception: the far end's key moved from its pin, or its certificate does not name the host, or it chains to no root the destination trusts), by {set}, lane and trigger (pin_mismatch, name_mismatch, unknown_issuer); never counted as an outage",
     ),
     carried(
         ROUTE_POLICY_SELECTIONS_TOTAL,
