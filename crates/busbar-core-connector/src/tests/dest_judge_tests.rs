@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `dest.judge` AND THE DIAL, THROUGH THE KERNEL, OVER THE ONE GUARD: the kernel's host services
+//! THE DIAL, THROUGH THE KERNEL, OVER THE ONE GUARD: the kernel's host services
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use busbar_contract::services::codes::service as svc;
-use busbar_contract::services::{Later, Ran, Stored};
 use busbar_kernel::config::Destinations;
-use busbar_kernel::host_services::KernelServices;
+use busbar_kernel::host_services::{Admitted, DestJudge, KernelServices};
 
 use crate::guard::{Guard, Resolve, Resolved};
 use crate::process::GuardJudge;
@@ -40,211 +39,6 @@ fn services(resolver: Arc<HandResolver>, d: Destinations) -> KernelServices {
     };
     let guard = Guard::from_config(&d).expect("a valid guard");
     KernelServices::new().with_dest_judge(Arc::new(GuardJudge::new(guard, resolver)))
-}
-
-fn verdict_now(r: Ran) -> Stored {
-    match r {
-        Ran::Now(s) => s,
-        Ran::Later => panic!("the answer pended"),
-    }
-}
-
-/// A later that records what it was answered.
-fn recorder() -> (Arc<Mutex<Option<Stored>>>, Later) {
-    let slot = Arc::new(Mutex::new(None));
-    let mine = Arc::clone(&slot);
-    (
-        slot,
-        Box::new(move |s| {
-            *mine.lock().unwrap() = Some(s);
-        }),
-    )
-}
-
-/// 1.5.5 REFUSAL TIMING: a refusal the name decides answers at once, before any resolution, with the
-#[test]
-fn dest_judge_refuses_what_the_name_decides_at_once() {
-    let r = Arc::new(HandResolver::default());
-    let s = services(Arc::clone(&r), Destinations::default());
-    for (dest, want) in [
-        (
-            "https://169.254.169.254/latest/meta-data/",
-            svc::DEST_METADATA,
-        ),
-        ("https://metadata.google.internal/", svc::DEST_METADATA),
-        ("https://[fd00:ec2::254]/", svc::DEST_METADATA),
-        ("https://0x7f000001/", svc::DEST_OBFUSCATED),
-        ("ftp://files.example/", svc::DEST_SCHEME),
-        ("https://\x310.0.0.7/", svc::DEST_INTERNAL),
-        ("https://93.184.216.34/", svc::DEST_ALLOWED),
-    ] {
-        let (_, later) = recorder();
-        let got = verdict_now(s.dest_judge(dest, 0, svc::DEST_RESOLVE, Some(later)));
-        assert_eq!(
-            (got.outcome, got.value),
-            (Stored::ready(0).outcome, want),
-            "{dest}"
-        );
-    }
-    assert_eq!(r.asked.load(Ordering::SeqCst), 0);
-}
-
-/// Every loopback and private SPELLING is refused without resolving, for a class without private
-#[test]
-fn dest_judge_refuses_every_loopback_spelling_without_resolving() {
-    let r = Arc::new(HandResolver::default());
-    let s = services(Arc::clone(&r), Destinations::default());
-    for dest in [
-        "https://127.0.0.1?x",
-        "https://localhost#a",
-        "https://127.0.0.1./",
-        "https://%6c%6fcalhost/",
-        "https://\x310.0.0.5\\x/",
-    ] {
-        let (_, later) = recorder();
-        let got = verdict_now(s.dest_judge(dest, 0, 0, Some(later)));
-        assert_eq!(
-            (got.outcome, got.value),
-            (Stored::ready(0).outcome, svc::DEST_INTERNAL),
-            "{dest}"
-        );
-    }
-    assert_eq!(r.asked.load(Ordering::SeqCst), 0);
-}
-
-/// Asked to resolve, a name pends and the address judgement decides the answer; not asked, the
-#[test]
-fn dest_judge_resolves_only_when_asked_and_judges_what_answered() {
-    let r = Arc::new(HandResolver::default());
-    let s = services(Arc::clone(&r), Destinations::default());
-    let (slot, later) = recorder();
-    assert!(matches!(
-        s.dest_judge(
-            "https://api.example.com/v1",
-            0,
-            svc::DEST_RESOLVE,
-            Some(later)
-        ),
-        Ran::Later
-    ));
-    let done = r.held.lock().unwrap().pop().unwrap();
-    done(Ok(vec!["\x310.1.2.3".parse().unwrap()]));
-    assert_eq!(
-        slot.lock().unwrap().as_ref().unwrap().value,
-        svc::DEST_INTERNAL
-    );
-
-    let (slot, later) = recorder();
-    assert!(matches!(
-        s.dest_judge(
-            "https://api.example.com/v1",
-            0,
-            svc::DEST_RESOLVE,
-            Some(later)
-        ),
-        Ran::Later
-    ));
-    let done = r.held.lock().unwrap().pop().unwrap();
-    done(Err("NXDOMAIN".into()));
-    assert_eq!(
-        slot.lock().unwrap().as_ref().unwrap().value,
-        svc::DEST_UNRESOLVABLE
-    );
-
-    let (_, later) = recorder();
-    let got = verdict_now(s.dest_judge("https://api.example.com/v1", 0, 0, Some(later)));
-    assert_eq!(got.value, svc::DEST_ALLOWED);
-    assert_eq!(r.asked.load(Ordering::SeqCst), 2);
-}
-
-/// The addresses a stored `dest.judge` answer names: each span's key, as text.
-fn addresses(s: &Stored) -> Vec<String> {
-    s.spans
-        .iter()
-        .map(|sp| {
-            assert_eq!(sp.value.len, 0, "an address span carries no value");
-            let at = sp.key.offset as usize;
-            String::from_utf8(s.bytes[at..at + sp.key.len as usize].to_vec()).unwrap()
-        })
-        .collect()
-}
-
-/// THE JUDGED ADDRESSES: asked to resolve and admitted, `dest.judge`
-#[test]
-fn dest_judge_writes_the_addresses_it_judged() {
-    let r = Arc::new(HandResolver::default());
-    let s = services(Arc::clone(&r), Destinations::default());
-    let (slot, later) = recorder();
-    assert!(matches!(
-        s.dest_judge(
-            "https://push.example.com/hook",
-            0,
-            svc::DEST_RESOLVE,
-            Some(later)
-        ),
-        Ran::Later
-    ));
-    let done = r.held.lock().unwrap().pop().unwrap();
-    done(Ok(vec![
-        "93.184.216.34".parse().unwrap(),
-        "2606:2800:220:1:248:1893:25c8:1946".parse().unwrap(),
-    ]));
-    let got = slot.lock().unwrap().take().unwrap();
-    assert_eq!(got.value, svc::DEST_ALLOWED);
-    assert_eq!(
-        addresses(&got),
-        ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"]
-    );
-    assert_eq!(r.asked.load(Ordering::SeqCst), 1, "one resolution");
-
-    let (_, later) = recorder();
-    let got =
-        verdict_now(s.dest_judge("https://93.184.216.34/x", 0, svc::DEST_RESOLVE, Some(later)));
-    assert_eq!(
-        (got.value, addresses(&got)),
-        (svc::DEST_ALLOWED, vec!["93.184.216.34".to_owned()])
-    );
-
-    let (slot, later) = recorder();
-    assert!(matches!(
-        s.dest_judge(
-            "https://mixed.example.com/",
-            0,
-            svc::DEST_RESOLVE,
-            Some(later)
-        ),
-        Ran::Later
-    ));
-    let done = r.held.lock().unwrap().pop().unwrap();
-    done(Ok(vec![
-        "93.184.216.34".parse().unwrap(),
-        "\x310.0.0.7".parse().unwrap(),
-    ]));
-    let got = slot.lock().unwrap().take().unwrap();
-    assert_eq!(got.value, svc::DEST_INTERNAL);
-    assert!(
-        got.spans.is_empty() && got.bytes.is_empty(),
-        "a refusal names none"
-    );
-
-    let (_, later) = recorder();
-    let got = verdict_now(s.dest_judge("https://push.example.com/", 0, 0, Some(later)));
-    assert!(got.spans.is_empty(), "not asked to resolve, none");
-}
-
-#[test]
-fn an_egress_class_the_guard_does_not_know_is_refused() {
-    let s = services(Arc::default(), Destinations::default());
-    let (_, later) = recorder();
-    let got = verdict_now(s.dest_judge("https://a.example/", 7, svc::DEST_RESOLVE, Some(later)));
-    // Refused before the guard is asked (fails closed, BUSBAR-6014): no verdict, no address.
-    assert_eq!(
-        got.outcome,
-        busbar_contract::kinds::codes::Outcome::Refused,
-        "{got:?}"
-    );
-    assert!(got.error.starts_with("BUSBAR-6014: "), "{}", got.error);
-    assert!(got.bytes.is_empty() && got.spans.is_empty(), "{got:?}");
 }
 
 /// THE JUDGE A DIAL READS: the address it answers is exactly the one the judgement pinned. A name
@@ -357,75 +151,6 @@ fn an_operator_blocked_answer_is_refused_on_the_dial() {
     assert_eq!(*pinned.lock().unwrap(), Some(Err(svc::DEST_METADATA)));
 }
 
-/// ASKED TO REFUSE PRIVATE REACH AND TO EXPLAIN: under a
-#[test]
-fn dest_judge_refuses_private_reach_when_asked_and_names_what_decided_it() {
-    let r = Arc::new(HandResolver::default());
-    let open = Destinations {
-        block_private_addresses: false,
-        ..Destinations::default()
-    };
-    let guard = Guard::from_config(&open).expect("a valid guard");
-    let s = KernelServices::new().with_dest_judge(Arc::new(GuardJudge::new(
-        guard,
-        Arc::clone(&r) as Arc<dyn Resolve>,
-    )));
-    let strict = svc::DEST_RESOLVE | svc::DEST_REFUSE_PRIVATE | svc::DEST_EXPLAIN;
-    let open_web = busbar_contract::conn::codes::EGRESS_OPEN_WEB;
-
-    for (flags, want) in [
-        (svc::DEST_RESOLVE, svc::DEST_ALLOWED),
-        (strict, svc::DEST_INTERNAL),
-    ] {
-        let (_, later) = recorder();
-        let got = verdict_now(s.dest_judge("https://\x310.0.0.7/", open_web, flags, Some(later)));
-        assert_eq!(got.value, want, "flags {flags}");
-    }
-    let (_, later) = recorder();
-    let got = verdict_now(s.dest_judge("https://localhost/", open_web, strict, Some(later)));
-    assert_eq!(got.value, svc::DEST_INTERNAL, "a loopback name");
-    assert!(
-        got.bytes.is_empty(),
-        "the name alone decided it: nothing named"
-    );
-
-    let answered = |answer: Result<Vec<std::net::IpAddr>, String>, flags: u32| {
-        let (slot, later) = recorder();
-        assert!(matches!(
-            s.dest_judge("https://card.example/", open_web, flags, Some(later)),
-            Ran::Later
-        ));
-        let done = r.held.lock().unwrap().pop().expect("a resolution asked");
-        done(answer);
-        let mut got = slot.lock().unwrap().take().expect("answered");
-        (
-            got.value,
-            String::from_utf8(std::mem::take(&mut got.bytes)).expect("text"),
-        )
-    };
-    let private = vec![
-        "93.184.216.34".parse().unwrap(),
-        "\x310.1.2.3".parse().unwrap(),
-    ];
-    assert_eq!(
-        answered(Ok(private.clone()), strict),
-        (svc::DEST_INTERNAL, "\x310.1.2.3".to_string())
-    );
-    assert_eq!(
-        answered(Ok(private), svc::DEST_RESOLVE | svc::DEST_REFUSE_PRIVATE),
-        (svc::DEST_INTERNAL, String::new()),
-        "not asked to explain, nothing is named"
-    );
-    assert_eq!(
-        answered(Ok(vec!["169.254.169.254".parse().unwrap()]), strict),
-        (svc::DEST_METADATA, "169.254.169.254".to_string())
-    );
-    assert_eq!(
-        answered(Err("no such host".to_string()), strict),
-        (svc::DEST_UNRESOLVABLE, "no such host".to_string())
-    );
-}
-
 /// RED: the deployment's one judge, asked for a dial a need holds a PRIVATE REACH to
 #[test]
 fn a_private_reach_admits_a_private_address_in_its_class_and_never_metadata() {
@@ -475,16 +200,311 @@ fn a_private_reach_admits_a_private_address_in_its_class_and_never_metadata() {
     );
 }
 
-/// RED, the SSRF guard bypass through a plugin's argument guard: `dest.judge` asked
-#[test]
-fn dest_judge_answers_an_odd_spelling_as_the_ascii_host_it_maps_to() {
-    let r = Arc::new(HandResolver::default());
-    let s = services(Arc::clone(&r), Destinations::default());
-    let judge = |dest: &str, flags: u32| {
-        let got = verdict_now(s.dest_judge(dest, 0, flags, None));
-        assert_eq!(got.outcome, Stored::ready(0).outcome, "{dest}");
-        got.value
+// ---- THE LIVE GUARD PATH: what the retired `KernelServices::dest_judge` tests proved, held on
+// `GuardJudge::judge_name` / `judge` (the judge the plane JUDGE and every dial are judged by).
+
+/// The live judge over the guard `d` states (private addresses refused), resolving through `r`.
+fn live(r: &Arc<HandResolver>, d: Destinations) -> GuardJudge {
+    let d = Destinations {
+        block_private_addresses: true,
+        ..d
     };
+    GuardJudge::new(
+        Guard::from_config(&d).expect("a valid guard"),
+        Arc::clone(r) as Arc<dyn Resolve>,
+    )
+}
+
+/// The `DEST_*` verdict the name arm alone gives.
+fn named(j: &GuardJudge, dest: &str, class: u32, strict: bool) -> u64 {
+    match j.judge_name(dest, class, strict) {
+        Ok(()) => svc::DEST_ALLOWED,
+        Err(v) => v,
+    }
+}
+
+/// `judge`'s answer when it is given at once (a literal, or a refusal the name decides).
+fn at_once(j: &GuardJudge, dest: &str, class: u32, strict: bool) -> Admitted {
+    j.judge(dest, class, strict, Box::new(|_| panic!("pended")))
+        .expect("answered at once")
+}
+
+/// `judge` over a resolver that answers inline: the answer, at once or through `done`.
+fn inline(j: &GuardJudge, dest: &str, class: u32, strict: bool) -> Admitted {
+    let slot = Arc::new(Mutex::new(None));
+    let mine = Arc::clone(&slot);
+    match j.judge(
+        dest,
+        class,
+        strict,
+        Box::new(move |a| *mine.lock().unwrap() = Some(a)),
+    ) {
+        Some(a) => a,
+        None => slot.lock().unwrap().take().expect("answered"),
+    }
+}
+
+fn verdict_of(a: &Admitted) -> u64 {
+    match a {
+        Ok(_) => svc::DEST_ALLOWED,
+        Err(r) => r.verdict,
+    }
+}
+
+/// A resolver answering from a table, inline.
+struct Names;
+
+impl Resolve for Names {
+    fn resolve(&self, host: &str, done: Resolved) {
+        done(match host {
+            "vendor.example" => Ok(vec![
+                "93.184.215.14".parse().unwrap(),
+                "1.1.1.1".parse().unwrap(),
+            ]),
+            "inner.example" => Ok(vec!["\x310.1.2.3".parse().unwrap()]),
+            "empty.example" => Ok(vec![]),
+            _ => Err("NXDOMAIN".into()),
+        });
+    }
+}
+
+/// A destination the name decides is answered at once by `judge_name` and by `judge`, before any
+/// resolution.
+#[test]
+fn judge_refuses_what_the_name_decides_at_once() {
+    let r = Arc::new(HandResolver::default());
+    let j = live(&r, Destinations::default());
+    for (dest, want) in [
+        (
+            "https://169.254.169.254/latest/meta-data/",
+            svc::DEST_METADATA,
+        ),
+        ("https://metadata.google.internal/", svc::DEST_METADATA),
+        ("https://[fd00:ec2::254]/", svc::DEST_METADATA),
+        ("https://0x7f000001/", svc::DEST_OBFUSCATED),
+        ("ftp://files.example/", svc::DEST_SCHEME),
+        ("https://\x310.0.0.7/", svc::DEST_INTERNAL),
+        ("https://93.184.216.34/", svc::DEST_ALLOWED),
+    ] {
+        assert_eq!(named(&j, dest, 0, false), want, "{dest}");
+        assert_eq!(verdict_of(&at_once(&j, dest, 0, false)), want, "{dest}");
+    }
+    assert_eq!(r.asked.load(Ordering::SeqCst), 0);
+}
+
+/// Every loopback and private SPELLING is refused without resolving.
+#[test]
+fn judge_refuses_every_loopback_spelling_without_resolving() {
+    let r = Arc::new(HandResolver::default());
+    let j = live(&r, Destinations::default());
+    for dest in [
+        "https://127.0.0.1?x",
+        "https://localhost#a",
+        "https://127.0.0.1./",
+        "https://%6c%6fcalhost/",
+        "https://\x310.0.0.5\\x/",
+    ] {
+        assert_eq!(named(&j, dest, 0, false), svc::DEST_INTERNAL, "{dest}");
+        assert_eq!(
+            verdict_of(&at_once(&j, dest, 0, false)),
+            svc::DEST_INTERNAL,
+            "{dest}"
+        );
+    }
+    assert_eq!(r.asked.load(Ordering::SeqCst), 0);
+}
+
+/// A name passes `judge_name`, pends in `judge`, and the address judgement decides the answer;
+/// `judge_name` alone never asks the resolver.
+#[test]
+fn judge_resolves_only_when_asked_and_judges_what_answered() {
+    let r = Arc::new(HandResolver::default());
+    let j = live(&r, Destinations::default());
+    let dest = "https://api.example.com/v1";
+    for (answer, want) in [
+        (Ok(vec!["\x310.1.2.3".parse().unwrap()]), svc::DEST_INTERNAL),
+        (Err("NXDOMAIN".to_string()), svc::DEST_UNRESOLVABLE),
+    ] {
+        let slot = Arc::new(Mutex::new(None));
+        let mine = Arc::clone(&slot);
+        assert!(j
+            .judge(
+                dest,
+                0,
+                false,
+                Box::new(move |a| *mine.lock().unwrap() = Some(a))
+            )
+            .is_none());
+        let done = r.held.lock().unwrap().pop().unwrap();
+        done(answer);
+        let got = slot.lock().unwrap().take().unwrap();
+        assert_eq!(verdict_of(&got), want);
+    }
+    assert_eq!(named(&j, dest, 0, false), svc::DEST_ALLOWED);
+    assert_eq!(
+        r.asked.load(Ordering::SeqCst),
+        2,
+        "judge_name asked nothing"
+    );
+}
+
+/// An admitted judgement names the addresses it judged, one resolution; a refusal admits none.
+#[test]
+fn judge_writes_the_addresses_it_judged() {
+    let r = Arc::new(HandResolver::default());
+    let j = live(&r, Destinations::default());
+    let pend = |dest: &str| {
+        let slot = Arc::new(Mutex::new(None));
+        let mine = Arc::clone(&slot);
+        assert!(j
+            .judge(
+                dest,
+                0,
+                false,
+                Box::new(move |a| *mine.lock().unwrap() = Some(a))
+            )
+            .is_none());
+        slot
+    };
+    let slot = pend("https://push.example.com/hook");
+    let done = r.held.lock().unwrap().pop().unwrap();
+    done(Ok(vec![
+        "93.184.216.34".parse().unwrap(),
+        "2606:2800:220:1:248:1893:25c8:1946".parse().unwrap(),
+    ]));
+    let (at, addrs) = slot.lock().unwrap().take().unwrap().expect("admitted");
+    assert_eq!(at, "93.184.216.34:443".parse().unwrap());
+    assert_eq!(
+        addrs.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        ["93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"]
+    );
+    assert_eq!(r.asked.load(Ordering::SeqCst), 1, "one resolution");
+
+    let (_, addrs) = at_once(&j, "https://93.184.216.34/x", 0, false).expect("admitted");
+    assert_eq!(
+        addrs,
+        vec!["93.184.216.34".parse::<std::net::IpAddr>().unwrap()]
+    );
+
+    let slot = pend("https://mixed.example.com/");
+    let done = r.held.lock().unwrap().pop().unwrap();
+    done(Ok(vec![
+        "93.184.216.34".parse().unwrap(),
+        "\x310.0.0.7".parse().unwrap(),
+    ]));
+    let got = slot.lock().unwrap().take().unwrap();
+    assert_eq!(
+        got.expect_err("a refusal admits no address").verdict,
+        svc::DEST_INTERNAL
+    );
+}
+
+/// An egress class the guard does not know fails closed: refused as `DEST_NO_HOST` before the guard
+/// is asked, no resolution, no address (the plane JUDGE refuses these earlier still, BUSBAR-6014).
+#[test]
+fn an_egress_class_the_guard_does_not_know_is_refused_by_the_judge() {
+    let r = Arc::new(HandResolver::default());
+    let j = live(&r, Destinations::default());
+    for class in [5, 6, u32::MAX] {
+        for strict in [false, true] {
+            assert_eq!(
+                named(&j, "https://a.example/", class, strict),
+                svc::DEST_NO_HOST,
+                "class {class}"
+            );
+            let got = at_once(&j, "https://db.internal/", class, strict);
+            assert_eq!(
+                got.expect_err("refused").verdict,
+                svc::DEST_NO_HOST,
+                "class {class}"
+            );
+        }
+    }
+    assert_eq!(r.asked.load(Ordering::SeqCst), 0);
+}
+
+/// Asked to refuse private reach (`strict`): a private literal, a loopback name and a private
+/// answer are refused naming what decided it; metadata stays metadata; a resolver failure keeps its
+/// reason.
+#[test]
+fn judge_refuses_private_reach_when_asked_and_names_what_decided_it() {
+    let r = Arc::new(HandResolver::default());
+    let open = Destinations {
+        block_private_addresses: false,
+        ..Destinations::default()
+    };
+    let j = GuardJudge::new(
+        Guard::from_config(&open).expect("a valid guard"),
+        Arc::clone(&r) as Arc<dyn Resolve>,
+    );
+    let open_web = busbar_contract::conn::codes::EGRESS_OPEN_WEB;
+
+    for (strict, want) in [(false, svc::DEST_ALLOWED), (true, svc::DEST_INTERNAL)] {
+        assert_eq!(
+            named(&j, "https://\x310.0.0.7/", open_web, strict),
+            want,
+            "strict {strict}"
+        );
+    }
+    assert_eq!(
+        named(&j, "https://localhost/", open_web, true),
+        svc::DEST_INTERNAL,
+        "a loopback name"
+    );
+    assert_eq!(
+        at_once(&j, "https://localhost/", open_web, true)
+            .expect_err("refused")
+            .detail,
+        None,
+        "the name alone decided it: nothing named"
+    );
+
+    let answered = |answer: Result<Vec<std::net::IpAddr>, String>, strict: bool| {
+        let slot = Arc::new(Mutex::new(None));
+        let mine = Arc::clone(&slot);
+        assert!(j
+            .judge(
+                "https://card.example/",
+                open_web,
+                strict,
+                Box::new(move |a| *mine.lock().unwrap() = Some(a)),
+            )
+            .is_none());
+        let done = r.held.lock().unwrap().pop().expect("a resolution asked");
+        done(answer);
+        let refused = slot
+            .lock()
+            .unwrap()
+            .take()
+            .expect("answered")
+            .expect_err("refused");
+        (refused.verdict, refused.detail)
+    };
+    let private = vec![
+        "93.184.216.34".parse().unwrap(),
+        "\x310.1.2.3".parse().unwrap(),
+    ];
+    let (verdict, detail) = answered(Ok(private), true);
+    assert_eq!(verdict, svc::DEST_INTERNAL);
+    assert!(detail.expect("names the address").contains("\x310.1.2.3"));
+    let (verdict, detail) = answered(Ok(vec!["169.254.169.254".parse().unwrap()]), true);
+    assert_eq!(verdict, svc::DEST_METADATA);
+    assert!(detail
+        .expect("names the address")
+        .contains("169.254.169.254"));
+    assert_eq!(
+        answered(Err("no such host".to_string()), true),
+        (svc::DEST_UNRESOLVABLE, Some("no such host".to_string()))
+    );
+}
+
+/// The guard answers an odd spelling as the ASCII host it maps to (the SSRF bypass through a
+/// plugin's argument guard).
+#[test]
+fn judge_name_answers_an_odd_spelling_as_the_ascii_host_it_maps_to() {
+    let r = Arc::new(HandResolver::default());
+    let j = live(&r, Destinations::default());
+    let judge = |dest: &str, strict: bool| named(&j, dest, 0, strict);
     let rows = [
         (
             "\u{ff4c}\u{ff4f}\u{ff43}\u{ff41}\u{ff4c}\u{ff48}\u{ff4f}\u{ff53}\u{ff54}",
@@ -514,42 +534,36 @@ fn dest_judge_answers_an_odd_spelling_as_the_ascii_host_it_maps_to() {
         ),
     ];
     for (odd, plain, refused) in rows {
-        assert_eq!(judge(plain, svc::DEST_REFUSE_PRIVATE), refused, "{plain}");
-        for flags in [svc::DEST_REFUSE_PRIVATE, 0] {
+        assert_eq!(judge(plain, true), refused, "{plain}");
+        for strict in [true, false] {
             assert_eq!(
-                judge(odd, flags),
-                judge(plain, flags),
+                judge(odd, strict),
+                judge(plain, strict),
                 "`{odd}` beside `{plain}`"
             );
         }
-
         let url = |h: &str| format!("https://{h}/latest/meta-data/");
         assert_eq!(
-            judge(&url(odd), svc::DEST_REFUSE_PRIVATE),
-            judge(&url(plain), svc::DEST_REFUSE_PRIVATE),
+            judge(&url(odd), true),
+            judge(&url(plain), true),
             "`{odd}` as a URL"
         );
     }
-
     for host in ["0x", "1.0x", "https://0x/"] {
-        assert_eq!(judge(host, 0), svc::DEST_NO_HOST, "{host}");
+        assert_eq!(judge(host, false), svc::DEST_NO_HOST, "{host}");
     }
-
     for host in ["b\u{fc}cher.example", "xn--bcher-kva.example"] {
-        assert_eq!(
-            judge(host, svc::DEST_REFUSE_PRIVATE),
-            svc::DEST_ALLOWED,
-            "{host}"
-        );
+        assert_eq!(judge(host, true), svc::DEST_ALLOWED, "{host}");
     }
     assert_eq!(r.asked.load(Ordering::SeqCst), 0, "nothing resolved");
 }
 
-/// RED, the percent-escape the guard did not decode: `dest.judge` asked about a bare host
+/// A bare host holding a percent escape the guard does not decode is refused as no host; the same
+/// escapes in a URL's host decode.
 #[test]
-fn dest_judge_refuses_a_bare_host_holding_a_percent_escape() {
+fn judge_name_refuses_a_bare_host_holding_a_percent_escape() {
     let r = Arc::new(HandResolver::default());
-    let s = services(Arc::clone(&r), Destinations::default());
+    let j = live(&r, Destinations::default());
     for dest in [
         "%6c%6fcalhost",
         "%6c%6fcalhost:8080",
@@ -557,13 +571,113 @@ fn dest_judge_refuses_a_bare_host_holding_a_percent_escape() {
         "%31%36%39.254.169.254",
         "api%2eexample.com",
     ] {
-        for flags in [0, svc::DEST_REFUSE_PRIVATE, svc::DEST_RESOLVE] {
-            let got = verdict_now(s.dest_judge(dest, 0, flags, None));
-            assert_eq!(got.outcome, Stored::ready(0).outcome, "{dest}");
-            assert_eq!(got.value, svc::DEST_NO_HOST, "{dest} under {flags}");
+        for strict in [false, true] {
+            assert_eq!(
+                named(&j, dest, 0, strict),
+                svc::DEST_NO_HOST,
+                "{dest} strict {strict}"
+            );
         }
     }
-    let got = verdict_now(s.dest_judge("https://%6c%6fcalhost/", 0, 0, None));
-    assert_eq!(got.value, svc::DEST_INTERNAL, "the URL's host decodes");
+    assert_eq!(
+        named(&j, "https://%6c%6fcalhost/", 0, false),
+        svc::DEST_INTERNAL,
+        "the URL's host decodes"
+    );
     assert_eq!(r.asked.load(Ordering::SeqCst), 0, "nothing resolved");
+}
+
+/// The owner-default guard's matrix, answered by name alone (no resolution).
+#[test]
+fn judge_name_answers_the_owner_default_guard_without_resolving() {
+    use busbar_contract::conn::codes::{EGRESS_LOOPBACK_ALLOWED, EGRESS_OPEN_WEB};
+    let j = GuardJudge::new(Guard::default(), Arc::new(Names));
+    let metadata = format!("https://{}/", busbar_contract::net::METADATA_HOSTS[0]);
+    let open = EGRESS_OPEN_WEB;
+    let loopback = EGRESS_LOOPBACK_ALLOWED;
+    for (dest, class, strict, verdict) in [
+        (
+            "https://vendor.example/agent",
+            open,
+            true,
+            svc::DEST_ALLOWED,
+        ),
+        ("HTTPS://vendor.example/", open, false, svc::DEST_ALLOWED),
+        // A bare authority carries no TLS intent, regardless of its port.
+        ("vendor.example:8443", open, false, svc::DEST_PLAINTEXT),
+        (
+            "https://vendor.example:8443",
+            open,
+            false,
+            svc::DEST_ALLOWED,
+        ),
+        ("http://vendor.example/", open, false, svc::DEST_PLAINTEXT),
+        ("ftp://vendor.example/", open, false, svc::DEST_SCHEME),
+        (
+            "https://user@vendor.example/",
+            open,
+            false,
+            svc::DEST_NO_HOST,
+        ),
+        ("", open, false, svc::DEST_NO_HOST),
+        (metadata.as_str(), open, false, svc::DEST_METADATA),
+        (
+            "https://169.254.169.254/latest",
+            open,
+            false,
+            svc::DEST_METADATA,
+        ),
+        ("https://\x310.0.0.7/", open, false, svc::DEST_INTERNAL),
+        ("https://127.0.0.1/", loopback, false, svc::DEST_ALLOWED),
+        ("http://127.0.0.1/", loopback, false, svc::DEST_ALLOWED),
+        ("http://1.1.1.1/", loopback, false, svc::DEST_PLAINTEXT),
+        ("https://\x310.0.0.7/", loopback, false, svc::DEST_INTERNAL),
+        ("https://localhost/", open, false, svc::DEST_INTERNAL),
+        ("https://0x7f000001/", open, false, svc::DEST_OBFUSCATED),
+    ] {
+        assert_eq!(
+            named(&j, dest, class, strict),
+            verdict,
+            "`{dest}` under class {class}, strict {strict}"
+        );
+    }
+    // A class outside the defined set is refused before the guard is asked, whatever the host.
+    for strict in [false, true] {
+        assert_eq!(
+            named(&j, "https://vendor.example/", loopback + 1, strict),
+            svc::DEST_NO_HOST
+        );
+    }
+}
+
+/// The name resolves through stated answers, and the judgement names the addresses it judged.
+#[test]
+fn judge_resolves_through_the_stated_answers_and_names_what_it_judged() {
+    use busbar_contract::conn::codes::EGRESS_OPEN_WEB;
+    let j = GuardJudge::new(Guard::default(), Arc::new(Names));
+
+    let (_, addrs) = inline(&j, "https://1.1.1.1/", EGRESS_OPEN_WEB, false).expect("admitted");
+    assert_eq!(addrs, vec!["1.1.1.1".parse::<std::net::IpAddr>().unwrap()]);
+
+    assert_eq!(
+        verdict_of(&at_once(&j, "https://localhost/", EGRESS_OPEN_WEB, false)),
+        svc::DEST_INTERNAL
+    );
+    for (dest, verdict, written) in [
+        (
+            "https://vendor.example/",
+            svc::DEST_ALLOWED,
+            vec!["93.184.215.14", "1.1.1.1"],
+        ),
+        ("https://inner.example/", svc::DEST_INTERNAL, vec![]),
+        ("https://empty.example/", svc::DEST_NO_ADDRESSES, vec![]),
+        ("https://unknown.example/", svc::DEST_UNRESOLVABLE, vec![]),
+    ] {
+        let got = inline(&j, dest, EGRESS_OPEN_WEB, false);
+        assert_eq!(verdict_of(&got), verdict, "`{dest}`");
+        let names: Vec<String> = got
+            .map(|(_, a)| a.iter().map(ToString::to_string).collect())
+            .unwrap_or_default();
+        assert_eq!(names, written, "`{dest}`");
+    }
 }
