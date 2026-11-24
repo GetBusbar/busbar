@@ -671,4 +671,33 @@ mod tests {
             assert!(additions_of(kind, revision_of(kind)).is_empty());
         }
     }
+
+    /// d2A R2 (15:28): `knows` answers true only for a BASE tag of the image's own kind. A tag the kind
+    /// never declared (another kind's, or a number no one holds) is neither BASE nor ADDED for it: the
+    /// image does not know it, so core never sends it.
+    #[test]
+    fn knows_answers_true_only_for_the_kinds_base_tags() {
+        for (kind, base) in [
+            (KindCode::Store, crate::kinds::store::store::tag::LIST),
+            (KindCode::Secret, crate::secret::tag::LIST),
+            (KindCode::Auth, crate::auth::tag::LIST),
+            (KindCode::Hook, crate::hook::tag::LIST),
+            (KindCode::Export, crate::export::tag::LIST),
+            (KindCode::Plane, crate::plane::tag::LIST),
+            (KindCode::Transport, crate::transport::tag::LIST),
+        ] {
+            let set = additions_of(kind, revision_of(kind));
+            for &tag in base {
+                assert!(set.knows(tag), "{}: BASE tag {tag:#06x}", kind.word());
+            }
+            let never = (0x0100u16..=0x4FFF)
+                .find(|t| !base.contains(t) && !added_of(kind).iter().any(|a| a.tag == *t))
+                .expect("a kind declares fewer tags than its ranges hold");
+            assert!(
+                !set.knows(never),
+                "{}: tag {never:#06x} is not the kind's: it is not known",
+                kind.word()
+            );
+        }
+    }
 }
