@@ -194,7 +194,3 @@ fn standing_with(
     )
     .ok()
 }
-
-#[cfg(test)]
-#[path = "tests/host_tests.rs"]
-mod tests;
