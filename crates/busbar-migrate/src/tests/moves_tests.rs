@@ -141,6 +141,11 @@ fn the_card_moves_by_the_declared_map_with_every_class_explicit_and_exact() {
 /// UPG-FIX-2: a plane's legacy map names its 1.5.5 fee (`per_request_fee`) as its fee class, as
 /// a plane declares it. The fee is priced by `fees`, never by a card lane: the moved card holds no
 /// fee class (a card naming one is refused BUSBAR-3118 at boot), and the fee figure moves exactly.
+/// Lane `m` omits its write rate: the retired rule "an omitted write rate defaults to the input
+/// rate" was replaced by ruling UNITS-CACHE-WRITE-RATE (c), exact per protocol, so the move writes
+/// the field's own class at 0; the full upgrade refuses this shape under C1 before the move runs
+/// (`an_omitted_rate_the_plane_qualifies_by_no_protocol_refuses_the_upgrade`, and
+/// `the_full_upgrade_refuses_the_fee_fixture_under_c1_before_the_move` for this fixture).
 #[test]
 fn the_moved_card_prices_no_fee_class_and_the_fee_moves_exactly() {
     let mut plane = legacy();
@@ -179,7 +184,13 @@ fn the_moved_card_prices_no_fee_class_and_the_fee_moves_exactly() {
     let m = at(&after, &["xyz", "rate_card", "m", "units"]).expect("m");
     assert_eq!(m.get("a").cloned(), exact(3));
     assert_eq!(m.get("in").cloned(), exact(2));
-    assert_eq!(m.get("w").cloned(), exact(2));
+    assert_eq!(
+        m.get("w").cloned(),
+        Some(Value::from(0)),
+        "an omitted write rate is its own class at 0 (ruling UNITS-CACHE-WRITE-RATE (c), exact per \
+         protocol, retired the input-rate default); the full upgrade refuses this shape under C1 \
+         before the move runs"
+    );
     assert_eq!(m.get("b").cloned(), Some(Value::from(0)));
     let n = at(&after, &["xyz", "rate_card", "n", "units"]).expect("n");
     assert_eq!(n.get("b").cloned(), exact(4));
