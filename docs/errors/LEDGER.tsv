@@ -332,3 +332,4 @@ BUSBAR-4058	delegate-signer-unavailable	1.6.0
 BUSBAR-4059	delegate-revoke-store-unavailable	1.6.0
 BUSBAR-3174	config-media-route-hooked	1.6.0
 BUSBAR-9029	store-prerelease-custody	1.6.0
+BUSBAR-7114	plane-judge-rate-limited	1.6.0
