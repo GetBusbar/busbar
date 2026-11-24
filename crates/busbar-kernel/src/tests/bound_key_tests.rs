@@ -225,6 +225,45 @@ fn each_generation_judges_the_principal_by_its_own_bindings() {
     assert!(*still == *warm);
 }
 
+/// Condition 2: bindings edited on an App that already bound keys judge the very next admission.
+/// An edit in place, a removal and a wholesale replacement each drop every key bound before them:
+/// the App's own type does it, not a convention that callers clone first.
+#[test]
+fn a_binding_edit_on_a_warm_app_judges_the_next_admission_by_the_edit() {
+    let mut app = pinned_generation();
+    let warm = bound(&app, PROVIDER, "alice", &["reader"]).expect("bound before the edit");
+    assert_eq!(warm.group.as_deref(), Some("readers"));
+    assert!(bound(&app, ANONYMOUS, "anonymous", &[]).is_some());
+
+    app.role_bindings
+        .get_mut(PROVIDER)
+        .unwrap()
+        .insert("reader".into(), role(Some("moved"), &["embed"]));
+    let edited = bound(&app, PROVIDER, "alice", &["reader"]).expect("bound after the edit");
+    assert_eq!(
+        edited.group.as_deref(),
+        Some("moved"),
+        "the key bound before the edit is never served after it"
+    );
+    assert_eq!(edited.allowed_scopes, Some(vec![scope("embed")]));
+    assert!(*edited == *synthesized(&app, PROVIDER, "alice", &["reader"]).unwrap());
+
+    app.role_bindings
+        .get_mut(PROVIDER)
+        .unwrap()
+        .remove("reader");
+    assert!(
+        bound(&app, PROVIDER, "alice", &["reader"]).is_none(),
+        "a removed binding grants nothing on the next admission"
+    );
+
+    app.role_bindings = BTreeMap::new();
+    assert!(
+        bound(&app, ANONYMOUS, "anonymous", &[]).is_none(),
+        "replaced bindings judge the next admission"
+    );
+}
+
 /// (b) A grant kind a plane image declares after a key was first computed is in the key from then
 /// on, as `synthesize_bound_key` reads it (the declared kinds are process-wide and additive).
 #[test]
