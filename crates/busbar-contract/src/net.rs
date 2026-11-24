@@ -426,12 +426,6 @@ pub const UNRESERVED_KEPT: &percent_encoding::AsciiSet = &percent_encoding::NON_
     .remove(b'_')
     .remove(b'~');
 
-/// `s` percent-encoded over [`UNRESERVED_KEPT`], appended to `out` piece by piece (no buffer of
-/// its own).
-pub fn push_percent_encoded(out: &mut String, s: &str) {
-    out.extend(percent_encoding::utf8_percent_encode(s, UNRESERVED_KEPT));
-}
-
 /// `s` with every `%XX` escape decoded by percent-encoding; a `%` not followed by two hex digits
 /// stays. The bytes land in one buffer of `s`'s length that never regrows, so decoded credential
 /// bytes leave no stray copy behind.
@@ -452,13 +446,6 @@ fn strip_whatwg_removed(s: &str) -> Cow<'_, str> {
     } else {
         Cow::Borrowed(s)
     }
-}
-
-/// Percent-decode the host and remove one trailing root dot.
-pub fn normalize_host(raw: &str) -> String {
-    let decoded = percent_decode_host(raw);
-    let decoded = decoded.as_ref();
-    decoded.strip_suffix('.').unwrap_or(decoded).to_string()
 }
 
 /// Extract the normalized host from an HTTP or HTTPS URL.
@@ -547,7 +534,7 @@ pub struct UrlParts {
     /// The authority carried a userinfo (`…@`). The userinfo itself is never kept: a caller that
     /// must refuse one refuses on this, and nothing here can repeat a password.
     pub userinfo: bool,
-    /// The host, unbracketed, through [`normalize_host`]. An ASCII host keeps its case as written. A
+    /// The host, unbracketed, percent-decoded, one trailing root dot removed. An ASCII host keeps its case as written. A
     /// non-ASCII one is read as `url` 2.5.8 read it: under a special scheme ([`is_special_scheme`])
     /// its UTS #46 punycode name ([`url_host_to_ascii`]), under any other its opaque spelling,
     /// percent-encoded. The host is always ASCII.
@@ -1052,18 +1039,6 @@ impl IpNet {
     #[must_use]
     pub fn addr(&self) -> IpAddr {
         self.addr
-    }
-
-    /// The prefix length.
-    #[must_use]
-    pub fn prefix_len(&self) -> u8 {
-        self.len
-    }
-
-    /// Whether this network names one address (a bare IP, a /32 or a /128).
-    #[must_use]
-    pub fn is_host(&self) -> bool {
-        self.len == Self::full(self.addr)
     }
 
     /// Whether `addr` is inside this network. An IPv4 network also covers an IPv6 address that

@@ -113,16 +113,6 @@ pub type Later = Box<dyn FnOnce(Stored) + Send>;
 /// Completion of one invocation-bound durable observation exchange.
 pub type ObservationDone = Box<dyn FnOnce(Result<Vec<u8>, &'static str>) + Send>;
 
-/// One trust key a plane names (`trust.decide`): a counterparty of the calling instance, and
-/// optionally one item there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TrustKeyRef<'a> {
-    /// The counterparty.
-    pub counterparty: &'a str,
-    /// The item there; `None` = the counterparty as a whole.
-    pub item: Option<&'a str>,
-}
-
 /// A `unit.nest` request, as the host copied it out of the caller's `in`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NestAsk {
@@ -180,9 +170,6 @@ impl DiskRotate {
 
 /// The rotation a destination gets when its manifest declares no `keep` for it: 1.5.5's
 pub const DISK_ROTATE_UNDECLARED: DiskRotate = DiskRotate::Truncate;
-
-/// How many archives the host keeps for a destination it rotates by rename without a declared
-pub const DISK_KEEP: u32 = 9;
 
 /// What one `disk.append` did, as the disk lane reports it and the mechanism stores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

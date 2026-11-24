@@ -393,45 +393,6 @@ fn an_error_member_is_read_with_its_code_and_message() {
     );
 }
 
-/// A KERNEL REFUSAL WITH NO UNIT, IN THE JSON-RPC WIRE: the bytes v1.5.5 answered when a request was
-#[test]
-fn a_unitless_kernel_refusal_renders_the_v1_5_5_bytes() {
-    use crate::plane::codes::RefusalCode;
-    assert_eq!(
-        unitless_kernel_body(RefusalCode::Unauthenticated.code()),
-        Some(&br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"authentication failed"}}"#[..])
-    );
-    assert_eq!(
-        unitless_kernel_body(RefusalCode::BodyTooLarge.code()),
-        Some(
-            &br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"request body exceeds the maximum allowed size"}}"#[..]
-        )
-    );
-    for code in RefusalCode::ALL {
-        if !matches!(
-            code,
-            RefusalCode::Unauthenticated | RefusalCode::BodyTooLarge
-        ) {
-            assert_eq!(unitless_kernel_body(code.code()), None, "{code:?}");
-        }
-    }
-
-    for (code, message) in [
-        (RefusalCode::Unauthenticated, "authentication failed"),
-        (
-            RefusalCode::BodyTooLarge,
-            "request body exceeds the maximum allowed size",
-        ),
-    ] {
-        let body = unitless_kernel_body(code.code()).expect("a body");
-        let parsed: json::Value = json::parse_value(body).expect("JSON");
-        assert_eq!(
-            parsed,
-            error_body(json::Value::new(), INVALID_REQUEST, message, None)
-        );
-    }
-}
-
 use crate::json::json;
 
 fn bytes(v: &json::Value) -> Vec<u8> {
@@ -532,7 +493,10 @@ fn an_error_is_the_bytes_the_json_sites_write() {
     }
 
     let written = error_bytes(b"null", INVALID_REQUEST, "authentication failed", None);
-    let pinned: json::Value = json::parse_value(UNITLESS_UNAUTHENTICATED).expect("JSON");
+    let pinned: json::Value = json::parse_value(
+        br#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"authentication failed"}}"#,
+    )
+    .expect("JSON");
     assert_eq!(json::parse_value(&written).expect("JSON"), pinned);
 }
 
@@ -576,41 +540,6 @@ fn a_request_is_the_bytes_the_json_sites_write() {
     assert_eq!(
         request_bytes(b"2", "things/list", None),
         br#"{"id":2,"jsonrpc":"2.0","method":"things/list"}"#.to_vec()
-    );
-}
-
-#[test]
-fn a_notification_is_the_bytes_the_json_sites_write() {
-    for (method, params) in [
-        (
-            "notifications/item/updated",
-            Some(json!({ "uri": "file:///readme" })),
-        ),
-        (
-            "notifications/log",
-            Some(json!({
-                "level": "info",
-                "logger": "busbar.dispatch",
-                "data": { "message": "method completed", "httpStatus": 200, "method": "things/call" },
-            })),
-        ),
-        ("notifications/ready", None),
-    ] {
-        let want = match &params {
-            Some(p) => bytes(&json!({ "jsonrpc": "2.0", "method": method, "params": p })),
-            None => bytes(&json!({ "jsonrpc": "2.0", "method": method })),
-        };
-        let params = params.as_ref().map(bytes);
-        assert_eq!(
-            notification_bytes(method, params.as_deref()),
-            want,
-            "{}",
-            String::from_utf8_lossy(&want)
-        );
-    }
-    assert_eq!(
-        notification_bytes("notifications/ready", None),
-        br#"{"jsonrpc":"2.0","method":"notifications/ready"}"#.to_vec()
     );
 }
 

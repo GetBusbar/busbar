@@ -135,7 +135,5 @@ pub enum Outcome {
     Refused = 4,
 }
 
-/// A payload format: opaque octets.
-pub const BLOB_OCTETS: u32 = 3;
 /// A payload format: one JSON document.
 pub use busbar_artifact_metadata::BLOB_JSON;

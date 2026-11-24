@@ -128,10 +128,6 @@ pub enum Delivered {
 /// recorder requirements obtained from the validated probe instance, if advertised.
 pub type Probed = (Option<Vec<u8>>, Vec<String>, Option<RecorderRequirements>);
 
-/// Opt-in Statement extension. Its JSON value must be version `1`; advertised exporters
-/// must answer `CHECK_PHASE_RECORDER` after validated OPEN, including during config probes.
-pub const EXT_RECORDER_REQUIREMENTS: &str = "recorder.requirements";
-
 /// The settings-schema keyword by which an export image marks one direct root-level, public
 /// (`x-busbar-public`) setting of its own as stating one field of its D_RECORDER declaration for
 /// the instance; the keyword's value names the field, `"retention_seconds"` or
@@ -280,23 +276,6 @@ fn lexeme_numbers(value: &mut crate::json::Value) -> Result<(), String> {
             .try_for_each(|(_, member)| lexeme_numbers(member))?;
     }
     Ok(())
-}
-
-/// Validate the admitted declaration protocol version. Absence opts out.
-pub fn recorder_protocol(extensions: &[u8]) -> Result<bool, String> {
-    use crate::kinds::codes::extensions;
-    let mut declarations = extensions::entries(extensions)
-        .filter(|(key, _)| *key == EXT_RECORDER_REQUIREMENTS.as_bytes());
-    let Some((_, value)) = declarations.next() else {
-        return Ok(false);
-    };
-    if declarations.next().is_some() {
-        return Err("repeated recorder.requirements declaration".into());
-    }
-    if value != b"1" {
-        return Err("unsupported recorder.requirements declaration version".into());
-    }
-    Ok(true)
 }
 
 /// THE EXPORT AXIS, as the kernel asks it: every `kind: export` row the composition root admitted
