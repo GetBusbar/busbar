@@ -254,6 +254,20 @@ pub fn encode_judged(w: &mut impl Writer, answers: &[(u32, u32)]) -> Result<(), 
     Ok(())
 }
 
+/// DATA-PUSH-HELD-TARGET, P_PUSH: one answer per PUSH_TARGET and held PUSH, in intent order: `(tag, check,
+/// status, reference)`, `tag` the intent's own (PUSH_TARGET or PUSH). `status` 0 = done, and a SET's tail is the
+/// target's reference; any other status (a generic REFUSED code) carries no tail.
+pub fn encode_push_answers(
+    w: &mut impl Writer,
+    answers: &[(u16, u32, u32, &str)],
+) -> Result<(), Full> {
+    for &(rec, check, status, reference) in answers {
+        let tail = if status == 0 { reference } else { "" };
+        w.put_pod_tail(rec, &plane::PushAns { check, status }, tail.as_bytes())?;
+    }
+    Ok(())
+}
+
 /// One I_ISSUED per I_ISSUE_FOR_RESOURCE, in intent order: `status` 0 = issued (`credential` = the client-facing
 /// text, opaque to the plane), else a generic REFUSED code (`credential` is ignored and `expires_at_s` is 0).
 pub fn encode_issued(w: &mut impl Writer, answers: &[(u32, u32, u64, &str)]) -> Result<(), Full> {
