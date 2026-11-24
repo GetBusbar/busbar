@@ -1029,3 +1029,45 @@ pub(super) fn storage() -> busbar_contract::storage::StorageSource {
     use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
     ProcessAdmission::new(0).connection_storage(AdmissionClass::Data)
 }
+
+/// SECRETS-AUDIT SA-4: a listener key and a client identity's key leave no copy once dropped. The
+/// client identity's DER is the one parse, moved into the identity's wiping holder (no second
+/// `to_vec` copy, no unwiped `PrivateKeyDer`); a listener key read before the binding is refused
+/// (an unreadable `client_ca`) is wiped on that exit. Linux only (A23).
+#[test]
+fn a_listener_or_client_identity_key_leaves_no_copy_once_dropped() {
+    use base64::Engine as _;
+    use busbar_contract::canary_scan::WipeProof;
+
+    /// A PEM private-key section whose DER is the proof's payload (PEM decoding does not judge the
+    /// DER), so the decoded key carries the canary and the PEM text does not.
+    fn key_pem(proof: &WipeProof) -> String {
+        let payload = proof.payload();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(payload.as_slice());
+        format!("-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n")
+    }
+    let (cert, _) = gen_self_signed();
+
+    let proof = WipeProof::new();
+    {
+        let tls = tls_cfg_from(&cert, &key_pem(&proof), None);
+        let resolver = fixture_resolver(&tls);
+        let identity =
+            client_identity(&resolver, &tls.cert, &tls.key).expect("the identity is read");
+        assert!(!identity
+            .private_key
+            .expose(&busbar_kernel::seal::lend())
+            .is_empty());
+        drop(identity);
+    }
+    proof.assert_absent("a client identity's key and every parse of it");
+
+    let proof = WipeProof::new();
+    {
+        let tls = tls_cfg_from(&cert, &key_pem(&proof), Some("not a CA bundle"));
+        let resolver = fixture_resolver(&tls);
+        let err = build_server_config(&tls, &resolver).expect_err("the client_ca is refused");
+        assert!(err.contains("client_ca"), "{err}");
+    }
+    proof.assert_absent("a listener key read before the binding is refused");
+}
