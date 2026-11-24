@@ -3,4 +3,3 @@ tools:
   canonical_uri: "{canonical}"
   resource:
     authorization_servers: ["https://login.example.com"]
-  servers:
