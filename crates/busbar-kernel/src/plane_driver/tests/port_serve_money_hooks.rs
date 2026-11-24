@@ -67,10 +67,12 @@ fn request_refused(order: &Order, refusal: fn() -> ClientRefusal) -> Request {
 
 /// [`request_refused`], served by the plane instance `instance`.
 fn request_on(order: &Order, refusal: fn() -> ClientRefusal, instance: &str) -> Request {
-    let core = Arc::new(KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(
-        tokio::runtime::Handle::current(),
-        16,
-    ))));
+    let core = Arc::new(
+        KernelServices::new().with_pool(Arc::new(OffloadWorkers::new(
+            tokio::runtime::Handle::current(),
+            16,
+        ))),
+    );
     let caller = busbar_contract::services::Caller::for_test(
         Arc::from("seat"),
         busbar_contract::kinds::codes::KindCode::Plane,
