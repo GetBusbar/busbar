@@ -17,8 +17,11 @@
 //! never writes, never a usage row), all read as ONE observation by
 //! `correction_rows::read_ledger_cell`, the one reader. Node rows are SIGNED (a refund, a held
 //! session's signed remainder, or a correction may take one below zero): nodes are summed first, the sum
-//! is added to the base, and only the result is read through `node_cells::checked_total`: past
-//! the count range is an error; below zero reads as 0 with its deficit returned ([`Deficits`],
+//! is added to the base PER SEGMENT of the cell (requests; the fee base per era; a unit on a lane
+//! per era), and each segment's result is read ONCE through `node_cells::checked_total` in THE ONE
+//! CLAMP ([`segment_totals`], join3 designer 1A RULING): every reader (this facade, the cold read,
+//! the repair) reads through it, and a whole counter is the sum of its clamped segments, never
+//! clamped again. Past the count range is an error; a segment below zero reads as 0 with its deficit returned ([`Deficits`],
 //! ruling M10-REFUND-AFTER-CORRECTION), never refused, so boot opens and the cold tick can repair
 //! it with a signed row. Eras are kept: a node row's era is its cohort tag, it adds to the plain row's lane (the
 //! aggregate of every era) and, when dated, to the dated row's `cohort_lane` (units) or
@@ -26,7 +29,8 @@
 //! flush writes. The dormant observation store shares the usage namespace and every reader today
 //! adds its total; the facade returns it beside the cell, read as today, so that sum is unchanged
 //! (it is zero in production; the deletion step removes it with the store). Metering the same:
-//! today's shared rows plus every node's rows per identity.
+//! today's shared rows plus every node's rows per identity, read at one generation of both
+//! partitions ([`metering_totals_and_deficits`]).
 //!
 //! BOOT ORDER (the SW wires it; `crates/busbar/src/root/boot.rs` `BookPreparation::run`):
 //! 1. owner claim: `take_node` (AllocateNode) registers this process as a FRESH journal node and
@@ -87,10 +91,12 @@ use crate::governance::{
     ERA_FEE_UNIT, ERA_LANE_SEP,
 };
 use crate::off_path::governance::correction_rows::{
-    read_ledger_cell, repair_below_zero, LedgerCell,
+    changing, failure, generation, predicates, read_ledger_cell, repair_below_zero, time_partition,
+    LedgerCell,
 };
+use crate::off_path::governance::persistence::ledger as shared;
 use crate::off_path::governance::persistence::node_cells::{
-    self, checked_total, Counter, MeterCell, Total, UsageCell,
+    self, checked_total, Counter, MeterCell, Total, UsageCell, NODE_METERING,
 };
 use crate::persistence::facade::CoreStore;
 use crate::persistence::observations::{BudgetTotal, ObservationStore};
@@ -125,8 +131,12 @@ pub struct BucketTotals {
 /// Where a total read below zero (ruling M10-REFUND-AFTER-CORRECTION: read as 0, never refused).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DeficitAt {
-    /// A counter of the bucket-window's aggregate row (`dated: false`) or of its dated row
-    /// (`dated: true`, `lane` being its stored dated lane name). Whole counters have no lane.
+    /// ONE SEGMENT of the bucket-window's cell (join3 designer 1A RULING: the clamp is per
+    /// segment), named as the reader rows shape it ([`segment_at`]): `dated: false` is an undated
+    /// segment (`lane` empty for the whole counters `Requests` / `BillableRequests`, else the
+    /// unit's lane); `dated: true` is a dated era's segment under its stored dated lane name (the
+    /// era's fee base as `ERA_FEE_UNIT`, its deficit in micro-units as that lane stores it, or a
+    /// unit as `cohort_lane`). Whole counters are never keyed: they are sums of these.
     Usage {
         dated: bool,
         lane: String,
@@ -134,14 +144,88 @@ pub enum DeficitAt {
     },
     /// A counter of one metering identity, as its per-node row's cell (the UTC day included).
     Meter(MeterCell),
-    /// A segment of the bucket-window's cell as the cold read merges it (one per node-row cell:
-    /// requests, a fee era, a unit on a lane in an era), clamped once there ([`others_of`]).
-    Segment(Segment),
 }
 
 /// Each total that read below zero, with its deficit (> 0): what a signed repair row must add and
-/// what the BUSBAR-8033 report names (`node_cells::negative_total_report`). Empty when none did.
+/// what the BUSBAR-8037 report names (`node_cells::negative_total_report`). Empty when none did.
 pub type Deficits = BTreeMap<DeficitAt, i128>;
+
+/// A whole request in micro-units (a dated era's fee lane stores its fee base this way).
+const MICROS: i128 = 1_000_000;
+
+/// The key a segment's deficit is noted under, and the factor its deficit is noted at (a dated
+/// fee era's in micro-units, as its dated lane stores it; every other in the segment's own unit).
+fn segment_at(segment: &Segment) -> (DeficitAt, i128) {
+    let at = |dated: bool, lane: String, counter: Counter| DeficitAt::Usage {
+        dated,
+        lane,
+        counter,
+    };
+    match segment {
+        Segment::Requests => (at(false, String::new(), Counter::Requests), 1),
+        Segment::Fee { era: None } => (at(false, String::new(), Counter::BillableRequests), 1),
+        Segment::Fee { era: Some(tag) } => (
+            at(true, tag.clone(), Counter::Unit(ERA_FEE_UNIT.to_owned())),
+            MICROS,
+        ),
+        Segment::Unit {
+            lane,
+            unit,
+            era: None,
+        } => (at(false, lane.clone(), Counter::Unit(unit.clone())), 1),
+        Segment::Unit {
+            lane,
+            unit,
+            era: Some(tag),
+        } => (
+            at(
+                true,
+                format!("{tag}{ERA_LANE_SEP}{lane}"),
+                Counter::Unit(unit.clone()),
+            ),
+            1,
+        ),
+    }
+}
+
+/// THE ONE CLAMP (join3 designer 1A BLOCKER 1, RULING: per segment, in ONE function every reader
+/// calls). A bucket-window's total per SEGMENT of its cell (requests; the fee base per era; a
+/// unit on a lane per era): the frozen base's segment (`durable_cell`, as hydrate reads it) plus
+/// every node's signed rows of that segment (usage and correction rows, already summed across
+/// the nodes in `sums`), read ONCE by [`checked_total`]: below zero reads 0, its deficit noted
+/// under [`segment_at`]. Every segment either source names is returned, a clamped one at 0. The
+/// facade ([`with_node_sums`]) shapes its rows from these totals, a whole counter being the sum
+/// of its clamped segments, never clamped again; the cold read ([`others_of`]) merges them; the
+/// repair (`correction_rows::repair_below_zero`) credits exactly the deficits noted here. So two
+/// readers of one fact cannot disagree.
+pub(crate) fn segment_totals(
+    bucket: &str,
+    window: u64,
+    plain: &UsageLedger,
+    dated: &UsageLedger,
+    sums: &BTreeMap<UsageCell, i128>,
+    deficits: &mut Deficits,
+) -> RecordStoreResult<BTreeMap<Segment, i128>> {
+    let mut raw = segments(
+        &durable_cell(bucket, plain.clone(), dated.clone(), window)?,
+        false,
+    )?;
+    for (cell, count) in sums {
+        let slot = raw.entry(segment_of(cell)?).or_default();
+        *slot = slot.checked_add(*count).ok_or_else(overflow)?;
+    }
+    let mut totals = BTreeMap::new();
+    for (segment, sum) in raw {
+        let total = checked_total(&[sum])?;
+        if total.deficit != 0 {
+            let (at, factor) = segment_at(&segment);
+            let deficit = total.deficit.checked_mul(factor).ok_or_else(overflow)?;
+            note(deficits, at, Total { value: 0, deficit })?;
+        }
+        totals.insert(segment, total.value);
+    }
+    Ok(totals)
+}
 
 /// A total's value, its deficit (if any) recorded under `at`.
 fn note(deficits: &mut Deficits, at: DeficitAt, total: Total) -> RecordStoreResult<i128> {
@@ -190,27 +274,72 @@ pub async fn bucket_totals(
 /// node's rows, summed per identity, in `list_metering`'s order. On a store holding only shared
 /// rows it returns exactly what `list_metering` returns. A node row has no
 /// accounting role (selected-session money is deleted, rule a): it adds to the unselected row.
-/// A total below zero reads as 0; its deficit is in [`metering_totals_and_deficits`].
+/// A total below zero reads as 0, and is counted and reported (see
+/// [`metering_totals_and_deficits`]); its deficit is returned there.
 pub async fn metering_totals(store: &CoreStore, day: u64) -> RecordStoreResult<Vec<MeteringRow>> {
     Ok(metering_totals_and_deficits(store, day).await?.0)
 }
 
-/// Metering totals read below zero since the process started (RED stub: not counted yet).
+/// Every metering total the reader read below zero since the process started (one per counter
+/// and read): each was also reported as BUSBAR-8037.
+static METERING_BELOW_ZERO_READS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Metering totals read below zero since the process started ([`metering_totals_and_deficits`]).
 pub fn metering_below_zero_reads() -> u64 {
-    0
+    METERING_BELOW_ZERO_READS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// [`metering_totals`] and every metering total of the day that read below zero, with its
 /// deficit (ruling M10-REFUND-AFTER-CORRECTION).
+///
+/// PINNED (join3 designer 1A BLOCKER 3): the shared rows and the node rows are two reads, so the
+/// reader takes the generation of BOTH partitions of the day first, reads, and proves both
+/// unchanged after (`guards_hold`); a commit in between (a mover writing the shared row and the
+/// node rows in one candidate) makes it read again, at most `conflict_retries + 1` times, then
+/// fail closed. It never sums two generations into one invoice row.
+///
+/// NEVER SILENT (designer 1A ANSWER, metering deficits): there is no metering correction family.
+/// A signed remainder is written under the day of the tails it corrects, so a deficit cannot be
+/// made by a day boundary; a metering total that still reads below zero is read as 0 for that
+/// counter, COUNTED ([`metering_below_zero_reads`]) and REPORTED (BUSBAR-8037) by this reader,
+/// the production reader every metering view calls, on every read that sees it.
 pub async fn metering_totals_and_deficits(
     store: &CoreStore,
     day: u64,
 ) -> RecordStoreResult<(Vec<MeteringRow>, Deficits)> {
-    let shared = store.ledger().list_metering(day).await?;
-    let nodes = node_cells::read_metering(store, day).await?.node_sums()?;
-    let mut deficits = Deficits::new();
-    let rows = with_meters(shared, &nodes, day, &mut deficits)?;
+    let (rows, deficits) = metering_read(store, day).await?;
+    for (at, deficit) in &deficits {
+        METERING_BELOW_ZERO_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tracing::warn!(day, ?at, "{}", node_cells::negative_total_report(*deficit));
+    }
     Ok((rows, deficits))
+}
+
+/// One pinned read of a day's metering (see [`metering_totals_and_deficits`]).
+async fn metering_read(
+    store: &CoreStore,
+    day: u64,
+) -> RecordStoreResult<(Vec<MeteringRow>, Deficits)> {
+    for _ in 0..=store.limits().conflict_retries {
+        let seen = [
+            generation(store, shared::metering_partition(day)).await?,
+            generation(store, time_partition(NODE_METERING, day)).await?,
+        ];
+        let rows = store.ledger().list_metering(day).await?;
+        let nodes = node_cells::read_metering(store, day).await?.node_sums()?;
+        if !store
+            .guards_hold(&predicates(&seen))
+            .await
+            .map_err(failure)?
+        {
+            continue;
+        }
+        let mut deficits = Deficits::new();
+        let rows = with_meters(rows, &nodes, day, &mut deficits)?;
+        return Ok((rows, deficits));
+    }
+    Err(changing())
 }
 
 /// The observation store when it keeps accounting (as today's readers decide), else `None`.
@@ -278,72 +407,63 @@ fn node_era(tag: &str) -> RecordStoreResult<Option<&str>> {
     }
 }
 
-/// Micro-unit counts per lane, in the order the lanes were first seen (the base's order, then new
-/// lanes as node rows name them). Each count is kept as its ADDENDS (the frozen base's count, then
-/// every node sum added to it) and totalled once, by [`checked_total`], in [`Lanes::checked`].
-struct Lanes(Vec<(LaneTokens, BTreeMap<String, Vec<i128>>)>);
+/// A reader row's lanes in today's order: the base's lanes (each at scale 6), then each lane and
+/// unit a non-zero node row names, in the order the rows name them (as today's flush adds them);
+/// counts are filled from the segment totals ([`Shape::filled`]).
+struct Shape(Vec<LaneTokens>);
 
-impl Lanes {
-    fn of(base: &[LaneTokens]) -> Self {
-        Self(
-            base.iter()
-                .map(|row| (row.clone(), BTreeMap::new()))
-                .collect(),
-        )
+impl Shape {
+    fn of(base: &[LaneTokens]) -> RecordStoreResult<Self> {
+        let mut lanes = base.to_vec();
+        for row in &mut lanes {
+            if row.scale != COUNT_SCALE {
+                row.normalize_scale6()
+                    .map_err(|error| RecordStoreError::from(format!("usage row scale: {error}")))?;
+            }
+        }
+        Ok(Self(lanes))
     }
 
-    fn add(&mut self, lane: &str, unit: &str, count: i128) -> RecordStoreResult<()> {
-        if count == 0 {
-            return Ok(());
-        }
-        let at = match self.0.iter().position(|(row, _)| row.lane == lane) {
+    /// Name `unit` on `lane` (added at 0 when new).
+    fn name(&mut self, lane: &str, unit: &str) {
+        let at = match self.0.iter().position(|row| row.lane == lane) {
             Some(at) => at,
             None => {
-                self.0.push((
-                    LaneTokens {
-                        scale: COUNT_SCALE,
-                        lane: lane.to_owned(),
-                        usage_units: BTreeMap::new(),
-                    },
-                    BTreeMap::new(),
-                ));
+                self.0.push(LaneTokens {
+                    scale: COUNT_SCALE,
+                    lane: lane.to_owned(),
+                    usage_units: BTreeMap::new(),
+                });
                 self.0.len() - 1
             }
         };
-        let (row, added) = &mut self.0[at];
-        if row.scale != COUNT_SCALE {
-            row.normalize_scale6()
-                .map_err(|error| RecordStoreError::from(format!("usage row scale: {error}")))?;
-        }
-        added.entry(unit.to_owned()).or_default().push(count);
-        Ok(())
+        self.0[at].usage_units.entry(unit.to_owned()).or_insert(0);
     }
 
-    /// Every count's total (base first, then its added node sums), each read once by
-    /// [`checked_total`]; a total below zero reads as 0 and its deficit goes to `deficits` under
-    /// this row's lane (`dated`: the dated row).
-    fn checked(self, dated: bool, deficits: &mut Deficits) -> RecordStoreResult<Vec<LaneTokens>> {
-        let mut lanes = Vec::with_capacity(self.0.len());
-        for (mut row, mut added) in self.0 {
-            let lane = row.lane.clone();
-            let at = |unit: &str| DeficitAt::Usage {
-                dated,
-                lane: lane.clone(),
-                counter: Counter::Unit(unit.to_owned()),
-            };
-            for (unit, count) in &mut row.usage_units {
-                let mut addends = vec![*count];
-                addends.extend(added.remove(unit).unwrap_or_default());
-                *count = note(deficits, at(unit), checked_total(&addends)?)?;
+    /// Every named count set to its summed segment total (`totals`, by lane and unit); a count no
+    /// segment maps to keeps its base value (a dated entry hydrate does not read as a segment).
+    fn filled(mut self, totals: &BTreeMap<(String, String), i128>) -> Vec<LaneTokens> {
+        for ((lane, unit), total) in totals {
+            if *total != 0 {
+                self.name(lane, unit);
             }
-            for (unit, addends) in added {
-                let total = note(deficits, at(&unit), checked_total(&addends)?)?;
-                row.usage_units.insert(unit, total);
-            }
-            lanes.push(row);
         }
-        Ok(lanes)
+        for row in &mut self.0 {
+            let lane = row.lane.clone();
+            for (unit, count) in &mut row.usage_units {
+                if let Some(total) = totals.get(&(lane.clone(), unit.clone())) {
+                    *count = *total;
+                }
+            }
+        }
+        self.0
     }
+}
+
+fn add_to<K: Ord>(map: &mut BTreeMap<K, i128>, key: K, by: i128) -> RecordStoreResult<()> {
+    let slot = map.entry(key).or_default();
+    *slot = slot.checked_add(by).ok_or_else(overflow)?;
+    Ok(())
 }
 
 /// A whole counter's reader total: the frozen base and its node addends, summed and read once
@@ -360,15 +480,6 @@ fn whole_total(
     u64::try_from(note(deficits, at, checked_total(&all)?)?).map_err(|_| overflow())
 }
 
-/// Where a whole counter of the aggregate row is noted.
-fn whole_at(counter: Counter) -> DeficitAt {
-    DeficitAt::Usage {
-        dated: false,
-        lane: String::new(),
-        counter,
-    }
-}
-
 fn whole(base: u64, add: i128) -> RecordStoreResult<u64> {
     let total = i128::from(base).checked_add(add).ok_or_else(overflow)?;
     if total < 0 {
@@ -377,63 +488,89 @@ fn whole(base: u64, add: i128) -> RecordStoreResult<u64> {
     u64::try_from(total).map_err(|_| overflow())
 }
 
-/// The shared rows' shapes with summed node rows added: the plain row gains every era, the dated
-/// row gains the dated ones under their stored lane names. Nothing is added when no node row
-/// exists, so a shared-only store reads back byte for byte. Only the result is checked.
+/// The shared rows' shapes with summed node rows added, read through THE ONE CLAMP
+/// ([`segment_totals`]): every reader cell is the SUM OF ITS CLAMPED SEGMENTS, never clamped
+/// again (join3 designer 1A BLOCKER 1). The plain row's whole counters and lanes sum every era;
+/// the dated row carries each dated era under its stored lane name (the fee base as
+/// `ERA_FEE_UNIT` micro-units, units under `cohort_lane`); the dated row's own whole counters are
+/// kept as stored. Nothing is added when no node row exists, so a shared-only store reads back
+/// byte for byte. Read back as a cell (`durable_cell`), the rows are exactly the segment totals:
+/// the cold read ([`others_of`]) and this facade read one total.
 pub(crate) fn with_node_sums(
     plain: &UsageLedger,
     dated: &UsageLedger,
     sums: &BTreeMap<UsageCell, i128>,
     deficits: &mut Deficits,
 ) -> RecordStoreResult<(UsageLedger, UsageLedger)> {
-    if sums.is_empty() {
+    let Some(scope) = sums.keys().next() else {
         return Ok((plain.clone(), dated.clone()));
-    }
-    let (mut requests, mut billable) = (Vec::new(), Vec::new());
-    let mut lanes = Lanes::of(&plain.lanes);
-    let mut eras = Lanes::of(&dated.lanes);
-    for (cell, total) in sums {
-        let total = *total;
+    };
+    let totals = segment_totals(&scope.bucket, scope.window, plain, dated, sums, deficits)?;
+    // The lanes and units today's shape names, in today's order.
+    let mut lanes = Shape::of(&plain.lanes)?;
+    let mut eras = Shape::of(&dated.lanes)?;
+    for (cell, count) in sums {
+        if *count == 0 {
+            continue;
+        }
         let era = node_era(&cell.era)?;
         match &cell.counter {
-            Counter::Requests => requests.push(total),
+            Counter::Requests => {}
             Counter::BillableRequests => {
-                billable.push(total);
                 if let Some(tag) = era {
-                    let micros = total
-                        .checked_mul(Count::ONE.micros())
-                        .ok_or_else(overflow)?;
-                    eras.add(tag, ERA_FEE_UNIT, micros)?;
+                    eras.name(tag, ERA_FEE_UNIT);
                 }
             }
             Counter::Unit(unit) => {
-                lanes.add(&cell.lane, unit, total)?;
+                lanes.name(&cell.lane, unit);
                 if let Some(tag) = era {
-                    let name = format!("{tag}{ERA_LANE_SEP}{}", cell.lane);
-                    eras.add(&name, unit, total)?;
+                    eras.name(&format!("{tag}{ERA_LANE_SEP}{}", cell.lane), unit);
+                }
+            }
+        }
+    }
+    // Every reader cell: the sum of its clamped segments.
+    let (mut requests, mut billable) = (0i128, 0i128);
+    let mut plain_units: BTreeMap<(String, String), i128> = BTreeMap::new();
+    let mut dated_units: BTreeMap<(String, String), i128> = BTreeMap::new();
+    for (segment, total) in &totals {
+        let total = *total;
+        match segment {
+            Segment::Requests => {
+                requests = requests.checked_add(total).ok_or_else(overflow)?;
+            }
+            Segment::Fee { era } => {
+                billable = billable.checked_add(total).ok_or_else(overflow)?;
+                if let Some(tag) = era {
+                    let micros = total.checked_mul(MICROS).ok_or_else(overflow)?;
+                    add_to(
+                        &mut dated_units,
+                        (tag.clone(), ERA_FEE_UNIT.to_owned()),
+                        micros,
+                    )?;
+                }
+            }
+            Segment::Unit { lane, unit, era } => {
+                add_to(&mut plain_units, (lane.clone(), unit.clone()), total)?;
+                if let Some(tag) = era {
+                    add_to(
+                        &mut dated_units,
+                        (format!("{tag}{ERA_LANE_SEP}{lane}"), unit.clone()),
+                        total,
+                    )?;
                 }
             }
         }
     }
     let plain = UsageLedger {
-        requests: whole_total(
-            plain.requests,
-            &requests,
-            whole_at(Counter::Requests),
-            deficits,
-        )?,
-        billable_requests: whole_total(
-            plain.billable_requests,
-            &billable,
-            whole_at(Counter::BillableRequests),
-            deficits,
-        )?,
-        lanes: lanes.checked(false, deficits)?,
+        requests: u64::try_from(requests).map_err(|_| overflow())?,
+        billable_requests: u64::try_from(billable).map_err(|_| overflow())?,
+        lanes: lanes.filled(&plain_units),
     };
     let dated = UsageLedger {
         requests: dated.requests,
         billable_requests: dated.billable_requests,
-        lanes: eras.checked(true, deficits)?,
+        lanes: eras.filled(&dated_units),
     };
     Ok((plain, dated))
 }
@@ -641,7 +778,7 @@ pub struct ColdTick {
     /// Bucket-windows read this tick with a total below zero (read as 0): for the repair row.
     pub deficits: Vec<BucketDeficits>,
     /// The deficits THIS tick repaired (one signed correction row each, reported once as
-    /// BUSBAR-8033). The switch's caller appends one admin audit line per entry when audit is on,
+    /// BUSBAR-8037). The switch's caller appends one admin audit line per entry when audit is on,
     /// through the path admin corrections use (ruling: no separate sink).
     pub repaired: Vec<BucketDeficits>,
 }
@@ -878,12 +1015,12 @@ fn segment_of(cell: &UsageCell) -> RecordStoreResult<Segment> {
     })
 }
 
-/// One cold read of a bucket-window, per SEGMENT of the cell (designer 1 CHANGE 3): the frozen
-/// base's segments plus every OTHER node's rows are the OTHERS (this node's own rows are
-/// subtracted first: they are never in that sum); the TOTAL is others plus this node's own rows,
-/// clamped ONCE, per segment, at zero (its deficit noted under [`DeficitAt::Segment`]); and the
-/// others the cell takes are that total less the own rows, so own + others is always the total
-/// and no merge ever shifts a segment below zero.
+/// One cold read of a bucket-window, per SEGMENT of the cell (designer 1 CHANGE 3), through THE
+/// ONE CLAMP ([`segment_totals`], the same function the facade reads through: join3 designer 1A
+/// BLOCKER 1): the TOTAL per segment is the frozen base plus every node's rows, clamped ONCE at
+/// zero (its deficit noted under [`segment_at`]); this node's own rows are never in the others:
+/// the others the cell takes are that total less the own rows, so own + others is always the
+/// total and no merge ever shifts a segment below zero.
 async fn others_of(
     store: &CoreStore,
     bucket: &str,
@@ -891,36 +1028,23 @@ async fn others_of(
     node: u64,
 ) -> RecordStoreResult<(BTreeMap<Segment, i128>, BTreeMap<Segment, i128>, Deficits)> {
     let read = BucketRead::of(store, bucket, window).await?;
-    let base = segments(
-        &durable_cell(
-            bucket,
-            read.cell.base_plain.clone(),
-            read.cell.base_dated.clone(),
-            window,
-        )?,
-        false,
-    )?;
     // This node's own rows (usage AND correction rows: its own committed counts) per segment.
     let mut own: BTreeMap<Segment, i128> = BTreeMap::new();
     for (cell, count) in read.cell.own(node)? {
-        let slot = own.entry(segment_of(&cell)?).or_default();
-        *slot = slot.checked_add(count).ok_or_else(overflow)?;
-    }
-    // Others = base + every node's rows - own; raw = others + own (summed unclamped).
-    let mut raw = base;
-    for (cell, count) in read.node_sums()? {
-        let slot = raw.entry(segment_of(&cell)?).or_default();
-        *slot = slot.checked_add(count).ok_or_else(overflow)?;
+        add_to(&mut own, segment_of(&cell)?, count)?;
     }
     let mut deficits = Deficits::new();
+    let totals = segment_totals(
+        bucket,
+        window,
+        &read.cell.base_plain,
+        &read.cell.base_dated,
+        &read.node_sums()?,
+        &mut deficits,
+    )?;
     let mut total = BTreeMap::new();
     let mut others = BTreeMap::new();
-    for (segment, sum) in raw {
-        let value = note(
-            &mut deficits,
-            DeficitAt::Segment(segment.clone()),
-            checked_total(&[sum])?,
-        )?;
+    for (segment, value) in totals {
         let mine = own.get(&segment).copied().unwrap_or(0);
         let theirs = value.checked_sub(mine).ok_or_else(overflow)?;
         if value != 0 {
@@ -1040,7 +1164,14 @@ impl GovState {
     /// the others' spend into the cell without touching this node's own counts. Then every bucket-window
     /// that read below zero (this tick, or at boot on the first tick) is repaired once
     /// (`correction_rows::repair_below_zero`, ruling M10-REFUND-AFTER-CORRECTION): the node whose
-    /// repair lands reports each deficit once (BUSBAR-8033) and lists it in [`ColdTick::repaired`].
+    /// repair lands reports each deficit once (BUSBAR-8037) and lists it in [`ColdTick::repaired`].
+    ///
+    /// BOUND (join3 designer 1A ALSO; the cap, if any, is the switch's): the buckets are read
+    /// SERIALLY, so one tick costs at most `tracked()` facade reads plus one repair per
+    /// bucket-window that read below zero, each read at most `conflict_retries + 1` attempts of
+    /// (one generation probe per partition, two point reads, two prefix scans, one guard check).
+    /// Nothing here is per request; a tick over many tracked buckets delays the next tick, never
+    /// an admission.
     pub async fn cold_read_tick(
         &self,
         reads: &mut ColdReads,

@@ -181,7 +181,7 @@ pub(crate) fn decode_usage_row(bytes: &Secret<Vec<u8>>) -> RecordStoreResult<Usa
     };
     read().map_err(Into::into)
 }
-/// The shared metering rows' partition of one UTC day.
+/// The shared metering rows' partition of one UTC day (the metering reader pins its generation).
 pub(crate) fn metering_partition(day: u64) -> NamespaceId {
     time_namespace(METERING, day)
 }
