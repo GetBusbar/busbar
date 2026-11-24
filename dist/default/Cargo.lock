@@ -604,6 +604,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-pki-types",
+ "sctp-proto",
  "serde",
  "serde_json",
  "socket2",
