@@ -133,6 +133,14 @@ impl OriginalPageTarget {
     pub(super) fn head(&self) -> Head {
         self.to
     }
+    /// The page's first chain seq.
+    pub(crate) fn from_seq(&self) -> u64 {
+        self.from
+    }
+    /// The page's last chain seq.
+    pub(crate) fn to_seq(&self) -> u64 {
+        self.to.seq
+    }
     pub(crate) fn covers(&self, staged: &NativeStagedAudit) -> bool {
         staged.original.as_ref().is_some_and(|original| {
             Arc::ptr_eq(&original.chain, &self.chain)

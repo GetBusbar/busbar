@@ -611,9 +611,16 @@ impl NativeIngress {
                 // A full gateway answers (refusal row 1): the head is taken under a lease that
                 // holds no place in the process count and room for one head only, the request is
                 // answered 503 on its own stream, and the connection and its other requests go on.
-                let (request, shed) = match self.budget.try_enter(self.class) {
+                // Held audit evidence past its byte bound is backpressure too (PERF-1-AUDIT C.2,
+                // I4): a new unit is refused before it acts, so no unit row is ever dropped.
+                let entered = if busbar_kernel::audit::auditlog::audit_backpressured() {
+                    Err(())
+                } else {
+                    self.budget.try_enter(self.class).map_err(|_| ())
+                };
+                let (request, shed) = match entered {
                     Ok(request) => (request, false),
-                    Err(_) => (
+                    Err(()) => (
                         self.budget
                             .shed_lease(self.class)
                             .map_err(|_| InputError::Capacity)?,

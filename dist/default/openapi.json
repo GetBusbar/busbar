@@ -11023,6 +11023,13 @@
         },
         "noun": "amend_rate_history"
       },
+      "audit.backpressure": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "audit"
+      },
       "auth.admin_chain_put": {
         "data_schema": {
           "additionalProperties": true,
