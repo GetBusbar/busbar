@@ -2064,6 +2064,9 @@ impl Steps<'_> {
                 .map(|route| route.route)
                 .collect(),
         )
+        // An offer is accepted, and a leg dialled, only on a route that declares D_ROUTE_MEDIA (the
+        // resolver's re-check).
+        .with_media_routes(driver.media_routes())
         .with_services(entitle::install(
             plane_services(
                 &self.shared.observations,
