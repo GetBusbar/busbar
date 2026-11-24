@@ -231,15 +231,15 @@ The persisted admin audit records were read at boot through the durable journal 
 **What to do:** Treat the durable governance store as compromised until explained: capture it for forensic review before it is overwritten, then restore from a trusted backup once the cause is understood.
 
 <a id="plane-auditlog-write-failed"></a>
-### BUSBAR-2044 — Admin audit record could not be written through the durable journal seam (evidence lost)
+### BUSBAR-2044 — Admin audit record could not be written through the durable journal seam (evidence lost) — RETIRED *(retired)*
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `plane-auditlog-write-failed`
 
-The admin audit record could NOT be written through the durable journal seam, so this mutation is being served but its evidence is being lost on that path. The chain position is unchanged, so the chain stays contiguous — what is missing is this one record, not the ones after it. This can recur per mutation during a store outage, so it warns on the transition into the failing state and holds subsequent occurrences at debug.
+RETIRED. Nothing emits this code: the admin audit queue has no dropping path. A row its bound refuses is held by its owner, in order, or the operator mutation is refused 503 audit_unavailable before it acts; each refusal counts in busbar_audit_queue_refusals_total and raises the coalesced audit.backpressure event.
 
-**What to do:** Restore the durable governance store's write path. Once writes succeed again the latch resets and a future outage re-warns.
+**What to do:** Nothing emits this code. Watch busbar_audit_queue_refusals_total and the audit.backpressure event; a sustained rate means the store is not keeping up with audit appends.
 
 <a id="plane-calllog-row-unreadable"></a>
 ### BUSBAR-2045 — Persisted plane per-call record could not be decoded on restore (skipped, not dropped) — RETIRED *(retired)*

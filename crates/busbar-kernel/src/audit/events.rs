@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use super::auditlog::{emit_row_now, AuditRowInput};
+use super::auditlog::{try_emit_engine_row, AuditRowInput};
 use crate::audit_ring::AuditData;
 use busbar_contract::vocab::OUTCOME_APPLIED;
 
@@ -82,13 +82,22 @@ pub fn event_row(event: &EngineEvent, node_id: Option<&str>, folded: u64) -> Aud
 #[derive(Debug, Default)]
 pub struct Coalescer {
     seen: HashMap<(&'static str, String), (u64, u64)>,
+    /// Rows the admin audit queue refused (PERF-1-AUDIT C.2): each stays due here, with every
+    /// later event of its key folded into its `data.coalesced`, until the queue takes it. At most
+    /// one per key, so this is bounded by the key set.
+    held: HashMap<(&'static str, String), (EngineEvent, u64)>,
 }
 
 impl Coalescer {
     /// `Some(folded)` when a row is due at second `now` (`folded` events were absorbed since the last
-    /// row); `None` when this event folds into the row already written this second.
+    /// row); `None` when this event folds into the row already written this second, or into the
+    /// row its key holds.
     pub fn admit(&mut self, action: &'static str, instance: &str, now: u64) -> Option<u64> {
         let key = (action, instance.to_string());
+        if let Some((_, folded)) = self.held.get_mut(&key) {
+            *folded += 1;
+            return None;
+        }
         match self.seen.get_mut(&key) {
             Some((last, folded)) if *last == now => {
                 *folded += 1;
@@ -106,6 +115,24 @@ impl Coalescer {
             }
         }
     }
+
+    /// Keep `event`, refused by the queue with `folded` events in it, due under its key.
+    pub fn hold(&mut self, event: EngineEvent, folded: u64) {
+        let key = (event.action, event.instance.clone().unwrap_or_default());
+        let entry = self.held.entry(key).or_insert((event, 0));
+        entry.1 = entry.1.saturating_add(folded);
+    }
+
+    /// Every held row, to be offered again (each with the events folded into it).
+    pub fn take_held(&mut self) -> Vec<(EngineEvent, u64)> {
+        self.held.drain().map(|(_, held)| held).collect()
+    }
+
+    /// How many rows are held.
+    #[must_use]
+    pub fn held(&self) -> usize {
+        self.held.len()
+    }
 }
 
 static COALESCER: Mutex<Option<Coalescer>> = Mutex::new(None);
@@ -115,22 +142,62 @@ thread_local! {
     static EMITTING: Cell<bool> = const { Cell::new(false) };
 }
 
+fn with_coalescer<T>(work: impl FnOnce(&mut Coalescer) -> T) -> T {
+    work(
+        COALESCER
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_or_insert_with(Coalescer::default),
+    )
+}
+
 /// Write `event` to the admin audit, coalesced. Cold path only: it takes a lock and seals a row.
+/// A row the queue refuses is never lost: it stays due in the coalescer (PERF-1-AUDIT C.2).
 pub fn engine_event(event: EngineEvent) {
     if EMITTING.with(Cell::get) {
         return;
     }
     let instance = event.instance.clone().unwrap_or_default();
-    let due = COALESCER
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .get_or_insert_with(Coalescer::default)
-        .admit(event.action, &instance, busbar_kernel::store::now());
+    let due = with_coalescer(|c| c.admit(event.action, &instance, busbar_kernel::store::now()));
     let Some(folded) = due else { return };
+    seal(event, folded);
+}
+
+/// Offer `event`'s row (`folded` events in it); a refusal holds it in the coalescer.
+fn seal(event: EngineEvent, folded: u64) {
     let node = crate::persistence::boot_identity::live().map(|live| live.node_id());
     EMITTING.with(|flag| flag.set(true));
-    emit_row_now(event_row(&event, node.as_deref(), folded));
+    let queued = try_emit_engine_row(event_row(&event, node.as_deref(), folded));
     EMITTING.with(|flag| flag.set(false));
+    if !queued {
+        with_coalescer(|c| c.hold(event, folded));
+    }
+}
+
+/// Offer every held engine row again: the drain freed room.
+pub fn retry_held_events() {
+    if EMITTING.with(Cell::get) {
+        return;
+    }
+    for (event, folded) in with_coalescer(Coalescer::take_held) {
+        seal(event, folded);
+    }
+}
+
+/// `audit.backpressure`: the admin audit queue refused a row of `class` (an operator place, or
+/// a row its owner now holds). Coalesced like every engine event; nothing was lost.
+#[must_use]
+pub fn audit_backpressure(class: &'static str) -> EngineEvent {
+    EngineEvent {
+        action: "audit.backpressure",
+        instance: Some(class.to_string()),
+        severity: "warning",
+        message:
+            "the admin audit queue is full; the row is held by its owner or its action was refused"
+                .into(),
+        data: format!("{{\"class\":{}}}", json_str(class)),
+        ..Default::default()
+    }
 }
 
 fn json_str(text: &str) -> String {

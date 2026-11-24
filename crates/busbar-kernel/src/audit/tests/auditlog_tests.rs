@@ -77,13 +77,14 @@ async fn native_emit(
     suffix: Vec<u8>,
 ) -> (u64, String, String) {
     let queue = PendingAuditQueue::new(1);
-    queue.enqueue(PendingAudit {
+    queue.push_test(PendingAudit {
         scope: ADMIN_LOG.into(),
         suffix,
         origin: EventOrigin::ExportFailure,
         operation: [operation; 16],
         prepared: None,
         confirmation: None,
+        class: AuditClass::Background,
     });
     drain_native(&queue, log, native.clone()).await.unwrap();
     let entry = log.list_filtered(0, 1, None, None).remove(0);
@@ -126,13 +127,14 @@ impl NativeHarness {
         let mut operation = [0; 16];
         busbar_contract::crypto::fill(&mut operation).unwrap();
         let queue = PendingAuditQueue::new(1);
-        queue.enqueue(PendingAudit {
+        queue.push_test(PendingAudit {
             scope: scope.into(),
             suffix,
             origin: EventOrigin::ExportFailure,
             operation,
             prepared: None,
             confirmation: None,
+            class: AuditClass::Background,
         });
         drain_native(&queue, &self.log, self.native.clone())
             .await
@@ -522,7 +524,7 @@ async fn restore_does_not_fork_the_chain_when_one_row_is_undecodable() {
         "unreadable evidence prevents continuation"
     );
     let queue = PendingAuditQueue::new(1);
-    queue.enqueue(pending(ADMIN_LOG, 5));
+    queue.push_test(pending(ADMIN_LOG, 5));
     assert!(drain_native(&queue, &h.log, h.native.clone())
         .await
         .is_err());
@@ -691,13 +693,14 @@ fn pending(scope: &str, tag: u8) -> PendingAudit {
         operation: [tag.wrapping_add(1); 16],
         prepared: None,
         confirmation: None,
+        class: AuditClass::Background,
     }
 }
 
 #[test]
 fn pending_audit_queue_recovers_a_write_once_the_backend_recovers() {
     let q = PendingAuditQueue::new(4);
-    q.enqueue(pending("admin", 1));
+    q.push_test(pending("admin", 1));
 
     let mut recovered: Vec<(String, u64)> = Vec::new();
     q.drain_with(
@@ -742,13 +745,14 @@ fn a_panicking_store_behind_its_door_is_a_queued_fault_not_an_unwind() {
     assert_eq!(normalize_queued_append(Ok(written.clone())), Ok(written));
 
     let q = PendingAuditQueue::new(4);
-    q.enqueue(PendingAudit {
+    q.push_test(PendingAudit {
         origin: EventOrigin::Mutation,
         scope: ADMIN_LOG.to_string(),
         suffix,
         operation: [7; 16],
         prepared: None,
         confirmation: None,
+        class: AuditClass::Background,
     });
     let mut recovered = 0;
     q.drain_with(
@@ -769,9 +773,9 @@ fn a_panicking_store_behind_its_door_is_a_queued_fault_not_an_unwind() {
 #[test]
 fn pending_audit_queue_drains_in_fifo_order() {
     let q = PendingAuditQueue::new(8);
-    q.enqueue(pending("admin", 1));
-    q.enqueue(pending("admin", 2));
-    q.enqueue(pending("admin", 3));
+    q.push_test(pending("admin", 1));
+    q.push_test(pending("admin", 2));
+    q.push_test(pending("admin", 3));
 
     let mut seen: Vec<u8> = Vec::new();
     let next_seq = std::cell::Cell::new(100u64);
@@ -790,8 +794,8 @@ fn pending_audit_queue_drains_in_fifo_order() {
 #[test]
 fn pending_audit_queue_stops_at_the_first_failure_and_preserves_the_rest() {
     let q = PendingAuditQueue::new(8);
-    q.enqueue(pending("admin", 1));
-    q.enqueue(pending("admin", 2));
+    q.push_test(pending("admin", 1));
+    q.push_test(pending("admin", 2));
 
     let mut seen: Vec<u8> = Vec::new();
 
@@ -824,22 +828,22 @@ fn pending_audit_queue_stops_at_the_first_failure_and_preserves_the_rest() {
 }
 
 #[test]
-fn pending_audit_queue_reports_a_gap_when_it_overflows() {
+fn pending_audit_queue_holds_what_its_bound_refuses_and_never_reports_a_loss() {
     let q = PendingAuditQueue::new(2);
 
     let cap = AuditDiagnosticCodes::default();
     {
         let _g = capture_into(&cap);
         for tag in 0..3u8 {
-            q.enqueue(pending("admin", tag));
+            q.push_test(pending("admin", tag));
         }
     }
 
     assert_eq!(q.len(), 2, "bounded: the queue never exceeds its cap");
     assert_eq!(
-        q.dropped(),
+        q.held_len(),
         1,
-        "the new event was rejected at the cap; original pending owners remain retained"
+        "the row past the bound is held, not dropped"
     );
 
     let mut seen: Vec<u8> = Vec::new();
@@ -847,18 +851,12 @@ fn pending_audit_queue_reports_a_gap_when_it_overflows() {
         |_s, _suffix| Ok((1, String::new(), String::new())),
         |p, _seq, _prev, _hash| seen.push(p.suffix[0]),
     );
-    assert_eq!(
-        seen,
-        vec![0, 1],
-        "original tags 0 and 1 survive; the new event is rejected"
-    );
+    assert_eq!(seen, vec![0, 1, 2], "every row, once, in order");
 
     let diags = cap.0.lock().unwrap();
     assert!(
-        diags.iter().any(|d| d.contains("BUSBAR-2044")),
-        "the overflow eviction must emit PLANE_AUDITLOG_WRITE_FAILED (BUSBAR-2044) at ERROR — a \
-         silent counter with no guaranteed log sink is exactly the regression being fixed; \
-         captured: {diags:?}"
+        !diags.iter().any(|d| d.contains("BUSBAR-2044")),
+        "a full queue holds; it never reports evidence lost: {diags:?}"
     );
 }
 
@@ -1163,7 +1161,7 @@ async fn a_failed_boot_restore_does_not_fork_the_chain_at_seq_one() {
     fail.store(true, Ordering::SeqCst);
     assert!(h2.restore().await.is_err());
     let queue = PendingAuditQueue::new(1);
-    queue.enqueue(pending(ADMIN_LOG, 8));
+    queue.push_test(pending(ADMIN_LOG, 8));
     assert!(drain_native(&queue, &h2.log, h2.native.clone())
         .await
         .is_err());
@@ -1250,7 +1248,7 @@ async fn native_restore_refuses_to_splice_legacy_and_modern_chains_that_disagree
         "both disagreeing seq-one preimages remain evidence"
     );
     let queue = PendingAuditQueue::new(1);
-    queue.enqueue(pending(ADMIN_LOG, 9));
+    queue.push_test(pending(ADMIN_LOG, 9));
     assert!(
         drain_native(&queue, &restarted.log, restarted.native.clone())
             .await
@@ -1492,8 +1490,8 @@ fn a_refusal_resource_is_clamped_to_host_words() {
 #[test]
 fn overlapping_pending_drains_cannot_overtake_the_oldest_row() {
     let q = PendingAuditQueue::new(4);
-    q.enqueue(pending("admin", 1));
-    q.enqueue(pending("admin", 2));
+    q.push_test(pending("admin", 1));
+    q.push_test(pending("admin", 2));
     let delivered = std::sync::Mutex::new(Vec::new());
     q.drain_with(
         |_scope, suffix| {
@@ -1514,31 +1512,27 @@ fn overlapping_pending_drains_cannot_overtake_the_oldest_row() {
 #[test]
 fn a_failed_in_flight_row_cannot_overfill_the_pending_queue() {
     let q = PendingAuditQueue::new(1);
-    q.enqueue(pending("admin", 1));
+    q.push_test(pending("admin", 1));
     let cap = AuditDiagnosticCodes::default();
     {
         let _capture = capture_into(&cap);
         q.drain_with(
             |_, _| {
-                q.enqueue(pending("admin", 2));
+                q.push_test(pending("admin", 2));
                 Err(())
             },
             |_, _, _, _| panic!("the write was refused"),
         );
     }
-    assert_eq!(q.len(), 1);
-    assert_eq!(
-        q.dropped(),
-        1,
-        "the failed oldest row was evicted, not hidden"
-    );
+    assert_eq!(q.len(), 1, "the failed oldest row keeps the front");
+    assert_eq!(q.held_len(), 1, "the newer row is held outside the bound");
     let mut delivered = Vec::new();
     q.drain_with(
         |_, _| Ok((1, String::new(), String::new())),
         |row, _, _, _| delivered.push(row.suffix[0]),
     );
-    assert_eq!(delivered, vec![2]);
-    assert!(cap
+    assert_eq!(delivered, vec![1, 2], "nothing evicted, nothing lost");
+    assert!(!cap
         .0
         .lock()
         .unwrap()
@@ -1549,11 +1543,11 @@ fn a_failed_in_flight_row_cannot_overfill_the_pending_queue() {
 #[test]
 fn an_enqueued_event_cannot_pass_an_older_failed_drain() {
     let q = PendingAuditQueue::new(4);
-    q.enqueue(pending("admin", 1));
+    q.push_test(pending("admin", 1));
     let delivered = std::sync::Mutex::new(Vec::new());
     q.drain_with(
         |_, _| {
-            q.enqueue(pending("admin", 2));
+            q.push_test(pending("admin", 2));
             q.drain_with(
                 |_, _| Ok((1, String::new(), String::new())),
                 |row, _, _, _| delivered.lock().unwrap().push(row.suffix[0]),
@@ -1827,7 +1821,8 @@ async fn a_request_refuses_an_unconfirmed_enqueue_even_when_the_caller_ignores_i
         let pending = pending_audit(ADMIN_LOG, Vec::new(), EventOrigin::Mutation).unwrap();
         let _ignored = queue.try_enqueue(pending);
     })
-    .await;
+    .await
+    .expect("an operator audit place is free");
     let refused = publication.expect_err("an ignored queue refusal cannot publish success");
     assert!(
         refused
@@ -1851,7 +1846,7 @@ async fn serving_observers_keep_the_bootstrap_audit_original_on_its_exact_attach
     let expected = (prepared.entry.seq, prepared.entry.hash.clone());
     pending.prepared = Some(prepared);
     let queue = PendingAuditQueue::new(1);
-    queue.enqueue(pending);
+    queue.push_test(pending);
     let serving = Arc::new(NativeAudit {
         storage: Arc::clone(&bootstrap.storage),
         exports: Some(Arc::default()),
