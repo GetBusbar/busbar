@@ -11,7 +11,7 @@
 use crate::governance::exact_debt::{ExactUsageDelta, SegmentedUsage};
 use crate::governance::recovery::{
     RecoveryChild, RecoveryError, RecoveryEvent, RecoveryKind, RecoveryOrigin, RecoveryResolution,
-    RecoveryState, RecoveryVerdict,
+    RecoveryState, RecoveryVerdict, NOT_LANDED_LEDGER_REFUSAL,
 };
 use crate::governance::{
     era_bucket, json_digest, rendered_error, GovState, MeteringDelta, RecordStoreError,
@@ -833,6 +833,88 @@ impl GovState {
         }
     }
 
+    /// RESOLVE-EVIDENCE: a not-landed verdict re-posts the operation's chunk under a fresh
+    /// operation id, so it is admitted only when the ledger itself proves the original never
+    /// applied. The receipt cannot prove that: a unit terminal's removal deletes the receipt and
+    /// the recovery head in one CAS with no tombstone, and a stale keep can re-select the
+    /// original Intent, quarantined with its receipt absent. So:
+    /// - a present receipt proves the operation applied: refused;
+    /// - an absent receipt proves nothing: the ledger cells are the evidence. The operation
+    ///   writes every cell it names in one CAS and only the dated-usage horizon prune deletes a
+    ///   row, so one named cell with no row, in a window the prune cannot have reached (a
+    ///   lifetime usage window, a dated window inside the horizon less a day of clock slack, or
+    ///   any metering cell), proves it never applied: admitted;
+    /// - otherwise (every cell holds a row) the cells cannot tell this operation's effect from
+    ///   other writers' and refuse: the strictest rule the aggregate cells support.
+    ///
+    /// A correction keeps its receipt (removal never retires one) and is not judged here.
+    pub(crate) async fn refuse_not_landed_over_ledger(
+        &self,
+        event: &RecoveryEvent,
+    ) -> Result<(), RecoveryError> {
+        use busbar_contract::records::{dedupe::Dedupe, OpId};
+        let unavailable =
+            |error: RecordStoreError| rendered_error(RecoveryError::Unavailable, error);
+        let refused = || RecoveryError::Conflict(NOT_LANDED_LEDGER_REFUSAL.into());
+        let (digest, usage, metering) = match event.kind {
+            RecoveryKind::Usage => {
+                let values = Self::legacy_usage_values(event).map_err(unavailable)?;
+                let cells: Vec<(&str, u64, UsageDelta)> = values
+                    .iter()
+                    .map(|(bucket, window, delta)| (bucket.as_str(), *window, delta.clone()))
+                    .collect();
+                let digest = *Dedupe::usage(&cells).body();
+                let usage: Vec<(String, u64)> = values
+                    .into_iter()
+                    .map(|(bucket, window, _)| (bucket, window))
+                    .collect();
+                (digest, usage, Vec::new())
+            }
+            RecoveryKind::Metering => {
+                let deltas = Self::legacy_metering_values(event).map_err(unavailable)?;
+                (*Dedupe::metering(&deltas).body(), Vec::new(), deltas)
+            }
+            RecoveryKind::Correction => return Ok(()),
+        };
+        let store = self.core_store().map_err(unavailable)?;
+        let ledger = store.ledger();
+        let (receipt, _) = ledger
+            .recovery_receipt(OpId(event.operation_id), digest)
+            .await
+            .map_err(unavailable)?;
+        if receipt.is_some() {
+            return Err(refused());
+        }
+        let usage: Vec<(&str, u64)> = usage
+            .iter()
+            .map(|(bucket, window)| (bucket.as_str(), *window))
+            .collect();
+        let present = ledger
+            .recovery_cells_present(&usage, &metering)
+            .await
+            .map_err(unavailable)?;
+        if present.len() != usage.len() + metering.len() {
+            return Err(RecoveryError::Unavailable(
+                "ledger cell observation is incomplete".into(),
+            ));
+        }
+        let unpruned_from = crate::store::now().saturating_sub(
+            crate::governance::USAGE_WINDOW_HORIZON_SECS - crate::governance::SECS_PER_DAY,
+        );
+        let unprunable = usage
+            .iter()
+            .map(|(_, window)| *window == 0 || *window >= unpruned_from)
+            .chain(metering.iter().map(|_| true));
+        if unprunable
+            .zip(present)
+            .any(|(unprunable, present)| unprunable && !present)
+        {
+            Ok(())
+        } else {
+            Err(refused())
+        }
+    }
+
     pub(crate) async fn resolve_raw_recovery(
         &self,
         resolution: &RecoveryResolution,
@@ -899,6 +981,9 @@ impl GovState {
             return Err(RecoveryError::Conflict(
                 "raw recovery operation is not awaiting this verdict".into(),
             ));
+        }
+        if !verdict.landed {
+            self.refuse_not_landed_over_ledger(&event).await?;
         }
         let state = if verdict.landed {
             RecoveryState::VerdictLanded
