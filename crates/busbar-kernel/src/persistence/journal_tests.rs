@@ -1894,6 +1894,8 @@ async fn a_store_accepting_less_than_it_declares_refuses_with_no_effect_and_a_la
         "a capacity refusal is a definite no-apply, not Pending"
     );
     assert!(backend.capacity_refused.load(Ordering::SeqCst) >= 1);
+    // Counted (the stall is alarmed, never silent; designer 1 CHANGE on AF2 F1).
+    assert_eq!(owner.refused_groups(), 1);
     assert_eq!(backend.overloaded.load(Ordering::SeqCst), 0);
     assert_eq!(
         appended(&backend).iter().map(record_puts).sum::<usize>(),
@@ -1902,6 +1904,13 @@ async fn a_store_accepting_less_than_it_declares_refuses_with_no_effect_and_a_la
     );
     assert_eq!(owner.failed(), None, "the journal is not failed");
     assert!(runs.iter().all(|run| !owner.is_confirmed(run).unwrap()));
+
+    assert_eq!(
+        owner.flush().await,
+        Err(RuntimeError::Backend(Failure::Refused)),
+        "refused again while the store still accepts less"
+    );
+    assert_eq!(owner.refused_groups(), 2, "every refusal is counted");
 
     backend.accepted_byte_limit.store(0, Ordering::SeqCst);
     owner.flush().await.unwrap();
