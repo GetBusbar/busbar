@@ -57,30 +57,6 @@ pub fn unique<'a>(blob: &'a [u8], key: &str) -> Result<Option<&'a [u8]>, LookupE
     Ok(found)
 }
 
-/// Detect a named key even when its value is truncated. Bytes inside values never count.
-/// This is feature detection, not framing validation; use [`unique`] before consuming a value.
-#[must_use]
-pub fn present(mut blob: &[u8], names: &[&str]) -> bool {
-    while blob.len() >= 2 {
-        let len = usize::from(u16::from_le_bytes([blob[0], blob[1]]));
-        let Some(key) = blob.get(2..2 + len) else {
-            return false;
-        };
-        if names.iter().any(|name| key == name.as_bytes()) {
-            return true;
-        }
-        let Some(size) = blob.get(2 + len..6 + len) else {
-            return false;
-        };
-        let size = u32::from_le_bytes(size.try_into().expect("four bytes")) as usize;
-        let Some(rest) = (6 + len).checked_add(size).and_then(|end| blob.get(end..)) else {
-            return false;
-        };
-        blob = rest;
-    }
-    false
-}
-
 pub use busbar_artifact_metadata::extensions::{
     get, reference_fields, EXT_DECLARES, EXT_REFERENCE_FIELDS,
 };

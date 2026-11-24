@@ -8,10 +8,7 @@
 //! attributed record: every cut counts on [`crate::snapshot::PLUGIN_TEXT_CUT_TOTAL`], and the first
 //! cut of each (plugin, field) pair logs BUSBAR-6013 once for the life of the process.
 
-use busbar_contract::hook_wire::reply::{
-    TextField, MAX_METRIC_HELP_CHARS, MAX_METRIC_LABEL_CHARS, MAX_METRIC_UNIT_CHARS,
-    REJECT_MESSAGE_MAX_CHARS,
-};
+use busbar_contract::hook_wire::reply::TextField;
 use foldhash::HashMap;
 use std::sync::{Arc, RwLock};
 
@@ -75,19 +72,6 @@ pub fn report(
          further cuts of this field from this plugin are counted on busbar_plugin_text_cut_total"
     );
     Reported::Warned
-}
-
-/// The cap each field is cut at.
-#[must_use]
-pub fn cap_of(field: TextField) -> usize {
-    match field {
-        TextField::RejectMessage => REJECT_MESSAGE_MAX_CHARS,
-        TextField::MetricHelp => MAX_METRIC_HELP_CHARS,
-        TextField::MetricLabel | TextField::MetricLabelValue => MAX_METRIC_LABEL_CHARS,
-        TextField::MetricUnit => MAX_METRIC_UNIT_CHARS,
-        TextField::DiagMessage => crate::snapshot::observe::MAX_DIAG_MESSAGE_CHARS,
-        TextField::DiagField => crate::snapshot::observe::MAX_DIAG_FIELD_CHARS,
-    }
 }
 
 #[cfg(test)]

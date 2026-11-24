@@ -47,12 +47,6 @@ pub(crate) async fn exchange(
         )
         .await
         {
-            if let Some(admission) = req.extensions().get::<crate::inbound::RequestAdmission>() {
-                admission.refuse(
-                    busbar_contract::caps::StepName::Authenticate,
-                    busbar_contract::caps::ReasonCode::Unauthenticated,
-                );
-            }
             // With no authorization server no proof can help, so the caller is told so.
             let reason = if !crate::issuer::seam::serves(app.issuer()) {
                 crate::auth::sender::Refusal::Unverifiable

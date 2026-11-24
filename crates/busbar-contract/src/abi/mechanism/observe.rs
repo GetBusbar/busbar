@@ -138,8 +138,6 @@ impl PluginDiagnostic {
     }
 }
 
-pub use busbar_artifact_metadata::observe::{DiagnosticDecl, SeriesDecl};
-
 /// The level an entry that omits `level` is read at. A free function because `#[serde(default = …)]`
 fn default_level() -> DiagLevel {
     DiagLevel::Warn

@@ -6,9 +6,6 @@
 //! this interface. A missing class is unobserved, never an implied zero.
 
 use crate::abi::mechanism::call::AbiStr;
-use crate::abi::mechanism::check::{fault, named, Fault, Rule};
-
-pub use busbar_artifact_metadata::measurement::MAX_MEASUREMENT_CLASSES;
 
 /// Immutable disjoint raw class and unit family, carried in the signed Statement.
 #[repr(C)]
@@ -123,39 +120,3 @@ impl MeasurementBatch {
         counts_len: 0,
     };
 }
-
-/// Check signed class declarations before accepting any reports.
-///
-/// # Safety
-/// Every non-NULL string pointer names its stated number of live bytes.
-pub unsafe fn check_declarations(classes: &[BillableClass]) -> Result<(), Fault> {
-    if classes.len() > MAX_MEASUREMENT_CLASSES {
-        return Err(fault(Rule::OverMax, "statement.measurement_classes"));
-    }
-    let mut names = std::collections::HashSet::new();
-    for class in classes {
-        for (value, field) in [
-            (class.class, "measurement_class.class"),
-            (class.family, "measurement_class.family"),
-        ] {
-            named(value, field)?;
-            if value.len > 256 {
-                return Err(fault(Rule::OverMax, field));
-            }
-            // SAFETY: the caller guarantees live string storage; named checked NULL/length.
-            let bytes = unsafe { core::slice::from_raw_parts(value.ptr, value.len) };
-            if !valid_name(bytes) {
-                return Err(fault(Rule::UnknownCode, field));
-            }
-        }
-        // SAFETY: checked above and live under the caller's contract.
-        let name = unsafe { core::slice::from_raw_parts(class.class.ptr, class.class.len) };
-        if !names.insert(name) {
-            return Err(fault(Rule::Contradiction, "measurement_class.class"));
-        }
-    }
-    Ok(())
-}
-
-/// Whether these bytes are a valid class name in a plugin measurement declaration.
-pub use busbar_artifact_metadata::measurement::valid_name;
