@@ -8,7 +8,10 @@
 //! - admission (`GovState::admit_checked`): per charged cell of `FeeCharge::cells` (the bucket
 //!   and the window the fee LANDED on, which may be newer than the request's own window), one
 //!   request, and the fee: the flat base in the admission's cohort, or one `per_request` unit on
-//!   the plane's fee lane in that cohort ([`admitted`]);
+//!   the plane's fee lane in that cohort ([`admitted`]). Reported when the admission ENDS
+//!   (`AdmitGrant::drop`, inside its last unit's end), never at admission (designer ruling
+//!   M10-RT-FINDINGS B: a tail carries its unit's NET result; the admission's fee is in memory
+//!   only until then);
 //! - settlement (`accrue_lanes_targets`): per target actually posted (a rolled target parks under
 //!   its own, older window, the same key), each named unit's exact count on its lane in the
 //!   settlement's cohort (`accrued`);

@@ -133,15 +133,18 @@ impl PendingAdmission {
 
 impl Drop for PendingAdmission {
     fn drop(&mut self) {
-        if let Some((_, grant)) = &self.admission {
-            // M10 dark seam: the refund and the release are ONE tail-only item: no unit opened
-            // (off until SW).
+        if let Some((money, grant)) = self.admission.take() {
+            // M10 dark seam: the refund, the release and the admission's charge (reported when
+            // its grant ends, `AdmitGrant::drop`) are ONE tail-only item, netted: no unit opened
+            // (off until SW). The grant is released inside that scope.
             let _tail = crate::governance::batch::seam::tail_only();
             let observer = self.observer.as_deref();
             self.gov.refund_charge_observed(grant.charge(), observer);
             self.gov.release_request_observed(grant.charge(), observer);
+            // The final grant reference then releases the actual concurrency and shutdown hold.
+            drop(grant);
+            drop(money);
         }
-        // The final grant reference then releases the actual concurrency and shutdown hold.
     }
 }
 

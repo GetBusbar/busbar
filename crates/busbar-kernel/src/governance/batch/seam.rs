@@ -41,7 +41,8 @@ pub enum TailEvent {
     /// A unit's end (the plane driver's settle, cancel, abandon, session end or native terminal
     /// transfer): its tail rides BESIDE the unit's own audit line.
     UnitEnd { unit: u64 },
-    /// Money applied with no unit end open on this thread: an admission's charge, a fee refunded
+    /// Money applied with no unit end open on this thread: an admission that ended outside any unit
+    /// end (its grant released there), a fee refunded
     /// by an admission's last participant after its owner ended, an admission rolled back before
     /// its unit opened, or an accrual outside the plane driver. A TAIL-ONLY outbox item.
     Alone,
