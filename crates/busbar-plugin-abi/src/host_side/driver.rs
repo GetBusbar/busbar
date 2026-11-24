@@ -339,8 +339,9 @@ impl<'a, N: Needs> Driver<'a, N> {
     pub fn with_row(self, row: NeedRow) -> Self {
         Driver { row, ..self }
     }
-    /// HOT-3 B: lend this chain's answer blocks at the pool class that holds the `hint` bytes (the length the
-    /// caller's last answer of the same method had), and write this chain's terminal answer length back to it.
+    /// HOT-3 B: lend this chain's first answer block at the pool class that holds the `hint` bytes (the length
+    /// the caller's last answer of the same method had), and record this chain's terminal answer length in it
+    /// when its class differs ([`note_size`]). The block a NEED step adds is class 0 as ever (never presized).
     /// A large answer that comes again then lands in a block that already holds it: no `grow`, so no
     /// allocation, no copy of the written bytes and no second wipe. Without a hint the first block is class 0.
     pub fn with_answer_hint(self, hint: &'a AtomicUsize) -> Self {
@@ -427,7 +428,6 @@ impl<'a, N: Needs> Driver<'a, N> {
             };
             guard.needed = true;
             guard.bufs.on_need(max_out);
-            presize(&mut guard.bufs.out[1 - cur], max_out, sized);
             {
                 let ChainBufs { out, results, .. } = &mut guard.bufs;
                 if let Err(reason) = run_needs(
@@ -476,7 +476,7 @@ impl<'a, N: Needs> Driver<'a, N> {
             Status::OK | Status::REFUSED | Status::FAILED => {
                 let buf = core::mem::take(&mut guard.bufs.out[cur]);
                 if let Some(hint) = hint {
-                    hint.store(buf.bytes().len(), Ordering::Relaxed);
+                    note_size(hint, sized, buf.bytes().len());
                 }
                 match OwnedAnswer::new(status, buf) {
                     Ok(answer) => Ok(Finished { answer, instance }),
@@ -738,17 +738,28 @@ pub(crate) fn step<R>(
 /// written, nothing to wipe), so a size seen before costs no allocation, no copy and no grow.
 pub fn block_for(max_out: usize, bytes: usize) -> HostOut {
     let mut out = BufQueues::global().acquire(max_out);
-    presize(&mut out, max_out, bytes);
+    let bytes = bytes.min(max_out);
+    if bytes > out.capacity() {
+        // Refused (no room under max_out): the block stays class 0 and the entry grows it.
+        let _ = out.room(bytes);
+    }
     out
 }
 
-/// Makes `out` (empty or held) hold at least `bytes` (clamped to `max_out`) before an entry is lent it; nothing
-/// when it already does or holds no block. A refused room leaves it as it was: the entry still grows it.
-fn presize(out: &mut HostOut, max_out: usize, bytes: usize) {
-    let bytes = bytes.min(max_out);
-    if out.is_held() && bytes > out.capacity() {
-        let _ = out.room(bytes.saturating_sub(out.written()));
+/// HOT-3 B: records `now` (a request or answer length) in `last` only when it falls in another pool class than
+/// `seen`, the length `last` held when this call read it: a steady size is one load per call and no store, so
+/// the hint line stays read-mostly.
+pub fn note_size(last: &AtomicUsize, seen: usize, now: usize) {
+    if class_index(now) != class_index(seen) {
+        last.store(now, Ordering::Relaxed);
     }
+}
+
+/// The pool class that holds `bytes` (None: past the largest).
+fn class_index(bytes: usize) -> Option<usize> {
+    busbar_ffi::host::CLASSES
+        .iter()
+        .position(|&class| class >= bytes)
 }
 
 /// One synchronous entry on caller-owned, fixed output storage. Uses the same owner and watchdog guards
@@ -1358,13 +1369,22 @@ mod tests {
 
     const DEST: &[u8] = b"db:5432";
 
-    /// HOT-3 B: busbar-ffi's `grow` grows to the pool's classes, so a grown block comes back to a queue.
+    /// HOT-3 B: the hint is written only when the size class changes.
     #[test]
-    fn the_grow_classes_are_the_pool_classes() {
+    fn a_size_is_noted_only_when_its_class_changes() {
+        let last = AtomicUsize::new(0);
+        note_size(&last, 0, 100);
+        assert_eq!(last.load(Ordering::Relaxed), 0, "class 0 both: no store");
+        note_size(&last, 0, 60 << 10);
+        assert_eq!(last.load(Ordering::Relaxed), 60 << 10, "class 0 to class 1");
+        note_size(&last, 60 << 10, 50 << 10);
         assert_eq!(
-            busbar_ffi::host::CLASSES,
-            crate::host_side::out_bufs::CLASSES
+            last.load(Ordering::Relaxed),
+            60 << 10,
+            "class 1 both: no store"
         );
+        note_size(&last, 60 << 10, 10);
+        assert_eq!(last.load(Ordering::Relaxed), 10, "back to class 0");
     }
 
     /// HOT-3 B: a size seen before is lent at the class that holds it; a small or unknown one at class 0; the

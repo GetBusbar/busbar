@@ -367,8 +367,9 @@ struct Active {
     serial: u64,
     identity: usize,
     max_out: usize,
-    /// The furthest byte `grow` granted this entry (`len + need`): what it exposed of an owned block, which
-    /// `OutLease::into_buf` wipes past the stated length (HOT-3 B: a grown block goes back to the pool).
+    /// The furthest byte `grow` granted this entry (`len + need`), or `usize::MAX` once it handed the entry a new
+    /// block (all of which the entry could write): what `OutLease::into_buf` wipes past the stated length, so a
+    /// grown block leaves zeroed over its whole capacity past the answer (HOT-3 B: it goes back to the pool).
     exposed: usize,
     buf: ActiveBuffer,
 }
@@ -470,8 +471,8 @@ impl OutLease<'static> {
     /// Custody, plainly. The host guarantees: every block starts all zero; after each entry it wipes, in one
     /// block, every byte the entry wrote as far as the length the entry stated (and every byte `grow` exposed)
     /// before the block is lent again; it reads only `[0, len)` of an answer; a block grown for a large answer is
-    /// wiped over what was written before it goes back to the pool (a class size) or is freed; the block it
-    /// outgrew is wiped whole at the grow. It relies on the plugin for one thing: writing only within the length it
+    /// wiped over its whole capacity (past the answer at `into_buf`, the answer at release) before it is pooled;
+    /// the block it outgrew is wiped whole at the grow. It relies on the plugin for one thing: writing only within the length it
     /// states. The SDK's `Out` can do nothing else (it appends, and zeroes what it cuts). A native plugin that
     /// writes through the raw pointer past its stated length leaves those bytes for the next entry lent the
     /// block on that thread; such a plugin shares the process's memory anyway, so a wipe of the whole block
@@ -612,8 +613,8 @@ impl OutLease<'_> {
                 exposed,
                 ..
             }) => {
-                // What `grow` exposed past the stated length: zero before the block leaves (the store wipes
-                // `[0, len)`; a plugin that grew and wrote less leaves nothing past it in a pooled block).
+                // What `grow` exposed past the stated length (a grown block: all of it) is zeroed before the block
+                // leaves; the store wipes `[0, len)`, so a grown block is pooled all zero whatever the plugin wrote.
                 if let Some(tail) = buf.get_mut(len..exposed.min(buf.len())) {
                     tail.fill(0);
                     core::hint::black_box(&*tail);
@@ -681,8 +682,9 @@ pub fn answer(raw: &mut RawOut, bytes: &[u8]) -> bool {
 /// The host side of `Host::grow`: grow this thread's ACTIVE buffer by `need` (I10, §10.1). False if
 /// there is no ACTIVE buffer, if `raw` is not the top one, if `len + need` overflows or passes max_out.
 /// The old block is zeroed before release (I11), and `ptr`/`cap` are written through `raw`. The new block is the
-/// smallest buffer-store class that holds `len + need` (HOT-3 B), clamped to max_out: the store keeps a block of a
-/// class size when it comes back, so a grown answer block returns to its pool instead of being freed.
+/// smallest buffer-store class that holds `len + need` (HOT-3 B), taken from the installed [`BlockPool`] (no
+/// allocation in steady state), and the outgrown block, wiped whole, is given back to it. A grown block leaves the
+/// entry wiped over its whole capacity past the answer (`into_buf`), so the pool never holds a plugin's byte.
 pub fn grow(raw: &mut RawOut, need: usize) -> bool {
     ACTIVE.with_borrow_mut(|stack| {
         let Some(top) = stack.last_mut() else {
@@ -706,16 +708,20 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
         if want <= buf.len() {
             return true;
         }
-        let cap = grown_cap(want, buf.len()).min(top.max_out);
-        let mut next = vec![0u8; cap];
+        let pool = POOL.get();
+        let mut next = grown_block(pool, want, buf.len(), top.max_out);
         GROWN.set(GROWN.get().wrapping_add(1));
+        top.exposed = usize::MAX;
         if let (Some(dst), Some(src)) = (next.get_mut(..len), buf.get(..len)) {
             dst.copy_from_slice(src);
         }
         buf.fill(0);
         core::hint::black_box(&*buf);
         raw.repoint(&mut next);
-        *buf = next;
+        let outgrown = core::mem::replace(buf, next);
+        if let Some(pool) = pool {
+            (pool.give)(outgrown);
+        }
         true
     })
 }
@@ -723,6 +729,22 @@ pub fn grow(raw: &mut RawOut, need: usize) -> bool {
 /// The buffer store's class sizes (busbar-plugin-abi `out_bufs::CLASSES`, IF §10.1: 4 KiB, 64 KiB, 1 MiB, 16 MiB),
 /// the sizes [`grow`] grows to. busbar-plugin-abi pins its own classes equal to these in a test.
 pub const CLASSES: [usize; 4] = [4 << 10, 64 << 10, 1 << 20, 16 << 20];
+
+/// The block [`grow`] moves into: the pool's block of the smallest class that holds `want` when the pool is
+/// installed and that class is within `max_out`; else its own zeroed allocation of [`grown_cap`], clamped to
+/// `max_out` (no pool, past the largest class, or a `max_out` below the class).
+fn grown_block(pool: Option<&BlockPool>, want: usize, had: usize, max_out: usize) -> Vec<u8> {
+    let class = CLASSES
+        .iter()
+        .copied()
+        .find(|&class| class >= want && class <= max_out);
+    if let (Some(pool), Some(class)) = (pool, class)
+        && let Some(block) = (pool.take)(class).filter(|block| block.len() == class)
+    {
+        return block;
+    }
+    vec![0u8; grown_cap(want, had).min(max_out)]
+}
 
 /// The block `grow` makes for `want` bytes out of one of `had`: the smallest class that holds `want`; past the
 /// largest class, double (as before HOT-3 B), so an answer over 16 MiB written in pieces is not copied per piece.
