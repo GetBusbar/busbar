@@ -709,7 +709,7 @@ mod tests {
             sealed: None,
             hash: 0,
         };
-        let reuse_sets = crate::reuse::ReuseSets::new(crate::reuse::ReusePosture::NONE);
+        let reuse_sets = crate::reuse::ReuseSets::new();
         let first = reuse_sets.keyed(key(3));
         let mut second = reuse_sets.keyed(key(4));
         second.hash = first.hash;

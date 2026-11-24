@@ -795,9 +795,6 @@ pub struct Connector {
     pub(crate) registered: Mutex<HashMap<(InstanceId, NeedId, String), Registered>>,
     /// The core-selected registrations holding private reach, by the need's
     pub(crate) reaching: Mutex<ByMember<(String, bool)>>,
-    /// The instances whose core-held `insecure_transport.accept` holds `plaintext`
-    /// ([`DeclaredConns::accept_plaintext`], #297 option A): every open they make may dial plaintext.
-    pub(crate) plaintext_owners: Mutex<HashSet<InstanceId>>,
     /// THE ABI RULES FLAGGED, once per instance and code ([`Connector::flag_once`]): BUSBAR-6017 (a
     /// retired need shape), 6014 (a refused call) and 6015 (an honoured deprecated value), each
     /// logged and audited the first time an instance meets it; its flags go when it retires.
@@ -822,8 +819,12 @@ pub struct Connector {
     /// THE NATIVE CARRIERS ([`Connector::carry_natively`]): the transport instance the build assigned each
     /// outbound carrier, and the account their sessions are charged to; set once at boot, held for the process.
     pub(crate) native: std::sync::OnceLock<native_conns::Natives>,
-    /// The needs served natively ([`native_conns::NativeNeed`]), beside `over` (the framed ones).
-    pub(crate) native_needs: Mutex<HashMap<(InstanceId, NeedId), Arc<native_conns::NativeNeed>>>,
+    /// THE NEED BOOK ([`native_conns::NeedBook`]): each need's place in the table, declared timeout and native
+    /// record, each owner's plaintext grant, and the reuse posture, read by every open and close
+    /// without a lock. Written only through [`Connector::write_need_book`] (cold path).
+    pub(crate) need_book: arc_swap::ArcSwap<native_conns::NeedBook>,
+    /// The need book's one writer at a time: taken by the cold path only, never by an open, a read or a close.
+    pub(crate) need_book_writer: Mutex<()>,
     /// The idle native connections, per core ([`native_conns::Idle`]).
     pub(crate) native_idle: native_conns::Idle,
 }
@@ -843,12 +844,11 @@ impl Default for Connector {
             tls_policy: None,
             wake: Arc::new(|_, _| {}),
             judge: Arc::new(LiteralsOnly(guard::Guard::default())),
-            reuse_sets: ReuseSets::new(ReusePosture::NONE),
+            reuse_sets: ReuseSets::new(),
             anchored: Mutex::new(HashMap::new()),
             member_anchored: Mutex::default(),
             registered: Mutex::new(HashMap::new()),
             reaching: Mutex::default(),
-            plaintext_owners: Mutex::new(HashSet::new()),
             flagged: Mutex::new(HashSet::new()),
             proxy: None,
             trust: arc_swap::ArcSwapOption::empty(),
@@ -856,7 +856,8 @@ impl Default for Connector {
             redials: std::sync::atomic::AtomicU64::new(0),
             retargets_refused: std::sync::atomic::AtomicU64::new(0),
             native: std::sync::OnceLock::new(),
-            native_needs: Mutex::new(HashMap::new()),
+            need_book: arc_swap::ArcSwap::from_pointee(native_conns::NeedBook::default()),
+            need_book_writer: Mutex::new(()),
             native_idle: native_conns::Idle::default(),
         }
     }
@@ -956,20 +957,13 @@ impl Connector {
         !self.proxy_by_address.load(Ordering::Relaxed)
     }
 
-    /// Whether `caller`'s open of `desc` carries its owner's core-held plaintext acceptance: the
-    /// opener stated it ([`OpenDesc::plaintext_accepted`]) or the host registered the owner's
-    /// acceptance ([`DeclaredConns::accept_plaintext`]). SEC-2 (#297 option A): nothing else does.
-    fn plaintext_accepted(&self, caller: InstanceId, desc: &OpenDesc<'_>) -> bool {
-        desc.plaintext_accepted || self.owner_accepts_plaintext(caller)
-    }
-
     /// Whether the host registered `owner`'s core-held plaintext acceptance
-    /// ([`DeclaredConns::accept_plaintext`]).
+    /// ([`DeclaredConns::accept_plaintext`]; read from the need book, no lock).
     fn owner_accepts_plaintext(&self, owner: InstanceId) -> bool {
-        self.plaintext_owners
-            .lock()
-            .expect("plaintext owners")
-            .contains(&owner)
+        self.need_book
+            .load()
+            .owner(owner)
+            .is_some_and(|page| page.plaintext)
     }
 
     /// Whether an exact `outbound.tls.destinations` entry admits plaintext to `authority`'s host.
@@ -1000,8 +994,13 @@ impl Connector {
         need: NeedId,
         target: &str,
     ) -> Result<(HeadDefaults, Option<Arc<LocatedTarget>>), ConnError> {
-        let native = self.native_need(owner, need).ok_or(ConnError::Refused)?;
-        self.native_head(&native, target).map(|head| (head, None))
+        // Borrowed from the need book's one load: no lock, no `Arc` clone per head.
+        let book = self.need_book.load();
+        let native = book
+            .need(owner, need)
+            .and_then(|entry| entry.native.as_deref())
+            .ok_or(ConnError::Refused)?;
+        self.native_head(native, target).map(|head| (head, None))
     }
 
     /// Where `target` goes per the entry serving `owner`'s `need`, framed or native: `None` = no such need;
@@ -1013,7 +1012,14 @@ impl Connector {
         need: NeedId,
         target: &str,
     ) -> Option<Option<(native_conns::Placed, bool)>> {
-        self.native_need(owner, need)?;
+        if !self
+            .need_book
+            .load()
+            .need(owner, need)
+            .is_some_and(|entry| entry.native.is_some())
+        {
+            return None;
+        }
         Some(native_dial::locate(target).ok().map(|located| {
             (
                 native_conns::Placed {
@@ -1035,7 +1041,8 @@ impl Connector {
     /// Publish the effective boot's validated transport view, listener ports and reuse set posture
     pub fn finalize_boot_metadata(&self, own_ports: &[u16], posture: ReusePosture) {
         self.judge.own_ports_applied(own_ports);
-        self.reuse_sets.reconfigure(posture);
+        // Published before the flush: an open after this point keys and parks under the new posture.
+        self.set_posture(posture);
         crate::off_path::conns::flush_native_idle(&self.native_idle, None);
     }
 
@@ -1077,14 +1084,14 @@ impl Connector {
 
     /// The same connector keeping dialled connections under `posture` (the deployment's
     #[must_use]
-    pub fn pooling(mut self, posture: ReusePosture) -> Self {
-        self.reuse_sets = ReuseSets::new(posture);
+    pub fn pooling(self, posture: ReusePosture) -> Self {
+        self.set_posture(posture);
         self
     }
 
     /// Record that `owner` declared `need` — the only needs it may open. A need declared without a
     pub fn declare(&self, owner: InstanceId, need: NeedId) {
-        self.slab.declare(owner, need);
+        self.declare_table(owner, need);
     }
 
     /// Whether a loaded transport entry serves `transport` (a scheme).
@@ -1178,7 +1185,7 @@ impl Connector {
             self.set_native_need(owner, need, None);
             return Err(ConnError::Refused);
         }
-        self.slab.declare(owner, need);
+        self.declare_table(owner, need);
         self.set_native_need(
             owner,
             need,
@@ -1269,19 +1276,22 @@ impl Connector {
         Ok(())
     }
 
-    /// Record (or, with `None`, drop) the native need `owner` declared as `need`.
+    /// Record (or, with `None`, drop) the native need `owner` declared as `need`, in the need book
+    /// (cold path: a declaration).
     pub(crate) fn set_native_need(
         &self,
         owner: InstanceId,
         need: NeedId,
         record: Option<native_conns::NativeNeed>,
     ) {
-        let before = {
-            let mut needs = self.native_needs.lock().expect("native needs");
-            match record {
-                Some(r) => needs.insert((owner, need), Arc::new(r)),
-                None => needs.remove(&(owner, need)),
+        let record = record.map(Arc::new);
+        // The record let go is dropped here, after the book's writer lock is released.
+        let before = match record {
+            Some(r) => self.write_need(owner, need, |entry| entry.native.replace(r)),
+            None if self.need_book.load().need(owner, need).is_some() => {
+                self.write_need(owner, need, |entry| entry.native.take())
             }
+            None => None,
         };
         drop(before);
     }
@@ -1389,10 +1399,8 @@ impl DeclaredConns for Connector {
     }
 
     fn accept_plaintext(&self, owner: InstanceId) {
-        self.plaintext_owners
-            .lock()
-            .expect("plaintext owners")
-            .insert(owner);
+        // A grant is set as an instance is loaded: off the request path.
+        self.write_owner(owner, |page| page.plaintext = true);
     }
 
     fn declare(
@@ -1419,8 +1427,11 @@ impl DeclaredConns for Connector {
     }
 
     fn declared(&self, owner: InstanceId, need: NeedId) -> Option<Result<(), ConnError>> {
-        let declared = self.declared.lock().expect("declared needs");
-        declared.get(&(owner, need)).map(|(_, answer, _)| *answer)
+        // Read from the need book (no lock): a push or a probe asking per request takes none.
+        self.need_book
+            .load()
+            .need(owner, need)
+            .and_then(|entry| entry.answer)
     }
 
     /// THE DIAL HAS LANDED: its judgement answered and the far end took the connect (a name's
@@ -1444,7 +1455,11 @@ impl DeclaredConns for Connector {
     }
 
     fn framed(&self, owner: InstanceId, need: NeedId) -> bool {
-        self.native_need(owner, need).is_some()
+        // Read from the need book: no lock, no `Arc` clone.
+        self.need_book
+            .load()
+            .need(owner, need)
+            .is_some_and(|entry| entry.native.is_some())
     }
 
     fn serves_scheme(&self, transport: &str) -> bool {
@@ -1462,10 +1477,12 @@ impl DeclaredConns for Connector {
     }
 
     fn refusal(&self, owner: InstanceId, need: NeedId) -> Option<NeedRefusal> {
-        let declared = self.declared.lock().expect("declared needs");
-        declared
-            .get(&(owner, need))
-            .and_then(|(_, _, why)| why.clone())
+        // The need's own refusal cell, read without a lock.
+        self.need_book
+            .load()
+            .need(owner, need)
+            .and_then(|entry| entry.refusal.load_full())
+            .map(|why| NeedRefusal::clone(&why))
     }
 
     /// THE INSTANCE IS GONE: its connections close (a member lease among them ends), then every
@@ -1479,6 +1496,11 @@ impl Connector {
     /// Open `desc` on `caller`'s `need`, holding why the open failed before any connection existed
     /// as the need's refusal ([`DeclaredConns::refusal`]); an open that succeeds clears it. `how`:
     /// whether the line must be secure, the dial's own timeout, whether the open is only prepared.
+    ///
+    /// HOT PATH: everything the open reads about the need, its owner and the reuse posture comes
+    /// from ONE load of the need book (no lock), and the refusal it keeps or lets go of is written to
+    /// the need's own cell ([`native_conns::NeedEntry::keep_refusal`]): no open, refused or not,
+    /// takes a lock another core holds or copies the book.
     fn open_timed(
         &self,
         caller: InstanceId,
@@ -1487,36 +1509,37 @@ impl Connector {
         how: (bool, Option<u64>, bool),
         head: (Option<&Arc<LocatedTarget>>, Option<OwnedHead>),
     ) -> Result<ConnId, ConnError> {
+        let book = self.need_book.load();
         let mut why = None;
-        let opened = self.open_timed_reasoned(caller, need, desc, how, head, &mut why);
-        if let Some(held) = self
-            .declared
-            .lock()
-            .expect("declared needs")
-            .get_mut(&(caller, need))
+        let opened = self.open_timed_reasoned(&book, (caller, need), desc, how, head, &mut why);
+        // Only a need declared through [`DeclaredConns::declare`] keeps a refusal, as before.
+        if let Some(entry) = book
+            .need(caller, need)
+            .filter(|entry| entry.answer.is_some())
         {
-            held.2 = if opened.is_ok() { None } else { why };
+            entry.keep_refusal(if opened.is_ok() { None } else { why });
         }
+        drop(book);
         opened
     }
 
     fn open_timed_reasoned(
         &self,
-        caller: InstanceId,
-        need: NeedId,
+        book: &native_conns::NeedBook,
+        (caller, need): (InstanceId, NeedId),
         desc: &OpenDesc<'_>,
         (require_secure, dial_timeout_ms, prepare): (bool, Option<u64>, bool),
         (_, owned): (Option<&Arc<LocatedTarget>>, Option<OwnedHead>),
         why: &mut Option<NeedRefusal>,
     ) -> Result<ConnId, ConnError> {
         let started = crate::clock::now();
-        self.slab.check_need(caller, need)?;
-        let declared_timeout_ms = self
-            .declared
-            .lock()
-            .expect("declared needs")
-            .get(&(caller, need))
-            .map_or(0, |(spec, _, _)| spec.timeout_ms);
+        // FAIL-CLOSED: a need the book does not place in the table is undeclared, whatever else is held.
+        let page = book.owner(caller);
+        let entry = page
+            .and_then(|page| page.needs.get(&need))
+            .filter(|entry| entry.table)
+            .ok_or(ConnError::UndeclaredNeed)?;
+        let declared_timeout_ms = entry.timeout_ms;
         let dial_timeout_ms = dial_timeout_ms.unwrap_or(desc.timeout_ms);
         let dial_timeout_ms = if dial_timeout_ms == 0 {
             declared_timeout_ms
@@ -1543,17 +1566,18 @@ impl Connector {
             return Err(ConnError::Refused);
         }
 
-        let native = self.native_need(caller, need).ok_or(ConnError::Refused)?;
+        let native = entry.native.as_deref().ok_or(ConnError::Refused)?;
         // A natively served need has no member programs: a field only a program reads is refused.
         if prepare || read.fields.iter().any(|(name, _)| is_expected_field(name)) {
             return Err(ConnError::Refused);
         }
         drop(viewed);
         drop(lent);
+        let owner_plaintext = page.is_some_and(|page| page.plaintext);
         let held = self.open_native(
             (caller, need),
             desc,
-            &native,
+            (native, book.posture, owner_plaintext),
             (started, open_timeout),
             require_secure,
             owned,
@@ -1829,3 +1853,7 @@ pub(crate) mod support;
 #[cfg(test)]
 #[path = "tests/waiter_order_tests.rs"]
 mod waiter_order_tests;
+
+#[cfg(test)]
+#[path = "tests/need_book_tests.rs"]
+mod need_book_tests;
