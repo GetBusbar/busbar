@@ -507,6 +507,7 @@ impl PhysicalConnection {
             cancelled: CancellationToken::new(),
             ending: tokio::sync::watch::Sender::new(None),
             revocation: Mutex::new(None),
+            cancelled_by: Mutex::new(None),
             _request: request.clone(),
         });
         {
@@ -563,7 +564,7 @@ impl Drop for PhysicalConnection {
     fn drop(&mut self) {
         let flows = std::mem::take(&mut *self.flows.lock().unwrap_or_else(PoisonError::into_inner));
         for state in flows.into_values().filter_map(|state| state.upgrade()) {
-            state.cancel();
+            state.cancel("the physical connection dropped");
         }
     }
 }
@@ -607,11 +608,23 @@ struct StreamState {
     /// The watch on the revocation of the subject this request was admitted on, held while the
     /// request is live: a cancelled or retired request no longer cuts its connection.
     revocation: Mutex<Option<RevocationWatch>>,
+    /// DIAG-B9 (temporary): the first owner whose release cancelled this request, read by a
+    /// DATA unit that finds its admitted request no longer live.
+    cancelled_by: Mutex<Option<&'static str>>,
     // The response/feed owner may outlive both the Router call and all input backing.
     _request: RequestLease,
 }
 impl StreamState {
-    fn cancel(&self) {
+    fn cancel(&self, who: &'static str) {
+        {
+            let mut by = self
+                .cancelled_by
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if by.is_none() {
+                *by = Some(who);
+            }
+        }
         *self.phase.lock().unwrap_or_else(PoisonError::into_inner) = Phase::Cancelled;
         self.cancelled.cancel();
         drop(
@@ -650,7 +663,7 @@ impl StreamOwner {
             }
             same
         };
-        self.state.cancel();
+        self.state.cancel("the stream owner retired");
         removed
     }
     pub fn stream(&self) -> u64 {
@@ -924,6 +937,14 @@ impl RequestBinding {
         }
         Ok(())
     }
+    /// DIAG-B9 (temporary): the owner whose release first cancelled this request, if any.
+    pub fn diag_cancelled_by(&self) -> Option<&'static str> {
+        *self
+            .state
+            .cancelled_by
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
     pub fn check_live(&self) -> Result<(), ArrivalRefusal> {
         self.check_not_cancelled()?;
         if self.deadline.is_some_and(|at| {
@@ -1039,7 +1060,9 @@ impl PhysicalRequest {
 impl Drop for PhysicalRequest {
     fn drop(&mut self) {
         if self.cancel_on_drop {
-            self.binding.state.cancel();
+            self.binding
+                .state
+                .cancel("the physical request dropped before completion");
         }
     }
 }
@@ -1225,7 +1248,9 @@ impl CompletingPhysicalRequest {
 impl Drop for CompletingPhysicalRequest {
     fn drop(&mut self) {
         if self.cancel_on_drop {
-            self.binding.state.cancel();
+            self.binding
+                .state
+                .cancel("the completing request dropped before authorization");
         }
     }
 }
@@ -1406,7 +1431,7 @@ impl PhysicalAdminExecution {
 }
 impl Drop for PhysicalAdminExecution {
     fn drop(&mut self) {
-        self.binding.state.cancel();
+        self.binding.state.cancel("the admin execution dropped");
     }
 }
 
@@ -1450,7 +1475,7 @@ impl PhysicalPublicExecution {
 }
 impl Drop for PhysicalPublicExecution {
     fn drop(&mut self) {
-        self.binding.state.cancel();
+        self.binding.state.cancel("the public execution dropped");
     }
 }
 
@@ -1509,7 +1534,9 @@ impl PhysicalExecutionOwner {
 }
 impl Drop for PhysicalExecutionOwner {
     fn drop(&mut self) {
-        self.binding.state.cancel();
+        self.binding
+            .state
+            .cancel("the physical execution owner dropped");
     }
 }
 

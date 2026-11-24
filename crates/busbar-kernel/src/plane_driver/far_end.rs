@@ -1571,6 +1571,18 @@ impl EgressFarEnd<'_> {
     ) {
         let hard = matches!(classified.disposition, Disposition::HardDown);
         let callers_key = hard && read.callers_credential;
+        if !matches!(
+            classified.outcome,
+            Outcome::Success | Outcome::RecordNothing
+        ) {
+            tracing::warn!(
+                member_set = %read.member_set,
+                destination = read.destination.get(),
+                outcome = ?classified.outcome,
+                callers_key,
+                "DIAG-B10 a classified reading charges the member's breaker (a sub-threshold bench where the cell benches)"
+            );
+        }
         if !callers_key
             && self.breaker().observe_attempt(
                 &read.member_set,
@@ -1801,6 +1813,11 @@ impl EgressFarEnd<'_> {
         let mut walking = {
             let mut w = self.lock();
             if w.walking || w.retiring != 0 {
+                tracing::warn!(
+                    walking = w.walking,
+                    retiring = w.retiring,
+                    "DIAG-B10 walk exhausted before a pick: the far end is already walking or retiring"
+                );
                 return exhausted(&Shed::internal());
             }
             w.walking = true;
@@ -1817,9 +1834,16 @@ impl EgressFarEnd<'_> {
         let probe = {
             let mut w = self.lock();
             if let Some(reason) = w.refused.take() {
+                tracing::warn!(
+                    reason = reason.as_str(),
+                    "DIAG-B10 walk exhausted before a pick: a refusal was held"
+                );
                 return Pick::Refused(reason);
             }
             if self.route.once && w.sent && w.local.is_none() {
+                tracing::warn!(
+                    "DIAG-B10 walk exhausted before a pick: a send-once route has already sent"
+                );
                 return exhausted(&Shed::empty_set());
             }
             if !walking.walk.ctx().elapsed(at) {
@@ -1838,18 +1862,40 @@ impl EgressFarEnd<'_> {
                 (1, token.call()),
             );
         }
-        let wait =
-            match walking
-                .walk
-                .next_shaped(&ports, self.route.affinity, Some(self), token, at)
-            {
-                Step::Take(taken) => return self.admit_taken(taken, token.call()),
-                Step::Shed(shed) => return shed_pick(&shed),
-                Step::Wait(wait) => wait,
-            };
+        let wait = match walking.walk.next_shaped(
+            &ports,
+            self.route.affinity,
+            Some(self),
+            token,
+            at,
+        ) {
+            Step::Take(taken) => return self.admit_taken(taken, token.call()),
+            Step::Shed(shed) => {
+                tracing::warn!(
+                    status = shed.status,
+                    detail = shed.detail,
+                    retry_after = ?shed.retry_after_secs,
+                    gate = shed.gate_rejected,
+                    phase = ?walking.walk.walking(),
+                    passed_over = ?walking.walk.ctx().excluded_reasons(),
+                    wants_stream = self.route.wants_stream,
+                    "DIAG-B10 walk exhausted at the pick: the member set's terminal shed (passed_over names each member's breaker/capacity reason)"
+                );
+                return shed_pick(&shed);
+            }
+            Step::Wait(wait) => wait,
+        };
         let parked = match walking.walk.park_owned(&ports, wait, token, at) {
             Ok(parked) => parked,
-            Err(shed) => return exhausted(&shed),
+            Err(shed) => {
+                tracing::warn!(
+                    status = shed.status,
+                    detail = shed.detail,
+                    passed_over = ?walking.walk.ctx().excluded_reasons(),
+                    "DIAG-B10 walk exhausted at the park: no member waits on capacity"
+                );
+                return exhausted(&shed);
+            }
         };
         walking.publish();
         // The waiter counts in the node's depth for as long as it waits, and out on every exit.
@@ -1859,7 +1905,14 @@ impl EgressFarEnd<'_> {
         let woke = waited.at();
         match walking.walk.waited(&ports, waited, token, woke) {
             Ok(taken) => self.admit_taken(taken, token.call()),
-            Err(shed) => exhausted(&shed),
+            Err(shed) => {
+                tracing::warn!(
+                    status = shed.status,
+                    detail = shed.detail,
+                    "DIAG-B10 walk exhausted after the wait: no member freed in time"
+                );
+                exhausted(&shed)
+            }
         }
     }
 
@@ -1910,6 +1963,12 @@ impl EgressFarEnd<'_> {
                 let outcome = Outcome::Transient { retry_after: None };
                 let member_set = Self::metric_member_set(&live.member_set, &live.member);
                 let destination = live.member.destination;
+                tracing::warn!(
+                    member_set = %live.member_set,
+                    destination = destination.get(),
+                    failover,
+                    "DIAG-B10 an unanswered attempt charges the member's breaker a transient failure (a sub-threshold bench where the cell benches)"
+                );
                 if self.breaker().observe_attempt(
                     &live.member_set,
                     destination,
@@ -3616,6 +3675,12 @@ impl EgressFarEnd<'_> {
                 })
         };
         if let Some((attempt, member_set, metric_member_set, destination, probe_epoch)) = target {
+            tracing::warn!(
+                member_set = %member_set,
+                destination = destination.get(),
+                wants_stream = self.route.wants_stream,
+                "DIAG-B10 a reply cut after its answer charges the member's breaker a transient failure (a sub-threshold bench where the cell benches)"
+            );
             if self.breaker().observe_attempt(
                 &member_set,
                 destination,
