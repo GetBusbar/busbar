@@ -615,8 +615,19 @@ impl DatagramSession {
         // PATH_TARGET egress refused (the reflection guard holds what core sends it until it is verified).
         let id = match self.paths.heard(from, now) {
             Some(id) => id,
-            None => match self.paths.make(from, false, now) {
-                Ok(id) => {
+            None => match self.paths.make_heard(from, now) {
+                Ok((id, gone)) => {
+                    // A heard-only path gave way (its id is gone): forget what core kept for it, tell PATH_GONE.
+                    if let Some(gone) = gone {
+                        self.ledgers.retain(|l| l.path != gone.id);
+                        self.budgets.retain(|(p, _)| *p != gone.id);
+                        self.security.retain(|(p, _)| *p != gone.id);
+                        self.events.push_back(Ev::Path {
+                            path: gone.id,
+                            flags: wire::PATH_GONE,
+                            addr: addr_text(gone.addr),
+                        });
+                    }
                     if let Some(at) = self.denied.iter().position(|a| *a == from) {
                         self.denied.remove(at);
                         self.rules.audit.denied_then_heard(self.rules.route, from);
@@ -629,7 +640,11 @@ impl DatagramSession {
                     });
                     id
                 }
-                Err(_) => {
+                Err(super::paths::HeardRefusal::Throttled) => {
+                    self.unadmitted += 1;
+                    return;
+                }
+                Err(super::paths::HeardRefusal::Full) => {
                     self.dropped += 1;
                     return;
                 }
