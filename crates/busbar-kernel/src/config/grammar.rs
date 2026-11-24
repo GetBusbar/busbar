@@ -21,6 +21,8 @@ use super::PluginsCfg;
 pub struct PreparedConfigRead {
     grammar: Grammar,
     planes: Vec<crate::plane_driver::provider_catalog::ProviderPlane>,
+    /// Every admitted plane image's D_PROVIDER_PROTOCOL words, a plane with no provider schema's among them.
+    declared_protocols: Vec<String>,
     context: Option<Arc<dyn std::any::Any + Send + Sync>>,
     input: Option<(PluginsCfg, BTreeMap<String, String>)>,
 }
@@ -31,6 +33,7 @@ impl PreparedConfigRead {
         Self {
             grammar,
             planes: Vec::new(),
+            declared_protocols: Vec::new(),
             context: None,
             input: None,
         }
@@ -51,11 +54,21 @@ impl PreparedConfigRead {
         self
     }
 
+    #[must_use]
+    pub fn with_declared_protocols(mut self, words: Vec<String>) -> Self {
+        self.declared_protocols = words;
+        self
+    }
+
     pub fn grammar(&self) -> &Grammar {
         &self.grammar
     }
     pub fn provider_planes(&self) -> &[crate::plane_driver::provider_catalog::ProviderPlane] {
         &self.planes
+    }
+    /// The protocol words some admitted plane declares, whether or not it has a provider schema.
+    pub fn declared_protocols(&self) -> &[String] {
+        &self.declared_protocols
     }
     pub fn context<T: std::any::Any + Send + Sync>(&self) -> Option<&T> {
         self.context.as_ref()?.downcast_ref()

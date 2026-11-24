@@ -542,3 +542,61 @@ fn registrations_lend_the_backend_protocol_and_keep_its_authored_source() {
     }
     assert_eq!(split.reattach(&split.visible_bag).unwrap(), config);
 }
+
+#[test]
+fn an_inline_protocol_reaches_only_a_plane_that_lends_it_and_core_keeps_it() {
+    use crate::config::providers::{Library, LibraryPlane, Referrer};
+    use busbar_contract::json::JsonContainerTrait as _;
+
+    let empty = json!({});
+    let library = Library {
+        shipped: empty.as_object().unwrap(),
+        deployed: empty.as_object().unwrap(),
+    };
+    let config = json!({"servers": {"inline": {
+        "url": "https://inline.test",
+        "protocol": "tool-wire",
+        "custom": "kept",
+    }}});
+    let plane = LibraryPlane {
+        block: "tools",
+        protocols: &["tool-wire"],
+        schema: None,
+    };
+    let admitted = [plane];
+    for (registration_default, visible) in [
+        // No D_REGISTRATION_DEFAULT_PROTOCOL: the plane takes no `protocol` key, so its copy carries none.
+        (None, json!({"custom": "kept"})),
+        // A lending plane still receives the word.
+        (
+            Some("tool-wire"),
+            json!({"custom": "kept", "protocol": "tool-wire"}),
+        ),
+    ] {
+        let referrer = Referrer {
+            plane,
+            admitted: &admitted,
+            registration_default,
+        };
+        let split = super::declared_with_library(
+            "tools",
+            &config,
+            &["/servers/*"],
+            &library,
+            Some(&referrer),
+            &busbar_contract::secret_ref::Sugars::default(),
+            &anchor,
+        )
+        .expect("an inline registration stating its plane's protocol");
+        assert_eq!(
+            split.visible_bag["servers"]["inline"], visible,
+            "registration_default {registration_default:?}"
+        );
+        // Core records the authored protocol: the write-back restores the registration as the operator wrote it.
+        assert_eq!(
+            split.reattach(&split.visible_bag).unwrap(),
+            config,
+            "registration_default {registration_default:?}"
+        );
+    }
+}

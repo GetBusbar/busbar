@@ -50,7 +50,7 @@ use busbar_kernel_breaker::{
     ReportedHardDown,
 };
 use busbar_kernel_egress::ports::{
-    Admit, AttemptOutcome, Breaker, Classified, Outcome, Unavailable, UpstreamStatus,
+    Admit, AttemptOutcome, Breaker, Classified, MemberSlots, Outcome, Unavailable, UpstreamStatus,
 };
 use foldhash::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -110,6 +110,41 @@ pub struct BreakerAdapter {
     /// them all (docs/circuit-breaker.md "Breaker cell"). Empty for an adapter of its own
     /// destinations.
     siblings: foldhash::HashMap<DestinationId, Arc<[DestinationId]>>,
+    /// Where a trip this adapter records is counted: the retained breaker's, read by `/stats` and
+    /// the admin rows. `None` for an adapter of its own destinations.
+    trips: Option<Arc<Trips>>,
+}
+
+/// Each retained destination's breaker trips: how many, and the Unix second of the latest. A
+/// trip is the `tripped` verdict of a recorded attempt (a closed cell opening, a hard-down
+/// included); the counts follow the destination across applies and go with it.
+#[derive(Default)]
+struct Trips(Mutex<HashMap<DestinationId, (u64, u64)>>);
+
+impl Trips {
+    fn record(&self, at: DestinationId, now: u64) {
+        let mut trips = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (count, last) = trips.entry(at).or_default();
+        *count = count.saturating_add(1);
+        *last = (*last).max(now);
+    }
+
+    /// `at`'s trips and the second of its latest (0 = it never tripped).
+    fn read(&self, at: DestinationId) -> (u64, u64) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&at)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn forget(&self, at: DestinationId) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&at);
+    }
 }
 
 impl BreakerAdapter {
@@ -124,6 +159,7 @@ impl BreakerAdapter {
             budgets: HashMap::default(),
             retained: None,
             siblings: foldhash::HashMap::default(),
+            trips: None,
         }
     }
 
@@ -140,6 +176,17 @@ impl BreakerAdapter {
         self.budgets
             .get(&destination)
             .is_some_and(|budget| budget.remaining() == Some(0))
+    }
+
+    /// Count a trip of retained destination `at` at `now` where this adapter counts trips; the
+    /// verdict passes through.
+    fn count_trip(&self, tripped: bool, at: DestinationId, now: u64) -> bool {
+        if tripped {
+            if let Some(trips) = &self.trips {
+                trips.record(at, now);
+            }
+        }
+        tripped
     }
 
     fn with_policy(
@@ -174,11 +221,13 @@ impl BreakerAdapter {
                 .flat_map(|group| group.iter())
                 .filter(|&&other| other != at)
             {
-                unit.hard_down_stated(*sibling, attempt.reason, now);
+                let sibling_tripped = unit.hard_down_stated(*sibling, attempt.reason, now);
+                self.count_trip(sibling_tripped, *sibling, now);
             }
-            return tripped;
+            return self.count_trip(tripped, at, now);
         }
-        record(unit, at, cfg)
+        let tripped = record(unit, at, cfg);
+        self.count_trip(tripped, at, now)
     }
 }
 
@@ -216,6 +265,7 @@ struct RetainedRoute {
     identity: Arc<RouteIdentity>,
     registry: Arc<Mutex<RetainedRoutes>>,
     unit: Arc<BreakerUnit>,
+    trips: Arc<Trips>,
 }
 
 impl Drop for RetainedRoute {
@@ -232,12 +282,16 @@ impl Drop for RetainedRoute {
         }
         drop(routes);
         self.unit.retire_destination(self.at);
+        self.trips.forget(self.at);
     }
 }
 
 #[derive(Default)]
 struct NamedLanes {
     by_name: HashMap<Box<str>, Vec<DestinationId>>,
+    /// Each lane's capped members' slots, the ones the walk takes (each once, however many of the
+    /// lane's destinations dial its member).
+    slots: HashMap<Box<str>, Vec<Arc<MemberSlots>>>,
     // The stats reader may outlive the serving adapter between generations.
     _routes: Option<Arc<GenerationRoutes>>,
 }
@@ -251,8 +305,10 @@ pub(crate) struct RetainedBreaker {
     unit: Arc<BreakerUnit>,
     routes: Arc<Mutex<RetainedRoutes>>,
     /// The live generation's lanes: each walked member's registration to its retained destinations, what
-    /// `/stats` reads by ([`SeatBreakers`]). Replaced whole by each generation's [`Self::name_lanes`].
+    /// `/stats` reads by ([`SeatBreakers`]). Replaced whole by each generation's [`Self::name_lanes_with_slots`].
     lanes: Mutex<NamedLanes>,
+    /// The trips every generation's adapter records on the retained destinations.
+    trips: Arc<Trips>,
 }
 
 impl RetainedBreaker {
@@ -262,6 +318,7 @@ impl RetainedBreaker {
             unit: Arc::new(BreakerUnit::new()),
             routes: Arc::default(),
             lanes: Mutex::default(),
+            trips: Arc::default(),
         }
     }
 
@@ -275,6 +332,7 @@ impl RetainedBreaker {
             unit: Arc::clone(&self.unit),
             routes: Arc::clone(&self.routes),
             lanes: Mutex::default(),
+            trips: Arc::clone(&self.trips),
         }
     }
 
@@ -294,6 +352,7 @@ impl RetainedBreaker {
             identity: Arc::clone(&identity),
             registry: Arc::clone(&self.routes),
             unit: Arc::clone(&self.unit),
+            trips: Arc::clone(&self.trips),
         });
         registry
             .by_identity
@@ -301,15 +360,28 @@ impl RetainedBreaker {
         Ok(route)
     }
 
-    /// Name the live generation's lanes: each walked member's registration with the retained destination
-    /// `breaker` (that generation's adapter) records it under. The previous generation's naming is
-    /// dropped whole: a lane an apply removes is read by no later `/stats`.
+    /// [`Self::name_lanes_with_slots`] with no capped member.
+    #[cfg(test)]
     pub(crate) fn name_lanes<'a>(
         &self,
         breaker: &BreakerAdapter,
         members: impl IntoIterator<Item = (DestinationId, &'a str)>,
     ) {
+        self.name_lanes_with_slots(breaker, members, &std::collections::BTreeMap::new());
+    }
+
+    /// Name the live generation's lanes: each walked member's registration with the retained destination
+    /// `breaker` (that generation's adapter) records it under, and the slots `capacity` (the
+    /// generation's destinations to the slots its walk takes) gives the lane's capped members. The
+    /// previous generation's naming is dropped whole: a lane an apply removes is read by no later `/stats`.
+    pub(crate) fn name_lanes_with_slots<'a>(
+        &self,
+        breaker: &BreakerAdapter,
+        members: impl IntoIterator<Item = (DestinationId, &'a str)>,
+        capacity: &std::collections::BTreeMap<DestinationId, Arc<MemberSlots>>,
+    ) {
         let mut lanes: HashMap<Box<str>, Vec<DestinationId>> = HashMap::default();
+        let mut slots: HashMap<Box<str>, Vec<Arc<MemberSlots>>> = HashMap::default();
         for (destination, name) in members {
             let Some(at) = breaker.at(destination) else {
                 continue;
@@ -320,6 +392,12 @@ impl RetainedBreaker {
                 .next()
                 .unwrap_or(name);
             lanes.entry(registration.into()).or_default().push(at);
+            if let Some(held) = capacity.get(&destination) {
+                let lane = slots.entry(registration.into()).or_default();
+                if !lane.iter().any(|known| Arc::ptr_eq(known, held)) {
+                    lane.push(Arc::clone(held));
+                }
+            }
         }
         for destinations in lanes.values_mut() {
             destinations.sort_unstable();
@@ -327,29 +405,76 @@ impl RetainedBreaker {
         }
         *self.lanes.lock().unwrap_or_else(PoisonError::into_inner) = NamedLanes {
             by_name: lanes,
+            slots,
             _routes: breaker.retained.clone(),
         };
     }
 
-    /// The lane keyed `key` as this instance's unit holds it: counts summed and the
-    /// worst state over the lane's destinations. `None` = no walk of this instance serves it.
-    fn read_lane(&self, key: &str) -> Option<(u64, u64, CellState)> {
+    /// The lane keyed `key` as this instance's unit holds it: counts summed, the worst state and
+    /// the latest trip over the lane's destinations. `None` = no walk of this instance serves it.
+    fn read_lane(&self, key: &str) -> Option<HeldLane> {
         let lanes = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
         let destinations = lanes.by_name.get(key)?;
-        Some(
-            destinations
-                .iter()
-                .fold((0, 0, CellState::Closed), |(ok, err, state), &at| {
-                    let Some((o, e, held)) = self.unit.lifetime_state(at) else {
-                        return (ok, err, state);
-                    };
-                    (
-                        ok.saturating_add(o),
-                        err.saturating_add(e),
-                        state.worse(held),
-                    )
-                }),
-        )
+        Some(destinations.iter().fold(HeldLane::default(), |held, &at| {
+            let (trips, last_trip_at) = self.trips.read(at);
+            let (ok, err, state) =
+                self.unit
+                    .lifetime_state(at)
+                    .unwrap_or((0, 0, CellState::Closed));
+            held.and(HeldLane {
+                ok,
+                err,
+                state,
+                trips,
+                last_trip_at,
+            })
+        }))
+    }
+
+    /// The slots of the lane keyed `key`'s capped members, each added to `into` once.
+    fn lane_slots(&self, key: &str, into: &mut Vec<Arc<MemberSlots>>) {
+        let lanes = self.lanes.lock().unwrap_or_else(PoisonError::into_inner);
+        for held in lanes.slots.get(key).into_iter().flatten() {
+            if !into.iter().any(|known| Arc::ptr_eq(known, held)) {
+                into.push(Arc::clone(held));
+            }
+        }
+    }
+}
+
+/// One lane as one or more retained breakers hold it.
+#[derive(Clone, Copy)]
+struct HeldLane {
+    ok: u64,
+    err: u64,
+    state: CellState,
+    trips: u64,
+    /// Unix second of the latest trip, 0 = none.
+    last_trip_at: u64,
+}
+
+impl Default for HeldLane {
+    fn default() -> Self {
+        HeldLane {
+            ok: 0,
+            err: 0,
+            state: CellState::Closed,
+            trips: 0,
+            last_trip_at: 0,
+        }
+    }
+}
+
+impl HeldLane {
+    /// Counts summed, the worse state, the later trip.
+    fn and(self, other: HeldLane) -> HeldLane {
+        HeldLane {
+            ok: self.ok.saturating_add(other.ok),
+            err: self.err.saturating_add(other.err),
+            state: self.state.worse(other.state),
+            trips: self.trips.saturating_add(other.trips),
+            last_trip_at: self.last_trip_at.max(other.last_trip_at),
+        }
     }
 }
 
@@ -376,18 +501,23 @@ impl SeatBreakers {
 
 impl busbar_kernel::breaker_readout::BreakerReadout for SeatBreakers {
     fn lane(&self, key: &str) -> Option<busbar_kernel::breaker_readout::LaneReading> {
-        let (ok, err, state) = self
-            .0
-            .get(key)?
+        let seats = self.0.get(key)?;
+        let held = seats
             .iter()
             .filter_map(|retained| retained.read_lane(key))
-            .reduce(|(ok, err, state), (o, e, s)| {
-                (ok.saturating_add(o), err.saturating_add(e), state.worse(s))
-            })?;
+            .reduce(HeldLane::and)?;
+        let mut slots = Vec::new();
+        for retained in seats {
+            retained.lane_slots(key, &mut slots);
+        }
         Some(busbar_kernel::breaker_readout::LaneReading {
-            ok,
-            err,
-            state: kernel_state(state),
+            ok: held.ok,
+            err: held.err,
+            state: kernel_state(held.state),
+            trips: held.trips,
+            last_trip_at: (held.last_trip_at > 0).then_some(held.last_trip_at),
+            free_slots: (!slots.is_empty())
+                .then(|| slots.iter().map(|held| held.available_permits()).sum()),
         })
     }
 }
@@ -482,6 +612,7 @@ impl RetainedBreaker {
             budgets,
             retained: Some(Arc::new(mapped)),
             siblings,
+            trips: Some(Arc::clone(&self.trips)),
         })
     }
 }

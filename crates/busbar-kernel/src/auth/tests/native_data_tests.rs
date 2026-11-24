@@ -296,6 +296,18 @@ fn fixture_editing(
     open: bool,
     edit: impl FnOnce(&mut crate::state::App),
 ) -> Fixture {
+    fixture_charging(allowed, selects, limits, open, edit, None)
+}
+
+/// [`fixture_editing`] whose route's plane states `charges` (`None`: no item, every class).
+fn fixture_charging(
+    allowed: bool,
+    selects: bool,
+    limits: Vec<crate::config::groups::LimitCfg>,
+    open: bool,
+    edit: impl FnOnce(&mut crate::state::App),
+    charges: Option<&[Box<str>]>,
+) -> Fixture {
     let caller = Caller::for_test(Arc::from("plane/test"), KindCode::Plane);
     let core = Arc::new(KernelServices::new());
     let native = core.admit_native_invocation(&caller).unwrap();
@@ -361,6 +373,7 @@ fn fixture_editing(
             },
             Money::Unit,
         )
+        .with_charges(charges)
     };
     let mounted = Mounted {
         record: record.clone(),
@@ -1681,6 +1694,75 @@ async fn native_data_route_that_selects_nothing_is_admitted_with_one_unit_and_it
     assert!(execution.selected().is_none());
 }
 
+/// FWD-GAP-1, MONEY (#42 with DESIGN-REFINE MONEY-DECLARED-UNITS): a member on a lane the rate
+/// card in force names no price for is never dialled for a unit that charges money, while a
+/// counted unit (its route charges no money unit) is priced at nothing whatever the card says, so
+/// no lane is unpriced for it and its member is dialled. Both units are admitted through the real
+/// session on a deployment whose card names only "priced"; the egress member walk asks exactly
+/// this of the admitted `Pending` (`port_egress`, `Pending::lane_unpriced`). A route stating
+/// `Money::None` never opens a unit (it is served unbilled, with no `Pending`), so the counted
+/// unit here is the one a plane states: money moves, its charges name no class.
+#[tokio::test]
+async fn a_counted_unit_on_an_unpriced_lane_is_dialled_and_a_charging_one_is_not() {
+    let priced_only = |app: &mut crate::state::App| {
+        let card: BTreeMap<String, crate::config::RateEntryCfg> = BTreeMap::from([(
+            "priced".to_string(),
+            crate::config::RateEntryCfg::of([
+                (busbar_contract::test_units::UNIT_INPUT, 2_000_000),
+                (busbar_contract::test_units::UNIT_OUTPUT, 8_000_000),
+            ]),
+        )]);
+        app.cost = Arc::new(crate::cost::CostBasis::resolve_parts(
+            Some(&card),
+            1,
+            &BTreeMap::from([(
+                "g".into(),
+                GroupCfg {
+                    enabled: true,
+                    ..Default::default()
+                },
+            )]),
+        ));
+        assert!(!app.cost.lane_unpriced("priced"));
+        assert!(app.cost.lane_unpriced("unpriced"));
+    };
+    let (charging, _charging_owner) = request_on(fixture_charging(
+        true,
+        false,
+        Vec::new(),
+        false,
+        priced_only,
+        None,
+    ))
+    .await;
+    let (counted, _counted_owner) = request_on(fixture_charging(
+        true,
+        false,
+        Vec::new(),
+        false,
+        priced_only,
+        Some(&[][..]),
+    ))
+    .await;
+    assert!(charging.admitted.is_ok(), "the charging unit is admitted");
+    assert!(counted.admitted.is_ok(), "the counted unit is admitted");
+    let charging = charging.pending.pending();
+    let counted = counted.pending.pending();
+    assert!(charging.admitted().unwrap().request.charges_money());
+    assert!(!counted.admitted().unwrap().request.charges_money());
+
+    assert!(
+        charging.lane_unpriced("unpriced"),
+        "a unit that charges money is never dialled on a lane the card does not price"
+    );
+    assert!(!charging.lane_unpriced("priced"));
+    assert!(
+        !counted.lane_unpriced("unpriced"),
+        "a counted unit is priced at nothing: a lane the card does not price is still dialled"
+    );
+    assert!(!counted.lane_unpriced("priced"));
+}
+
 #[tokio::test]
 async fn native_data_route_that_selects_nothing_is_refused_by_its_budget_and_its_rate_limit() {
     for metric in [
@@ -1701,6 +1783,41 @@ async fn native_data_route_that_selects_nothing_is_refused_by_its_budget_and_its
         let decision = refused.refusal.unwrap();
         assert!(refused.pending.take_refusal(&decision).is_ok());
     }
+}
+
+/// A route whose plane states no money unit (`charges: []`) is a counted unit: a key whose budget
+/// is spent is admitted with no price and no budget judged, while the same route stating no
+/// charges (every class) is refused on that budget.
+#[tokio::test]
+async fn a_route_that_charges_no_money_admits_a_key_with_a_spent_budget_as_a_counted_unit() {
+    let spent = || vec![limit(crate::config::groups::LimitMetric::Budget)];
+    let no_charges: &[Box<str>] = &[];
+    let counted = fixture_charging(true, false, spent(), false, |_| {}, Some(no_charges));
+    assert!(!counted.route.record.charges_money());
+    let (served, _owner) = request_on(counted).await;
+    assert!(
+        served.admitted.is_ok(),
+        "a counted unit is admitted past a spent budget"
+    );
+    assert_eq!(served.commits, 1);
+    assert_eq!(served.open_units, 1, "the counted unit is open");
+    assert!(served.effects);
+    let request = &served
+        .pending
+        .pending()
+        .admitted()
+        .expect("the counted unit was admitted")
+        .request;
+    assert!(!request.charges_money(), "admitted as a counted unit");
+
+    let charging = fixture_charging(true, false, spent(), false, |_| {}, None);
+    assert!(charging.route.record.charges_money());
+    let (refused, _owner) = request_on(charging).await;
+    assert!(
+        matches!(refused.admitted, Err(SessionError::AdmissionRefused(_))),
+        "the same route charging every class is refused on the spent budget"
+    );
+    assert_eq!(refused.open_units, 0, "nothing is charged");
 }
 
 #[tokio::test]
