@@ -270,7 +270,7 @@ fn work_bounds<'a>(
         .iter()
         .filter(|(_, section)| section.get(RESERVED_WORK_KEY).is_some())
         .map(|(instance, section)| {
-            WorkBounds::of_section(section_key(*instance), section, WorkBounds::DEFAULT)
+            WorkBounds::of_section(section_key(instance), section, WorkBounds::DEFAULT)
                 .map(|bounds| (Arc::from(*instance), bounds))
         })
         .collect()
@@ -460,8 +460,11 @@ pub(crate) async fn recover_ports(booted: &Booted, app: Arc<busbar_kernel::state
                 continue;
             }
             let request_id = RECOVERY_REQUESTS.fetch_add(1, Ordering::Relaxed);
-            match tokio::time::timeout(RECOVERY_POLL, seat.recover(&work, &key.id, request_id))
-                .await
+            match Box::pin(tokio::time::timeout(
+                RECOVERY_POLL,
+                seat.recover(&work, &key.id, request_id),
+            ))
+            .await
             {
                 Ok(Ok(())) => {}
                 Ok(Err(refused)) => {
@@ -1019,7 +1022,7 @@ pub(crate) fn route_auth(
             .ok_or_else(|| format!("{}: the admitted auth describe does not decode", one.name))?;
         stated.push((one.name.as_str(), facts));
     }
-    let listed = |name: &str, list: &[&str]| list.iter().any(|entry| *entry == name);
+    let listed = |name: &str, list: &[&str]| list.contains(&name);
     let configured: Vec<ConfiguredAuth<'_>> = stated
         .iter()
         .filter(|(name, _)| {
@@ -1320,6 +1323,12 @@ fn plane_protocols(described: &busbar_plugin_loader::instance::Described) -> Vec
         .collect()
 }
 
+/// The instances a registration pass returns, and each implicit instance's admitted style by name.
+type RegistrationBindings = (
+    Vec<Configured>,
+    std::collections::BTreeMap<Box<str>, super::min3_outbound_auth::AdmittedStyle>,
+);
+
 /// Every plane instance's registration `auth:` bindings resolved against the admitted auth images
 /// (IF §12.18 upstream bindings, `upstreams::Declared::resolve_bindings`): each registration's
 /// definition takes its binding (the auth instance, the caller/scoped/per-request flags its style
@@ -1339,13 +1348,7 @@ pub(crate) fn registration_bindings(
     instances: &[Configured],
     operator_names: &std::collections::BTreeSet<String>,
     declared: &mut std::collections::BTreeMap<String, busbar_kernel::upstreams::Declared>,
-) -> Result<
-    (
-        Vec<Configured>,
-        std::collections::BTreeMap<Box<str>, super::min3_outbound_auth::AdmittedStyle>,
-    ),
-    String,
-> {
+) -> Result<RegistrationBindings, String> {
     use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
     struct Operator {
         name: String,

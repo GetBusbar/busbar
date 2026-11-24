@@ -257,16 +257,16 @@ fn refused(status: u16, reason: Option<&str>, message: &str, details: &Value) ->
     )
 }
 
-fn last_event_id(headers: &HeaderMap) -> Result<Option<String>, Response> {
+fn last_event_id(headers: &HeaderMap) -> Result<Option<String>, Box<Response>> {
     match headers.get(LAST_EVENT_ID) {
         None => Ok(None),
         Some(value) => value.to_str().map(|id| Some(id.to_owned())).map_err(|_| {
-            refused(
+            Box::new(refused(
                 400,
                 Some("malformed_cursor"),
                 "the `Last-Event-ID` is not an event id of this stream",
                 &json::json!({}),
-            )
+            ))
         }),
     }
 }
@@ -379,7 +379,7 @@ pub(crate) async fn records_stream(
     }
     let last = match last_event_id(headers) {
         Ok(last) => last,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let (node, head) = records::bounds(&*view);
     let cursor = match last
@@ -581,7 +581,7 @@ pub(crate) async fn audit_stream(
     };
     let last = match last_event_id(headers) {
         Ok(last) => last,
-        Err(refusal) => return refusal,
+        Err(refusal) => return *refusal,
     };
     let after = match last.as_deref().map(AuditPosition::parse) {
         None => None,
