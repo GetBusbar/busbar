@@ -776,7 +776,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-agents"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=5da08573b1db702a8eeef8ae33fce83c5985e036#5da08573b1db702a8eeef8ae33fce83c5985e036"
+source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=4c356ee4919e0f63b4236148a0d9750e8a6e18ef#4c356ee4919e0f63b4236148a0d9750e8a6e18ef"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
@@ -807,7 +807,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-models"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=80c75329d7d3e7e77fde185475caf3f8a8ff1452#80c75329d7d3e7e77fde185475caf3f8a8ff1452"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=d6b985950e58f917df1da4299930c47e079c9ca9#d6b985950e58f917df1da4299930c47e079c9ca9"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
@@ -828,7 +828,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streams"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=2057c7b178430e9f3eb64b6f6b9d5c9528cb644f#2057c7b178430e9f3eb64b6f6b9d5c9528cb644f"
+source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=0d624bd1be424dcc020b3f1a4919b873b8250922#0d624bd1be424dcc020b3f1a4919b873b8250922"
 dependencies = [
  "base64 0.22.1",
  "bumpalo",
@@ -845,7 +845,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-tools"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=821bc3e5bb884df3bae655e06e848fb26e348b79#821bc3e5bb884df3bae655e06e848fb26e348b79"
+source = "git+https://github.com/GetBusbar/busbar-plane-mcp?rev=24a8f4836a08caef8b3c27c2e4562ca31ab979e2#24a8f4836a08caef8b3c27c2e4562ca31ab979e2"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",

@@ -653,7 +653,7 @@ busbar-store-postgres = { git = "https://github.com/GetBusbar/busbar-store-postg
 # 2fa0fc7 (forge tag engine-pin-2fa0fc7f: integration head f6afc88 + the E01 phase-2 plane commits) over 409b1da: its logic crate is busbar-plane-models (PLANE-RENAME-NOUNS;
 # the alias llm and identity busbar-plane-llm stay former_names; root term still `pools`). It carries the 1.5.5
 # reserved-name sentences, D_METRIC_LABEL pool/lane words and the boot narration (D295). The instance name stays `llm`.
-busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "80c75329d7d3e7e77fde185475caf3f8a8ff1452" }
+busbar-plane-models = { git = "https://github.com/GetBusbar/busbar-plane-llm", rev = "d6b985950e58f917df1da4299930c47e079c9ca9" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "baccc0c9fd59a02fd801281b51c5831dda5c137d" }
 busbar-auth-admin-tokens-plugin = { git = "https://github.com/GetBusbar/busbar-auth-admin-tokens", rev = "baccc0c9fd59a02fd801281b51c5831dda5c137d" }
@@ -732,7 +732,7 @@ busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory"
 # by the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `mcp`.
 # Pinned at 8a03a12 (tag engine-pin-8a03a12): 28e3f87 without 570f306/6d87cdf, the /*/env/* secret
 # declaration for a 1.5.x tools: shape that 1.5.5 never had (V155-TRUTH).
-busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "821bc3e5bb884df3bae655e06e848fb26e348b79" }
+busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "24a8f4836a08caef8b3c27c2e4562ca31ab979e2" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
@@ -742,17 +742,17 @@ busbar-plane-decisions = { git = "https://github.com/GetBusbar/busbar-plane-deci
 # 128 commits over 0332e5b (which it contains): its logic crate is busbar-plane-agents (PLANE-RENAME-NOUNS; the
 # alias a2a and identity busbar-plane-a2a stay former_names). It names busbar-contract and busbar-plugin-abi by
 # the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `a2a`.
-busbar-plane-agents = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "5da08573b1db702a8eeef8ae33fce83c5985e036" }
+busbar-plane-agents = { git = "https://github.com/GetBusbar/busbar-plane-a2a", rev = "4c356ee4919e0f63b4236148a0d9750e8a6e18ef" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 632c0a4 adds the
 # xdialect deploy correction (upstream_model) to 8f49dba: its far-end words (openai_realtime, gemini_live:
 # A3-STREAMS-OWN-WORDS) and session.model membership refusal (PV-7) are unchanged.
-busbar-plane-streams = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "2057c7b178430e9f3eb64b6f6b9d5c9528cb644f" }
+busbar-plane-streams = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "0d624bd1be424dcc020b3f1a4919b873b8250922" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
 # (`cargo build -p busbar-plane-streams-plugin`), so the dropped door is compiled against the host's
 # busbar-contract through the [patch] below, exactly as the linked row is. Built from the plane's own
 # lock it carried the plane repo's busbar pin, whose plane ops table is not the host's, and every
 # leg's dropped half was refused at load (TableSlots { door: 16, host: 17 }).
-busbar-plane-streams-plugin = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "2057c7b178430e9f3eb64b6f6b9d5c9528cb644f" }
+busbar-plane-streams-plugin = { git = "https://github.com/GetBusbar/busbar-plane-streaming", rev = "0d624bd1be424dcc020b3f1a4919b873b8250922" }
 arc-swap = "1"
 foldhash = "0.2"
 async-trait = "0.1"
