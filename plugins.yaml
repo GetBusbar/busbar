@@ -431,7 +431,7 @@ plugins:
       constant: "PROVIDER_KEYS"
       sha256: "c92729b4811679bdebaae40e60d02df6adb32247803ae15f85d9652a1bf952f5"
     alias: llm
-    vocabulary: [llm, pool, pools, model, models, dialect, dialects, chat, completions, embedding, embeddings, token_input, token_output, token_cache, anthropic, openai, gemini, bedrock]
+    vocabulary: [llm, pool, pools, model, models, dialect, dialects, chat, completions, embedding, embeddings, token_input, token_output, token_cache, anthropic, openai, gemini, bedrock, tpm]
     crate: busbar-plane-models-plugin
     version_line: "1.0"
     service: none

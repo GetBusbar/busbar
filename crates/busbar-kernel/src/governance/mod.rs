@@ -121,7 +121,7 @@ pub(crate) struct LaneCell {
     /// UTC day start in seconds, when the writer recorded it.
     pub(crate) day: Option<u64>,
     /// (1.6.0 M1b) The name-keyed CURRENT unit counters — the reserved four
-    /// (`input`/`output`/`cache_read`/`cache_write`) are ordinary keys beside any open unit, the
+    /// (the legacy plane's four classes) are ordinary keys beside any open unit, the
     /// sole representation now that `TierTokens` is dissolved. Sparse (a zero unit is absent).
     pub(crate) cur: std::collections::BTreeMap<String, Count>,
     /// The last durably-ACKNOWLEDGED (flushed) unit counters — the additive-flush baseline.
