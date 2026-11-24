@@ -1980,6 +1980,102 @@ async fn the_declared_commit_bound_is_decided_once_when_the_journal_opens() {
     );
 }
 
+/// M16 CHANGE 2 (designer 1A): a store whose declared request bound cannot hold the fixed headroom of a candidate
+/// plus one record is refused when the journal opens (boot), by name, instead of being admitted and then refusing
+/// every record `Budget` for ever. At the minimum bound one record of the largest money tail core writes
+/// (`MAX_TAIL_BYTES`) stages and commits whatever core's own sizing is, so a single metered line above the bound,
+/// which would be retried every tick and stall the node (fail closed, nothing lost), cannot occur on an admitted
+/// store.
+#[tokio::test]
+async fn a_store_declaring_a_bound_too_small_for_one_record_is_refused_at_boot() {
+    use super::runtime::{within_commit_bound, MIN_COMMIT_BOUND};
+    use crate::governance::batch::tail::MAX_TAIL_BYTES;
+    let one_tail = MAX_TAIL_BYTES + busbar_kernel_wal::journal::JOURNAL_HEADER_BYTES;
+    for scan_items in [1, 4, 4096, usize::MAX] {
+        let sized = within_commit_bound(
+            Limits {
+                pending_operations: 8,
+                conflict_retries: 1,
+                scan_items,
+                scan_bytes: 32 * 1024 * 1024,
+            },
+            Some(MIN_COMMIT_BOUND),
+        );
+        assert!(
+            sized.scan_items >= 1 && sized.scan_bytes >= one_tail,
+            "the minimum bound holds one largest tail at scan_items {scan_items}: {sized:?}"
+        );
+    }
+    let open = |declared: usize| async move {
+        let backend = Arc::new(Backend::default());
+        backend.commit_byte_limit.store(declared, Ordering::SeqCst);
+        let store = CoreStore::attach(
+            backend.clone(),
+            WriterAuthority {
+                writer_epoch: 2,
+                writer: [4; 16],
+                execution_epoch: 3,
+            },
+            Limits {
+                pending_operations: 8,
+                conflict_retries: 1,
+                scan_items: 4096,
+                scan_bytes: 32 * 1024 * 1024,
+            },
+        )
+        .await
+        .unwrap();
+        appended(&backend);
+        let opened = RuntimeJournal::open(
+            Arc::new(store),
+            7,
+            BufferBudget {
+                records: 64,
+                bytes: 1024 * 1024,
+            },
+        )
+        .await;
+        (backend, opened)
+    };
+    for declared in [4096, 64 * 1024, 64 * 1024 + 512, MIN_COMMIT_BOUND - 1] {
+        let (backend, opened) = open(declared).await;
+        match opened {
+            Err(error) => assert_eq!(
+                error,
+                RuntimeError::CommitBoundTooSmall {
+                    declared,
+                    minimum: MIN_COMMIT_BOUND,
+                },
+                "a declared bound of {declared} bytes is refused by name"
+            ),
+            Ok(_) => panic!(
+                "a declared bound of {declared} bytes cannot hold one record: refused at boot"
+            ),
+        }
+        assert!(appended(&backend).is_empty(), "nothing was written");
+    }
+    let (backend, opened) = open(MIN_COMMIT_BOUND).await;
+    let owner = match opened {
+        Ok(owner) => owner,
+        Err(error) => panic!("the minimum bound is admitted: {error:?}"),
+    };
+    let run = owner
+        .stage_run(&[busbar_kernel_wal::Entry::new(
+            RecordClass::Transaction,
+            vec![7; MAX_TAIL_BYTES],
+        )])
+        .expect("one largest tail stages under the minimum bound");
+    appended(&backend);
+    owner.flush().await.unwrap();
+    assert_eq!(backend.overloaded.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        appended(&backend).iter().map(record_puts).sum::<usize>(),
+        1,
+        "the tail committed once"
+    );
+    assert!(owner.is_confirmed(&run).unwrap());
+}
+
 /// M16: the clamp itself. No declared bound changes nothing; a bound lowers `scan_bytes` so that `scan_items`
 /// records with their encoding headroom and the fixed parts of a candidate fit it, and lowers `scan_items` when
 /// the bound is too small to hold that many records' headroom.
