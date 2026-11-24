@@ -139,7 +139,11 @@ impl SlotCell {
             .is_ok()
     }
     /// CAS `(epoch, LIVE)` to `(epoch, OPEN)`; true when this call made the change. A slot already open,
-    /// probing, stopped, closing, or re-allocated to a later epoch is left alone.
+    /// probing, stopped, closing, or re-allocated to a later epoch is left alone. A test's direct move only
+    /// (PLUGIN-FAULT-POLICY v3, designer 2A point 9): it opens the slot without the instance's breaker cell, so
+    /// nothing would tend it; production opens go through the loader's slot table, which moves the word and the
+    /// cell as one.
+    #[cfg(any(test, feature = "conformance"))]
     pub fn quarantine(&self, epoch: u32) -> bool {
         self.shift(epoch, Self::LIVE, Self::OPEN)
     }
@@ -301,9 +305,11 @@ impl Instance {
         report_fault(self.slot, false, reason)
     }
     /// CAS (epoch, LIVE) → (epoch, OPEN) on the slot's state word, with no breaker transition and no audit row:
-    /// a test's direct move. The host's own moves (the watchdog's `SlotTable::hung`, the FAULT path) go through
-    /// the registry's slot table, which keeps the word and the instance's breaker cell as one; an adapter that
-    /// finds a broken answer charges it ([`Instance::charge`]).
+    /// a test's direct move, never compiled into a production build (designer 2A point 9). The host's own moves
+    /// (the watchdog's `SlotTable::hung`, the FAULT path) go through the registry's slot table, which keeps the
+    /// word and the instance's breaker cell as one; an adapter that finds a broken answer charges it
+    /// ([`Instance::charge`]).
+    #[cfg(any(test, feature = "conformance"))]
     pub fn quarantine(&self) {
         self.cell.quarantine(self.epoch);
     }
