@@ -434,6 +434,8 @@ struct Setup {
     paced: bool,
     /// The unproven budget (default: two per path).
     budget: Option<fn(Instant) -> Box<dyn SendBudget>>,
+    /// The PATH_PROVEN judge (default: the made-since rule [`proven`]).
+    proof: Option<fn(&Path, Instant) -> Result<(), PathRefusal>>,
 }
 
 struct Rig {
@@ -467,7 +469,7 @@ fn rig(setup: Setup) -> Rig {
         audit: Arc::clone(&audit) as Arc<dyn DatagramAudit>,
         new_budget: setup.budget.unwrap_or(two),
         new_silence: quiet,
-        accept_proven: proven,
+        accept_proven: setup.proof.unwrap_or(proven),
     };
     let side = if setup.dial { Side::Dial } else { Side::Accept };
     let t0 = Instant::now();
@@ -1388,4 +1390,40 @@ fn denied_then_heard_writes_its_audit() {
         vec![String::from("denied_then_heard 7 192.0.2.9:40000")],
         "once, when the path is made"
     );
+}
+
+#[test]
+fn red_a_path_heard_but_never_sent_to_cannot_be_proven() {
+    let mut r = rig(Setup {
+        budget: Some(open),
+        proof: Some(crate::datagram::proof::accept_proven),
+        replies: vec![
+            (When::Datagram, vec![Out::Proven(1)]),
+            (
+                When::Datagram,
+                vec![
+                    Out::Send {
+                        path: 1,
+                        secured: false,
+                        bytes: b"ping",
+                    },
+                    Out::Proven(1),
+                ],
+            ),
+            (When::Datagram, vec![Out::Proven(1)]),
+        ],
+        ..Setup::default()
+    });
+    // Heard (a spoofed source is heard too) and never sent to: no proof can be taken.
+    r.hear(far(1), b"hello", 0);
+    assert_eq!(r.told(wire::PATH_REJECTED), vec![(1, far(1).to_string())]);
+    // Core sends to it, but nothing was heard after that send yet.
+    r.hear(far(1), b"hello", 1);
+    assert_eq!(r.sends(), vec![(far(1), Vec::from(&b"ping"[..]))]);
+    assert_eq!(r.told(wire::PATH_REJECTED).len(), 2);
+    assert!(r.told(wire::PATH_VERIFIED).is_empty());
+    // Heard after core's first send: the far address answered, the proof is taken.
+    r.hear(far(1), b"pong", 2);
+    assert_eq!(r.told(wire::PATH_VERIFIED), vec![(1, far(1).to_string())]);
+    assert_eq!(r.told(wire::PATH_REJECTED).len(), 2);
 }
