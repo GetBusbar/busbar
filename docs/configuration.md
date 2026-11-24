@@ -2625,6 +2625,9 @@ throughput floor; a violation refuses the request as deadline exceeded.
 
 The native listener requires the first complete request headers within
 `limits.request_body_read_timeout_secs` (default **30 seconds**) of opening the connection.
+For plaintext this window starts at TCP accept and includes worker handoff.
+For TLS the handshake timeout starts at TCP accept, and the first-header window starts
+when the handshake completes.
 Silent sockets, partial protocol prefaces, HTTP/2 control frames and incomplete
 headers do not extend that deadline. The first HTTP/1 request shares this one
 window with protocol detection; subsequent HTTP/1 header-read behavior is unchanged.

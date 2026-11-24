@@ -32,7 +32,7 @@ use busbar_contract::json::{self, Value};
 use busbar_core_admin::v1::contract::{AdminError, LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX};
 use busbar_core_admin::v1::json::live::CLOSE_REASONS;
 use busbar_core_admin::v1::records::RECORDS_WAIT_MAX_SECS;
-use busbar_kernel::audit::auditlog::{AuditQuery, AUDIT_LOG};
+use busbar_kernel::audit::auditlog::{AuditQuery, AuditReadError, AUDIT_LOG};
 use busbar_kernel::audit_ring::AuditPosition;
 use busbar_kernel::governance::drain::ShutdownIntent;
 use bytes::Bytes;
@@ -338,6 +338,9 @@ impl Feed for RecordsFeed {
             let scanned = records::scan(&*self.view, &*self.planes, &self.query, self.next, head)
                 .await
                 .map_err(|()| End::Unavailable)?;
+            if scanned.expired(&*self.view, self.next).is_some() {
+                return Err(End::Expired);
+            }
             self.next = self.next.max(scanned.next);
             if !scanned.items.is_empty() {
                 return Ok(self.events(scanned.items));
@@ -408,15 +411,20 @@ pub(crate) async fn records_stream(
     };
     let start = match (cursor, query.from_ms) {
         (Some(cursor), _) => cursor.next,
-        (None, Some(from_ms)) => records::seek(&*view, from_ms, head).await,
+        (None, Some(from_ms)) => match records::seek(&*view, from_ms, head).await {
+            Ok(start) => start,
+            Err(()) => {
+                return stream_answer(Ended(Some(End::Unavailable)), query.limit, stall, drain)
+            }
+        },
         (None, None) => 1,
     };
     let page = query.limit;
     let Ok(scanned) = records::scan(&*view, &*planes, &query, start, head).await else {
         return stream_answer(Ended(Some(End::Unavailable)), page, stall, drain);
     };
-    if let (Some(cursor), Some(first)) = (cursor, scanned.first) {
-        if first > cursor.next {
+    if let Some(cursor) = cursor {
+        if let Some(first) = scanned.expired(&*view, cursor.next) {
             let oldest = Cursor { node, next: first }.encode();
             return busbar_kernel::admin::gate::admin_error_envelope_with(
                 410,
@@ -458,7 +466,7 @@ pub(crate) struct AuditFeed {
 
 impl AuditFeed {
     /// One read strictly after the feed's position: its events, or `None` when nothing matched.
-    async fn read(&mut self) -> Result<Option<Vec<Event>>, AuditPosition> {
+    async fn read(&mut self) -> Result<Option<Vec<Event>>, AuditReadError> {
         let actions: Vec<&str> = self.actions.iter().map(String::as_str).collect();
         let query = AuditQuery {
             after: self.after.clone(),
@@ -510,7 +518,10 @@ impl Feed for AuditFeed {
             let notified = AUDIT_LOG.notified();
             tokio::pin!(notified);
             let _ = notified.as_mut().enable();
-            if let Some(events) = self.read().await.map_err(|_| End::Expired)? {
+            if let Some(events) = self.read().await.map_err(|error| match error {
+                AuditReadError::Expired(_) => End::Expired,
+                AuditReadError::Unavailable => End::Unavailable,
+            })? {
                 return Ok(events);
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -624,7 +635,10 @@ pub(crate) async fn audit_stream(
         opened: Vec::new(),
     };
     match feed.read().await {
-        Err(restart) => {
+        Err(AuditReadError::Unavailable) => {
+            return stream_answer(Ended(Some(End::Unavailable)), limit, stall, drain)
+        }
+        Err(AuditReadError::Expired(restart)) => {
             return busbar_kernel::admin::gate::admin_error_envelope_with(
                 410,
                 "invalid_request",

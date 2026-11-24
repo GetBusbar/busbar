@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Busbar Inc and contributors
+
 """Coverage for the checked-in audit inventory tools."""
 from pathlib import Path
 import subprocess

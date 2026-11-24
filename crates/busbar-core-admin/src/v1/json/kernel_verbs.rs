@@ -843,6 +843,20 @@ struct VerbDoc {
 }
 
 #[cfg(feature = "openapi-schema")]
+fn instance_parameters(path: &[&str], query: &[&str]) -> Vec<Value> {
+    let mut parameters: Vec<_> = path
+        .iter()
+        .map(|name| {
+            json!({
+                "name": name, "in": "path", "required": true, "schema": {"type": "string"}
+            })
+        })
+        .collect();
+    parameters.extend(super::kinds::doc::query(query));
+    parameters
+}
+
+#[cfg(feature = "openapi-schema")]
 fn gated_403() -> (&'static str, String) {
     (
         "403",
@@ -1025,7 +1039,7 @@ fn doc_for(
                 "A page of instances",
             ),
             request: None,
-            query: super::kinds::doc::query(&["cursor", "limit"]),
+            query: instance_parameters(&["kind"], &["cursor", "limit"]),
             errors: vec![unavailable_503("the node could not take the read")],
         },
         KernelVerb::GetKindInstance => VerbDoc {
@@ -1045,7 +1059,7 @@ fn doc_for(
                 "The instance",
             ),
             request: None,
-            query: Vec::new(),
+            query: instance_parameters(&["kind", "id"], &[]),
             errors: vec![unavailable_503("the node could not take the read")],
         },
         KernelVerb::GetKindInstanceView => VerbDoc {
@@ -1060,9 +1074,7 @@ fn doc_for(
                 "A page of rows",
             ),
             request: None,
-            query: super::kinds::doc::query(&[
-                "from_ms", "to_ms", "step_s", "filter", "cursor", "limit",
-            ]),
+            query: instance_parameters(&["kind", "id", "view"], &["from_ms", "to_ms", "step_s", "filter", "cursor", "limit"]),
             errors: vec![unavailable_503("the view could not be read")],
         },
         KernelVerb::RecoveryList => VerbDoc {

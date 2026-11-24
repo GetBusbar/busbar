@@ -19,9 +19,17 @@ after=$2
 
 awk -F '\t' '
 FNR == 1 { file++ }
+($1 == "unit" || $1 == "total") && (NF != 3 || $3 !~ /^[0-9]+$/) { bad = 1 }
 $1 == "unit"  { seen[$2] = 1; if (file == 1) was[$2] = $3; else now[$2] = $3 }
-$1 == "total" { if (file == 1) total_was[$2] = $3; else total_now[$2] = $3 }
+$1 == "total" {
+  if (++totals[file, $2] != 1) bad = 1
+  if (file == 1) total_was[$2] = $3; else total_now[$2] = $3
+}
 END {
+  split("engine_crates plugins all", expected, " ")
+  for (i in expected)
+    if (!(expected[i] in total_was) || !(expected[i] in total_now)) bad = 1
+  if (bad) { print "incomplete or malformed count input" > "/dev/stderr"; exit 2 }
   for (unit in seen) {
     delta = (now[unit] + 0) - (was[unit] + 0)
     if (delta != 0) printf "unit\t%s\t%d\t%d\t%+d\n", unit, was[unit] + 0, now[unit] + 0, delta | "sort"

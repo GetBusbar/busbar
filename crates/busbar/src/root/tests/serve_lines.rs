@@ -125,7 +125,7 @@ async fn a_unit_in_flight_when_the_serve_stops_finishes_and_answers() {
         flag.store(true, std::sync::atomic::Ordering::SeqCst);
     });
     let deadline = tokio::time::Instant::now() + busbar_kernel::detached::DETACHED_DRAIN_GRACE;
-    let ended = drain_units(&mut units, deadline).await;
+    let ended = drain_units(&mut units, deadline, &IoFailure::default()).await;
     assert_eq!(ended, 0, "no unit is ended inside the grace");
     assert!(answered.load(std::sync::atomic::Ordering::SeqCst));
 }
@@ -137,7 +137,7 @@ async fn a_unit_still_running_past_the_drain_grace_is_ended() {
         tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
     });
     let deadline = tokio::time::Instant::now() + busbar_kernel::detached::DETACHED_DRAIN_GRACE;
-    let ended = drain_units(&mut units, deadline).await;
+    let ended = drain_units(&mut units, deadline, &IoFailure::default()).await;
     assert_eq!(ended, 1, "the unit past the grace is ended");
     assert!(units.is_empty());
 }

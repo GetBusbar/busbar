@@ -36,10 +36,10 @@ cargo run -p busbar-system-hammer --release -- selftest --concurrency 128
 - `--busbar-sha <sha>`: the source commit when the binary's `--build-info` cannot say (local
   builds print `source-commit=unverified`).
 
-Each run prints a plain-text table and writes `hammer-<time>-<version>-<sha>.json` and `.txt`
+Each run prints a plain-text table and writes `hammer-<time>-<version>-<sha>-<pid>-<sequence>.json` and `.txt`
 under `--out` (default `./hammer-reports`): git sha, `--build-info` (incl. `pgo=`), binary sha256,
 host (CPU model, cores, load average), the driver ceiling, and every case with its per-second
-throughput windows.
+throughput windows. Both reports are staged before publication; fresh names preserve prior runs, and a failed second publication rolls back the first file.
 
 ## Pieces
 

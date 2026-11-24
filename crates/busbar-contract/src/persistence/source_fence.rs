@@ -316,8 +316,8 @@ mod tests {
         assert!(writer_inventory_digest(&[]).is_err());
         assert!(writer_inventory_digest(&["a".into(), "a".into()]).is_err());
         assert_eq!(
-            writer_inventory_digest(&["a".into(), "b".into()]),
-            writer_inventory_digest(&["b".into(), "a".into()])
+            writer_inventory_digest(&["a".into(), "b".into()]).unwrap(),
+            writer_inventory_digest(&["b".into(), "a".into()]).unwrap()
         );
     }
     #[test]
@@ -369,8 +369,8 @@ mod tests {
         let mut second_reply = reply(&second);
         second_reply.observation_sha256 = [10; 32];
         assert_eq!(
-            enforcement_digest(&first, &first_reply, [11; 32]),
-            enforcement_digest(&second, &second_reply, [11; 32])
+            enforcement_digest(&first, &first_reply, [11; 32]).unwrap(),
+            enforcement_digest(&second, &second_reply, [11; 32]).unwrap()
         );
     }
 }

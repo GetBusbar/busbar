@@ -858,6 +858,16 @@ pub(crate) struct Scanned {
     pub(crate) first: Option<u64>,
 }
 
+impl Scanned {
+    /// Certificates also consume an audit position. A gap in the unit rows alone
+    /// cannot expire a cursor when the native journal supplies its retention floor.
+    pub(crate) fn expired(&self, view: &dyn AuditView, next: u64) -> Option<u64> {
+        view.retained_from()
+            .or(self.first)
+            .filter(|&floor| floor > next)
+    }
+}
+
 /// SCAN FORWARD FROM `at`: at most [`RECORDS_SCAN_BOUND`] sealed records, stopping at `limit`
 /// matches or at the head. `Err(())` when the store did not answer.
 pub(crate) async fn scan(
@@ -922,25 +932,25 @@ pub(crate) async fn scan(
 /// THE SEEK (C1): the first position `p` with `arrived_at_ms(p) >= from_ms`, by binary search
 /// over positions with point reads, outside the scan bound. A backward clock step still yields
 /// such a boundary; the feed serves everything from it on.
-pub(crate) async fn seek(view: &dyn AuditView, from_ms: u64, head: u64) -> u64 {
+pub(crate) async fn seek(view: &dyn AuditView, from_ms: u64, head: u64) -> Result<u64, ()> {
     let (mut lo, mut hi) = (1u64, head);
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        let mut arrived = None;
+        let mut arrived = Err(());
         view.read_window(mid, mid, &mut |_chain, records| {
             arrived = records
-                .and_then(|records| records.iter().find(|r| r.seq == mid))
-                .map(arrived_at_ms);
+                .ok_or(())
+                .map(|records| records.iter().find(|r| r.seq == mid).map(arrived_at_ms));
         })
         .await;
-        match arrived {
+        match arrived? {
             Some(ms) if ms < from_ms => lo = mid + 1,
             Some(_) => hi = mid,
             // A position not retained is before every retained one: search above it.
             None => lo = mid + 1,
         }
     }
-    lo
+    Ok(lo)
 }
 
 fn json_answer(status: u16, body: Vec<u8>) -> AdminAnswer {
@@ -1028,7 +1038,10 @@ pub(crate) async fn records_answer(
     };
     let start = match (cursor, query.from_ms) {
         (Some(cursor), _) => cursor.next,
-        (None, Some(from_ms)) => seek(view, from_ms, head).await,
+        (None, Some(from_ms)) => match seek(view, from_ms, head).await {
+            Ok(start) => start,
+            Err(()) => return refused(503, "unavailable", None, "the chain did not answer", None),
+        },
         (None, None) => 1,
     };
     // Armed before the scan, so a run confirmed between the scan and the wait still wakes it.
@@ -1038,8 +1051,8 @@ pub(crate) async fn records_answer(
         Ok(scanned) => scanned,
         Err(()) => return refused(503, "unavailable", None, "the chain did not answer", None),
     };
-    if let (Some(cursor), Some(first)) = (cursor, scanned.first) {
-        if first > cursor.next {
+    if let Some(cursor) = cursor {
+        if let Some(first) = scanned.expired(view, cursor.next) {
             let oldest = Cursor { node, next: first }.encode();
             return refused(
                 410,

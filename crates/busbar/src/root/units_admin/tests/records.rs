@@ -969,6 +969,24 @@ mod live_stream {
         assert_eq!(closed_by(&again), "slow_reader");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_cut_after_open_closes_the_stream_before_emitting_later_rows() {
+        let memory = Arc::new(Memory::sealed((1..=4).map(|n| n * 1_000)));
+        let response = records_stream(
+            memory.clone(),
+            planes(),
+            Some("limit=1"),
+            &HeaderMap::new(),
+            STALL,
+            None,
+        )
+        .await;
+        memory.0.lock().unwrap().1.retain(|record| record.seq >= 4);
+        let received = tokio::time::timeout(STALL, events(response)).await.unwrap();
+        assert_eq!(record_seqs(&received), vec![1]);
+        assert_eq!(closed_by(&received), "cursor_expired");
+    }
+
     /// A reader that keeps reading is served every record, the ones sealed while it waits
     /// included, in chain order, until the node drains; the drain closes it as `draining`.
     #[tokio::test(start_paused = true)]
@@ -1028,4 +1046,30 @@ mod live_stream {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn seek_refuses_an_unavailable_midpoint() {
+    struct Missing;
+    #[async_trait::async_trait]
+    impl AuditView for Missing {
+        fn read(&self, _: &mut dyn FnMut(&AuditChain, Option<&[AuditRecord]>)) {}
+        async fn read_window(
+            &self,
+            _: u64,
+            _: u64,
+            _: &mut (dyn for<'chain, 'records> FnMut(
+                &'chain AuditChain,
+                Option<&'records [AuditRecord]>,
+            ) + Send),
+        ) {
+        }
+        fn keys(&self) -> AuditKeySet {
+            AuditKeySet::new()
+        }
+    }
+    assert_eq!(
+        crate::root::units_admin::records::seek(&Missing, 100, 5).await,
+        Err(())
+    );
 }

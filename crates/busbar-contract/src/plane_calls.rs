@@ -21,7 +21,8 @@ pub struct DoorFacing {
     pub listed: Vec<String>,
 }
 
-/// A door's facing for a section, its other owned sections (one JSON object keyed by section name,
+/// Compute the door's facing using its section bytes, its other owned sections as a JSON object
+/// keyed by section name, the optional public URL, and provider protocol facts.
 pub type FacingProbe = Arc<
     dyn Fn(&[u8], &[u8], Option<&str>, &[ProtocolFacts]) -> Result<DoorFacing, String>
         + Send

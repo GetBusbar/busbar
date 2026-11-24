@@ -55,7 +55,7 @@ pub fn base64_decode(input: &str) -> Option<SlabBytes> {
 
 /// A single generated image. ADDITIVE: `b64` and `url` may BOTH be present and both are
 /// kept. `b64` is the common path; `url`/`uri` are additive (some upstreams return a URL, others a
-/// bucket URI). The other fields are upstream-specific extras kept for lossless round-trip.
+/// bucket URI). The typed fields below preserve the supported upstream metadata.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ImageOutput {
     pub b64: Option<String>,

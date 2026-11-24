@@ -61,7 +61,9 @@ impl Backoff {
     #[must_use]
     pub fn steady(&self, unit: f64) -> Duration {
         let half = self.cap / 2;
-        (half + half.mul_f64(clamp_unit(unit))).max(self.floor)
+        half.saturating_add(saturating_scale(self.cap - half, clamp_unit(unit)))
+            .min(self.cap)
+            .max(self.floor)
     }
 }
 

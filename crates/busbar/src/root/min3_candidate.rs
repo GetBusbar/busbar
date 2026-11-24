@@ -120,6 +120,7 @@ struct RunningGeneration {
 struct WorkerState {
     active: Option<RunningGeneration>,
     stopped: bool,
+    recovering: bool,
     failure: Option<String>,
 }
 
@@ -130,6 +131,7 @@ type Retirement = tokio::task::JoinHandle<Result<(), String>>;
 pub(crate) struct Workers {
     state: Mutex<WorkerState>,
     retiring: tokio::sync::Mutex<Option<Retirement>>,
+    publication: std::sync::OnceLock<std::sync::Weak<busbar_kernel::state::AppHandle>>,
 }
 
 impl Workers {
@@ -145,8 +147,10 @@ impl Workers {
                     workers: workers.start(),
                 }),
                 stopped: false,
+                recovering: false,
                 failure: None,
             }),
+            publication: Default::default(),
             retiring: tokio::sync::Mutex::new(None),
         }))
     }
@@ -159,13 +163,19 @@ impl Workers {
             state: Mutex::new(WorkerState {
                 active: None,
                 stopped: false,
+                recovering: false,
                 failure: None,
             }),
+            publication: Default::default(),
             retiring: tokio::sync::Mutex::new(None),
         })
     }
 
-    pub(crate) fn bind(self: &Arc<Self>, app: &busbar_kernel::state::AppHandle) {
+    pub(crate) fn bind(self: &Arc<Self>, app: &Arc<busbar_kernel::state::AppHandle>) {
+        assert!(
+            self.publication.set(Arc::downgrade(app)).is_ok(),
+            "workers already bound"
+        );
         let owner = Arc::clone(self);
         app.on_apply(Box::new(move |next| owner.activate(next)));
         let owner = Arc::clone(self);
@@ -175,7 +185,20 @@ impl Workers {
         }));
     }
 
+    pub(crate) fn recovery_scheduler(&self, running: bool) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.recovering = running;
+        if let Some(active) = &state.active {
+            let native = &active.generation.native;
+            super::min3_boot::set_recovery_ready(native, running && !native.seats.is_empty());
+        }
+    }
+
     fn retire(running: RunningGeneration) -> Retirement {
+        super::min3_boot::set_recovery_ready(&running.generation.native, false);
         running.workers.request_stop();
         tokio::spawn(async move {
             let RunningGeneration {
@@ -224,6 +247,10 @@ impl Workers {
         }
         // This generation now serves: its opens' metric sinks replace the live ones, keeping the
         // series of every unchanged declaration. A refused candidate never reaches here.
+        super::min3_boot::set_recovery_ready(
+            &next.native,
+            state.recovering && !next.native.seats.is_empty(),
+        );
         next.native.publish_metrics();
         state.active = Some(RunningGeneration {
             generation: next,
@@ -255,6 +282,9 @@ impl Workers {
     }
 
     pub(crate) async fn stop(&self) -> Result<(), String> {
+        if let Some(app) = self.publication.get().and_then(std::sync::Weak::upgrade) {
+            app.close_config_publication().await;
+        }
         self.join_retired().await;
         {
             let mut retiring = self.retiring.lock().await;
@@ -507,8 +537,10 @@ mod tests {
             state: Mutex::new(WorkerState {
                 active: None,
                 stopped: false,
+                recovering: false,
                 failure: None,
             }),
+            publication: Default::default(),
             retiring: tokio::sync::Mutex::new(Some(join)),
         });
         entered.notified().await;
@@ -543,8 +575,10 @@ mod tests {
             state: Mutex::new(WorkerState {
                 active: None,
                 stopped: false,
+                recovering: false,
                 failure: None,
             }),
+            publication: Default::default(),
             retiring: tokio::sync::Mutex::new(Some(tokio::spawn(async {
                 Err("original worker failed".to_owned())
             }))),

@@ -192,8 +192,8 @@ means rows are missing inside the range. In the fleet view `returned_*` and
 `GET /audit/range?from=F&to=T` reads the **separate sealed unit audit chain**, in
 ascending audit position. Keep the original inclusive `from` and `to` unchanged
 and round-trip each `next_cursor` as `cursor` until it is null, even if `records`
-is empty. The first page pins `snapshot_to` to the lesser of `to` and the captured
-chain tip. This is `semantics: "bounded_live_range"`: later appends do not extend
+is empty. The first page pins `snapshot_to` to the lesser of `to` and the newest sealed position in a fully indexed, Store-confirmed
+journal group. This is `semantics: "bounded_live_range"`: later appends do not extend
 the range, but retained storage can change between requests. No snapshot is held.
 The cursor is scoped to the node, incarnation and requested bounds; malformed,
 mismatched or expired-incarnation cursors receive `400 invalid_request`.
@@ -211,20 +211,22 @@ identity and position, verify hashes/signatures, and preserve coverage metadata.
 Audit positions are 1-based; `from=0` includes the first position without inventing
 an audit record at zero.
 
-Each stored page examines at most 64 journal positions, at most 256 parts of 512
-bytes per position, with no rescan/retry against concurrent appends. Store calls
-run outside the durability lock. The ring fast path returns at most 1024 records;
-the memory-only journal is bounded by its existing 8192-record capacity.
+Each stored page examines at most 64 original journal positions and decodes frames
+of up to 128 KiB each. The page keeps its pinned end across concurrent appends.
+The native Store returns each requested frame in one value. Store calls run
+outside the durability lock. The ring fast path returns up to 1024 retained unit
+records, along with applicable certificate lines.
 `scanned_positions` and `scan_limit` expose the Store position work bound. This
-bounds call count and scanned bytes, not a Store plugin's response latency.
+bounds the number of original frames requested and the encoded bytes accepted for
+decoding. The Store plugin controls response latency.
 Missing or oversized records mark `incomplete`; malformed, unreadable or corrupt
 records refuse the read rather than silently skipping them. Each record's journal
 digest is checked; this paged read is not a whole-journal verification operation.
 
-`retention.ring_from`/`ring_to` identify the ring at page capture. The Store does not
-publish an audit retention floor, so `durable_from` is null and
-`durable_from_known` is false. A requested older range is scanned and any missing
-coverage is reported explicitly. All new sequence/scan values and gap endpoints
+`retention.ring_from`/`ring_to` identify the ring at page capture. After an Ephemeral retention cut, `durable_from` names the
+first audit position above the verified base, `durable_from_known` is true, and
+`truncated_below_base.base_seq` identifies the cut. Without a cut the floor
+is unknown. A requested older range reports missing coverage explicitly. All new sequence/scan values and gap endpoints
 are exact decimal strings; existing numeric envelope fields retain their wire
 format. The published anchor is at or before the pinned upper bound; its history
 may itself be pruned, in which case it is null. This sealed unit chain does not

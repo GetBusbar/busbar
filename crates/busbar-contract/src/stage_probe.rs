@@ -154,6 +154,7 @@ mod counting {
     pub struct Scope {
         row: Arc<Row>,
         previous: Option<Arc<Row>>,
+        thread_bound: std::marker::PhantomData<std::sync::MutexGuard<'static, ()>>,
     }
 
     impl Scope {
@@ -162,7 +163,11 @@ mod counting {
         pub fn open() -> Self {
             let row: Arc<Row> = Arc::new(std::array::from_fn(|_| AtomicU32::new(0)));
             let previous = CURRENT.with(|current| current.replace(Some(Arc::clone(&row))));
-            Self { row, previous }
+            Self {
+                row,
+                previous,
+                thread_bound: std::marker::PhantomData,
+            }
         }
 
         /// How often `derive` was counted in this scope so far.
@@ -171,12 +176,15 @@ mod counting {
             self.row[derive.slot()].load(Ordering::Relaxed)
         }
 
-        /// Make this scope current on another thread (or inside a future polled elsewhere)
+        /// Make this scope current on another thread (for a single poll of a future)
         /// until the returned guard drops.
         #[must_use]
         pub fn enter(&self) -> Entered {
             let previous = CURRENT.with(|current| current.replace(Some(Arc::clone(&self.row))));
-            Entered { previous }
+            Entered {
+                previous,
+                thread_bound: std::marker::PhantomData,
+            }
         }
     }
 
@@ -191,6 +199,7 @@ mod counting {
     #[derive(Debug)]
     pub struct Entered {
         previous: Option<Arc<Row>>,
+        thread_bound: std::marker::PhantomData<std::sync::MutexGuard<'static, ()>>,
     }
 
     impl Drop for Entered {

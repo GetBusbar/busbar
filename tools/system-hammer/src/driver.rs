@@ -616,6 +616,7 @@ pub async fn run(plan: Plan) -> (Outcome, Option<String>) {
     }
     stop.store(true, Ordering::Relaxed);
     if let Some(p) = pacer {
+        p.thread().unpark();
         if p.join().is_err() {
             *out.errors.entry("pacer panic".into()).or_insert(0) += 1;
             ctx.note_error(|| "pacer panic".into());
@@ -645,7 +646,7 @@ fn pace(sem: Arc<Semaphore>, start: Instant, end: Instant, rate: f64, stop: &Ato
         let next = start + Duration::from_secs_f64(issued as f64 / rate);
         let gap = next.saturating_duration_since(Instant::now());
         if gap > Duration::from_micros(400) {
-            std::thread::sleep(gap - Duration::from_micros(250));
+            std::thread::park_timeout(gap - Duration::from_micros(250));
         } else {
             std::hint::spin_loop();
         }

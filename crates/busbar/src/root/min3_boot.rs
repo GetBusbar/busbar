@@ -307,6 +307,7 @@ pub(crate) struct Booted {
     _bootstrap_registry: Arc<MinRegistry>,
     channel_accounts: Arc<ChannelAccounts>,
     staged_budgets: Mutex<Option<RequestBudgets>>,
+    staged_limits: Mutex<Vec<(usize, Arc<busbar_kernel_egress::ports::MemberSlots>)>>,
     pub(crate) framers: super::min3_framers::NativeFramers,
     pub(crate) transport_sources: TransportSources,
     pub(crate) inventories: Arc<super::min3_physical::Inventories>,
@@ -360,6 +361,14 @@ impl Booted {
 
     /// Commit this generation's capped members once, immediately before request admission switches.
     pub(crate) fn publish_request_budgets(&self) {
+        for (limit, slots) in self
+            .staged_limits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+        {
+            slots.set_limit(limit);
+        }
         if let Some(next) = self
             .staged_budgets
             .lock()
@@ -562,9 +571,14 @@ pub(crate) struct Configured {
 type RequestBudgets =
     std::collections::BTreeMap<(String, String), super::plane_seats::MemberBudgets>;
 
-/// Process capacity, stable configured-instance accounts and each plane instance's breaker survive
-/// serving generations. A reopened native runtime ID does not create another capacity allowance.
+type MemberSlotsByIdentity = std::collections::BTreeMap<
+    (String, String, String),
+    std::sync::Weak<busbar_kernel_egress::ports::MemberSlots>,
+>;
+
+/// Process accounts shared by every live generation of the configured identity.
 struct ChannelAccounts {
+    member_slots: Mutex<MemberSlotsByIdentity>,
     request_budgets: Mutex<RequestBudgets>,
     process: busbar_kernel::channels::budget::ChannelBudget,
     instances: Mutex<
@@ -582,6 +596,7 @@ impl ChannelAccounts {
         Self {
             process: busbar_kernel::channels::budget::ChannelBudget::new(),
             request_budgets: Mutex::default(),
+            member_slots: Mutex::default(),
             instances: Mutex::default(),
             breakers: Mutex::default(),
         }
@@ -610,6 +625,7 @@ impl ChannelAccounts {
     ) -> Result<std::collections::BTreeMap<String, Arc<super::adapters::RetainedBreaker>>, String>
     {
         let mut retained = self.breakers.lock().unwrap_or_else(PoisonError::into_inner);
+        retained.retain(|_, owner| owner.is_shared());
         let mut selected = std::collections::BTreeMap::new();
         for instance in configured.iter().filter(|one| one.kind == KindCode::Plane) {
             let identity = registry
@@ -638,6 +654,7 @@ impl ChannelAccounts {
             .instances
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        retained.retain(|_, owner| owner.is_shared());
         let mut selected = std::collections::BTreeMap::new();
         for instance in configured.iter().filter(|one| one.kind == KindCode::Plane) {
             let identity = registry
@@ -4105,6 +4122,12 @@ pub(super) async fn finish_with_store(
         .insert(destination, binding);
     }
     let mut next_budgets = RequestBudgets::new();
+    let mut next_limits = std::collections::BTreeMap::new();
+    let mut retained_slots = channel_accounts
+        .member_slots
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    retained_slots.retain(|_, weak| weak.strong_count() != 0);
     for (name, staged) in staged_catalogs {
         let groups = provider_plan
             .groups
@@ -4114,7 +4137,37 @@ pub(super) async fn finish_with_store(
         let plan = provider_catalogs
             .remove(&name)
             .ok_or("staged catalog lost its exact resolved plan")?;
-        let sealed = staged.seal(&outbound)?;
+        let mut sealed = staged.seal(&outbound)?;
+        for (pair, target) in plan.targets() {
+            let destination = sealed
+                .associations
+                .get(pair)
+                .ok_or("catalog member has no sealed destination")?
+                .destination;
+            let slots = sealed
+                .capacity
+                .get_mut(&destination)
+                .ok_or("catalog member has no concurrency account")?;
+            let identity = (
+                plan.image.clone(),
+                plan.instance.clone(),
+                target.member.clone(),
+            );
+            let retained = retained_slots.entry(identity.clone()).or_default();
+            if let Some(shared) = retained.upgrade() {
+                *slots = shared;
+            } else {
+                *retained = Arc::downgrade(slots);
+            }
+            next_limits.entry(identity).or_insert_with(|| {
+                (
+                    target
+                        .max_concurrent
+                        .unwrap_or(tokio::sync::Semaphore::MAX_PERMITS),
+                    Arc::clone(slots),
+                )
+            });
+        }
         let key = (plan.image.clone(), plan.instance.clone());
         let (members, budgets) = {
             let published = channel_accounts
@@ -4134,6 +4187,7 @@ pub(super) async fn finish_with_store(
         };
         steps.seat.catalogs.insert(name, Arc::new(catalog));
     }
+    drop(retained_slots);
     let hooks = hooks.ok_or("native planes have no frozen hook construction inputs")?;
     for (index, who, port) in opened_planes {
         let (_, spec) = specs
@@ -4235,6 +4289,7 @@ pub(super) async fn finish_with_store(
     let booted = Arc::new(Booted {
         channel_accounts,
         staged_budgets: Mutex::new(Some(next_budgets)),
+        staged_limits: Mutex::new(next_limits.into_values().collect()),
         resolver: Arc::clone(candidate_secrets.resolver()),
         breakers: Arc::new(super::adapters::SeatBreakers::new(
             steps.seat.breakers.into_values(),
@@ -4269,7 +4324,7 @@ pub(super) async fn finish_with_store(
     let queue: Arc<StorePushQueue> = shared.push.clone();
     // PUSH-DELIVERY: one delivery worker per seat, woken by its own enqueues, over core's one guarded fetch.
     let fetch: Arc<busbar_kernel::plane_driver::port_fetch::PlaneFetch> =
-        Arc::new(Arc::new(super::push_fetch::ConnectorPlaneFetch::root()).plane_fetch());
+        Arc::new(super::push_fetch::ConnectorPlaneFetch::root().plane_fetch());
     let push_policy: Arc<dyn busbar_kernel::retry::RetryPolicy> =
         Arc::new(RetryPolicyImpl::default());
     for seat in ticking {

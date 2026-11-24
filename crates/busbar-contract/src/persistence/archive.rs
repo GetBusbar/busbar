@@ -525,6 +525,7 @@ impl<W: Write> Writer<W> {
         if self.keys.contains(&identity) {
             return Err(Error::Integrity);
         }
+        self.keys.try_reserve(1).map_err(|_| Error::Allocation)?;
         self.put(&[ROW])?;
         self.put(&(length as u64).to_le_bytes())?;
         self.put(&table.to_le_bytes())?;
@@ -805,7 +806,7 @@ pub fn read<R: Read + Seek + Send>(
                 .try_reserve_exact(index.len())
                 .map_err(|_| Error::Allocation)?;
             lookup.extend(0..index.len());
-            lookup.sort_by_key(|ordinal| {
+            lookup.sort_unstable_by_key(|ordinal| {
                 let entry = &index[*ordinal];
                 (entry.table, entry.key_hash)
             });

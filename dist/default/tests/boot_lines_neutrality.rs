@@ -230,16 +230,18 @@ fn boot_lines_match_1_5_5_shape() {
     let log = std::fs::File::create(&log_path).unwrap();
     let log_err = log.try_clone().unwrap();
 
-    let mut child = Command::new(common::boot::exe())
-        .env("BUSBAR_CONFIG", dir.join("config.yaml"))
-        .env_remove("BUSBAR_PROVIDERS")
-        .env("MOCK_KEY", "x")
-        .env("BUSBAR_ADMIN_TOKEN", "boot-lines-test-admin-token")
-        .env("RUST_LOG", "info")
-        .stdout(log)
-        .stderr(log_err)
-        .spawn()
-        .expect("spawn busbar");
+    let mut child = common::boot::Reap(
+        Command::new(common::boot::exe())
+            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .env_remove("BUSBAR_PROVIDERS")
+            .env("MOCK_KEY", "x")
+            .env("BUSBAR_ADMIN_TOKEN", "boot-lines-test-admin-token")
+            .env("RUST_LOG", "info")
+            .stdout(log)
+            .stderr(log_err)
+            .spawn()
+            .expect("spawn busbar"),
+    );
 
     let booted = wait_for(Duration::from_secs(30), || {
         if let Some(status) = child.try_wait().expect("try_wait") {
@@ -377,16 +379,18 @@ fn allow_all_metadata_boot_line_is_the_warn() {
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
     let log_err = log.try_clone().unwrap();
-    let mut child = Command::new(common::boot::exe())
-        .env("BUSBAR_CONFIG", &config)
-        .env_remove("BUSBAR_PROVIDERS")
-        .env("MOCK_KEY", "x")
-        .env("BUSBAR_ADMIN_TOKEN", "boot-lines-test-admin-token")
-        .env("RUST_LOG", "info")
-        .stdout(log)
-        .stderr(log_err)
-        .spawn()
-        .expect("spawn busbar");
+    let mut child = common::boot::Reap(
+        Command::new(common::boot::exe())
+            .env("BUSBAR_CONFIG", &config)
+            .env_remove("BUSBAR_PROVIDERS")
+            .env("MOCK_KEY", "x")
+            .env("BUSBAR_ADMIN_TOKEN", "boot-lines-test-admin-token")
+            .env("RUST_LOG", "info")
+            .stdout(log)
+            .stderr(log_err)
+            .spawn()
+            .expect("spawn busbar"),
+    );
 
     let booted = wait_for(Duration::from_secs(30), || {
         if let Some(status) = child.try_wait().expect("try_wait") {
@@ -450,16 +454,18 @@ fn boot_heterogeneous_until_listening(dir: &Path) -> String {
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
     let log_err = log.try_clone().unwrap();
-    let mut child = Command::new(common::boot::exe())
-        .env("BUSBAR_CONFIG", dir.join("config.yaml"))
-        .env_remove("BUSBAR_PROVIDERS")
-        .env("MOCK_KEY", "x")
-        .env("BUSBAR_ADMIN_TOKEN", "boot-lines-test-admin-token")
-        .env("RUST_LOG", "info")
-        .stdout(log)
-        .stderr(log_err)
-        .spawn()
-        .expect("spawn busbar");
+    let mut child = common::boot::Reap(
+        Command::new(common::boot::exe())
+            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .env_remove("BUSBAR_PROVIDERS")
+            .env("MOCK_KEY", "x")
+            .env("BUSBAR_ADMIN_TOKEN", "boot-lines-test-admin-token")
+            .env("RUST_LOG", "info")
+            .stdout(log)
+            .stderr(log_err)
+            .spawn()
+            .expect("spawn busbar"),
+    );
     let booted = wait_for(Duration::from_secs(30), || {
         if let Some(status) = child.try_wait().expect("try_wait") {
             panic!(

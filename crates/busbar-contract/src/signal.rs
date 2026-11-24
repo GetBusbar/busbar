@@ -66,10 +66,7 @@ pub enum Signal {
     /// consumer, which is not wired yet.
     RoutingPolicy,
 
-    /// Output token count: the unit's reported output units, projected onto the `response`
-    /// stage tap. Present when the tap has read a usage by the time that stage fires (every
-    /// buffered answer); absent on a stream still flowing at head time and on a transfer that
-    /// reported no usage.
+    /// Retired output-token signal. Its slot remains reserved for compatibility.
     ResponseTokensOut,
     /// The plane's routing-cost recipe and this candidate's prices. Repeated scalar entries
     /// form the typed stream described by [`route_cost`], over the existing signal array.

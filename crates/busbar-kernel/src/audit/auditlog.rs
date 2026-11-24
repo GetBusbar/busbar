@@ -712,6 +712,13 @@ pub struct PlaneAuditLog {
     appended: tokio::sync::Notify,
 }
 
+/// A stored read can establish an expired cursor only after observing retention.
+#[derive(Debug)]
+pub enum AuditReadError {
+    Expired(AuditPosition),
+    Unavailable,
+}
+
 /// One keyset read of `GET /audit`: rows strictly after `after`. With `chain` set the read is that
 /// one chain in `seq` order; otherwise it is the fleet view, every chain merged by position.
 #[derive(Default)]
@@ -1034,30 +1041,29 @@ impl PlaneAuditLog {
 
     /// `list_after`, answered from the Store (with the ring) when this node has one: the fleet view
     /// reads every node's chain, so a row another node appended, or one older than the ring's 1000
-    /// rows or than this process, is served too. Falls back to the ring when no Store is attached or it
-    /// cannot be read.
+    /// rows or than this process, is served too. A node without a Store reads its ring.
     pub async fn list_after_store(
         &self,
         query: &AuditQuery<'_>,
-    ) -> Result<crate::audit_ring::AuditPage, AuditPosition> {
-        let Some(native) =
-            native_owner(self.kind_id).filter(|n| n.storage.ready.load(Ordering::Acquire))
-        else {
-            return self.list_after(query);
+    ) -> Result<crate::audit_ring::AuditPage, AuditReadError> {
+        let Some(native) = native_owner(self.kind_id) else {
+            return self.list_after(query).map_err(AuditReadError::Expired);
         };
-        let Ok(records) = native
+        if !native.storage.ready.load(Ordering::Acquire) {
+            return Err(AuditReadError::Unavailable);
+        }
+        let records = native
             .storage
             .history
             .list(KIND_AUDIT, &PlaneSelector::All)
             .await
-        else {
-            return self.list_after(query);
-        };
+            .map_err(|_| AuditReadError::Unavailable)?;
         let mut rows: Vec<AuditEntry> = records
             .iter()
             .filter(|record| record.kind == KIND_AUDIT)
-            .filter_map(|record| audit_entry_from_body(&record.id, &record.body).ok())
-            .collect();
+            .map(|record| audit_entry_from_body(&record.id, &record.body))
+            .collect::<Result<_, _>>()
+            .map_err(|_| AuditReadError::Unavailable)?;
         // The ring holds what this process appended and restored. A record both hold is served once;
         // two different records at one position are both served (that is evidence, never hidden).
         rows.extend(
@@ -1081,7 +1087,7 @@ impl PlaneAuditLog {
         let placed = place(&rows);
         if let (false, Some(after)) = (query.descending, &query.after) {
             if let Some(restart) = purged_past(&placed, after, query.chain) {
-                return Err(restart);
+                return Err(AuditReadError::Expired(restart));
             }
         }
         Ok(page_of(placed, query))

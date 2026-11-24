@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Busbar Inc and contributors
+
 """Local doubles for release smoke judges; no Docker, artifact, service, or network is used."""
 import ast
 import importlib.util

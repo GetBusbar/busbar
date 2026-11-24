@@ -281,7 +281,7 @@ pub fn apply(b: &[u8], obj: &Object, edits: &[Edit<'_>]) -> Option<Vec<u8>> {
     render(b, edit_cuts(b, obj, edits)?)
 }
 
-/// APPLY `edits` to the top-level object of `b`. `None` when `b` is not an object or nothing
+/// APPLY `edits` to the top-level object of `b`. `None` when `b` is not an object or the edits produce no cuts.
 #[must_use]
 pub fn apply_top(b: &[u8], edits: &[Edit<'_>]) -> Option<Vec<u8>> {
     apply(b, &members(b, 0)?, edits)

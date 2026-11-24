@@ -438,6 +438,13 @@ async fn audit_sees_other_node_change_and_asc_restart_safe() {
     let store = crate::real_store::core().await;
     let a = native_over(store.clone()).await;
     let b = native_over(store.clone()).await;
+    assert!(
+        matches!(
+            b.log.list_after_store(&AuditQuery::default()).await,
+            Err(AuditReadError::Unavailable)
+        ),
+        "an attached history still restoring cannot establish retention"
+    );
     a.restore().await.unwrap();
     b.restore().await.unwrap();
     a.emit(ADMIN_LOG, row_suffix(100, &full_row())).await;

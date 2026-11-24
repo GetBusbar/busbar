@@ -1912,7 +1912,7 @@ fn record_group_version(installed: &Arc<busbar_kernel::state::App>, actor: &str,
 pub(crate) async fn get_audit(
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    use busbar_kernel::audit::auditlog::{AuditQuery, AUDIT_LOG};
+    use busbar_kernel::audit::auditlog::{AuditQuery, AuditReadError, AUDIT_LOG};
     use busbar_kernel::audit_ring::AuditPosition;
     let filter = cursor::filter_digest(
         &q,
@@ -1995,7 +1995,12 @@ pub(crate) async fn get_audit(
         tokio::pin!(notified);
         notified.as_mut().enable();
         match AUDIT_LOG.list_after_store(&read).await {
-            Err(restart) => {
+            Err(AuditReadError::Unavailable) => {
+                return err_json(&AdminError::Unavailable(
+                    "the audit Store is unavailable".into(),
+                ))
+            }
+            Err(AuditReadError::Expired(restart)) => {
                 return cursor::expired(cursor::encode("audit", &filter, &restart.key()))
             }
             Ok(page) if !page.items.is_empty() || descending || wait == 0 => break page,

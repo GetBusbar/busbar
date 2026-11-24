@@ -173,6 +173,8 @@ impl Drop for Slot {
 
 /// ONE CONNECTION AN INBOUND LISTENER ADMITTED: the accepted socket, not yet on any worker's reactor
 pub struct Admitted {
+    /// Socket admission time, preserved across the worker handoff.
+    pub accepted_at: std::time::Instant,
     /// The accepted socket, non-blocking.
     pub stream: std::net::TcpStream,
     /// The far end.
@@ -193,6 +195,7 @@ impl Admits for Listening {
     async fn admit(&mut self) -> Admitted {
         let (stream, peer, slot) = futures::future::poll_fn(|cx| self.poll_accept_stream(cx)).await;
         Admitted {
+            accepted_at: std::time::Instant::now(),
             stream,
             peer,
             hold: Some(Box::new(slot)),
@@ -206,6 +209,7 @@ impl Admits for Listening {
 /// group's other listeners; the ones already queued on it are reset unless `net.ipv4.tcp_migrate_req` is 1. Its
 /// accept loop admits nothing more. [`ListenStop::resume`] puts it back: its own task binds a new socket on its own
 /// worker, which joins the group (the shut one is closed).
+#[derive(Clone)]
 pub struct ListenStop {
     state: Arc<StopState>,
 }
@@ -231,6 +235,11 @@ impl StopState {
 }
 
 impl ListenStop {
+    /// True from watchdog stop until the listener successfully rejoins its bind.
+    pub fn is_stopped(&self) -> bool {
+        self.state.stopped.load(Ordering::Acquire)
+    }
+
     /// Stop the listener (idempotent).
     pub fn stop(&self) {
         self.state.stopped.store(true, Ordering::Release);

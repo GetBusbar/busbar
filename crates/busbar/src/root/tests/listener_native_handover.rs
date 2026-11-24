@@ -204,7 +204,7 @@ fn the_callers_events_reach_the_plane_session_in_order_and_a_lost_connection_is_
     assert_eq!(pipe.caller.poll_message(&mut cx), Poll::Pending);
     let said = ClientEvent::Message {
         flags: MSG_TEXT | MSG_FIN,
-        bytes: b"hi".to_vec(),
+        bytes: bytes::Bytes::from_static(b"hi"),
     };
     caller.try_send(said.clone()).unwrap();
     assert!(
@@ -256,7 +256,7 @@ async fn an_upgraded_session_is_ended_at_its_limit_with_its_plane_told_the_calle
     assert_eq!(hand(&pipe, vec![head(101), in_time]), Poll::Ready(true));
     let said = ClientEvent::Message {
         flags: MSG_TEXT | MSG_FIN,
-        bytes: b"hi".to_vec(),
+        bytes: bytes::Bytes::from_static(b"hi"),
     };
     caller.try_send(said.clone()).unwrap();
     assert_eq!(
@@ -320,7 +320,7 @@ async fn a_session_writing_past_its_limit_is_refused_and_a_talking_caller_is_cut
     caller
         .try_send(ClientEvent::Message {
             flags: MSG_TEXT | MSG_FIN,
-            bytes: b"still here".to_vec(),
+            bytes: bytes::Bytes::from_static(b"still here"),
         })
         .unwrap();
     assert_eq!(next_event(&pipe).await, ClientEvent::Gone);
@@ -396,24 +396,31 @@ async fn a_pipe_no_connection_stands_behind_has_no_limit() {
 
 #[test]
 fn what_the_adopted_session_hands_up_is_the_callers_message_close_or_loss() {
-    let source = ProcessAdmission::new(0).connection_storage(AdmissionClass::Data);
+    let budget = ProcessAdmission::new(0);
+    let source = budget.connection_storage(AdmissionClass::Data);
     let body = |stream: u64, flags: u32, bytes: &[u8]| Inbound::Body {
         stream,
         flags,
         bytes: Payload::copy(&source, bytes).unwrap(),
     };
+    let queued = event_of(body(ADOPTED_STREAM, MSG_BINARY, b"held"));
+    let relay = queued.clone();
+    drop(queued);
+    assert_eq!(budget.used(), (4, 4));
+    drop(relay);
+    assert_eq!(budget.used(), (0, 0));
     assert_eq!(
         event_of(body(ADOPTED_STREAM, MSG_TEXT | MSG_FIN, b"hi")),
         ClientEvent::Message {
             flags: MSG_TEXT | MSG_FIN,
-            bytes: b"hi".to_vec()
+            bytes: bytes::Bytes::from_static(b"hi")
         }
     );
     assert_eq!(
         event_of(body(ADOPTED_STREAM, MSG_BINARY, &[0, 255])),
         ClientEvent::Message {
             flags: MSG_BINARY,
-            bytes: vec![0, 255]
+            bytes: bytes::Bytes::from_static(&[0, 255])
         }
     );
     assert_eq!(
@@ -511,7 +518,7 @@ async fn a_supervisor_cut_stops_adopted_input_without_a_failure_close() {
     caller
         .try_send(ClientEvent::Message {
             flags: MSG_TEXT | MSG_FIN,
-            bytes: b"too late".to_vec(),
+            bytes: bytes::Bytes::from_static(b"too late"),
         })
         .unwrap();
     // The supervisor owns the clock now; the relay observes its cut, not a second timer.
@@ -527,4 +534,27 @@ async fn a_supervisor_cut_stops_adopted_input_without_a_failure_close() {
         vec![head(101)],
         "no normal END or late message"
     );
+}
+
+#[tokio::test]
+async fn upgrade_bounds_are_taken_once_from_their_physical_stream() {
+    use super::super::tests::{ingress_fixture, public_head};
+    let (mut left, source) = ingress_fixture().await;
+    let left = left
+        .accept(public_head(&source, 1, true), None)
+        .unwrap()
+        .unwrap();
+    let (mut right, source) = ingress_fixture().await;
+    let right = right
+        .accept(public_head(&source, 1, true), None)
+        .unwrap()
+        .unwrap();
+    let sooner = tokio::time::Instant::now();
+    let later = sooner + Duration::from_secs(5);
+    super::bound(&left.owner, sooner);
+    super::bound(&left.owner, later);
+    super::bound(&right.owner, later);
+    assert_eq!(super::take_bound(&left.owner), Some(sooner));
+    assert_eq!(super::take_bound(&right.owner), Some(later));
+    assert_eq!(super::take_bound(&left.owner), None);
 }

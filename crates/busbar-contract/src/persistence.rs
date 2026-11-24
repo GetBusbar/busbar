@@ -196,7 +196,7 @@ pub enum InvalidCandidate {
     Allocation,
     /// The candidate codec is unknown.
     Version,
-    /// Dataset, writer or operation identity is zero, or its epoch is unregistered.
+    /// Dataset, writer, operation identity or epoch is zero.
     Identity,
     /// A transaction must contain at least one mutation.
     Empty,
@@ -271,7 +271,7 @@ impl<O> Candidate<O> {
                 }
             }
         }
-        predicates.sort();
+        predicates.sort_unstable();
         if predicates.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(E::DuplicatePredicate);
         }
@@ -307,8 +307,8 @@ impl<O> Candidate<O> {
                 }
             }
         }
-        points.sort();
-        ranges.sort();
+        points.sort_unstable();
+        ranges.sort_unstable();
         if points.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(E::Overlap);
         }

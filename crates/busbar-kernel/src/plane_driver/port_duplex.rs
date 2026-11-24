@@ -72,7 +72,7 @@ const UPSTREAM_FAILED: &str = "the upstream failed before the session ended";
 pub enum ClientEvent {
     /// One piece of a message: `flags` are the transport's `MSG_TEXT` or `MSG_BINARY` on every piece of the
     /// message and `MSG_FIN` on its last.
-    Message { flags: u32, bytes: Vec<u8> },
+    Message { flags: u32, bytes: bytes::Bytes },
     /// The caller closed the session in order (its close frame arrived).
     Closed,
     /// The caller is gone without closing: its connection dropped, it reset the stream, or the engine cut it.

@@ -238,7 +238,7 @@ where
     let mut entries = indexmap::IndexMap::new();
     if let Some(value) = raw.shift_remove(USAGE_OBSERVATIONS_KEY) {
         usage_observation_policies(value).map_err(|_| {
-            D::Error::custom(reserved_name_refusal(section, noun, USAGE_OBSERVATIONS_KEY))
+            D::Error::custom(format!("invalid `{section}.{USAGE_OBSERVATIONS_KEY}`: expected a mapping of named usage observation policies"))
         })?;
     }
     for (name, value) in raw {
@@ -313,8 +313,8 @@ mod tests {
         ] {
             let input = format!(r#"{{"usage_observations":{value}}}"#);
             let error = parse(&input).unwrap_err().to_string();
-            let refusal = reserved_name_refusal("witness", "member", USAGE_OBSERVATIONS_KEY);
-            assert!(error.contains(&refusal), "{value}: {error}");
+            let refusal = "invalid `witness.usage_observations`: expected a mapping of named usage observation policies";
+            assert!(error.contains(refusal), "{value}: {error}");
         }
     }
 

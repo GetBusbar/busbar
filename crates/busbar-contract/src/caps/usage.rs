@@ -152,10 +152,8 @@ impl Usage {
         {
             return Err(UsageError::InvalidCount);
         }
-        Ok(Usage {
-            lines,
-            estimated: false,
-        })
+        let estimated = lines.iter().any(|line| line.estimated);
+        Ok(Usage { lines, estimated })
     }
 
     /// Report the kernel's own floor, because the destination reported nothing.
@@ -176,7 +174,7 @@ impl Usage {
             .expect("report validated the exact total")
     }
 
-    /// Whether this is the kernel's floor rather than a reported figure.
+    /// Whether the report includes an estimated quantity or was produced as a kernel floor.
     pub fn is_estimated(&self) -> bool {
         self.estimated
     }
