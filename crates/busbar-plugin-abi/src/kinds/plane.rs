@@ -1076,6 +1076,13 @@ crate::kind! {
             /// body, a 17th item or a duplicate is DescribeInvalid (`describe.upstream_carrier`). Absent: the plane
             /// declares no upstream carrier.
             D_UPSTREAM_CARRIER = 0x01CC;
+            /// DATA-PUSH-HELD-TARGET (interface move row 9), describe, additive, at most once, empty body: this
+            /// plane's sessions state PUSH_TARGET and the held PUSH. Core assembles held push for the instance
+            /// (its in-memory target table and the cold-path refresh that keeps it current) only when it is
+            /// stated; absent, the instance has no held push at all (no table, no timer, no store scan) and a
+            /// PUSH_TARGET or held PUSH it states is answered R_UNSUPPORTED. A body or a second item is
+            /// DescribeInvalid (`describe.held_push`). A describe written without it still loads.
+            D_HELD_PUSH = 0x01CE;
             /// 1.6 growth, describe: RFC 6901 pointer (same grammar and rules as D_UPSTREAM_PATH) to this plane's
             /// member groups. Core applies its group settings (breaker, on_exhausted, affinity, gates, tier) there
             /// and names no group key of its own. At most four.
@@ -1652,6 +1659,11 @@ crate::kind! {
             /// in (see the tag).
             pub fn upstream_carrier(d: &mut crate::plugin::Describe<'_>, name: &str) {
                 d.item(tag::D_UPSTREAM_CARRIER, name.as_bytes());
+            }
+
+            /// States D_HELD_PUSH: this plane's sessions state PUSH_TARGET and the held PUSH (see the tag).
+            pub fn held_push(d: &mut crate::plugin::Describe<'_>) {
+                d.item(tag::D_HELD_PUSH, &[]);
             }
 
             /// States one D_ROUTE_ISSUES item: the units of declared route `route` issue a credential (see the tag).
