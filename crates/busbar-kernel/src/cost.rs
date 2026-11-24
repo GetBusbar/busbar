@@ -277,11 +277,11 @@ impl CostModel {
         per_request_fee: i64,
         groups_cfg: &std::collections::BTreeMap<String, crate::config::GroupCfg>,
     ) -> Self {
-        // Every unit each lane prices, under the name its plane declared (`class_rates`).
+        // Every class each lane prices, a sum priced as its members (`class_rates_on`).
         let card = busbar_kernel_ledger::cost::RateCard::from_config(
             rate_card.map(|card| {
                 card.iter()
-                    .map(|(lane, r)| (lane.as_str(), r.class_rates()))
+                    .map(|(lane, r)| (lane.as_str(), r.class_rates_on(lane)))
             }),
             per_request_fee,
         );
@@ -299,7 +299,7 @@ impl CostModel {
                         // micro-units per unit. A rate the rate card cannot hold has no entry: it
                         // refuses that class, so `routing_price` answers None for it either way.
                         let prices = entry
-                            .class_rates()
+                            .class_rates_on(lane)
                             .iter()
                             .filter_map(|(class, nanos)| {
                                 nanos.map(|nanos| (class.to_owned(), nanos as f64 / 1_000.0))
