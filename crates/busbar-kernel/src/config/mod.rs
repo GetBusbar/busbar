@@ -2604,28 +2604,57 @@ pub(crate) fn plugin_breakers_of<'a>(
     planes: impl Iterator<Item = &'a str>,
     errors: &mut Vec<String>,
 ) -> PluginBreakers {
-    let plugin_instances = configured_plugin_instances(deploy, planes);
-    crate::config_validate::check_plugin_breakers(
-        &deploy.plugins.breakers,
-        &plugin_instances,
-        errors,
-    );
-    PluginBreakers::resolve(&deploy.plugins.breakers, &plugin_instances)
+    let (plugin_instances, twice) = configured_plugin_instances(deploy, planes);
+    // Designer 2 on N3, point 2: a block names an instance by name alone, so a name configured
+    // under two kinds is ambiguous: refused, and resolved for neither (never silently the first).
+    for (instance, kinds) in &twice {
+        if !deploy.plugins.breakers.contains_key(*instance) {
+            continue;
+        }
+        let kinds: Vec<String> = kinds.iter().map(ToString::to_string).collect();
+        errors.push(
+            coded::member_set_breaker_invalid(format!(
+                "plugins.breakers.{instance}: the name `{instance}` is configured under two kinds \
+                 ({}); a block names one plugin instance, so rename one of them",
+                kinds.join(", ")
+            ))
+            .into(),
+        );
+    }
+    let named: std::collections::BTreeMap<String, PluginBreakerCfg> = deploy
+        .plugins
+        .breakers
+        .iter()
+        .filter(|(instance, _)| !twice.contains_key(instance.as_str()))
+        .map(|(instance, block)| (instance.clone(), block.clone()))
+        .collect();
+    crate::config_validate::check_plugin_breakers(&named, &plugin_instances, errors);
+    PluginBreakers::resolve(&named, &plugin_instances)
 }
 
 /// Every plugin instance this configuration names, by instance name, with its kind: what a
 /// `plugins.breakers.<instance>` block may name. The instance names are the loader's: an entry's
 /// key for `identity-providers`, `export`, `hooks` and `secrets` (and each secret shorthand the
 /// read binds), the kind's root key for the one store, the instance name of each written plane
-/// section (`planes`), and the identity of each linked transport image.
+/// section (`planes`), and the identity of each linked transport image. Beside it, every name
+/// configured under more than one kind, with its kinds: a block naming one is ambiguous.
+#[allow(clippy::type_complexity)]
 fn configured_plugin_instances<'a>(
     deploy: &'a DeployCfg,
     planes: impl Iterator<Item = &'a str>,
-) -> std::collections::BTreeMap<&'a str, busbar_contract::plugin::Kind> {
+) -> (
+    std::collections::BTreeMap<&'a str, busbar_contract::plugin::Kind>,
+    std::collections::BTreeMap<&'a str, std::collections::BTreeSet<busbar_contract::plugin::Kind>>,
+) {
     use busbar_contract::plugin::Kind;
     let mut instances = std::collections::BTreeMap::new();
+    let mut twice: std::collections::BTreeMap<&'a str, std::collections::BTreeSet<Kind>> =
+        std::collections::BTreeMap::new();
     let mut name = |instance: &'a str, kind: Kind| {
-        instances.entry(instance).or_insert(kind);
+        let first = *instances.entry(instance).or_insert(kind);
+        if first != kind {
+            twice.entry(instance).or_default().extend([first, kind]);
+        }
     };
     for instance in deploy.identity_providers.keys() {
         name(instance.as_str(), Kind::Auth);
@@ -2658,7 +2687,7 @@ fn configured_plugin_instances<'a>(
     {
         name(image.identity.as_str(), Kind::Transport);
     }
-    instances
+    (instances, twice)
 }
 
 /// SEC-01: the one warning line for a configuration that `relays` the caller's credential
