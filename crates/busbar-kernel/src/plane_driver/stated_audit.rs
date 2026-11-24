@@ -19,7 +19,7 @@
 //!
 //! TWO GATES PER INSTANCE, chosen by one fact already in hand, whether the session has a verified principal:
 //! [`BUDGET_ANONYMOUS`] for rows stated before any credential is judged, [`BUDGET_VERIFIED`] for rows about a
-//! verified principal. Each has its own budget, latches and count, so an anonymous caller cycling agents and
+//! verified principal. Each has its own budget, latches and count, so an anonymous caller cycling resources and
 //! actions spends only the anonymous budget and can never turn a verified principal's rejected row into a
 //! bare count.
 //!
