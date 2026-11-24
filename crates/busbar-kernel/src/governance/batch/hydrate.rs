@@ -12,9 +12,11 @@
 //!
 //! THE FACADE. A bucket-window's totals are the FROZEN SHARED BASE (today's `busbar.usage.v1`
 //! plain row and its dated `era_bucket` row: after the switch nothing writes them again; a store
-//! migrated from 1.5.5 keeps its totals there) PLUS the SUM of every node's own row
-//! (`node_cells::read_bucket`). A node's own row is SIGNED (a refund or a held session's
-//! signed remainder; a correction is its own sibling row family, never a usage row): nodes are summed first, the sum
+//! migrated from 1.5.5 keeps its totals there) PLUS the SUM of every node's own usage row PLUS the
+//! SUM of every node's correction row (step C2: a correction is its own signed row kind the batch
+//! never writes, never a usage row), all read as ONE observation by
+//! `correction_rows::read_ledger_cell`, the one reader. Node rows are SIGNED (a refund, a held
+//! session's signed remainder, or a correction may take one below zero): nodes are summed first, the sum
 //! is added to the base, and only the result is read through `node_cells::checked_total`: past
 //! the count range is an error; below zero reads as 0 with its deficit returned ([`Deficits`],
 //! ruling M10-REFUND-AFTER-CORRECTION), never refused, so boot opens and the cold tick can repair
@@ -81,11 +83,14 @@ use super::Segment;
 use crate::governance::persistence::custody_leftover::{leftover_custody, CustodyLeftover};
 use crate::governance::state::durable_cell;
 use crate::governance::{
-    budget_window, cohort_tag, era_bucket, parse_cohort_tag, BudgetCell, BudgetEra, GovState,
-    LaneCell, ERA_FEE_UNIT, ERA_LANE_SEP,
+    budget_window, cohort_tag, parse_cohort_tag, BudgetCell, BudgetEra, GovState, LaneCell,
+    ERA_FEE_UNIT, ERA_LANE_SEP,
+};
+use crate::off_path::governance::correction_rows::{
+    read_ledger_cell, repair_below_zero, LedgerCell,
 };
 use crate::off_path::governance::persistence::node_cells::{
-    self, checked_total, Counter, MeterCell, NodeRows, Total, UsageCell,
+    self, checked_total, Counter, MeterCell, Total, UsageCell,
 };
 use crate::persistence::facade::CoreStore;
 use crate::persistence::observations::{BudgetTotal, ObservationStore};
@@ -165,7 +170,7 @@ pub async fn bucket_totals(
 ) -> RecordStoreResult<BucketTotals> {
     let read = BucketRead::of(store, bucket, window).await?;
     let mut deficits = Deficits::new();
-    let (plain, dated) = read.with(&read.rows.node_sums()?, &mut deficits)?;
+    let (plain, dated) = read.with(&read.node_sums()?, &mut deficits)?;
     let observed = match observation_store(store).await? {
         Some(observations) => observations
             .budget(&crate::plane_driver::observation_budget_id(bucket, window))
@@ -219,40 +224,29 @@ async fn observation_store(store: &Arc<CoreStore>) -> RecordStoreResult<Option<O
     Ok(Some(observations))
 }
 
-/// One read of a bucket-window: the frozen shared rows and every node's rows, not yet summed.
-/// The node rows are ONE generation-pinned scan; the base is a separate read in another
-/// namespace, so it is PROVEN unchanged across that scan (read before and after, equal) rather
-/// than assumed frozen. A base that moved (a writer of the shared rows still live, or a commit
-/// that moved usage between the base and the node rows) is read again; it never mixes two
-/// generations into one total.
+/// One read of a bucket-window through THE ONE READER (`correction_rows::read_ledger_cell`, step
+/// C2): the frozen shared rows, every node's usage rows and every node's correction rows, as one
+/// observation, not yet summed. A correction is seen in the same read as the usage it corrects,
+/// so a hard limit never sees a refund before the bill or the reverse (designer point 4). Each
+/// node-row family is ONE generation-pinned scan; the base is a separate read in another
+/// namespace, so the reader PROVES it unchanged across those scans (`guards_hold` on the base
+/// rows, every usage row and the correction partition's generation after the scans) rather than
+/// assuming it frozen, and reads again while anything moved (join3 designer CHANGE 2): it never
+/// mixes two generations into one total.
 struct BucketRead {
-    plain: UsageLedger,
-    dated: UsageLedger,
-    rows: NodeRows<UsageCell>,
+    cell: LedgerCell,
 }
 
 impl BucketRead {
     async fn of(store: &CoreStore, bucket: &str, window: u64) -> RecordStoreResult<Self> {
-        let dated_bucket = era_bucket(bucket);
-        let mut base = store
-            .ledger()
-            .get_usage_pair(bucket, &dated_bucket, window)
-            .await?;
-        for _ in 0..=store.limits().conflict_retries {
-            let rows = node_cells::read_bucket(store, bucket, window).await?;
-            let after = store
-                .ledger()
-                .get_usage_pair(bucket, &dated_bucket, window)
-                .await?;
-            if after == base {
-                let (plain, dated) = base;
-                return Ok(Self { plain, dated, rows });
-            }
-            base = after;
-        }
-        Err(RecordStoreError::fixed(
-            "the shared base of a bucket kept changing while its node rows were read",
-        ))
+        Ok(Self {
+            cell: read_ledger_cell(store, bucket, window).await?,
+        })
+    }
+
+    /// Every node's usage and correction rows, summed per cell (signed addends).
+    fn node_sums(&self) -> RecordStoreResult<BTreeMap<UsageCell, i128>> {
+        self.cell.node_sums()
     }
 
     /// The base with `sums` (node rows already summed across the nodes wanted) added.
@@ -261,7 +255,7 @@ impl BucketRead {
         sums: &BTreeMap<UsageCell, i128>,
         deficits: &mut Deficits,
     ) -> RecordStoreResult<(UsageLedger, UsageLedger)> {
-        with_node_sums(&self.plain, &self.dated, sums, deficits)
+        with_node_sums(&self.cell.base_plain, &self.cell.base_dated, sums, deficits)
     }
 }
 
@@ -641,6 +635,10 @@ pub struct ColdTick {
     pub failed: Vec<String>,
     /// Bucket-windows read this tick with a total below zero (read as 0): for the repair row.
     pub deficits: Vec<BucketDeficits>,
+    /// The deficits THIS tick repaired (one signed correction row each, reported once as
+    /// BUSBAR-8033). The switch's caller appends one admin audit line per entry when audit is on,
+    /// through the path admin corrections use (ruling: no separate sink).
+    pub repaired: Vec<BucketDeficits>,
 }
 
 /// The others' spend a cell already holds, as of the read that put it there.
@@ -889,23 +887,25 @@ async fn others_of(
 ) -> RecordStoreResult<(BTreeMap<Segment, i128>, BTreeMap<Segment, i128>, Deficits)> {
     let read = BucketRead::of(store, bucket, window).await?;
     let base = segments(
-        &durable_cell(bucket, read.plain.clone(), read.dated.clone(), window)?,
+        &durable_cell(
+            bucket,
+            read.cell.base_plain.clone(),
+            read.cell.base_dated.clone(),
+            window,
+        )?,
         false,
     )?;
-    let mut raw = base;
-    for (cell, count) in read.rows.others(node)? {
-        let slot = raw.entry(segment_of(&cell)?).or_default();
+    // This node's own rows (usage AND correction rows: its own committed counts) per segment.
+    let mut own: BTreeMap<Segment, i128> = BTreeMap::new();
+    for (cell, count) in read.cell.own(node)? {
+        let slot = own.entry(segment_of(&cell)?).or_default();
         *slot = slot.checked_add(count).ok_or_else(overflow)?;
     }
-    let own: BTreeMap<Segment, i128> = read
-        .rows
-        .own(node)
-        .into_iter()
-        .map(|(cell, count)| Ok((segment_of(&cell)?, count)))
-        .collect::<RecordStoreResult<_>>()?;
-    for (segment, count) in &own {
-        let slot = raw.entry(segment.clone()).or_default();
-        *slot = slot.checked_add(*count).ok_or_else(overflow)?;
+    // Others = base + every node's rows - own; raw = others + own (summed unclamped).
+    let mut raw = base;
+    for (cell, count) in read.node_sums()? {
+        let slot = raw.entry(segment_of(&cell)?).or_default();
+        *slot = slot.checked_add(count).ok_or_else(overflow)?;
     }
     let mut deficits = Deficits::new();
     let mut total = BTreeMap::new();
@@ -969,11 +969,11 @@ impl GovState {
         for (bucket_id, period, group) in buckets {
             let window = budget_window(period, now);
             let read = BucketRead::of(&self.core, &bucket_id, window).await?;
-            if !read.rows.own(node).is_empty() {
+            if read.cell.holds_rows_of(node) {
                 return Err(HydrateRefusal::NodeNotFresh(node));
             }
             let mut deficits = Deficits::new();
-            let (plain, dated) = read.with(&read.rows.node_sums()?, &mut deficits)?;
+            let (plain, dated) = read.with(&read.node_sums()?, &mut deficits)?;
             if !deficits.is_empty() {
                 reads.deficits.push(BucketDeficits {
                     bucket: bucket_id.clone(),
@@ -1032,7 +1032,10 @@ impl GovState {
     /// THE PER-TICK COLD READ of other nodes' spend (soft budgets). Reads each tracked bucket's
     /// current window when it is due (module doc: unread this window, touched here since its last
     /// read, `near_cap(bucket, window)`, or `policy.refresh_ticks` old), at most once, and merges
-    /// the others' spend into the cell without touching this node's own counts.
+    /// the others' spend into the cell without touching this node's own counts. Then every bucket-window
+    /// that read below zero (this tick, or at boot on the first tick) is repaired once
+    /// (`correction_rows::repair_below_zero`, ruling M10-REFUND-AFTER-CORRECTION): the node whose
+    /// repair lands reports each deficit once (BUSBAR-8033) and lists it in [`ColdTick::repaired`].
     pub async fn cold_read_tick(
         &self,
         reads: &mut ColdReads,
@@ -1093,6 +1096,46 @@ impl GovState {
                 Err(error) => {
                     tracing::warn!(%bucket, %error, "cold read: other nodes' spend not merged; retried next tick");
                     tick.failed.push(bucket.clone());
+                }
+            }
+        }
+        let mut due: Vec<(String, u64)> = tick
+            .deficits
+            .iter()
+            .map(|found| (found.bucket.clone(), found.window))
+            .collect();
+        if tick_no == 1 {
+            due.extend(
+                reads
+                    .deficits
+                    .iter()
+                    .map(|found| (found.bucket.clone(), found.window)),
+            );
+        }
+        due.sort();
+        due.dedup();
+        for (bucket, window) in due {
+            match repair_below_zero(&self.core, node, &bucket, window).await {
+                Ok(repaired) if repaired.is_empty() => {}
+                Ok(repaired) => {
+                    for (at, deficit) in &repaired {
+                        tracing::warn!(
+                            %bucket,
+                            window,
+                            ?at,
+                            "{}",
+                            node_cells::negative_total_report(*deficit)
+                        );
+                    }
+                    tick.repaired.push(BucketDeficits {
+                        bucket,
+                        window,
+                        deficits: repaired,
+                    });
+                }
+                Err(error) => {
+                    tracing::warn!(%bucket, %error, "below-zero repair not landed; retried when read again");
+                    tick.failed.push(bucket);
                 }
             }
         }
