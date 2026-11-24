@@ -181,3 +181,18 @@ fn configuration_says_to_set_authorize_base_for_github_hosted_login() {
         );
     }
 }
+
+#[test]
+fn token_exchange_says_a_headless_mint_is_audited_as_the_hosted_one() {
+    let page = flat(TOKEN_EXCHANGE_MD);
+    for needed in [
+        "A key that a hosted sign-in (`GET /auth/token`) issues or rotates is recorded as \
+         `self_serve.mint` / `applied` on `subject:<subject>`",
+        "A key that a headless exchange (`POST /auth/token`) issues is recorded the same way",
+    ] {
+        assert!(
+            page.contains(needed),
+            "docs/token-exchange.md does not say {needed:?}"
+        );
+    }
+}
