@@ -12,6 +12,9 @@ use busbar_contract::caps::{
 use busbar_contract::kept::Text;
 use busbar_contract::{LaneId, UnitKey};
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
+#[cfg(test)]
+#[path = "plane_node/retire_queue.rs"]
+mod retire_queue;
 #[path = "plane_node/terminal_book.rs"]
 mod terminal_book;
 use busbar_kernel::teller::{Ended, UnitCtx};
