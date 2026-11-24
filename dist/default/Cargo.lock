@@ -1024,7 +1024,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-webrtc"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=7cc443140921b35f848f08fa6870bab43f401809#7cc443140921b35f848f08fa6870bab43f401809"
+source = "git+https://github.com/GetBusbar/busbar-transport-webrtc?rev=a07bbb43b31df0801dd683072d1433938e31aaa8#a07bbb43b31df0801dd683072d1433938e31aaa8"
 dependencies = [
  "busbar-plugin-abi",
  "foldhash 0.2.0",
