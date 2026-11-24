@@ -106,6 +106,9 @@ pub(crate) fn toward(
     list: &[Pair<'_>],
 ) {
     busbar_contract::work_count::tally(busbar_contract::work_count::Work::Crossing);
+    busbar_contract::work_count::tally(busbar_contract::work_count::Work::CrossingOf(
+        inst.kind as u32,
+    ));
     if let Some(hook) = HOOK.get() {
         toward_cold(*hook, inst, method, session, call, list);
     }
@@ -129,6 +132,9 @@ fn toward_cold(
 #[inline(always)]
 pub(crate) fn toward_open(who: &Who<'_>, flags: u32, config: &[u8]) {
     busbar_contract::work_count::tally(busbar_contract::work_count::Work::Crossing);
+    busbar_contract::work_count::tally(busbar_contract::work_count::Work::CrossingOf(
+        who.kind as u32,
+    ));
     if let Some(hook) = HOOK.get() {
         open_cold(*hook, who, flags, config);
     }
@@ -163,6 +169,9 @@ pub(crate) fn toward_start(
     blob: Option<&[u8]>,
 ) {
     busbar_contract::work_count::tally(busbar_contract::work_count::Work::Crossing);
+    busbar_contract::work_count::tally(busbar_contract::work_count::Work::CrossingOf(
+        inst.kind as u32,
+    ));
     if let Some(hook) = HOOK.get() {
         start_cold(*hook, inst, method, mono_ns, head, blob);
     }

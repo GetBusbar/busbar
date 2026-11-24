@@ -22,6 +22,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub enum Work {
     /// One call from the loader into a plugin (the loader boundary).
     Crossing,
+    /// The same crossing, tallied by the kind of the plugin called: the number is the kind's
+    /// `KindCode` (1 to 7, `abi::mechanism`); any other number is tallied as unknown.
+    CrossingOf(u32),
     /// One request submitted to the store plugin and answered.
     StoreRoundTrip,
     /// One reading taken by the host clock (`crate::clock::HostClock`).
@@ -30,6 +33,11 @@ pub enum Work {
 
 #[cfg(feature = "test-support")]
 static CROSSINGS: AtomicU64 = AtomicU64::new(0);
+/// Slots of the per-kind crossing tally: slot 0 is "unknown", slot n is the kind with code n.
+#[cfg(feature = "test-support")]
+pub const KIND_SLOTS: usize = 8;
+#[cfg(feature = "test-support")]
+static CROSSINGS_OF: [AtomicU64; KIND_SLOTS] = [const { AtomicU64::new(0) }; KIND_SLOTS];
 #[cfg(feature = "test-support")]
 static STORE_ROUND_TRIPS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
@@ -51,6 +59,11 @@ pub fn tally(work: Work) {
     {
         let counter = match work {
             Work::Crossing => &CROSSINGS,
+            Work::CrossingOf(code) => {
+                let slot =
+                    crate::abi::mechanism::KindCode::from_raw(code).map_or(0, |k| k as usize);
+                &CROSSINGS_OF[slot]
+            }
             Work::StoreRoundTrip => &STORE_ROUND_TRIPS,
             Work::ClockRead => &CLOCK_READS,
         };
@@ -68,6 +81,8 @@ pub struct Tally {
     pub allocations: u64,
     /// Calls from the loader into a plugin.
     pub crossings: u64,
+    /// Calls into a plugin by kind: slot 0 unknown, slot n the kind with code n.
+    pub crossings_of: [u64; KIND_SLOTS],
     /// Store requests submitted and answered.
     pub store_round_trips: u64,
     /// Clock reads by connector drives.
@@ -81,6 +96,7 @@ impl Tally {
         Self {
             allocations: ALLOCATION_SOURCE.get().map_or(0, |read| read()),
             crossings: CROSSINGS.load(Ordering::Relaxed),
+            crossings_of: std::array::from_fn(|at| CROSSINGS_OF[at].load(Ordering::Relaxed)),
             store_round_trips: STORE_ROUND_TRIPS.load(Ordering::Relaxed),
             clock_reads: CLOCK_READS.load(Ordering::Relaxed),
         }
@@ -91,6 +107,9 @@ impl Tally {
         Self {
             allocations: self.allocations.wrapping_sub(earlier.allocations),
             crossings: self.crossings.wrapping_sub(earlier.crossings),
+            crossings_of: std::array::from_fn(|at| {
+                self.crossings_of[at].wrapping_sub(earlier.crossings_of[at])
+            }),
             store_round_trips: self
                 .store_round_trips
                 .wrapping_sub(earlier.store_round_trips),
