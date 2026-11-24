@@ -1392,7 +1392,7 @@ impl<'s, 'w, F: FarEnd + Send> UpSend for WalkSend<'s, 'w, F> {
         let prepared = money
             .prepare(selection, prepared)
             .map_err(|error| match error {
-                super::NativeAttemptError::Blocked(_) => SelectedSendError(SelectedFailure::Quota),
+                super::NativeAttemptError::Blocked => SelectedSendError(SelectedFailure::Quota),
                 _ => SelectedSendError::backend(),
             })?;
         let mut handoff = SelectedHandoff::new(pending, prepared)?;
