@@ -1885,6 +1885,17 @@ impl Matrix {
                 heard.status, heard.headers
             );
         }
+        // What the far end itself received (the stdio child's lines; the HTTP member's requests):
+        // whether the call reached the member at all.
+        let seen = member.seen();
+        for seen in &seen[seen.len().saturating_sub(12)..] {
+            let body = String::from_utf8_lossy(&seen.body);
+            let head: String = body.chars().take(512).collect();
+            eprintln!(
+                "DIAG-XD-MCP {name} member saw: {} {} {head}",
+                seen.method, seen.target
+            );
+        }
         let log = self.node.log();
         let lines: Vec<&str> = log.lines().collect();
         for line in &lines[lines.len().saturating_sub(120)..] {

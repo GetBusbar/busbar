@@ -1299,6 +1299,19 @@ pub(super) async fn prepare_for(
                     "DIAG a native DATA session ended after its head with no END"
                 );
             }
+            // DIAG-XD-MCP (B5-MCP): a session that fails before any head is answered an empty 502
+            // below, and its error is logged nowhere else; say what ended it.
+            if let (Some(_), Err(error)) = (&state.head, &served) {
+                tracing::warn!(
+                    served = ?error,
+                    unit_cut = sink
+                        .cut
+                        .as_ref()
+                        .is_some_and(tokio_util::sync::CancellationToken::is_cancelled),
+                    request_cancelled = request_cut.is_cancelled(),
+                    "DIAG a native DATA session ended with no head"
+                );
+            }
             state.head.take();
             state.body.take();
             served
@@ -1424,6 +1437,14 @@ pub(super) async fn prepare_for(
                             }
                             None => (false, None),
                         };
+                        // DIAG-XD-MCP (B5-MCP): the empty 502, logged nowhere else.
+                        tracing::warn!(
+                            plane = %serving_plane,
+                            request_id = binding.invocation().request_id().get(),
+                            ran,
+                            joined = retirement.is_some(),
+                            "DIAG a DATA session ended with no head: answered an empty 502"
+                        );
                         let mut response = Response::new(Body::empty());
                         *response.status_mut() = StatusCode::BAD_GATEWAY;
                         (response, 502, ran, None, retirement)
