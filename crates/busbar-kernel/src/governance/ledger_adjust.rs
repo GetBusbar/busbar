@@ -351,13 +351,30 @@ pub(crate) fn check_epoch(at: u64, now: u64) -> Result<(), AdjustRefused> {
 #[path = "tests/ledger_adjust_epoch_tests.rs"]
 mod epoch_tests;
 
-pub(crate) fn segment_at(models: &[ModelCell], lane: &str, at_ms: u64) -> Option<usize> {
-    (models.iter().enumerate())
-        .filter(|(_, m)| {
-            *m.model == *lane && m.era.entry_id.is_none() && m.era.effective_from <= at_ms
+/// The exact day/entry that was served. Timestamp-only historical balances retain the
+/// old latest-entry-at-or-before-the-epoch lookup among their undated segments.
+pub(crate) fn correction_segments<'a>(
+    models: &'a [ModelCell],
+    lane: &str,
+    raw: RawRateEra,
+    at_ms: u64,
+    day: u64,
+) -> (Option<&'a ModelCell>, Option<&'a ModelCell>) {
+    let lane_models = models.iter().filter(|m| &*m.model == lane);
+    let dated = lane_models
+        .clone()
+        .find(|m| m.era == raw && m.day == Some(day));
+    let undated = lane_models
+        .filter(|m| m.day.is_none())
+        .filter(|m| {
+            if raw.entry_id.is_some() {
+                m.era == raw
+            } else {
+                m.era.entry_id.is_none() && m.era.effective_from <= at_ms
+            }
         })
-        .max_by_key(|(_, m)| m.era.effective_from)
-        .map(|(i, _)| i)
+        .max_by_key(|m| m.era.effective_from);
+    (dated, undated)
 }
 
 pub(crate) fn moved(count: Count, delta: Count) -> Option<Count> {

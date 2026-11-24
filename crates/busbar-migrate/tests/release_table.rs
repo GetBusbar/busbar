@@ -35,7 +35,7 @@ fn release_table_is_strictly_increasing_and_ends_at_config_format() {
             Release {
                 release: "1.6.0",
                 config: 1,
-                records: 1,
+                records: 2,
                 oldest: 0,
             },
         ]
