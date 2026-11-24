@@ -268,6 +268,7 @@ fn begin_outcome(
                 .status(StatusCode::FOUND)
                 .header(header::LOCATION, location)
                 .header(header::CACHE_CONTROL, "no-store")
+                .header(header::REFERRER_POLICY, "no-referrer")
                 .body(Body::empty())
                 .expect("302 with a pre-validated Location");
             resp.headers_mut().append(header::SET_COOKIE, set);
@@ -358,7 +359,7 @@ async fn callback(
         Ok(signed_in) => signed_in,
         Err(response) => return *response,
     };
-    clear_and(issue_and_render(app, handle, &cookie.method, principal, cookie.refresh).await)
+    issue_and_render(app, handle, &cookie.method, principal, cookie.refresh).await
 }
 
 /// What a redirect callback asks of the generation it completes under: [`AppDoor`] in service.
@@ -632,14 +633,31 @@ async fn issue_and_render(
     if let Some(row) = key_issued_row(module_name, refresh, &issue) {
         busbar_kernel::audit_ring::AUDIT.record_row(row);
     }
-    issue_page(app.public_url.as_deref().unwrap_or(""), module_name, issue)
+    key_answer(app.public_url.as_deref().unwrap_or(""), module_name, issue)
 }
 
-/// The audit row of a key a hosted sign-in issued or rotated (none for a refusal: the kernel's
-/// self-serve mint audits those).
+/// The answer of a completed sign-in (redirect or credential), key or refusal: its page, and the
+/// login cookie cleared, since its state is spent.
+fn key_answer(base_url: &str, module_name: &str, issue: SelfKeyIssue) -> Response {
+    clear_and(issue_page(base_url, module_name, issue))
+}
+
+/// The audit row of a key a hosted sign-in issued or rotated: `self_serve.mint` / applied on
+/// `subject:<subject>`, under the subject. Never the key. None for a refusal: the kernel's
+/// self-serve mint audits those.
 fn key_issued_row(method: &str, refresh: bool, issue: &SelfKeyIssue) -> Option<AuditRowInput> {
-    let _ = (method, refresh, issue);
-    None
+    let SelfKeyIssue::Issued { subject, group, .. } = issue else {
+        return None;
+    };
+    let verb = if refresh { "rotated" } else { "issued" };
+    Some(AuditRowInput {
+        action: "self_serve.mint".into(),
+        resource: format!("subject:{subject}"),
+        outcome: busbar_kernel::audit_ring::OUTCOME_APPLIED.into(),
+        principal: subject.clone(),
+        message: format!("self-serve key {verb} through login:{method} (group {group})"),
+        ..AuditRowInput::default()
+    })
 }
 
 fn issue_page(base_url: &str, module_name: &str, issue: SelfKeyIssue) -> Response {
@@ -747,7 +765,7 @@ async fn credential_submit(
         Ok(principal) => principal,
         Err(response) => return *response,
     };
-    clear_and(issue_and_render(app, handle, &cookie.method, principal, cookie.refresh).await)
+    issue_and_render(app, handle, &cookie.method, principal, cookie.refresh).await
 }
 
 /// Render what the limiter and the plugin came to.
@@ -970,8 +988,15 @@ fn parse_query(q: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Every hosted-login page: never cached, and never named in a `Referer` (the callback URL that
+/// renders the key carries the code and the state).
+const NO_STORE_NO_REFERRER: [(header::HeaderName, &str); 2] = [
+    (header::CACHE_CONTROL, "no-store"),
+    (header::REFERRER_POLICY, "no-referrer"),
+];
+
 fn html_no_store(body: String) -> Response {
-    ([(header::CACHE_CONTROL, "no-store")], Page(body)).into_response()
+    (NO_STORE_NO_REFERRER, Page(body)).into_response()
 }
 
 fn security_check_failed() -> Response {
@@ -1071,7 +1096,7 @@ fn error_page(status: StatusCode, heading: &str, message: &str) -> Response {
         heading = esc(heading),
         message = esc(message),
     ));
-    let mut resp = (status, [(header::CACHE_CONTROL, "no-store")], Page(body)).into_response();
+    let mut resp = (status, NO_STORE_NO_REFERRER, Page(body)).into_response();
     // RFC 9110 section 15.5.2: a 401 carries `WWW-Authenticate`; a declined sign-in page keeps
     // its HTML and states core's generic challenge.
     if status == StatusCode::UNAUTHORIZED {
