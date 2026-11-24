@@ -27,9 +27,7 @@ const COUNTED: [&str; 4] = [
 
 /// The files that report every cut they are handed, each with the behaviour test that pins it:
 /// `observe.rs` (`tests/observe_tests.rs` and the root's `root/tests/observe.rs`, T2). Adding a file here needs a test that pins its report.
-const REPORTERS: [&str; 1] = [
-    "crates/busbar-kernel/src/observe.rs",
-];
+const REPORTERS: [&str; 1] = ["crates/busbar-kernel/src/observe.rs"];
 
 fn findings(sources: &[walk::Source]) -> Vec<String> {
     let mut out = Vec::new();
