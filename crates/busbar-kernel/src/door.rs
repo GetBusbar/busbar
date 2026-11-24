@@ -98,7 +98,7 @@ pub fn metering_row(
         scale: 0,
         usage_units: Default::default(),
         key_id,
-        model: member,
+        lane: member,
         provider,
         tokens_input: i128::from(usage.map(|u| u.input).unwrap_or(0)),
         tokens_output: i128::from(usage.map(|u| u.output).unwrap_or(0)),
