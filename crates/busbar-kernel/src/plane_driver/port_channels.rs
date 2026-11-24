@@ -52,6 +52,12 @@ pub trait Held: Send {
     fn refusal(&self) -> Option<&str> {
         None
     }
+    /// A datagram leg's `mirror` (§12.13, round 27): the opening that mirrors this accepted (RV_ACCEPT) media
+    /// bridge's caller leg, once its lines have settled. Only an accepted media bridge has one; the default
+    /// refuses (`Invalid`).
+    fn opening(&mut self) -> BoxFut<'_, Result<Box<[u8]>, RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Invalid)))
+    }
     /// The next message from the far end, or the end of what this holds (`ChannelMsg::Ended`: a channel's generation
     /// ended, a media session closed). The default never resolves: a holder with nothing to say keeps its session
     /// alive and says nothing. Cancel safe: a dropped future loses nothing.
