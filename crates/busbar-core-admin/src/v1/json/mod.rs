@@ -403,17 +403,19 @@ async fn port_admin_response(
     plane_admin_answer(status, fields, body)
 }
 
-/// A plane admin answer as the admin response. A refusal status goes through core's closed map
-/// ([`plane_refusal_status`]); a plane never chooses an error status core did not list.
+/// A plane admin answer as the admin response. A success (and any non-error status) passes as the
+/// plane wrote it; a refusal (4xx/5xx) is core's own error envelope: status, code, reason and
+/// message come from core's closed map ([`plane_refusal`]), and the plane's words ride only in
+/// `details.text` (bounded, control characters stripped). The plane's head fields never ride on a
+/// refusal.
 pub(crate) fn plane_admin_answer(
     status: u16,
     fields: Vec<(Vec<u8>, Vec<u8>)>,
     body: Vec<u8>,
 ) -> Response {
-    let status = match status {
-        400..=599 => plane_refusal_status(status).0,
-        _ => status,
-    };
+    if (400..=599).contains(&status) {
+        return plane_admin_refusal(status, &body);
+    }
     let mut response = Response::new(axum::body::Body::from(body));
     *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
     for (name, value) in fields {
@@ -427,25 +429,60 @@ pub(crate) fn plane_admin_answer(
     response
 }
 
-/// THE CLOSED MAP of a plane's admin refusal (S-PLANE-ADMIN-TEXT point 1): the status core answers
-/// and core's code for it. An admin client acts on the status (404 gone, 409 re-read and retry, 403
-/// this credential may not), so the listed 4xx keep theirs. A plane 401 or 407 is never passed: only
-/// core's gate tells an admin caller it is unauthenticated. Every other 4xx is 400, 503 stays, every
-/// other 5xx is 500.
-pub(crate) const fn plane_refusal_status(status: u16) -> (u16, &'static str) {
+/// One row of [`plane_refusal`]: the status core answers, core's code and reason, core's message.
+pub(crate) type PlaneRefusal = (u16, &'static str, Option<&'static str>, &'static str);
+
+const PLANE_REJECTED: &str =
+    "a plugin refused the request in its own words (its text is in `details`)";
+
+/// THE CLOSED MAP of a plane's admin refusal (S-PLANE-ADMIN-TEXT point 1), core's words only. An
+/// admin client acts on the status (404 gone, 409 re-read and retry, 403 this credential may not),
+/// so the listed 4xx keep theirs, with core's code for that status and reason `plugin_rejected`. A
+/// plane 401 or 407 is never passed: only core's gate tells an admin caller it is unauthenticated.
+/// Every other 4xx is 400, 503 stays 503 `unavailable`, every other 5xx is 500 `internal`.
+pub(crate) const fn plane_refusal(status: u16) -> PlaneRefusal {
+    const REJECTED: Option<&str> = Some("plugin_rejected");
     match status {
-        403 => (403, "forbidden"),
-        404 => (404, "not_found"),
-        409 => (409, "conflict"),
-        412 => (412, "invalid_request"),
-        413 => (413, "request_too_large"),
-        415 => (415, "invalid_request"),
-        422 => (422, "invalid_request"),
-        429 => (429, "rate_limited"),
-        503 => (503, "unavailable"),
-        500..=599 => (500, "internal"),
-        _ => (400, "invalid_request"),
+        403 => (403, "forbidden", REJECTED, PLANE_REJECTED),
+        404 => (404, "not_found", REJECTED, PLANE_REJECTED),
+        409 => (409, "conflict", REJECTED, PLANE_REJECTED),
+        412 => (412, "invalid_request", REJECTED, PLANE_REJECTED),
+        413 => (413, "request_too_large", REJECTED, PLANE_REJECTED),
+        415 => (415, "invalid_request", REJECTED, PLANE_REJECTED),
+        422 => (422, "invalid_request", REJECTED, PLANE_REJECTED),
+        429 => (429, "rate_limited", REJECTED, PLANE_REJECTED),
+        503 => (
+            503,
+            "unavailable",
+            None,
+            "the plugin could not serve the request right now (its text is in `details`)",
+        ),
+        500..=599 => (
+            500,
+            "internal",
+            None,
+            "the plugin failed the request (its text is in `details`)",
+        ),
+        _ => (400, "invalid_request", REJECTED, PLANE_REJECTED),
     }
+}
+
+/// The refusal envelope of a plane's 4xx/5xx admin answer.
+fn plane_admin_refusal(status: u16, body: &[u8]) -> Response {
+    const MAX_CHARS: usize = 512;
+    let text: String = String::from_utf8_lossy(body)
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_CHARS)
+        .collect();
+    let (status, code, reason, message) = plane_refusal(status);
+    busbar_kernel::admin::gate::admin_error_envelope_with(
+        status,
+        code,
+        reason,
+        message,
+        &busbar_contract::json::json!({ "text": text, "plugin_diag": null }),
+    )
 }
 
 pub(crate) fn unconfigured_plane(
