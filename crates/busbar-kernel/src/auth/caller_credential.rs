@@ -59,9 +59,24 @@ impl ConsumedCredentials {
 /// caller-credential style"; "auth material is zeroised"): the bytes live in ONE [`Secret`], shared,
 /// so the plaintext is wiped once, when the last holder drops, never left behind in a copy.
 ///
+/// BUSBAR'S OWN, NEVER RELAYED (SEC-01): the credential carries whether the gate accepted it as
+/// Busbar's own (a virtual key, a ticket, a delegated token, an admin token or session). That fact
+/// travels with the one buffer to every holder, so the far end that would relay it by passthrough
+/// reads it where it lends ([`Self::is_busbar_own`]): passthrough relays only a credential Busbar did
+/// not verify as its own.
+///
 /// [`Secret`]: busbar_contract::Secret
 #[derive(Clone)]
-pub struct CallerCredential(busbar_contract::SharedSecret);
+pub struct CallerCredential(busbar_contract::SharedSecret, Provenance);
+
+/// Whether the gate accepted the caller's credential as Busbar's own ([`CallerCredential`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Provenance {
+    /// No Busbar verifier accepted it as Busbar's: the caller's own (a provider key, BYOK).
+    Foreign,
+    /// A Busbar verifier accepted it as Busbar's own: it never leaves by passthrough.
+    BusbarOwn,
+}
 
 impl CallerCredential {
     /// Private to this module (LINT-RULES R23 derive-once): only [`verified_caller_credential`]
@@ -69,7 +84,10 @@ impl CallerCredential {
     fn verified(token: &str) -> Self {
         busbar_contract::stage_probe::tick(busbar_contract::stage_probe::Derive::SecretCopy);
         let bytes = busbar_contract::secure::SecureVec::from(token.as_bytes()).into_vec();
-        Self(busbar_contract::Secret::new(bytes).share())
+        Self(
+            busbar_contract::Secret::new(bytes).share(),
+            Provenance::Foreign,
+        )
     }
 
     /// Bytes already in [`Secret`] custody, MOVED into the one shared buffer (no copy). There is
@@ -78,7 +96,20 @@ impl CallerCredential {
     /// [`Secret`]: busbar_contract::Secret
     #[must_use]
     pub fn adopted(secret: busbar_contract::Secret<Vec<u8>>) -> Self {
-        Self(secret.share())
+        Self(secret.share(), Provenance::Foreign)
+    }
+
+    /// The same credential, marked accepted as Busbar's own (SEC-01): the one buffer, shared, never a
+    /// copy. A mark is never removed: no holder can make a Busbar credential relayable again.
+    #[must_use]
+    pub fn accepted_as_own(self) -> Self {
+        Self(self.0, Provenance::BusbarOwn)
+    }
+
+    /// The gate accepted this credential as Busbar's own: passthrough never relays it.
+    #[must_use]
+    pub fn is_busbar_own(&self) -> bool {
+        self.1 == Provenance::BusbarOwn
     }
 
     /// The handle an egress input holds (an outbound auth call's caller credential): the one
@@ -104,6 +135,27 @@ pub(super) fn verified_caller_credential(
     token.map(CallerCredential::verified)
 }
 
+/// SEC-01 LOCK 2: whether the gate accepted the request's credential as Busbar's own: a Busbar
+/// verifier identified the caller by it (the `keys` verifier, or an engine arm that verified a
+/// Busbar-minted credential and so resolved a virtual key: a virtual key, a delegated token), or the
+/// gate spent a Busbar ticket admitting it. A credential no Busbar verifier accepted (an open
+/// door's provider key, a third party's identity token) is the caller's own: passthrough may relay
+/// it. The admin door's credential is Busbar's own wherever it is judged (the gate marks it there).
+pub(super) fn accepted_as_busbar_own(verdict: &super::ChainVerdict, ticket_spent: bool) -> bool {
+    ticket_spent
+        || matches!(
+            verdict,
+            super::ChainVerdict::Identified {
+                module,
+                resolved,
+                signed_authority,
+                ..
+            } if resolved.is_some()
+                || signed_authority.is_some()
+                || *module == crate::config::KEYS_MODULE
+        )
+}
+
 impl std::fmt::Debug for CallerCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("CallerCredential(<present>)")
@@ -113,3 +165,7 @@ impl std::fmt::Debug for CallerCredential {
 #[cfg(test)]
 #[path = "tests/caller_credential_tests.rs"]
 mod caller_credential_tests;
+
+#[cfg(test)]
+#[path = "tests/caller_credential_own_tests.rs"]
+mod caller_credential_own_tests;
