@@ -13,7 +13,6 @@
       "crates/busbar-contract/src/yaml.rs": ["MappingExt", "ValueExt"],
       "crates/busbar-core-admin/src/admin_state.rs": ["AppAdmin"],
       "crates/busbar-core-admin/src/governance.rs": ["Governance"],
-      "crates/busbar-core-admin/src/transport.rs": ["AdminTransport"],
       "crates/busbar-core-connector/src/need.rs": ["Admission", "NeedIo"],
       "crates/busbar-core-connector/src/need/exchange.rs": ["Reply"],
       "crates/busbar-core-oauth2/src/cimd.rs": ["CimdFetch"],
