@@ -1,0 +1,1181 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! M10 C1: a correction is one deduped candidate. The function is driven over two cell layouts
+//! (today's shared cell; the M10 per-node rows) and, for a table of cases, against today's path
+//! on the native store: the same rows read by a fresh reader.
+
+use super::*;
+use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
+use crate::cost::CostBasis;
+use crate::governance::state::ledger_adjust::{ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET};
+use crate::governance::{cohort_lane, era_bucket, metering_bucket, BudgetEra, GovState};
+use busbar_contract::count::COUNT_SCALE;
+use busbar_contract::records::correction::canonical_ledger;
+use busbar_contract::records::{
+    LaneTokens, LaneTokensDelta, MeteringDelta, ScopeRef, UsageDelta, VirtualKey,
+};
+use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+const LANE: &str = "m";
+const WIDGETS: &str = "widgets";
+const GADGETS: &str = "gadgets";
+const KEY: &str = "vk_c1_widgets";
+/// The node today's shared-cell layout writes every row under.
+const SHARED: &str = "";
+
+fn units(n: i128) -> i128 {
+    n * 1_000_000
+}
+
+fn at(bucket: &str, window: u64) -> UsageAddress {
+    UsageAddress {
+        bucket_id: bucket.into(),
+        window_start: window,
+    }
+}
+
+// ---- the two layouts, over one in-memory book ----
+
+type Units = BTreeMap<(String, String), i128>;
+
+#[derive(Default)]
+struct Book {
+    /// (row, node) -> (lane, unit) -> signed micro-units.
+    rows: BTreeMap<(UsageAddress, String), Units>,
+    receipts: BTreeMap<[u8; 16], [u8; 32]>,
+    keys: BTreeMap<String, bool>,
+    metering: BTreeMap<u64, Vec<MeteringRow>>,
+    /// Candidates committed.
+    applied: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Seen {
+    Key(String, bool),
+    Metering(u64, String, Vec<MeteringRow>),
+    Row(UsageAddress, Vec<(String, Units)>),
+}
+
+fn summed(
+    rows: &BTreeMap<(UsageAddress, String), Units>,
+    at: &UsageAddress,
+    lane: &str,
+    unit: &str,
+) -> i128 {
+    rows.iter()
+        .filter(|((address, _), _)| address == at)
+        .filter_map(|(_, units)| units.get(&(lane.to_owned(), unit.to_owned())))
+        .sum()
+}
+
+impl Book {
+    fn put(&mut self, node: &str, at: &UsageAddress, lane: &str, unit: &str, micros: i128) {
+        *self
+            .rows
+            .entry((at.clone(), node.to_owned()))
+            .or_default()
+            .entry((lane.to_owned(), unit.to_owned()))
+            .or_default() += micros;
+    }
+
+    fn node_rows(&self, at: &UsageAddress) -> Vec<(String, Units)> {
+        self.rows
+            .iter()
+            .filter(|((address, _), _)| address == at)
+            .map(|((_, node), units)| (node.clone(), units.clone()))
+            .collect()
+    }
+
+    fn node_count(&self, node: &str, at: &UsageAddress, lane: &str, unit: &str) -> i128 {
+        self.rows
+            .get(&(at.clone(), node.to_owned()))
+            .and_then(|units| units.get(&(lane.to_owned(), unit.to_owned())))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn count(&self, at: &UsageAddress, lane: &str, unit: &str) -> i128 {
+        summed(&self.rows, at, lane, unit)
+    }
+
+    /// What a fresh reader sees: every node's row summed, canonical.
+    fn total(&self, at: &UsageAddress) -> UsageLedger {
+        let mut lanes: BTreeMap<String, BTreeMap<String, i128>> = BTreeMap::new();
+        for (_, units) in self.node_rows(at) {
+            for ((lane, unit), micros) in units {
+                *lanes.entry(lane).or_default().entry(unit).or_default() += micros;
+            }
+        }
+        UsageLedger {
+            requests: 0,
+            billable_requests: 0,
+            lanes: lanes
+                .into_iter()
+                .map(|(lane, mut usage_units)| {
+                    usage_units.retain(|_, micros| *micros != 0);
+                    LaneTokens {
+                        scale: COUNT_SCALE,
+                        lane,
+                        usage_units,
+                    }
+                })
+                .filter(|lane| !lane.usage_units.is_empty())
+                .collect(),
+        }
+    }
+
+    fn metering_of(&self, day: u64, key_id: &str) -> Vec<MeteringRow> {
+        self.metering
+            .get(&day)
+            .map(|rows| {
+                rows.iter()
+                    .filter(|row| row.key_id == key_id)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn holds(&self, seen: &Seen) -> bool {
+        match seen {
+            Seen::Key(id, live) => self.keys.get(id).copied().unwrap_or(false) == *live,
+            Seen::Metering(day, key_id, rows) => self.metering_of(*day, key_id) == *rows,
+            Seen::Row(at, rows) => self.node_rows(at) == *rows,
+        }
+    }
+
+    fn read(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, Seen)> {
+        let total = self.total(at);
+        if total
+            .lanes
+            .iter()
+            .any(|lane| lane.usage_units.values().any(|micros| *micros < 0))
+        {
+            return Err(RecordStoreError::fixed("a summed count is below zero"));
+        }
+        Ok((total, Seen::Row(at.clone(), self.node_rows(at))))
+    }
+
+    /// One atomic candidate: receipt absent and every guard holding, or nothing is written.
+    fn commit(
+        &mut self,
+        node: &str,
+        candidate: &CorrectionCandidate<Seen>,
+    ) -> RecordStoreResult<Commit> {
+        if self.receipts.contains_key(&candidate.op.0)
+            || !candidate.guards.iter().all(|seen| self.holds(seen))
+        {
+            return Ok(Commit::Conflict);
+        }
+        let mut next = self.rows.clone();
+        for delta in &candidate.deltas {
+            *next
+                .entry((delta.address.clone(), node.to_owned()))
+                .or_default()
+                .entry((delta.lane.clone(), delta.unit.clone()))
+                .or_default() += delta.micros;
+        }
+        for delta in &candidate.deltas {
+            if summed(&next, &delta.address, &delta.lane, &delta.unit) < 0 {
+                return Err(RecordStoreError::fixed(
+                    "the candidate would take a summed count below zero",
+                ));
+            }
+        }
+        self.rows = next;
+        self.receipts.insert(candidate.op.0, candidate.receipt);
+        self.applied += 1;
+        Ok(Commit::Applied)
+    }
+}
+
+type Shared = Arc<Mutex<Book>>;
+
+fn book(shared: &Shared) -> std::sync::MutexGuard<'_, Book> {
+    shared.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Today's layout: one row per bucket and window, every writer writes it.
+#[derive(Clone)]
+struct SharedCell(Shared);
+
+/// The M10 layout: one row per bucket, window and node; a writer writes only its own node's row.
+#[derive(Clone)]
+struct NodeRows {
+    book: Shared,
+    node: &'static str,
+}
+
+impl CorrectionCells for SharedCell {
+    type Guard = Seen;
+    async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
+        Ok(book(&self.0).receipts.get(&op.0).copied())
+    }
+    async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, Seen)> {
+        let live = book(&self.0).keys.get(key_id).copied().unwrap_or(false);
+        Ok((live, Seen::Key(key_id.to_owned(), live)))
+    }
+    async fn metering(
+        &self,
+        day: u64,
+        key_id: &str,
+    ) -> RecordStoreResult<(Vec<MeteringRow>, Seen)> {
+        let rows = book(&self.0).metering_of(day, key_id);
+        Ok((rows.clone(), Seen::Metering(day, key_id.to_owned(), rows)))
+    }
+    async fn usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, Seen)> {
+        book(&self.0).read(at)
+    }
+    async fn commit(&self, candidate: &CorrectionCandidate<Seen>) -> RecordStoreResult<Commit> {
+        book(&self.0).commit(SHARED, candidate)
+    }
+}
+
+impl CorrectionCells for NodeRows {
+    type Guard = Seen;
+    async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
+        Ok(book(&self.book).receipts.get(&op.0).copied())
+    }
+    async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, Seen)> {
+        let live = book(&self.book).keys.get(key_id).copied().unwrap_or(false);
+        Ok((live, Seen::Key(key_id.to_owned(), live)))
+    }
+    async fn metering(
+        &self,
+        day: u64,
+        key_id: &str,
+    ) -> RecordStoreResult<(Vec<MeteringRow>, Seen)> {
+        let rows = book(&self.book).metering_of(day, key_id);
+        Ok((rows.clone(), Seen::Metering(day, key_id.to_owned(), rows)))
+    }
+    async fn usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, Seen)> {
+        book(&self.book).read(at)
+    }
+    async fn commit(&self, candidate: &CorrectionCandidate<Seen>) -> RecordStoreResult<Commit> {
+        book(&self.book).commit(self.node, candidate)
+    }
+}
+
+/// A store that loses acks, or whose process dies right after a commit lands.
+struct Faulty<C> {
+    inner: C,
+    lost_acks: AtomicUsize,
+    die_after_commit: bool,
+    dead: AtomicBool,
+}
+
+impl<C> Faulty<C> {
+    fn new(inner: C, lost_acks: usize, die_after_commit: bool) -> Self {
+        Self {
+            inner,
+            lost_acks: AtomicUsize::new(lost_acks),
+            die_after_commit,
+            dead: AtomicBool::new(false),
+        }
+    }
+    fn alive(&self) -> RecordStoreResult<()> {
+        if self.dead.load(Ordering::SeqCst) {
+            return Err(RecordStoreError::fixed("the process is gone"));
+        }
+        Ok(())
+    }
+}
+
+impl<C: CorrectionCells> CorrectionCells for Faulty<C> {
+    type Guard = C::Guard;
+    async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
+        self.alive()?;
+        self.inner.receipt(op).await
+    }
+    async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, C::Guard)> {
+        self.alive()?;
+        self.inner.key_live(key_id).await
+    }
+    async fn metering(
+        &self,
+        day: u64,
+        key_id: &str,
+    ) -> RecordStoreResult<(Vec<MeteringRow>, C::Guard)> {
+        self.alive()?;
+        self.inner.metering(day, key_id).await
+    }
+    async fn usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, C::Guard)> {
+        self.alive()?;
+        self.inner.usage(at).await
+    }
+    async fn commit(&self, candidate: &CorrectionCandidate<C::Guard>) -> RecordStoreResult<Commit> {
+        self.alive()?;
+        let commit = self.inner.commit(candidate).await?;
+        if commit == Commit::Applied && self.die_after_commit {
+            self.dead.store(true, Ordering::SeqCst);
+            return Err(RecordStoreError::fixed(
+                "the process died after the commit, before the ack",
+            ));
+        }
+        if commit == Commit::Applied && self.lost_acks.load(Ordering::SeqCst) > 0 {
+            self.lost_acks.fetch_sub(1, Ordering::SeqCst);
+            return Err(RecordStoreError::fixed("the ack was lost"));
+        }
+        Ok(commit)
+    }
+}
+
+/// A store where another writer lands a change between this correction's read and its commit.
+struct Racing {
+    inner: NodeRows,
+    race: Mutex<Option<Box<dyn FnOnce(&mut Book) + Send>>>,
+}
+
+impl Racing {
+    fn new(inner: NodeRows, race: impl FnOnce(&mut Book) + Send + 'static) -> Self {
+        let race: Box<dyn FnOnce(&mut Book) + Send> = Box::new(race);
+        Self {
+            inner,
+            race: Mutex::new(Some(race)),
+        }
+    }
+}
+
+impl CorrectionCells for Racing {
+    type Guard = Seen;
+    async fn receipt(&self, op: OpId) -> RecordStoreResult<Option<[u8; 32]>> {
+        self.inner.receipt(op).await
+    }
+    async fn key_live(&self, key_id: &str) -> RecordStoreResult<(bool, Seen)> {
+        self.inner.key_live(key_id).await
+    }
+    async fn metering(
+        &self,
+        day: u64,
+        key_id: &str,
+    ) -> RecordStoreResult<(Vec<MeteringRow>, Seen)> {
+        self.inner.metering(day, key_id).await
+    }
+    async fn usage(&self, at: &UsageAddress) -> RecordStoreResult<(UsageLedger, Seen)> {
+        self.inner.usage(at).await
+    }
+    async fn commit(&self, candidate: &CorrectionCandidate<Seen>) -> RecordStoreResult<Commit> {
+        let race = self.race.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(race) = race {
+            let mut held = book(&self.inner.book);
+            race(&mut *held);
+        }
+        self.inner.commit(candidate).await
+    }
+}
+
+// ---- fixtures ----
+
+struct Fixture {
+    book: Shared,
+    now: u64,
+    day: u64,
+}
+
+fn metering_row(key_id: &str, micros: i128) -> MeteringRow {
+    MeteringRow {
+        pricing: None,
+        scale: COUNT_SCALE,
+        key_id: key_id.into(),
+        lane: LANE.into(),
+        provider: String::new(),
+        requests: 1,
+        billable_requests: 1,
+        key_group_at_use: String::new(),
+        pricing_version: String::new(),
+        priced_from_ms: 0,
+        usage_units: BTreeMap::from([(WIDGETS.to_owned(), micros)]),
+    }
+}
+
+/// `plain` widgets accrued by `node` in the key's own (total-window) bucket, `metered` widgets
+/// in the day's metering, legacy era 0.
+fn fixture(node: &str, plain: i128, metered: i128) -> Fixture {
+    let now = crate::store::now();
+    let day = metering_bucket(now);
+    let mut book = Book::default();
+    book.keys.insert(KEY.into(), true);
+    if plain != 0 {
+        book.put(node, &at(KEY, 0), LANE, WIDGETS, plain);
+    }
+    book.metering.insert(day, vec![metering_row(KEY, metered)]);
+    Fixture {
+        book: Arc::new(Mutex::new(book)),
+        now,
+        day,
+    }
+}
+
+fn adj<'a>(delta: &'a BTreeMap<String, Count>, now: u64) -> Adjustment<'a, Count> {
+    Adjustment {
+        key_id: KEY,
+        set: "",
+        lane: LANE,
+        entry_era: 0,
+        entry_id: None,
+        rate_card_epoch_ms: now * 1_000,
+        delta,
+        now,
+    }
+}
+
+fn delta(changes: &[(&str, i128)]) -> BTreeMap<String, Count> {
+    changes
+        .iter()
+        .map(|(unit, micros)| ((*unit).to_owned(), Count::from_micros(*micros)))
+        .collect()
+}
+
+fn own_targets() -> Vec<(String, u64)> {
+    vec![(KEY.to_owned(), 0)]
+}
+
+async fn correct<C: CorrectionCells>(
+    cells: &C,
+    op: OpId,
+    changes: &BTreeMap<String, Count>,
+    now: u64,
+) -> RecordStoreResult<Result<CorrectionOutcome, AdjustRefused>> {
+    apply_correction_candidate(
+        cells,
+        op,
+        &adj(changes, now),
+        &own_targets(),
+        None,
+        crate::store::now_ms(),
+    )
+    .await
+}
+
+fn applied(outcome: RecordStoreResult<Result<CorrectionOutcome, AdjustRefused>>) -> bool {
+    matches!(outcome, Ok(Ok(CorrectionOutcome::Applied(_))))
+}
+
+/// Both layouts: today's shared cell seeded on its one row, per-node rows seeded on node `a` and
+/// corrected from node `b`.
+fn layouts(plain: i128, metered: i128) -> [(Fixture, &'static str); 2] {
+    [
+        (fixture(SHARED, plain, metered), SHARED),
+        (fixture("a", plain, metered), "b"),
+    ]
+}
+
+// ---- red-first tests ----
+
+#[tokio::test]
+async fn a_correction_applies_once() {
+    for (fx, node) in layouts(units(10), units(10)) {
+        let op = OpId::from_parts(7, 1);
+        let changes = delta(&[(WIDGETS, units(-3))]);
+        let outcome = if node == SHARED {
+            correct(&SharedCell(fx.book.clone()), op, &changes, fx.now).await
+        } else {
+            correct(
+                &NodeRows {
+                    book: fx.book.clone(),
+                    node,
+                },
+                op,
+                &changes,
+                fx.now,
+            )
+            .await
+        };
+        let deltas = match outcome {
+            Ok(Ok(CorrectionOutcome::Applied(deltas))) => deltas,
+            other => panic!("layout {node:?}: {other:?}"),
+        };
+        assert!(
+            deltas.iter().any(|d| d.address == at(KEY, 0)
+                && d.lane == LANE
+                && d.unit == WIDGETS
+                && d.micros == units(-3)),
+            "the plain row's signed delta: {deltas:?}"
+        );
+        let b = book(&fx.book);
+        assert_eq!(b.applied, 1, "one candidate");
+        assert_eq!(b.count(&at(KEY, 0), LANE, WIDGETS), units(7));
+        let slot =
+            crate::off_path::governance::ledger::adjustment_slot(KEY, LANE, RawRateEra::legacy(0));
+        assert_eq!(
+            b.count(&at(ADJUST_DOWN_BUCKET, fx.day), &slot, WIDGETS),
+            units(3)
+        );
+        assert_eq!(b.count(&at(ADJUST_UP_BUCKET, fx.day), &slot, WIDGETS), 0);
+        assert!(
+            b.receipts.contains_key(&op.0),
+            "the receipt rides the same candidate"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_retry_with_the_same_op_id_after_a_lost_ack_applies_nothing_more() {
+    for (fx, node) in layouts(units(10), units(10)) {
+        let op = OpId::from_parts(7, 2);
+        let changes = delta(&[(WIDGETS, units(-4))]);
+        let first = if node == SHARED {
+            let cells = Faulty::new(SharedCell(fx.book.clone()), 1, false);
+            correct(&cells, op, &changes, fx.now).await
+        } else {
+            let cells = Faulty::new(
+                NodeRows {
+                    book: fx.book.clone(),
+                    node,
+                },
+                1,
+                false,
+            );
+            correct(&cells, op, &changes, fx.now).await
+        };
+        assert!(
+            applied(first),
+            "the identical candidate is re-driven and the receipt proves it landed"
+        );
+        // The admin lost the HTTP answer too and sends the same action again.
+        let again = if node == SHARED {
+            correct(&SharedCell(fx.book.clone()), op, &changes, fx.now).await
+        } else {
+            correct(
+                &NodeRows {
+                    book: fx.book.clone(),
+                    node,
+                },
+                op,
+                &changes,
+                fx.now,
+            )
+            .await
+        };
+        assert!(matches!(again, Ok(Ok(CorrectionOutcome::AlreadyApplied))));
+        let b = book(&fx.book);
+        assert_eq!(b.applied, 1);
+        assert_eq!(b.count(&at(KEY, 0), LANE, WIDGETS), units(6));
+    }
+}
+
+#[tokio::test]
+async fn a_crash_after_the_commit_before_the_ack_then_a_retry_applies_once() {
+    for (fx, node) in layouts(units(10), units(10)) {
+        let op = OpId::from_parts(7, 3);
+        let changes = delta(&[(WIDGETS, units(-5))]);
+        let crashed = if node == SHARED {
+            let cells = Faulty::new(SharedCell(fx.book.clone()), 0, true);
+            correct(&cells, op, &changes, fx.now).await
+        } else {
+            let cells = Faulty::new(
+                NodeRows {
+                    book: fx.book.clone(),
+                    node,
+                },
+                0,
+                true,
+            );
+            correct(&cells, op, &changes, fx.now).await
+        };
+        assert!(
+            crashed.is_err(),
+            "no acknowledgement without a known commit"
+        );
+        assert_eq!(book(&fx.book).applied, 1, "it did land");
+        // A new process takes the same action.
+        let retried = if node == SHARED {
+            correct(&SharedCell(fx.book.clone()), op, &changes, fx.now).await
+        } else {
+            correct(
+                &NodeRows {
+                    book: fx.book.clone(),
+                    node,
+                },
+                op,
+                &changes,
+                fx.now,
+            )
+            .await
+        };
+        assert!(matches!(retried, Ok(Ok(CorrectionOutcome::AlreadyApplied))));
+        let b = book(&fx.book);
+        assert_eq!(b.applied, 1);
+        assert_eq!(b.count(&at(KEY, 0), LANE, WIDGETS), units(5));
+    }
+}
+
+#[tokio::test]
+async fn a_store_that_never_answers_acknowledges_nothing_and_writes_nothing() {
+    let fx = fixture(SHARED, units(10), units(10));
+    let cells = Faulty::new(SharedCell(fx.book.clone()), 0, false);
+    cells.dead.store(true, Ordering::SeqCst);
+    let outcome = correct(
+        &cells,
+        OpId::from_parts(7, 4),
+        &delta(&[(WIDGETS, units(-1))]),
+        fx.now,
+    )
+    .await;
+    assert!(outcome.is_err());
+    let b = book(&fx.book);
+    assert_eq!((b.applied, b.receipts.len()), (0, 0));
+}
+
+#[tokio::test]
+async fn an_over_large_correction_is_refused_whole_and_writes_nothing() {
+    for (fx, node) in layouts(units(10), units(100)) {
+        let group = "group:c1@day";
+        let window = crate::governance::budget_window("day", fx.now);
+        book(&fx.book).put(
+            if node == SHARED { SHARED } else { "a" },
+            &at(group, window),
+            LANE,
+            WIDGETS,
+            units(5),
+        );
+        let targets = vec![(group.to_owned(), window), (KEY.to_owned(), 0)];
+        let changes = delta(&[(WIDGETS, units(-7))]);
+        let outcome = if node == SHARED {
+            apply_correction_candidate(
+                &SharedCell(fx.book.clone()),
+                OpId::from_parts(7, 5),
+                &adj(&changes, fx.now),
+                &targets,
+                None,
+                crate::store::now_ms(),
+            )
+            .await
+        } else {
+            apply_correction_candidate(
+                &NodeRows {
+                    book: fx.book.clone(),
+                    node,
+                },
+                OpId::from_parts(7, 5),
+                &adj(&changes, fx.now),
+                &targets,
+                None,
+                crate::store::now_ms(),
+            )
+            .await
+        };
+        match outcome {
+            Ok(Err(AdjustRefused::Exceeds {
+                bucket,
+                class,
+                count,
+                delta,
+            })) => {
+                assert_eq!(bucket, group);
+                assert_eq!(class, WIDGETS);
+                assert_eq!(count, Count::from_micros(units(5)));
+                assert_eq!(delta, Count::from_micros(units(-7)));
+            }
+            other => panic!("expected Exceeds, got {other:?}"),
+        }
+        let b = book(&fx.book);
+        assert_eq!((b.applied, b.receipts.len()), (0, 0), "nothing written");
+        assert_eq!(
+            b.count(&at(KEY, 0), LANE, WIDGETS),
+            units(10),
+            "the bucket that fit is untouched too"
+        );
+        assert_eq!(b.count(&at(group, window), LANE, WIDGETS), units(5));
+    }
+}
+
+#[tokio::test]
+async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_bucket() {
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
+    let limit = |pool: Option<&str>| LimitCfg {
+        selected: None,
+        of: None,
+        metric: LimitMetric::Requests,
+        amount: 1_000,
+        per: Some(LimitWindow::Day),
+        scope: pool.map(|pool| ScopeRef::of("pool", pool)),
+        on_exhaust: None,
+        downgrade_to: None,
+        on_exhaustion: None,
+    };
+    let group = GroupCfg {
+        parent: None,
+        enabled: true,
+        limits: vec![limit(None), limit(Some("pool-a")), limit(Some("pool-b"))],
+        ..Default::default()
+    };
+    let cost = CostBasis::resolve_parts(None, 0, &BTreeMap::from([("c1".to_owned(), group)]));
+    let key = VirtualKey {
+        id: KEY.into(),
+        generation_hash: format!("h:{KEY}"),
+        name: KEY.into(),
+        enabled: true,
+        group: Some("c1".into()),
+        revision: 1,
+        ..Default::default()
+    };
+    let fx = fixture(SHARED, units(10), units(10));
+    let window = crate::governance::budget_window("day", fx.now);
+    let wide = crate::cost::group_bucket_id("c1", "day", None);
+    let pool_a = crate::cost::group_bucket_id("c1", "day", Some(&ScopeRef::of("pool", "pool-a")));
+    let pool_b = crate::cost::group_bucket_id("c1", "day", Some(&ScopeRef::of("pool", "pool-b")));
+    // The set as the accrual judged it: plane-qualified (the fallback plane's empty instance).
+    let set = format!("{}pool-a", busbar_kernel_ledger::cost::PLANE_LANE_SEP);
+    let mut targets = correction_targets(&cost, &key, &set, fx.now);
+    targets.sort();
+    let mut expected = vec![
+        (KEY.to_owned(), 0),
+        (wide.clone(), window),
+        (pool_a.clone(), window),
+    ];
+    expected.sort();
+    assert_eq!(
+        targets, expected,
+        "the scoped bucket of pool-a, never pool-b's"
+    );
+    for bucket in [&wide, &pool_a, &pool_b] {
+        book(&fx.book).put(SHARED, &at(bucket, window), LANE, WIDGETS, units(10));
+    }
+    let changes = delta(&[(WIDGETS, units(-2))]);
+    let adjustment = Adjustment {
+        set: &set,
+        ..adj(&changes, fx.now)
+    };
+    let outcome = apply_correction_candidate(
+        &SharedCell(fx.book.clone()),
+        OpId::from_parts(7, 6),
+        &adjustment,
+        &targets,
+        None,
+        crate::store::now_ms(),
+    )
+    .await;
+    assert!(applied(outcome));
+    let b = book(&fx.book);
+    assert_eq!(b.count(&at(&pool_a, window), LANE, WIDGETS), units(8));
+    assert_eq!(b.count(&at(&wide, window), LANE, WIDGETS), units(8));
+    assert_eq!(b.count(&at(KEY, 0), LANE, WIDGETS), units(8));
+    assert_eq!(
+        b.count(&at(&pool_b, window), LANE, WIDGETS),
+        units(10),
+        "pool-b untouched"
+    );
+}
+
+#[tokio::test]
+async fn fractional_counts_stay_exact() {
+    for (fx, node) in layouts(1_500_000, 1_500_000) {
+        let run = |op: OpId, changes: BTreeMap<String, Count>| {
+            let book = fx.book.clone();
+            let now = fx.now;
+            async move {
+                if node == SHARED {
+                    correct(&SharedCell(book), op, &changes, now).await
+                } else {
+                    correct(&NodeRows { book, node }, op, &changes, now).await
+                }
+            }
+        };
+        assert!(applied(
+            run(OpId::from_parts(8, 1), delta(&[(WIDGETS, -250_000)])).await
+        ));
+        assert!(applied(
+            run(OpId::from_parts(8, 2), delta(&[(WIDGETS, 125_000)])).await
+        ));
+        let b = book(&fx.book);
+        let slot =
+            crate::off_path::governance::ledger::adjustment_slot(KEY, LANE, RawRateEra::legacy(0));
+        assert_eq!(
+            b.count(&at(KEY, 0), LANE, WIDGETS),
+            1_375_000,
+            "1.5 - 0.25 + 0.125"
+        );
+        assert_eq!(
+            b.count(&at(ADJUST_DOWN_BUCKET, fx.day), &slot, WIDGETS),
+            250_000
+        );
+        assert_eq!(
+            b.count(&at(ADJUST_UP_BUCKET, fx.day), &slot, WIDGETS),
+            125_000
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_correction_of_another_nodes_usage_is_a_negative_delta_in_the_correcting_nodes_row() {
+    let fx = fixture("a", units(10), units(100));
+    let b_cells = NodeRows {
+        book: fx.book.clone(),
+        node: "b",
+    };
+    let outcome = correct(
+        &b_cells,
+        OpId::from_parts(9, 1),
+        &delta(&[(WIDGETS, units(-4))]),
+        fx.now,
+    )
+    .await;
+    assert!(applied(outcome));
+    {
+        let b = book(&fx.book);
+        assert_eq!(
+            b.node_count("a", &at(KEY, 0), LANE, WIDGETS),
+            units(10),
+            "node a's row is never written by b"
+        );
+        assert_eq!(
+            b.node_count("b", &at(KEY, 0), LANE, WIDGETS),
+            units(-4),
+            "b's own row goes negative"
+        );
+        assert_eq!(
+            b.count(&at(KEY, 0), LANE, WIDGETS),
+            units(6),
+            "the sum is exact"
+        );
+    }
+    let more = correct(
+        &b_cells,
+        OpId::from_parts(9, 2),
+        &delta(&[(WIDGETS, units(-7))]),
+        fx.now,
+    )
+    .await;
+    assert!(
+        matches!(more, Ok(Err(AdjustRefused::Exceeds { ref bucket, count, .. })) if bucket == KEY && count == Count::from_micros(units(6))),
+        "capacity is the sum across nodes: {more:?}"
+    );
+    assert_eq!(book(&fx.book).count(&at(KEY, 0), LANE, WIDGETS), units(6));
+}
+
+#[tokio::test]
+async fn a_change_between_read_and_commit_rebuilds_from_a_fresh_read() {
+    // Another node's debit lands first: the rebuilt candidate sees 4 left and refuses 6.
+    let fx = fixture("a", units(10), units(10));
+    let racing = Racing::new(
+        NodeRows {
+            book: fx.book.clone(),
+            node: "b",
+        },
+        |book: &mut Book| {},
+    );
+    let outcome = correct(
+        &racing,
+        OpId::from_parts(9, 3),
+        &delta(&[(WIDGETS, units(-6))]),
+        fx.now,
+    )
+    .await;
+    assert!(
+        matches!(outcome, Ok(Err(AdjustRefused::Exceeds { count, .. })) if count == Count::from_micros(units(4))),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        book(&fx.book).count(&at(KEY, 0), LANE, WIDGETS),
+        units(4),
+        "never two debits past zero"
+    );
+    // Another node's accrual lands first: the rebuilt candidate applies against the larger sum.
+    let fx = fixture("a", units(10), units(10));
+    let racing = Racing::new(
+        NodeRows {
+            book: fx.book.clone(),
+            node: "b",
+        },
+        |book: &mut Book| {},
+    );
+    let outcome = correct(
+        &racing,
+        OpId::from_parts(9, 4),
+        &delta(&[(WIDGETS, units(-6))]),
+        fx.now,
+    )
+    .await;
+    assert!(applied(outcome));
+    let b = book(&fx.book);
+    assert_eq!(
+        (b.applied, b.count(&at(KEY, 0), LANE, WIDGETS)),
+        (1, units(9))
+    );
+}
+
+#[tokio::test]
+async fn the_same_op_id_with_another_intent_is_refused_and_writes_nothing() {
+    let fx = fixture(SHARED, units(10), units(10));
+    let cells = SharedCell(fx.book.clone());
+    let op = OpId::from_parts(9, 5);
+    assert!(applied(
+        correct(&cells, op, &delta(&[(WIDGETS, units(-1))]), fx.now).await
+    ));
+    assert!(correct(&cells, op, &delta(&[(WIDGETS, units(-2))]), fx.now)
+        .await
+        .is_err());
+    let b = book(&fx.book);
+    assert_eq!(
+        (b.applied, b.count(&at(KEY, 0), LANE, WIDGETS)),
+        (1, units(9))
+    );
+}
+
+#[test]
+fn an_admin_action_id_names_one_operation() {
+    assert_eq!(
+        correction_op_id(Some("act-1")),
+        correction_op_id(Some("act-1"))
+    );
+    assert_ne!(
+        correction_op_id(Some("act-1")),
+        correction_op_id(Some("act-2"))
+    );
+    assert_ne!(correction_op_id(None), correction_op_id(None));
+}
+
+// ---- equivalence with today's path (native store, GovState::adjust_usage_exact_async) ----
+
+/// One case: historical and dated widgets on the key's bucket, metered widgets on the day, the delta.
+struct Case {
+    historical: i128,
+    dated: i128,
+    metered: i128,
+    changes: &'static [(&'static str, i128)],
+}
+
+const CASES: &[Case] = &[
+    // A debit drains the dated day first.
+    Case {
+        historical: units(7),
+        dated: units(3),
+        metered: units(10),
+        changes: &[(WIDGETS, units(-2))],
+    },
+    // The dated day to zero, the remainder from the historical segment.
+    Case {
+        historical: units(7),
+        dated: units(3),
+        metered: units(10),
+        changes: &[(WIDGETS, units(-5))],
+    },
+    // A credit lands on the dated day.
+    Case {
+        historical: units(7),
+        dated: units(3),
+        metered: units(10),
+        changes: &[(WIDGETS, units(4))],
+    },
+    // Exceeds on the bucket.
+    Case {
+        historical: units(7),
+        dated: units(3),
+        metered: units(20),
+        changes: &[(WIDGETS, units(-11))],
+    },
+    // Exceeds on the day's metering.
+    Case {
+        historical: units(7),
+        dated: units(3),
+        metered: units(5),
+        changes: &[(WIDGETS, units(-6))],
+    },
+    // Fractional, two classes, one never seen before.
+    Case {
+        historical: units(7),
+        dated: units(3),
+        metered: units(10),
+        changes: &[(WIDGETS, -2_500_000), (GADGETS, 1_500_000)],
+    },
+    // Unplaced: the window holds no segment of the lane.
+    Case {
+        historical: 0,
+        dated: 0,
+        metered: units(5),
+        changes: &[(WIDGETS, units(-1))],
+    },
+    // Empty.
+    Case {
+        historical: units(7),
+        dated: units(3),
+        metered: units(10),
+        changes: &[(WIDGETS, 0)],
+    },
+];
+
+fn lane_delta(lanes: &[(String, i128)]) -> UsageDelta {
+    UsageDelta {
+        lanes: lanes
+            .iter()
+            .filter(|(_, micros)| *micros != 0)
+            .map(|(lane, micros)| LaneTokensDelta {
+                scale: COUNT_SCALE,
+                lane: lane.clone(),
+                usage_units: BTreeMap::from([(WIDGETS.to_owned(), *micros)]),
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn canonical(mut row: UsageLedger) -> UsageLedger {
+    canonical_ledger(&mut row).expect("a canonical row");
+    row
+}
+
+#[tokio::test]
+async fn the_candidate_matches_todays_path_for_a_table_of_cases() {
+    let raw = RawRateEra::entry(0, EntryId([91; 12]));
+    for (index, case) in CASES.iter().enumerate() {
+        let store = crate::real_store::core().await;
+        let gov = GovState::new_with_core(store.clone(), None, None)
+            .await
+            .expect("a native store");
+        let id = format!("vk_c1_eq_{index}");
+        let key = VirtualKey {
+            id: id.clone(),
+            generation_hash: format!("h:{id}"),
+            name: id.clone(),
+            enabled: true,
+            revision: 1,
+            ..Default::default()
+        };
+        store.identity().put_key(&key).await.expect("key persists");
+        let cost = CostBasis::resolve_parts(None, 0, &BTreeMap::new());
+        let now = crate::store::now();
+        let day = metering_bucket(now);
+        let plain = case.historical + case.dated;
+        if plain != 0 {
+            store
+                .ledger()
+                .add_usage(&id, 0, &lane_delta(&[(LANE.to_owned(), plain)]))
+                .await
+                .expect("plain row");
+            store
+                .ledger()
+                .add_usage(
+                    &era_bucket(&id),
+                    0,
+                    &lane_delta(&[
+                        (cohort_lane(BudgetEra::from(raw), LANE), case.historical),
+                        (cohort_lane(BudgetEra::at(raw, now), LANE), case.dated),
+                    ]),
+                )
+                .await
+                .expect("dated row");
+        }
+        store
+            .ledger()
+            .add_metering(&MeteringDelta {
+                pricing: None,
+                scale: COUNT_SCALE,
+                key_id: id.clone(),
+                bucket: day,
+                lane: LANE.into(),
+                provider: String::new(),
+                requests: 1,
+                billable_requests: 1,
+                key_group_at_use: String::new(),
+                pricing_version: EntryId([91; 12]).metering_version(),
+                priced_from_ms: 0,
+                usage_units: BTreeMap::from([(WIDGETS.to_owned(), case.metered)]),
+            })
+            .await
+            .expect("metering row");
+        let addresses = [
+            at(&id, 0),
+            at(&era_bucket(&id), 0),
+            at(ADJUST_UP_BUCKET, day),
+            at(ADJUST_DOWN_BUCKET, day),
+        ];
+        // Seed both layouts with what the store holds now (per-node: all of it on node a).
+        let shared: Shared = Arc::new(Mutex::new(Book::default()));
+        let nodes: Shared = Arc::new(Mutex::new(Book::default()));
+        let metering: Vec<MeteringRow> = store.ledger().list_metering(day).await.expect("metering");
+        for (target, node) in [(&shared, SHARED), (&nodes, "a")] {
+            let mut b = book(target);
+            b.keys.insert(id.clone(), true);
+            b.metering.insert(day, metering.clone());
+            for address in &addresses {
+                let row = store
+                    .ledger()
+                    .get_usage(&address.bucket_id, address.window_start)
+                    .await
+                    .expect("row");
+                for lane in row.lanes {
+                    for (unit, n) in lane.usage_units {
+                        let micros = Count::from_stored(n, lane.scale)
+                            .expect("a stored count")
+                            .micros();
+                        b.put(node, address, &lane.lane, &unit, micros);
+                    }
+                }
+            }
+        }
+        let changes = delta(case.changes);
+        let adjustment = Adjustment {
+            key_id: &id,
+            set: "",
+            lane: LANE,
+            entry_era: raw.effective_from,
+            entry_id: raw.entry_id,
+            rate_card_epoch_ms: now * 1_000,
+            delta: &changes,
+            now,
+        };
+        let today = gov
+            .adjust_usage_exact_async(&cost, &adjustment)
+            .await
+            .expect("today's path reads");
+        let targets = correction_targets(&cost, &key, "", now);
+        let history = crate::rate_apply::dated_history();
+        let op = OpId::from_parts(10, u64::try_from(index).expect("a small index"));
+        let on_shared = apply_correction_candidate(
+            &SharedCell(shared.clone()),
+            op,
+            &adjustment,
+            &targets,
+            history.as_deref(),
+            crate::store::now_ms(),
+        )
+        .await
+        .expect("the shared layout reads");
+        let on_nodes = apply_correction_candidate(
+            &NodeRows {
+                book: nodes.clone(),
+                node: "b",
+            },
+            op,
+            &adjustment,
+            &targets,
+            history.as_deref(),
+            crate::store::now_ms(),
+        )
+        .await
+        .expect("the per-node layout reads");
+        for (name, outcome) in [("shared", &on_shared), ("per-node", &on_nodes)] {
+            match (&today, outcome) {
+                (Ok(()), Ok(CorrectionOutcome::Applied(_))) => {}
+                (Err(was), Err(got)) => {
+                    assert_eq!(was, got, "case {index}, {name}: the same refusal")
+                }
+                (was, got) => panic!("case {index}, {name}: today {was:?}, candidate {got:?}"),
+            }
+        }
+        for address in &addresses {
+            let fresh = canonical(
+                store
+                    .ledger()
+                    .get_usage(&address.bucket_id, address.window_start)
+                    .await
+                    .expect("row"),
+            );
+            assert_eq!(
+                canonical(book(&shared).total(address)),
+                fresh,
+                "case {index}, shared, {address:?}"
+            );
+            assert_eq!(
+                canonical(book(&nodes).total(address)),
+                fresh,
+                "case {index}, per-node, {address:?}"
+            );
+        }
+    }
+}
