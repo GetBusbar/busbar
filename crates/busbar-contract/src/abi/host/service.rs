@@ -1,127 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE HOST SERVICES (`BUSBAR-1.6.0.md` THE DESIGN, host services): every host service a plugin calls
-//! beyond the connector, numbered by [`op`], on the connector's call shape. This file also
-//! holds the call shape the host and connector services share: [`ServiceFn`], [`ServiceHead`] and [`ServiceOut`].
-//!
-//! THE CALL SHAPE. `svc(ctx, in, out)`, `extern "C"` (a panic escaping it aborts), answering the
-//! mechanism's [`RawOutcome`]. Every `in` leads with a [`ServiceHead`] and its
-//! [`CompletionHandle`]. A service that cannot finish answers PENDING and wakes the handle's
-//! ticket; on resume the plugin re-issues the SAME handle and receives the stored result. The host
-//! never runs a service twice for one handle.
-//!
-//! THE KEPT-CYCLE RULE. On a driver ticket, a `tick` of a kept cycle (something was held at the
-//! tick's start) starts new work. It never re-issues a handle issued earlier in the cycle; the
-//! `drive` the pending service's wake brings resumes it. Such a re-issue is FAULT, and nothing runs.
-//!
-//! THE SHORT-BUFFER RULE FOR SERVICES. The caller is the plugin, so a service writes its result
-//! into PLUGIN buffers its `in` names ([`ServiceBufs`]: bytes, and the spans that name ranges of
-//! them). [`ServiceOut`] carries a `needed_*` per dimension. A plugin declares its largest buffers
-//! at `open` and preallocates them. A short answer is FAILED with every `needed_*` at its full size,
-//! at least one above its capacity, and nothing applied or written. The PLUGIN re-calls once, on the
-//! same handle, with at least `needed_*`; the re-call reads the stored result and acts again on
-//! nothing. A second short answer on that handle is FAULT for the service call, and the plugin's op
-//! that made it answers FAULT. The mechanism's statement of the rule for ops is on
-//! [`OutHead`](crate::abi::mechanism::call::OutHead); this is its form for services.
-//!
-//! A SERVICE THAT MAY PEND ([`may_pend`]) is callable only inside a ticketed op. A call made with
-//! [`Ticket::NONE`](crate::abi::mechanism::ticket::Ticket::NONE) (a pure op, or any call with no
-//! ticket) is REFUSED, never PENDING.
+//! THE HOST SERVICES (`BUSBAR-1.6.0.md` THE DESIGN, host services): the answer codes, spans and handles
+//! of the host services a plugin calls beyond the connector, each named by its dotted service name.
 
-use std::os::raw::c_void;
-
-use crate::abi::mechanism::call::{AbiStr, RawOutcome, Span};
-use crate::abi::mechanism::ticket::{CompletionHandle, HostCtx};
-
-/// A host service: `svc(ctx, in, out)`. `extern "C"`: a panic escaping it aborts.
-///
-/// # Safety
-///
-/// The selected slot determines the input layout. Every input range it reads must be live and
-/// initialized, and every output range it writes exclusively writable for its stated capacity,
-/// including nested pointers. The frame and `out` must cover the prefixes their size fields
-/// advertise (capped at the slot's current layout). Keep those ranges valid for the invocation
-/// and follow the slot's pending protocol. NULL or short prefixes are allowed only where the slot
-/// explicitly rejects them before access. Use the SDK's borrowed wrappers for safe calls.
-///
-/// ```compile_fail,E0133
-/// use busbar_contract::abi::{host::service::*, mechanism::ticket::HostCtx};
-/// fn call(f: ServiceFn, ctx: HostCtx, input: *const core::ffi::c_void, out: *mut ServiceOut) {
-///     let _ = f(ctx, input, out);
-/// }
-/// ```
-pub type ServiceFn =
-    unsafe extern "C" fn(ctx: HostCtx, input: *const c_void, out: *mut ServiceOut) -> RawOutcome;
-
-/// The head of every service `in`, in either table.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct ServiceHead {
-    /// `size_of` the whole `in`.
-    pub size: u32,
-    /// The service's index in its table.
-    pub op: u32,
-    /// The completion handle; on resume the plugin re-issues the same one.
-    pub handle: CompletionHandle,
-}
-
-impl ServiceHead {
-    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
-    pub const ZERO: Self = Self {
-        size: 0,
-        op: 0,
-        handle: CompletionHandle::ZERO,
-    };
-}
-
-/// Every service's `out`, in either table. The caller states its `size`; the host writes
-/// `min(size, its own)` bytes of it (`write_out`), and refuses an `out` below
-/// `SERVICE_OUT_V1` before the service runs (`lent_out`), so an `out` may grow by appending
-/// and an older caller's smaller one is never overrun.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct ServiceOut {
-    /// `size_of::<ServiceOut>()`: the caller's, as it lends it.
-    pub size: u32,
-    /// The outcome, mirrored from the return value (the return value is authoritative).
-    pub outcome: RawOutcome,
-    /// `io.ends` on a spawned program's handle: `1` once the program itself has exited (its exit
-    /// code is then `value`), `0` while it runs. Every other service, and every other handle,
-    /// answers `0`. Claimed from the first padding byte, which every host has always written as
-    /// zero, so a caller on an older host reads `0`, "not exited", and falls back to its pipe.
-    pub exited: u8,
-    /// Alignment padding.
-    pub _reserved: [u8; 2],
-    /// The service's scalar answer (a stream, a verdict, a handle), as each service states.
-    pub value: u64,
-    /// Bytes written (or moved, for the connector's `READ`/`WRITE`/`RANDOM`).
-    pub len: u64,
-    /// Spans written.
-    pub items: u64,
-    /// On a short answer: the full byte size of the result.
-    pub needed_bytes: u64,
-    /// On a short answer: the full span count of the result.
-    pub needed_items: u64,
-    /// For FAILED/REFUSED: the reason; never secret material. Valid for the process's life.
-    pub error: AbiStr,
-}
-
-impl ServiceOut {
-    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
-    pub const ZERO: Self = Self {
-        size: 0,
-        outcome: RawOutcome(0),
-        exited: 0,
-        _reserved: [0; 2],
-        value: 0,
-        len: 0,
-        items: 0,
-        needed_bytes: 0,
-        needed_items: 0,
-        error: AbiStr::ZERO,
-    };
-}
+use crate::abi::mechanism::call::Span;
 
 /// One named range of a result's bytes: a key and a value, each a [`Span`] into the bytes
 /// written, or absent (`offset` = [`SPAN_ABSENT`](crate::abi::mechanism::check::SPAN_ABSENT), `len` = `0`).
@@ -142,165 +25,27 @@ impl ItemSpan {
     };
 }
 
-/// The plugin's buffers a service writes its result into, preallocated at the sizes the plugin
-/// declared at `open`. Valid until the service completes.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct ServiceBufs {
-    /// The bytes.
-    pub buf: *mut u8,
-    /// Their capacity.
-    pub cap: usize,
-    /// The spans.
-    pub spans: *mut ItemSpan,
-    /// Their capacity, in spans.
-    pub spans_cap: usize,
-}
-
-impl ServiceBufs {
-    /// THE EMPTY DECLARATION: every field zero (NULL lists, empty strings, no flags). A plugin
-    pub const ZERO: Self = Self {
-        buf: std::ptr::null_mut(),
-        cap: 0,
-        spans: std::ptr::null_mut(),
-        spans_cap: 0,
-    };
-}
-
 /// The most spans one result may carry.
 pub const MAX_SPANS: u64 = 1024;
 
 /// The number of each host service.
 pub mod op {
-    /// `clock.now`.
-    pub const CLOCK_NOW: u32 = 0;
-    /// `records.get`.
-    pub const RECORDS_GET: u32 = 1;
-    /// `records.list`.
-    pub const RECORDS_LIST: u32 = 2;
-    /// `records.claim`.
-    pub const RECORDS_CLAIM: u32 = 3;
-    /// `dest.judge`.
-    pub const DEST_JUDGE: u32 = 4;
-    /// `sign`.
-    pub const SIGN: u32 = 5;
-    /// `unit.nest`.
-    pub const UNIT_NEST: u32 = 6;
-    /// `work.open`.
-    pub const WORK_OPEN: u32 = 7;
-    /// `work.find`.
-    pub const WORK_FIND: u32 = 8;
-    /// `work.settle`.
-    pub const WORK_SETTLE: u32 = 9;
-    /// `work.resume`.
-    pub const WORK_RESUME: u32 = 10;
-    /// `trust.sight`.
-    pub const TRUST_SIGHT: u32 = 11;
-    /// `trust.due`.
-    pub const TRUST_DUE: u32 = 12;
-    /// `verify.lookup`: RETIRED. The old service-ABI verdict cache is gone (busbar#268); the number stays reserved and is never reused, so every later op keeps its number.
-    pub const VERIFY_LOOKUP: u32 = 13;
-    /// `verify.store`: RETIRED, reserved like [`VERIFY_LOOKUP`].
-    pub const VERIFY_STORE: u32 = 14;
-    // 15 (`content.scan`) and 16 (`hook.call`): RETIRED with the door hook services. The numbers stay reserved and are never reused, so every later op keeps its number.
-    /// `random.fill`.
-    pub const RANDOM_FILL: u32 = 17;
-    /// `need.admit`.
-    pub const NEED_ADMIT: u32 = 18;
-    /// `trust.verify`.
-    pub const TRUST_VERIFY: u32 = 19;
-    /// `records.secret`.
-    pub const RECORDS_SECRET: u32 = 20;
-    /// `disk.append`.
-    pub const DISK_APPEND: u32 = 21;
-    /// `snapshot.read`.
-    pub const SNAPSHOT_READ: u32 = 22;
-    /// `trust.sight_item`.
-    pub const TRUST_SIGHT_ITEM: u32 = 23;
-    /// `trust.serves`.
-    pub const TRUST_SERVES: u32 = 24;
     /// `trust.decide`.
     pub const TRUST_DECIDE: u32 = 25;
-    /// `trust.state`.
-    pub const TRUST_STATE: u32 = 26;
-    /// `session.emit`.
-    pub const SESSION_EMIT: u32 = 27;
-    /// `auth.call`.
-    pub const AUTH_CALL: u32 = 28;
-    /// `unit.hand_in`.
-    pub const UNIT_HAND_IN: u32 = 29;
-    /// `unit.refuse`.
-    pub const UNIT_REFUSE: u32 = 30;
-    /// `ticket.mint`.
-    pub const TICKET_MINT: u32 = 31;
-    /// `ticket.take`.
-    pub const TICKET_TAKE: u32 = 32;
-    /// `work.status`: instance-scoped, read-only durable receipt status.
-    pub const WORK_STATUS: u32 = 33;
-    /// `outbound.authorize`: publish, bind, revoke or prepare scoped outbound custody.
-    pub const OUTBOUND_AUTHORIZE: u32 = 34;
-    /// Invocation-scoped, configured hook child dispatch.
-    pub const HOOK_CHILD: u32 = 35;
-    /// `directory.get` ([`super::directory`]).
-    pub const DIRECTORY_GET: u32 = 36;
-    /// `directory.lookup`.
-    pub const DIRECTORY_LOOKUP: u32 = 37;
-    /// `directory.scan`.
-    pub const DIRECTORY_SCAN: u32 = 38;
-    /// `directory.count`.
-    pub const DIRECTORY_COUNT: u32 = 39;
-    /// `directory.create`.
-    pub const DIRECTORY_CREATE: u32 = 40;
-    /// `directory.apply`.
-    pub const DIRECTORY_APPLY: u32 = 41;
-    /// `directory.delete`.
-    pub const DIRECTORY_DELETE: u32 = 42;
-    /// `migrate.admit`: whether the boot can seal a store's recoverable 1.5.5 credentials.
-    pub const MIGRATE_ADMIT: u32 = 43;
 }
 
-/// How many host services [`op`] numbers.
-pub const SERVICES: u32 = 44;
-
-/// Whether a service may answer PENDING, and so is callable only inside a ticketed op.
-/// Returns `false` for immediate, retired, and unknown services.
-#[must_use]
-pub const fn may_pend(service: u32) -> bool {
-    // Slots 15 and 16 held the retired content.scan and hook.call services.
-    !matches!(
-        service,
-        op::CLOCK_NOW
-            | op::SIGN
-            | op::TRUST_DUE
-            | op::VERIFY_LOOKUP
-            | op::VERIFY_STORE
-            | 15
-            | 16
-            | op::RANDOM_FILL
-            | op::NEED_ADMIT
-            | op::TRUST_VERIFY
-            | op::TRUST_SERVES
-            | op::TRUST_STATE
-            | op::SESSION_EMIT
-            | op::UNIT_HAND_IN
-            | op::UNIT_REFUSE
-            | op::TICKET_TAKE
-            | op::MIGRATE_ADMIT
-    ) && service < SERVICES
-}
-
-/// `value` of [`op::RECORDS_SECRET`]: not live, or no such credential.
+/// `value` of `records.secret`: not live, or no such credential.
 pub const SECRET_NOT_LIVE: u64 = 0;
-/// `value` of [`op::RECORDS_SECRET`]: the credential is live.
+/// `value` of `records.secret`: the credential is live.
 pub const SECRET_LIVE: u64 = 1;
 
-/// `value` of [`op::RECORDS_GET`]: no such record.
+/// `value` of `records.get`: no such record.
 pub const ABSENT: u64 = 0;
-/// `value` of [`op::RECORDS_GET`]: the record is in span `0`.
+/// `value` of `records.get`: the record is in span `0`.
 pub const FOUND: u64 = 1;
-/// `value` of [`op::RECORDS_CLAIM`]: this call made the claim.
+/// `value` of `records.claim`: this call made the claim.
 pub const CLAIM_WON: u64 = 1;
-/// `value` of [`op::RECORDS_CLAIM`]: the key was already claimed.
+/// `value` of `records.claim`: the key was already claimed.
 pub const CLAIM_TAKEN: u64 = 2;
 /// `value` of ANY service's REFUSED answer: the host backs the service for no caller here, so it is
 /// read as UNSERVED, exactly as an absent slot (the `records.*` services on a deployment with no
@@ -435,13 +180,6 @@ pub const SIGNED_NOT_BY_ROOT: u64 = 7;
 /// `trust.verify` verdict: the declared root key is not a key this verifier reads.
 pub const SIGNED_MALFORMED_ROOT: u64 = 8;
 
-/// `verify.lookup` (RETIRED op, value reserved): a cached entry.
-pub const VERIFY_HIT: u64 = 1;
-/// `verify.lookup`: the caller leads.
-pub const VERIFY_LEAD: u64 = 2;
-/// `verify.lookup`: the caller followed a leader, whose entry is in span `0`.
-pub const VERIFY_FOLLOW: u64 = 3;
-
 /// The most bytes one `random.fill` answers.
 pub const MAX_RANDOM_FILL: u64 = 1024;
 
@@ -465,51 +203,10 @@ pub const DISK_OPEN_FAILED: u64 = 1;
 /// A FAILED `disk.append`'s `ServiceOut::value`: the file opened, and writing the bytes failed.
 pub const DISK_APPEND_FAILED: u64 = 2;
 
-/// One auth handle a transport presents: an inbound guest-list line's or an outbound binding's.
-///
-/// THE HOST AUTH HANDLE (THE DESIGN, Auth points and guest lists, items 3 to 7; the plugin ABI's
-/// "auth is on the memory ABI"): a transport calls its bound auth only at its auth points, only
-/// through the host, with [`op::AUTH_CALL`]; the kernel makes the call and no plugin calls another.
-/// One type both ways: the ref of an inbound line (handed to an accepting transport in its line
-/// table) and the ref of an outbound binding are the same shape and cross the same service.
-///
-/// `mac` is the kernel's keyed MAC over (owner, configuration generation, `id`) under the kernel's
-/// key (#74). A ref is OWNER-SCOPED (#65): a transport may present only the refs of its own
-/// listener's lines or its own binding, at the generation they were minted under. Every service
-/// that takes one verifies it FIRST and REFUSES a ref of another owner, of another generation, or
-/// with a `mac` the kernel did not mint, before any other work. `id == 0` names no handle.
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct AuthRef {
-    /// The line or binding the kernel minted it for.
-    pub id: u64,
-    /// The kernel's MAC over (owner, generation, `id`).
-    pub mac: u64,
-}
-
-impl std::fmt::Debug for AuthRef {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AuthRef")
-            .field("id", &self.id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl AuthRef {
-    /// No handle.
-    pub const NONE: Self = Self { id: 0, mac: 0 };
-
-    /// Whether this names no handle.
-    #[must_use]
-    pub const fn is_none(self) -> bool {
-        self.id == 0
-    }
-}
-
 /// One request's unit, as the kernel binds it at the ABI (#74): minted on the request's first
 /// crossing, verified on every later one.
 ///
-/// The kernel mints it on the request's first [`op::AUTH_CALL`] (or at [`op::UNIT_HAND_IN`] for a
+/// The kernel mints it on the request's first `auth.call` (or at `unit.hand_in` for a
 /// line whose auth is `none`), before any verdict, and the transport hands it back on every later
 /// crossing of that request. `mac` is the kernel's keyed MAC over (the request's own kernel secret,
 /// generation, owner, line, `id`): a unit replayed from another request, presented by another owner
@@ -547,7 +244,7 @@ pub const SCHEME_UNDECLARED: u8 = 0;
 
 /// [`AuthAnswer::flow`]: the transport carries on with the request.
 pub const FLOW_CONTINUE: u32 = 0;
-/// [`AuthAnswer::flow`]: the transport stops the request and asks [`op::UNIT_REFUSE`] for the answer.
+/// [`AuthAnswer::flow`]: the transport stops the request and asks `unit.refuse` for the answer.
 pub const FLOW_STOP: u32 = 1;
 
 /// [`UnitRefuseIn::cause`]: the request matched no line.
@@ -558,11 +255,8 @@ pub const REFUSE_METHOD_MISS: u32 = 2;
 pub const REFUSE_OVER_GATE: u32 = 3;
 /// [`UnitRefuseIn::cause`]: an auth call answered [`FLOW_STOP`].
 pub const REFUSE_STOPPED: u32 = 4;
-/// [`UnitRefuseIn::cause`]: [`op::UNIT_HAND_IN`] answered [`FLOW_STOP`].
+/// [`UnitRefuseIn::cause`]: `unit.hand_in` answered [`FLOW_STOP`].
 pub const REFUSE_CHECK_FAILED: u32 = 5;
-
-/// The most record bytes one `ticket.mint` stores with its ticket.
-pub const MAX_TICKET_RECORD: u64 = 64 * 1024;
 
 /// `ticket.take`: the unit was admitted by a key, not a ticket; nothing is written.
 pub const TICKET_NONE: u64 = 0;
@@ -617,13 +311,11 @@ pub const OUTBOUND_PUBLISH_BODY: u32 = 5;
 
 #[cfg(test)]
 mod handle_debug_tests {
-    use super::{AuthRef, UnitRef};
+    use super::UnitRef;
 
     #[test]
     fn handles_format_only_the_identifier() {
-        let auth = AuthRef { id: 12, mac: 345 };
         let unit = UnitRef { id: 12, mac: 345 };
-        assert_eq!(format!("{auth:?}"), "AuthRef { id: 12, .. }");
         assert_eq!(format!("{unit:?}"), "UnitRef { id: 12, .. }");
     }
 }
