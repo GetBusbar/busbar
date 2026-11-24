@@ -61,6 +61,8 @@ pub struct LoginGuard {
     policy: RwLock<Arc<LoginLimitsPolicy>>,
     sources: Mutex<node::SourceTable>,
     begins: Mutex<node::BeginCeiling>,
+    /// The node ceiling of redirect callbacks: its own count, so a begin flood never refuses one.
+    callbacks: Mutex<node::BeginCeiling>,
     alarm: Mutex<node::GlobalAlarm>,
     breakers: Mutex<HashMap<String, node::Breaker>>,
     admin: Mutex<node::AdminTable>,
@@ -108,6 +110,7 @@ impl LoginGuard {
             policy: RwLock::new(Arc::new(LoginLimitsPolicy::default())),
             sources: Mutex::default(),
             begins: Mutex::default(),
+            callbacks: Mutex::default(),
             alarm: Mutex::default(),
             breakers: Mutex::default(),
             admin: Mutex::default(),
@@ -171,7 +174,20 @@ impl LoginGuard {
     }
 
     fn audit(&self, action: &str, resource: &str, principal: &str, window: u64, now: u64) -> bool {
-        let record = self.gate(action, principal, window, now);
+        self.audit_as(action, resource, principal, principal, window, now)
+    }
+
+    /// [`Self::audit`], latched in the gate under `subject` instead of the principal.
+    fn audit_as(
+        &self,
+        action: &str,
+        resource: &str,
+        principal: &str,
+        subject: &str,
+        window: u64,
+        now: u64,
+    ) -> bool {
+        let record = self.gate(action, subject, window, now);
         if record {
             let outcome = match action {
                 "auth.login_succeeded" => crate::audit_ring::OUTCOME_APPLIED,
@@ -380,22 +396,42 @@ impl LoginGuard {
         Some(own.unwrap_or(source::SourceBucket::Shared).label())
     }
 
-    /// THE REDIRECT CALLBACK, PER SOURCE: `Some(retry_after_secs)` when `source` has spent its
-    /// per-source budget (the one begins and credential submissions share; an unknown source's is
-    /// the shared bucket) and this callback is refused before the single-use claim (a store call)
-    /// and any plugin call; else `None`, and it is counted. Every callback whose cookie decodes
-    /// spends one, a replayed or mismatched one included, so one cookie replayed for its whole
-    /// life reaches the store at most the budget a minute. Logged (BUSBAR-4071) and audited as a
-    /// begin throttle (`limiter=callback`).
+    /// THE REDIRECT CALLBACK: `Some(retry_after_secs)` when this callback is refused before the
+    /// single-use claim (a store call) and any plugin call; else `None`, and it is counted. Every
+    /// callback whose cookie decodes spends one, a replayed or mismatched one included, so it is
+    /// never unlimited:
+    ///
+    /// 1. THE NODE CEILING: at most [`LoginLimitsPolicy::callback_ceiling_per_minute`] callbacks a
+    ///    minute on this node, whatever their sources (also with the per-source limiter
+    ///    disabled). Its count is the callbacks' own, apart from the begins', so a begin flood
+    ///    never refuses an honest callback;
+    /// 2. PER SOURCE: the per-source budget begins and credential submissions share (an unknown
+    ///    source's is the shared bucket).
+    ///
+    /// So one cookie replayed for its whole life reaches the store at most the per-source budget a
+    /// minute, and at most the node ceiling with the per-source limiter off. Logged (BUSBAR-4071)
+    /// and audited as a begin throttle (`limiter=callback`, or `callback_ceiling` under
+    /// `source:node`).
     #[must_use]
     pub fn callback_throttled(&self, method: &str, source: ClientSource, now: u64) -> Option<u64> {
         let policy = self.policy();
+        let ceiling = policy.callback_ceiling_per_minute();
+        // Held to the count, so concurrent callbacks never pass the ceiling together.
+        let mut callbacks = lock(&self.callbacks);
+        if callbacks.full(ceiling, now) {
+            drop(callbacks);
+            return Some(self.throttled_begin(&policy, method, "node", "callback_ceiling", now));
+        }
         let ip = match source {
             ClientSource::Known(ip) => Some(ip),
             ClientSource::Unknown(_) => None,
         };
-        let label = self.source_spent(&policy, ip, now)?;
-        Some(self.throttled_begin(&policy, method, &label, "callback", now))
+        if let Some(label) = self.source_spent(&policy, ip, now) {
+            drop(callbacks);
+            return Some(self.throttled_begin(&policy, method, &label, "callback", now));
+        }
+        callbacks.count(now);
+        None
     }
 
     /// THE LOGIN AUDIT GATE for a row the hosted flow writes itself: `true` when one row of
@@ -416,18 +452,20 @@ impl LoginGuard {
         limiter: &'static str,
         now: u64,
     ) -> u64 {
-        let first = self.audit(
-            "auth.login_throttled",
-            method,
-            &crate::cold::auth::login::source_principal(label),
-            60,
-            now,
-        );
-        // The code names the limiter that refused: the node's begin ceiling (4070), a source's
-        // callback budget (4071) or a source's begin budget (4033).
+        let principal = crate::cold::auth::login::source_principal(label);
+        // The node's two ceilings both audit under `source:node`; each keeps its own latch, so a
+        // begin ceiling refusal never hides the callback ceiling's in the same minute.
+        let subject = if limiter == "callback_ceiling" {
+            "source:node:callback"
+        } else {
+            principal.as_str()
+        };
+        let first = self.audit_as("auth.login_throttled", method, &principal, subject, 60, now);
+        // The code names the limiter that refused: the node's begin ceiling (4070), the node's
+        // callback ceiling or a source's callback budget (4071) or a source's begin budget (4033).
         let code = match limiter {
             "ceiling" => LOGIN_BEGIN_CEILING,
-            "callback" => LOGIN_CALLBACK_THROTTLED,
+            "callback" | "callback_ceiling" => LOGIN_CALLBACK_THROTTLED,
             _ => LOGIN_THROTTLED_SOURCE,
         };
         if first {

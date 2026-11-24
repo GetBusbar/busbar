@@ -455,8 +455,8 @@ diagnostics! {
 
     /// FINISH-g4 (6): a redirect callback refused because its source spent its per-source budget.
     LOGIN_CALLBACK_THROTTLED = 4071, Auth, BenignRecurring, "login-callback-throttled", "1.6.0", false,
-        "Hosted sign-in callback throttled: the client's source spent its budget",
-        "One client source sent more sign-in callbacks in the minute than its per-source budget, replayed or mismatched ones included (for example one login cookie replayed for its whole life). The callback is answered 429 with Retry-After before the state claim, the store or the plugin is reached. The first refusal per source and minute is logged at warn and audited; later ones log at debug.",
+        "Hosted sign-in callback throttled: the source or the node spent its budget",
+        "One client source sent more sign-in callbacks in the minute than its per-source budget, replayed or mismatched ones included (for example one login cookie replayed for its whole life), or this node took as many callbacks in the minute as its callback ceiling allows (20 x per_source.max_submissions_per_minute, whatever their sources and also with the per-source limiter disabled; counted apart from sign-in begins, so a begin flood never refuses a callback). The callback is answered 429 with Retry-After before the state claim, the store or the plugin is reached. The first refusal per source and minute (for the ceiling, per minute under source node) is logged at warn and audited; later ones log at debug.",
         "None for a single client. If every user arrives from one address (an ingress or load balancer), configure `client_address.trusted_proxies` so busbar sees the real client address.";
 
     /// upstream_credentials: passthrough with a non-empty configured api_key on a provider; key is inert.
