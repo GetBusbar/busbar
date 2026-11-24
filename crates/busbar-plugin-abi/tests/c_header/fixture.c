@@ -22,7 +22,7 @@ enum { ALG_SHA256 = 1, ALG_HMAC_SHA256 = 16, ALG_AEAD_SEAL = 96, CRYPTO_LIMIT = 
 static const bb_stamp STAMP = {
     .magic = "BUSBAR\0PLUGSTAMP", .format = BB_STAMP_FORMAT, .size = sizeof(bb_stamp), .kind = BB_KIND_SECRET,
     .kind_abi = BB_SECRET_ABI, .core_abi = BB_CORE, .flags = 1 /* STAMP_LOCAL_BUILD: build_id zero */,
-    .layout = BB_SECRET_FP, .core_layout = BB_CORE_FP, .kind_minor = BB_SECRET_MINOR,
+    .layout = BB_SECRET_FP, .core_layout = BB_CORE_FP, .kind_minor = BB_SECRET_MINOR, .kind_revision = BB_SECRET_REVISION,
     .core_minor = BB_CORE_MINOR, .engine_min = {0, 0, 0, 0}, .engine_max = {0xFFFF, 0xFFFF, 0xFFFF, 0},
     .name = "busbar-secret-c-fixture", .version = "1.6.0", .target = BB_FIXTURE_TARGET, .crypto = "external",
 };

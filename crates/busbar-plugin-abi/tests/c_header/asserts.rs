@@ -128,7 +128,8 @@ pub fn generate() -> String {
     layout!("bb_stamp" = Stamp {
         magic = magic, format = format, size = size, kind = kind, kind_abi = kind_abi,
         core_abi = core_abi, flags = flags, layout = layout, core_layout = core_layout,
-        kind_minor = kind_minor, core_minor = core_minor, _reserved2 = _reserved2, engine_min = engine_min,
+        kind_minor = kind_minor, core_minor = core_minor, kind_revision = kind_revision, _reserved2 = _reserved2,
+        engine_min = engine_min,
         engine_max = engine_max, name = name, version = version, target = target, build_id = build_id,
         crypto = crypto, _reserved = _reserved
     });
@@ -213,6 +214,7 @@ pub fn generate() -> String {
     eq("BB_CORE", versions::CORE.into());
     eq("BB_CORE_MINOR", versions::CORE_MINOR.into());
     eq("BB_SECRET_MINOR", abi::secret::MINOR.into());
+    eq("BB_SECRET_REVISION", abi::secret::REVISION.into());
     eq("BB_SECRET_ABI", versions::SECRET.into());
     eq("BB_SECRET_ABI", abi::secret::ABI.into());
     eq("BB_KIND_SECRET", KindCode::Secret as u64);
