@@ -156,3 +156,7 @@ impl BoundKeys {
         key
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/bound_keys_table_tests.rs"]
+mod tests;
