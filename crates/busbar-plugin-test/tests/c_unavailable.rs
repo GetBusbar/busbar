@@ -13,7 +13,8 @@
 
 use busbar_plugin_abi::fail::{refused, Fail};
 use busbar_plugin_abi::host::{
-    alg, crypto_status, CryptoErr, CryptoReq, CryptoRet, Ctx, Hash, Host, HostExt, HostFns, Key,
+    alg, crypto_status, CryptoErr, CryptoReq, CryptoRet, Ctx, Digest, Hash, Host, HostExt, HostFns,
+    Key,
 };
 use busbar_plugin_abi::types::Status;
 
@@ -44,8 +45,9 @@ static STUB: Host = Host::new(
 
 #[test]
 fn stub_backend_unsupported_algs_answer_unavailable() {
-    let md5 = STUB.digest(Hash::Md5, b"password");
-    assert_eq!(md5.err(), Some(CryptoErr::Unavailable));
+    let mut md5 = Digest::empty();
+    let made = STUB.digest_into(Hash::Md5, b"password", &mut md5);
+    assert_eq!(made, Err(CryptoErr::Unavailable));
     let oaep = STUB.rsa_oaep_sha1_encrypt(Key::SpkiDer(b"spki"), b"password");
     assert_eq!(oaep, Err(CryptoErr::Unavailable));
     // The plugin's `?`: the REFUSED R_UNSUPPORTED verdict, never FAILED (UNAVAILABLE keeps one meaning, §5.2).

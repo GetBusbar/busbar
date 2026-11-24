@@ -14,7 +14,8 @@ use std::sync::Mutex;
 
 use busbar_plugin_abi::fail::{failed, Fail};
 use busbar_plugin_abi::host::{
-    alg, crypto_status, CryptoErr, CryptoReq, CryptoRet, Ctx, Hash, Host, HostExt, HostFns, SignAlg,
+    alg, crypto_status, CryptoErr, CryptoReq, CryptoRet, Ctx, Digest, Hash, Host, HostExt, HostFns,
+    SignAlg,
 };
 use busbar_plugin_abi::types::Status;
 
@@ -90,8 +91,10 @@ static SELF_TEST: Host = Host::new(
 #[test]
 fn self_test_answers_rng_with_empty_out_and_no_fault() {
     assert_eq!(SELF_TEST.random::<16>(), Err(CryptoErr::Rng));
-    let mac = SELF_TEST.hmac(Hash::Sha256, b"key", b"message");
-    assert_eq!(mac.err(), Some(CryptoErr::Rng));
+    let mut mac = Digest::empty();
+    let made = SELF_TEST.hmac_into(Hash::Sha256, b"key", b"message", &mut mac);
+    assert_eq!(made, Err(CryptoErr::Rng));
+    assert!(mac.as_slice().is_empty(), "no MAC is written");
     let signed = SELF_TEST.sign(SignAlg::Es256, b"pkcs8", b"message");
     assert_eq!(signed, Err(CryptoErr::Rng));
     let asked = ASKED.lock().map(|asked| asked.clone()).unwrap_or_default();

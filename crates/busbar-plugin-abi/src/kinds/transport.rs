@@ -498,7 +498,7 @@ crate::kind! {
         /// the handshake's key and version lines (a message-upgrade transport's ROLE_CLIENT, RFC 6455 §4.1: `upgrade:
         /// <the upgrade token>`, `connection: Upgrade`, the version line, and a fresh key line per
         /// handshake, 16 bytes from its `MaskSource`, base64; today's `into_client_request`, transport.rs:1248-1253,
-        /// :956-961), and it checks the peer's handshake accept line (`Host::digest(Sha1)`; a mismatch is FAILED
+        /// :956-961), and it checks the peer's handshake accept line (`Host::digest_into(Sha1)`; a mismatch is FAILED
         /// F_PROTOCOL). Core never sends these names in a ROLE_CLIENT E_HEAD: it drops them from the plane's head
         /// and from `offer` defaults before auth `outbound` (§13 head order), so they are outside every signed set
         /// (C-STYLE-VOCAB (r22)). A plane-stated subprotocol line is an ordinary line, written as handed.

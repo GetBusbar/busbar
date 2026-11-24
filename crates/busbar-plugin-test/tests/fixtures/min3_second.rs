@@ -41,7 +41,7 @@ use busbar_contract::json::{self as facade, JsonValueTrait};
 use busbar_plugin_abi::fail::failed::F_UPSTREAM;
 use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
 use busbar_plugin_abi::fail::Fail;
-use busbar_plugin_abi::host::{level, CryptoErr, Hash, Host, HostExt};
+use busbar_plugin_abi::host::{level, CryptoErr, Digest, Hash, Host, HostExt};
 use busbar_plugin_abi::host_side::caller::{Caller, InstanceLimits};
 use busbar_plugin_abi::host_side::needs::{
     ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
@@ -337,12 +337,19 @@ async fn crypto_polls(h: &'static Host, tag: &str) {
             format!("{what}: {error:?}").as_bytes(),
         );
     };
-    match h.pbkdf2_sha256(b"password", b"salt", 1) {
-        Ok(derived) => note(tag, "crypto.pbkdf2", derived.as_slice()),
+    let mut derived = Digest::empty();
+    match h.pbkdf2_sha256_into(b"password", b"salt", 1, &mut derived) {
+        Ok(()) => note(tag, "crypto.pbkdf2", derived.as_slice()),
         Err(error) => failed("pbkdf2_sha256", error),
     }
-    match h.hmac(Hash::Sha256, b"Jefe", b"what do ya want for nothing?") {
-        Ok(mac) => note(tag, "crypto.hmac", mac.as_slice()),
+    let mut mac = Digest::empty();
+    match h.hmac_into(
+        Hash::Sha256,
+        b"Jefe",
+        b"what do ya want for nothing?",
+        &mut mac,
+    ) {
+        Ok(()) => note(tag, "crypto.hmac", mac.as_slice()),
         Err(error) => failed("hmac", error),
     }
     let key = [3_u8; 32];
