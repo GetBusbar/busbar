@@ -451,6 +451,12 @@ pub(crate) async fn records_stream(
 // GET /audit/stream
 // ------------------------------------------------------------------------------------------------
 
+/// The reader scope an audit event id is tagged for: the stream and its chain. A full cursor (the
+/// last event id of each batch) minted for one chain's stream is refused by another's.
+fn stream_scope(chain: &str) -> String {
+    format!("audit-stream.{chain}")
+}
+
 /// The audit feed: `GET /audit`'s ascending keyset read of one chain, after the last row served.
 pub(crate) struct AuditFeed {
     chain: String,
@@ -493,7 +499,7 @@ impl AuditFeed {
             .zip(&page.positions)
             .filter_map(|(entry, at)| {
                 Some(Event {
-                    id: at.key(),
+                    id: at.key_in(&stream_scope(&self.chain)),
                     name: "audit",
                     data: json::to_vec(entry).ok()?,
                 })
@@ -594,7 +600,10 @@ pub(crate) async fn audit_stream(
         Ok(last) => last,
         Err(refusal) => return *refusal,
     };
-    let after = match last.as_deref().map(AuditPosition::parse) {
+    let after = match last
+        .as_deref()
+        .map(|key| AuditPosition::parse_in(key, &stream_scope(&chain)))
+    {
         None => None,
         Some(None) => {
             return refused(

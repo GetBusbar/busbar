@@ -178,9 +178,16 @@ impl AuditPosition {
     /// with the evidence of an ascending page's cursor.
     #[must_use]
     pub fn key(&self) -> String {
+        self.key_in("")
+    }
+
+    /// [`Self::key`], its v4 form tagged for the reader `scope` (the operation and the filters of
+    /// the read that mints it): [`Self::parse_in`] under another scope refuses it.
+    #[must_use]
+    pub fn key_in(&self, scope: &str) -> String {
         let key = self.plain_key();
         match &self.evidence {
-            Some(evidence) => format!("v4:{}", crate::audit::cursor::encode(&key, evidence)),
+            Some(evidence) => format!("v4:{}", crate::audit::cursor::encode(&key, evidence, scope)),
             None => key,
         }
     }
@@ -204,8 +211,14 @@ impl AuditPosition {
     /// The position a [`Self::key`] names; `None` for anything else.
     #[must_use]
     pub fn parse(key: &str) -> Option<Self> {
+        Self::parse_in(key, "")
+    }
+
+    /// The position a [`Self::key_in`] for `scope` names; `None` for anything else.
+    #[must_use]
+    pub fn parse_in(key: &str, scope: &str) -> Option<Self> {
         if let Some(wrapped) = key.strip_prefix("v4:") {
-            let (base, evidence) = crate::audit::cursor::decode(wrapped)?;
+            let (base, evidence) = crate::audit::cursor::decode(wrapped, scope)?;
             let mut position = Self::parse_plain(&base)?;
             position.evidence = Some(Box::new(evidence));
             return Some(position);

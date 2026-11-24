@@ -910,6 +910,49 @@ fn a_v4_key_resealed_after_an_edit_is_refused() {
     assert_eq!(AuditPosition::parse(&key), Some(cursor));
 }
 
+/// Ruling (c): a cursor is bound to the reader scope it was minted for, and survives a signing-key
+/// rotation (a node keeps accepting the cursor keys of the signing keys before it).
+#[test]
+fn a_v4_key_is_bound_to_its_scope_and_survives_a_key_rotation() {
+    let log = line_log();
+    let cursor = log
+        .list_after(&AuditQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap()
+        .last_position
+        .unwrap();
+    let key = cursor.key_in("audit.0123456789abcdef");
+    assert_eq!(
+        AuditPosition::parse_in(&key, "audit.0123456789abcdef"),
+        Some(cursor.clone())
+    );
+    assert_eq!(
+        AuditPosition::parse_in(&key, "audit.fedcba9876543210"),
+        None
+    );
+    assert_eq!(
+        AuditPosition::parse(&key),
+        None,
+        "the unscoped read refuses it"
+    );
+    let mut material = [0u8; 32];
+    busbar_contract::crypto::fill(&mut material).unwrap();
+    crate::audit::cursor::install_key(&material);
+    assert_eq!(
+        AuditPosition::parse_in(&key, "audit.0123456789abcdef"),
+        Some(cursor.clone()),
+        "a cursor minted before the rotation is still accepted"
+    );
+    let rekeyed = cursor.key_in("audit.0123456789abcdef");
+    assert_ne!(rekeyed, key, "the new key mints");
+    assert_eq!(
+        AuditPosition::parse_in(&rekeyed, "audit.0123456789abcdef"),
+        Some(cursor)
+    );
+}
+
 #[test]
 fn stored_page_uses_the_scoped_position_from_a_ring_restart() {
     let rows = vec![
