@@ -337,7 +337,9 @@ fn sigterm_closes_a_held_session_with_1012_finishes_a_request_in_flight_and_exit
     );
 
     // A new session while the node drains is refused at once: no 101, and no handshake left hanging.
-    let fresh = runtime.block_on(tokio::time::timeout(REFUSED_WITHIN, open(data, &key.token)));
+    // The timeout is built inside the runtime: its timer is registered with the runtime's clock.
+    let fresh = runtime
+        .block_on(async { tokio::time::timeout(REFUSED_WITHIN, open(data, &key.token)).await });
     assert!(
         matches!(fresh, Ok(Err(_))),
         "a new session is refused at once while the node drains (Err(Elapsed) = it hung unaccepted)"
