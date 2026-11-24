@@ -115,6 +115,9 @@ impl LeaseTick {
                     return;
                 }
                 _ = at.tick() => {
+                    // The 5047/5051 limiter's pass: held counts whose minute is over, and rows its
+                    // budget refused, surface as summary records (cold; at most one sweep a second).
+                    busbar_core_connector::egress_audit::flush_held(false);
                     if flushing.is_none() {
                         let tick = Arc::clone(&this);
                         flushing = Some(Box::pin(async move { tick.tick().await }));

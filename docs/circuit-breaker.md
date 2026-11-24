@@ -209,7 +209,8 @@ The operator sees:
 - one durable audit record per refused handshake, `egress.tls_verification_failed` (diagnostic
   [BUSBAR-5047](diagnostics.md#egress-tls-verification-failed)), whose resource names the dialled
   host, the `trigger`, the matched `outbound.tls.destinations` entries, the operator anchors in force
-  and the repeats its one-a-minute limit held since the previous record (`suppressed=<n>`);
+  and the repeats its one-a-minute limit (per host and trigger) held since the previous record
+  (`suppressed=<n>`);
 - the WARN log line `upstream_untrusted` (log target `busbar::audit`), naming the `member_set`, the
   `member`, the `trigger` and the handshake's own words in `detail`. It is a log line, not an audit
   record: the record above is the only durable one;
