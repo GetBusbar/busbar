@@ -224,6 +224,18 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
     if let Some(routes) = take(PLANE_ROUTES_KEY) {
         lifted.plane_routes.insert(plane.to_string(), routes);
     }
+    // `usage_observations` was parsed and then never read: a setting that is accepted and does
+    // nothing is refused (RULE PM-DECIDES-1124 item 12). The word stays reserved.
+    if take(busbar_contract::section::USAGE_OBSERVATIONS_KEY).is_some() {
+        let detail = format!(
+            "{section_key}.{}: not supported in 1.6.0 and refused; remove the key; usage is \
+             recorded by the ordinary metering path",
+            busbar_contract::section::USAGE_OBSERVATIONS_KEY
+        );
+        return Err(D::Error::custom(String::from(
+            crate::diagnostics::coded::config_reserved_key(detail),
+        )));
+    }
     let mut reserved = busbar_contract::yaml::Pairs::new();
     for word in section_core_words(section_key) {
         if let Some(value) = take(word) {
