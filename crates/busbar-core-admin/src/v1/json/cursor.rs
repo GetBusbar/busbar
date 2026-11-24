@@ -32,6 +32,10 @@ const VERSION: &str = "k1";
 pub struct Window {
     pub(crate) after: Option<String>,
     pub(crate) limit: usize,
+    /// A list that takes only the opaque form ([`window_with`]) was sent a well-formed `k1` cursor
+    /// bound to it: one from before that list minted `k2` only. `after` is then `None`; the list
+    /// answers its restart (`/audit`: `410 cursor_expired`), never reads from it.
+    pub(crate) legacy: bool,
 }
 
 /// FNV-1a over the filter text: binds a cursor to its filters. Not a security digest.
@@ -103,7 +107,13 @@ pub const CURSOR_HEADER: &str = "x-busbar-cursor";
 /// The longest cursor [`CURSOR_HEADER`] carries.
 pub const HEADER_CURSOR_MAX: usize = 64 * 1024;
 
+#[cfg(feature = "fuzz")]
 fn decode(raw: &str) -> Option<(&str, &str, String)> {
+    decode_form(raw).map(|(_, op, filter, key)| (op, filter, key))
+}
+
+/// [`decode`], and whether the cursor is the opaque `k2` form.
+fn decode_form(raw: &str) -> Option<(bool, &str, &str, String)> {
     let (opaque, rest) = match raw.strip_prefix(OPAQUE).and_then(|r| r.strip_prefix('.')) {
         Some(rest) => (true, rest),
         None => (false, raw.strip_prefix(VERSION)?.strip_prefix('.')?),
@@ -120,10 +130,10 @@ fn decode(raw: &str) -> Option<(&str, &str, String)> {
         if encoded_key.is_empty() || !encoded_key.bytes().all(base64url) {
             return None;
         }
-        return Some((op, filter, format!("{OPAQUE_KEY}{encoded_key}")));
+        return Some((true, op, filter, format!("{OPAQUE_KEY}{encoded_key}")));
     }
     let key = String::from_utf8(hex::decode(encoded_key).ok()?).ok()?;
-    Some((op, filter, key))
+    Some((false, op, filter, key))
 }
 
 /// The cursor codec for the engine fuzz harness (`fuzz/`; feature `fuzz`, off by default: no
@@ -187,6 +197,20 @@ pub(crate) fn expired(oldest_available: String) -> Response {
     )
 }
 
+/// `409 conflict`, reason `cursor_capacity`: the rows behind this read's position span more chains
+/// than one cursor carries the evidence of within its cap ([`HEADER_CURSOR_MAX`]), so no cursor is
+/// minted (the server never hands out a cursor it would refuse) and nothing is skipped. The fleet
+/// walk continues one chain at a time (`chain=`), whose cursor always fits.
+pub(crate) fn capacity() -> Response {
+    busbar_kernel::admin::gate::admin_error_envelope_with(
+        409,
+        "conflict",
+        Some("cursor_capacity"),
+        "the rows behind this read span more chains than one `cursor` can carry; read each chain with `chain=`",
+        &busbar_contract::json::json!({}),
+    )
+}
+
 /// Parses `cursor` and `limit` for operation `op` under the filter digest `filter`.
 pub fn window(
     q: &HashMap<String, String>,
@@ -194,11 +218,12 @@ pub fn window(
     filter: &str,
     default_limit: usize,
 ) -> Result<Window, Box<Response>> {
-    window_in(q, None, usize::MAX, op, filter, default_limit)
+    window_in(q, None, usize::MAX, false, op, filter, default_limit)
 }
 
-/// [`window`], the cursor taken from the `?cursor=` query (at most [`URL_CURSOR_MAX`] bytes) or
-/// from `header` (the [`CURSOR_HEADER`] value), never both.
+/// [`window`] for a list that mints only the opaque `k2` form (`/audit`), the cursor taken from
+/// the `?cursor=` query (at most [`URL_CURSOR_MAX`] bytes) or from `header` (the
+/// [`CURSOR_HEADER`] value), never both. A `k1` cursor bound to it is [`Window::legacy`].
 pub fn window_with(
     q: &HashMap<String, String>,
     header: Option<&str>,
@@ -206,13 +231,14 @@ pub fn window_with(
     filter: &str,
     default_limit: usize,
 ) -> Result<Window, Box<Response>> {
-    window_in(q, header, URL_CURSOR_MAX, op, filter, default_limit)
+    window_in(q, header, URL_CURSOR_MAX, true, op, filter, default_limit)
 }
 
 fn window_in(
     q: &HashMap<String, String>,
     header: Option<&str>,
     url_max: usize,
+    opaque_only: bool,
     op: &str,
     filter: &str,
     default_limit: usize,
@@ -246,24 +272,30 @@ fn window_in(
         (Some(raw), None) => Some(raw.as_str()),
         (None, header) => header,
     };
+    let mut legacy = false;
     let after = match raw {
         None => None,
-        Some(raw) => match decode(raw) {
+        Some(raw) => match decode_form(raw) {
             None => {
                 return Err(Box::new(err_json_cond(
                     &AdminError::Validation("invalid pagination cursor".into()),
                     Cond::MalformedCursor,
                 )))
             }
-            Some((cursor_op, cursor_filter, key)) => {
+            Some((opaque, cursor_op, cursor_filter, key)) => {
                 if cursor_op != op || cursor_filter != filter {
                     return Err(Box::new(mismatch()));
                 }
-                Some(key)
+                legacy = opaque_only && !opaque;
+                (!legacy).then_some(key)
             }
         },
     };
-    Ok(Window { after, limit })
+    Ok(Window {
+        after,
+        limit,
+        legacy,
+    })
 }
 
 /// One keyset page of `items`, served in ascending `key` order (descending when `descending`). Rows at or before the cursor are dropped, so a row deleted
