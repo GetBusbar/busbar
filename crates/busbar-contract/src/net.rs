@@ -870,7 +870,7 @@ pub fn target_host(target: &str) -> Option<String> {
 }
 
 /// A URL's AUTHORITY, split where the dialling stack splits it, borrowed from the string.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Authority<'a> {
     /// The scheme before `://`, as written; `None` when the string carries none.
     pub scheme: Option<&'a str>,
@@ -882,6 +882,15 @@ pub struct Authority<'a> {
     pub tail: &'a str,
     /// The authority ends at a `\` as at a `/` (no scheme, or a [`UrlFamily::Web`] one).
     pub web: bool,
+}
+
+impl std::fmt::Debug for Authority<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Authority")
+            .field("has_userinfo", &self.userinfo.is_some())
+            .field("web", &self.web)
+            .finish_non_exhaustive()
+    }
 }
 
 /// THE ONE AUTHORITY SPLIT: every caller that reads a URL's host, strips its userinfo or masks it

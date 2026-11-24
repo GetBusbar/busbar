@@ -161,3 +161,16 @@ fn base64_encode_into_appends() {
     base64_encode_into(&[0xff, 0xfe, 0xfd, 0xfc], &mut out);
     assert_eq!(out, b"//79/A==");
 }
+
+#[test]
+fn image_output_diagnostics_omit_image_and_prompt_contents() {
+    let output = ImageOutput {
+        b64: Some("private-image-payload".into()),
+        url: Some("private-image-url".into()),
+        revised_prompt: Some("private-prompt".into()),
+        ..Default::default()
+    };
+    let debug = format!("{output:?}");
+    assert!(!debug.contains("private"));
+    assert!(debug.contains("has_b64: true") && debug.contains("has_revised_prompt: true"));
+}
