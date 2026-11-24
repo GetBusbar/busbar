@@ -16,6 +16,7 @@ pub use opening::{resolve, DialOpening, Lines};
 pub use self::DatagramBridge as MediaBridge;
 
 use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_plugin_abi::plane::{FROM_CLIENT, FROM_UPSTREAM, MSG_FLUSH, MSG_PACED, SK_MEDIA};
 
 use crate::plugin_records::RecordsDenied;
 
@@ -212,6 +213,52 @@ impl DatagramBridge {
     /// The text of `remote`'s refusal (the P_RV_FAILED REFUSAL text), once it closed the session.
     pub fn refusal(&self) -> Option<&str> {
         self.refused.as_deref()
+    }
+    /// The kind `stream`'s core-written head stated ([`DatagramLeg::stream_kind`]); `None` before its head.
+    #[must_use]
+    pub fn stream_kind(&self, stream: u64) -> Option<u32> {
+        self.leg.stream_kind(stream)
+    }
+    /// EX_MSG on this rendezvous exchange: `payload` on `stream` with the plane's MSG_* `flags`, to the leg. Core's
+    /// rules first, before the carrier: an empty payload without MSG_FLUSH is no message, a stream no head
+    /// announced takes nothing, and MSG_FLUSH or MSG_PACED go to a stream whose head stated SK_MEDIA only (each
+    /// `Invalid`); a dial closed for not mirroring its opening is `Unavailable`.
+    pub fn send<'a>(
+        &'a self,
+        stream: u64,
+        flags: u32,
+        payload: &'a [u8],
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        if let Err(denied) = self.admits(stream, flags, payload) {
+            return Box::pin(std::future::ready(Err(denied)));
+        }
+        self.leg.send(stream, flags, payload)
+    }
+    /// The rules [`Self::send`] applies before the leg.
+    fn admits(&self, stream: u64, flags: u32, payload: &[u8]) -> Result<(), RecordsDenied> {
+        if payload.is_empty() && flags & MSG_FLUSH == 0 {
+            return Err(RecordsDenied::Invalid);
+        }
+        if self.refused.is_some() {
+            return Err(RecordsDenied::Unavailable);
+        }
+        let Some(kind) = self.leg.stream_kind(stream) else {
+            return Err(RecordsDenied::Invalid);
+        };
+        if flags & (MSG_FLUSH | MSG_PACED) != 0 && kind != SK_MEDIA {
+            return Err(RecordsDenied::Invalid);
+        }
+        Ok(())
+    }
+    /// The next piece of the leg for the plane and the side it comes from: FROM_CLIENT on an accepted (RV_ACCEPT)
+    /// leg, FROM_UPSTREAM on a dialled one. `None` once the session has closed. Cancel safe as the leg's `next`.
+    pub fn next(&self) -> BoxFut<'_, Option<(u32, LegPiece)>> {
+        let from = if self.dialled.is_some() {
+            FROM_UPSTREAM
+        } else {
+            FROM_CLIENT
+        };
+        Box::pin(async move { self.leg.next().await.map(|piece| (from, piece)) })
     }
 }
 
