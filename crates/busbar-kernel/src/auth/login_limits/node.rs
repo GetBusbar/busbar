@@ -126,7 +126,7 @@ impl SourceTable {
     /// budget to a third, as for submissions. A begin reserves no failure.
     pub(crate) fn begin(
         &mut self,
-        ip: IpAddr,
+        ip: Option<IpAddr>,
         policy: &LoginLimitsPolicy,
         tightened: bool,
         now: u64,
@@ -136,6 +136,9 @@ impl SourceTable {
             (p.submissions_per_minute / 3).max(1)
         } else {
             p.submissions_per_minute
+        };
+        let Some(ip) = ip else {
+            return false;
         };
         let window = p.failures.window_secs;
         self.make_room(now, window);

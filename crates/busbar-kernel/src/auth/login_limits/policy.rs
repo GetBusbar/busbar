@@ -82,6 +82,10 @@ const DEFAULT_ADMIN: Limit = Limit {
     window_secs: 5 * 60,
 };
 
+/// The node-wide begin ceiling, as a multiple of the per-source budget
+/// ([`LoginLimitsPolicy::begin_ceiling_per_minute`]).
+pub const BEGIN_CEILING_MULTIPLE: u32 = 20;
+
 /// The `Retry-After` bounds of a throttled sign-in, seconds.
 const RETRY_AFTER_MIN_SECS: u64 = 60;
 /// See [`RETRY_AFTER_MIN_SECS`].
@@ -114,6 +118,19 @@ impl LoginLimitsPolicy {
     #[must_use]
     pub fn account_for(&self, method: &str) -> Limit {
         self.per_method.get(method).copied().unwrap_or(self.account)
+    }
+
+    /// THE NODE-WIDE BEGIN CEILING: the most redirect sign-in begins this node admits in one
+    /// minute, whatever their sources: [`BEGIN_CEILING_MULTIPLE`] x the per-source budget
+    /// (`per_source.max_submissions_per_minute`), 600 by default. Each begin calls a login plugin
+    /// under one of the node's few offload permits; this bounds them when the sources are many or
+    /// cannot be told apart.
+    #[must_use]
+    pub fn begin_ceiling_per_minute(&self) -> u32 {
+        self.source
+            .submissions_per_minute
+            .saturating_mul(BEGIN_CEILING_MULTIPLE)
+            .max(1)
     }
 
     /// The `Retry-After` of EVERY throttled answer for `method`, whichever limiter tripped: its
