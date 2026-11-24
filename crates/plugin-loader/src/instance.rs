@@ -127,6 +127,23 @@ impl ImagesBuilder {
         ) {
             return Err(refusal);
         }
+        // D_RESOLVES_OFFLINE lets core resolve this image's references at --validate and config time, earlier
+        // than any dropped-in code may touch secret material: only an image compiled into the signed shipped
+        // binary may state it.
+        if described.resolves_offline() && !signer.compiled_in() {
+            tracing::warn!(
+                plugin = identity,
+                "a dropped-in secret image states D_RESOLVES_OFFLINE, which only an image compiled into this binary may state: refused"
+            );
+            return Err(Refusal {
+                code: RefusalCode::DescribeInvalid,
+                field: "describe.resolves_offline",
+                plugin: Some(Box::from(identity)),
+                have: format!("D_RESOLVES_OFFLINE stated by the dropped-in image `{identity}`"),
+                want: "D_RESOLVES_OFFLINE only from an image compiled into this binary".to_owned(),
+                link: None,
+            });
+        }
         // E01-C4 (NEEDS ARCH-E01 385 b): an unqualified 1.5.5 lane belongs to the ONE plane that declares any
         // D_LEGACY_CLASS, so a second plane image declaring one is refused here, where every admitted image is seen.
         let legacy = |d: &Described| {
@@ -1737,6 +1754,15 @@ pub struct Described {
 }
 
 impl Described {
+    /// Whether this secret image states D_RESOLVES_OFFLINE (validated at describe: one empty item).
+    pub fn resolves_offline(&self) -> bool {
+        self.kind == KindCode::Secret
+            && self
+                .items
+                .iter()
+                .any(|(t, _)| *t == busbar_plugin_abi::secret::tag::D_RESOLVES_OFFLINE)
+    }
+
     /// MIGRATE-INTERFACE M3: the image's D_FORMATS as it wrote it (`None` when the describe has none). Kept for the
     /// report and `--list-plugins`; core never judges a bag by it.
     pub fn formats(&self) -> Option<busbar_plugin_abi::records::FormatsRec> {
@@ -2802,6 +2828,8 @@ fn decode_kind_items(
     };
     match described.kind {
         KindCode::Secret => {
+            busbar_ports::codec::secret::decode_resolves_offline(describe)
+                .map_err(|e| bad("describe.resolves_offline", e))?;
             let who: Arc<str> = Arc::from(identity);
             out.sugars = busbar_ports::codec::secret::decode_sugars(describe)
                 .map_err(|e| bad("describe.sugar", e))?
