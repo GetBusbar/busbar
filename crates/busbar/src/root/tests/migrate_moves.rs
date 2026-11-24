@@ -101,9 +101,14 @@ impl Dir {
         Self(dir)
     }
 
-    /// config.yaml with `text`, and the empty catalog 1.5.5 required beside it.
+    /// config.yaml with `text`, and the catalog 1.5.5 required beside it: its `openai` entry's
+    /// protocol is the one the upgrade converts the lane's 1.5.5 rates by (RULING (c)).
     fn deployment(&self, text: &str) -> PathBuf {
-        std::fs::write(self.0.join("providers.yaml"), "{}\n").expect("catalog");
+        std::fs::write(
+            self.0.join("providers.yaml"),
+            "openai:\n  protocol: openai\n  base_url: \"https://api.openai.com/v1\"\n",
+        )
+        .expect("catalog");
         let path = self.0.join("config.yaml");
         std::fs::write(&path, text).expect("config.yaml");
         path
