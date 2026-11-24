@@ -102,7 +102,9 @@ holds a subject, Busbar refuses its exchanges and its existing self-serve keys.
 Every refusal is recorded in the admin audit log as `self_serve.mint` / `rejected` on
 `key:<id>#<reason>` (`disabled`, `revoked`, `other_provider`), or `subject:<subject>#on_hold`. The
 response has the form `{"error": "BUSBAR-4043: your self-serve key is on hold: ...
-See https://getbusbar.com/docs/1.6/errors/BUSBAR-4043"}`.
+See https://getbusbar.com/docs/1.6/errors/BUSBAR-4043"}`. A key that a hosted sign-in
+(`GET /auth/token`) issues or rotates is recorded as `self_serve.mint` / `applied` on
+`subject:<subject>`, under that subject, and the row never carries the key.
 
 ## Key facts
 
