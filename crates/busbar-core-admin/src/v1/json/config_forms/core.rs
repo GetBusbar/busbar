@@ -119,7 +119,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         ]);
         branches.push(branch);
     }
-    defs.insert("Limit".into(), json!({"oneOf":branches,"description":"Exactly one unsigned u64 metric key. Budget is in cents, or in whole units of `of` when it names a unit; other units follow the named metric.","x-busbar-runtime-validation":["pool references must exist","downgrade_to must differ from pool","enforcement bucket identities must be unambiguous"]}));
+    defs.insert("Limit".into(), json!({"oneOf":branches,"description":"Exactly one unsigned u64 metric key. Budget is in cents, or in whole units of `of` when it names a unit; other units follow the named metric.","x-busbar-runtime-validation":["member set references must exist","downgrade_to must differ from pool","enforcement bucket identities must be unambiguous"]}));
     let limits = json!({"type":"array","items":reference("Limit"),"default":[]});
     defs.insert("ChildDefault".into(), object(json!({"limits":limits})));
     let mut group = object(json!({
@@ -128,7 +128,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
     }));
     group["x-busbar-runtime-validation"] = json!([
         "parent existence and acyclic tree",
-        "pool and downgrade references",
+        "member set and downgrade references",
         "canonical configuration validation and current policy"
     ]);
     group["description"] = json!(

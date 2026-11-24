@@ -13,8 +13,8 @@ use busbar_kernel_ledger::cost::{
     compose_plane_rate_cards, nanos_of_exact, whole, Tally, PLANE_LANE_SEP, STANDARD_TIER_BP,
 };
 
-use super::judge_plane_card;
-use crate::config::card::CardFields;
+use super::judge_plane_rate_card;
+use crate::config::card::RateCardFields;
 use crate::config::RateEntryCfg;
 use crate::governance::units::{install_unit_sums, UnitSum};
 use crate::plane_driver::registry::{BillableClass, PlaneDeclaration};
@@ -59,6 +59,10 @@ static SUM_PLANE: PlaneDeclaration = PlaneDeclaration {
     record_attributes: &[],
     caller_credential_refusal: None,
     metric_labels: &[],
+    member_paths: &[],
+    member_set_paths: &[],
+    words: busbar_contract::member_set::MemberSetWords::CORE,
+    want_keys: &[],
 };
 
 /// Install this file's sums: `widget_points` over widgets and gadgets for [`PLANE`], and
@@ -95,11 +99,11 @@ fn rate_card(entry: RateEntryCfg) -> BTreeMap<String, RateEntryCfg> {
     compose_plane_rate_cards(None, &planes).expect("a plane's rate card composes")
 }
 
-/// [`judge_plane_card`] of [`SUM_PLANE`] over `rate_card`: the refusals, and the unpriced lanes as
+/// [`judge_plane_rate_card`] of [`SUM_PLANE`] over `rate_card`: the refusals, and the unpriced lanes as
 /// `(lane, classes)`.
 fn judge(rate_card: &BTreeMap<String, RateEntryCfg>) -> (Vec<String>, Vec<(String, String)>) {
     let mut errors = Vec::new();
-    let gaps = judge_plane_card(&SUM_PLANE, rate_card, false, &[], &mut errors)
+    let gaps = judge_plane_rate_card(&SUM_PLANE, rate_card, false, &[], &mut errors)
         .into_iter()
         .map(|gap| (gap.lane, gap.classes))
         .collect();
@@ -107,9 +111,9 @@ fn judge(rate_card: &BTreeMap<String, RateEntryCfg>) -> (Vec<String>, Vec<(Strin
 }
 
 /// The spend, in exact nano-units, of 27 widgets and 3 gadgets on the lane, through the real
-/// pricer (`CostModel::resolve_parts`, the one tally).
+/// pricer (`CostBasis::resolve_parts`, the one tally).
 fn spend(rate_card: &BTreeMap<String, RateEntryCfg>) -> u128 {
-    let cost = crate::cost::CostModel::resolve_parts(Some(rate_card), 0, &BTreeMap::new());
+    let cost = crate::cost::CostBasis::resolve_parts(Some(rate_card), 0, &BTreeMap::new());
     let mut tally = Tally::at_rate_card(cost.card());
     tally
         .row(
@@ -135,7 +139,7 @@ fn a_lane_pricing_a_sum_alone_prices_each_member_at_that_rate() {
     let by_members = rate_card(RateEntryCfg::of([("widgets", RATE), ("gadgets", RATE)]));
     assert_eq!(spend(&by_sum), spend(&by_members));
 
-    let cost = crate::cost::CostModel::resolve_parts(Some(&by_sum), 0, &BTreeMap::new());
+    let cost = crate::cost::CostBasis::resolve_parts(Some(&by_sum), 0, &BTreeMap::new());
     let rates = cost
         .card()
         .lane_rates(&lane())
@@ -154,7 +158,7 @@ fn a_lane_pricing_a_sum_alone_prices_each_member_at_that_rate() {
     );
 
     // The rate card the rate history and the activation read prices the same members.
-    let fields = CardFields::from_composed(Some(&by_sum), 0, Default::default());
+    let fields = RateCardFields::from_composed(Some(&by_sum), 0, Default::default());
     let lanes = fields.rates().lanes;
     let (_, view) = lanes
         .iter()
@@ -238,9 +242,10 @@ fn a_sum_priced_lane_reads_back_under_the_sum_key_as_written() {
         "{text}"
     );
 
-    let fields = CardFields::from_composed(Some(&rate_card(entry.clone())), 0, Default::default());
+    let fields =
+        RateCardFields::from_composed(Some(&rate_card(entry.clone())), 0, Default::default());
     assert_eq!(fields.plane_rate_cards[PLANE]["line"], entry);
-    let back = CardFields::from_bytes(&fields.to_bytes()).expect("the stored card reads back");
+    let back = RateCardFields::from_bytes(&fields.to_bytes()).expect("the stored card reads back");
     assert_eq!(back, fields);
     assert_eq!(
         back.plane_rate_cards[PLANE]["line"]
