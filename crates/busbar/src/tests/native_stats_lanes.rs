@@ -87,7 +87,7 @@ async fn stats_reports_hard_down_with_a_public_label_and_no_dead_latch() {
             upstream.lane_breakers(busbar_kernel::store::now(), &mut |lane| {
                 // The breaker keys a set by its qualified id (`<plane>:pool:<n>:<name>`); match its name.
                 if lane.lane == MODEL && lane.set.rsplit(':').next() == Some(SERVING_POOL) {
-                    operator_reason = operator_reason.or(lane.reason);
+                    operator_reason = operator_reason.take().or(lane.reason);
                 }
             });
         }
