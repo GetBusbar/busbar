@@ -406,6 +406,15 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
         )
     };
     let (cfg, catalogs) = resolve();
+    // The plane's native dials select their TLS configuration from the process connector's trust
+    // store, which `main` installs from `outbound.tls` before it boots (`install_trust_store`). A
+    // deployment that states `outbound.tls` (an https upstream under a private CA) installs it the
+    // same way, or every verified dial is refused and the walk finds no upstream. One deployment
+    // per process ([`in_own_process`]); a deployment stating nothing keeps the connector as is.
+    if !cfg.outbound_tls.is_default() {
+        let _ = root::connector::the();
+        root::connector::install_trust_store(&cfg, false);
+    }
     let guard = root::connector::dest_judge(&cfg).guard().clone();
     // The boot's one request admission (`limits.max_inbound_concurrent`): the process node's
     // terminal book is funded from it before any plane, book or listener exists, and the
