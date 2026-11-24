@@ -185,7 +185,7 @@ fn a_derived_secret_is_one_per_key_and_label_and_never_the_seed() {
         a.derived_secret(label),
         AuditSigningKey::from_seed(&[4u8; 32]).derived_secret(label)
     );
-    assert_ne!(a.derived_secret(label), seed);
+    assert_ne!(*a.derived_secret(label), seed);
     let chain = crate::record::AuditChain::default();
     assert_eq!(chain.derived_secret(label), None);
     assert_eq!(
