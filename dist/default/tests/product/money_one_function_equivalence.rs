@@ -65,13 +65,18 @@ fn kernel_cost_model(
             .map(|(model, r)| {
                 (
                     (*model).to_string(),
-                    busbar_kernel::config::RateEntryCfg {
-                        input_utok: r[0],
-                        output_utok: r[1],
-                        cache_read_utok: r[2],
-                        cache_write_utok: Some(r[3]),
-                        ..Default::default()
-                    },
+                    // A rate the card cannot hold is refused when a 1.6.0 card is read; here it is
+                    // left out of `units`, so the class is unpriced and a hit on it refuses, as the
+                    // ledger card's unrepresentable cell does.
+                    busbar_kernel::config::RateEntryCfg::of(
+                        [INPUT, OUTPUT, CACHE_READ, CACHE_WRITE]
+                            .into_iter()
+                            .zip(*r)
+                            .filter_map(|(class, micro)| {
+                                busbar_kernel_ledger::cost::representable_nano_rate(micro)
+                                    .map(|nanos| (class, nanos))
+                            }),
+                    ),
                 )
             })
             .collect()
@@ -85,13 +90,9 @@ fn ledger_card(rates: Option<&[(&str, Rates4)]>, fee: i64) -> RateCard {
             rows.iter().map(|(lane, r)| {
                 (
                     *lane,
-                    busbar_contract::billing::RawTierRates {
-                        input: busbar_kernel_ledger::cost::representable_nano_rate(r[0]),
-                        output: busbar_kernel_ledger::cost::representable_nano_rate(r[1]),
-                        cache_read: busbar_kernel_ledger::cost::representable_nano_rate(r[2]),
-                        cache_write: busbar_kernel_ledger::cost::representable_nano_rate(r[3]),
-                    }
-                    .units(),
+                    [INPUT, OUTPUT, CACHE_READ, CACHE_WRITE]
+                        .into_iter()
+                        .zip((*r).map(busbar_kernel_ledger::cost::representable_nano_rate)),
                 )
             })
         }),
@@ -110,14 +111,20 @@ fn admin_row(counts: &[(&'static str, u64)], requests: u64) -> admin::UsageBreak
             .unwrap_or(0)
     };
     admin::UsageBreakdown {
-        tokens_input: at(INPUT).into(),
-        tokens_output: at(OUTPUT).into(),
-        tokens_cache_read: at(CACHE_READ).into(),
-
-        tokens_cache_creation: at(CACHE_WRITE).into(),
         requests,
         spend_micros: 0,
-        classes: Default::default(),
+        classes: [INPUT, OUTPUT, CACHE_READ, CACHE_WRITE]
+            .into_iter()
+            .map(|class| {
+                (
+                    class.to_string(),
+                    admin::ClassUsage {
+                        count: at(class).into(),
+                        cost: 0,
+                    },
+                )
+            })
+            .collect(),
     }
 }
 
@@ -672,7 +679,7 @@ async fn d2_an_open_meter_class_is_handed_to_the_one_function_by_the_enforcement
     let units = enforcement_units(&counts);
     let config_card: BTreeMap<String, busbar_kernel::config::RateEntryCfg> =
         busbar_contract::yaml::from_str(&format!(
-            "{LANE}: {{ output_utok: 2, units: {{ hops: 5 }} }}\n"
+            "{LANE}: {{ units: {{ input: 0, output: 2, cache_read: 0, cache_write: 0, hops: 5 }} }}\n"
         ))
         .expect("an open class parses under units:");
     let kernel =
@@ -685,7 +692,7 @@ async fn d2_an_open_meter_class_is_handed_to_the_one_function_by_the_enforcement
     );
     let kernel_micros = kernel_nanos
         .map(|nanos| i128::try_from(nanos / ledger_cost::NANOS_PER_MICRO).expect("fixture fits"));
-    let open_card = format!("{OPEN_LANE}: {{ output_utok: 2, units: {{ hops: 5 }} }}\n");
+    let open_card = format!("{OPEN_LANE}: {{ units: {{ input: 0, output: 2, cache_read: 0, cache_write: 0, hops: 5 }} }}\n");
     let (door_cents, _) = accrued_on_the_book(Some(&open_card), &counts).await;
     row("ONE function                 [micro]", one.micros());
     row("ledger derive (every class)  [micro]", &ledger_micros);
@@ -717,7 +724,9 @@ async fn d2_an_open_meter_class_is_handed_to_the_one_function_by_the_enforcement
         ),
         None
     );
-    let silent_card = format!("{OPEN_LANE}: {{ output_utok: 2 }}\n");
+    let silent_card = format!(
+        "{OPEN_LANE}: {{ units: {{ input: 0, output: 2, cache_read: 0, cache_write: 0 }} }}\n"
+    );
     assert!(
         accrued_on_the_book(Some(&silent_card), &counts)
             .await
@@ -894,7 +903,7 @@ mod declared {
                     .pod_tail::<UsageClassRec>()
                     .expect("admission checked the usage-class record");
                 let class = std::str::from_utf8(text).expect("admission checked class text");
-                if !busbar_contract::records::RESERVED_UNITS.contains(&class) {
+                if !busbar_contract::test_units::RESERVED_UNITS.contains(&class) {
                     classes.insert(class.to_owned());
                 }
             }
@@ -919,7 +928,9 @@ async fn every_open_class_ledgers_one_line_priced_by_the_card() {
         assert_eq!(spend, Ok(3), "{class}: 3 units at 1 cent each");
         assert_eq!(lines, one_line, "{class}: exactly one ledger line");
 
-        let silent = format!("{OPEN_LANE}: {{ input_utok: 1 }}\n");
+        let silent = format!(
+            "{OPEN_LANE}: {{ units: {{ input: 1, output: 0, cache_read: 0, cache_write: 1 }} }}\n"
+        );
         let (spend, _) = accrued_on_the_book(Some(&silent), &[(class, 3)]).await;
         assert!(
             spend.is_err(),
@@ -936,7 +947,7 @@ async fn every_open_class_ledgers_one_line_priced_by_the_card() {
 #[tokio::test]
 async fn an_open_class_beside_the_tokens_moves_no_token_line() {
     let card = format!(
-        "{OPEN_LANE}: {{ input_utok: 10000, output_utok: 20000, units: {{ classifications: 10000 }} }}\n"
+        "{OPEN_LANE}: {{ units: {{ input: 10000, output: 20000, cache_read: 0, cache_write: 10000, classifications: 10000 }} }}\n"
     );
     let (spend, lines) = accrued_on_the_book(Some(&card), &[(INPUT, 2), (OUTPUT, 1)]).await;
     assert_eq!(spend, Ok(4), "2 in at 1 cent + 1 out at 2 cents");

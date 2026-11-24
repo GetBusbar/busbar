@@ -13,6 +13,10 @@ use crate::Count;
 /// audio/text/image usage detail (as some transcription-style operations report) — without losing
 /// the turn-based cache convention. So one `Tokens` variant is lossless for turn-based requests (cache) and other
 /// modality-reporting operations alike.
+///
+/// TEST AND TEST-SUPPORT ONLY: no production path builds one (a plane ledgers its counts by the
+/// class names it declares), so production core does not compile it.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TokenUsage {
     /// Complete exact class counts when supplied by a decimal reader. Legacy integer fields are
@@ -44,14 +48,15 @@ pub struct TokenUsage {
     pub residual_units: std::collections::BTreeMap<String, u64>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl TokenUsage {
     /// The four legacy integer fields, each with the class it projects, in
-    /// [`crate::records::RESERVED_UNITS`] order (an absent cache field reads 0): the one place a
+    /// [`crate::test_units::RESERVED_UNITS`] order (an absent cache field reads 0): the one place a
     /// count kept in these fields is given its class name, for a row that carries counts only by
     /// class.
     #[must_use]
     pub fn legacy_class_counts(&self) -> [(&'static str, u64); 4] {
-        let [input, output, cache_read, cache_write] = crate::records::RESERVED_UNITS;
+        let [input, output, cache_read, cache_write] = crate::test_units::RESERVED_UNITS;
         [
             (input, self.input),
             (output, self.output),
@@ -62,6 +67,9 @@ impl TokenUsage {
 }
 
 /// The billable item produced for one response. Priced by the 1.3 engine via an exhaustive match.
+///
+/// TEST AND TEST-SUPPORT ONLY, like [`TokenUsage`]: no production path builds one.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Billing {
     /// Token-metered (the common case: text generation, vector encoding, and most other token-based operations).
@@ -150,63 +158,6 @@ impl From<Usage> for ExactUsage {
     }
 }
 
-/// THE NEUTRAL TIER-RATE VIEW (1.6.0 config-seam S2a): one entry's four reserved-tier rates as EXACT
-/// integer NANO-units per token (1e-9 abstract cost unit per token), in the CANONICAL reserved-four
-/// order the engine already fixes ([`crate::records::RESERVED_UNITS`] = input, output, cache_read,
-/// cache_write). The field names are the neutral reserved-unit spellings (`crate::records::UNIT_INPUT`
-/// …), NOT any plane's config grammar (`rate_card:`'s `input_utok:` etc.).
-///
-/// NO FLOAT CROSSES THIS SEAM (#81, #77(8)). The configured decimal is converted ONCE, at the config
-/// intake (`RateEntryCfg::raw_tier_rates`, through the ledger's `representable_nano_rate`), and
-/// every hop after it — the rate-apply seam, the root's relay, the rate card — carries these integers
-/// unchanged. `None` is a configured rate the rate card CANNOT hold (item 22: a positive rate that is not
-/// a whole number of nano-units, or past a `u64`; never rounded, OWNER rule 21), which boot
-/// validation refuses and the rate card records UNPRICED so a hit refuses (#42); it is never read as zero.
-///
-/// THE REUSABLE PATTERN: each evictable numeric config section (S3 `limits`, S4 `models`-caps) gets
-/// its own neutral view of this shape — a small POD of the section's values in a canonical order —
-/// that core reads through and the owning plane fills. The section's GRAMMAR (field spellings,
-/// `deny_unknown_fields`, validation strings) stays with the plane; only these neutral numbers cross
-/// into core.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RawTierRates {
-    /// Nano-units per token for the `input` reserved tier (`crate::records::UNIT_INPUT`).
-    pub input: Option<u64>,
-    /// Nano-units per token for the `output` reserved tier (`crate::records::UNIT_OUTPUT`).
-    pub output: Option<u64>,
-    /// Nano-units per token for the `cache_read` reserved tier (`crate::records::UNIT_CACHE_READ`).
-    pub cache_read: Option<u64>,
-    /// Nano-units per token for the `cache_write` reserved tier (`crate::records::UNIT_CACHE_WRITE`).
-    pub cache_write: Option<u64>,
-}
-
-impl Default for RawTierRates {
-    /// Every tier configured at zero — an omitted tier prices at 0 (1.5.5's `#[serde(default)]`).
-    fn default() -> Self {
-        RawTierRates {
-            input: Some(0),
-            output: Some(0),
-            cache_read: Some(0),
-            cache_write: Some(0),
-        }
-    }
-}
-
-impl RawTierRates {
-    /// The four rates as the rate card takes every lane's rates: `(unit, nano-units per unit)` pairs,
-    /// the legacy tiers named by their unit and nothing more (D3). The one place the 1.5.5 tier
-    /// record becomes plain units; the rate card it builds knows no reserved unit.
-    #[must_use]
-    pub fn units(self) -> [(&'static str, Option<u64>); 4] {
-        [
-            (crate::records::UNIT_INPUT, self.input),
-            (crate::records::UNIT_OUTPUT, self.output),
-            (crate::records::UNIT_CACHE_READ, self.cache_read),
-            (crate::records::UNIT_CACHE_WRITE, self.cache_write),
-        ]
-    }
-}
-
 /// THE GENERIC RATE-CARD PRICE VIEW: one entry's rates per declared unit class, as EXACT integer
 /// NANO-units per unit (1e-9 abstract cost unit per unit), in declaration order. The class names
 /// come from the declaration at run time; this type names none of them.
@@ -217,8 +168,8 @@ impl RawTierRates {
 ///   past a `u64`; never rounded). It is recorded UNPRICED so a hit refuses; it is never read as zero;
 /// - a class ABSENT from the list is unpriced: no rate was configured for it at all.
 ///
-/// Same no-float rule as [`RawTierRates`]: the configured decimal is converted once at config intake
-/// and only these integers cross the seam.
+/// NO FLOAT CROSSES THE RATE SEAM: a configured rate is read exactly, once, at config intake
+/// (`UnitRate`), and only these integers cross it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClassRates(Vec<(Box<str>, Option<u64>)>);
 

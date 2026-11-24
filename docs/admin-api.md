@@ -374,6 +374,7 @@ What a client does with it:
 | 13 | Every list is a keyset list bound to its query: `cursor_mismatch` (400) is declared on every paged list, `limit` is an integer parameter refused when malformed on every list, and `GET /trust` takes `cursor` and `limit` and answers `{items, next_cursor}` (replacing `{keys}`). See Pagination |
 | 13 | `GET /audit/stream` and `GET /records/stream`: the admin audit log and the per-unit records as live `text/event-stream` answers, resumed with `Last-Event-ID` (see [Live streams](#live-streams-get-auditstream-and-get-recordsstream)) |
 | 16 | The document states the wire it serves (CONSOLE-API-GAPS #2, #3, #16): every extensible enum is an open string, `type` plus `x-busbar-known-values` in place of a closed `enum` (the values and the wire are unchanged; a client keeps a value it does not know); `x-busbar-unit` (`s`, `ms` or `us`) on every time member; `root_term`, `grant_field` and `served` on each plane row of `GET /kinds`, declared; `runtime.plane` of a plane describe is `{facts, routes, last_refresh}`, declared (the always-empty `collisions`, `claims` and `egress` are no longer served); the plane grants `allowed_<root term>` declared on `POST /keys` and on every key view; `GET /healthz`, `GET /livez`, `GET /readyz`, `GET /metrics` and `GET /metrics/hooks` are operations of the document |
+| 23 | Usage views count by the plane's own units (1.6.0 is a breaking release; nothing is aliased): `GET /keys/{id}/usage` and each `GET /groups/{name}/usage` bucket serve `units[]` (`UnitCountView`, `{unit, count}`, one row per unit the plane ledgered) in place of `tokens`, and a bucket serves `unit_caps[]` (`UnitCapView`, `{unit, cap}`, one row per unit a limit caps) in place of `tokens_cap` (a cap row's `unit` is the name the limit's `of` gives, revision 22). The describe of a plane instance (`GET /kinds/{kind}/instances/{id}`) gains `runtime.plane.facts.unit_sums` (`[{name, classes}]`, the sums the plane declared) and `runtime.plane.facts.units` (every name its rate card, a limit and a budget accept: its classes that are not fee units, then its sum names). The Limit and Group runtime-validation texts say "member set references" |
 
 ### Configuration form schemas
 
@@ -620,14 +621,13 @@ Every money figure in `card` is a decimal string, never a JSON number:
   keys it: `<plane>` U+001F `<lane>` for another plane's, the spelling `amend-rate-history`
   takes) and `rates[]`. A plane with no card in `cards` is not priced by the entry; a card that
   names no lane refuses to price that lane.
-- `rates[]`: `class`, `micro_per_unit` (the stored or inherited rate, in **micro-units of the cost
-  unit per unit of the class**, as exact decimal text) and
+- `rates[]`: `class`, `micro_per_unit` (the rate as stored, in **micro-units of the cost unit per
+  unit of the class**, exact decimal text that reads back to the stored figure exactly) and
   `nanos_per_unit` (the rate the card prices with, in **nano-units of the cost unit per unit of the
   class**; `nanos_per_unit` = `micro_per_unit` x 1000, an integer). `null` means the stored figure
   is finer than one nano-unit (more than three decimal places of micro-units) and the card holds
   that class **unpriced**: it is never rounded and never read as zero. See "A rate finer than one
-  nano-unit" below. Legacy lanes list their inherited cache-write rate when no separate tariff
-  was configured. An omitted class is unpriced.
+  nano-unit" below. A class the lane does not list is unpriced.
 - `plane_fees[]`: each other plane's `per_request_minor` and `per_session_minor`, in **minor
   units**.
 - `measurements[]`: plugin measurement rates by `kind` and `namespace`, with the same `rates[]`.
@@ -681,10 +681,9 @@ that `/usage` truncates to micro-units. The two can also differ for reasons that
 
 **A rate finer than one nano-unit.** The card is integers: nano-units per unit. A configured or
 corrected rate that is not a whole number of nano-units is refused where it is configured, never
-rounded: `amend-rate-history` answers `400 invalid_request`, and a configuration whose
-`input_utok`, `output_utok`, `cache_read_utok` or `cache_write_utok` is finer than one nano-unit
-(more than three decimals of micro-units, or past about 1.8e16) is invalid, as is an open-class rate
-under `units:`. A `null` `nanos_per_unit` is therefore only a stored rate that was not refused at
+rounded: `amend-rate-history` answers `400 invalid_request`, and a configuration whose rate
+under `units:` is finer than one nano-unit (more than three decimals of micro-units) or past about
+1.8e16 is invalid. A `null` `nanos_per_unit` is therefore only a stored rate that was not refused at
 entry. The card holds that class as an unpriced cell, and a count of it cannot be priced: it is
 neither zero nor rounded. `GET /usage` for a day with such a row answers `409 unpriced_class` (a
 range read, `from`/`to`, does not refuse: the cell that holds the row is served with
@@ -734,7 +733,6 @@ places. "Truncated" means toward zero, once, from the exact sum (see the arithme
 | `POST /ledger/amend-rate-history` | request `per_request_fee` | minor units | JSON integer, never negative | exact |
 | `POST /ledger/amend-rate-history` | request `rates[].micro_per_unit` | micro-units per unit of the class | JSON number, read from its decimal text; at most three decimals | exact (finer is refused) |
 | The configuration file (and `PUT /config/settings` `document_patch`) | `pools.fees.per_request`, `pools.fees.per_session` (a plane's own `fees:`) | minor units | JSON integer | exact |
-| The configuration file (and `PUT /config/settings` `document_patch`) | `pools.rate_card.<lane>.input_utok`, `output_utok`, `cache_read_utok`, `cache_write_utok` | micro-units per token | JSON number | exact when it has at most three decimals; finer is refused |
 | The configuration file (and `PUT /config/settings` `document_patch`) | `pools.rate_card.<lane>.units.<class>` | micro-units per unit of the class | JSON integer, or a decimal string | exact (finer than a nano-unit is refused) |
 
 The `amend-rate-history` answer, and `GET /ledger/migration`, carry no money figure.
@@ -965,7 +963,7 @@ The `groups:` limit tree, where every limit lives (keys are pure auth), is fully
 |---|---|
 | `GET /groups` | Every group, name-sorted. Carries the config-plane `ETag`, so a client reads then mutates without a second round-trip. Cursor-paginated (see Pagination above) |
 | `GET /groups/{name}` | One group definition (+ config-plane `ETag`); `404` for an unknown name |
-| `GET /groups/{name}/usage` | The group's **derived** current-window usage, one row per enforcement bucket (each `(window, pool?)` its limits materialise): `{group, enabled, buckets: [{window, pool?, requests, tokens, spend_cents, requests_cap?, tokens_cap?, budget_cap?, budget_remaining_cents?}], as_of}`. Spend is derived at read time from the ledger, each request priced at the card in force when it was served (nothing dollar-shaped is stored); `spend_cents`, `budget_cap` and `budget_remaining_cents` are minor units. `buckets` is empty for a group with only a `concurrent` limit (or none): there is no windowed ledger to read. The self-service dashboard read: a `user:<sub>` leaf's usage is one person's view |
+| `GET /groups/{name}/usage` | The group's **derived** current-window usage, one row per enforcement bucket (each `(window, pool?)` its limits materialise): `{group, enabled, buckets: [{window, pool?, requests, units: [{unit, count}], spend_cents, requests_cap?, unit_caps: [{unit, cap}], budget_cap?, budget_remaining_cents?}], as_of}`. `units` holds the bucket's count of each sum a plane declares (by the name the plane declares), `unit_caps` each count cap the bucket enforces by its unit's name (empty when it caps none). Spend is derived at read time from the ledger, each request priced at the card in force when it was served (nothing dollar-shaped is stored); `spend_cents`, `budget_cap` and `budget_remaining_cents` are minor units. `buckets` is empty for a group with only a `concurrent` limit (or none): there is no windowed ledger to read. The self-service dashboard read: a `user:<sub>` leaf's usage is one person's view |
 | `GET /keys?group=<name>` | The keys bound to a group (see the keys table above): a leaf group's keys are one person's keys; a team group's are the team's |
 
 ### Mutating the tree

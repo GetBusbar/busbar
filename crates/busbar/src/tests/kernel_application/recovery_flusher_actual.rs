@@ -54,7 +54,7 @@ async fn input(store: &CoreStore, bucket: &str, window: u64) -> i128 {
             |row| {
                 busbar_contract::Count::from_stored(
                     row.usage_units
-                        .get(busbar_contract::records::UNIT_INPUT)
+                        .get(busbar_contract::test_units::UNIT_INPUT)
                         .copied()
                         .unwrap_or(0),
                     row.scale,
@@ -404,7 +404,7 @@ async fn actual_root_flusher_resumes_not_landed_using_the_current_cost_without_b
     journal
         .fail_after_write
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let correction_delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), -60)]);
+    let correction_delta = BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.into(), -60)]);
     let adjustment = busbar_kernel::governance::Adjustment {
         key_id: &key.id,
         pool: "",

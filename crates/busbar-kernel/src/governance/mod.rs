@@ -523,13 +523,9 @@ impl BudgetCell {
         });
     }
 
-    fn total_tokens(&self) -> Count {
-        token_total(self.models.iter().map(|m| &m.cur))
-    }
-
     /// The count of the unit named `total` held in this window: every lane row's counts of the
-    /// classes that count toward it on that row's lane ([`units::counts_toward`]). The generic
-    /// twin of the fixed reader above; a unit's name comes from the declarations, never from core.
+    /// classes that count toward it on that row's lane ([`units::counts_toward`]). A unit's name
+    /// comes from the declarations, never from core.
     pub(crate) fn unit_total(&self, total: &str) -> Count {
         Count::total(self.models.iter().flat_map(|m| {
             m.cur
@@ -679,14 +675,6 @@ impl std::fmt::Display for EraBucket<'_> {
     }
 }
 
-pub fn is_token_class(class: &str) -> bool {
-    use crate::plane_driver::registry::{plane_decls, TOKEN_FAMILY};
-    busbar_contract::records::RESERVED_UNITS.contains(&class)
-        || plane_decls().iter().any(|d| {
-            (d.billable_classes.iter()).any(|c| c.family == TOKEN_FAMILY && c.class == class)
-        })
-}
-
 /// Project one class's raw disjoint count plus its descendants, in its owning plane only.
 /// This is a reporting/cap view: never persist or price the result as raw usage.
 pub fn class_total(
@@ -737,35 +725,15 @@ pub(crate) fn class_owner(lane: &str) -> Option<&'static crate::plane_driver::re
         })
 }
 
-/// Per-class reporting views, including declared ancestor totals. These views overlap;
-/// total token limits and spend must continue to use the disjoint raw counts.
-pub fn token_series(
-    lane: &str,
-    counts: &std::collections::BTreeMap<String, Count>,
-) -> Vec<(String, Count)> {
-    crate::off_path::governance::state::mod_token_series(lane, counts)
-}
-
 /// Per-class reporting views of the classes that count toward the unit named `total` on `lane`,
-/// each with its declared descendants. The generic twin of [`token_series`]: the views overlap, so
-/// a cap or a price reads the disjoint raw counts, never these.
+/// each with its declared descendants. The views overlap, so a cap or a price reads the disjoint
+/// raw counts, never these.
 pub fn unit_series(
     total: &str,
     lane: &str,
     counts: &std::collections::BTreeMap<String, Count>,
 ) -> Vec<(String, Count)> {
     crate::off_path::governance::state::mod_unit_series(total, lane, counts)
-}
-
-fn token_total<'a>(
-    maps: impl Iterator<Item = &'a std::collections::BTreeMap<String, Count>>,
-) -> Count {
-    Count::total(
-        maps.flat_map(|m| m.iter())
-            .filter(|(k, _)| is_token_class(k))
-            .map(|(_, n)| *n),
-    )
-    .expect("total raw counts exceed Count range")
 }
 
 pub(crate) fn has_units(units: &std::collections::BTreeMap<String, Count>) -> bool {
@@ -2584,10 +2552,6 @@ pub struct DerivedUsage {
     /// The spend derived from the token ledger at the rate card in force per era, truncated to whole
     /// cents.
     pub spend_cents: i64,
-    /// The count of the FIRST name [`units::each_unit_name`] yields, read from [`Self::units`]:
-    /// the list yields the bridged sum first, so this is the figure the report has always carried
-    /// under this member. Zero when the first name is not a sum.
-    pub tokens: Count,
     /// The admission count the ledger holds for the bucket.
     pub requests: u64,
     /// The bucket's count of every sum in the one list ([`units::each_unit_name`] filtered by
@@ -2598,6 +2562,18 @@ pub struct DerivedUsage {
 /// One count per sum of the list, in the list's order (see [`DerivedUsage::units`]). A bucket
 /// sees a handful of sums: they stay inline.
 pub type UnitCounts = smallvec::SmallVec<[(&'static str, Count); 2]>;
+
+impl DerivedUsage {
+    /// The report's count of the sum named `unit` ([`Self::units`]); zero when the report holds no
+    /// count under that name.
+    #[must_use]
+    pub fn unit_count(&self, unit: &str) -> Count {
+        self.units
+            .iter()
+            .find(|(name, _)| *name == unit)
+            .map_or(Count::ZERO, |&(_, count)| count)
+    }
+}
 
 pub const SECS_PER_DAY: u64 = 86_400;
 
@@ -2620,7 +2596,7 @@ impl TestWholeCount for Count {
 #[cfg(test)]
 trait TestLedgerCounts {
     fn tokens_for_whole_test(&self, model: &str) -> Option<u64>;
-    fn total_whole_tokens_for_test(&self) -> u64;
+    fn total_whole_tokens_for_test(&self, counts: impl Fn(&str) -> bool) -> u64;
 }
 #[cfg(test)]
 impl TestLedgerCounts for busbar_contract::records::UsageLedger {
@@ -2638,13 +2614,12 @@ impl TestLedgerCounts for busbar_contract::records::UsageLedger {
                 .whole_for_test()
             })
     }
-    fn total_whole_tokens_for_test(&self) -> u64 {
+    fn total_whole_tokens_for_test(&self, counts: impl Fn(&str) -> bool) -> u64 {
+        let counts = &counts;
         Count::total(self.models.iter().flat_map(|row| {
             row.usage_units
                 .iter()
-                .filter(|(name, _)| {
-                    busbar_contract::records::RESERVED_UNITS.contains(&name.as_str())
-                })
+                .filter(move |(name, _)| counts(name.as_str()))
                 .map(|(_, n)| Count::from_stored(*n, row.scale).unwrap())
         }))
         .unwrap()

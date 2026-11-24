@@ -521,10 +521,13 @@ async fn rig() -> Rig {
             .expect("gov"),
     );
     let money = Arc::new(PlaneMoney::new(Arc::clone(&gov), Arc::new(Posted)));
-    let rate = || crate::config::RateEntryCfg {
-        input_utok: 1.0,
-        output_utok: 1.0,
-        ..Default::default()
+    let rate = || {
+        crate::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 1000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
+        ])
     };
     let card = BTreeMap::from([("m".to_string(), rate())]);
     let groups = BTreeMap::from([(
@@ -678,7 +681,7 @@ async fn ledgered(r: &Rig) -> Count {
         .derived_bucket_usage_async(&r.cost, &r.key.id, WINDOW_TOTAL, true, NOW)
         .await
         .expect("usage")
-        .tokens
+        .unit_count("tokens")
 }
 
 /// What every case that bills the stated (7, 11) asserts: the books took the HEAD's running (3, 4)

@@ -116,7 +116,25 @@ fn names_a_legacy_field(value: &Value) -> bool {
 
 /// The case planned with the plane's declaration: its one lane `test-model`, as the 1.6.0 entry.
 fn planned_lane(case: &str) -> (RateEntryCfg, Vec<String>) {
-    let dir = Dir::of_case(case);
+    planned_in(case, Dir::of_case(case))
+}
+
+/// The `rate_card` case with its one lane written as `entry` (1.5.5 YAML), planned.
+fn planned_entry(entry: &str) -> (RateEntryCfg, Vec<String>) {
+    let dir = Dir::of_case("rate_card");
+    let config = dir.0.join("config.yaml");
+    let text = std::fs::read_to_string(&config).expect("the case config");
+    let lane = "test-model: { input_utok: 3.0, output_utok: 15.0 }";
+    assert!(
+        text.contains(lane),
+        "the case still prices its lane as written here"
+    );
+    std::fs::write(&config, text.replace(lane, &format!("test-model: {entry}")))
+        .expect("write the lane");
+    planned_in(entry, dir)
+}
+
+fn planned_in(case: &str, dir: Dir) -> (RateEntryCfg, Vec<String>) {
     let facts = facts();
     let planned = plan(&Inputs::new(&dir.0.join("config.yaml"), &facts, &accept))
         .unwrap_or_else(|refusal| panic!("`{case}` upgrades: {refusal}"));
@@ -211,4 +229,66 @@ fn an_overlay_rate_card_converts_like_the_file_it_replaces() {
             ("widget_writes", "2.5"),
         ],
     );
+}
+
+/// What `entry` bills, once converted, for 50 input, 9 output and 20 cache-write units (in
+/// millions), in minor units: the converted card priced by core.
+fn billed(entry: &RateEntryCfg) -> i64 {
+    use busbar_kernel_ledger::cost::{price_ledger, whole, History, LedgerEntry};
+    let card = std::collections::BTreeMap::from([("test-model".to_owned(), entry.clone())]);
+    let cost = busbar_kernel::cost::CostBasis::resolve_parts(
+        Some(&card),
+        0,
+        &std::collections::BTreeMap::new(),
+    );
+    let row = LedgerEntry::new("test-model", 0)
+        .with_count("widgets_in", whole(50_000_000))
+        .with_count("widgets_out", whole(9_000_000))
+        .with_count("widget_writes", whole(20_000_000));
+    price_ledger(&[row], &History::opening(cost.card().clone(), 0))
+        .and_then(|money| money.minor_i64())
+        .expect("the converted card prices every unit it is billed")
+}
+
+/// Every 1.5.5 spelling of a lane's write rate converts to the rate 1.5.5 billed writes at, and
+/// the converted card bills exactly what 1.5.5 billed (moved from the kernel's
+/// `omitted_cache_write_rate_prices_at_input`, same figures): an omitted, `null` or `0`
+/// `cache_write_utok` is "no separate write tariff" and writes price at the input rate ((50 + 20) x
+/// 2.5 + 9 x 10 = 265 units); a stated rate is used as written (50 x 2.5 + 20 x 3.125 + 9 x 10 =
+/// 277.5 units). A deliberately free write unit is spelled `units: { <unit>: 0 }` in 1.6.0 (the
+/// kernel's `the_cache_write_unit_prices_at_the_rate_the_entry_writes`); 1.5.5's root card had no
+/// spelling for it.
+#[test]
+fn a_1_5_5_write_rate_converts_to_the_rate_1_5_5_billed_writes_at() {
+    for (entry, write, minor) in [
+        ("{ input_utok: 2.5, output_utok: 10 }", "2.5", 26_500),
+        (
+            "{ input_utok: 2.5, output_utok: 10, cache_write_utok: null }",
+            "2.5",
+            26_500,
+        ),
+        (
+            "{ input_utok: 2.5, output_utok: 10, cache_write_utok: 0 }",
+            "2.5",
+            26_500,
+        ),
+        (
+            "{ input_utok: 2.5, output_utok: 10, cache_write_utok: 3.125 }",
+            "3.125",
+            27_750,
+        ),
+    ] {
+        let (converted, _) = planned_entry(entry);
+        assert_prices(
+            entry,
+            &converted,
+            [
+                ("widgets_in", "2.5"),
+                ("widgets_out", "10"),
+                ("widget_reads", "0"),
+                ("widget_writes", write),
+            ],
+        );
+        assert_eq!(billed(&converted), minor, "`{entry}` bills as 1.5.5 did");
+    }
 }

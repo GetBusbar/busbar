@@ -216,7 +216,7 @@ async fn input_count(store: &CoreStore, bucket: &str, window: u64) -> Count {
             .map(|row| {
                 Count::from_stored(
                     row.usage_units
-                        .get(busbar_contract::records::UNIT_INPUT)
+                        .get(busbar_contract::test_units::UNIT_INPUT)
                         .copied()
                         .unwrap_or(0),
                     row.scale,
@@ -271,7 +271,7 @@ async fn dated_input(store: &CoreStore, bucket: &str, window: u64) -> u64 {
         .map_or(0, |row| {
             Count::from_stored(
                 row.usage_units
-                    .get(busbar_contract::records::UNIT_INPUT)
+                    .get(busbar_contract::test_units::UNIT_INPUT)
                     .copied()
                     .unwrap_or(0),
                 row.scale,
@@ -370,7 +370,7 @@ async fn raw_entry_identity_survives_unknown_budget_flush_and_later_same_timesta
             let segment = dated.models.iter().find(|row| row.model == name).unwrap();
             assert_eq!(
                 Count::from_stored(
-                    segment.usage_units[busbar_contract::records::UNIT_INPUT],
+                    segment.usage_units[busbar_contract::test_units::UNIT_INPUT],
                     segment.scale
                 )
                 .unwrap(),
@@ -612,7 +612,7 @@ async fn ordinary_large_positive_debt_flushes_all_chunks_with_historical_counts(
             .iter()
             .find(|row| row.model == dated_model)
             .unwrap()
-            .usage_units[busbar_contract::records::UNIT_INPUT],
+            .usage_units[busbar_contract::test_units::UNIT_INPUT],
         i128::MAX
     );
     {
@@ -648,7 +648,7 @@ async fn ordinary_large_negative_debt_uses_the_full_signed_range() {
     let batches = store.batches.lock().unwrap();
     assert_eq!(batches.len(), 1);
     assert_eq!(
-        batches[0].1[0].2.models[0].usage_units[busbar_contract::records::UNIT_INPUT],
+        batches[0].1[0].2.models[0].usage_units[busbar_contract::test_units::UNIT_INPUT],
         -i128::MAX
     );
     assert!(gov.budget_flushes.lock().unwrap().is_empty());
@@ -791,7 +791,7 @@ async fn in_flight_flush_preserves_roll_refund_and_independent_window_correction
             let epoch = |seconds| {
                 u64::try_from(std::time::Duration::from_secs(seconds).as_millis()).unwrap()
             };
-            let delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.into(), 1)]);
+            let delta = BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.into(), 1)]);
             assert!(
                 mutator
                     .adjust_usage_async(

@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
-use busbar_contract::json::{json, JsonValueTrait as _, Value};
+use busbar_contract::json::{json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{chat_answer, post_json, Deployment, Key, Node, Reply, Scripted, WAIT};
 
 /// The model every call names, the one lane the rate card prices.
@@ -97,7 +97,13 @@ fn charged(node: &Node, key: &Key) -> Charged {
     let usage = reply.json();
     Charged {
         requests: usage["requests"].clone(),
-        tokens: usage["tokens"].clone(),
+        // The key usage read lists each unit's count under `units` (`{unit, count}`); this cap's unit
+        // is the sum the plane declares, `tokens`.
+        tokens: usage["units"]
+            .as_array()
+            .and_then(|units| units.iter().find(|entry| entry["unit"] == "tokens"))
+            .map(|entry| entry["count"].clone())
+            .unwrap_or_default(),
         spend_cents: usage["spend_cents"].clone(),
     }
 }

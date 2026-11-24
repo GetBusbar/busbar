@@ -734,42 +734,72 @@ impl TryFrom<RecordsDoc> for RecordsCfg {
     }
 }
 
-/// One top-level `rate_card:` entry: the four per-token rates in MICRO-units (1e-6 abstract cost
-/// unit) per token, one per pricing tier. An omitted (or `null`) `cache_write_utok` means "no
-/// separate write tariff": cache writes price at `input_utok` ([`RateEntryCfg::cache_write_rate`]),
-/// the floor every provider bills a write at, so an unpriced write never silently bills 0. An
-/// explicit `0` is a configured free class; it reaches this type only through the admin API or a
-/// version-2 overlay, because a root `rate_card:` YAML `0` is the 1.5.5 spelling of "no separate
-/// tariff" and is removed before parse ([`zero_cache_write_lanes`]). Any other tier omitted in YAML
-/// prices at 0 for that tier (e.g. a model with no cache-read pricing simply omits that rate).
-/// Values must be finite and >= 0 (validated at boot). Floats exist ONLY here at the config
-/// boundary: [`RateEntryCfg::raw_tier_rates`] converts them ONCE, exactly, to integer nano-units per
-/// token, and nothing past it carries a float.
+/// One rate card entry: `units:`, each unit a plane ledgers priced under its own name, at its rate in
+/// micro-units (1e-6 abstract cost unit) per unit, parsed EXACTLY, with no float, straight into the
+/// rate card's integer nano-unit representation ([`UnitRate`]). A unit the entry does not name is
+/// unpriced: on a present rate card a hit on it refuses (#42), and validation refuses an entry that
+/// leaves out a unit its plane declares (0 explicitly makes a unit free). Omitted from the
+/// serialized form when empty.
 ///
-/// `units:` prices the OPEN meter classes a plane declares on this lane (for example
-/// `search_units`, `hops`), keyed by the class string, each rate in micro-units per unit like
-/// the four above but parsed EXACTLY, with no float, straight into the rate card's integer nano-unit
-/// representation ([`UnitRate`]). Absent ⇒ no open class is priced
-/// here, and a hit on one refuses (#42). A reserved class named under `units:` is refused at boot
-/// (it would be priced twice). Omitted from the serialized form when empty, so an existing rate card
-/// round-trips byte-identically.
-#[derive(Debug, Deserialize, Serialize, Clone, PartialEq, Default)]
-#[serde(deny_unknown_fields)]
+/// `units` is the entry's only key. Any other key is refused, naming the upgrade: an earlier
+/// release's rate card is converted to this form once, by the upgrade the first 1.6.0 boot runs on
+/// that release's config, never read here.
+#[derive(Debug, Serialize, Clone, PartialEq, Default)]
 pub struct RateEntryCfg {
-    #[serde(default)]
-    pub input_utok: f64,
-    #[serde(default)]
-    pub output_utok: f64,
-    #[serde(default)]
-    pub cache_read_utok: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_write_utok: Option<f64>,
-    #[serde(
-        default,
-        skip_serializing_if = "std::collections::BTreeMap::is_empty",
-        deserialize_with = "units_by_class"
-    )]
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub units: std::collections::BTreeMap<String, UnitRate>,
+}
+
+/// The refusal of a key a rate card entry does not have.
+fn not_an_entry_key(key: &str) -> String {
+    format!(
+        "unknown field `{key}`: a rate card entry prices every unit under `units: {{<unit>: \
+         <rate>}}` by the unit's name. An earlier release's rate card is converted to this form \
+         once, by the upgrade the first 1.6.0 boot runs on that release's unstamped config.yaml; \
+         write this entry's rates under `units`"
+    )
+}
+
+impl<'de> Deserialize<'de> for RateEntryCfg {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Entry;
+        impl<'de> serde::de::Visitor<'de> for Entry {
+            type Value = RateEntryCfg;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a rate card entry: `units: {<unit>: <rate>}`")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<RateEntryCfg, A::Error> {
+                let mut units = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key != "units" {
+                        return Err(<A::Error as serde::de::Error>::custom(not_an_entry_key(
+                            &key,
+                        )));
+                    }
+                    if units.is_some() {
+                        return Err(<A::Error as serde::de::Error>::duplicate_field("units"));
+                    }
+                    units = Some(map.next_value::<UnitsByClass>()?.0);
+                }
+                Ok(RateEntryCfg {
+                    units: units.unwrap_or_default(),
+                })
+            }
+        }
+        d.deserialize_struct("RateEntryCfg", &["units"], Entry)
+    }
+}
+
+/// `units:` as written ([`units_by_class`]).
+struct UnitsByClass(std::collections::BTreeMap<String, UnitRate>);
+
+impl<'de> Deserialize<'de> for UnitsByClass {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        units_by_class(d).map(UnitsByClass)
+    }
 }
 
 /// `units:` as written, each rate read under its class: a rate the rate card cannot hold is refused
@@ -801,183 +831,101 @@ fn units_by_class<'de, D: serde::Deserializer<'de>>(
 }
 
 impl RateEntryCfg {
-    /// The cache-write rate this entry prices at: the configured `cache_write_utok`, else
-    /// `input_utok` (an omitted write rate means "no separate write tariff", never 0).
-    pub fn cache_write_rate(&self) -> f64 {
-        self.cache_write_utok.unwrap_or(self.input_utok)
-    }
-
-    /// Whether this lane prices the token classes under `units` (the 1.6.0 rate card, ROOT-TERM-CUT:
-    /// `units.{input,output,cache_read,cache_write}`): it names one of them there. Such a lane
-    /// prices each token class only by `units`, and one it leaves out is UNPRICED, never 0. Any other
-    /// lane keeps the 1.5.5 reading of the four `*_utok` fields (an omitted tier prices at 0).
+    /// An entry pricing exactly `units`, each at its exact rate in nano-units per unit.
     #[must_use]
-    pub fn prices_tokens_by_units(&self) -> bool {
-        busbar_contract::records::RESERVED_UNITS
-            .iter()
-            .any(|class| self.units.contains_key(*class))
-    }
-
-    /// The token classes this lane prices twice: a `units` lane ([`Self::prices_tokens_by_units`])
-    /// that also writes a `*_utok` field. Each such class is named (`input` for `input_utok`);
-    /// a lane that prices nothing twice names none.
-    #[must_use]
-    pub fn priced_twice(&self) -> Vec<&'static str> {
-        if !self.prices_tokens_by_units() {
-            return Vec::new();
-        }
-        let [input, output, cache_read, cache_write] = busbar_contract::records::RESERVED_UNITS;
-        [
-            (input, self.input_utok != 0.0),
-            (output, self.output_utok != 0.0),
-            (cache_read, self.cache_read_utok != 0.0),
-            (cache_write, self.cache_write_utok.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(class, written)| written.then_some(class))
-        .collect()
-    }
-
-    /// The micro-unit rate of one token class as this lane prices it: its `units` rate on a
-    /// [`Self::prices_tokens_by_units`] lane (`None` when it leaves the class out), else the
-    /// 1.5.5 field. Routing reads this; money reads [`Self::raw_tier_rates`].
-    #[must_use]
-    pub fn token_micro_rate(&self, class: &str) -> Option<f64> {
-        let [input, output, cache_read, cache_write] = busbar_contract::records::RESERVED_UNITS;
-        if self.prices_tokens_by_units() {
-            return self
-                .units
-                .get(class)
-                .map(|rate| rate.nanos_per_unit() as f64 / 1_000.0);
-        }
-        match class {
-            c if c == input => Some(self.input_utok),
-            c if c == output => Some(self.output_utok),
-            c if c == cache_read => Some(self.cache_read_utok),
-            c if c == cache_write => Some(self.cache_write_rate()),
-            _ => None,
+    pub fn of<'u>(units: impl IntoIterator<Item = (&'u str, u64)>) -> Self {
+        RateEntryCfg {
+            units: units
+                .into_iter()
+                .map(|(unit, nanos)| (unit.to_owned(), UnitRate::from_nanos(nanos)))
+                .collect(),
         }
     }
 
-    /// The four 1.5.5 rate fields by their serde key, in the position order of
-    /// `busbar_contract::records::RESERVED_UNITS`: the earlier names a plane may declare a class for.
-    pub const LEGACY_RATE_FIELDS: [&'static str; 4] = [
-        "input_utok",
-        "output_utok",
-        "cache_read_utok",
-        "cache_write_utok",
-    ];
-
-    /// THE GENERIC PRICE VIEW of this entry: every class it prices, at exact integer nano-units per
-    /// unit, under the class name the declaration gives it.
-    ///
-    /// - A [`Self::prices_tokens_by_units`] lane: exactly its `units` map (each rate the exact nanos
-    ///   the rate card parsed). A class it leaves out is absent, so unpriced.
-    /// - A 1.5.5 lane: each of the four rate fields under the class a plane declared for the field's
-    ///   serde key ([`crate::governance::units::legacy_class`]), converted once by the same exact
-    ///   conversion [`Self::raw_tier_rates`] uses (`None` when the card cannot hold it), with the
-    ///   1.5.5 rule that an absent `cache_write_utok` prices at the input rate
-    ///   ([`Self::cache_write_rate`]); PLUS the entry's open `units`. If a declared class collides
-    ///   with an open `units` class at a different rate, the class is recorded unrepresentable
-    ///   ([`busbar_contract::billing::ClassRates::from_pairs`]) so a hit refuses, never picks one.
+    /// This entry AS WRITTEN: every unit its `units` map names, at exact integer nano-units per
+    /// unit, a sum under the sum's own name. A unit it leaves out is absent. Money never reads this
+    /// view: the rate card is built from [`RateEntryCfg::class_rates_on`], which prices a sum
+    /// through its member classes.
     #[must_use]
     pub fn class_rates(&self) -> busbar_contract::billing::ClassRates {
-        if self.prices_tokens_by_units() {
-            return busbar_contract::billing::ClassRates::from_pairs(self.open_unit_rates());
-        }
-        let nanos = busbar_kernel_ledger::cost::representable_nano_rate;
-        let [input_field, output_field, cache_read_field, cache_write_field] =
-            Self::LEGACY_RATE_FIELDS;
-        let [input, output, cache_read, cache_write] = busbar_contract::records::RESERVED_UNITS;
-        // Until row R-final: a field no plane has declared an earlier name for keeps today's
-        // meaning, the constant at the same position.
-        let class = |field: &str, fallback: &'static str| {
-            crate::governance::units::legacy_class(field).unwrap_or(fallback)
-        };
-        let legacy: [(&str, Option<u64>); 4] = [
-            (class(input_field, input), nanos(self.input_utok)),
-            (class(output_field, output), nanos(self.output_utok)),
-            (
-                class(cache_read_field, cache_read),
-                nanos(self.cache_read_utok),
-            ),
-            (
-                class(cache_write_field, cache_write),
-                nanos(self.cache_write_rate()),
-            ),
-        ];
         busbar_contract::billing::ClassRates::from_pairs(
-            legacy.into_iter().chain(self.open_unit_rates()),
+            self.units
+                .iter()
+                .map(|(class, rate)| (class.as_str(), Some(rate.nanos_per_unit()))),
         )
     }
 
-    /// The `units` map as `(class, exact nanos per unit)` pairs.
-    fn open_unit_rates(&self) -> impl Iterator<Item = (&str, Option<u64>)> + '_ {
-        self.units
-            .iter()
-            .map(|(class, rate)| (class.as_str(), Some(rate.nanos_per_unit())))
-    }
-
-    pub fn raw_tier_rates(&self) -> busbar_contract::billing::RawTierRates {
-        if self.prices_tokens_by_units() {
-            // Exact: each rate is the integer nano-units the rate card parsed, never a float.
-            let unit = |class: &str| self.units.get(class).map(|rate| rate.nanos_per_unit());
-            let [input, output, cache_read, cache_write] = busbar_contract::records::RESERVED_UNITS;
-            return busbar_contract::billing::RawTierRates {
-                input: unit(input),
-                output: unit(output),
-                cache_read: unit(cache_read),
-                cache_write: unit(cache_write),
-            };
-        }
-        self.legacy_raw_tier_rates()
-    }
-
-    /// The original 1.5.5 figures, before any exact rates stored under `units` take precedence.
+    /// THE PRICE VIEW of this entry on the rate card key `lane` (`<plane><SEP><lane>`, or an
+    /// unqualified lane of the fallback plane): every class it prices, at exact integer nano-units
+    /// per unit ([`RateEntryCfg::priced_on`]). A sum the lane's plane declared is priced as each of
+    /// its member classes at the sum's rate, so a count of the sum times the rate is exactly the
+    /// members' counts times it and nothing is charged twice. A class the entry prices twice at two
+    /// rates (a sum and its member: refused by validation) holds a rate the rate card cannot hold,
+    /// so a hit refuses instead of charging either. A class it leaves out is absent, so unpriced.
     #[must_use]
-    pub fn legacy_raw_tier_rates(&self) -> busbar_contract::billing::RawTierRates {
-        let nanos = busbar_kernel_ledger::cost::representable_nano_rate;
-        busbar_contract::billing::RawTierRates {
-            input: nanos(self.input_utok),
-            output: nanos(self.output_utok),
-            cache_read: nanos(self.cache_read_utok),
-            cache_write: nanos(self.cache_write_rate()),
-        }
+    pub fn class_rates_on(&self, lane: &str) -> busbar_contract::billing::ClassRates {
+        busbar_contract::billing::ClassRates::from_pairs(
+            self.priced_on(lane)
+                .into_iter()
+                .map(|(class, rate)| (class, Some(rate.nanos_per_unit()))),
+        )
     }
-}
 
-/// The models of a root `rate_card:` mapping whose `cache_write_utok` is the number 0 (`0` or
-/// `0.0`). In a root `rate_card:` that spelling is 1.5.5's "no separate write tariff" (1.5.5 billed
-/// Text-generation cache writes inside the input and wrote `0` into every rate card), never a free write class. The
-/// one predicate both the startup/migration unfold and the reload refusal use, so they cover the
-/// same keys: root entries only (plane `rate_card:` blocks are not 1.5.5 shapes), and only a
-/// number (a non-number is refused downstream as written).
-pub fn zero_cache_write_lanes(root: &busbar_contract::yaml::Pairs) -> Vec<String> {
-    use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
-    let Some(rate_card) = root.get_key("rate_card").and_then(Value::as_mapping) else {
-        return Vec::new();
-    };
-    rate_card
-        .iter()
-        .filter(|(_, entry)| {
-            entry
-                .get("cache_write_utok")
-                .and_then(Value::as_f64)
-                .is_some_and(|rate| rate == 0.0)
-        })
-        .filter_map(|(model, _)| model.as_str())
-        .filter(|model| !model.contains(busbar_kernel_ledger::cost::PLANE_LANE_SEP))
-        .map(str::to_owned)
-        .collect()
-}
+    /// Every `(class, rate)` this entry prices on the rate card key `lane`, in `units` order: a unit
+    /// that names a sum the lane's plane declared (`governance::units::declared_sums`, a sum that
+    /// owns the lane) gives each of the sum's member classes at its rate; any other unit gives
+    /// itself. A common measurement lane prices its classes as written. A class appears more than
+    /// once exactly when the entry prices it through more than one unit
+    /// ([`RateEntryCfg::priced_twice`]), or two same-named sums of the plane add it.
+    #[must_use]
+    pub fn priced_on<'a>(&'a self, lane: &str) -> Vec<(&'a str, UnitRate)> {
+        let measured = busbar_kernel_ledger::cost::split_measurement_lane(lane).is_some();
+        let mut out = Vec::with_capacity(self.units.len());
+        for (unit, rate) in &self.units {
+            let mut summed = false;
+            for sum in crate::governance::units::declared_sums()
+                .iter()
+                .filter(|sum| !measured && *sum.name == **unit && sum.owns(lane))
+            {
+                summed = true;
+                out.extend(sum.classes.iter().map(|class| (&**class, *rate)));
+            }
+            if !summed {
+                out.push((unit.as_str(), *rate));
+            }
+        }
+        out
+    }
 
-/// The lane's routing price: the mean of its input and output token rates, in micro-units per
-/// token, as the lane prices them ([`RateEntryCfg::token_micro_rate`]; a class it leaves unpriced
-/// counts 0 here, for ordering only, never for money).
-pub fn rate_entry_per_mtok(r: &RateEntryCfg) -> f64 {
-    let [input, output, ..] = busbar_contract::records::RESERVED_UNITS;
-    let micro = |class| r.token_micro_rate(class).unwrap_or(0.0);
-    (micro(input) + micro(output)) / 2.0
+    /// Every class this entry prices on `lane` through more than one of its units, with those
+    /// units in `units` order: a sum and one of its members, or two sums that both add the class.
+    /// Validation refuses each, naming the class and the units.
+    #[must_use]
+    pub fn priced_twice<'a>(&'a self, lane: &str) -> Vec<(&'a str, Vec<&'a str>)> {
+        let measured = busbar_kernel_ledger::cost::split_measurement_lane(lane).is_some();
+        let mut by_class: Vec<(&'a str, Vec<&'a str>)> = Vec::new();
+        for unit in self.units.keys() {
+            let mut classes: Vec<&'a str> = crate::governance::units::declared_sums()
+                .iter()
+                .filter(|sum| !measured && *sum.name == **unit && sum.owns(lane))
+                .flat_map(|sum| sum.classes.iter().map(|class| &**class))
+                .collect();
+            if classes.is_empty() {
+                classes.push(unit.as_str());
+            }
+            for class in classes {
+                match by_class.iter_mut().find(|(seen, _)| *seen == class) {
+                    Some((_, units)) if units.contains(&unit.as_str()) => {}
+                    Some((_, units)) => units.push(unit.as_str()),
+                    None => by_class.push((class, vec![unit.as_str()])),
+                }
+            }
+        }
+        by_class
+            .into_iter()
+            .filter(|(_, units)| units.len() > 1)
+            .collect()
+    }
 }
 
 /// One entry in the top-level `export:` NAMED-DEFINITION map (1.5.3). The map KEY is the
@@ -1211,102 +1159,56 @@ mod secret_instance_shape_tests {
 #[cfg(test)]
 mod class_rates_tests {
     use super::RateEntryCfg;
-    use busbar_contract::records::RESERVED_UNITS;
     use busbar_kernel_ledger::cost::UnitRate;
 
-    /// The class a 1.5.5 field at `position` prices under: a plane's declared class for the field's
-    /// serde key, else the constant at that position (the fallback until row R-final).
-    fn legacy_class_at(position: usize) -> &'static str {
-        crate::governance::units::legacy_class(RateEntryCfg::LEGACY_RATE_FIELDS[position])
-            .unwrap_or(RESERVED_UNITS[position])
-    }
-
-    fn raw_at(entry: &RateEntryCfg, position: usize) -> Option<u64> {
-        let raw = entry.raw_tier_rates();
-        [raw.input, raw.output, raw.cache_read, raw.cache_write][position]
-    }
-
-    fn with_widgets(mut entry: RateEntryCfg) -> RateEntryCfg {
-        entry
-            .units
-            .insert("widgets".into(), UnitRate::from_nanos(7_000));
-        entry
-    }
-
-    /// 1.5.5 entries: each field's class carries exactly the `raw_tier_rates` value at its position
-    /// (an unrepresentable rate stays `Some(None)`, never 0), an absent write rate prices at the
-    /// input rate, and the open class rides beside with its exact nanos.
+    /// The view is exactly the `units` map: each unit at its exact nanos, a unit left out absent
+    /// (unpriced), nothing else.
     #[test]
-    fn a_legacy_entry_prices_each_field_under_its_class_as_raw_tier_rates_does() {
-        let fixtures = [
-            RateEntryCfg {
-                input_utok: 3.0,
-                output_utok: 15.0,
-                cache_read_utok: 0.3,
-                cache_write_utok: None,
-                ..Default::default()
-            },
-            RateEntryCfg {
-                input_utok: 3.0,
-                output_utok: 15.0,
-                cache_read_utok: 0.3,
-                cache_write_utok: Some(3.75),
-                ..Default::default()
-            },
-            RateEntryCfg {
-                input_utok: 0.0015,
-                output_utok: 0.0014,
-                cache_read_utok: 0.002,
-                cache_write_utok: Some(0.0),
-                ..Default::default()
-            },
-            RateEntryCfg::default(),
-        ];
-        for fixture in fixtures {
-            let entry = with_widgets(fixture);
-            assert!(!entry.prices_tokens_by_units());
-            let rates = entry.class_rates();
-            for position in 0..4 {
-                assert_eq!(
-                    rates.get(legacy_class_at(position)),
-                    Some(raw_at(&entry, position)),
-                    "position {position} of {entry:?}"
-                );
-            }
-            assert_eq!(rates.get("widgets"), Some(Some(7_000)));
-            assert_eq!(rates.get("gadgets"), None, "an unwritten class is unpriced");
-        }
-        let absent_write = with_widgets(RateEntryCfg {
-            input_utok: 3.0,
-            ..Default::default()
-        })
-        .class_rates();
-        assert_eq!(absent_write.get(legacy_class_at(3)), Some(Some(3_000)));
-    }
-
-    /// `units` entries: the view is exactly the `units` map, so each position equals
-    /// `raw_tier_rates` (a class left out is absent, `raw_tier_rates` gives `None`), and the open
-    /// class appears with its exact nanos.
-    #[test]
-    fn a_units_entry_prices_exactly_its_units_map_as_raw_tier_rates_does() {
-        let mut entry = RateEntryCfg::default();
-        for (class, nanos) in RESERVED_UNITS.iter().zip([3_000u64, 15_000, 300]) {
-            entry
-                .units
-                .insert((*class).into(), UnitRate::from_nanos(nanos));
-        }
-        let entry = with_widgets(entry);
-        assert!(entry.prices_tokens_by_units());
+    fn a_units_entry_prices_exactly_its_units_map() {
+        let entry = RateEntryCfg::of([("widgets", 7_000), ("gadgets", 0), ("widget_points", 300)]);
         let rates = entry.class_rates();
-        for (position, class) in RESERVED_UNITS.iter().enumerate() {
-            assert_eq!(
-                rates.get(class).flatten(),
-                raw_at(&entry, position),
-                "position {position}"
-            );
-        }
-        assert_eq!(rates.get(RESERVED_UNITS[3]), None, "left out is unpriced");
         assert_eq!(rates.get("widgets"), Some(Some(7_000)));
+        assert_eq!(
+            rates.get("gadgets"),
+            Some(Some(0)),
+            "0 is a real, free price"
+        );
+        assert_eq!(rates.get("widget_points"), Some(Some(300)));
+        assert_eq!(rates.get("gizmos"), None, "left out is unpriced");
         assert_eq!(rates.len(), entry.units.len());
+    }
+
+    /// `units` is the entry's only key: any other is refused naming the upgrade that converts an
+    /// earlier release's rate card, never parsed and ignored; a rate the card cannot hold is refused
+    /// naming its unit.
+    #[test]
+    fn a_rate_entry_refuses_every_key_but_units_and_names_the_upgrade() {
+        let entry: RateEntryCfg =
+            busbar_contract::yaml::from_str("units: { widgets: 2, gadgets: \"0.5\" }\n").unwrap();
+        assert_eq!(entry.units["widgets"], UnitRate::from_nanos(2_000));
+        assert_eq!(entry.units["gadgets"], UnitRate::from_nanos(500));
+        assert_eq!(
+            busbar_contract::yaml::from_str::<RateEntryCfg>("{}\n").unwrap(),
+            RateEntryCfg::default(),
+            "an entry naming no unit prices none"
+        );
+        let err = busbar_contract::yaml::from_str::<RateEntryCfg>("widget_points: 2\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("unknown field `widget_points`: a rate card entry")
+                && err.contains("upgrade the first 1.6.0 boot runs"),
+            "{err}"
+        );
+        let err = busbar_contract::yaml::from_str::<RateEntryCfg>("units: { widgets: 0.5 }\n")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("units.widgets"), "{err}");
+        let json = busbar_contract::json::to_vec(&entry).unwrap();
+        assert_eq!(
+            busbar_contract::json::parse_foreign::<RateEntryCfg>(&json).unwrap(),
+            entry,
+            "the stored form reads back to the same entry"
+        );
     }
 }
