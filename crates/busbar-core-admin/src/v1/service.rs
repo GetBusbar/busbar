@@ -559,6 +559,7 @@ pub(crate) async fn read_disk_generation(
 
 /// A file changed this recently may still change within the same timestamp tick, so its stat cannot
 /// vouch for its bytes yet (git's "racy clean" rule); such a file is hashed by content.
+#[cfg(any(unix, test))]
 const FINGERPRINT_RACY_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What identifies one archive's bytes without reading them: device, inode, length, mtime and

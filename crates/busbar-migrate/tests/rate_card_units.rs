@@ -143,6 +143,11 @@ fn facts_with(rows: &[(&str, &str)]) -> Facts {
                 .map(|(from, class)| ((*from).to_owned(), (*class).to_owned()))
                 .collect(),
         }),
+        reach: Some(busbar_migrate::LegacyReach {
+            term: TERM.to_owned(),
+            kind: "widget".to_owned(),
+            routed: vec![vec!["models".to_owned()]],
+        }),
         ..Moves::default()
     };
     facts
