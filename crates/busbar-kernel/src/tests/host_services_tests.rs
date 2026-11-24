@@ -76,17 +76,6 @@ impl Offload for Inline {
     }
 }
 
-struct FixedKey;
-
-impl SignKey for FixedKey {
-    fn sign(&self, domain: &str, data: &[u8], out: &mut Vec<u8>) -> Option<usize> {
-        let signature = [domain.as_bytes(), b":", data].concat();
-        out.extend_from_slice(&signature);
-        out.extend_from_slice(b"K1");
-        Some(signature.len())
-    }
-}
-
 const KIND: RecordSchemaId = RecordSchemaId::new("approval");
 
 const SECTION_KEY: &str = "tools";
@@ -111,7 +100,6 @@ fn rig() -> Rig {
     let c = Arc::clone(&clock);
     let mut s = KernelServices::new()
         .with_workers(Arc::new(Inline))
-        .with_signer(Arc::new(FixedKey))
         .with_demotions(demotions(&store), SECTION_KEY)
         .with_wall_clock(Arc::new(move || c.load(Ordering::SeqCst)));
     s = s.with_persistence(Arc::clone(&store));
@@ -405,39 +393,6 @@ fn only_a_well_formed_claim_on_a_host_with_no_store_is_unserved_never_a_misconfi
 }
 
 #[test]
-fn sign_signs_under_the_declared_domain_with_the_prefixed_key_id() {
-    let r = rig();
-    let s = r.s.sign(&caller("inst"), b"data");
-    assert_eq!(s.outcome, Outcome::Ready);
-    assert_eq!(s.bytes, b"p-K1dom:data");
-    assert_eq!((s.spans[0].key.offset, s.spans[0].key.len), (0, 4));
-    assert_eq!((s.spans[0].value.offset, s.spans[0].value.len), (4, 8));
-}
-
-#[test]
-fn sign_is_refused_without_a_declared_domain_or_a_key() {
-    let r = rig();
-    r.s.admit_sync("plain", InstanceFacts::default()).unwrap();
-    let s = r.s.sign(&caller("plain"), b"x");
-    assert_eq!((s.outcome, s.error), (Outcome::Refused, NO_DOMAIN));
-    let keyless = KernelServices::new();
-    keyless
-        .admit_sync(
-            "inst",
-            InstanceFacts {
-                signing: Some(Signing {
-                    domain: "d".into(),
-                    kid_prefix: String::new(),
-                }),
-                ..InstanceFacts::default()
-            },
-        )
-        .unwrap();
-    let s = keyless.sign(&caller("inst"), b"x");
-    assert_eq!((s.outcome, s.error), (Outcome::Refused, NO_KEY));
-}
-
-#[test]
 fn absent_default_demotion_owner_preserves_scoped_durability_without_claiming_legacy_rows() {
     let mut r = rig();
     r.s.demotions.as_mut().unwrap().default_instance = None;
@@ -616,9 +571,6 @@ fn two_instances_of_one_plugin_have_distinct_registries() {
     assert!(!first.same_incarnation(&second));
     let s = run(|l| r.s.records_get(&second, "approval", b"k", l));
     assert_eq!((s.outcome, s.error), (Outcome::Refused, NOT_A_KIND));
-    assert_eq!(r.s.sign(&second, b"x").bytes, b"q-K1dom2:x");
-
-    assert_eq!(r.s.sign(&first, b"x").bytes, b"p-K1dom:x");
     let s = run(|l| r.s.records_get(&first, "approval", b"k", l));
     assert_eq!((s.outcome, s.value), (Outcome::Ready, svc::ABSENT));
     let s = run(|l| r.s.trust_sight(&second, "cp", "fp", l));
@@ -956,7 +908,6 @@ fn native_record_drain_waits_for_admitted_unpolled_store_housekeeping() {
     let services = KernelServices::from_inputs(CoreServicesInputs {
         persistence: Arc::clone(&store),
         workers: Arc::new(Arc::clone(&held)),
-        signer: None,
         demotions: demotions(&store),
         demotion_owner: None,
         tickets: None,
@@ -1037,8 +988,7 @@ fn an_instance_declaring_a_signing_domain_another_holds_is_refused() {
     let said = refused.to_string();
     assert!(said.contains("`inst`") && said.contains("`taker`"));
 
-    let s = r.s.sign(&caller("taker"), b"x");
-    assert_eq!((s.outcome, s.error), (Outcome::Refused, NOT_ADMITTED));
+    assert!(r.s.facts(&caller("taker")).is_none(), "not admitted");
 
     r.s.admit_sync(
         "inst",
@@ -1179,8 +1129,7 @@ fn a_label_too_long_or_holding_a_control_character_is_refused_at_admit() {
             r.s.admit_sync(&label, InstanceFacts::default())
                 .unwrap_err();
         assert_eq!(refused, AdmitRefused::LabelUnfit { len: label.len() });
-        let s = r.s.sign(&caller(&label), b"x");
-        assert_eq!((s.outcome, s.error), (Outcome::Refused, NOT_ADMITTED));
+        assert!(r.s.facts(&caller(&label)).is_none(), "not admitted");
     }
     r.s.admit_sync(&"l".repeat(65_535), InstanceFacts::default())
         .unwrap();
@@ -2054,8 +2003,7 @@ fn a_declared_chain_the_host_cannot_keep_refuses_the_admit() {
             )
             .unwrap_err();
         assert_eq!(refused, AdmitRefused::ChainUnknown { kind, framing });
-        let s = r.s.sign(&caller("chained"), b"x");
-        assert_eq!((s.outcome, s.error), (Outcome::Refused, NOT_ADMITTED));
+        assert!(r.s.facts(&caller("chained")).is_none(), "not admitted");
     }
 }
 
@@ -2093,7 +2041,7 @@ fn an_instance_declaring_a_kernel_record_kind_is_refused_at_admit() {
             words.contains("`squatter`") && words.contains(kind) && words.contains("kernel"),
             "the refusal names the instance, the kind and why: {words}"
         );
-        assert_eq!(r.s.sign(&caller("squatter"), b"x").error, NOT_ADMITTED);
+        assert!(r.s.facts(&caller("squatter")).is_none(), "not admitted");
         assert_eq!(r.s.record_retention("squatter", kind), Retention::Age);
         let value = RecordBytes::new(b"forged host state".to_vec()).unwrap();
         assert_eq!(
