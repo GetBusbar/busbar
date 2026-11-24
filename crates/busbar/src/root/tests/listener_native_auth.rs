@@ -2996,6 +2996,8 @@ async fn failed_attachment_through_supervisor(
     let plugins = crate::test_common::plugins::trusted_config(&directory.join("plugins"));
     let grammar = crate::root::min3_boot::fixture::grammar(&plugins).unwrap();
     let document = std::fs::read_to_string(directory.join("config.yaml")).unwrap();
+    let dataset = crate::tests::native_listener::FreshDataset::new();
+    let document = dataset.config(&document);
     let deploy = busbar_kernel::config::deploy_from_yaml_str(&document, &grammar).unwrap();
     let cfg = busbar_kernel::config::resolve(&deploy, &Default::default()).unwrap();
     let identity = std::fs::read_to_string(directory.join("transport-identity")).unwrap();
