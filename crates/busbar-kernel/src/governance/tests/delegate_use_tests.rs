@@ -430,7 +430,7 @@ async fn delegate_under_old_key_verifies_while_it_is_verify_only_and_not_after()
     let token = Delegate::of(&[("pool", &["a"])]).mint(&root);
     let keys = |current: [u8; 32], verify_only: Vec<[u8; 32]>| super::SigningKeys {
         signer: TokenSigner::from_secret_bytes(&current, DEFAULT_KID),
-        verify_only,
+        verify_only: verify_only.into_iter().map(Into::into).collect(),
     };
 
     gov.set_signing_keys(Some(keys(SECRET, vec![NEXT])));
@@ -473,7 +473,7 @@ async fn delegate_under_verify_only_key_verifies_on_a_node_booted_mid_rotation()
         core,
         Some(super::SigningKeys {
             signer: TokenSigner::from_secret_bytes(&[8; 32], DEFAULT_KID),
-            verify_only: vec![SECRET],
+            verify_only: vec![SECRET.into()],
         }),
     )
     .await

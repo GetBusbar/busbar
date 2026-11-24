@@ -463,7 +463,7 @@ async fn the_card_key_is_not_the_token_key_and_cannot_be_walked_back_to_it() {
     );
     assert_ne!(
         card_key_pin[12..],
-        token.secret_bytes(),
+        *token.secret_bytes(),
         "and the derived PUBLIC key must not be the token SECRET either"
     );
     let token_key =

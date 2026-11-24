@@ -198,9 +198,11 @@ impl GovState {
         SelfMintError::Refused(reason)
     }
 
+    /// The probe derives each candidate id from a fresh borrow of `signer`'s seed: no copy of the
+    /// root signing secret is held across the store reads (SA-6).
     async fn first_free_self_epoch(
         &self,
-        seed: &[u8; 32],
+        signer: &crate::governance::signing::TokenSigner,
         user_sub: &str,
         from: u64,
     ) -> RecordStoreResult<(String, u64)> {
@@ -208,7 +210,7 @@ impl GovState {
         let mut stride = 0u64;
         for _ in 0..MAX_PROBES {
             let epoch = from.saturating_add(stride);
-            let id = self_serve_subject_id(seed, user_sub, epoch);
+            let id = self_serve_subject_id(signer.secret_bytes(), user_sub, epoch);
 
             let identity = self.core_store()?.identity();
             // Any existing row is occupied: a self mint only ever writes a never-used id, so it
@@ -244,8 +246,9 @@ impl GovState {
         now: u64,
         previous: Option<&VirtualKey>,
     ) -> RecordStoreResult<(VirtualKey, String)> {
-        let seed = material.signer.secret_bytes();
-        let (id, epoch) = self.first_free_self_epoch(&seed, user_sub, epoch).await?;
+        let (id, epoch) = self
+            .first_free_self_epoch(&material.signer, user_sub, epoch)
+            .await?;
         let mut digits = [0u8; 20];
         let generation = epoch_digits(&mut digits, epoch);
         let binding = VirtualKey {

@@ -279,6 +279,15 @@ impl DelegateKeyset {
     /// The keyset of the current `auth.signing_key` secret and the `auth.signing_keys_verify_only`
     /// secrets. A verify-only secret equal to the current one (or to another) adds nothing.
     pub fn new(current: &[u8; 32], verify_only: &[[u8; 32]]) -> Result<Self, crypto::Error> {
+        Self::of_secrets(current, verify_only.iter())
+    }
+
+    /// [`DelegateKeyset::new`] over borrowed secrets: the verify-only secrets stay where their owner
+    /// holds them (wiped on drop, `SigningKeys::verify_only`), and no copy of one is collected.
+    pub(crate) fn of_secrets<'a>(
+        current: &[u8; 32],
+        verify_only: impl ExactSizeIterator<Item = &'a [u8; 32]>,
+    ) -> Result<Self, crypto::Error> {
         let signing = delegate_signing_key(current);
         let mut keys = Vec::with_capacity(1 + verify_only.len());
         keys.push(key_entry(current, signing.verifying_key())?);

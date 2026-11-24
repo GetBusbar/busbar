@@ -178,7 +178,7 @@ async fn serve(name: &str) -> Served {
         deployment.as_bytes(),
         crate::root::records_capture::USER_KEY_INFO,
     );
-    let mac = busbar_contract::crypto::hmac_sha256(&record_user_key, b"canary-user").unwrap();
+    let mac = busbar_contract::crypto::hmac_sha256(&record_user_key[..], b"canary-user").unwrap();
     assert_eq!(
         crate::root::records_capture::user("canary-user").unwrap(),
         format!("u_{}", hex::encode(&mac[..16])),
@@ -196,7 +196,7 @@ async fn serve(name: &str) -> Served {
         document,
         signing_key,
         operator,
-        record_user_key,
+        record_user_key: *record_user_key,
     }
 }
 

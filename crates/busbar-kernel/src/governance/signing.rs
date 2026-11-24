@@ -153,8 +153,9 @@ impl TokenSigner {
     }
 
     pub fn generate(kid: impl Into<String>) -> Result<Self, RngError> {
-        let mut bytes = [0u8; 32];
-        crypto::fill(&mut bytes)?;
+        // The fresh seed is wiped when it drops, once the key holds its own copy.
+        let mut bytes = busbar_contract::secure::SecureArray::<32>::zeroed();
+        crypto::fill(&mut bytes[..])?;
         Ok(Self {
             key: signing_key(&bytes),
             kid: kid.into(),
@@ -166,8 +167,11 @@ impl TokenSigner {
         &self.kid
     }
 
-    pub fn secret_bytes(&self) -> [u8; 32] {
-        *self.key.seed()
+    /// The root signing secret, borrowed from the key (wiped when the signer drops). No copy is made:
+    /// a caller derives what it needs from the borrow and never holds the secret itself.
+    #[must_use]
+    pub fn secret_bytes(&self) -> &[u8; 32] {
+        self.key.seed()
     }
 
     pub fn verifying_key(&self) -> VerifyingKey {
@@ -184,7 +188,9 @@ impl TokenSigner {
     }
 
     pub fn subkey_key_info_base64(&self, domain: &str) -> String {
-        let key = signing_key(&self.derived_subkey_seed(domain));
+        let seed = busbar_contract::secure::SecureArray::from(self.derived_subkey_seed(domain));
+        let key = signing_key(&seed);
+        drop(seed);
         // The SubjectPublicKeyInfo DER is a fixed 44 bytes: built on the stack.
         let mut der = [0u8; ED25519_KEY_INFO_PREFIX.len() + 32];
         der[..ED25519_KEY_INFO_PREFIX.len()].copy_from_slice(&ED25519_KEY_INFO_PREFIX);

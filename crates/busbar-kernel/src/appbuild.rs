@@ -1402,7 +1402,7 @@ pub async fn bootstrap_store_inputs(
     let signer = resolve_signing_key(cfg.auth.as_ref(), resolver)?;
     let at_rest = signer
         .as_ref()
-        .map(|s| crate::governance::at_rest::AtRestKeys::from_signing_secret(&s.secret_bytes()));
+        .map(|s| crate::governance::at_rest::AtRestKeys::from_signing_secret(s.secret_bytes()));
     publish_bootstrap_at_rest(Ok(at_rest.is_some()));
     Ok(registry)
 }
@@ -1435,7 +1435,7 @@ pub fn records_keys_from(signing_key: Option<&[u8]>) -> Result<RecordsKeys, Stri
         .transpose()?;
     let at_rest = signer
         .as_ref()
-        .map(|s| crate::governance::at_rest::AtRestKeys::from_signing_secret(&s.secret_bytes()));
+        .map(|s| crate::governance::at_rest::AtRestKeys::from_signing_secret(s.secret_bytes()));
     Ok(RecordsKeys { at_rest, signer })
 }
 
