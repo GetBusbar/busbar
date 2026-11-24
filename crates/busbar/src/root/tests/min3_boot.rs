@@ -1543,6 +1543,11 @@ fn a_first_section_of_an_unloaded_plane_is_refused_whole_and_served_after_a_rest
 /// (RFC 9728 §3.1, §3.3), whatever the plane is called.
 #[test]
 fn a_challenge_naming_protected_resource_metadata_declares_the_resource() {
+    // The issuer crate declares its well-known name at the composition root; a unit test declares
+    // it the same way (idempotent, so parallel tests agree).
+    assert!(busbar_kernel::auth::resource_metadata::declare(
+        "oauth-protected-resource"
+    ));
     let challenge =
         "Bearer resource_metadata=\"{public_url}/.well-known/oauth-protected-resource/plane-b\"";
     for public_url in ["https://gw.example", "https://gw.example/"] {
