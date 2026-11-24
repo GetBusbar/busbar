@@ -233,6 +233,84 @@ fn rows_purged_below_an_unread_position_expire_the_cursor() {
 }
 
 #[test]
+fn unequal_forks_keep_store_order_and_scoped_cursor_order() {
+    let log = PlaneAuditLog::new();
+    let fork = |hash: &str, at_ms, action: &str| {
+        let mut entry = row("node_a", 1, at_ms, action);
+        entry.hash = hash.into();
+        entry
+    };
+    let middle = fork("m", 1000, "a.middle");
+    let second = fork("z", 1000, "a.second");
+    let successor = row("node_a", 2, 1500, "a.next");
+    let unrelated = row("node_b", 1, 2000, "b.first");
+    for entry in [&middle, &second, &successor, &unrelated] {
+        push(&log, entry.clone());
+    }
+
+    let initial = AuditQuery {
+        limit: 1,
+        ..Default::default()
+    };
+    let fleet_cursor = log.list_after(&initial).unwrap().last_position.unwrap();
+    let chain_cursor = log
+        .list_after(&AuditQuery {
+            chain: Some("node_a"),
+            ..initial
+        })
+        .unwrap()
+        .last_position
+        .unwrap();
+    assert_eq!(fleet_cursor.fork_hash.as_deref(), Some("m"));
+    assert_eq!(chain_cursor.fork_hash.as_deref(), Some("m"));
+
+    let earlier = fork("a", 5000, "a.earlier");
+    let later = fork("zz", 9000, "a.later");
+    log.push_entry(earlier.clone(), "node_a", Vec::new(), true);
+    log.push_entry(later.clone(), "node_a", Vec::new(), true);
+
+    let rows = [earlier, middle, second, later, successor, unrelated];
+    let query = AuditQuery {
+        limit: 10,
+        ..Default::default()
+    };
+    let store = page_of(place(&rows), &query);
+    let ring = log.list_after(&query).unwrap();
+    assert_eq!(ring.positions, store.positions);
+    assert_eq!(
+        actions(&ring),
+        [
+            "b.first",
+            "a.earlier",
+            "a.middle",
+            "a.second",
+            "a.later",
+            "a.next"
+        ]
+    );
+    assert_eq!(
+        ring.positions.iter().map(|p| p.at_ms).collect::<Vec<_>>(),
+        [2000, 5000, 5000, 5000, 9000, 9000]
+    );
+
+    let fleet = log
+        .list_after(&AuditQuery {
+            after: Some(fleet_cursor),
+            ..query
+        })
+        .unwrap();
+    assert!(actions(&fleet).contains(&"a.middle"), "fleet time moved");
+    let scoped = log
+        .list_after(&AuditQuery {
+            chain: Some("node_a"),
+            after: Some(chain_cursor),
+            ..query
+        })
+        .unwrap();
+    assert_eq!(actions(&scoped), ["a.second", "a.later", "a.next"]);
+}
+
+#[test]
 fn stored_page_uses_the_scoped_position_from_a_ring_restart() {
     let rows = vec![
         row("node_a", 3, 3000, "a.3"),
