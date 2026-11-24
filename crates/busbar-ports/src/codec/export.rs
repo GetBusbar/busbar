@@ -15,13 +15,14 @@
 
 use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::kinds::export::export::{
-    tag, Ack, AppendRec, CustodyRec, DeliveryRec, CUSTODY_ACCEPTED, CUSTODY_INDEXED, M_CONFIRM,
-    SAMPLE_BUCKET, SAMPLE_QUANTILE, STREAM_CONTENT,
+    tag, Ack, AppendRec, AuditBatchRec, AuditBoundsRec, AuditMarkRec, CustodyRec, DeliveryRec,
+    AUDIT_HEADS_MAX, CUSTODY_ACCEPTED, CUSTODY_INDEXED, M_CONFIRM, M_DELIVER, SAMPLE_BUCKET,
+    SAMPLE_QUANTILE, STREAM_CONTENT,
 };
 use busbar_plugin_abi::kinds::export::export::{FamilyRec, SampleRec};
 use busbar_plugin_abi::records::{tag as generic, Full, RecErr, Records, Writer};
 
-use crate::export::FamilyIn;
+use crate::export::{AuditBatch, AuditBounds, AuditMark, FamilyIn};
 
 /// A `deliver` request: one `TEXT` record per line.
 pub fn encode_batch(w: &mut impl Writer, lines: &[&[u8]]) -> Result<(), Full> {
@@ -234,6 +235,217 @@ fn ceiling(mut recs: Records<'_>) -> Result<Option<u32>, RecErr> {
 pub fn decode_ceiling(a: &Answer<'_>) -> Result<Option<u32>, RecErr> {
     ceiling(a.records())
 }
+
+// ---- Row 21: the acknowledged audit stream (designer 2 14:00 (a)-(h), Q5 14:18) ----
+
+fn mark_rec(mark: &AuditMark) -> AuditMarkRec {
+    AuditMarkRec {
+        node: mark.node,
+        position: mark.position,
+        hash: mark.hash,
+    }
+}
+
+fn mark_of(rec: &AuditMarkRec) -> AuditMark {
+    AuditMark {
+        node: rec.node,
+        position: rec.position,
+        hash: rec.hash,
+    }
+}
+
+/// An audit `deliver` request: AUDIT_BATCH, then one TEXT record per line in position order (the line exactly, no
+/// newline). The same batch always encodes to the same bytes.
+pub fn encode_audit_batch(w: &mut impl Writer, batch: &AuditBatch<'_>) -> Result<(), Full> {
+    w.put_pod(
+        tag::AUDIT_BATCH,
+        &AuditBatchRec {
+            node: batch.node,
+            first: batch.first,
+            last: batch.last,
+            prev_hash: batch.prev_hash,
+            last_hash: batch.last_hash,
+        },
+    )?;
+    encode_batch(w, batch.lines)
+}
+
+/// The exporter's reading of an audit `deliver` request (the conformance kit's doubles and the round trip): the
+/// head and the lines. AUDIT_BATCH first, exactly once, then TEXT only, one per position (`first >= 1`,
+/// `last - first + 1` lines); anything else is a `RecErr`.
+pub fn decode_audit_batch(recs: Records<'_>) -> Result<(AuditBatchRec, Vec<&[u8]>), RecErr> {
+    let mut recs = recs;
+    let head = match recs.next_rec().transpose()? {
+        Some(rec) if rec.tag == tag::AUDIT_BATCH => rec.pod::<AuditBatchRec>()?,
+        Some(rec) => return Err(RecErr::Unknown(rec.tag)),
+        None => return Err(RecErr::Truncated),
+    };
+    let mut lines = Vec::new();
+    for next in recs {
+        let rec = next?;
+        if rec.tag != generic::TEXT {
+            return Err(RecErr::Unknown(rec.tag));
+        }
+        lines.push(rec.body);
+    }
+    let count = u64::try_from(lines.len()).map_err(|_| RecErr::Size)?;
+    if head.first == 0 || count == 0 || head.first.checked_add(count - 1) != Some(head.last) {
+        return Err(RecErr::Size);
+    }
+    Ok((head, lines))
+}
+
+/// The OK answer to an audit batch, as written: one outcome, never two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuditReply<'o> {
+    /// AUDIT_ACK.
+    Ack(AuditMark),
+    /// APPEND{dest} (tail as stated: it must be empty) then AUDIT_ACK.
+    Append {
+        dest: u32,
+        tail: &'o [u8],
+        ack: AuditMark,
+    },
+    /// AUDIT_GAP: the head the sink holds.
+    Gap(AuditMark),
+    /// AUDIT_NOT_DURABLE.
+    NotDurable,
+}
+
+/// Writes one audit answer (the plugin side's shape; the conformance kit's doubles and the round trip use it).
+pub fn encode_audit_reply(w: &mut impl Writer, reply: &AuditReply<'_>) -> Result<(), Full> {
+    match reply {
+        AuditReply::Ack(ack) => w.put_pod(tag::AUDIT_ACK, &mark_rec(ack)),
+        AuditReply::Append { dest, tail, ack } => {
+            w.put_pod_tail(tag::APPEND, &AppendRec { dest: *dest, _r: 0 }, tail)?;
+            w.put_pod(tag::AUDIT_ACK, &mark_rec(ack))
+        }
+        AuditReply::Gap(head) => w.put_pod(tag::AUDIT_GAP, &mark_rec(head)),
+        AuditReply::NotDurable => w.put(tag::AUDIT_NOT_DURABLE, &[]),
+    }
+}
+
+fn audit_reply(recs: Records<'_>) -> Result<AuditReply<'_>, RecErr> {
+    let mut append: Option<(u32, &[u8])> = None;
+    let mut outcome = None;
+    for next in recs {
+        let rec = next?;
+        match rec.tag {
+            tag::APPEND => {
+                if append.is_some() || outcome.is_some() {
+                    return Err(RecErr::Size);
+                }
+                let (head, tail) = rec.pod_tail::<AppendRec>()?;
+                if head._r != 0 {
+                    return Err(RecErr::Reserved);
+                }
+                append = Some((head.dest, tail));
+            }
+            tag::AUDIT_ACK | tag::AUDIT_GAP | tag::AUDIT_NOT_DURABLE => {
+                if outcome.is_some() {
+                    return Err(RecErr::Size);
+                }
+                // APPEND is followed by AUDIT_ACK only.
+                if append.is_some() && rec.tag != tag::AUDIT_ACK {
+                    return Err(RecErr::Size);
+                }
+                outcome = Some(match rec.tag {
+                    tag::AUDIT_ACK => AuditReply::Ack(mark_of(&rec.pod::<AuditMarkRec>()?)),
+                    tag::AUDIT_GAP => AuditReply::Gap(mark_of(&rec.pod::<AuditMarkRec>()?)),
+                    _ if rec.body.is_empty() => AuditReply::NotDurable,
+                    _ => return Err(RecErr::Size),
+                });
+            }
+            generic::METRIC => {}
+            other => return Err(RecErr::Unknown(other)),
+        }
+    }
+    match (outcome.ok_or(RecErr::Truncated)?, append) {
+        (AuditReply::Ack(ack), Some((dest, tail))) => Ok(AuditReply::Append { dest, tail, ack }),
+        (reply, _) => Ok(reply),
+    }
+}
+
+/// Row 21: the OK answer of a `deliver` on STREAM_AUDIT: exactly one of AUDIT_ACK, APPEND then AUDIT_ACK,
+/// AUDIT_GAP or AUDIT_NOT_DURABLE (empty body). A second outcome, APPEND before anything but AUDIT_ACK, the
+/// plain ACK or CUSTODY, or no outcome: `RecErr`. Whether the ACK repeats the batch is the adapter's check.
+pub fn decode_audit_reply<'o>(a: &Answer<'o>) -> Result<AuditReply<'o>, RecErr> {
+    audit_reply(a.records())
+}
+
+/// Row 21: D_AUDIT's bounds (None when absent): at most one, only with M_DELIVER, `_r` 0, `max_bytes` > 0,
+/// `max_lines` >= 2 (a batch is at least one line and its stamp).
+pub fn decode_audit_bounds(
+    describe: Records<'_>,
+    methods: u64,
+) -> Result<Option<AuditBounds>, RecErr> {
+    let mut bounds = None;
+    for next in describe {
+        let rec = next?;
+        if rec.tag != tag::D_AUDIT {
+            continue;
+        }
+        if bounds.is_some() || methods & M_DELIVER == 0 {
+            return Err(RecErr::Size);
+        }
+        let stated = rec.pod::<AuditBoundsRec>()?;
+        if stated._r != 0 {
+            return Err(RecErr::Reserved);
+        }
+        if stated.max_bytes == 0 || stated.max_lines < 2 {
+            return Err(RecErr::Size);
+        }
+        bounds = Some(AuditBounds {
+            max_bytes: stated.max_bytes,
+            max_lines: stated.max_lines,
+        });
+    }
+    Ok(bounds)
+}
+
+/// Row 21: the heads an exporter states in its open answer, AUDIT_HEAD each (`Open::settled`, before the optional
+/// last CUSTODY).
+pub fn encode_audit_heads(w: &mut impl Writer, heads: &[AuditMark]) -> Result<(), Full> {
+    for head in heads {
+        w.put_pod(tag::AUDIT_HEAD, &mark_rec(head))?;
+    }
+    Ok(())
+}
+
+fn audit_heads(recs: Records<'_>, declared: bool) -> Result<Vec<AuditMark>, RecErr> {
+    let mut heads: Vec<AuditMark> = Vec::new();
+    for next in recs {
+        let rec = next?;
+        match rec.tag {
+            tag::AUDIT_HEAD => {
+                if !declared || heads.len() >= AUDIT_HEADS_MAX as usize {
+                    return Err(RecErr::Size);
+                }
+                let head = mark_of(&rec.pod::<AuditMarkRec>()?);
+                // A node it holds nothing for is not stated; one head per node.
+                if head.position == 0 || heads.iter().any(|h| h.node == head.node) {
+                    return Err(RecErr::Size);
+                }
+                heads.push(head);
+            }
+            // The ceiling stays last (`decode_ceiling` checks it); the settled part comes before the heads.
+            tag::CUSTODY => {}
+            _ if !heads.is_empty() => return Err(RecErr::Size),
+            _ => {}
+        }
+    }
+    Ok(heads)
+}
+
+/// Row 21: an export `open` answer's AUDIT_HEAD run: only from an image that stated D_AUDIT (`declared`), at most
+/// AUDIT_HEADS_MAX, one per node, position >= 1, nothing between them but the last CUSTODY after them.
+pub fn decode_audit_heads(a: &Answer<'_>, declared: bool) -> Result<Vec<AuditMark>, RecErr> {
+    audit_heads(a.records(), declared)
+}
+
+#[cfg(test)]
+#[path = "export_audit_tests.rs"]
+mod audit_tests;
 
 #[cfg(test)]
 mod tests {
@@ -508,7 +720,3 @@ mod tests {
         assert_eq!(actual.as_bytes(), expected.as_bytes());
     }
 }
-
-#[cfg(test)]
-#[path = "export_audit_tests.rs"]
-mod audit_tests;
