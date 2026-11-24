@@ -146,7 +146,9 @@ crate::kind! {
             D_DELIVERY = 0x0183;
             /// Row 21: AuditBoundsRec. The image carries the audit stream (STREAM_AUDIT) and may be named in
             /// `audit: { to: <instance> }`; at most once, only with M_DELIVER, `max_bytes` > 0, `max_lines` >= 2;
-            /// else DescribeInvalid. Absent = the instance can never hold the audit record.
+            /// else DescribeInvalid. W5: the largest batch it states, framed (the AUDIT_BATCH record, each line a TEXT
+            /// record with its padding), must fit the instance's request buffer (its max_out), else the open fails
+            /// (FAULT BadRecords). Absent = the instance can never hold the audit record.
             D_AUDIT = 0x0184;
             /// Export 4.0: the export-only describe item that left the core contract (the generic 0x0048 is
             /// retired there). A config position (RFC 6901 pointer text, `*` = every array element; `""` =
