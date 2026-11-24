@@ -1030,6 +1030,9 @@ thread_local! {
         const { std::cell::Cell::new(false) };
 }
 
+/// The name of an admission's decision as a quiet section, as a breach of it is reported.
+const ADMISSION_DECISION: &str = "an admission's decision (AppHandle::admit_current authorize)";
+
 pub struct AppHandle {
     // 0: open, 1: shutdown refuses new admission, 2: admitted publication drained.
     config_publication: std::sync::atomic::AtomicU8,
@@ -1267,7 +1270,12 @@ impl AppHandle {
             {
                 return Err(AdmissionRefusal::StaleGeneration);
             }
-            let verdict = authorize(expected);
+            // The pass only reads (it may be discarded): a test build panics on a plugin call or a
+            // store wait inside it, as inside the publication section; an empty guard otherwise.
+            let verdict = {
+                let _reads_only = busbar_contract::work_count::quiet(ADMISSION_DECISION);
+                authorize(expected)
+            };
             #[cfg(test)]
             if OVERLAP_NEXT_ADMISSION.with(|armed| armed.replace(false)) {
                 let again = Arc::new((*self.load()).clone());
