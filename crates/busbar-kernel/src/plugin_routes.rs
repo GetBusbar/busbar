@@ -413,11 +413,32 @@ fn kind_noun(kind: RouteKind) -> &'static str {
     }
 }
 
+/// One route a seated plane instance mounts on the data listeners (a data or upgrade route), as the
+/// one path-claim rule reads it beside the plugin routes.
+#[derive(Clone, Copy, Debug)]
+pub struct PlaneRoute<'a> {
+    /// The plane instance.
+    pub instance: &'a str,
+    /// The route pattern as the plane declared it.
+    pub pattern: &'a str,
+    /// The route's method bits (`RouteRec.methods`).
+    pub methods: u32,
+}
+
 /// Judge every declaration by the one path-claim rule ([`confine`] for placement, then
 /// [`crate::path_claims::first_overlap`] across all of them), then index them. Called once per
 /// configuration generation at assembly (`appbuild`, boot preflight, and the opened export routes of
 /// `export::assemble_routes`), before any listener mounts the table.
 pub fn build_route_table(decls: Vec<RouteDecl>) -> Result<PluginRouteTable, String> {
+    build_route_table_beside(decls, &[])
+}
+
+/// [`build_route_table`] beside the routes the seated plane instances mount.
+pub fn build_route_table_beside(
+    decls: Vec<RouteDecl>,
+    planes: &[PlaneRoute<'_>],
+) -> Result<PluginRouteTable, String> {
+    let _ = planes;
     let core = core_mounted_paths();
     let mut persistent = std::collections::HashSet::new();
     for decl in &decls {
