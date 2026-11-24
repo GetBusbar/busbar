@@ -1574,6 +1574,9 @@ fn judge_cost_model(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Ad
         &|p| member_sets::named_group_exists(cfg, p),
         errors,
     );
+    // A scoped unit limit or budget counts only its scope's plane: refused when that plane ledgers no
+    // such unit, so a cap never silently counts nothing (fail closed, GENERIC-UNITS).
+    scoped_units::judge_scoped_units(cfg, errors);
     for (name, g) in &cfg.groups {
         for limit in &g.limits {
             if limit.amount == 0 {
@@ -1961,6 +1964,7 @@ mod declared_units;
 mod destinations;
 pub mod instance_ids;
 mod member_sets;
+mod scoped_units;
 pub use member_sets::judge_member_set;
 pub mod schemes;
 pub use declared_units::{install_declared_units, DeclaredUnits, PlaneUnits};
