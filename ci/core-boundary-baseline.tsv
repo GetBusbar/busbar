@@ -52,7 +52,7 @@ S2:concept-words	crates/busbar-plugin-abi/src/kinds/hook.rs	2
 S2:concept-words	crates/busbar-plugin-abi/src/kinds/plane.rs	10
 S2:concept-words	crates/busbar-plugin-abi/src/kinds/secret.rs	2
 S2:concept-words	crates/busbar-plugin-abi/src/kinds/transport.rs	12
-S2:concept-words	crates/busbar-plugin-test/src/spec.rs	6
+S2:concept-words	crates/busbar-plugin-test/src/spec.rs	1
 S2:concept-words	crates/busbar-plugin-test/src/suites/hook.rs	3
 S2:concept-words	crates/busbar-plugin-test/src/suites/plane.rs	11
 S2:concept-words	crates/busbar-ports/src/codec/hook.rs	1
