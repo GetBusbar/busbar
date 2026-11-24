@@ -1620,6 +1620,12 @@ fn control_characters_are_refused() {
     );
     let at = error.location().expect("the refusal names a position");
     assert_eq!((at.line(), at.column()), (2, 5), "{error}");
+    for newline in ["\r", "\r\n"] {
+        let doc = format!("k: v{newline}l: a\u{7}b");
+        let error = yaml::from_str::<Value>(&doc).unwrap_err();
+        let at = error.location().expect("the refusal names a position");
+        assert_eq!((at.line(), at.column()), (2, 5), "{doc:?}");
+    }
     // A tab, a line break and the rest of Unicode are printable.
     assert_eq!(
         tree("k: a\tb \u{e9}\u{1f389}\n").at("k"),

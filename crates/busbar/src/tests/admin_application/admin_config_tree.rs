@@ -287,9 +287,19 @@ async fn config_tree_effective_has_every_section() {
         .await;
     assert_eq!(narrowed.status, 200, "{}", narrowed.text);
     assert_eq!(keys(&narrowed.body["sections"]), vec!["limits".to_owned()]);
+    let narrowed_limits = &narrowed.body["sections"]["limits"];
     assert_eq!(
-        text_of(&narrowed.body["sections"]["limits"]["request_body_max_bytes"]),
-        text_of(&tree.body["sections"]["limits"]["request_body_max_bytes"]),
+        keys(narrowed_limits),
+        vec!["request_body_max_bytes".to_owned()]
+    );
+    let full_value = &tree.body["sections"]["limits"]["request_body_max_bytes"];
+    assert!(
+        full_value.is_number(),
+        "the full tree contains the numeric limit"
+    );
+    assert_eq!(
+        text_of(&narrowed_limits["request_body_max_bytes"]),
+        text_of(full_value),
     );
     let missing = s.get("/config/tree?section=limits.no_such_key").await;
     assert_eq!(missing.status, 404, "{}", missing.text);

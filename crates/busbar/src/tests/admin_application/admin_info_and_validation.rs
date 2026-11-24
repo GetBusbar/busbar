@@ -345,7 +345,11 @@ async fn info_is_node_identity_and_nodes_are_a_process_view() {
         .as_array()
         .expect("build.auth_modules is an array")
         .iter()
-        .filter_map(|module| module.as_str())
+        .map(|module| {
+            module
+                .as_str()
+                .expect("each build.auth_modules entry is a string")
+        })
         .collect();
     assert_eq!(
         auth_modules.first().copied(),

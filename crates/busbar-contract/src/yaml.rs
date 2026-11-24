@@ -291,7 +291,8 @@ fn libyaml_printable(c: char) -> bool {
 /// first one (1-based line and column, in characters).
 fn refuse_control_characters(text: &str) -> Result<(), Error> {
     let (mut line, mut column) = (1u64, 1u64);
-    for c in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
         if !libyaml_printable(c) {
             return Err(Error {
                 message: "control characters are not allowed".to_owned(),
@@ -301,7 +302,10 @@ fn refuse_control_characters(text: &str) -> Result<(), Error> {
                 placed_suffix: true,
             });
         }
-        if c == '\n' {
+        if c == '\r' || c == '\n' {
+            if c == '\r' {
+                let _ = chars.next_if_eq(&'\n');
+            }
             line += 1;
             column = 1;
         } else {
@@ -565,11 +569,7 @@ impl<'de> serde::Deserialize<'de> for UntypedValue {
 /// application tag never reads as a CBOR meaning.
 const APPLICATION_TAG_BASE: u64 = 0x7961_6d6c_0000_0000;
 
-#[derive(Default)]
-struct TagNames {
-    ids: HashMap<String, u64>,
-    names: Vec<String>,
-}
+type TagNames = indexmap::IndexSet<String>;
 
 fn tag_names() -> std::sync::MutexGuard<'static, TagNames> {
     static NAMES: OnceLock<Mutex<TagNames>> = OnceLock::new();
@@ -584,20 +584,18 @@ fn tag_names() -> std::sync::MutexGuard<'static, TagNames> {
 #[must_use]
 pub fn tag_id(name: &str) -> u64 {
     let mut names = tag_names();
-    if let Some(id) = names.ids.get(name) {
-        return *id;
-    }
-    let id = APPLICATION_TAG_BASE + names.names.len() as u64;
-    names.names.push(name.to_owned());
-    names.ids.insert(name.to_owned(), id);
-    id
+    let index = match names.get_index_of(name) {
+        Some(index) => index,
+        None => names.insert_full(name.to_owned()).0,
+    };
+    APPLICATION_TAG_BASE + index as u64
 }
 
 /// The application tag a [`Value::Tag`] number stands for, when the registry handed it out.
 #[must_use]
 pub fn tag_name(id: u64) -> Option<String> {
     let at = usize::try_from(id.checked_sub(APPLICATION_TAG_BASE)?).ok()?;
-    tag_names().names.get(at).cloned()
+    tag_names().get_index(at).cloned()
 }
 
 /// `value` under the application tag `name` (`!Name`), as an untyped read gives a tagged node.

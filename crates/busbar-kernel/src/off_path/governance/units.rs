@@ -79,7 +79,8 @@ pub fn install_unit_sums(sums: Vec<UnitSum>) -> Result<(), SumFault> {
     let _installing = INSTALLING
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut list: Vec<UnitSum> = declared_sums().to_vec();
+    let installed = declared_sums();
+    let mut list = std::borrow::Cow::Borrowed(installed);
     for sum in sums {
         judge(&sum)?;
         match list
@@ -93,9 +94,11 @@ pub fn install_unit_sums(sums: Vec<UnitSum>) -> Result<(), SumFault> {
         if list.iter().filter(|have| have.plane == sum.plane).count() >= MAX_SUMS_PER_PLANE {
             return Err(SumFault::TooMany);
         }
-        list.push(sum);
+        list.to_mut().push(sum);
     }
-    publish(list.leak());
+    if let std::borrow::Cow::Owned(list) = list {
+        publish(list.leak());
+    }
     Ok(())
 }
 
@@ -159,15 +162,17 @@ pub fn install_legacy_names(names: Vec<LegacyName>) -> Result<(), Box<str>> {
     let mut lock = LEGACY
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut list: Vec<LegacyName> = lock.to_vec();
+    let mut list = std::borrow::Cow::Borrowed(*lock);
     for name in names {
         match list.iter().find(|have| have.word == name.word) {
             Some(have) if have.class == name.class => {}
             Some(_) => return Err(name.word),
-            None => list.push(name),
+            None => list.to_mut().push(name),
         }
     }
-    *lock = list.leak();
+    if let std::borrow::Cow::Owned(list) = list {
+        *lock = list.leak();
+    }
     Ok(())
 }
 
@@ -191,4 +196,43 @@ pub fn legacy_word_of<'w>(class: &str, words: &[&'w str]) -> Option<&'w str> {
         .iter()
         .copied()
         .find(|word| legacy_class(word) == Some(class))
+}
+
+#[cfg(test)]
+mod installation_tests {
+    use super::*;
+
+    // Other tests can install genuinely new declarations between reads. Since both
+    // registries are append-only, retry when their lengths show that happened.
+    fn check_snapshot<T: 'static>(read: impl Fn() -> &'static [T], repeat: impl Fn()) {
+        loop {
+            let before = read();
+            repeat();
+            let after = read();
+            if before.len() == after.len() {
+                assert!(std::ptr::eq(before, after));
+                return;
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_declarations_reuse_the_published_snapshots() {
+        let unit = UnitSum {
+            plane: "snapshot-fixture".into(),
+            name: "snapshot_sum".into(),
+            fallback: false,
+            classes: vec!["widgets".into()].into_boxed_slice(),
+        };
+        let legacy = LegacyName {
+            word: "snapshot_old_widgets".into(),
+            class: "widgets".into(),
+        };
+        let sums = || install_unit_sums(vec![unit.clone()]).unwrap();
+        let names = || install_legacy_names(vec![legacy.clone()]).unwrap();
+        sums();
+        names();
+        check_snapshot(declared_sums, sums);
+        check_snapshot(|| *LEGACY.read().unwrap(), names);
+    }
 }
