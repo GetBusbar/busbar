@@ -755,6 +755,122 @@ async fn commit(
     }
 }
 
+// RAW ROW ACCESS FOR COMPACTION (M10 step CMP, `governance::batch::compact`). Additive: the writer
+// and the readers above are unchanged. A ROW FAMILY is a namespace whose rows use this module's key
+// grammar and value with that family's id in place of `K::FAMILY`: the per-node usage rows
+// (`NODE_USAGE`), the metering rows (`NODE_METERING`), and any sibling kind with the same key
+// layout (the correction rows of step C2). Its partition index lives in the family namespace.
+
+/// One stored row exactly as read: the address and bytes a compaction candidate guards, decoded.
+pub struct StoredRow<K> {
+    pub(crate) address: Address,
+    pub(crate) value: Secret<Vec<u8>>,
+    pub(crate) cell: K,
+    pub(crate) node: u64,
+    pub(crate) total: i128,
+}
+
+fn family_key<K: NodeCell>(family: NamespaceId, cell: &K, node: u64) -> RecordStoreResult<Vec<u8>> {
+    let owned = cell.parts();
+    let node_bytes = node.to_be_bytes();
+    let mut parts: Vec<&[u8]> = Vec::with_capacity(owned.len() + 2);
+    parts.push(&family.0);
+    parts.extend(owned.iter().map(Vec::as_slice));
+    parts.push(&node_bytes);
+    keys::framed(ROW, &parts).map_err(|_| corrupt())
+}
+
+/// [`parse_key`] for a row of `family`.
+fn parse_family_key<K: NodeCell>(family: NamespaceId, key: &[u8]) -> Option<(K, u64)> {
+    let parts = keys::components(key, ROW).ok()?;
+    let (first, rest) = parts.split_first()?;
+    if *first != family.0.as_slice() {
+        return None;
+    }
+    let (node, cell) = rest.split_last()?;
+    let node = be_u64(node)?;
+    if node == 0 {
+        return None;
+    }
+    let cell = K::from_parts(cell)?;
+    cell.validate().ok()?;
+    (family_key(family, &cell, node).ok()? == key).then_some((cell, node))
+}
+
+/// Every partition time that ever held a row of `family` (its partition index).
+pub async fn family_times(store: &CoreStore, family: NamespaceId) -> RecordStoreResult<Vec<u64>> {
+    let mut times = Vec::new();
+    for (index, value) in scan_rows(store, family, vec![INDEX]).await? {
+        let seal = crate::seal::lend();
+        times.push(index_time(&index, value.expose(&seal), family)?);
+    }
+    Ok(times)
+}
+
+/// Every node's row of every cell of `family` at partition time `time`, in ONE generation-pinned
+/// scan, in key order (cell, then node ascending). Rows of another time that share the partition
+/// hash are skipped; any row that does not decode is an error.
+pub async fn family_rows<K: NodeCell>(
+    store: &CoreStore,
+    family: NamespaceId,
+    time: u64,
+) -> RecordStoreResult<Vec<StoredRow<K>>> {
+    let namespace = time_namespace(family, time);
+    let prefix = keys::framed(ROW, &[&family.0]).map_err(|_| corrupt())?;
+    let mut rows = Vec::new();
+    for (address, value) in scan_rows(store, namespace, prefix).await? {
+        let (cell, node) = parse_family_key::<K>(family, &address.key).ok_or_else(corrupt)?;
+        if address.namespace != namespace.0 {
+            return Err(corrupt());
+        }
+        if cell.time() != time {
+            continue;
+        }
+        let total = {
+            let seal = crate::seal::lend();
+            decode_total(cell.counter(), value.expose(&seal))?
+        };
+        rows.push(StoredRow {
+            address,
+            value,
+            cell,
+            node,
+            total,
+        });
+    }
+    Ok(rows)
+}
+
+/// The Put of `node`'s row of `cell` in `family` at the signed `total` (this module's value bytes).
+pub fn family_put<K: NodeCell>(
+    family: NamespaceId,
+    cell: &K,
+    node: u64,
+    total: i128,
+) -> RecordStoreResult<Mutation> {
+    if node == 0 {
+        return Err(RecordStoreError::fixed(
+            "per-node ledger rows need a journal node id (never zero)",
+        ));
+    }
+    cell.validate()?;
+    Ok(Mutation::Put {
+        address: Address {
+            namespace: time_namespace(family, cell.time()).0,
+            key: family_key(family, cell, node)?,
+        },
+        value: Secret::new(encode_total(cell.counter(), total)),
+    })
+}
+
+/// The partition index Put of `time` in `family` (identical bytes from every writer).
+pub fn family_index_put(family: NamespaceId, time: u64) -> RecordStoreResult<Mutation> {
+    Ok(Mutation::Put {
+        address: index_address(family, time)?,
+        value: Secret::new(index_bytes(time)),
+    })
+}
+
 #[cfg(test)]
 #[path = "node_cells_tests.rs"]
 mod tests;
