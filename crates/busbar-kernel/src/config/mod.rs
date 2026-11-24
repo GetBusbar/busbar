@@ -1993,6 +1993,9 @@ fn resolve_advised(
         let line = line.clone();
         advisories.raise(move || tracing::warn!("{line}"));
     }
+    if !deploy.outbound.block_private_addresses && deploy.plugins.enabled {
+        advisories.warn_line("outbound.block_private_addresses is false while plugins are enabled: a dropped-in plugin can choose runtime hosts, and private addresses are reachable to them in egress classes 0, 1 and 3".into());
+    }
     for name in deploy.plane_rate_cards.keys().chain(
         deploy
             .plane_rate_cards

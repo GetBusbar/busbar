@@ -2327,6 +2327,18 @@ host, leaves the address check to the proxy. When to change it: split-horizon DN
 resolve only at the proxy. **Risk with `proxy`:** the destination guard cannot judge an address it
 never sees.
 
+**Operator opt-out, scope of `block_private_addresses: false`.** The switch also opens private reach in
+egress classes 0, 1 and 3 to hosts a runtime plugin chooses, not only to hosts you wrote. Leave it
+`true` when any dropped-in plugin is enabled; `busbar --validate` prints one warning when it is `false`
+while `plugins.enabled` is `true`. With `proxy_resolution: proxy` and a proxy selected for the target, a
+name that does not resolve on the engine host (no answer, or the lookup failed) is handed to the proxy
+as `name:port` without the engine judging an address (`ProxyResolution::Proxy`): that is an operator
+mode, and the proxy's own egress policy is the only check on that origin. Core still judges the name
+itself first (literals, alternate encodings, metadata and localhost names), every address a name does
+resolve to, and the proxy hop itself, in the operator-infrastructure class (2). The unspecified addresses (`0.0.0.0`, `::`), the limited broadcast `255.255.255.255` and multicast
+(`224.0.0.0/4`, `ff00::/8`), also in their IPv4-mapped, -compatible and NAT64 forms, are refused in
+every egress class and under a registration's `allow_private`, whatever this switch says.
+
 **The destination guard.** One check applies to every outbound connection busbar makes (provider
 upstreams, token endpoints, health probes, export sinks, plugin fetches, plane and plugin dials). It
 applies the default private-address refusal to a destination that comes from request data or the network (a
