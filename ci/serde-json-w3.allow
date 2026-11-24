@@ -199,7 +199,6 @@ crates/busbar/src/tests/kernel_application/auth_linked_contracts.rs             
 crates/busbar/src/tests/kernel_application/auth_preflight_tests.rs                         # D
 crates/busbar/src/tests/kernel_application/auth_scope_tests.rs                             # D
 crates/busbar/src/tests/kernel_application/auth_self_keys_tests.rs                         # D
-crates/busbar/src/tests/kernel_application/central_admin_verbs.rs                          # D
 crates/busbar/src/tests/kernel_application/central_config_recovery_boot.rs                 # D
 crates/busbar/src/tests/kernel_application/central_rebuild.rs                              # D
 crates/busbar/src/tests/kernel_application/central_root_rules.rs                           # D
@@ -224,7 +223,6 @@ crates/busbar/src/tests/kernel_application/state.rs                             
 crates/busbar/src/tests/oauth2_application/consent_tests.rs                                # D
 crates/busbar/src/tests/oauth2_application/hosted_provider_tests.rs                        # D
 crates/busbar/src/tests/oauth2_application/hosted_routes_tests.rs                          # D
-crates/busbar/src/tests/oauth2_application/issuer.rs                                       # D
 crates/busbar/src/tests/oauth2_application/mod.rs                                          # D
 crates/busbar/src/tests/tests.rs                                                           # D
 crates/plugin-loader/Cargo.toml                                                            # D
