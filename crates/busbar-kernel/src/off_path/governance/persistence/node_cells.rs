@@ -48,9 +48,9 @@ use busbar_contract::{
 use crate::persistence::{commit::SubmitResult, facade::CoreStore, keys, partition};
 
 /// Per-node usage rows. Distinct from the shared `busbar.usage.v1` cells.
-pub(crate) const NODE_USAGE: NamespaceId = NamespaceId(*b"busbar.nodeuse1\0");
+pub const NODE_USAGE: NamespaceId = NamespaceId(*b"busbar.nodeuse1\0");
 /// Per-node metering rows. Distinct from the shared `busbar.meter.v1` rows.
-pub(crate) const NODE_METERING: NamespaceId = NamespaceId(*b"busbar.nodemtr1\0");
+pub const NODE_METERING: NamespaceId = NamespaceId(*b"busbar.nodemtr1\0");
 
 const ROW: u8 = b'N';
 const INDEX: u8 = b'P';
@@ -67,7 +67,7 @@ fn overflow() -> RecordStoreError {
 
 /// What one row counts.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum Counter {
+pub enum Counter {
     /// Admitted requests (whole, scale 0).
     Requests,
     /// Billable requests (whole, scale 0).
@@ -112,7 +112,7 @@ fn be_u64(bytes: &[u8]) -> Option<u64> {
 }
 
 /// A cell identity whose rows are kept per node. Implemented by the usage and the metering cell.
-pub(crate) trait NodeCell: Ord + Clone {
+pub trait NodeCell: Ord + Clone {
     /// The family namespace: the partition index lives here, rows in its time partitions.
     const FAMILY: NamespaceId;
     /// The partition time: the usage window, or the metering UTC day.
@@ -126,14 +126,14 @@ pub(crate) trait NodeCell: Ord + Clone {
 
 /// One usage cell: (bucket, window, lane, counter, era).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct UsageCell {
-    pub(crate) bucket: String,
-    pub(crate) window: u64,
+pub struct UsageCell {
+    pub bucket: String,
+    pub window: u64,
     /// The empty lane carries the bucket-level request counters.
-    pub(crate) lane: String,
-    pub(crate) counter: Counter,
+    pub lane: String,
+    pub counter: Counter,
     /// The cohort tag (`cohort_tag`); empty is the undated legacy-zero cohort.
-    pub(crate) era: String,
+    pub era: String,
 }
 impl NodeCell for UsageCell {
     const FAMILY: NamespaceId = NODE_USAGE;
@@ -194,18 +194,18 @@ impl NodeCell for UsageCell {
 
 /// One metering cell: the shared metering row's identity plus its counter.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct MeterCell {
+pub struct MeterCell {
     /// The UTC-day bucket.
-    pub(crate) day: u64,
-    pub(crate) key_id: String,
-    pub(crate) lane: String,
-    pub(crate) provider: String,
-    pub(crate) priced_from_ms: u64,
-    pub(crate) key_group_at_use: String,
-    pub(crate) pricing_version: String,
+    pub day: u64,
+    pub key_id: String,
+    pub lane: String,
+    pub provider: String,
+    pub priced_from_ms: u64,
+    pub key_group_at_use: String,
+    pub pricing_version: String,
     /// Opaque selected accounting role; empty is the legacy (unselected) row.
-    pub(crate) role: String,
-    pub(crate) counter: Counter,
+    pub role: String,
+    pub counter: Counter,
 }
 impl NodeCell for MeterCell {
     const FAMILY: NamespaceId = NODE_METERING;
@@ -346,9 +346,9 @@ fn decode_total(counter: &Counter, bytes: &[u8]) -> RecordStoreResult<i128> {
 /// The rows one node's tick writes, and that node's new own totals for the cells it changed.
 /// The caller replaces its own totals with `totals` once the candidate holding `mutations` is
 /// Applied (never before: an uncertain candidate is re-driven with these exact mutations).
-pub(crate) struct NodeCellWrite<K> {
-    pub(crate) mutations: Vec<Mutation>,
-    pub(crate) totals: BTreeMap<K, i128>,
+pub struct NodeCellWrite<K> {
+    pub mutations: Vec<Mutation>,
+    pub totals: BTreeMap<K, i128>,
 }
 
 /// PURE: the blind `Put`s of `node`'s new absolute totals for every cell `deltas` changes.
@@ -358,7 +358,7 @@ pub(crate) struct NodeCellWrite<K> {
 /// partition index `Put` (identical bytes on every node) is added for a time `previous` has no
 /// cell in. Zero net change writes nothing. Errors: node zero, an invalid cell, a total that
 /// leaves i128. A node's own total may go below zero (signed rows: only the fleet sum may not).
-pub(crate) fn node_cell_puts<'a, K: NodeCell + 'a>(
+pub fn node_cell_puts<'a, K: NodeCell + 'a>(
     node: u64,
     deltas: impl IntoIterator<Item = (&'a K, i128)>,
     previous: &BTreeMap<K, i128>,
@@ -407,7 +407,7 @@ pub(crate) fn node_cell_puts<'a, K: NodeCell + 'a>(
 }
 
 /// The coded error of a negative ledger total ([`checked_total`]).
-pub(crate) const NEGATIVE_TOTAL: &str =
+pub const NEGATIVE_TOTAL: &str =
     "a ledger total (frozen base plus every node's rows) is below zero";
 
 /// THE ONE PLACE a negative ledger total is refused (JOIN2b ruling). A reader's total of one cell
@@ -416,7 +416,7 @@ pub(crate) const NEGATIVE_TOTAL: &str =
 /// and any later addend of its own kind (correction rows). Only that total may not be negative;
 /// an addend may be (node rows alone may sum negative). A total that leaves i128 is an error,
 /// never a wrap or a clamp.
-pub(crate) fn checked_total(addends: &[i128]) -> RecordStoreResult<i128> {
+pub fn checked_total(addends: &[i128]) -> RecordStoreResult<i128> {
     let mut total = 0i128;
     for addend in addends {
         total = total.checked_add(*addend).ok_or_else(overflow)?;
@@ -429,14 +429,14 @@ pub(crate) fn checked_total(addends: &[i128]) -> RecordStoreResult<i128> {
 
 /// Every node's row of every cell one read covers: cell -> node -> that node's total.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NodeRows<K> {
+pub struct NodeRows<K> {
     rows: BTreeMap<K, BTreeMap<u64, i128>>,
 }
 impl<K: NodeCell> NodeRows<K> {
     /// The fleet total per cell when every node's rows are its ONLY addend (no frozen base): the
     /// sum over every node, checked by [`checked_total`]. One node's row may be negative (signed
     /// rows); the total may not. A reader with a frozen base takes [`Self::node_sums`] instead.
-    pub(crate) fn sum(&self) -> RecordStoreResult<BTreeMap<K, i128>> {
+    pub fn sum(&self) -> RecordStoreResult<BTreeMap<K, i128>> {
         self.node_sums()?
             .into_iter()
             .map(|(cell, sum)| Ok((cell, checked_total(&[sum])?)))
@@ -445,23 +445,23 @@ impl<K: NodeCell> NodeRows<K> {
     /// The signed sum per cell over every node: ONE addend of a reader's total, unchecked for
     /// sign (it may be negative); the total is checked once all its addends are known
     /// ([`checked_total`]).
-    pub(crate) fn node_sums(&self) -> RecordStoreResult<BTreeMap<K, i128>> {
+    pub fn node_sums(&self) -> RecordStoreResult<BTreeMap<K, i128>> {
         self.sum_where(|_| true)
     }
     /// Every other node's spend per cell (the per-tick cold read for soft budgets). A partial sum:
     /// it may be negative when this node's own row is above the fleet total.
-    pub(crate) fn others(&self, node: u64) -> RecordStoreResult<BTreeMap<K, i128>> {
+    pub fn others(&self, node: u64) -> RecordStoreResult<BTreeMap<K, i128>> {
         self.sum_where(|row| row != node)
     }
     /// This node's own committed totals.
-    pub(crate) fn own(&self, node: u64) -> BTreeMap<K, i128> {
+    pub fn own(&self, node: u64) -> BTreeMap<K, i128> {
         self.rows
             .iter()
             .filter_map(|(cell, nodes)| nodes.get(&node).map(|total| (cell.clone(), *total)))
             .collect()
     }
     /// The nodes that hold at least one row.
-    pub(crate) fn nodes(&self) -> BTreeSet<u64> {
+    pub fn nodes(&self) -> BTreeSet<u64> {
         self.rows
             .values()
             .flat_map(|nodes| nodes.keys().copied())
@@ -540,7 +540,7 @@ async fn read_rows<K: NodeCell>(
 
 /// Every node's usage rows of one bucket-window, in one bounded prefix scan (paged by the
 /// store's scan limits). Sum with [`NodeRows::sum`]; split with `own` / `others`.
-pub(crate) async fn read_bucket(
+pub async fn read_bucket(
     store: &CoreStore,
     bucket: &str,
     window: u64,
@@ -557,10 +557,7 @@ pub(crate) async fn read_bucket(
 }
 
 /// Every node's metering rows of one UTC day.
-pub(crate) async fn read_metering(
-    store: &CoreStore,
-    day: u64,
-) -> RecordStoreResult<NodeRows<MeterCell>> {
+pub async fn read_metering(store: &CoreStore, day: u64) -> RecordStoreResult<NodeRows<MeterCell>> {
     let prefix =
         keys::framed(ROW, &[&NODE_METERING.0, &day.to_be_bytes()]).map_err(|_| corrupt())?;
     read_rows(store, day, prefix, |cell: &MeterCell| cell.day == day).await
@@ -569,7 +566,7 @@ pub(crate) async fn read_metering(
 /// The shared-cell shape of one bucket-window's summed totals (boot hydrate reads `UsageLedger`).
 /// `era: None` is the plain (aggregate) row: every era summed. `Some(tag)` is that era alone
 /// (`Some("")` the undated cohort). `totals` must come from one bucket-window; units are scale 6.
-pub(crate) fn usage_ledger(
+pub fn usage_ledger(
     totals: &BTreeMap<UsageCell, i128>,
     era: Option<&str>,
 ) -> RecordStoreResult<UsageLedger> {
@@ -621,7 +618,7 @@ fn add_whole(sum: u64, total: i128) -> RecordStoreResult<u64> {
 
 /// The usage horizon rule on node rows: the lifetime window zero is never pruned; any other
 /// window strictly before `before` is (the caller passes `now - USAGE_WINDOW_HORIZON_SECS`).
-pub(crate) fn expired(window: u64, before: u64) -> bool {
+pub fn expired(window: u64, before: u64) -> bool {
     window != 0 && window < before
 }
 
@@ -629,10 +626,7 @@ pub(crate) fn expired(window: u64, before: u64) -> bool {
 /// commit calls it beside the shared prune. Each deleted row is guarded by its observed bytes;
 /// a concurrent write retries. Partition index rows are kept, as the shared ledger keeps its own.
 /// Metering rows are not pruned here: the shared metering prune is unwired too.
-pub(crate) async fn prune_node_usage_before(
-    store: &CoreStore,
-    before: u64,
-) -> RecordStoreResult<u64> {
+pub async fn prune_node_usage_before(store: &CoreStore, before: u64) -> RecordStoreResult<u64> {
     let retries = store.limits().conflict_retries;
     let mut attempt = 0;
     loop {
