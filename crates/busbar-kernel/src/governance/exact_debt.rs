@@ -769,7 +769,16 @@ impl GovState {
                 false,
             )
         });
-        let durable = if self.recovery_enabled() {
+        // G11: an ordinary capture whose every segment is non-negative is ONE deduped ledger
+        // write (the chunk loop in `drive_budget_flush_flight`, its operation id retained with
+        // its body until the store answers; the ledger receipt makes a resend exactly-once). For
+        // such debt the raw capture would absorb nothing, defer nothing and name no prerequisite:
+        // its recovery operation only kept and re-verified the same write (86 store round trips).
+        // A correction branch and any debt with a negative segment keep the raw custody, which
+        // holds a refund against capacity that could still charge.
+        let durable = if self.recovery_enabled()
+            && (correcting || Self::debt_has_negative(&plain, &dated))
+        {
             // The capture's one reading: the child it makes, by either arm, is first sent at it.
             let sent_at_ms = crate::store::now_ms();
             let prepared = if correcting {
@@ -883,6 +892,13 @@ impl GovState {
             witness.defer_to(fee);
         }
         Ok(Some(flight))
+    }
+
+    /// Whether this exact debt holds a negative segment (a refund, or a dated view the aggregate
+    /// does not cover). Unreadable segments count as negative: the raw capture refuses them.
+    fn debt_has_negative(plain: &ExactUsageDelta, dated: &ExactUsageDelta) -> bool {
+        !SegmentedUsage::of(plain, dated)
+            .is_ok_and(|segments| segments.0.values().all(|count| *count >= 0))
     }
 
     /// FEE-DEBT r1 honest no-write result: observed original mutations whose exact plain and
