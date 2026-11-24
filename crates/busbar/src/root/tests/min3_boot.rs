@@ -1808,3 +1808,61 @@ fn one_plane_image_run_twice_does_not_share_its_words() {
     ];
     refuse_shared_protocol_words(&planes).expect("one image's words are its own");
 }
+
+/// D-MEDIA-GENERIC-PATH (seam r-boot): a seat composed without a datagram carrier (no datagram transport, no
+/// datagram TLS, no declared route or no `routes.<id>.media.listen`) holds no RENDEZVOUS service, and its
+/// RV_ACCEPT answers `Unavailable`: never a made-up answer, never a session.
+#[tokio::test]
+async fn a_seat_without_a_datagram_carrier_answers_rendezvous_unavailable() {
+    use busbar_kernel::plane_driver::port_intents::IntentHost as _;
+    let media = super::super::min3_media::MediaBoot::of(
+        None,
+        || Err("no datagram TLS"),
+        Guard::default(),
+        &std::collections::BTreeMap::new(),
+    )
+    .and_then(|boot| boot.rendezvous("calls", |_| true));
+    assert!(media.is_none());
+    let core = crate::root::real_store::core().await;
+    let binder: Arc<WorkBinder> = Arc::new(|subject: &str, _now_s: u64| {
+        Ok(busbar_kernel::host_work::RecoveryBinding {
+            principal: subject.to_owned(),
+            generation: "g1".into(),
+            created_at: 1,
+            expires_at: None,
+        })
+    });
+    let shared = Shared::new(
+        Arc::new(StoreRecords::new(Arc::clone(&core))),
+        Arc::new(StorePushQueue::new(
+            Arc::clone(&core),
+            Arc::new(RetryPolicyImpl::default()),
+        )),
+        Arc::clone(&core),
+        binder,
+        Vec::new(),
+        busbar_kernel::auth::native_ticket::TicketCaps::default(),
+    );
+    let services = Services {
+        media,
+        ..plane_services(&observations(), Arc::new(Open), None, None, None, None)
+    };
+    assert!(services.media.is_none());
+    let intents = KernelIntents::new(
+        Arc::new(shared.records.clone()),
+        shared.push.clone(),
+        Arc::clone(&shared.signals) as Arc<dyn SessionSignals>,
+        Namespace {
+            plugin: "plane-calls".into(),
+            name: "calls".into(),
+            instance: 1,
+            slot: 0,
+        },
+    )
+    .with_services(services);
+    let answered = intents.rendezvous_accept(2, "v=0").await;
+    assert!(
+        matches!(answered, Err(RecordsDenied::Unavailable)),
+        "RV_ACCEPT without a datagram carrier is unavailable"
+    );
+}
