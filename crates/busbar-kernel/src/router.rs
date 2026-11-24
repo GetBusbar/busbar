@@ -200,10 +200,6 @@ pub(crate) fn is_private_listener() -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn private_listener_scope<T>(f: impl FnOnce() -> T) -> T {
-    PHYSICAL_REFUSER.sync_scope((true, None), f)
-}
-
 pub fn fallback_error_response(
     planes: &crate::plane_driver::dispatch::PlaneDispatch,
     path: &str,
@@ -761,13 +757,8 @@ where
         let mut inner = self.inner.clone();
         let selected = req
             .extensions()
-            .get::<crate::inbound::RequestAdmission>()
-            .map(crate::inbound::RequestAdmission::app)
-            .or_else(|| {
-                req.extensions()
-                    .get::<std::sync::Arc<state::App>>()
-                    .cloned()
-            })
+            .get::<std::sync::Arc<state::App>>()
+            .cloned()
             .unwrap_or_else(|| self.handle.load());
         let uri = req.uri().clone();
         let method = req.method().clone();

@@ -150,7 +150,9 @@ fn hook_content_max_bytes_is_refused_as_an_unknown_limits_key() {
 
 #[test]
 fn hook_content_max_bytes_is_refused_by_the_admin_settings_patch() {
-    let err = busbar_contract::json::parse_str::<LimitsPatch>(r#"{"hook_content_max_bytes":4096}"#)
+    // The admin doors decode bodies with serde_json, whose refusal names the key;
+    // the `busbar_contract::json` facade keeps its reasons input-free and would not.
+    let err = serde_json::from_str::<LimitsPatch>(r#"{"hook_content_max_bytes":4096}"#)
         .expect_err("PUT /config/settings must refuse limits.hook_content_max_bytes")
         .to_string();
     assert!(
