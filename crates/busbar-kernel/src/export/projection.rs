@@ -470,9 +470,8 @@ impl<'a> ProjectedRecord<'a> {
         let mut members = Members::default();
         // The label members sort where their prefix does among the others, by name among
         // themselves; a name outside the declared grammar is never written.
-        let mut labels: smallvec::SmallVec<[usize; 8]> = (0..self.attrs.len())
-            .filter(|at| attr_name(&self.attrs[*at].0))
-            .collect();
+        let mut labels: smallvec::SmallVec<[usize; 8]> = smallvec::SmallVec::new();
+        labels.extend((0..self.attrs.len()).filter(|at| attr_name(&self.attrs[*at].0)));
         labels.sort_by(|a, b| self.attrs[*a].0.cmp(&self.attrs[*b].0));
         let mut attrs_due = !labels.is_empty();
         let mut wrote = false;

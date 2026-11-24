@@ -72,8 +72,10 @@ impl WalkTelemetry {
     /// The members' lane names, gathered once per configured walk.
     #[must_use]
     pub fn new(names: impl IntoIterator<Item = (DestinationId, String)>) -> Self {
+        let mut held = HashMap::default();
+        held.extend(names);
         WalkTelemetry {
-            names: names.into_iter().collect(),
+            names: held,
             bound: LabelBound::default(),
         }
     }
@@ -166,7 +168,6 @@ impl WalkTelemetry {
     /// One waiter's place in the depth, for as long as the wait it is held across: counted in
     /// here, counted back out on drop, so every exit of the wait (a won slot, the deadline, a
     /// dropped wait) leaves the depth as it found it.
-    #[must_use]
     pub fn parked<'a>(&'a self, set: &'a str) -> Parked<'a> {
         self.queued(set, 1);
         Parked {

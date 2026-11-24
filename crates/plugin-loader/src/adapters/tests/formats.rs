@@ -164,9 +164,7 @@ fn a_narrate_answer_decodes_in_order_and_refuses_anything_else() {
         boot_line(BOOT_LINE_INFO, 0, &[0xff, 0xfe]),
         text,
     ] {
-        let err = decode_boot_lines(bad.as_bytes(), "plane.x")
-            .err()
-            .expect("refused");
+        let err = decode_boot_lines(bad.as_bytes(), "plane.x").expect_err("refused");
         assert!(matches!(
             err,
             crate::instance::OpenError::Config {

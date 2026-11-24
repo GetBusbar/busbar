@@ -173,9 +173,7 @@ fn a_catalog_file_acceptance_is_refused() {
     let catalog = object(
         &json!({"mock": {"base_url": MOCK, "insecure_transport": {"accept": "plaintext", "reason": "r"}}}),
     );
-    let refused = judge_catalog_file("providers.yaml", &catalog)
-        .err()
-        .expect("refused");
+    let refused = judge_catalog_file("providers.yaml", &catalog).expect_err("refused");
     assert!(
         refused
             .iter()

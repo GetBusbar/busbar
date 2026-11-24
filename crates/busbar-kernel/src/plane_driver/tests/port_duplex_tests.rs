@@ -1825,7 +1825,7 @@ fn a_session_at_its_limit_hands_its_plane_the_deadline_and_writes_its_last_messa
 /// gone, and nothing more is written, exactly as before.
 #[test]
 fn a_session_at_its_limit_on_a_plane_without_d_ending_is_told_the_caller_is_gone() {
-    let mut session = Session::new(vec![], vec![commit(), vec![It::Msg(TEXT, b"late")]]);
+    let session = Session::new(vec![], vec![commit(), vec![It::Msg(TEXT, b"late")]]);
     *session.script.until.lock().unwrap() = Some(tokio::time::Instant::now());
     let ran = session.run();
     assert!(ran.result.is_ok(), "{:?}", ran.result);

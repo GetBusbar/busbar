@@ -363,7 +363,7 @@ impl FleetCapStore {
     /// [`Self::claim`], also answering the fleet's ROOM once the claim settled: per capped metric,
     /// the cap less everything the fleet has been granted (uncapped metrics read 0). Other nodes'
     /// later claims only lower it, so a node may bound what it can still get by it.
-    pub async fn claim_with_room(
+    async fn claim_with_room(
         &self,
         bucket: &str,
         window: u64,
@@ -375,7 +375,7 @@ impl FleetCapStore {
             .await
     }
 
-    /// [`Self::claim_with_room`] on a bucket that also caps the named `units`, (unit name, cap
+    /// `Self::claim_with_room` on a bucket that also caps the named `units`, (unit name, cap
     /// in micro-units), each an entry of the record: an entry grants by the same rule as the
     /// other capped metrics, its figures are at its position in `ask`, `floor` and the answer,
     /// and an entry short of `need` refuses the whole claim under its unit's name. An entry the

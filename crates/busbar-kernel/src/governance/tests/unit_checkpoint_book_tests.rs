@@ -159,7 +159,7 @@ fn stage_live(gov: &GovState, from: u64, count: usize) {
     }
 }
 
-type Admit = Result<(), LimitBlocked>;
+type Admit = Result<(), Box<LimitBlocked>>;
 
 /// Admit each key on another thread while this thread holds the book. A walk under the book's
 /// lock cannot answer until the hold ends, so it fails here instead of hanging.
@@ -173,7 +173,7 @@ fn admit_while_book_held(
         let (tx, rx) = mpsc::channel();
         scope.spawn(move || {
             for key in keys {
-                let answer = gov.try_admit(cost, key, "", AT).map(drop);
+                let answer = gov.try_admit(cost, key, "", AT).map(drop).map_err(Box::new);
                 let _ = tx.send(answer);
             }
         });
@@ -210,7 +210,7 @@ async fn admission_with_one_recovered_unit_ignores_live_book() {
     let (a, b) = (key("A"), key("B"));
     assert_eq!(
         admit_while_book_held(&gov, &cost, &[&b, &a]),
-        vec![Ok(()), Err(budget_refusal("A"))]
+        vec![Ok(()), Err(Box::new(budget_refusal("A")))]
     );
 }
 
@@ -267,9 +267,13 @@ async fn recovered_index_matches_book_after_every_mutation() {
     let (gov, sink) = gov(vec![recovered(1, "group:A@total")]).await;
     let cost = cost(&["A", "B", "C", "D"]);
     let (a, b) = (key("A"), key("B"));
-    let admit = |key: &VirtualKey| gov.try_admit(&cost, key, "", AT).map(drop);
+    let admit = |key: &VirtualKey| {
+        gov.try_admit(&cost, key, "", AT)
+            .map(drop)
+            .map_err(Box::new)
+    };
     assert_index_matches(&gov);
-    assert_eq!(admit(&a), Err(budget_refusal("A")));
+    assert_eq!(admit(&a), Err(Box::new(budget_refusal("A"))));
     assert_eq!(admit(&b), Ok(()));
 
     // Live entries never block, whatever their targets.
@@ -300,7 +304,7 @@ async fn recovered_index_matches_book_after_every_mutation() {
         "a failed apply changes no count"
     );
     assert_index_matches(&gov);
-    assert_eq!(admit(&b), Err(budget_refusal("B")));
+    assert_eq!(admit(&b), Err(Box::new(budget_refusal("B"))));
     // Finishing it again is a no-op: it is already ended.
     assert!(gov.finish_unit_checkpoint(unit(3, 3, &[("group:B@total", 0)], &[])));
     assert_index_matches(&gov);
@@ -364,14 +368,14 @@ async fn book_mutations_keep_derived_indexes_exact() {
     let (gov, _sink) = gov(Vec::new()).await;
     let cost = cost(&["A", "B", "C", "D"]);
     let c = key("C");
-    let admit = || gov.try_admit(&cost, &c, "", AT).map(drop);
+    let admit = || gov.try_admit(&cost, &c, "", AT).map(drop).map_err(Box::new);
     let book = gov.unit_checkpoint_book();
     let blocked_c = recovered(10, "group:C@total");
 
     book.lock()
         .insert(id(10), Pending::recovered(blocked_c.clone(), Some(0)));
     assert_index_matches(&gov);
-    assert_eq!(admit(), Err(budget_refusal("C")));
+    assert_eq!(admit(), Err(Box::new(budget_refusal("C"))));
 
     // Live over recovered unblocks; recovered over live blocks again.
     let live_c = unit(10, 10, &[("group:C@total", 0)], &[]);
@@ -383,7 +387,7 @@ async fn book_mutations_keep_derived_indexes_exact() {
         .insert(id(10), Pending::recovered(blocked_c.clone(), Some(0)))
         .is_some());
     assert_index_matches(&gov);
-    assert_eq!(admit(), Err(budget_refusal("C")));
+    assert_eq!(admit(), Err(Box::new(budget_refusal("C"))));
 
     // A replaced snapshot with another unit and other targets re-keys both indexes.
     {

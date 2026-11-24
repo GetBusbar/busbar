@@ -811,7 +811,7 @@ pub type PlaneRoutes = std::collections::BTreeMap<String, busbar_contract::yaml:
 /// `upstream_credentials`, `usage_observations`, member sets and `work`
 /// ([`prepass::PLANE_SECTION_CORE_WORDS`]), each a mapping of the words the section wrote. Lifted off
 /// the section by the pre-pass so the plane never sees them (ARCH-PLAN D1); core reads them through
-/// [`DeployCfg::core_sections`].
+/// `DeployCfg::core_sections`.
 pub type PlaneReserved = std::collections::BTreeMap<String, busbar_contract::yaml::Value>;
 
 /// Each registration's own `hooks:` attach list, by instance name and then `<term>/<member>`
@@ -993,7 +993,7 @@ pub struct DeployCfg {
     /// [`DeployCfg::plane_rate_cards`], [`DeployCfg::plane_fees`],
     /// [`DeployCfg::plane_insecure_transport`], [`DeployCfg::plane_routes`] and
     /// [`DeployCfg::plane_reserved`]. The remainder is the plane's bag, carried RAW for the plane to
-    /// read over the ABI; core's view of a section is [`DeployCfg::core_sections`].
+    /// read over the ABI; core's view of a section is `DeployCfg::core_sections`.
     #[serde(skip)]
     pub instance_sections: std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value>,
     /// The linked crypto backend's own root section ([`busbar_contract::crypto::CONFIG_SECTION`])
@@ -1232,7 +1232,7 @@ impl DeployCfg {
     /// its own words from (the section `hooks`, member sets, work bounds, the provider catalog's credential
     /// default); never what a plane is handed ([`DeployCfg::door_sections`]).
     #[must_use]
-    pub fn core_sections(
+    fn core_sections(
         &self,
     ) -> std::collections::BTreeMap<&'static str, busbar_contract::yaml::Value> {
         self.instance_sections
@@ -1241,7 +1241,7 @@ impl DeployCfg {
             .collect()
     }
 
-    /// Core's view of the one section `instance` ([`DeployCfg::core_sections`]), if it is written.
+    /// Core's view of the one section `instance` (`DeployCfg::core_sections`), if it is written.
     #[must_use]
     pub fn core_section(&self, instance: &str) -> Option<busbar_contract::yaml::Value> {
         self.instance_sections
@@ -1249,7 +1249,7 @@ impl DeployCfg {
             .map(|bag| self.core_section_of(instance, bag))
     }
 
-    /// Core's view of the one section `instance`, whose bag is `bag` ([`DeployCfg::core_sections`]).
+    /// Core's view of the one section `instance`, whose bag is `bag` (`DeployCfg::core_sections`).
     fn core_section_of(
         &self,
         instance: &str,

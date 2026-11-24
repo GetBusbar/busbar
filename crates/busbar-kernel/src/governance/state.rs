@@ -1539,6 +1539,7 @@ impl GovState {
     /// FEE-DEBT r1: the native ordinary admission. The funded observer reserves one target per
     /// original bucket leg before any mutation, then receives each charge marker under the same
     /// shard lock as that charge. Target refusal leaves the admission gate closed.
+    #[cfg(test)]
     pub(crate) fn try_admit_observed(
         &self,
         cost: &crate::cost::CostBasis,
@@ -3038,28 +3039,6 @@ pub(crate) fn durable_cell(
 #[path = "money_view.rs"]
 pub(crate) mod money_view;
 
-/// Test seam: one step run on this thread between admission's read of the unresolved-target marks
-/// and its first shard guard, so a test lands a concurrent step exactly there.
-#[cfg(test)]
-pub(crate) mod admit_pause {
-    use std::cell::RefCell;
-
-    thread_local! {
-        static STEP: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
-    }
-
-    /// Runs `step` once, the next time an admission on this thread reaches the pause point.
-    pub(crate) fn once(step: impl FnOnce() + 'static) {
-        STEP.with(|slot| *slot.borrow_mut() = Some(Box::new(step)));
-    }
-
-    pub(super) fn reached() {
-        if let Some(step) = STEP.with(|slot| slot.borrow_mut().take()) {
-            step();
-        }
-    }
-}
-
 /// Whether `key`'s stored `expires_at` has passed as of `now` (owner-signed 2026-10-30, SEC-VKEY):
 /// `expires_at == now` is already expired, as a token's `exp == now` is.
 pub(crate) fn key_row_expired(key: &VirtualKey, now: u64) -> bool {
@@ -3101,5 +3080,27 @@ impl std::fmt::Display for Joined<'_> {
             f.write_str(error)?;
         }
         Ok(())
+    }
+}
+
+/// Test seam: one step run on this thread between admission's read of the unresolved-target marks
+/// and its first shard guard, so a test lands a concurrent step exactly there.
+#[cfg(test)]
+pub(crate) mod admit_pause {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static STEP: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `step` once, the next time an admission on this thread reaches the pause point.
+    pub(crate) fn once(step: impl FnOnce() + 'static) {
+        STEP.with(|slot| *slot.borrow_mut() = Some(Box::new(step)));
+    }
+
+    pub(super) fn reached() {
+        if let Some(step) = STEP.with(|slot| slot.borrow_mut().take()) {
+            step();
+        }
     }
 }

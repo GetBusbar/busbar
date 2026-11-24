@@ -197,7 +197,7 @@ impl Constraint {
     /// asks the narrowing of each member it holds.
     pub fn enforce<'m>(
         &self,
-        members: impl IntoIterator<Item = (usize, &'m [String])> + Clone,
+        members: &(impl IntoIterator<Item = (usize, &'m [String])> + Clone),
     ) -> Result<Narrowing<'_>, &Restrict> {
         let mut narrowing = Narrowing {
             held: smallvec::SmallVec::new(),
@@ -253,7 +253,7 @@ mod tests {
         constraint: &'c Constraint,
         members: &[(usize, &[String])],
     ) -> Result<Vec<usize>, &'c Restrict> {
-        let narrowing = constraint.enforce(members.iter().copied())?;
+        let narrowing = constraint.enforce(&members.iter().copied())?;
         Ok(members
             .iter()
             .filter(|(_, tags)| narrowing.admits(tags))

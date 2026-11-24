@@ -1919,7 +1919,7 @@ async fn a_native_gate_holds_emits_and_tells_response_taps_why_it_refused() {
             books: &books,
             carrier: None,
         };
-        let result = super::run_session(&plane, &req(), b"{}", drive).await;
+        let result = Box::pin(super::run_session(&plane, &req(), b"{}", drive)).await;
         match result {
             Err(SessionError::HookRefused(refusal)) => {
                 assert_eq!(refusal.status, 409);

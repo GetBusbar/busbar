@@ -143,11 +143,11 @@ pub(crate) async fn session(
                      access. The same request over HTTP answers `insufficient_scope`."
                 )
             } else {
-                format!(
+                String::from(
                     "the session presented no credential and the chain admits `anonymous`, but \
                      `role_bindings.anonymous` earns no enforcement key, and an ungoverned \
                      admission would widen its access. The same request over HTTP is refused \
-                     as unauthenticated."
+                     as unauthenticated.",
                 )
             };
             Err(refusal)

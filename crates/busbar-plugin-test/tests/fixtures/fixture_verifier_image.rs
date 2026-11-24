@@ -74,7 +74,7 @@ fn read(config: &[u8]) -> Result<FixtureVerifier, Fail> {
 }
 
 fn unhex(text: &str) -> Option<String> {
-    if text.len() % 2 != 0 {
+    if !text.len().is_multiple_of(2) {
         return None;
     }
     let digit = |b: u8| match b {
@@ -84,7 +84,9 @@ fn unhex(text: &str) -> Option<String> {
     };
     let bytes: Option<Vec<u8>> = text
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| Some((digit(pair[0])? << 4) | digit(pair[1])?))
         .collect();
     String::from_utf8(bytes?).ok()

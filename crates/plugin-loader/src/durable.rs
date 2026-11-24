@@ -115,7 +115,7 @@ pub fn create_dir_all(path: &Path) -> io::Result<()> {
         return Ok(());
     }
     if path.exists() {
-        return Err(not_a_directory(path));
+        return Err(crate::cold::durable::not_a_directory(path));
     }
     // Only a missing ancestor is created; an existing one that is not a directory is left to
     // `create_dir`, whose own error (`NotADirectory`) names the real failure.
@@ -129,18 +129,11 @@ pub fn create_dir_all(path: &Path) -> io::Result<()> {
             if path.is_dir() {
                 Ok(())
             } else {
-                Err(not_a_directory(path))
+                Err(crate::cold::durable::not_a_directory(path))
             }
         }
         Err(e) => Err(e),
     }
-}
-
-fn not_a_directory(path: &Path) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        format!("{} exists and is not a directory", path.display()),
-    )
 }
 
 pub fn write_with(path: &Path, bytes: &[u8], opts: DurableOpts) -> io::Result<()> {

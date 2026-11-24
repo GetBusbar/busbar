@@ -709,7 +709,7 @@ mod routed {
 
     fn budget_refusal(c: &Charged) -> &LimitBlocked {
         match c.admitted.as_ref() {
-            Some(Err(NativeAdmissionError::Blocked(blocked))) => blocked,
+            Some(Err(NativeAdmissionError::Blocked(blocked))) => &**blocked,
             Some(Ok(_)) => panic!("the unit was admitted"),
             Some(Err(error)) => panic!("refused, but not by a limit: {error:?}"),
             None => panic!("the walk was refused: {:?}", c.walked),

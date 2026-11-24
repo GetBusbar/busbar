@@ -288,16 +288,6 @@ pub fn scope_kind_index(kind: &str) -> Option<u32> {
         .map(|i| i as u32)
 }
 
-/// Every admitted plane's member-set facts ([`crate::config::member_sets::MemberSetDecl`]), one per
-/// plane instance, in plane order: what the one member-set reader is handed.
-#[must_use]
-pub fn member_set_decls() -> Vec<crate::config::member_sets::MemberSetDecl<'static>> {
-    plane_decls()
-        .iter()
-        .map(|decl| crate::config::member_sets::MemberSetDecl::of(&decl.declaration))
-        .collect()
-}
-
 /// Every scope kind the admitted planes declare, in plane order then each plane's declared order,
 /// with repeats: the kinds a grant or a limit may be scoped by, none of them core's own word.
 pub fn declared_scope_kinds() -> impl Iterator<Item = &'static str> {

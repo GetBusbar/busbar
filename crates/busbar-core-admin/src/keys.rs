@@ -1757,7 +1757,7 @@ fn stated_grant_kinds(body: &Value) -> Vec<String> {
         return Vec::new();
     };
     let mut kinds = Vec::new();
-    for (field, value) in fields.iter().filter(|(_, value)| !value.is_null()) {
+    for (field, _) in fields.iter().filter(|(_, value)| !value.is_null()) {
         if field == "allowed_pools" {
             kinds.push(busbar_kernel::endpoints::core_table_kind().to_string());
         } else if let Some(plane) = busbar_kernel::governance::plane_grant_kinds(field) {

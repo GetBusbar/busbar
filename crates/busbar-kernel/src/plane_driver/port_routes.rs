@@ -296,8 +296,8 @@ pub fn plan(
         table.data.iter().chain(&table.upgrade),
         &crate::issuer::seam::public_paths(),
     )?;
-    refuse_conflicts(table.data.iter().chain(&table.upgrade))?;
-    refuse_conflicts(table.admin.iter())?;
+    refuse_conflicts(&table.data.iter().chain(&table.upgrade))?;
+    refuse_conflicts(&table.admin.iter())?;
     table.admin_rates = declared_rates(&table.admin, admin_openapi)?;
     declare_stated_kinds(&table);
     declare_checked_kinds(port.checked_kinds());
@@ -339,7 +339,7 @@ fn refuse_reserved<'a>(
 /// normalise to one route (they differ only by a parameter's name) conflict. One pattern declared
 /// twice is a conflict only when the routes share a method (distinct methods merge on one path).
 fn refuse_conflicts<'a>(
-    mounted: impl Iterator<Item = &'a Mounted> + Clone,
+    mounted: &(impl Iterator<Item = &'a Mounted> + Clone),
 ) -> Result<(), RouteRefused> {
     for (i, a) in mounted.clone().enumerate() {
         for b in mounted.clone().skip(i + 1) {

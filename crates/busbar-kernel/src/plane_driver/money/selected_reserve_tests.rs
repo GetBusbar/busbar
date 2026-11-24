@@ -310,11 +310,8 @@ fn known(amount: u64) -> EstimateValue {
 fn refused_on_the_sum(error: &NativeAdmissionError) -> bool {
     matches!(
         error,
-        NativeAdmissionError::Blocked(LimitBlocked::Limit {
-            metric: "budget",
-            of: Some(SUM),
-            ..
-        })
+        NativeAdmissionError::Blocked(blocked)
+            if matches!(**blocked, LimitBlocked::Limit { metric: "budget", of: Some(SUM), .. })
     )
 }
 
@@ -360,7 +357,7 @@ async fn each_attempt_resizes_the_selected_units_one_hold() {
     // An attempt stating 11 does not fit the cap: refused, the present hold stands.
     assert!(matches!(
         admitted.resize_for_attempt(&attempt(known(11))),
-        Err(NativeAttemptError::Blocked(_))
+        Err(NativeAttemptError::Blocked)
     ));
     assert_eq!(used(&rig.gov), (n(0), n(3)));
 

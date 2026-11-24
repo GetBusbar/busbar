@@ -41,7 +41,7 @@ enum Verdict {
 /// One (writer, slot) row: the last evaluated sequence, its fingerprint, verdict and serialization
 /// time (STORE-TRANSACTIONS §2.5).
 #[derive(Clone, Copy)]
-pub(super) struct SlotRow {
+pub(crate) struct SlotRow {
     seq: u64,
     fp: [u8; 32],
     verdict: Verdict,
@@ -82,11 +82,11 @@ fn identity(role: u8) -> [u8; 16] {
 }
 
 #[derive(Default)]
-pub(super) struct State {
-    pub(super) rows: BTreeMap<Address, Secret<Vec<u8>>>,
-    pub(super) generations: HashMap<[u8; 16], u64>,
+pub(crate) struct State {
+    pub(crate) rows: BTreeMap<Address, Secret<Vec<u8>>>,
+    pub(crate) generations: HashMap<[u8; 16], u64>,
     /// Each writer's slot rows, by slot: the last evaluated sequence and its verdict.
-    pub(super) slots: HashMap<[u8; 16], BTreeMap<u32, SlotRow>>,
+    pub(crate) slots: HashMap<[u8; 16], BTreeMap<u32, SlotRow>>,
 }
 
 impl State {
@@ -109,7 +109,7 @@ impl State {
 /// One ephemeral dataset.
 pub(crate) struct MemoryBackend {
     info: BackendInfo,
-    pub(super) state: Mutex<State>,
+    pub(crate) state: Mutex<State>,
     /// Seconds the store clock runs ahead of the system clock (a conformance clock jump).
     skew: AtomicU64,
 }

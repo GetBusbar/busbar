@@ -263,7 +263,7 @@ async fn prior_logical_cell_boundary_remains_writable_and_scannable() {
     assert_eq!(
         shared
             .submit(Shared::candidate(
-                &schema,
+                schema,
                 "boundary",
                 None,
                 vec![b'x'; MAX_LOGICAL_CELL_BYTES]
@@ -272,7 +272,7 @@ async fn prior_logical_cell_boundary_remains_writable_and_scannable() {
             .unwrap(),
         Decision::Applied
     );
-    let page = shared.store.page(&schema, b"", None).await.unwrap();
+    let page = shared.store.page(schema, b"", None).await.unwrap();
     assert_eq!(page.rows.len(), 1);
     assert_eq!(
         page.rows[0].1.expose(&busbar_kernel::seal::lend()).len(),
@@ -280,7 +280,7 @@ async fn prior_logical_cell_boundary_remains_writable_and_scannable() {
     );
     assert!(shared
         .submit(Shared::candidate(
-            &schema,
+            schema,
             "oversize",
             None,
             vec![b'x'; MAX_LOGICAL_CELL_BYTES + 1]
@@ -289,7 +289,7 @@ async fn prior_logical_cell_boundary_remains_writable_and_scannable() {
         .is_err());
     assert!(shared
         .store
-        .get(&schema, b"oversize")
+        .get(schema, b"oversize")
         .await
         .unwrap()
         .is_none());

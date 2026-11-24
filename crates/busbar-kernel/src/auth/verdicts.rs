@@ -25,7 +25,7 @@ pub use crate::off_path::auth::verdicts::NativeVerdicts;
 /// How long one lead stands before the `expire` sweep passes it on (VerifyBook's, kept).
 pub const LEAD_MS: u64 = 30_000;
 /// The most callers that wait on one lead; one more verifies unshared (`Bypass`, never refused).
-pub const MAX_FOLLOWERS: usize = 1024;
+const MAX_FOLLOWERS: usize = 1024;
 pub(crate) const LEAD_S: u64 = LEAD_MS / 1_000;
 const SHARDS: usize = 16;
 /// The most slots one eviction looks at (rule 5): with every one recently referenced, the fill is declined.

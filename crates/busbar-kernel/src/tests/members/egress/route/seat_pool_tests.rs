@@ -419,7 +419,7 @@ fn connection_route_binds_nested_declared_exchange_without_shared_auth_or_peer_i
         1,
         "the registration rides its message-transport spelling"
     );
-    for (need, _) in &route.rides {
+    for need in route.rides.keys() {
         let base = route.ride(need.0 + 1).expect("the ride").base_url;
         assert_eq!(
             base, "wss://resource.example/rpc",

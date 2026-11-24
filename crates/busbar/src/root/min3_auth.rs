@@ -129,7 +129,7 @@ impl AuthSet {
         let members = BuiltIn::named(names.iter().map(|name| &**name));
         let instances = names
             .iter()
-            .filter(|name| !BuiltIn::is(&***name))
+            .filter(|name| !BuiltIn::is(name))
             .map(|name| {
                 self.get(name).cloned().ok_or_else(|| {
                     format!("data auth: '{name}' has no opened native auth instance")
