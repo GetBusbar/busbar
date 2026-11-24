@@ -1240,3 +1240,39 @@ fn stored_entry_authors_decode_byte_for_byte() {
         );
     }
 }
+
+/// SUMSNAP: an entry whose card records sum members is version 2 and reads back whole; an entry
+/// of a card that records none stays version 1, byte for byte; a version that does not match its
+/// card is refused.
+#[test]
+fn an_entry_recording_sum_members_is_version_two_and_round_trips() {
+    let plain = entry(5, None);
+    assert!(String::from_utf8(plain.value())
+        .unwrap()
+        .contains("\"v\":1"));
+    let mut recorded = plain.clone();
+    recorded.card.sums = Some(BTreeMap::from([(
+        "m".to_string(),
+        BTreeMap::from([(
+            "tokens".to_string(),
+            vec!["input".to_string(), "output".to_string()],
+        )]),
+    )]));
+    let bytes = recorded.value();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    assert!(text.contains("\"v\":2"), "{text}");
+    assert!(
+        text.contains("\"sums\":{\"m\":{\"tokens\":[\"input\",\"output\"]}}"),
+        "{text}"
+    );
+    assert_eq!(
+        StoredEntry::from_value(recorded.key, &bytes).unwrap(),
+        recorded
+    );
+    let relabelled = text.replace("\"v\":2", "\"v\":1");
+    assert!(StoredEntry::from_value(recorded.key, relabelled.as_bytes()).is_err());
+    let relabelled = String::from_utf8(plain.value())
+        .unwrap()
+        .replace("\"v\":1", "\"v\":2");
+    assert!(StoredEntry::from_value(plain.key, relabelled.as_bytes()).is_err());
+}
