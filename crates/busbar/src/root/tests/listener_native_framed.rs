@@ -70,9 +70,10 @@ async fn answer(s: &mut tokio::net::TcpStream) -> String {
             .await
             .expect("the answer arrives")
             .expect("the socket reads");
-        if n == 0 {
-            return String::from_utf8_lossy(&got).into_owned();
-        }
+        assert_ne!(
+            n, 0,
+            "the socket closed before the complete response arrived: {text:?}"
+        );
         got.extend_from_slice(&buf[..n]);
     }
 }
@@ -487,20 +488,6 @@ async fn a_final_body_emit_remains_alive_through_graceful_drain() {
 
 // ---- the connection's input ledger ----
 
-/// The body cap a request on `stream` is read under (what `NativeIngress::accept` computes).
-fn cap_of(ingress: &NativeIngress, stream: u64) -> usize {
-    let slot = ingress
-        .slots
-        .iter()
-        .find(|slot| slot.stream == stream)
-        .expect("the stream's slot");
-    NativeIngress::body_limit_of(
-        ingress.body_limit,
-        ingress.bound.as_ref(),
-        slot.pending.as_ref().expect("input not complete").binding(),
-    )
-}
-
 fn body_piece(
     source: &busbar_contract::storage::StorageSource,
     stream: u64,
@@ -526,13 +513,8 @@ async fn an_unread_body_continuation_queues_one_refusal_without_retiring_its_sib
             .unwrap()
             .is_none());
     }
-    let cap = cap_of(&ingress, 3);
-    assert!(
-        cap <= 4096,
-        "the fixture states a {cap}-byte cap; this case sends cap + 1"
-    );
     assert!(ingress
-        .accept(body_piece(&source, 3, &vec![b'x'; cap]), None)
+        .accept(body_piece(&source, 3, &[b'x'; 8]), None)
         .unwrap()
         .is_none());
     let slot = ingress.slots.iter().find(|slot| slot.stream == 3).unwrap();
@@ -584,7 +566,6 @@ async fn abort_before_first_poll_retires_the_inflow_while_its_sibling_stays_live
                 .unwrap()
                 .is_none());
         }
-        let cap = cap_of(&ingress, 3);
         let mut refusals = 0;
         if reset {
             // Reset before anything of the request was served.
@@ -601,7 +582,7 @@ async fn abort_before_first_poll_retires_the_inflow_while_its_sibling_stays_live
             ingress.retire(&owner).unwrap();
         } else {
             assert!(ingress
-                .accept(body_piece(&source, 3, &vec![b'x'; cap + 1]), None)
+                .accept(body_piece(&source, 3, b"xx"), None)
                 .unwrap()
                 .is_none());
             let ready = ingress.accept(Inbound::End(3), None).unwrap().unwrap();

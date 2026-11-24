@@ -647,7 +647,9 @@ impl UsageLedger {
 
     /// Summed count of one reserved tier across every lane — the durable counterpart of the
     fn total_tier(&self, unit: &str) -> i128 {
-        self.total_where(|_, class| class == unit)
+        self.lanes
+            .iter()
+            .fold(0i128, |total, lane| total.saturating_add(lane.tier(unit)))
     }
 
     /// Summed count of every (lane, class) entry the caller's predicate counts, across every lane

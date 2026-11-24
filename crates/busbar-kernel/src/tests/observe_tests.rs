@@ -378,6 +378,33 @@ fn a_reported_metric_name_keeps_one_type_across_plugins_and_label_sets() {
 }
 
 #[test]
+fn a_dropped_negative_counter_leaves_series_capacity_and_type_available() {
+    let plugin = "negative-counter-capacity";
+    let recorder = Registered::default();
+    forget_cardinality(plugin);
+    metrics::with_local_recorder(&recorder, || {
+        let emit = |name: &str, kind: &str, value: i32| {
+            let entry = serde_json::json!({"name": name, "type": kind, "value": value});
+            fold_metrics(&TEST_GRANTS, plugin, &[entry]);
+        };
+        emit("invalid_counter_unrecorded", "counter", -1);
+        emit("invalid_counter_retyped", "counter", -1);
+        emit("invalid_counter_retyped", "gauge", -1);
+        for i in 1..MAX_SERIES_PER_PLUGIN {
+            emit(&format!("negative_counter_control_{i}"), "counter", 1);
+        }
+    });
+    let seen = recorder.0.lock().unwrap();
+    assert_eq!(seen.len(), MAX_SERIES_PER_PLUGIN);
+    assert!(seen[0].starts_with("invalid_counter_retyped{"));
+    assert!(seen.last().unwrap().starts_with(&format!(
+        "negative_counter_control_{}{{",
+        MAX_SERIES_PER_PLUGIN - 1
+    )));
+    forget_cardinality(plugin);
+}
+
+#[test]
 fn the_reserved_namespace_is_refused() {
     let recorder = Registered::default();
     metrics::with_local_recorder(&recorder, || {

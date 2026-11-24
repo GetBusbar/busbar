@@ -566,12 +566,7 @@ async fn a_body_over_the_cap_is_answered_and_nothing_past_the_cap_is_kept() {
         .accept(public_head(&source, 1, false), None)
         .unwrap()
         .is_none());
-    let cap = effective_cap(&ingress, 1);
-    assert!(
-        cap <= 4096,
-        "the fixture app configures a {cap}-byte body cap; this test sends cap + 1 bytes and \
-         needs a small one (`limits.request_body_max_bytes`) in `physical_app`"
-    );
+    let cap = 4096;
     let body = |bytes: &[u8]| Inbound::Body {
         stream: 1,
         flags: 0,
@@ -581,6 +576,9 @@ async fn a_body_over_the_cap_is_answered_and_nothing_past_the_cap_is_kept() {
         .accept(body(&vec![b'1'; cap]), None)
         .unwrap()
         .is_none());
+    let slot = ingress.slots.iter().find(|slot| slot.stream == 1).unwrap();
+    assert_eq!(slot.refused, None, "the app's cap takes precedence");
+    assert_eq!(slot.body.as_ref().map(|body| body.bytes.len()), Some(cap));
     assert!(
         ingress.accept(body(b"9"), None).unwrap().is_none(),
         "over the cap is not a connection error"

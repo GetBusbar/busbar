@@ -632,19 +632,23 @@ async fn a_blocked_output_backpressures_answer_futures() {
     });
     // One line can sit in the writer and sixteen in the bounded queue. The next
     // answer must remain pending while stdout cannot make progress.
+    let mut completed = 0;
     let overflow = tokio::time::timeout(std::time::Duration::from_millis(1), async {
-        for _ in 0..18 {
+        for _ in 0..LINE_OUTPUT_QUEUE_CAPACITY + 2 {
             completions.recv().await.expect("answer completion");
+            completed += 1;
         }
     })
     .await;
     let _ = stop.send(());
     let code = service.await.unwrap();
     assert_ne!(code, 0, "the blocked writer cannot report a clean drain");
-    assert!(
-        overflow.is_err(),
-        "an unbounded output queue lets every answer complete"
+    assert_eq!(
+        completed,
+        LINE_OUTPUT_QUEUE_CAPACITY + 1,
+        "the writer and the bounded queue both accepted answers"
     );
+    assert!(overflow.is_err(), "the next answer waits for capacity");
 }
 
 #[tokio::test]
@@ -785,18 +789,32 @@ async fn closing_output_wakes_an_async_sender_blocked_on_capacity() {
     let (out, receiver) = mpsc::channel(1);
     caller.out = out;
     assert!(caller.write(b"first".to_vec()).await);
-    let pending = caller.write(b"second".to_vec());
-    tokio::pin!(pending);
-    assert!(
-        std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(
-            pending.as_mut(),
-            cx
-        )))
+    let (waiting, blocked) = tokio::sync::oneshot::channel();
+    let sender = tokio::spawn(async move {
+        let pending = caller.write(b"second".to_vec());
+        tokio::pin!(pending);
+        let mut waiting = Some(waiting);
+        std::future::poll_fn(|cx| {
+            let state = std::future::Future::poll(pending.as_mut(), cx);
+            if state.is_pending() {
+                if let Some(waiting) = waiting.take() {
+                    waiting.send(()).unwrap();
+                }
+            }
+            state
+        })
         .await
-        .is_pending()
-    );
+    });
+    let timeout = std::time::Duration::from_secs(1);
+    tokio::time::timeout(timeout, blocked)
+        .await
+        .expect("the sender waits for capacity")
+        .expect("the sender reported a pending write");
     drop(receiver);
-    assert!(!pending.await);
+    assert!(!tokio::time::timeout(timeout, sender)
+        .await
+        .expect("closing the receiver wakes the blocked sender")
+        .unwrap());
 }
 
 #[tokio::test]

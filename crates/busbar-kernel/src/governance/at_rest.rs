@@ -22,8 +22,8 @@ pub(crate) const KID_LABEL: &[u8] = b"busbar credential-at-rest kid v1";
 
 pub const NO_KEY_REFUSAL: &str = "a recoverable credential cannot be minted: no at-rest key is \
      configured, so it could not be stored sealed. The at-rest key is derived from \
-     `auth.signing_key`: set `auth.signing_key` (the same secret every node that shares this \
-     same key, and reload";
+     `auth.signing_key`: set the same `auth.signing_key` on every node that shares the \
+     store, and reload";
 
 const PLAIN: &str = "v1:plain:";
 const AEAD: &str = "v1:aead:";

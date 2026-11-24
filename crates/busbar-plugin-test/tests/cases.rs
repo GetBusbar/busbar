@@ -360,6 +360,9 @@ mod fu3_check_crypto_failed;
 // C-REPLAY, C-TRUST-VERIFY).
 #[path = "k10_rig.rs"]
 mod k10_rig;
+// Exercise the durable fixture body as ordinary unit tests as well as cdylib images.
+#[path = "fixtures/fixture_store.rs"]
+mod fixture_store;
 #[path = "fixtures/min3_endpoints.rs"]
 mod min3_endpoints;
 #[path = "fixtures/min3_export.rs"]

@@ -137,13 +137,6 @@ fn selected_matches(
         .selected_identity
         .as_ref()
         .ok_or_else(|| error("selected checkpoint lacks original audit identity"))?;
-    let labels: Vec<_> = audit
-        .unit
-        .records
-        .labels
-        .iter()
-        .map(|(key, value)| (key.to_string(), value.clone()))
-        .collect();
     if audit.node != identity.node
         || audit.unit.boot_nonce != identity.boot_nonce
         || audit.what.unit_key.get() != snapshot.unit
@@ -151,7 +144,16 @@ fn selected_matches(
         || audit.wall != facts.wall
         || audit.mono != facts.mono
         || audit.unit.records.user != identity.user
-        || labels != identity.labels
+        || !audit
+            .unit
+            .records
+            .labels
+            .iter()
+            .map(|(key, value)| (key.as_ref(), value.as_str()))
+            .eq(identity
+                .labels
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())))
         || audit.unit.billing.as_ref() != Some(&expected)
         || !audit.usage.lines.is_empty()
         || audit.usage.fee_count != expected.fee_count()

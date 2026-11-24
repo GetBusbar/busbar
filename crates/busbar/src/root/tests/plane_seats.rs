@@ -2193,7 +2193,7 @@ fn named_definition_pools_are_tiered_in_declared_order_and_never_reach_the_plane
 #[test]
 fn a_planes_pool_breaker_block_reaches_its_egress_and_never_the_plane() {
     let section =
-        "pools:\n  tuned:\n    members: [alpha, beta]\n    breaker: { base_cooldown_secs: 30, \
+        "canonical_uri: https://tools.example\npools:\n  tuned:\n    members: [alpha, beta]\n    breaker: { base_cooldown_secs: 30, \
                    max_cooldown_secs: 300 }\n  plain:\n    members: [alpha, beta]\n";
     let read = read_pools("mcp", section).expect("the pools read");
     let mut seat = SeatMemberSet::of("mcp", &upstreams()).expect("the seat's pool");
@@ -2216,12 +2216,9 @@ fn a_planes_pool_breaker_block_reaches_its_egress_and_never_the_plane() {
     );
     let handed = handed_to_plane("mcp", section);
     assert_eq!(
-        handed["pools"]["tuned"], handed["pools"]["plain"],
-        "the plane is handed the same pool whether or not the host tunes its breaker: {handed}"
-    );
-    assert!(
-        !handed.to_string().contains("breaker"),
-        "the block is lifted off before the plane sees its section: {handed}"
+        handed,
+        json!({"canonical_uri": "https://tools.example"}),
+        "core keeps the pools and breaker while handing the plane its own settings"
     );
 }
 

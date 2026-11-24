@@ -950,6 +950,8 @@ impl NativeExport {
 async fn installed_destination_export_appends_the_delivered_line_to_its_destination() {
     let logs = crate::root::test_plugins::scratch("native-export-destination");
     let log = logs.join("requests.log");
+    let original = b"existing-export-line\n";
+    std::fs::write(&log, original).unwrap();
     let fixture = NativeExport::open(
         "BUSBAR_TEST_REF_EXPORT_DEST_CDYLIB",
         serde_json::json!({"path": log.to_str().unwrap()}),
@@ -966,7 +968,10 @@ async fn installed_destination_export_appends_the_delivered_line_to_its_destinat
     let written = tokio::time::timeout(WAIT, async {
         loop {
             if let Ok(bytes) = std::fs::read(&log) {
-                if !bytes.is_empty() {
+                if bytes
+                    .windows(b"file-export-line".len())
+                    .any(|part| part == b"file-export-line")
+                {
                     return bytes;
                 }
             }
@@ -975,7 +980,10 @@ async fn installed_destination_export_appends_the_delivered_line_to_its_destinat
     })
     .await
     .expect("core appended the line to the destination the image was bound to");
-    assert!(String::from_utf8_lossy(&written).contains("file-export-line"));
+    assert!(
+        written.starts_with(original),
+        "the existing line is preserved"
+    );
     assert_eq!(fixture.door.dropped(), 0);
 }
 
