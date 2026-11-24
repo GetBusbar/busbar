@@ -24,6 +24,7 @@ use std::collections::VecDeque;
 use std::sync::{Mutex, PoisonError, Weak};
 use std::task::{Context, Poll};
 
+use crate::root::port_mount::ClientBatch;
 use busbar_core_connector::framed_stream::session::{self, Feed, Inbound, TransportConn, Wiring};
 use busbar_kernel::inbound::native::AcceptedConnection;
 use busbar_kernel::inbound::request_snapshot::ChargedRequestSnapshot;
@@ -359,6 +360,7 @@ impl ClientSink for UpgradePipe {
             }
             return Poll::Ready(false);
         }
+        let mut items = ClientBatch::new(items);
         loop {
             if !state.offer.is_empty() {
                 match self.http.poll_items(cx, &mut state.offer) {
@@ -367,14 +369,14 @@ impl ClientSink for UpgradePipe {
                     Poll::Ready(true) => state.offer.clear(),
                 }
             }
-            if items.is_empty() {
+            if items.front().is_none() {
                 return Poll::Ready(true);
             }
             if state.ended {
                 // Nothing follows END.
                 return Poll::Ready(false);
             }
-            let offered = match items.remove(0) {
+            let offered = match items.take_front() {
                 ToClient::Head { status, fields } if status == SWITCHING_PROTOCOLS => {
                     if state.switched {
                         return Poll::Ready(false);
