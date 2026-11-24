@@ -58,7 +58,7 @@
       "stream": {
         "path": "/lf.a2a.v1.A2AService/SendStreamingMessage",
         "headers": {"a2a-version": "1.0"},
-        "messages": ["EhcKA20tMRIFY3R4LTEgASoHCgVoZWxsbw=="],
+        "messages": [{"message": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}}],
         "content_type": "application/grpc",
         "framing": "grpc",
         "content": "/artifactUpdate/artifact/parts/0/text",
@@ -72,7 +72,7 @@
       "stream": {
         "path": "/lf.a2a.v1.A2AService/SendStreamingMessage",
         "headers": {"a2a-version": "0.3"},
-        "messages": ["EhcKA20tMRIFY3R4LTEgASoHCgVoZWxsbw=="]
+        "messages": [{"message": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}}]
       }
     }
   },
@@ -140,8 +140,8 @@
      "at": {"jsonrpc-v03": "/body/method", "jsonrpc-v10": "/body/method", "http_json-v03": "@route", "http_json-v10": "@route", "grpc-v10": "@route"},
      "value": {"jsonrpc-v03": "message/stream", "jsonrpc-v10": "SendStreamingMessage", "http_json-v03": "POST /v1/message:stream", "http_json-v10": "POST /message:stream", "grpc-v10": "/lf.a2a.v1.A2AService/SendStreamingMessage"}},
     {"id": "message", "on": "request",
-     "at": {"grpc-v10": "/messages/0", "jsonrpc-v03": "/body/params", "jsonrpc-v10": "/body/params", "http_json-v03": "/body/message", "http_json-v10": "/body/message"},
-     "value": {"grpc-v10": "EhcKA20tMRIFY3R4LTEgASoHCgVoZWxsbw==",
+     "at": {"grpc-v10": "/body/message", "jsonrpc-v03": "/body/params", "jsonrpc-v10": "/body/params", "http_json-v03": "/body/message", "http_json-v10": "/body/message"},
+     "value": {"grpc-v10": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]},
                "jsonrpc-v03": {"message": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]}},
                "jsonrpc-v10": {"message": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}},
                "http_json-v03": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]},
@@ -152,6 +152,7 @@
     "jsonrpc-v03": {"a2a.request_bytes": 183, "a2a.response_bytes": 488},
     "jsonrpc-v10": {"a2a.request_bytes": 163, "a2a.response_bytes": 451},
     "http_json-v03": {"a2a.request_bytes": 123, "a2a.response_bytes": 386},
-    "http_json-v10": {"a2a.request_bytes": 97, "a2a.response_bytes": 349}
+    "http_json-v10": {"a2a.request_bytes": 97, "a2a.response_bytes": 349},
+    "grpc-v10": {"a2a.request_bytes": 30, "a2a.response_bytes": 104}
   }
 }
