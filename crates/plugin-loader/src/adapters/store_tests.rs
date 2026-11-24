@@ -282,6 +282,48 @@ fn info_durability_must_agree_with_the_ephemeral_fact() {
     }
 }
 
+/// Ruling 3 (M17): a store whose describe facts lack `FB_ATOMIC_COMMIT` is refused by that declared fact, a
+/// configuration error naming the instance, the module and BUSBAR-3174, whatever else it declares; the same
+/// function refuses it at `check` (`--validate`) and at open, before any call.
+#[test]
+fn a_store_without_the_atomic_commit_fact_is_refused_at_check_and_open() {
+    for facts in [
+        0,
+        wire::F_BLOCKING_FILE,
+        wire::FB_EPHEMERAL,
+        wire::F_BLOCKING_FILE | wire::FB_EPHEMERAL,
+    ] {
+        match atomic_commit(facts, "widgets", "widget-store") {
+            Err(OpenError::Config { code, text, error }) => {
+                assert_eq!(code, R_CONFIG);
+                assert!(
+                    text.starts_with("BUSBAR-3174: widgets (module widget-store) "),
+                    "{text}"
+                );
+                assert!(text.contains("FB_ATOMIC_COMMIT"), "{text}");
+                assert!(error.is_none());
+            }
+            other => panic!("{facts:#x}: {other:?}"),
+        }
+    }
+}
+
+/// Ruling 3 (M17): with `FB_ATOMIC_COMMIT` declared the store opens, beside any other fact.
+#[test]
+fn a_store_declaring_the_atomic_commit_fact_opens() {
+    for facts in [
+        wire::FB_ATOMIC_COMMIT,
+        wire::FB_ATOMIC_COMMIT | wire::F_BLOCKING_FILE,
+        wire::FB_ATOMIC_COMMIT | wire::FB_EPHEMERAL,
+        wire::FB_ATOMIC_COMMIT | wire::F_BLOCKING_FILE | wire::FB_EPHEMERAL,
+    ] {
+        assert!(
+            atomic_commit(facts, "widgets", "widget-store").is_ok(),
+            "{facts:#x}"
+        );
+    }
+}
+
 /// `request` writes the op's records into a pooled buffer (it was a `todo!()` panic on the first store call).
 #[test]
 fn request_clock_writes_one_clock_record() {

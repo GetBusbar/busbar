@@ -20,7 +20,7 @@ use busbar_contract::persistence::{
     Failure, Page, PersistenceBackend, PreparedCandidate, Read, ReadResult, Scan,
 };
 use busbar_contract::plugin::KernelSeal;
-use busbar_plugin_abi::fail::refused::R_INVALID;
+use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
 use busbar_plugin_abi::fail::{CallError, FaultReason};
 use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::host_side::caller::{CallStack, Caller};
@@ -109,7 +109,8 @@ enum Op {
 
 impl<N: Needs> StoreAdapter<N> {
     /// Called by the registry right after INSTANCE and before `open_store` returns (inside the lane job for a lane
-    /// store). Retains the store's kernel seal for candidate encoding, makes the one sync `info` call,
+    /// store). Before any call it refuses a store whose describe facts lack `FB_ATOMIC_COMMIT` (ruling 3,
+    /// BUSBAR-3174). Retains the store's kernel seal for candidate encoding, makes the one sync `info` call,
     /// refuses a refused, failed or malformed answer and a durability that
     /// disagrees with the describe facts, and picks the lane by `F_BLOCKING_FILE`.
     pub fn new(
@@ -131,6 +132,7 @@ impl<N: Needs> StoreAdapter<N> {
     ) -> Result<Self, OpenError> {
         let inst: &Instance = proxy.instance();
         let facts = inst.facts;
+        atomic_commit(facts, &inst.name, &inst.identity)?;
         let undeclared = AtomicBool::new(false);
         let info = sync_bufs(inst.max_out, |_, out| {
             let answer = proxy.info(out).map_err(OpenError::Call)?;
@@ -412,6 +414,16 @@ fn durability(facts: u64, info: &BackendInfo) -> Result<(), OpenError> {
             "the store's `info` durability disagrees with its describe facts",
         ))
     }
+}
+
+/// Ruling 3 (board M17, BUSBAR-3174): a store that does not declare `FB_ATOMIC_COMMIT` in its describe facts has not
+/// promised that one `commit` applies whole or not at all, so it is refused by that declared fact before any read
+/// or write: at `check` (`--validate`, `Registry::check_endpoints_with_refs`) and at open (`StoreAdapter::new`).
+/// `name` is the configured instance, `module` the store image's identity.
+pub(crate) fn atomic_commit(facts: u64, name: &str, module: &str) -> Result<(), OpenError> {
+    // Red seam (ruling 3): today every describe is admitted; the fix commit refuses one without the fact.
+    let _ = (facts, name, module, R_CONFIG);
+    Ok(())
 }
 
 fn invalid(text: &str) -> OpenError {
