@@ -63,9 +63,9 @@ BUSBAR-4019	trust-upstream-drifted	1.6.0
 BUSBAR-4020	trust-recovery-held	1.6.0
 BUSBAR-4021	trust-registration-suspended	1.6.0
 BUSBAR-4022	trust-sweep-panicked	1.6.0
-BUSBAR-4023	oauth-as-sweep-failed	1.6.0
+BUSBAR-4023	token-issuer-sweep-failed	1.6.0
 BUSBAR-4024	request-signing-hmac-init-failed	1.6.0
-BUSBAR-4025	oauth-as-ephemeral-signing-key	1.6.0
+BUSBAR-4025	token-issuer-ephemeral-signing-key	1.6.0
 BUSBAR-4026	admin-auth-chain-empty	1.6.0
 BUSBAR-4027	admin-createkey-malformed-body	1.6.0
 BUSBAR-4028	createkey-unknown-pool	1.6.0
@@ -314,7 +314,7 @@ BUSBAR-5053	readiness-no-usable-lanes	1.6.0
 BUSBAR-7112	readiness-plane-not-open	1.6.0
 BUSBAR-9027	readiness-stopping	1.6.0
 BUSBAR-9028	readiness-unbound	1.6.0
-BUSBAR-3412	dialect-word-shared-by-two-planes	1.6.0
+BUSBAR-3412	protocol-word-shared-by-two-planes	1.6.0
 BUSBAR-7113	plane-nest-cross-claim	1.6.0
 BUSBAR-4046	delegate-mint-disabled	1.6.0
 BUSBAR-4047	delegate-principal-not-allowed	1.6.0
