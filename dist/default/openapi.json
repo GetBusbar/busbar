@@ -11834,13 +11834,6 @@
         },
         "noun": "self_serve"
       },
-      "session.emit": {
-        "data_schema": {
-          "additionalProperties": true,
-          "type": "object"
-        },
-        "noun": "session"
-      },
       "shutdown.drain_incomplete": {
         "data_schema": {
           "additionalProperties": true,
