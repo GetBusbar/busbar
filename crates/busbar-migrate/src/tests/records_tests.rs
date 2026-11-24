@@ -274,6 +274,8 @@ const NONE: Inputs<'static> = Inputs {
     seal: None,
     self_id: None,
     stamped: false,
+    // The scope kind the plane declaring the 1.5.5 names states (test data, as the boot hands it in).
+    grant_kind: Some("pool"),
 };
 
 /// A fixed "seal": the envelope names the credential and the plaintext's length, never its bytes.

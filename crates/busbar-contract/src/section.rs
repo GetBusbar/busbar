@@ -126,7 +126,8 @@ pub const RESERVED_MODELS_KEY: &str = "models";
 /// The member-name key of a plane section's member list: `kernel_sections` writes each pool member as
 /// `{model: <entry>, reasoning?, context_max?}`, so a mapped member with no
 /// [`crate::member_set::MEMBER_NAME_KEY`] names its entry here.
-// held [logic] until ZW-253 lands
+// held [logic]: the boot hands it to the upgrade as the 1.5.5 member key of the plane declaring the
+// 1.5.5 names until that plane declares its `noun.member` (D_METRIC_LABEL)
 pub const POOL_MEMBER_MODEL_KEY: &str = "model";
 
 /// A member written as an object inside a member set's list: the entry it names (the value of
