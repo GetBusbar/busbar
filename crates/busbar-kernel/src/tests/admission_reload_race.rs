@@ -344,3 +344,100 @@ fn a_publication_completes_within_a_bound_while_32_threads_admit_continuously() 
     );
     println!("{STARVATION_WITNESS}");
 }
+
+const TORN_CHILD: &str = "BUSBAR_ADMISSION_TORN_PUBLICATION_CHILD";
+const TORN_WITNESS: &str = "admission torn publication fixture completed";
+
+/// Condition 4: a publication that panics inside its exclusive section, after it has written the
+/// shared generation cell (and the limits) and before it stores the App, leaves admissions
+/// REFUSED as stale: never judged on the half-published generation, neither by a request holding
+/// the generation still stored nor by one holding the generation that was never stored. The next
+/// publication that completes serves again.
+#[test]
+fn a_publication_panicking_between_the_generation_cell_and_the_store_leaves_admissions_refused() {
+    if std::env::var_os(TORN_CHILD).is_none() {
+        let current = std::thread::current();
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", current.name().expect("test name"), "--nocapture"])
+            .env(TORN_CHILD, "1")
+            .output()
+            .expect("run the torn publication fixture in its own process");
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains(TORN_WITNESS),
+            "torn publication fixture failed: {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the publisher's runtime");
+    let base = crate::inbound::native::tests::app();
+    let first = generation(&base, 0);
+    first.publish_limits();
+    let live = AppHandle::new(first);
+    runtime.block_on(publish(&live, generation(&base, 1), 1));
+    let stored = live.load();
+    assert_eq!(tag_of(&stored), 1);
+
+    // Generation 2 panics between the cell store and the App store.
+    let half = generation(&base, 2);
+    crate::state::PANIC_BEFORE_STORE.with(|armed| armed.set(true));
+    let mut published = false;
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        live.swap_with_commit(
+            Arc::clone(&half),
+            None,
+            Some(2),
+            || Ok(None),
+            &mut published,
+        )
+    }));
+    assert!(panicked.is_err(), "the injected panic fired");
+    assert!(
+        !published,
+        "the half publication never reported itself published"
+    );
+    assert!(
+        Arc::ptr_eq(&live.load(), &stored),
+        "the App was never stored"
+    );
+    assert_eq!(
+        stored.config_generation.load(Ordering::Acquire),
+        2,
+        "the generation cell was written: the generation is half published"
+    );
+
+    let mut id = 1;
+    for (holding, what) in [
+        (&stored, "the still-stored generation"),
+        (&half, "the half one"),
+    ] {
+        for _ in 0..3 {
+            id += 1;
+            match live.admit_current(holding, invocation(id), |app| judge(&live, app)) {
+                Err(AdmissionRefusal::StaleGeneration) => {}
+                Err(AdmissionRefusal::Policy(why)) => {
+                    panic!("an admission holding {what} was judged on a half publication: {why}")
+                }
+                Ok(_) => panic!("an admission holding {what} was admitted on a half publication"),
+            }
+        }
+    }
+
+    // A later publication that completes serves again, judged under its own generation.
+    runtime.block_on(publish(&live, generation(&base, 3), 3));
+    let now = live.load();
+    assert_eq!(tag_of(&now), 3);
+    id += 1;
+    let lease = live
+        .admit_current(&now, invocation(id), |app| judge(&live, app))
+        .unwrap_or_else(|_| panic!("admitted under the generation published after the half one"));
+    assert_eq!(tag_of(lease.generation()), 3);
+    println!("{TORN_WITNESS}");
+}

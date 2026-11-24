@@ -1016,6 +1016,14 @@ impl AdmissionLease {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test only: the next publication on this thread panics after it has written the generation
+    /// cell and its other process-wide effects, before it stores the App (a half publication).
+    pub(crate) static PANIC_BEFORE_STORE: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 pub struct AppHandle {
     // 0: open, 1: shutdown refuses new admission, 2: admitted publication drained.
     config_publication: std::sync::atomic::AtomicU8,
@@ -1403,6 +1411,10 @@ impl AppHandle {
         // never for a candidate refused above (TRUST-RELOAD-STAGE).
         if let Some(staged) = &next.staged_trust {
             staged.commit();
+        }
+        #[cfg(test)]
+        if PANIC_BEFORE_STORE.with(|armed| armed.replace(false)) {
+            panic!("injected: a publication panics between the generation cell and the App store");
         }
         self.current.store(next.clone());
         *published = true;
