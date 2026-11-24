@@ -2192,7 +2192,11 @@ redirect starts. They do not apply to bearer-token exchange.
 Redirect sign-in starts (GitHub, OIDC) and credential form submissions draw from the same
 per-source budget, `per_source.max_submissions_per_minute`: each start calls the login plugin, so
 once one source has spent that many of either kind in a minute, the next of either kind is
-answered 429 with `Retry-After` before the plugin is called.
+answered 429 with `Retry-After` before the plugin is called. Each redirect callback (the return
+from the identity provider, a replayed or mismatched one included) spends that budget too, and
+hosted sign-in audit rows go through the login audit gate: a minute holds one failure row per
+method, reason and source (one success row per method and subject), the rest counted in an
+`auth.login_throttled.suppressed` row.
 On top of that, one node starts at most 20 x `per_source.max_submissions_per_minute` (600 by
 default) redirect sign-ins a minute, whatever their sources and even with `per_source.enabled:
 false`; the next start is answered 429 the same way.

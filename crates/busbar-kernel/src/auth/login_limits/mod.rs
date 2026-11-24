@@ -171,19 +171,24 @@ impl LoginGuard {
     }
 
     fn audit(&self, action: &str, resource: &str, principal: &str, window: u64, now: u64) -> bool {
-        let decision = lock(&self.audit)
-            .login
-            .admit(action, principal, window, now);
-        if let Some(count) = decision.summary {
-            self.write_summary(count);
-        }
-        if decision.record {
+        let record = self.gate(action, principal, window, now);
+        if record {
             let outcome = match action {
                 "auth.login_succeeded" => crate::audit_ring::OUTCOME_APPLIED,
                 "auth.login_alarm" => crate::audit_ring::OUTCOME_DEGRADED,
                 _ => crate::audit_ring::OUTCOME_REJECTED,
             };
             (self.sink)(action, resource, outcome, principal);
+        }
+        record
+    }
+
+    /// The audit gate's judgement of one record of `action` about `subject`, the summary of what
+    /// earlier minutes suppressed written first.
+    fn gate(&self, action: &str, subject: &str, window: u64, now: u64) -> bool {
+        let decision = lock(&self.audit).login.admit(action, subject, window, now);
+        if let Some(count) = decision.summary {
+            self.write_summary(count);
         }
         decision.record
     }
@@ -342,44 +347,66 @@ impl LoginGuard {
             ClientSource::Known(ip) => Some(ip),
             ClientSource::Unknown(_) => None,
         };
-        if policy.source.enabled {
-            let tightened = self.tightened(&policy, now);
-            let mut sources = lock(&self.sources);
-            if sources.begin(ip, &policy, tightened, now) {
-                let own = ip
-                    .map(source::SourceBucket::base)
-                    .filter(|b| sources.buckets.contains_key(b));
-                drop(sources);
-                drop(begins);
-                let label = own.unwrap_or(source::SourceBucket::Shared).label();
-                return Some(self.throttled_begin(&policy, method, &label, "begin", now));
-            }
+        if let Some(label) = self.source_spent(&policy, ip, now) {
+            drop(begins);
+            return Some(self.throttled_begin(&policy, method, &label, "begin", now));
         }
         begins.count(now);
         None
     }
 
-    /// THE REDIRECT CALLBACK, PER SOURCE: `Some(retry_after_secs)` when `source` has spent its
-    /// per-source budget and this callback is refused before the single-use claim (a store call)
-    /// and any plugin call; else `None`.
-    #[must_use]
-    pub fn callback_throttled(
+    /// The per-source budget (shared by begins, callbacks and credential submissions) of `ip`, or
+    /// of the shared bucket for `None`: `Some(label of the bucket)` when it is spent, else `None`
+    /// and this step is counted. A disabled per-source limiter spends nothing.
+    fn source_spent(
         &self,
-        _method: &str,
-        _source: ClientSource,
-        _now: u64,
-    ) -> Option<u64> {
-        None
+        policy: &LoginLimitsPolicy,
+        ip: Option<std::net::IpAddr>,
+        now: u64,
+    ) -> Option<String> {
+        if !policy.source.enabled {
+            return None;
+        }
+        let tightened = self.tightened(policy, now);
+        let mut sources = lock(&self.sources);
+        if !sources.begin(ip, policy, tightened, now) {
+            return None;
+        }
+        let own = ip
+            .map(source::SourceBucket::base)
+            .filter(|b| sources.buckets.contains_key(b));
+        drop(sources);
+        Some(own.unwrap_or(source::SourceBucket::Shared).label())
     }
 
-    /// Whether one hosted-login audit row of `action` about `subject` is written: the login audit
-    /// gate's judgement.
+    /// THE REDIRECT CALLBACK, PER SOURCE: `Some(retry_after_secs)` when `source` has spent its
+    /// per-source budget (the one begins and credential submissions share; an unknown source's is
+    /// the shared bucket) and this callback is refused before the single-use claim (a store call)
+    /// and any plugin call; else `None`, and it is counted. Every callback whose cookie decodes
+    /// spends one, a replayed or mismatched one included, so one cookie replayed for its whole
+    /// life reaches the store at most the budget a minute. Logged and audited as a begin
+    /// throttle (`limiter=callback`).
     #[must_use]
-    pub fn admit_audit(&self, _action: &str, _subject: &str, _now: u64) -> bool {
-        true
+    pub fn callback_throttled(&self, method: &str, source: ClientSource, now: u64) -> Option<u64> {
+        let policy = self.policy();
+        let ip = match source {
+            ClientSource::Known(ip) => Some(ip),
+            ClientSource::Unknown(_) => None,
+        };
+        let label = self.source_spent(&policy, ip, now)?;
+        Some(self.throttled_begin(&policy, method, &label, "callback", now))
     }
 
-    /// Log, audit and count one throttled begin; its `Retry-After`.
+    /// THE LOGIN AUDIT GATE for a row the hosted flow writes itself: `true` when one row of
+    /// `action` about `subject` is to be written (the first in its minute, within the node's
+    /// login audit budget); else it is counted, and the count is written (to this guard's sink) as
+    /// one `auth.login_throttled.suppressed` summary row once its minute has passed.
+    #[must_use]
+    pub fn admit_audit(&self, action: &str, subject: &str, now: u64) -> bool {
+        self.gate(action, subject, 60, now)
+    }
+
+    /// Log, audit and count one throttled begin or callback (`limiter`); its `Retry-After`.
     fn throttled_begin(
         &self,
         policy: &LoginLimitsPolicy,
@@ -397,11 +424,11 @@ impl LoginGuard {
         );
         if first {
             diag_warn!(LOGIN_THROTTLED_SOURCE, method = %method, source = %label, limiter,
-                "hosted sign-in begin throttled: the source (or the node) spent its begin budget \
-                 for the minute; the login plugin was not called");
+                "hosted sign-in begin or callback throttled: the source (or the node) spent its \
+                 budget for the minute; the login plugin was not called");
         } else {
             diag_debug!(LOGIN_THROTTLED_SOURCE, method = %method, source = %label, limiter,
-                "hosted sign-in begin throttled: the begin budget is spent");
+                "hosted sign-in begin or callback throttled: the budget is spent");
         }
         crate::cold::auth::login::throttled_metric(method, limiter);
         policy.retry_after_secs(method)
