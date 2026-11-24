@@ -374,7 +374,7 @@ fn no_descriptor_authority_or_incompatible_pool_is_a_configuration_refusal() {
     let none = refused(CATALOG, DEPLOY, &[]);
     assert!(
         none.contains("providers.yaml: providers.p: unknown field")
-            && none.contains("no loaded plane speaks this provider's dialect"),
+            && none.contains("no loaded plane speaks this provider's protocol"),
         "{none}"
     );
     // The `pools:` block is the first plane's, which does not speak its members' entry's word.
