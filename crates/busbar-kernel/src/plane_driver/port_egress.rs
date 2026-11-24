@@ -1778,8 +1778,8 @@ impl PortUpstream for PortEgress {
                 });
                 visit(
                     LaneBreaker {
-                        pool: set.as_str(),
-                        model: std::str::from_utf8(operator_name(member.name.as_str().as_bytes()))
+                        set: set.as_str(),
+                        lane: std::str::from_utf8(operator_name(member.name.as_str().as_bytes()))
                             .expect("a qualified UTF-8 member has a UTF-8 operator name"),
                         provider: route.provider.as_str(),
                         base_url: &route.base_url,

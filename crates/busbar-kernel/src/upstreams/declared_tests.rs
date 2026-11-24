@@ -100,7 +100,7 @@ fn binding_resolution_updates_only_the_instances_own_caller_list() {
 #[test]
 fn exchange_facts_require_the_selected_token_exchange_style_scope_and_own_mode() {
     use crate::auth_bindings::OperatorAuth;
-    use busbar_contract::config::dialect_styles::TOKEN_EXCHANGE;
+    use busbar_contract::config::outbound_styles::TOKEN_EXCHANGE;
     use busbar_plugin_abi::auth::STYLE_SCOPE;
 
     let authored = json!({"servers": {

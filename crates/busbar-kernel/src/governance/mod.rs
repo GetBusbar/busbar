@@ -153,7 +153,7 @@ mod lane_cell_seal {
             flushed: BTreeMap<String, Count>,
             flushed_era: BTreeMap<String, Count>,
         ) -> Option<Self> {
-            Self::in_cohort(model, era.into(), cur, flushed, flushed_era)
+            Self::in_cohort(lane, era.into(), cur, flushed, flushed_era)
         }
 
         pub(crate) fn cohort(&self) -> super::BudgetEra {
@@ -376,7 +376,7 @@ impl BudgetCell {
         era: RawRateEra,
         units: &std::collections::BTreeMap<String, Count>,
     ) -> Result<(), CountError> {
-        self.accrue_cohort(model, era.into(), units)
+        self.accrue_cohort(lane, era.into(), units)
     }
 
     fn accrue_cohort(

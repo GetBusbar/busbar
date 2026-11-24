@@ -249,7 +249,7 @@ fn a_fully_blocklisted_primary_spills_to_its_configured_overflow_pool() {
     let node = excluded_primary_spill_node();
     let taken = node.walker("primary").take();
     assert_eq!(taken.member.destination, DestinationId::new(1));
-    assert_eq!(taken.pool, "overflow");
+    assert_eq!(taken.set, "overflow");
     assert!(taken.degraded);
 }
 

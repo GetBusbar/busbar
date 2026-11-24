@@ -2044,7 +2044,7 @@ fn capture_target(
             let base = baseline
                 .lanes
                 .iter()
-                .find(|base| base.lane == model.lane && base.cohort() == model.cohort());
+                .find(|base| base.lane == lane.lane && base.cohort() == lane.cohort());
             match base {
                 Some(base) => lane.flushed.clone_from(&base.cur),
                 None => lane.flushed.clear(),

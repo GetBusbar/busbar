@@ -493,7 +493,7 @@ pub(crate) fn state_durable_cell(
         };
         let rest = cell.lanes[..aggregate_rows]
             .iter_mut()
-            .find(|m| *m.lane == *model);
+            .find(|m| *m.lane == *lane);
         let Some(rest) = rest else {
             continue;
         };
