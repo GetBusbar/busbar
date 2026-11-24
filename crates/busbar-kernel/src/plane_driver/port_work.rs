@@ -271,13 +271,19 @@ impl RunNotRecorded {
     /// stall code's status (503), with `Retry-After: retry_after_s`. Nothing was dispatched.
     #[must_use]
     pub fn answer(&self) -> Vec<super::port_session::ToClient> {
-        // RED STUB (IX-J): today's answer to an unrecorded run: an internal failure, no wait.
-        let _ = (self, super::refusal_status);
-        super::port_auth::plain_refusal(&crate::refusal::ClientRefusal {
-            status: 502,
-            code: busbar_plugin_abi::fail::failed::F_INTERNAL,
-            text: std::borrow::Cow::Borrowed("the request failed"),
-        })
+        let refusal = crate::refusal::ClientRefusal {
+            status: u16::try_from(super::refusal_status(self.code)).unwrap_or(503),
+            code: busbar_plugin_abi::fail::failed::F_UNAVAILABLE,
+            text: std::borrow::Cow::Borrowed("the run could not be recorded in time; retry"),
+        };
+        let mut items = super::port_auth::plain_refusal(&refusal);
+        if let Some(super::port_session::ToClient::Head { fields, .. }) = items.first_mut() {
+            fields.push((
+                b"retry-after".to_vec(),
+                self.retry_after_s.to_string().into_bytes(),
+            ));
+        }
+        items
     }
 }
 
@@ -341,10 +347,8 @@ impl RunOpening {
         F: FnOnce(Box<str>) -> Fut,
         Fut: std::future::Future<Output = R>,
     {
-        // RED STUB (IX-J): today's order: the paid send does not wait for the recorded run.
-        let out = forward(reference_text(&self.run).into()).await;
-        let _ = self.committed(deadline).await;
-        Ok(out)
+        let reference = self.committed(deadline).await?;
+        Ok(forward(reference).await)
     }
 }
 

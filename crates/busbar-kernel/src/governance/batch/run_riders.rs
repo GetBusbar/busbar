@@ -42,29 +42,47 @@ use crate::plane_driver::port_work::{RunFlush, StoreWork};
 
 /// BEFORE THE TICK: every held run entry rides the next money batch as ONE rider.
 pub fn ride(book: &mut RunBook, writer: &mut MoneyWriter) {
-    // RED STUB (IX-J): nothing boards the money candidate yet.
-    let _ = (book, writer, RUN_RIDER_IDS);
-    let _ = |boarding: super::run_tail::Boarding| Rider {
-        id: RiderId(boarding.id),
-        kind: RiderKind::Receipt,
-        predicates: vec![(boarding.address.clone(), Expect::Absent)],
-        puts: vec![(boarding.address, boarding.value)],
-        money: boarding.money,
-    };
+    for boarding in book.board() {
+        debug_assert!(
+            boarding.id >= RUN_RIDER_IDS,
+            "the run book's rider ids are at and above RUN_RIDER_IDS"
+        );
+        writer.ride(Rider {
+            id: RiderId(boarding.id),
+            kind: RiderKind::Receipt,
+            predicates: vec![(boarding.address.clone(), Expect::Absent)],
+            puts: vec![(boarding.address, boarding.value)],
+            money: boarding.money,
+        });
+    }
 }
 
 /// AFTER THE TICK: each rider end told back to the book by id. Ids below [`RUN_RIDER_IDS`]
 /// belong to another owner (C2X's corrections) and are never told to the book. A committed final
 /// is told to `spend` (the node's admission view) once, before the book ends it.
 pub fn ended(book: &mut RunBook, outcome: &TickOutcome, spend: Option<&dyn RunSpend>) {
-    // RED STUB (IX-J): no rider end is told to the book yet.
-    let _ = (book, outcome, spend);
-    let _ = spent;
-    let _ = (
-        Rode::Committed,
-        RiderEnd::Committed(RiderId(0)),
-        None::<RunEntry>,
-    );
+    for end in &outcome.riders {
+        let (id, rode) = match end {
+            RiderEnd::Committed(RiderId(id)) => (*id, Rode::Committed),
+            RiderEnd::Conflicted {
+                id: RiderId(id),
+                seen,
+            } => (*id, Rode::Conflicted(seen.clone())),
+            RiderEnd::Refused {
+                id: RiderId(id),
+                refusal,
+            } => (*id, Rode::Refused(format!("{refusal:?}"))),
+        };
+        if id < RUN_RIDER_IDS {
+            continue;
+        }
+        if matches!(rode, Rode::Committed) {
+            if let (Some(spend), Some(RunEntry::Close(tail))) = (spend, book.boarded(id)) {
+                spent(spend, tail);
+            }
+        }
+        book.rode(id, rode);
+    }
 }
 
 /// A committed final's usage, told to the admission view: one call per metering row (the payer
@@ -99,9 +117,25 @@ pub fn expire(book: &mut RunBook, work: &StoreWork, node: u64) -> usize {
 /// COMMITTED (and wake its create), then settle every run whose receipt is committed. The
 /// `bound` answer is an owned snapshot: no borrow of the book is held across the await.
 pub async fn after_commit(book: &mut RunBook, work: &StoreWork) -> RunFlush {
-    // RED STUB (IX-J): the tick writes no run row and settles nothing yet.
-    let _ = (book, work, |_: &Reference| (), Arc::<str>::from(""));
-    RunFlush::default()
+    let bound = book.bound_runs();
+    let flush = work
+        .flush_runs(&|instance: &str, run: &Reference| {
+            RunId::new(instance, *run).is_ok_and(|id| bound.contains(&id))
+        })
+        .await;
+    let mut receipted = Vec::new();
+    book.settle(|run, _, settled| {
+        if settled {
+            receipted.push(run.clone());
+        }
+    });
+    for run in receipted {
+        let instance: Arc<str> = Arc::from(run.instance());
+        if let Err(code) = work.settle_run(&instance, *run.reference()).await {
+            tracing::warn!(run = %run, code, "a receipted run's work did not settle; its ceiling closes it");
+        }
+    }
+    flush
 }
 
 /// The node's ADMISSION VIEW of a committed run final (design rule 7): the usage is real spend,
