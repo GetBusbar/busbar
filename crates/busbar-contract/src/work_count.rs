@@ -33,6 +33,11 @@ pub enum Work {
     /// One take of a lock, or one pop or push of a queue, shared by every core of the process (one
     /// per process or one per node, not one per unit): contention on the request path.
     SharedLock,
+    /// One plane answer judged by the loader's plane adapter (each answer that crossed back from a plane).
+    PlaneAnswer,
+    /// One pass over the records of a plane answer by the host (the envelope check, a decode walk, a
+    /// preparation check): the work-budget gate holds it to one per [`Work::PlaneAnswer`].
+    PlaneAnswerWalk,
 }
 
 #[cfg(feature = "test-support")]
@@ -48,6 +53,9 @@ static STORE_ROUND_TRIPS: AtomicU64 = AtomicU64::new(0);
 static CLOCK_READS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static SHARED_LOCKS: AtomicU64 = AtomicU64::new(0);
+static PLANE_ANSWERS: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "test-support")]
+static PLANE_ANSWER_WALKS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "test-support")]
 static ALLOCATION_SOURCE: std::sync::OnceLock<fn() -> u64> = std::sync::OnceLock::new();
 
@@ -73,6 +81,8 @@ pub fn tally(work: Work) {
             Work::StoreRoundTrip => &STORE_ROUND_TRIPS,
             Work::ClockRead => &CLOCK_READS,
             Work::SharedLock => &SHARED_LOCKS,
+            Work::PlaneAnswer => &PLANE_ANSWERS,
+            Work::PlaneAnswerWalk => &PLANE_ANSWER_WALKS,
         };
         counter.fetch_add(1, Ordering::Relaxed);
     }
@@ -100,6 +110,10 @@ pub struct Tally {
     pub digest_calls: u64,
     /// Bytes fed to digests and MACs.
     pub digest_bytes: u64,
+    /// Plane answers judged by the loader's plane adapter.
+    pub plane_answers: u64,
+    /// Passes over the records of those answers.
+    pub plane_answer_walks: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -115,6 +129,8 @@ impl Tally {
             shared_locks: SHARED_LOCKS.load(Ordering::Relaxed),
             digest_calls: busbar_crypto::work::read().0,
             digest_bytes: busbar_crypto::work::read().1,
+            plane_answers: PLANE_ANSWERS.load(Ordering::Relaxed),
+            plane_answer_walks: PLANE_ANSWER_WALKS.load(Ordering::Relaxed),
         }
     }
 
@@ -133,6 +149,10 @@ impl Tally {
             shared_locks: self.shared_locks.wrapping_sub(earlier.shared_locks),
             digest_calls: self.digest_calls.wrapping_sub(earlier.digest_calls),
             digest_bytes: self.digest_bytes.wrapping_sub(earlier.digest_bytes),
+            plane_answers: self.plane_answers.wrapping_sub(earlier.plane_answers),
+            plane_answer_walks: self
+                .plane_answer_walks
+                .wrapping_sub(earlier.plane_answer_walks),
         }
     }
 }

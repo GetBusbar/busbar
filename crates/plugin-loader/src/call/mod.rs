@@ -13,7 +13,9 @@
 //! 3. show the recorder what is about to cross;
 //! 4. invoke the table entry by its index;
 //! 5. validate the terminal answer with the one validator of the answer envelope, charging the instance
-//!    for a break.
+//!    for a break. The `_as` twins with [`Envelope::Deferred`] judge the status here and leave an OK
+//!    answer's per-record check to the plane adapter's one walk, which charges a break the same way
+//!    (PERF-ANSWER-ONE-WALK).
 //!
 //! `frame` builds the call record; `kinds` holds the seven typed faces (one function per method, its
 //! head record, its text and blob positions); `record` is the recorder; `ffi` is the bolt onto the
@@ -28,11 +30,11 @@ pub mod record;
 use std::sync::Arc;
 
 use busbar_plugin_abi::fail::{CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
+use busbar_plugin_abi::host_side::answer::{Answer, DeferredAnswer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::{Driver, Instance};
 use busbar_plugin_abi::host_side::needs::Needs;
 use busbar_plugin_abi::host_side::out_bufs::HostOut;
-use busbar_plugin_abi::types::Pair;
+use busbar_plugin_abi::types::{Pair, Status};
 
 pub use ffi::{Call, Kind, Live, LiveSession};
 pub use frame::{Frame, Mono};
@@ -78,6 +80,66 @@ fn host_fault() -> CallError {
     CallError::Fault(FaultReason::BadInstance)
 }
 
+/// How a shim judges the answer envelope (step 5): [`Eager`] walks and judges the whole answer now
+/// (`Answer::parse`), as every kind's calls do; [`Envelope`] lets the plane adapter choose, per call, to defer an OK
+/// answer's records to its one walk.
+pub trait Judge: Copy {
+    /// What the shim answers.
+    type Out<'o>;
+    fn judge<'o>(self, status: Status, bytes: &'o [u8]) -> Result<Self::Out<'o>, FaultReason>;
+    fn judge_opener<'o>(
+        self,
+        status: Status,
+        bytes: &'o [u8],
+    ) -> Result<Self::Out<'o>, FaultReason>;
+}
+
+/// The whole envelope, judged now: an `Answer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Eager;
+
+impl Judge for Eager {
+    type Out<'o> = Answer<'o>;
+    fn judge<'o>(self, status: Status, bytes: &'o [u8]) -> Result<Answer<'o>, FaultReason> {
+        Answer::parse(status, bytes)
+    }
+    fn judge_opener<'o>(self, status: Status, bytes: &'o [u8]) -> Result<Answer<'o>, FaultReason> {
+        Answer::parse_opener(status, bytes)
+    }
+}
+
+/// The plane adapter's choice of envelope: a `DeferredAnswer` either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Envelope {
+    /// Walk and judge the whole answer now (`Answer::parse`): `DeferredAnswer::Walked`.
+    Whole,
+    /// Judge the status (and a REFUSED/FAILED answer whole) now and leave an OK answer's records to the kind
+    /// decoder's one walk (`Answer::deferred`: an `Unwalked`, PERF-ANSWER-ONE-WALK). That walk charges the
+    /// instance for an envelope refusal exactly as this layer would have: only the plane adapter.
+    Deferred,
+}
+
+impl Judge for Envelope {
+    type Out<'o> = DeferredAnswer<'o>;
+    fn judge<'o>(self, status: Status, bytes: &'o [u8]) -> Result<DeferredAnswer<'o>, FaultReason> {
+        match self {
+            Envelope::Whole => Answer::parse(status, bytes).map(DeferredAnswer::Walked),
+            Envelope::Deferred => Answer::deferred(status, bytes),
+        }
+    }
+
+    fn judge_opener<'o>(
+        self,
+        status: Status,
+        bytes: &'o [u8],
+    ) -> Result<DeferredAnswer<'o>, FaultReason> {
+        match self {
+            Envelope::Whole => Answer::parse_opener(status, bytes).map(DeferredAnswer::Walked),
+            Envelope::Deferred => Answer::deferred_opener(status, bytes),
+        }
+    }
+}
+
 /// Shim 1: a plain call. The answer borrows `buf`.
 pub fn plain<
     'o,
@@ -93,6 +155,26 @@ pub fn plain<
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
 ) -> Result<Answer<'o>, CallError> {
+    plain_as(to, method, at, frame, list, buf, Eager)
+}
+
+/// `plain`, its envelope judged as `envelope` says.
+pub fn plain_as<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    J: Judge,
+    const T: usize,
+    const B: usize,
+>(
+    to: &Bound<K>,
+    method: u8,
+    at: Mono,
+    frame: &Frame<'_, H, T, B>,
+    list: &[Pair<'_>],
+    buf: &'o mut HostOut,
+    envelope: J,
+) -> Result<J::Out<'o>, CallError> {
     let inst = &*to.inst;
     if !inst.is_live() {
         return Err(CallError::Quarantined);
@@ -104,7 +186,9 @@ pub fn plain<
     })
     .ok_or_else(host_fault)?;
     record::back(inst, method, status, buf.bytes());
-    Answer::parse(status, buf.bytes()).map_err(|reason| inst.charge(reason))
+    envelope
+        .judge(status, buf.bytes())
+        .map_err(|reason| inst.charge(reason))
 }
 
 /// Shim 2: a call that opens a session. The session exists if and only if the answer is OK with a
@@ -123,6 +207,27 @@ pub fn opens<
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
 ) -> Result<(Option<Sess<K>>, Answer<'o>), CallError> {
+    opens_as(to, method, at, frame, list, buf, Eager)
+}
+
+/// `opens`, its envelope judged as `envelope` says. A deferred answer the decoder later refuses drops the
+/// session it carries there, as `opens` drops it here.
+pub fn opens_as<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    J: Judge,
+    const T: usize,
+    const B: usize,
+>(
+    to: &Bound<K>,
+    method: u8,
+    at: Mono,
+    frame: &Frame<'_, H, T, B>,
+    list: &[Pair<'_>],
+    buf: &'o mut HostOut,
+    envelope: J,
+) -> Result<(Option<Sess<K>>, J::Out<'o>), CallError> {
     let inst = &*to.inst;
     if !inst.is_live() {
         return Err(CallError::Quarantined);
@@ -134,7 +239,7 @@ pub fn opens<
     })
     .ok_or_else(host_fault)?;
     record::back(inst, method, status, buf.bytes());
-    match Answer::parse_opener(status, buf.bytes()) {
+    match envelope.judge_opener(status, buf.bytes()) {
         Ok(answer) => Ok((
             session.map(|session| Sess {
                 inst: Arc::clone(&to.inst),
@@ -162,6 +267,26 @@ pub fn on<
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
 ) -> Result<Answer<'o>, CallError> {
+    on_as(s, method, at, frame, list, buf, Eager)
+}
+
+/// `on`, its envelope judged as `envelope` says.
+pub fn on_as<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    J: Judge,
+    const T: usize,
+    const B: usize,
+>(
+    s: &mut Sess<K>,
+    method: u8,
+    at: Mono,
+    frame: &Frame<'_, H, T, B>,
+    list: &[Pair<'_>],
+    buf: &'o mut HostOut,
+    envelope: J,
+) -> Result<J::Out<'o>, CallError> {
     let Sess { inst, session } = s;
     let inst = &**inst;
     if !inst.is_live() {
@@ -175,7 +300,9 @@ pub fn on<
     })
     .ok_or_else(host_fault)?;
     record::back(inst, method, status, buf.bytes());
-    Answer::parse(status, buf.bytes()).map_err(|reason| inst.charge(reason))
+    envelope
+        .judge(status, buf.bytes())
+        .map_err(|reason| inst.charge(reason))
 }
 
 /// Shim 3 on caller-owned fixed storage: exactly one call, no shared buffer, no growth, no replay. The caller has
@@ -234,6 +361,25 @@ pub fn ends<
     frame: &Frame<'_, H, T, B>,
     buf: &'o mut HostOut,
 ) -> Result<Answer<'o>, CallError> {
+    ends_as(s, method, at, frame, buf, Eager)
+}
+
+/// `ends`, its envelope judged as `envelope` says.
+pub fn ends_as<
+    'o,
+    K: Kind,
+    H: zerocopy::IntoBytes + zerocopy::Immutable,
+    J: Judge,
+    const T: usize,
+    const B: usize,
+>(
+    s: Sess<K>,
+    method: u8,
+    at: Mono,
+    frame: &Frame<'_, H, T, B>,
+    buf: &'o mut HostOut,
+    envelope: J,
+) -> Result<J::Out<'o>, CallError> {
     let Sess { inst, session } = s;
     let inst = &*inst;
     if !inst.is_live() {
@@ -248,7 +394,9 @@ pub fn ends<
     })
     .ok_or_else(host_fault)?;
     record::back(inst, method, status, buf.bytes());
-    Answer::parse(status, buf.bytes()).map_err(|reason| inst.charge(reason))
+    envelope
+        .judge(status, buf.bytes())
+        .map_err(|reason| inst.charge(reason))
 }
 
 /// Shim 5: an async method, to its terminal answer. `req` holds the method's one byte argument

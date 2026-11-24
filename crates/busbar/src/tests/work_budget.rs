@@ -335,10 +335,33 @@ async fn counted(
         sealed_before + 1,
         "{shape:?}: one request seals exactly one record"
     );
+    one_walk_per_plane_answer(shape, work);
     Counts {
         total: work,
         answered,
     }
+}
+
+/// PERF-ANSWER-ONE-WALK: the host passes over each plane answer's records once (the envelope check, the plane
+/// decode and the hand-over to core are one walk). A ratio, not a budget: it holds for every request, so it is
+/// enforced on each counted one. A served request answers through its plane, so 0 plane answers is a counter that
+/// is not reached.
+fn one_walk_per_plane_answer(shape: Fixture, work: Tally) {
+    println!(
+        "WORK-COUNT {shape:?} plane_answers={} plane_answer_walks={}",
+        work.plane_answers, work.plane_answer_walks
+    );
+    assert!(
+        work.plane_answers > 0,
+        "{shape:?}: no plane answer was counted for a served request; the plane adapter's \
+         Work::PlaneAnswer tally is not reached"
+    );
+    assert!(
+        work.plane_answer_walks <= work.plane_answers,
+        "{shape:?}: {} passes over the records of {} plane answers; each plane answer is walked once",
+        work.plane_answer_walks,
+        work.plane_answers
+    );
 }
 
 /// Lowest count of each kind over [`RUNS`] requests, after [`WARM`] warm-up requests.
@@ -369,6 +392,8 @@ async fn measure(fixture: &NativeFixture, shape: Fixture) -> Counts {
         shared_locks: u64::MAX,
         digest_calls: u64::MAX,
         digest_bytes: u64::MAX,
+        plane_answers: u64::MAX,
+        plane_answer_walks: u64::MAX,
     };
     let mut low_answered = Tally {
         digest_bytes: u64::MAX,
