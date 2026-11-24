@@ -3,7 +3,7 @@
 
 use super::*;
 use busbar_contract::json::{self, json, Value};
-use busbar_core_admin::GovernanceError;
+use busbar_core_admin::governance::GovernanceError;
 use busbar_kernel::persistence::boot_identity::{read_seal_row, SealOutcome, SealRow};
 use busbar_kernel::persistence::journal::{
     runtime::{Carried, RecordIndex, RuntimeError},

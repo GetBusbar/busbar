@@ -4,6 +4,7 @@
 use super::*;
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait};
+use busbar_core_admin::governance::GovernanceError;
 
 /// An admin answer with the envelope's `request_id` blanked. Every envelope carries the id of the
 /// request that raised it (docs/admin-api.md, "The error contract"), so two answers to two calls
@@ -798,7 +799,7 @@ async fn a_replayed_amendment_key_appends_nothing_and_answers_the_first_answer()
         .amending(Some(Arc::clone(&journal)), an_attribution())
         .correcting(history)
         .replaying(cache, Some(Arc::clone(&replay_store)));
-        busbar_core_admin::Governance::execute_new_verb(
+        busbar_core_admin::governance::Governance::execute_new_verb(
             &governance,
             KernelVerb::AmendRateHistory,
             &admin,
@@ -2798,8 +2799,8 @@ fn a_ledger_view_is_read_only_in_every_table_that_has_an_opinion() {
         let verb = kernel_verb(&row).unwrap_or_else(|| panic!("{path} names no kernel verb"));
         assert!(LEDGER_VERBS.contains(&verb), "{path} is not a ledger verb");
         assert_eq!(
-            busbar_core_admin::required_scope(verb),
-            busbar_core_admin::required_scope(KernelVerb::GetUsage),
+            busbar_core_admin::verbs::required_scope(verb),
+            busbar_core_admin::verbs::required_scope(KernelVerb::GetUsage),
             "{path} does not require what the legacy /usage read requires"
         );
         assert_eq!(
@@ -2836,7 +2837,7 @@ async fn a_view_never_reaches_the_dispatch_and_answers_a_read_only_grant() {
         .iter()
         .filter(|verb| **verb != KernelVerb::GetLedgerRateHistory)
     {
-        let verbs = busbar_core_admin::Verbs::new(
+        let verbs = busbar_core_admin::verbs::Verbs::new(
             CoreGovernance::new(
                 Arc::new(CountingDispatch(Arc::clone(&calls))),
                 Arc::new(SeededLedger),
@@ -2866,7 +2867,7 @@ async fn a_view_never_reaches_the_dispatch_and_answers_a_read_only_grant() {
         "a ledger view reached the dispatch, which has no handler for it"
     );
 
-    let verbs = busbar_core_admin::Verbs::new(
+    let verbs = busbar_core_admin::verbs::Verbs::new(
         CoreGovernance::new(
             Arc::new(CountingDispatch(Arc::clone(&calls))),
             Arc::new(SeededLedger),
@@ -3169,8 +3170,8 @@ fn a_chain_read_is_read_only_in_every_table_that_has_an_opinion() {
         let verb = kernel_verb(&row).unwrap_or_else(|| panic!("{path} names no kernel verb"));
         assert!(AUDIT_VERBS.contains(&verb), "{path} is not an audit verb");
         assert_eq!(
-            busbar_core_admin::required_scope(verb),
-            busbar_core_admin::required_scope(KernelVerb::GetAudit),
+            busbar_core_admin::verbs::required_scope(verb),
+            busbar_core_admin::verbs::required_scope(KernelVerb::GetAudit),
             "{path} does not require what the legacy /audit read requires"
         );
         assert_eq!(
@@ -3187,7 +3188,7 @@ fn every_1_6_0_row_names_a_kernel_verb_and_no_name_is_empty() {
         .chain(LEDGER_VERBS.iter())
         .chain(AUDIT_VERBS.iter())
     {
-        let name = busbar_core_admin::verb_name(*verb)
+        let name = busbar_core_admin::verb::verb_name(*verb)
             .unwrap_or_else(|| panic!("{verb:?} has no name, so no row can ever reach it"));
         assert!(!name.is_empty(), "{verb:?} names the empty string");
         let row = busbar_core_admin::admin_codec::verbs::table()
@@ -3201,7 +3202,10 @@ fn every_1_6_0_row_names_a_kernel_verb_and_no_name_is_empty() {
         );
     }
 
-    assert_eq!(busbar_core_admin::verb_name(KernelVerb::GetAudit), None);
+    assert_eq!(
+        busbar_core_admin::verb::verb_name(KernelVerb::GetAudit),
+        None
+    );
     assert_eq!(
         kernel_verb(
             &busbar_core_admin::admin_codec::verbs::resolve("GET", "/api/v1/admin/audit")
@@ -3469,7 +3473,7 @@ async fn amend_through_a_journal(
     history: &crate::root::kernel::RootHistory,
     body: &[u8],
     arrival_secs: u64,
-) -> Result<AdminAnswer, busbar_core_admin::GovernanceError> {
+) -> Result<AdminAnswer, GovernanceError> {
     let book = a_memory_book().await;
     amend_rate_history_effect(
         history,
@@ -3557,10 +3561,7 @@ async fn amend_rate_history_reports_a_durable_base_change_as_conflict() {
         &an_attribution(),
     )
     .await;
-    assert!(matches!(
-        result,
-        Err(busbar_core_admin::GovernanceError::Conflict)
-    ));
+    assert!(matches!(result, Err(GovernanceError::Conflict)));
     assert_eq!(history.len(), 1);
     assert_eq!(prices.snapshot().await.unwrap().entries.len(), 2);
 }
@@ -3650,7 +3651,7 @@ async fn amend_rate_history_refuses_a_correction_that_names_a_currency() {
             .await
             .expect_err("a correction naming a currency must be refused");
         assert!(
-            matches!(err, busbar_core_admin::GovernanceError::Validation),
+            matches!(err, GovernanceError::Validation),
             "a correction naming {named} must refuse Validation, got {err:?}"
         );
         assert_eq!(
@@ -3732,7 +3733,7 @@ async fn amend_rate_history_refuses_a_negative_fee_and_appends_nothing() {
             .await
             .expect_err("a correction carrying a negative fee must be refused");
         assert!(
-            matches!(err, busbar_core_admin::GovernanceError::Validation),
+            matches!(err, GovernanceError::Validation),
             "fee {fee} must refuse Validation, got {err:?}"
         );
         assert_eq!(history.len(), 1, "a refused fee {fee} appends nothing");
@@ -3948,7 +3949,7 @@ async fn a_correction_across_a_card_boundary_or_onto_an_absent_plane_is_refused(
     let before = history.len();
     let refused = amend_through_a_journal(&history, &a_correction_body(), ARRIVED + 1).await;
     assert!(
-        matches!(refused, Err(busbar_core_admin::GovernanceError::Validation)),
+        matches!(refused, Err(GovernanceError::Validation)),
         "{refused:?}"
     );
     assert_eq!(
@@ -3966,7 +3967,7 @@ async fn a_correction_across_a_card_boundary_or_onto_an_absent_plane_is_refused(
     }));
     let refused = amend_through_a_journal(&history, &body, ARRIVED).await;
     assert!(
-        matches!(refused, Err(busbar_core_admin::GovernanceError::Validation)),
+        matches!(refused, Err(GovernanceError::Validation)),
         "{refused:?}"
     );
     assert_eq!(history.len(), 1, "a refused correction appends nothing");
@@ -3992,10 +3993,7 @@ async fn amend_at(
     history: &crate::root::kernel::RootHistory,
     body: &[u8],
     arrival_ms: u64,
-) -> (
-    Result<AdminAnswer, busbar_core_admin::GovernanceError>,
-    usize,
-) {
+) -> (Result<AdminAnswer, GovernanceError>, usize) {
     let book = a_memory_book().await;
     let result = amend_rate_history_effect(
         history,
@@ -4022,7 +4020,7 @@ async fn a_correction_that_would_cut_inside_a_stored_row_is_refused() {
         let (result, records) =
             amend_at(&history, &a_window_correction(from, until), arrival).await;
         assert!(
-            matches!(result, Err(busbar_core_admin::GovernanceError::Validation)),
+            matches!(result, Err(GovernanceError::Validation)),
             "[{from}, {until:?}) cuts inside a row and must be refused: {result:?}"
         );
         assert_eq!(history.len(), 1, "[{from}, {until:?}): nothing appended");
@@ -4071,10 +4069,7 @@ async fn a_config_apply_inside_a_bucket_does_not_permit_a_partial_bucket_correct
         2 * DAY_MS + 10 * HOUR_MS,
     )
     .await;
-    assert!(matches!(
-        result,
-        Err(busbar_core_admin::GovernanceError::Validation)
-    ));
+    assert!(matches!(result, Err(GovernanceError::Validation)));
     assert_eq!((history.len(), records), (2, 0));
 }
 
@@ -4090,7 +4085,7 @@ async fn an_open_ended_amend_or_one_ending_after_its_arrival_is_refused() {
         let (result, records) =
             amend_at(&history, &a_window_correction(from, until), arrival).await;
         assert!(
-            matches!(result, Err(busbar_core_admin::GovernanceError::Validation)),
+            matches!(result, Err(GovernanceError::Validation)),
             "[{from}, {until:?}) arriving at {arrival} must be refused: {result:?}"
         );
         assert_eq!(
@@ -4114,7 +4109,7 @@ async fn a_future_dated_correction_is_refused_and_appends_nothing() {
         let (result, records) =
             amend_at(&history, &a_window_correction(from, until), arrival).await;
         assert!(
-            matches!(result, Err(busbar_core_admin::GovernanceError::Validation)),
+            matches!(result, Err(GovernanceError::Validation)),
             "[{from}, {until:?}) opens after the arrival at {arrival} and must be refused: {result:?}"
         );
         assert_eq!(history.len(), 1, "[{from}, {until:?}): nothing appended");
@@ -4161,7 +4156,7 @@ async fn a_replayed_signed_correction_is_refused_and_appends_nothing() {
 
     let replayed = apply(&first, ARRIVED + 2).await;
     assert!(
-        matches!(replayed, Err(busbar_core_admin::GovernanceError::Conflict)),
+        matches!(replayed, Err(GovernanceError::Conflict)),
         "the first correction's signed bytes, sent again, must be refused: {replayed:?}"
     );
     assert_eq!(history.len(), 3, "a replay appends nothing");
@@ -4311,7 +4306,7 @@ async fn a_correction_rate_is_sealed_as_an_exact_integer_or_refused() {
         )
         .await;
         assert!(
-            matches!(refused, Err(busbar_core_admin::GovernanceError::Validation)),
+            matches!(refused, Err(GovernanceError::Validation)),
             "{micro} is not an exact integer of nano-units and must be refused: {refused:?}"
         );
         assert_eq!(
@@ -4383,7 +4378,7 @@ async fn an_amendment_with_no_journal_bound_is_refused_and_appends_nothing() {
     )
     .await
     .expect_err("no journal, no amendment");
-    assert!(matches!(err, busbar_core_admin::GovernanceError::Store));
+    assert!(matches!(err, GovernanceError::Store));
     assert_eq!(history.len(), 1);
 
     let book = a_memory_book().await;
@@ -4432,7 +4427,7 @@ async fn amend_rate_history_refuses_a_correction_that_names_no_reason_window_or_
             .await
             .expect_err("a malformed correction must be refused");
         assert!(
-            matches!(err, busbar_core_admin::GovernanceError::Validation),
+            matches!(err, GovernanceError::Validation),
             "{case} must refuse Validation, got {err:?}"
         );
         assert_eq!(
@@ -4445,7 +4440,7 @@ async fn amend_rate_history_refuses_a_correction_that_names_no_reason_window_or_
     let history = a_seeded_history();
     assert!(matches!(
         amend_through_a_journal(&history, b"not json", ARRIVED).await,
-        Err(busbar_core_admin::GovernanceError::Validation)
+        Err(GovernanceError::Validation)
     ));
     assert_eq!(history.len(), 1);
 }
@@ -4456,7 +4451,7 @@ async fn amend_rate_history_refuses_when_there_is_no_history_to_amend() {
     let err = amend_through_a_journal(&empty, &a_correction_body(), ARRIVED)
         .await
         .expect_err("an empty history cannot be amended");
-    assert!(matches!(err, busbar_core_admin::GovernanceError::NotFound));
+    assert!(matches!(err, GovernanceError::NotFound));
     assert_eq!(empty.len(), 0);
 }
 
@@ -4774,7 +4769,7 @@ async fn a_correction_the_journal_retained_is_in_force_and_answered_not_yet_kept
                 &an_attribution(),
             )
             .await,
-            Err(busbar_core_admin::GovernanceError::Conflict)
+            Err(GovernanceError::Conflict)
         ),
         "a re-submission is refused: the correction is already applied"
     );
@@ -4860,7 +4855,7 @@ async fn a_keyed_commit_with_a_late_store_ack_seals_one_policy() {
             },
         )
         .replaying(cache, Some(Arc::clone(&replay_store)));
-        busbar_core_admin::Governance::execute_new_verb(
+        busbar_core_admin::governance::Governance::execute_new_verb(
             &governance,
             KernelVerb::CommitUpgrade,
             &admin,
@@ -5405,7 +5400,7 @@ async fn a_fee_correction_that_names_no_fee_the_card_holds_is_refused() {
         let history = a_plane_card_history(5);
         let refused = amend_through_a_journal(&history, &body, ARRIVED).await;
         assert!(
-            matches!(refused, Err(busbar_core_admin::GovernanceError::Validation)),
+            matches!(refused, Err(GovernanceError::Validation)),
             "{why}: {refused:?}"
         );
         assert_eq!(
@@ -5570,7 +5565,7 @@ async fn a_retried_correction_of_a_sum_or_its_member_is_recognised_and_appends_n
         let retried =
             amend_rate_history_effect(&history, None, &body, ARRIVED + 1, &an_attribution()).await;
         assert!(
-            matches!(retried, Err(busbar_core_admin::GovernanceError::Conflict)),
+            matches!(retried, Err(GovernanceError::Conflict)),
             "{rates:?}: the retry is recognised as applied: {retried:?}"
         );
         assert_eq!(
@@ -5600,7 +5595,7 @@ async fn a_correction_naming_no_class_or_sum_of_the_lane_is_refused_and_appends_
     )
     .await;
     assert!(
-        matches!(refused, Err(busbar_core_admin::GovernanceError::Validation)),
+        matches!(refused, Err(GovernanceError::Validation)),
         "{refused:?}"
     );
     assert_eq!(
