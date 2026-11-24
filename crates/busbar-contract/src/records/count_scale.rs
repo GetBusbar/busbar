@@ -83,11 +83,8 @@ impl UsageLedger {
             model.normalize_scale6()?;
         }
         for change in delta.lanes {
-            let position = row
-                .lanes
-                .iter()
-                .position(|model| model.lane == change.lane);
-            let model = match position {
+            let position = row.lanes.iter().position(|model| model.lane == change.lane);
+            let lane = match position {
                 Some(position) => &mut row.lanes[position],
                 None => {
                     row.lanes.push(LaneTokens {
@@ -122,8 +119,8 @@ impl UsageLedger {
                 .iter_mut()
                 .try_for_each(LaneTokens::normalize_scale6);
         }
-        let mut models = self.lanes.clone();
-        for row in &mut models {
+        let mut lanes = self.lanes.clone();
+        for row in &mut lanes {
             row.normalize_scale6()?;
         }
         self.lanes = lanes;
@@ -137,8 +134,8 @@ impl UsageDelta {
         if self.lanes.iter().all(|model| model.scale == COUNT_SCALE) {
             return Ok(());
         }
-        let mut models = self.lanes.clone();
-        for row in &mut models {
+        let mut lanes = self.lanes.clone();
+        for row in &mut lanes {
             row.normalize_scale6()?;
         }
         self.lanes = lanes;
