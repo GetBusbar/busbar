@@ -1307,3 +1307,150 @@ async fn r0_a_recovered_snapshot_takes_the_full_per_operation_restore() {
         "the attach's replay, then one full restore per recovered operation"
     );
 }
+
+// R0b (SETTLE-THROUGHPUT, loop 40085 DIAG-SETTLE): R0's one replay per batch still scanned every
+// recovery head in the Store, so one batch cost grew with the backlog (19,830 heads: 43,522 round
+// trips, 17 s in `phase.T.replay`). The receipt restore needs the stored selection only of the
+// batch's own operations.
+
+/// Counts every store round trip (read, scan, commit, clock) made through it.
+struct CountingRoundTrips {
+    actual: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    calls: std::sync::atomic::AtomicU64,
+}
+impl CountingRoundTrips {
+    fn now(&self) -> u64 {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn tally(&self) {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+impl busbar_contract::persistence::PersistenceBackend for CountingRoundTrips {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.actual.info()
+    }
+    fn read(
+        &self,
+        request: Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        self.tally();
+        self.actual.read(request)
+    }
+    fn scan(
+        &self,
+        request: Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        self.tally();
+        self.actual.scan(request)
+    }
+    fn commit(
+        &self,
+        candidate: busbar_contract::persistence::PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        self.tally();
+        self.actual.commit(candidate, key)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.tally();
+        self.actual.clock(dataset)
+    }
+}
+
+/// A fresh root usage Intent (revision 0, first sent now) for a raw recovery operation of its own.
+fn r0b_usage_intent(bucket: &str) -> crate::governance::recovery::RecoveryEvent {
+    let sent = crate::store::now_ms();
+    let child = GovState::usage_recovery_child(
+        bucket,
+        0,
+        crate::governance::exact_debt::ExactUsageDelta {
+            requests: 1,
+            billable_requests: 1,
+            ..Default::default()
+        },
+        Default::default(),
+        sent,
+    )
+    .unwrap()
+    .expect("a non-zero usage child");
+    crate::governance::recovery::RecoveryEvent {
+        operation_id: child.operation_id,
+        revision: 0,
+        previous_event: None,
+        kind: child.kind,
+        body_fingerprint: child.body_fingerprint,
+        state: crate::governance::recovery::RecoveryState::Intent,
+        first_sent_at_ms: child.first_sent_at_ms,
+        payload: child.payload,
+    }
+}
+
+/// Keep `count` own-node recovery heads that stay selected and unsettled: the backlog.
+async fn r0b_backlog(gov: &GovState, count: usize) {
+    let heads: Vec<_> = (0..count)
+        .map(|_| r0b_usage_intent("r0b-backlog"))
+        .collect();
+    for chunk in heads.chunks(64) {
+        for result in gov
+            .keep_recovery_events(chunk, &vec![false; chunk.len()])
+            .await
+        {
+            result.unwrap();
+        }
+    }
+}
+
+/// The store round trips one flush pass spends settling one batch of four live units, over a
+/// store-backed recovery that already holds `backlog` own-node heads.
+async fn r0b_pass_round_trips(backlog: usize) -> u64 {
+    let backend = Arc::new(CountingRoundTrips {
+        actual: crate::real_store::native_backend().await,
+        calls: std::sync::atomic::AtomicU64::new(0),
+    });
+    let store = crate::real_store::core_over(backend.clone()).await;
+    let cm = grouped_cost();
+    let key = key(&format!("vk_r0b_backlog_{backlog}"), Some("g"));
+    store.identity().put_key(&key).await.unwrap();
+    let now = crate::store::now();
+    let gov = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    attach_store_custody(&gov, &store).await;
+    r0b_backlog(&gov, backlog).await;
+
+    r0_finish(&gov, &cm, &key, now, 0xe1..=0xe4, "r0b-backlog");
+    let before = backend.now();
+    gov.flush_unit_checkpoints().await.unwrap();
+    let spent = backend.now() - before;
+    for id in 0xe1..=0xe4u8 {
+        assert!(
+            !gov.unit_checkpoint_pending(&[id; 16]),
+            "backlog {backlog}: the live unit settled and left the book"
+        );
+    }
+    spent
+}
+
+/// WHO: the settlement flusher's phase T over one batch of four live units it sealed, beside a
+/// backlog of N own-node recovery heads (selected, unsettled, still in the Store).
+/// DOES: (R0b) the round trips the pass spends do not grow with N: the receipt restore reads only
+/// the batch's own operations' heads (keyed), never every head in the Store. N = 0 against
+/// N = 400: at most a small constant apart, whatever N.
+/// WHY: R0's one replay per batch scanned and verified every head (19,830 heads: 43,522 round
+/// trips and 17 s for one batch of 128), so settlement slowed as it fell behind and could never
+/// catch up before the 20,000 custody cap refused new work (SETTLE-THROUGHPUT, loop 40085).
+#[tokio::test]
+async fn r0b_a_batch_restore_costs_the_same_whatever_the_backlog() {
+    let without = r0b_pass_round_trips(0).await;
+    let with = r0b_pass_round_trips(400).await;
+    assert!(
+        with <= without + 32,
+        "one batch of 4 live units: {without} store round trips over no backlog, {with} over \
+         400 backlog heads; the receipt restore must read only the batch's own heads"
+    );
+}
