@@ -404,6 +404,14 @@ fn open_unit_facts() -> Facts {
                 .chain(protocol_rows())
                 .collect(),
             }),
+            // Where the plane declares its 1.5.5 routed entries sit (`D_ADOPTS_ROOT`), as a real
+            // plane states them: the lane's provider, and so its 1.5.5 protocol, is read from
+            // `models`.
+            reach: Some(crate::LegacyReach {
+                term: TERM.to_owned(),
+                kind: "widget".to_owned(),
+                routed: vec![vec!["models".to_owned()]],
+            }),
             ..crate::Moves::default()
         },
         ..facts()
