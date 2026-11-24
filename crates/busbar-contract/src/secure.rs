@@ -61,7 +61,8 @@ impl SecureString {
     }
 
     /// Append `text`. When it does not fit, the held text moves into a fresh block of at least
-    /// twice the capacity and the old block is wiped before it is freed.
+    /// twice the capacity and the old block is wiped before it is freed. Both copies are
+    /// character by character, never `memcpy`.
     ///
     /// # Panics
     /// When the length overflows `usize` (as `String` growth does).
@@ -73,12 +74,12 @@ impl SecureString {
             .expect("secure text length");
         if len > self.0.capacity() {
             let mut next = String::with_capacity(len.max(self.0.capacity().saturating_mul(2)));
-            next.push_str(&self.0);
+            push_chars(&mut next, &self.0);
             // Only `len` was ever written in the old block (adoption scrubbed its spare).
             let mut old = std::mem::replace(&mut self.0, next);
             old.as_mut_str().zeroize();
         }
-        self.0.push_str(text);
+        push_chars(&mut self.0, text);
     }
 
     /// Append one character.
@@ -137,7 +138,24 @@ impl From<String> for SecureString {
 /// One exact copy of `s`.
 impl From<&str> for SecureString {
     fn from(s: &str) -> Self {
-        Self(s.to_owned())
+        let mut text = String::with_capacity(s.len());
+        push_chars(&mut text, s);
+        Self(text)
+    }
+}
+
+/// Append `text` to `into`, which already has the room, one character at a time and never through
+/// `memcpy`, so no secret is left in a vector register (see [`busbar_secure::copy_bytes`]): an ASCII
+/// character is one byte store, a wider one at most four. Safe code cannot copy bytes into a `String`
+/// without revalidating them, so the loop is over characters; `black_box` keeps it from becoming a
+/// `memcpy` or a vector loop.
+fn push_chars(into: &mut String, text: &str) {
+    debug_assert!(
+        into.capacity() - into.len() >= text.len(),
+        "the room is made first"
+    );
+    for c in text.chars() {
+        into.push(std::hint::black_box(c));
     }
 }
 

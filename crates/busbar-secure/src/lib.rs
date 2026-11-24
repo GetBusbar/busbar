@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Shared byte custody: live bytes grow by copy-and-wipe, consumed bytes are wiped, and
-//! dropping the owner wipes the live extent. Mutable borrows are slices and cannot grow.
+//! dropping the owner wipes the live extent. Mutable borrows are slices and cannot grow. Every copy
+//! into or within custody (append, growth, compaction, `into_vec`, `Clone`, `From<&[u8]>`) is
+//! byte-wise ([`copy_bytes`]), never `memcpy`, so no secret is left in a vector register.
 //! Reexported by the contract and plugin ABI; plugins depend only on their ABI facade.
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
@@ -130,7 +132,7 @@ impl SecureVec {
     pub fn into_vec(mut self) -> Vec<u8> {
         if self.head != 0 {
             let live = self.len();
-            self.v.copy_within(self.head..self.end, 0);
+            shift_front(&mut self.v, self.head, self.end);
             wipe(&mut self.v[live..self.end]);
             self.head = 0;
             self.end = live;
@@ -184,7 +186,7 @@ impl SecureVec {
     /// [`Overflow`] when the memory for `b` cannot be allocated.
     pub fn extend(&mut self, b: &[u8]) -> Result<(), Overflow> {
         self.room(b.len())?;
-        self.v[self.end..self.end + b.len()].copy_from_slice(b);
+        copy_bytes(&mut self.v[self.end..self.end + b.len()], b);
         self.end += b.len();
         Ok(())
     }
@@ -250,7 +252,7 @@ impl SecureVec {
         let need = live.checked_add(add).ok_or(Overflow)?;
         if self.head >= live && need <= self.v.len() {
             // At least half the used span is consumed: move the `live` (≤ `head`) bytes to 0.
-            self.v.copy_within(self.head..self.end, 0);
+            shift_front(&mut self.v, self.head, self.end);
             moved(live);
             wipe(&mut self.v[live..self.end]);
             self.head = 0;
@@ -264,7 +266,7 @@ impl SecureVec {
         let mut n: Vec<u8> = Vec::new();
         n.try_reserve_exact(cap).map_err(|_| Overflow)?;
         n.resize(cap, 0); // the one zero-fill, at growth only
-        n[..live].copy_from_slice(&self.v[self.head..self.end]);
+        copy_bytes(&mut n[..live], &self.v[self.head..self.end]);
         moved(live);
         // The old block's live span (the rest is zero) is wiped, then freed.
         let mut old = std::mem::replace(&mut self.v, n);
@@ -353,7 +355,9 @@ impl From<Vec<u8>> for SecureVec {
 /// One exact copy of `b`.
 impl From<&[u8]> for SecureVec {
     fn from(b: &[u8]) -> Self {
-        Self::from(b.to_vec())
+        let mut v = vec![0; b.len()];
+        copy_bytes(&mut v, b);
+        Self::from(v)
     }
 }
 
@@ -397,6 +401,28 @@ pub enum Tail {
 fn wipe(s: &mut [u8]) {
     s.fill(0);
     zeroize::optimization_barrier(&*s);
+}
+
+/// THE CUSTODY COPY: copy `from` into `into` (the shorter length) one byte at a time, never through
+/// `memcpy`. A libc `memcpy` stages the bytes it moves in caller-saved vector registers and leaves them
+/// there (aarch64 glibc: a 65..=128-byte copy leaves bytes 32..64 in q4/q5); the next code that saves
+/// those registers writes them onto a stack nobody wipes. The first unwind in a process does exactly
+/// that: it resolves the unwinder's lazily bound symbols, and the aarch64 glibc resolver
+/// (`_dl_runtime_resolve`) saves q0..q7 on the stack. `black_box` keeps the compiler from turning this
+/// loop back into a `memcpy` or a vector loop, so at most one byte is ever in a register. Every copy of
+/// bytes into custody (this crate's, the contract's, the plugin ABI's) goes through here.
+pub fn copy_bytes(into: &mut [u8], from: &[u8]) {
+    for (to, byte) in into.iter_mut().zip(from) {
+        *to = std::hint::black_box(*byte);
+    }
+}
+
+/// Move `v[head..end]` to `v[..end - head]` one byte at a time (see [`copy_bytes`]). Front to back, so
+/// an overlapping move (`head < end - head`) reads each byte before it is overwritten.
+fn shift_front(v: &mut [u8], head: usize, end: usize) {
+    for at in head..end {
+        v[at - head] = std::hint::black_box(v[at]);
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
