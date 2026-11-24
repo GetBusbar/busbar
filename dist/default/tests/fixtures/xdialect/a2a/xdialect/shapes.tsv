@@ -4,8 +4,14 @@
 # by spec.rs's `proto` reader: jsonrpc-v10 inside the JSON-RPC 2.0 envelope (`;jsonrpc=request:<method>` and
 # `;jsonrpc=result`), http_json-v10 and grpc-v10 as the plain message. As for http_json-v03, http_json-v10 has a
 # request row only where the body carries the request (the two send operations; the task is named in the route).
-# A2A 1.0 publishes no JSON-RPC error message in a2a.proto, so the 1.0 dialects have no error row.
+# A2A 1.0 publishes no error message in a2a.proto. Its JSON-RPC errors are "the standard JSON-RPC 2.0 error object"
+# (specification-1.0.0.md section 9.5: code, message, data an array of ProtoJSON Any), the same envelope a2a-0.3.0.json
+# defines as JSONRPCErrorResponse and the plane renders for both JSON-RPC versions alike (busbar-plane-a2a 4c356ee
+# plane-agents/src/proto.rs:280-296, Binding::JsonRpc), so jsonrpc-v10 error rows read that definition. http_json-v10
+# errors are AIP-193 google.rpc.Status JSON (section 11.6), which no pinned document defines: it has no error row.
 # A2A 0.3.0 defines no error body for HTTP+JSON (section 3.2.3 names the status only), so http_json-v03 has no error row.
+# grpc-v03 is a gRPC caller naming `a2a-version: 0.3` on the one gRPC line Busbar serves (cells.tsv): what it sends
+# is that line's lf.a2a.v1 message (A2A 0.3.0's own a2a.v1 service has no route), so its rows are grpc-v10's.
 dialect	op	kind	document	sha256	reader	pointer
 jsonrpc-v03	SendMessage	request	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/SendMessageRequest
 jsonrpc-v03	SendMessage	answer	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/SendMessageResponse
@@ -46,6 +52,11 @@ jsonrpc-v10	CancelTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5
 jsonrpc-v10	CancelTask	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.Task;jsonrpc=result
 jsonrpc-v10	SubscribeToTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SubscribeToTaskRequest;jsonrpc=request:SubscribeToTask
 jsonrpc-v10	SubscribeToTask	event	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.StreamResponse;jsonrpc=result
+jsonrpc-v10	SendMessage	error	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/JSONRPCErrorResponse
+jsonrpc-v10	SendStreamingMessage	error	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/JSONRPCErrorResponse
+jsonrpc-v10	GetTask	error	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/JSONRPCErrorResponse
+jsonrpc-v10	CancelTask	error	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/JSONRPCErrorResponse
+jsonrpc-v10	SubscribeToTask	error	a2a-0.3.0.json	97d6e2435336836cd1d41dffacf83a1a97902b62b826ef14ec5704db85c95f17	schema	#/definitions/JSONRPCErrorResponse
 http_json-v10	SendMessage	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageRequest
 http_json-v10	SendMessage	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageResponse
 http_json-v10	SendStreamingMessage	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageRequest
@@ -63,3 +74,13 @@ grpc-v10	CancelTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f
 grpc-v10	CancelTask	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.Task
 grpc-v10	SubscribeToTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SubscribeToTaskRequest
 grpc-v10	SubscribeToTask	event	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.StreamResponse
+grpc-v03	SendMessage	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageRequest
+grpc-v03	SendMessage	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageResponse
+grpc-v03	SendStreamingMessage	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SendMessageRequest
+grpc-v03	SendStreamingMessage	event	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.StreamResponse
+grpc-v03	GetTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.GetTaskRequest
+grpc-v03	GetTask	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.Task
+grpc-v03	CancelTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.CancelTaskRequest
+grpc-v03	CancelTask	answer	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.Task
+grpc-v03	SubscribeToTask	request	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.SubscribeToTaskRequest
+grpc-v03	SubscribeToTask	event	a2a-1.0.0.proto	4b74c0baa923ae0acb55474e548f1d6e5d3f83b80d757b65f8bf3e99a3c2257f	proto	lf.a2a.v1.StreamResponse

@@ -40,9 +40,12 @@
 //!
 //! `transport`: `http` (default), `sigv4` (signed with the key's AWS credential; `sigv4: {region,
 //! service}`), `ws` or `grpc`. `error: {kind, words}`: where a refusal's error kind and words sit
-//! in this dialect's error body. Then per mode (`whole`, `stream`): `method` (default `POST`; `GET`
-//! for `ws`), `path` (with any query), `route` (its template, `{name}` a parameter: the envelope's
-//! `route`), `headers`, `body` (JSON) or `raw` (base64), `status` (default 200), `content_type` (the
+//! in this dialect's error body; a `grpc` caller adds `grpc_status: {"<status> <kind>": code}`, the
+//! gRPC status each refusal of the table is answered with, and its `kind` and `words` point into
+//! the refusal's status details (`grpc-status-details-bin`, a `google.rpc.Status` read as
+//! ProtoJSON). Then per mode (`whole`, `stream`): `method` (default `POST`; `GET` for `ws`),
+//! `path` (with any query), `route` (its template, `{name}` a parameter: the envelope's `route`),
+//! `headers`, `body` (JSON) or `raw` (base64), `status` (default 200), `content_type` (the
 //! answer's media type), `content` (the pointer of the content's text in the answer body, or in each
 //! event of a stream); a stream adds `framing`, `end` and `failed` (rules: `{"data": "[DONE]"}`, the
 //! last event's data; `{"name": "message_stop"}`, its name; `{"pointer": "/type", "value": v}`, its
@@ -973,6 +976,10 @@ pub struct Answered {
     /// A session's text frames, in order.
     pub frames: Vec<Vec<u8>>,
     pub grpc_status: Option<String>,
+    /// A gRPC answer's `grpc-message`, as sent (percent-encoded).
+    pub grpc_message: Option<String>,
+    /// A gRPC answer's `grpc-status-details-bin`, as sent (base64).
+    pub grpc_details: Option<String>,
     /// A session's tool call id: the one the member's own call frame carried, which the caller's
     /// `{call_id}` was answered with.
     pub call_id: Option<String>,
@@ -1071,6 +1078,8 @@ fn parse_answer(raw: &[u8]) -> Result<Answered, String> {
         complete,
         frames: Vec::new(),
         grpc_status: None,
+        grpc_message: None,
+        grpc_details: None,
         call_id: None,
     })
 }
@@ -2203,11 +2212,6 @@ pub fn refusal_holds(
     error_at: Option<&ErrorAt>,
     after: &Aftermath<'_>,
 ) -> Vec<Fault> {
-    let Aftermath {
-        dialled,
-        records,
-        audit,
-    } = *after;
     let mut faults = Vec::new();
     if read.status != refusal.status {
         faults.push(Fault::product(
@@ -2230,39 +2234,313 @@ pub fn refusal_holds(
                     ),
                 ));
             }
-            match error_at {
-                None => faults.push(Fault::case(
+            error_words_hold(cell, refusal, &body, error_at, &mut faults);
+        }
+    }
+    faults.extend(unbilled_holds(refusal, after));
+    faults
+}
+
+/// The refusal's kind and words where the caller dialect's error document holds them.
+fn error_words_hold(
+    cell: &Cell,
+    refusal: &Refusal,
+    body: &Value,
+    error_at: Option<&ErrorAt>,
+    faults: &mut Vec<Fault>,
+) {
+    let Some(at) = error_at else {
+        faults.push(Fault::case(
+            4,
+            format!("the case states no `error` pointers for {}", cell.caller),
+        ));
+        return;
+    };
+    let kind = json::pointer(body, &at.kind).and_then(|v| v.as_str());
+    // The table's `-` kind: the caller dialect's error document states no kind
+    // (nanojev's `{"error": ...}`), so the refusal must carry none.
+    let stated = (refusal.kind != "-").then_some(refusal.kind.as_str());
+    if kind != stated {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "the refusal's kind is {kind:?}, the table's is {}",
+                refusal.kind
+            ),
+        ));
+    }
+    let words = json::pointer(body, &at.words).and_then(|v| v.as_str());
+    if words != Some(refusal.words.as_str()) {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "the refusal says {words:?}, the table's words are {:?}",
+                refusal.words
+            ),
+        ));
+    }
+}
+
+/// CHECK 4, a refused row of a gRPC caller (`transport: grpc`). gRPC states a refusal in its
+/// status, not in an HTTP status and a JSON body (gRPC over HTTP/2: `:status 200`, then
+/// `grpc-status`, `grpc-message` and `grpc-status-details-bin` closing the call, no message):
+/// the table's `<status> <kind>` is answered the gRPC status the caller's `error.grpc_status`
+/// names for it (the plane's documented mapping, A2A 1.0 section 5.4 for A2A), `grpc-message`
+/// says the table's words, and the status details (a `google.rpc.Status`, read here as ProtoJSON)
+/// state the same code and words and hold the kind and words where `error` points. Then, as
+/// every refusal: nothing dialled, no unit billed, the documented audit action.
+pub fn grpc_refusal_holds(
+    cell: &Cell,
+    refusal: &Refusal,
+    read: &Answered,
+    error_at: Option<&ErrorAt>,
+    grpc_status: &Value,
+    after: &Aftermath<'_>,
+) -> Vec<Fault> {
+    let mut faults = Vec::new();
+    if read.status != 200 {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "a gRPC refusal is answered HTTP 200 with its status in grpc-status; read {}",
+                read.status
+            ),
+        ));
+    }
+    if !read
+        .media_type()
+        .is_some_and(|media| media.starts_with("application/grpc"))
+    {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "the gRPC refusal's content type is {:?}, not application/grpc",
+                read.header("content-type")
+            ),
+        ));
+    }
+    if !read.body.is_empty() {
+        faults.push(Fault::product(
+            4,
+            "a gRPC refusal carries no response message",
+        ));
+    }
+    let documented = format!("{} {}", refusal.status, refusal.kind);
+    match grpc_status[documented.as_str()].as_u64() {
+        None => faults.push(Fault::case(
+            4,
+            format!(
+                "the case's `error.grpc_status` for {} names no gRPC status for the refusal `{documented}`",
+                cell.caller
+            ),
+        )),
+        Some(code) => {
+            if read.grpc_status.as_deref() != Some(code.to_string().as_str()) {
+                faults.push(Fault::product(
                     4,
-                    format!("the case states no `error` pointers for {}", cell.caller),
-                )),
-                Some(at) => {
-                    let kind = json::pointer(&body, &at.kind).and_then(|v| v.as_str());
-                    // The table's `-` kind: the caller dialect's error document states no kind
-                    // (nanojev's `{"error": ...}`), so the refusal must carry none.
-                    let stated = (refusal.kind != "-").then_some(refusal.kind.as_str());
-                    if kind != stated {
-                        faults.push(Fault::product(
-                            4,
-                            format!(
-                                "the refusal's kind is {kind:?}, the table's is {}",
-                                refusal.kind
-                            ),
-                        ));
-                    }
-                    let words = json::pointer(&body, &at.words).and_then(|v| v.as_str());
-                    if words != Some(refusal.words.as_str()) {
-                        faults.push(Fault::product(
-                            4,
-                            format!(
-                                "the refusal says {words:?}, the table's words are {:?}",
-                                refusal.words
-                            ),
-                        ));
-                    }
-                }
+                    format!(
+                        "the gRPC refusal closed with grpc-status {:?}, the table's `{documented}` is {code}",
+                        read.grpc_status
+                    ),
+                ));
             }
         }
     }
+    let message = read.grpc_message.as_deref().map(percent_decode);
+    if message.as_deref() != Some(refusal.words.as_str()) {
+        faults.push(Fault::product(
+            4,
+            format!(
+                "the gRPC refusal's grpc-message says {message:?}, the table's words are {:?}",
+                refusal.words
+            ),
+        ));
+    }
+    let details = read
+        .grpc_details
+        .as_deref()
+        .ok_or_else(|| "the gRPC refusal carries no grpc-status-details-bin".to_owned())
+        .and_then(|text| {
+            base64::engine::general_purpose::STANDARD_NO_PAD
+                .decode(text.trim().trim_end_matches('='))
+                .map_err(|_| "the gRPC refusal's grpc-status-details-bin is not base64".to_owned())
+        })
+        .and_then(|bytes| rpc_status_json(&bytes));
+    match details {
+        Err(why) => faults.push(Fault::product(4, why)),
+        Ok(status) => {
+            let code = status["code"].as_u64().unwrap_or(0).to_string();
+            if read.grpc_status.as_deref() != Some(code.as_str()) {
+                faults.push(Fault::product(
+                    4,
+                    format!(
+                        "the gRPC refusal's status details state code {code}, its grpc-status is {:?}",
+                        read.grpc_status
+                    ),
+                ));
+            }
+            if status["message"].as_str() != message.as_deref() {
+                faults.push(Fault::product(
+                    4,
+                    format!(
+                        "the gRPC refusal's status details say {:?}, its grpc-message {message:?}",
+                        status["message"].as_str()
+                    ),
+                ));
+            }
+            error_words_hold(cell, refusal, &status, error_at, &mut faults);
+        }
+    }
+    faults.extend(unbilled_holds(refusal, after));
+    faults
+}
+
+/// One field of a protobuf message on the wire: its number and its varint or length-delimited
+/// value (fixed-width values are passed over).
+enum WireField<'a> {
+    Varint(u32, u64),
+    Bytes(u32, &'a [u8]),
+}
+
+fn wire_varint(bytes: &[u8], at: &mut usize) -> Result<u64, String> {
+    let mut value = 0u64;
+    for shift in (0..64).step_by(7) {
+        let byte = *bytes
+            .get(*at)
+            .ok_or_else(|| "a varint runs past its message".to_owned())?;
+        *at += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(value);
+        }
+    }
+    Err("a varint is longer than ten bytes".to_owned())
+}
+
+/// The fields of one protobuf message, the harness's own reader (no plane code).
+fn wire_fields(bytes: &[u8]) -> Result<Vec<WireField<'_>>, String> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let key = wire_varint(bytes, &mut at)?;
+        let number = u32::try_from(key >> 3).map_err(|_| "a field number past u32".to_owned())?;
+        match key & 7 {
+            0 => out.push(WireField::Varint(number, wire_varint(bytes, &mut at)?)),
+            1 | 5 => {
+                let width = if key & 7 == 1 { 8 } else { 4 };
+                if at + width > bytes.len() {
+                    return Err("a fixed-width field runs past its message".to_owned());
+                }
+                at += width;
+            }
+            2 => {
+                let len = usize::try_from(wire_varint(bytes, &mut at)?)
+                    .map_err(|_| "a length past usize".to_owned())?;
+                let value = bytes
+                    .get(at..at + len)
+                    .ok_or_else(|| "a length-delimited field runs past its message".to_owned())?;
+                at += len;
+                out.push(WireField::Bytes(number, value));
+            }
+            other => return Err(format!("wire type {other} is not one a message holds")),
+        }
+    }
+    Ok(out)
+}
+
+fn wire_text(bytes: &[u8], what: &str) -> Result<String, String> {
+    String::from_utf8(bytes.to_vec()).map_err(|_| format!("{what} is not UTF-8"))
+}
+
+/// A `google.rpc.Status` (`code` 1, `message` 2, `details` 3: `google.protobuf.Any`) as its
+/// ProtoJSON: `{code, message, details: [{"@type", ...}]}`. A `google.rpc.ErrorInfo` detail is
+/// read as `{"@type", reason, domain, metadata}`; any other detail as `{"@type", value}` (base64).
+fn rpc_status_json(bytes: &[u8]) -> Result<Value, String> {
+    let bad =
+        |why: String| format!("the gRPC refusal's status details are no google.rpc.Status: {why}");
+    let mut status = Map::new();
+    let mut details = Vec::new();
+    for field in wire_fields(bytes).map_err(bad)? {
+        match field {
+            WireField::Varint(1, code) => {
+                status.insert("code", Value::from(code));
+            }
+            WireField::Bytes(2, text) => {
+                status.insert(
+                    "message",
+                    Value::from(wire_text(text, "the message").map_err(bad)?.as_str()),
+                );
+            }
+            WireField::Bytes(3, any) => details.push(any_json(any).map_err(bad)?),
+            _ => {}
+        }
+    }
+    status.insert("details", Value::from(details));
+    Ok(Value::from(status))
+}
+
+/// A `google.protobuf.Any` (`type_url` 1, `value` 2) as its ProtoJSON.
+fn any_json(bytes: &[u8]) -> Result<Value, String> {
+    let mut kind = String::new();
+    let mut value: &[u8] = &[];
+    for field in wire_fields(bytes)? {
+        match field {
+            WireField::Bytes(1, text) => kind = wire_text(text, "a detail's type URL")?,
+            WireField::Bytes(2, bytes) => value = bytes,
+            _ => {}
+        }
+    }
+    let mut out = Map::new();
+    out.insert("@type", Value::from(kind.as_str()));
+    if kind.ends_with("/google.rpc.ErrorInfo") {
+        let mut metadata = Map::new();
+        for field in wire_fields(value)? {
+            match field {
+                WireField::Bytes(1, text) => {
+                    out.insert("reason", Value::from(wire_text(text, "a reason")?.as_str()));
+                }
+                WireField::Bytes(2, text) => {
+                    out.insert("domain", Value::from(wire_text(text, "a domain")?.as_str()));
+                }
+                WireField::Bytes(3, entry) => {
+                    let (mut key, mut text) = (String::new(), String::new());
+                    for part in wire_fields(entry)? {
+                        match part {
+                            WireField::Bytes(1, k) => key = wire_text(k, "a metadata key")?,
+                            WireField::Bytes(2, v) => text = wire_text(v, "a metadata value")?,
+                            _ => {}
+                        }
+                    }
+                    metadata.insert(key.as_str(), Value::from(text.as_str()));
+                }
+                _ => {}
+            }
+        }
+        if !metadata.is_empty() {
+            out.insert("metadata", Value::from(metadata));
+        }
+    } else {
+        out.insert(
+            "value",
+            Value::from(
+                base64::engine::general_purpose::STANDARD
+                    .encode(value)
+                    .as_str(),
+            ),
+        );
+    }
+    Ok(Value::from(out))
+}
+
+/// The tail of CHECK 4 every refusal holds, whatever its caller's transport: nothing dialled, a
+/// unit sealed and billed nothing, the documented audit action written for it.
+fn unbilled_holds(refusal: &Refusal, after: &Aftermath<'_>) -> Vec<Fault> {
+    let Aftermath {
+        dialled,
+        records,
+        audit,
+    } = *after;
+    let mut faults = Vec::new();
     if dialled > 0 {
         faults.push(Fault::product(
             4,
@@ -3579,6 +3857,8 @@ impl<'t> Matrix<'t> {
                     complete: answer.trailers,
                     frames: Vec::new(),
                     grpc_status: answer.grpc_status,
+                    grpc_message: answer.grpc_message,
+                    grpc_details: answer.grpc_details,
                     call_id: None,
                 }),
             Transport::Ws => self.runtime.block_on(ws_session(
@@ -4052,18 +4332,25 @@ impl<'t> Matrix<'t> {
                 });
             let actions: BTreeSet<String> = refusal.audit.iter().cloned().collect();
             let audit = self.audit(&actions, unit.as_deref());
-            faults.extend(refusal_holds(
-                shapes,
-                cell,
-                refusal,
-                &read,
-                error_at.as_ref(),
-                &Aftermath {
-                    dialled,
-                    records: &records,
-                    audit: &audit,
-                },
-            ));
+            let after = Aftermath {
+                dialled,
+                records: &records,
+                audit: &audit,
+            };
+            // The caller dialect's spelling decides how its refusals are stated: a gRPC caller's in
+            // its gRPC status (`error.grpc_status` maps the table's refusal to it), every other
+            // caller's in an HTTP status and its error document.
+            faults.extend(match caller_transport {
+                Transport::Grpc => grpc_refusal_holds(
+                    cell,
+                    refusal,
+                    &read,
+                    error_at.as_ref(),
+                    &caller["error"]["grpc_status"],
+                    &after,
+                ),
+                _ => refusal_holds(shapes, cell, refusal, &read, error_at.as_ref(), &after),
+            });
             return faults;
         }
         let route = route.expect("a served run has its upstream route");
