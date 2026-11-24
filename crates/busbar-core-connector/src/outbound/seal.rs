@@ -264,6 +264,7 @@ impl Slots {
     }
 
     /// The stream the slots are bound to.
+    #[cfg(test)]
     pub(crate) const fn stream(&self) -> Option<u64> {
         self.stream
     }

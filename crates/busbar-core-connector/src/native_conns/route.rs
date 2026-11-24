@@ -56,11 +56,11 @@ pub(crate) struct Via {
     pub(crate) trust: Option<Arc<rustls::ClientConfig>>,
 }
 
+/// One judgement as it answered: the address it chose (or its refusal) and the others it resolved.
+pub(crate) type Judged = (Result<SocketAddr, Verdict>, Vec<SocketAddr>);
+
 /// A judgement's answer, taken if it has come; else the waker is kept for when it does.
-fn taken(
-    answer: &Answer,
-    cx: &mut Context<'_>,
-) -> Option<(Result<SocketAddr, Verdict>, Vec<SocketAddr>)> {
+fn taken(answer: &Answer, cx: &mut Context<'_>) -> Option<Judged> {
     let mut a = answer.lock().expect("judgement");
     match a.0.take() {
         Some(verdict) => Some((verdict, std::mem::take(&mut a.2))),
@@ -141,10 +141,7 @@ pub(crate) fn both_judged(
     target: &Answer,
     via: &Via,
     cx: &mut Context<'_>,
-) -> Option<(
-    (Result<SocketAddr, Verdict>, Vec<SocketAddr>),
-    (Result<SocketAddr, Verdict>, Vec<SocketAddr>),
-)> {
+) -> Option<(Judged, Judged)> {
     let first = taken(target, cx)?;
     match taken(&via.answer, cx) {
         Some(second) => Some((first, second)),

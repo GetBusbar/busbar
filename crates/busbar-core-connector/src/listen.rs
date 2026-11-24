@@ -26,33 +26,10 @@ use crate::socket;
 #[must_use]
 pub fn default_max_conns() -> usize {
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *CAP.get_or_init(|| match open_files_limit() {
+    *CAP.get_or_init(|| match crate::child_job::open_files_limit() {
         None => usize::MAX,
         Some(soft) => (soft.saturating_sub(open_descriptors()) / 2).max(1),
     })
-}
-
-/// The soft open-files limit; `None` when there is none.
-#[cfg(unix)]
-#[allow(unsafe_code)]
-fn open_files_limit() -> Option<usize> {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `getrlimit` writes the one `rlimit` it is given.
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0
-        || limit.rlim_cur == libc::RLIM_INFINITY
-    {
-        return None;
-    }
-    Some(usize::try_from(limit.rlim_cur).unwrap_or(usize::MAX))
-}
-
-/// No open-files limit to derive from off unix.
-#[cfg(not(unix))]
-fn open_files_limit() -> Option<usize> {
-    None
 }
 
 /// The descriptors this process holds now (the listing's own descriptor not counted); 0 when they
@@ -112,7 +89,7 @@ impl ConnCount {
 }
 
 /// A TLS handshake's bound when its settings name none: 1.5.5's `limits.tls_handshake_timeout_secs`
-pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 1.5.5's accept-error backoff, on backon: 5 ms doubling to a 250 ms cap, no jitter, no retry
 /// limit. `next_delay` answers `None` (retry now) for an aborted or interrupted accept, which also

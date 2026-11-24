@@ -419,7 +419,7 @@ pub struct EngineIdentityProof {
 }
 
 /// The first line of the statement an [`EngineIdentityProof`] signs.
-pub const ENGINE_IDENTITY_STATEMENT_TAG: &str = "busbar-engine-identity/v1";
+const ENGINE_IDENTITY_STATEMENT_TAG: &str = "busbar-engine-identity/v1";
 
 /// The statement an [`EngineIdentityProof`] signs (see [`EngineIdentityProof::signature`]).
 #[must_use]

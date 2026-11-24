@@ -860,7 +860,7 @@ pub(crate) async fn get_operation(
     };
     let body = match operation_body(&key, &actor, looked, &live) {
         Ok(body) => body,
-        Err(refused) => return refused,
+        Err(refused) => return *refused,
     };
     (
         StatusCode::OK,
@@ -913,12 +913,12 @@ fn operation_body(
     actor: &str,
     looked: Looked,
     live: &Live,
-) -> Result<busbar_contract::json::Value, Response> {
+) -> Result<busbar_contract::json::Value, Box<Response>> {
     let operation_id = operation_id(actor, key);
     Ok(match looked {
         Looked::Retained { receipt } => {
             let Some(intent) = decode_intent(&receipt) else {
-                return Err(unreadable_replay());
+                return Err(Box::new(unreadable_replay()));
             };
             busbar_contract::json::json!({
                 "idempotency_key": key, "principal": actor, "operation_id": operation_id,
@@ -943,11 +943,11 @@ fn operation_body(
             completed_at,
         } => {
             let Some(done) = decode_answer(&answer) else {
-                return Err(gate::admin_error_envelope(
+                return Err(Box::new(gate::admin_error_envelope(
                     500,
                     "internal",
                     "the stored answer is unreadable",
-                ));
+                )));
             };
             let response = busbar_contract::json::parse_value(done.body).unwrap_or_default();
             let rejected = done.status >= 400;
