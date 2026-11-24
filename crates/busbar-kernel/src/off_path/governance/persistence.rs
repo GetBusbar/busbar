@@ -9,7 +9,9 @@
 pub mod custody_leftover;
 pub mod identity;
 pub mod ledger;
-#[cfg_attr(not(test), expect(dead_code, reason = "M10 cold path, wired at SW"))]
+// M10 cold path (PN), wired at SW: test-only until then, as the dead-code escape ratchet
+// (tests/arch/escapes.json) admits no new `expect(dead_code)` (the C1 form).
+#[cfg(test)]
 pub(crate) mod node_cells;
 pub mod prices;
 pub mod recovery;
