@@ -1382,6 +1382,15 @@ impl<'h> Resolver<'h> {
         description: &str,
     ) -> Option<Piece<'i>> {
         match flags {
+            // D-ANON-MINT-NO-DIAL: a caller that is not a verified principal (the anonymous one, or none) never
+            // reaches a carrier: its offer is refused here and nothing is accepted or held.
+            RV_ACCEPT if !self.media_caller() => {
+                tracing::info!(
+                    route = self.route,
+                    "a media session refused: its caller is not a verified principal"
+                );
+                Some(media_caller_refused(exchange))
+            }
             RV_ACCEPT => match self.host.rendezvous_accept(self.route, description).await {
                 Ok((local, bridge)) => {
                     held.insert(exchange, bridge);
@@ -1789,6 +1798,23 @@ fn rv_failed<'i>(exchange: u32, denied: &RecordsDenied, text: Option<&str>) -> P
     };
     let mut reply = Reply::new();
     let put = encode_refusal(&mut reply, status, code, text.unwrap_or(fixed));
+    debug_assert!(put.is_ok(), "a REFUSAL fits a Reply");
+    Piece {
+        exchange,
+        flags: P_RV_FAILED,
+        bytes: PieceBytes::Records(reply),
+    }
+}
+
+/// The P_RV_FAILED of an offer whose caller may not cause a media session (D-ANON-MINT-NO-DIAL).
+fn media_caller_refused<'i>(exchange: u32) -> Piece<'i> {
+    let mut reply = Reply::new();
+    let put = encode_refusal(
+        &mut reply,
+        403,
+        R_DENIED,
+        "a media session needs a verified caller",
+    );
     debug_assert!(put.is_ok(), "a REFUSAL fits a Reply");
     Piece {
         exchange,
