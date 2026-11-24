@@ -303,6 +303,17 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
         r#"{"usage":{"classes":{"input":"2","output":"1","request_bytes":"40"},"fee_count":0}}"#,
     );
     assert!(bill_holds(&cell, &planted, std::slice::from_ref(&right), &plain).is_empty());
+    // An unstated fee is 0 (designer 1A, XD-STACK-HARNESS CHANGE 1): a case that states no fee unit
+    // is judged against `fee_count` all the same, so a fee charged where none is due is reported.
+    let unstated_fee = tree(
+        r#"{"usage":{"classes":{"input":"2","output":"1","request_bytes":"40"},"fee_count":1}}"#,
+    );
+    reported(
+        &cell,
+        &bill_holds(&cell, &planted, std::slice::from_ref(&unstated_fee), &plain),
+        6,
+        &["charged", "fee"],
+    );
 
     // 3b. A plane's fee unit and measured class, read from its declared facts: a stated fee is
     //     judged against `fee_count`, a measured class billed above 0 and left out of the
