@@ -691,20 +691,18 @@ impl Breaker for BreakerAdapter {
         }
     }
 
-    /// K3 standing ruling: a generation spends only its own ledger and an exhausted ledger refuses
-    /// the debit, so an unspent attempt is never refunded and a retired generation's refund
-    /// cannot stand in for a unit a freshly installed cap never had.
     fn spend_budget(&self, destination: DestinationId) -> bool {
-        match &self.retained {
-            Some(routes) => {
-                routes.contains_key(&destination)
-                    && self
-                        .budgets
-                        .get(&destination)
-                        .is_none_or(|budget| budget.spend())
+        if let Some(routes) = &self.retained {
+            if !routes.contains_key(&destination) {
+                return false;
             }
-            None => self.unit.spend_budget(destination),
+            if let Some(budget) = self.budgets.get(&destination) {
+                budget.debit_admitted();
+            }
+        } else if let Some(budget) = self.unit.budget(destination) {
+            budget.debit_admitted();
         }
+        true
     }
 
     fn refund_budget(&self, destination: DestinationId) {
