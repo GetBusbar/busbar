@@ -1,14 +1,20 @@
 name: plane-mcp
 group: planes
-description: MCP tool calls through the mcp plane to one registered server (tools/call, tools/list).
-env:
-  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
+description: MCP tool calls through the tools plane to one registered server (tools/call, tools/list).
 config: |
+  config_version: 1
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
   public_url: "http://{LISTEN}"
+  store: { module: memory }
   identity-providers:
-    admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    # 1.6 reads a key from `authorization` alone unless the keys instance names its carriers:
+    # the anthropic and gemini clients present theirs in `x-api-key` and `x-goog-api-key`.
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
   auth:
     chain: [keys]
     admin_auth: [admin-tokens]
@@ -17,33 +23,34 @@ config: |
     bench:
       limits:
         - { requests: 1000000000, per: minute }
-  advanced:
-    allow_destinations: ["127.0.0.1"]
-  store: { module: memory }
-  providers:
-    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
-  models:
-    m-openai: { provider: openai }
-  mcp:
-    canonical_uri: "http://{LISTEN}/mcp"
-    authorization_servers: ["http://{ADMIN}"]
-    scopes_supported: ["mcp:tools:list", "mcp:tools:call"]
+  providers: {}
   tools:
-    probe:
-      url: "{MOCK_TLS}/mcp"
-      allow_private: true
-      tls: { ca_cert_pem: {MOCK_CA_PEM_JSON} }
-      pin: { mechanism: cert_spki, key: "{MOCK_SPKI}" }
-      tools_allow:
-        ping:
-          schema_hash: "sha256:{MCP_SCHEMA_HASH}"
-          description: "Returns the label it was given."
+    format: 2
+    canonical_uri: "http://{LISTEN}/mcp"
+    resource: { authorization_servers: ["http://{ADMIN}"] }
+    servers:
+      probe:
+        url: "{MOCK_TLS}/mcp"
+        core_upstream: true
+        allow_private: true
+        tls:
+          trust: {MOCK_CA_PEM_JSON}
+          pin_spki: ["{MOCK_SPKI}"]
+        pin: { mechanism: cert_spki }
+        tools_allow:
+          ping:
+            description: "Returns the label it was given."
+  trust:
+    tools:
+      probe:
+        items:
+          ping: "sha256:{MCP_SCHEMA_HASH}"
 providers: |
-  openai: { protocol: openai, base_url: "{MOCK}" }
+  {}
 setup:
-  - mint_key: { as: KEY, group: bench }
+  # The tools plane admits only a key minted for its canonical URI.
+  - mint_key: { as: AT, group: bench, allow: [tools], audience: "http://{LISTEN}/mcp" }
   - http: { listener: admin, path: /api/v1/admin/tools/probe/connect }
-  - audience_token: { as: AT, from: "{KEY}", aud: "http://{LISTEN}/mcp" }
 cases:
   - name: tools/call
     shape: { closed: 32 }
