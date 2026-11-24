@@ -2,6 +2,41 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
+use crate::test_hooks::member_sets::{bind, Described};
+use busbar_contract::member_set::MemberSetWords;
+
+/// A plane declaring scope kind `pool`, as the llm plane's image does (test code may spell its words):
+/// root term `pools`, its member sets directly in its block.
+const POOLS_PLANE: Described = Described {
+    key: "llm",
+    fallback: true,
+    root_term: "pools",
+    words: MemberSetWords {
+        set: "pool",
+        sets: "pools",
+        member: "model",
+        members: "models",
+    },
+    scope_kinds: &["pool"],
+    member_paths: &["/models/*"],
+    member_set_paths: &["/*"],
+};
+
+/// The proof plane: root term `fleet`, its member sets at `/convoys/*`, scope kind `convoy`.
+const FLEET_PLANE: Described = Described {
+    key: "fleet",
+    fallback: false,
+    root_term: "fleet",
+    words: MemberSetWords {
+        set: "convoy",
+        sets: "convoys",
+        member: "truck",
+        members: "trucks",
+    },
+    scope_kinds: &["convoy"],
+    member_paths: &["/trucks/*"],
+    member_set_paths: &["/convoys/*"],
+};
 
 #[test]
 fn group_yaml_round_trips_exactly() {
@@ -129,13 +164,14 @@ fn every_limit_metric_serde_round_trips() {
 
 #[test]
 fn limit_pool_and_downgrade_to_wire_shape_is_byte_identical_to_pre_generalization() {
+    bind(&[POOLS_PLANE]);
     let l: LimitCfg = busbar_contract::yaml::from_str(
         "{ budget: 5000, per: month, pool: frontier, on_exhaust: downgrade, \
              downgrade_to: value }",
     )
     .expect("pool + downgrade_to parse");
-    assert_eq!(l.scope, Some(ScopeRef::set("frontier")));
-    assert_eq!(l.downgrade_to, Some(ScopeRef::set("value")));
+    assert_eq!(l.scope, Some(ScopeRef::of("pool", "frontier")));
+    assert_eq!(l.downgrade_to, Some(ScopeRef::of("pool", "value")));
 
     let out = busbar_contract::yaml::to_string(&l).expect("serializes");
     assert!(
@@ -228,6 +264,7 @@ fn provision_child_builds_leaf_from_nearest_default() {
 
 #[test]
 fn distinct_groups_cannot_share_a_generated_enforcement_identity() {
+    bind(&[POOLS_PLANE]);
     let mut groups: BTreeMap<String, GroupCfg> = busbar_contract::yaml::from_str(
         r#"
 a:
@@ -253,4 +290,208 @@ a:
     let bucket = &cost.group_named("a").unwrap().buckets[0];
     assert_eq!(bucket.bucket_id, "group:a@day#pool:x@day");
     assert_eq!(cost.group_named("a").unwrap().buckets.len(), 1);
+}
+
+/// A key of group `group`, reaching every group bucket its chain names.
+fn group_key(group: &str) -> busbar_contract::records::VirtualKey {
+    busbar_contract::records::VirtualKey {
+        id: "k".into(),
+        enabled: true,
+        group: Some(group.into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_limit_scoped_by_a_declared_kind_parses_validates_and_charges_only_its_set() {
+    // The proof plane declares kind `convoy`; core spells no kind, so its limit loads with no
+    // core change and its bucket is that convoy's alone.
+    bind(&[FLEET_PLANE]);
+    let groups: BTreeMap<String, GroupCfg> = busbar_contract::yaml::from_str(
+        "haulers:\n  limits:\n    - { requests: 2, per: minute, convoy: north }\n    - { requests: 50, per: hour }\n",
+    )
+    .expect("a limit scoped by a declared kind parses");
+    let limit = &groups["haulers"].limits[0];
+    assert_eq!(limit.scope, Some(ScopeRef::of("convoy", "north")));
+    let out = busbar_contract::yaml::to_string(limit).expect("serializes");
+    assert!(
+        out.contains("convoy: north"),
+        "the wire key is the scope's own kind: {out}"
+    );
+
+    let mut errors = Vec::new();
+    validate_groups(&groups, &|set| set == "north", &mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+    errors.clear();
+    validate_groups(&groups, &|set| set == "south", &mut errors);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("`convoy: north`") && errors[0].contains("no such convoy exists"),
+        "the refusal is in the plane's words: {errors:?}"
+    );
+    // Existence is judged under the limit's own kind: a set `north` of a plane declaring another
+    // kind is not one a `convoy:` limit can name.
+    errors.clear();
+    validate_groups_in(
+        &groups,
+        &|kind, set| kind == "convoy" && set == "north",
+        &mut errors,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    errors.clear();
+    validate_groups_in(
+        &groups,
+        &|kind, set| kind == "pool" && set == "north",
+        &mut errors,
+    );
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("`convoy: north`") && errors[0].contains("no such convoy exists"),
+        "{errors:?}"
+    );
+
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &groups);
+    let key = group_key("haulers");
+    let chain = cost.chain_for(&key).expect("the group resolves");
+    let buckets: Vec<_> = chain
+        .iter()
+        .filter(|bucket| bucket.group_name == Some("haulers"))
+        .collect();
+    assert_eq!(buckets.len(), 2, "{buckets:?}");
+    let scoped = buckets
+        .iter()
+        .find(|bucket| bucket.scope.is_some())
+        .expect("the convoy bucket");
+    assert_eq!(scoped.bucket_id, "group:haulers@minute#convoy:north");
+    assert!(
+        scoped.applies_to("fleet", "north"),
+        "a request walked on north charges the north bucket"
+    );
+    assert!(
+        !scoped.applies_to("fleet", "south"),
+        "a request walked on south never charges the north bucket"
+    );
+    let wide = buckets
+        .iter()
+        .find(|bucket| bucket.scope.is_none())
+        .expect("the group-wide bucket");
+    assert!(
+        wide.applies_to("fleet", "north") && wide.applies_to("fleet", "south"),
+        "a group-wide limit charges every request"
+    );
+}
+
+#[test]
+fn an_undeclared_scope_key_is_refused_naming_the_declared_kinds() {
+    bind(&[POOLS_PLANE, FLEET_PLANE]);
+    let got = match busbar_contract::yaml::from_str::<LimitCfg>(
+        "{ requests: 2, per: minute, depot: north }",
+    ) {
+        Ok(ok) => panic!("an undeclared scope key parsed: {ok:?}"),
+        Err(e) => e.to_string(),
+    };
+    assert!(got.contains("unknown field `depot`"), "{got}");
+    assert!(
+        got.contains("`pool`") && got.contains("`convoy`"),
+        "the refusal lists every declared scope kind: {got}"
+    );
+}
+
+#[test]
+fn a_pool_limit_loads_to_todays_bucket_with_the_pool_plane_bound() {
+    bind(&[POOLS_PLANE]);
+    let groups: BTreeMap<String, GroupCfg> = busbar_contract::yaml::from_str(
+        "team:\n  limits:\n    - { budget: 5000, per: month, pool: frontier, on_exhaust: downgrade, downgrade_to: value }\n",
+    )
+    .expect("a pool limit parses");
+    let limit = &groups["team"].limits[0];
+    assert_eq!(limit.scope, Some(ScopeRef::of("pool", "frontier")));
+    assert_eq!(limit.downgrade_to, Some(ScopeRef::of("pool", "value")));
+    let mut errors = Vec::new();
+    validate_groups(
+        &groups,
+        &|set| set == "frontier" || set == "value",
+        &mut errors,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    errors.clear();
+    validate_groups_in(
+        &groups,
+        &|kind, set| kind == "pool" && set == "frontier",
+        &mut errors,
+    );
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("`downgrade_to: value`") && errors[0].contains("no such pool"),
+        "downgrade_to names a set of the limit's own kind: {errors:?}"
+    );
+
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &groups);
+    let key = group_key("team");
+    let chain = cost.chain_for(&key).expect("the group resolves");
+    let bucket = chain
+        .iter()
+        .find(|bucket| bucket.group_name == Some("team"))
+        .expect("the pool bucket");
+    assert_eq!(bucket.bucket_id, "group:team@month#pool:frontier");
+    assert!(bucket.applies_to("llm", "frontier"));
+    assert!(!bucket.applies_to("llm", "value"));
+    // An unqualified lane is the fallback plane's (core's own member set table): judged the same.
+    assert!(bucket.applies_to("", "frontier"));
+}
+
+/// MONEY: two planes each hold a member set named `north` (the pool plane `llm`, the proof plane
+/// `fleet`). A limit scoped `convoy: north` is judged under the serving plane's declared kinds, so it
+/// checks and charges only requests the convoy plane served on `north`, never the pool plane's
+/// `north`; and `pool: north` the other way round. An unqualified lane (and an instance no registry
+/// row is) is core's table, judged under the fallback plane's (`llm`) kinds. A group-wide limit
+/// charges all.
+#[test]
+fn a_scoped_limit_charges_only_the_plane_declaring_its_kind_when_two_planes_share_a_set_name() {
+    bind(&[POOLS_PLANE, FLEET_PLANE]);
+    let groups: BTreeMap<String, GroupCfg> = busbar_contract::yaml::from_str(
+        "haulers:\n  limits:\n    - { requests: 2, per: minute, convoy: north }\n    - { requests: 3, per: minute, pool: north }\n    - { requests: 50, per: hour }\n",
+    )
+    .expect("limits scoped by two declared kinds parse");
+    let mut errors = Vec::new();
+    validate_groups_in(&groups, &|_, set| set == "north", &mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &groups);
+    let key = group_key("haulers");
+    let chain = cost.chain_for(&key).expect("the group resolves");
+    let bucket = |id: &str| {
+        chain
+            .iter()
+            .find(|bucket| bucket.bucket_id == id)
+            .unwrap_or_else(|| panic!("bucket {id}"))
+    };
+    let convoy = bucket("group:haulers@minute#convoy:north");
+    let pool = bucket("group:haulers@minute#pool:north");
+    assert!(
+        convoy.applies_to("fleet", "north"),
+        "the convoy plane's north charges the convoy limit"
+    );
+    assert!(
+        !convoy.applies_to("llm", "north"),
+        "the pool plane's north never charges the convoy limit"
+    );
+    assert!(
+        !convoy.applies_to("", "north"),
+        "an unqualified lane is the fallback (pool) plane's"
+    );
+    assert!(pool.applies_to("llm", "north") && pool.applies_to("", "north"));
+    assert!(
+        !pool.applies_to("fleet", "north"),
+        "the convoy plane's north never charges the pool limit"
+    );
+    assert!(
+        !convoy.applies_to("elsewhere", "north") && pool.applies_to("elsewhere", "north"),
+        "an instance no registry row is, is judged as core's table (the fallback plane's kinds)"
+    );
+    let wide = chain
+        .iter()
+        .find(|bucket| bucket.group_name == Some("haulers") && bucket.scope.is_none())
+        .expect("the group-wide bucket");
+    assert!(wide.applies_to("fleet", "north") && wide.applies_to("llm", "north"));
 }

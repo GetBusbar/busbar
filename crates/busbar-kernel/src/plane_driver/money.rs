@@ -37,7 +37,7 @@ const NANOS_PER_MICRO: u128 = 1_000;
 
 /// The audit action of a live session or stream unit whose priced usage crossed an `on_exhaustion:
 /// finish` budget limit it was let run past (SESSION-BUDGET-CUT): one row per unit and limit.
-pub const ACTION_BUDGET_OVERSHOOT: &str = "budget_overshoot";
+const ACTION_BUDGET_OVERSHOOT: &str = "budget_overshoot";
 
 /// The unit's captured audit facts, written by `post` straight into the buffer that keeps them.
 fn captured_facts(post: &dyn EndPost, key: UnitKey) -> Option<AuditFacts> {
@@ -880,14 +880,14 @@ impl PlaneMoney {
             return Err(Refusal::Unavailable);
         }
         let money = &open.money;
-        let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
+        let (plane, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
         let chain = money
             .cost
             .chain_carried(&money.key, money.charge.chain())
             .map_err(|_| Refusal::Unavailable)?;
         let targets = chain
             .iter()
-            .filter(|bucket| bucket.applies_to_set(member_set))
+            .filter(|bucket| bucket.applies_to(plane, member_set))
             .map(|bucket| crate::governance::unit_checkpoint::UnitTarget {
                 bucket: bucket.bucket_id.to_string(),
                 window: crate::governance::budget_window(bucket.window, money.arrived),
@@ -1526,11 +1526,11 @@ impl PlaneMoney {
             let previous = units.entry(name.clone()).or_default();
             *previous = previous.checked_add(*count).ok()?;
         }
-        let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
+        let (plane, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
         let targets = match m.cost.chain_carried(&m.key, m.charge.chain()) {
             Ok(chain) => chain
                 .iter()
-                .filter(|bucket| bucket.applies_to_set(member_set))
+                .filter(|bucket| bucket.applies_to(plane, member_set))
                 .map(|bucket| UnitTarget {
                     bucket: bucket.bucket_id.to_string(),
                     window: crate::governance::budget_window(bucket.window, m.arrived),
@@ -1669,10 +1669,10 @@ impl PlaneMoney {
     }
 
     fn dry(&self, unit: UnitKey, m: &UnitMoney, counts: &[(u32, Count)]) -> bool {
-        let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
+        let (plane, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&m.member_set);
         let remaining = self
             .gov
-            .session_budget_remaining(&m.cost, &m.key, m.arrived, member_set);
+            .session_budget_remaining(&m.cost, &m.key, m.arrived, plane, member_set);
         let money = remaining.hard.is_some() || remaining.finish.is_some();
         if !money && remaining.units.is_empty() {
             return false;
@@ -1862,7 +1862,7 @@ impl PlaneMoney {
         }
         if added != 0 {
             let label = match limit {
-                busbar_contract::kept::Text::Fixed(word) => metrics::SharedString::const_str(*word),
+                busbar_contract::kept::Text::Fixed(word) => metrics::SharedString::const_str(word),
                 busbar_contract::kept::Text::Shared(shared) => {
                     metrics::SharedString::from(Arc::clone(shared))
                 }

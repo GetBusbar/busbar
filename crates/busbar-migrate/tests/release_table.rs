@@ -66,8 +66,13 @@ fn release_table_is_strictly_increasing_and_ends_at_config_format() {
         last.records,
         u64::from(busbar_migrate::records::evolve::RECORD_FORMAT)
     );
-    assert!(OLDEST_FORMAT <= CONFIG_FORMAT);
-    assert!(OLDEST_FORMAT >= last.oldest, "a floor only rises");
+    const {
+        assert!(CONFIG_FORMAT.checked_sub(OLDEST_FORMAT).is_some());
+    }
+    assert!(
+        OLDEST_FORMAT.checked_sub(last.oldest).is_some(),
+        "a floor only rises"
+    );
     assert_eq!(upgrade::TABLE.releases, RELEASES);
     assert_eq!(upgrade::TABLE.oldest, OLDEST_FORMAT);
     assert_eq!(upgrade::TABLE.current, CONFIG_FORMAT);

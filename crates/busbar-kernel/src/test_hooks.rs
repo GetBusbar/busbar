@@ -106,7 +106,7 @@ pub mod metric_words {
 
 /// A fallback plane that states [`metric_words::FALLBACK`] and nothing else (D298), for a test that
 /// reads core's series with no plane of its own bound.
-pub static METRIC_WORDS_PLANE: crate::plane_driver::registry::PlaneDecl =
+static METRIC_WORDS_PLANE: crate::plane_driver::registry::PlaneDecl =
     metric_words_decl("metric-words");
 
 /// [`METRIC_WORDS_PLANE`]'s row under the registry key `key`: a word a plane states is read under
@@ -166,12 +166,12 @@ const fn metric_words_decl(key: &'static str) -> crate::plane_driver::registry::
     }
 }
 
-/// Bind [`METRIC_WORDS_PLANE`] as the process's only registered plane.
+/// Bind `METRIC_WORDS_PLANE` as the process's only registered plane.
 pub fn bind_metric_words_plane() {
     crate::plane_driver::registry::publish_planes(&[&METRIC_WORDS_PLANE]);
 }
 
-/// Bind the [`METRIC_WORDS_PLANE`] row under the key `plane` as the process's only registered plane.
+/// Bind the `METRIC_WORDS_PLANE` row under the key `plane` as the process's only registered plane.
 pub fn bind_metric_words_plane_as(plane: &'static str) {
     let row: &'static crate::plane_driver::registry::PlaneDecl =
         Box::leak(Box::new(metric_words_decl(plane)));
@@ -268,6 +268,21 @@ pub mod member_sets {
             default_section: None,
             door: None,
         }))
+    }
+
+    /// Declare, with no plane row, that a loaded plane image's root term is `root_term` and that it
+    /// checks grants under `kinds` (as a describe's `D_ROOT_TERM` and `D_CHECKED_KIND` do): its grant
+    /// is then `allowed_<root_term>`, granting `kinds`, and each of them is a declared kind. Additive
+    /// for the process, like the describes it stands for. A test that grants a plane's member sets
+    /// with no plane bound states the plane's words here, spelled in the test itself.
+    pub fn declare_grant(root_term: &str, kinds: &[&str]) {
+        let checked: Vec<Box<str>> = kinds.iter().map(|kind| Box::<str>::from(*kind)).collect();
+        crate::plane_driver::port_routes::declare_described_kinds(
+            Some(root_term),
+            &[],
+            &[],
+            &checked,
+        );
     }
 
     /// Publish `planes`, in order, as the process's registered planes (replacing any list bound

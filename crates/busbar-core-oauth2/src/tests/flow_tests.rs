@@ -182,7 +182,7 @@ fn the_start_cookie_carries_exactly_the_attributes_it_should() {
         let c = cookie.to_str().expect("a visible-ASCII cookie");
 
         let mut jar = Jar::new(secure_expected);
-        jar.store(&c, id.authorize_path());
+        jar.store(c, id.authorize_path());
         assert!(
             jar.header_for(id.authorize_path()).is_some(),
             "the approval resolver reads this cookie at {}: {c}",

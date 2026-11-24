@@ -187,7 +187,7 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
     let folded;
     let (text, template) = match work.overlay {
         Some(read) => {
-            folded = overlay::fold(text, read, work.report)?;
+            folded = overlay::fold(text, read, work.facts.moves.legacy_term(), work.report)?;
             let template = Template::read(&folded, work.facts.env, "config.yaml")?;
             (folded.as_str(), template)
         }

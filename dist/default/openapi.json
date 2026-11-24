@@ -9076,7 +9076,7 @@
             "type": "string"
           },
           "nanos_per_unit": {
-            "description": "The rate the card prices with, in nano-units of the cost unit per unit of the class, as\ndecimal text. Null: the stored figure is finer than one nano-unit, so the card cannot hold\nit and refuses to price the class.",
+            "description": "The rate the card prices with, in nano-units of the cost unit per unit of the class, as\ndecimal text. Null when the stored rate is unrepresentable or conflicting figures\nresolve to the same class, so the card refuses to price it.",
             "type": [
               "string",
               "null"

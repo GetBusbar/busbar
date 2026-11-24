@@ -40,7 +40,7 @@ pub enum SumFault {
 
 /// A sum's name grammar: `[a-z][a-z0-9_]{0,31}`.
 #[must_use]
-pub fn unit_name_ok(name: &str) -> bool {
+fn unit_name_ok(name: &str) -> bool {
     let mut bytes = name.bytes();
     name.len() <= 32
         && bytes.next().is_some_and(|first| first.is_ascii_lowercase())

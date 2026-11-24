@@ -288,16 +288,6 @@ pub fn scope_kind_index(kind: &str) -> Option<u32> {
         .map(|i| i as u32)
 }
 
-/// Every admitted plane's member-set facts ([`crate::config::member_sets::MemberSetDecl`]), one per
-/// plane instance, in plane order: what the one member-set reader is handed.
-#[must_use]
-pub fn member_set_decls() -> Vec<crate::config::member_sets::MemberSetDecl<'static>> {
-    plane_decls()
-        .iter()
-        .map(|decl| crate::config::member_sets::MemberSetDecl::of(&decl.declaration))
-        .collect()
-}
-
 /// Every scope kind the admitted planes declare, in plane order then each plane's declared order,
 /// with repeats: the kinds a grant or a limit may be scoped by, none of them core's own word.
 pub fn declared_scope_kinds() -> impl Iterator<Item = &'static str> {
@@ -317,6 +307,24 @@ pub fn words_of(instance: &str) -> busbar_contract::member_set::MemberSetWords {
 
 pub fn plane_decl_for(key: &str) -> Option<&'static PlaneDecl> {
     plane_decls().iter().copied().find(|d| d.key == key)
+}
+
+/// Whether a request served by plane instance `instance` is one a limit scoped under `kind` can
+/// judge: the admitted plane `instance` declares `kind` (its row's `scope_kinds`). The empty
+/// instance (an unqualified lane), and an instance no registry row is, are core's own member set
+/// table, judged under the kinds the fallback plane's grant grants
+/// ([`fallback_grant_kinds`](crate::plane_grants::grant::fallback_grant_kinds), the kinds
+/// [`crate::endpoints::core_table_kind`] reads): the rule such a lane was judged by before.
+#[must_use]
+pub fn instance_declares_kind(instance: &str, kind: &str) -> bool {
+    match (!instance.is_empty())
+        .then(|| plane_decl_for(instance))
+        .flatten()
+    {
+        Some(decl) => decl.scope_kinds.iter().any(|held| *held == kind),
+        None => crate::plane_grants::grant::fallback_grant_kinds()
+            .is_some_and(|kinds| kinds.iter().any(|held| *held == kind)),
+    }
 }
 
 pub fn plane_decl_for_config_section(section: &str) -> Option<&'static PlaneDecl> {

@@ -508,13 +508,15 @@ mod routed {
     }
 
     fn limit(metric: LimitMetric, amount: u64, pool: Option<&str>) -> LimitCfg {
+        // Core's member set table is the plane's whose root term is `pools` (kind `pool`).
+        crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
         LimitCfg {
             selected: None,
             of: None,
             metric,
             amount,
             per: (metric != LimitMetric::Concurrent).then_some(LimitWindow::Total),
-            scope: pool.map(ScopeRef::set),
+            scope: pool.map(|value| ScopeRef::of("pool", value)),
             on_exhaust: None,
             downgrade_to: None,
             on_exhaustion: None,
@@ -525,7 +527,7 @@ mod routed {
     fn downgrading(pool: &str, cents: u64, to: &str) -> LimitCfg {
         LimitCfg {
             on_exhaust: Some(OnExhaust::Downgrade),
-            downgrade_to: Some(ScopeRef::set(to)),
+            downgrade_to: Some(ScopeRef::of("pool", to)),
             on_exhaustion: None,
             ..limit(LimitMetric::Budget, cents, Some(pool))
         }
@@ -585,7 +587,8 @@ mod routed {
             id: "k".into(),
             enabled: true,
             group: Some("team".into()),
-            allowed_scopes: scopes.map(|names| names.iter().map(|n| ScopeRef::set(*n)).collect()),
+            allowed_scopes: scopes
+                .map(|names| names.iter().map(|n| ScopeRef::of("pool", *n)).collect()),
             ..Default::default()
         })
     }
@@ -709,7 +712,7 @@ mod routed {
 
     fn budget_refusal(c: &Charged) -> &LimitBlocked {
         match c.admitted.as_ref() {
-            Some(Err(NativeAdmissionError::Blocked(blocked))) => blocked,
+            Some(Err(NativeAdmissionError::Blocked(blocked))) => &**blocked,
             Some(Ok(_)) => panic!("the unit was admitted"),
             Some(Err(error)) => panic!("refused, but not by a limit: {error:?}"),
             None => panic!("the walk was refused: {:?}", c.walked),

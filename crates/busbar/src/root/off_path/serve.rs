@@ -232,7 +232,6 @@ pub(crate) fn compose_native(
         native: Some(native),
         post: Some(post),
         billing: Some(billing),
-        ..Served::default()
     }
 }
 

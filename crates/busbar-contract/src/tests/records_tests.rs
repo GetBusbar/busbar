@@ -32,7 +32,7 @@ fn sample_key() -> VirtualKey {
         id: "vk_1".to_string(),
         generation_hash: "deadbeefdeadbeef".to_string(),
         name: "test".to_string(),
-        allowed_scopes: Some(vec![ScopeRef::set("p")]),
+        allowed_scopes: Some(vec![ScopeRef::of("pool", "p")]),
         enabled: true,
         created_at: 42,
         group: Some("growth".to_string()),
@@ -70,7 +70,7 @@ fn scope_allowed_pool_kind_c6_semantics() {
     let mut k = sample_key();
     k.allowed_scopes = None;
     assert!(k.scope_allowed("pool", "anything"), "omitted = all scopes");
-    k.allowed_scopes = Some(vec![ScopeRef::set("fast")]);
+    k.allowed_scopes = Some(vec![ScopeRef::of("pool", "fast")]);
     assert!(k.scope_allowed("pool", "fast"));
     assert!(!k.scope_allowed("pool", "cold"));
     k.allowed_scopes = Some(Vec::new());
@@ -85,7 +85,7 @@ fn scope_allowed_pool_kind_c6_semantics() {
 fn scope_allowed_cross_kind_is_fail_closed() {
     let mut k = sample_key();
 
-    k.allowed_scopes = Some(vec![ScopeRef::set("fast")]);
+    k.allowed_scopes = Some(vec![ScopeRef::of("pool", "fast")]);
     assert!(k.scope_allowed("pool", "fast"));
     for future_kind in ["grid_server", "agent", "some_kind_not_invented_yet"] {
         assert!(
@@ -115,7 +115,7 @@ fn scope_allowed_cross_kind_is_fail_closed() {
 #[test]
 fn scope_allowed_is_kind_specific() {
     let mut k = sample_key();
-    k.allowed_scopes = Some(vec![ScopeRef::set("fast")]);
+    k.allowed_scopes = Some(vec![ScopeRef::of("pool", "fast")]);
     assert!(k.scope_allowed("pool", "fast"));
     assert!(
         !k.scope_allowed("grid_server", "fast"),
@@ -127,7 +127,10 @@ fn scope_allowed_is_kind_specific() {
 #[test]
 fn allowed_pools_wire_shape_is_byte_identical_to_pre_generalization() {
     let mut k = sample_key();
-    k.allowed_scopes = Some(vec![ScopeRef::set("fast"), ScopeRef::set("slow")]);
+    k.allowed_scopes = Some(vec![
+        ScopeRef::of("pool", "fast"),
+        ScopeRef::of("pool", "slow"),
+    ]);
     let json = crate::json::to_string(&k).unwrap();
     assert!(
         json.contains(r#""allowed_pools":["fast","slow"]"#),
@@ -143,7 +146,10 @@ fn allowed_pools_wire_shape_is_byte_identical_to_pre_generalization() {
     let back: VirtualKey = crate::json::parse_str(legacy_wire).unwrap();
     assert_eq!(
         back.allowed_scopes,
-        Some(vec![ScopeRef::set("fast"), ScopeRef::set("slow")])
+        Some(vec![
+            ScopeRef::of("pool", "fast"),
+            ScopeRef::of("pool", "slow")
+        ])
     );
 
     let round: VirtualKey = crate::json::parse_str(&json).unwrap();
@@ -153,16 +159,24 @@ fn allowed_pools_wire_shape_is_byte_identical_to_pre_generalization() {
     none_grant.allowed_scopes = None;
     let json_none = crate::json::to_string(&none_grant).unwrap();
     assert!(
-        json_none.contains(r#""allowed_pools":null"#),
-        "omitted grant serializes as bare `null`, same as before: {json_none}"
+        !json_none.contains("allowed_") && !json_none.contains("scoped"),
+        "an omitted grant writes no grant field and no scoped marker: {json_none}"
     );
+    let back: VirtualKey = crate::json::parse_str(&json_none).unwrap();
+    assert_eq!(back.allowed_scopes, None, "and reads back unscoped");
 
     let mut empty_grant = sample_key();
     empty_grant.allowed_scopes = Some(Vec::new());
     let json_empty = crate::json::to_string(&empty_grant).unwrap();
     assert!(
-        json_empty.contains(r#""allowed_pools":[]"#),
-        "explicit-empty grant serializes as a bare `[]`, same as before: {json_empty}"
+        json_empty.contains(r#""scoped":true"#) && !json_empty.contains("allowed_"),
+        "an explicit-empty grant writes the scoped marker and no kind: {json_empty}"
+    );
+    let back: VirtualKey = crate::json::parse_str(&json_empty).unwrap();
+    assert_eq!(
+        back.allowed_scopes,
+        Some(Vec::new()),
+        "and reads back scoped to nothing, never unscoped"
     );
 }
 
@@ -206,8 +220,8 @@ fn attribution_fields_round_trip_and_are_backward_compatible() {
 #[test]
 fn scope_kinds_survive_store_round_trip() {
     let mut k = sample_key();
+    // In the stored order: each kind under its field, the fields in name order.
     k.allowed_scopes = Some(vec![
-        ScopeRef::set("fast"),
         ScopeRef {
             kind: "grid_server".into(),
             value: "filesystem".into(),
@@ -216,6 +230,7 @@ fn scope_kinds_survive_store_round_trip() {
             kind: "grid_tool".into(),
             value: "filesystem_read_file".into(),
         },
+        ScopeRef::of("pool", "fast"),
     ]);
     let json = crate::json::to_string(&k).expect("serialize");
     let rt: VirtualKey = crate::json::parse_str(&json).expect("deserialize");
@@ -246,11 +261,11 @@ fn unregistered_scope_kind_round_trips_verbatim_under_its_own_field() {
         crate::json::json!(["planner"]),
         "{v}"
     );
-    assert_eq!(
-        v["allowed_pools"],
-        crate::json::json!([]),
-        "never remapped into allowed_pools: {v}"
+    assert!(
+        v.get("allowed_pools").is_none(),
+        "never remapped into another kind's field: {v}"
     );
+    assert_eq!(v["scoped"], crate::json::json!(true), "{v}");
     let rt: VirtualKey = crate::json::from_value(&v).unwrap();
     assert_eq!(rt.allowed_scopes, k.allowed_scopes, "{v}");
     assert!(!rt.scope_allowed("pool", "planner"));
@@ -637,7 +652,7 @@ fn every_field_key() -> VirtualKey {
         generation_hash: "generation".to_string(),
         name: "all".to_string(),
         allowed_scopes: Some(vec![
-            ScopeRef::set("p"),
+            ScopeRef::of("pool", "p"),
             ScopeRef {
                 kind: "agent".to_string(),
                 value: "worker".to_string(),
@@ -675,14 +690,22 @@ fn key_fields_name_every_emitted_field() {
     let emitted: std::collections::BTreeSet<&str> = emitted.keys().map(String::as_str).collect();
     let mut expected: std::collections::BTreeSet<&str> = KEY_FIELDS.iter().copied().collect();
     expected.insert("allowed_agents");
+    expected.insert("allowed_pools");
     assert_eq!(
         emitted, expected,
         "wire fields vs KEY_FIELDS + scope kinds: {json}"
     );
     assert_eq!(
         expected.len(),
-        KEY_FIELDS.len() + 1,
-        "KEY_FIELDS lists a field twice or lists a scope-kind field other than allowed_pools"
+        KEY_FIELDS.len() + 2,
+        "KEY_FIELDS lists a field twice or lists a scope-kind field: every kind's field is the \
+         scope convention's, none is listed"
+    );
+    assert!(
+        KEY_FIELDS
+            .iter()
+            .all(|field| crate::records::scope_kinds::kind_for_wire_field(field).is_none()),
+        "no scope kind has a field of its own in KEY_FIELDS"
     );
 }
 

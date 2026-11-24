@@ -107,7 +107,8 @@ fn core_mints_pkce_in_exactly_one_place() {
             .all(|(file, _)| file.ends_with("busbar-kernel/src/connections/pkce.rs")),
         "{definitions:?}"
     );
-    for caller in ["busbar-core-oauth2/src/hosted_login.rs"] {
+    {
+        let caller = "busbar-core-oauth2/src/hosted_login.rs";
         assert!(
             callers.iter().any(|f| f.ends_with(caller)),
             "{caller} calls the one module: {callers:?}"

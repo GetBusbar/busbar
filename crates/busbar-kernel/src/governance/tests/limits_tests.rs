@@ -741,13 +741,15 @@ async fn rate_headroom_reads_the_chain() {
 }
 
 fn pooled(metric: LimitMetric, amount: u64, per: LimitWindow, pool: &str) -> LimitCfg {
+    // A limit scoped to a member set of core's table, the plane's whose root term is `pools`.
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     LimitCfg {
         selected: None,
         of: None,
         metric,
         amount,
         per: Some(per),
-        scope: Some(ScopeRef::set(pool)),
+        scope: Some(ScopeRef::of("pool", pool)),
         on_exhaust: None,
         downgrade_to: None,
         on_exhaustion: None,
@@ -903,7 +905,7 @@ async fn budget_block_carries_downgrade_target() {
     let g = gov().await;
     let mut teach = pooled(LimitMetric::Budget, 25, LimitWindow::Day, "frontier");
     teach.on_exhaust = Some(crate::config::groups::OnExhaust::Downgrade);
-    teach.downgrade_to = Some(ScopeRef::set("value"));
+    teach.downgrade_to = Some(ScopeRef::of("pool", "value"));
     let cm = model_with_card(&[("team", group_cfg(None, true, vec![teach]))], 10, &[]);
     let k = key("vk_dg", Some("team"));
     let now = 1_700_000_000;
@@ -924,7 +926,7 @@ async fn budget_block_carries_downgrade_target() {
     let g2 = gov().await;
     let mut tight = pooled(LimitMetric::Budget, 25, LimitWindow::Day, "frontier");
     tight.on_exhaust = Some(crate::config::groups::OnExhaust::Downgrade);
-    tight.downgrade_to = Some(ScopeRef::set("value"));
+    tight.downgrade_to = Some(ScopeRef::of("pool", "value"));
     let loose = pooled(LimitMetric::Budget, 100, LimitWindow::Day, "frontier");
     let cm2 = model_with_card(
         &[("team", group_cfg(None, true, vec![loose, tight]))],
@@ -2358,4 +2360,126 @@ fn meter_made_up_class_lands_in_usage_units() {
         .unwrap();
     assert_eq!(counts.usage_units["widgets"], whole_count(14));
     assert_eq!(counts.requests, 1);
+}
+
+/// MONEY (PM ruling, red first): a ledger CORRECTION reaches exactly the scoped limits its accrual
+/// charged. A unit accrued on a plane-qualified set (`<instance>\x1f<set>`) charged `pool: pool-a`
+/// because the serving plane declares `pool`; correcting that unit by exactly what it accrued returns
+/// the scoped counter to its pre-accrual value, the other scoped counter is untouched, and a further
+/// correction never takes the scoped counter below zero.
+#[tokio::test]
+async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_limit_its_accrual_charged() {
+    use busbar_contract::member_set::MemberSetWords;
+    use busbar_contract::records::UNIT_INPUT;
+    crate::test_hooks::member_sets::bind(&[crate::test_hooks::member_sets::Described {
+        key: "qp",
+        fallback: false,
+        root_term: "pools",
+        words: MemberSetWords {
+            set: "pool",
+            sets: "pools",
+            member: "model",
+            members: "models",
+        },
+        scope_kinds: &["pool"],
+        member_paths: &["/models/*"],
+        member_set_paths: &["/*"],
+    }]);
+    let qualified = format!("qp{}pool-a", busbar_kernel_ledger::cost::PLANE_LANE_SEP);
+    let g = gov().await;
+    let limits = vec![
+        limit(LimitMetric::Budget, 100_000, Some(LimitWindow::Day)),
+        pooled(LimitMetric::Budget, 100_000, LimitWindow::Day, "pool-a"),
+        pooled(LimitMetric::Budget, 100_000, LimitWindow::Day, "pool-b"),
+    ];
+    let cm = model_with_card(
+        &[("q64c", group_cfg(None, true, limits))],
+        0,
+        &[("m", 2.5, 0.0)],
+    );
+    let k = key("vk_q64_qualified", Some("q64c"));
+    g.core_store()
+        .unwrap()
+        .identity()
+        .put_key(&k)
+        .await
+        .expect("key persists");
+    let now = crate::store::now();
+    let read = || q64_read(&g, &cm, &k, "q64c", now);
+    // What pool-b and pool-a hold before the unit: one earlier accrual each.
+    g.record_usage(&cm, &k, &qualified, "m", &toks(1_000_000, 0), now);
+    g.record_usage(&cm, &k, "pool-b", "m", &toks(1_000_000, 0), now);
+    metered(&g, &k.id, "m", 2_000_000, now).await;
+    let before = read().await;
+    assert_eq!(
+        before[2],
+        (250, 1_000_000),
+        "the earlier accrual on the qualified set charged pool-a"
+    );
+
+    // The unit: accrued on the qualified set, then corrected by exactly what it accrued.
+    g.record_usage(&cm, &k, &qualified, "m", &toks(200_000, 0), now);
+    metered(&g, &k.id, "m", 200_000, now).await;
+    let accrued = read().await;
+    assert_eq!(
+        accrued[2],
+        (300, 1_200_000),
+        "the unit on the qualified set charged pool-a"
+    );
+    assert_eq!(accrued[3], before[3], "and not pool-b");
+
+    let correct = async |input: i64| {
+        let delta = BTreeMap::from([(UNIT_INPUT.to_string(), input)]);
+        let adjustment = super::Adjustment {
+            key_id: &k.id,
+            set: &qualified,
+            lane: "m",
+            entry_era: era_now(),
+            entry_id: None,
+            rate_card_epoch_ms: now * 1_000,
+            delta: &delta,
+            now,
+        };
+        g.adjust_usage_async(&cm, &adjustment)
+            .await
+            .expect("the store reads")
+            .expect("the correction applies");
+    };
+    correct(-200_000).await;
+    let corrected = read().await;
+    assert_eq!(
+        corrected[2], before[2],
+        "the correction returned pool-a to its pre-accrual value"
+    );
+    assert_eq!(corrected[3], before[3], "pool-b is untouched");
+
+    // Corrections down to nothing: pool-a reaches zero and never goes below it.
+    correct(-1_000_000).await;
+    let spent = g
+        .derived_bucket_usage_async(&cm, "group:q64c@day#pool:pool-a", "day", true, now)
+        .await
+        .unwrap()
+        .spend_cents;
+    assert_eq!(spent, 0, "pool-a corrected to nothing reads zero");
+    // A correction past what was accrued (applied or refused) never takes pool-a below zero.
+    let delta = BTreeMap::from([(UNIT_INPUT.to_string(), -200_000i64)]);
+    let past = super::Adjustment {
+        key_id: &k.id,
+        set: &qualified,
+        lane: "m",
+        entry_era: era_now(),
+        entry_id: None,
+        rate_card_epoch_ms: now * 1_000,
+        delta: &delta,
+        now,
+    };
+    let _ = g.adjust_usage_async(&cm, &past).await;
+    let spent = g
+        .derived_bucket_usage_async(&cm, "group:q64c@day#pool:pool-a", "day", true, now)
+        .await
+        .unwrap()
+        .spend_cents;
+    assert!(spent >= 0, "pool-a never goes below zero: {spent}");
+    let pool_b = read().await[3];
+    assert_eq!(pool_b, before[3], "pool-b is still untouched");
 }

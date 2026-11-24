@@ -19,14 +19,14 @@ pub use metering_pricing::{MeteringPricingV1, MeteringRole};
 #[cfg(test)]
 mod selected_metering_tests;
 
-/// A kind-tagged scope reference — e.g. `{ kind: "pool", value: "fast" }`. The generic
+/// A kind-tagged scope reference — e.g. `{ kind: "convoy", value: "north" }`. The generic
 /// admission-topology substrate: everywhere busbar used
-/// to name "which pool" with a bare `String`, it now names "which scope, of what kind" with this
+/// to name "which member set" with a bare `String`, it now names "which scope, of what kind" with this
 /// pair. `kind` is a plain `String`, deliberately NEVER a closed enum — a closed set here would
 /// repeat the exact mistake this type exists to fix one level up (a hardcoded field per new thing
-/// routed through admission). Each admission call site that cares about a specific kind (pool
+/// routed through admission). Each admission call site that cares about a specific kind (member set
 /// admission, budget scoping) is the thing that knows which kind string it expects; `ScopeRef`
-/// itself stays kind-agnostic, structurally unable to privilege "pool" over any future kind (a
+/// itself stays kind-agnostic, structurally unable to privilege one kind over any future kind (a
 /// callable-target plane's operation or server, a delegation plane's delegate-target peer, …).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ScopeRef {
@@ -35,14 +35,6 @@ pub struct ScopeRef {
 }
 
 impl ScopeRef {
-    /// Build a `kind: "pool"` scope — today's only kind, and the one every wire-compat shim in
-    pub fn set(value: impl Into<String>) -> Self {
-        ScopeRef {
-            kind: "pool".to_string(),
-            value: value.into(),
-        }
-    }
-
     /// Build a scope of `kind`: a scope kind an admitted plane declares, never a literal of core's.
     pub fn of(kind: impl Into<String>, value: impl Into<String>) -> Self {
         ScopeRef {
@@ -52,7 +44,8 @@ impl ScopeRef {
     }
 }
 
-/// THE SCOPE-KIND WIRE CONVENTION. A [`ScopeRef`] kind beyond the built-in `pool` (core's own
+/// THE SCOPE-KIND WIRE CONVENTION. Every [`ScopeRef`] kind, a plane's member set kind like any other,
+/// is stored under `allowed_{kind}s`: no kind is core's own, so none has a field of its own.
 ///
 /// This is the STORED RECORD encoding of a kind (a store reads it back with no plane loaded), not
 /// the grant name an operator writes: the grant name is `allowed_<root term>` of the declaring
@@ -65,10 +58,12 @@ pub mod scope_kinds {
     }
 
     /// The scope kind a wire field carries, or `None` if the field is not an `allowed_*` scope
+    /// field (an empty kind is none).
     pub fn kind_for_wire_field(field: &str) -> Option<String> {
         field
             .strip_prefix("allowed_")
             .and_then(|rest| rest.strip_suffix('s'))
+            .filter(|kind| !kind.is_empty())
             .map(|k| k.to_string())
     }
 }
@@ -82,6 +77,10 @@ mod virtual_key_wire {
         *n == 0
     }
 
+    fn is_false(b: &bool) -> bool {
+        !*b
+    }
+
     /// The mirror struct that IS the persistence wire contract for [`VirtualKey`]. Field names,
     /// order and defaults must stay in lockstep with the in-memory struct; the only divergence is
     /// the scope partition documented on the module.
@@ -90,14 +89,17 @@ mod virtual_key_wire {
         pub id: String,
         pub generation_hash: String,
         pub name: String,
-        #[serde(default)]
-        pub allowed_pools: Option<Vec<String>>,
-        /// The per-kind plane scope grants, each under its `allowed_{kind}s` wire field. Flattened
-        /// so a registered kind's field sits inline exactly where its named field used to
-        /// (`allowed_agents`/…, one per plane-declared kind), and an empty map emits nothing — so a
-        /// pool-only key's wire shape is byte-identical to the pre-generalization one.
+        /// Whether the key states a grant list at all (`allowed_scopes` is `Some`): written `true`
+        /// on every scoped key, so a key scoped to nothing (`Some([])`, deny-all) is never read back
+        /// as unscoped. Absent on an unscoped key. A row without it (written before the field) is
+        /// scoped exactly when it carries any `allowed_{kind}s` list, `[]` included.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub scoped: bool,
+        /// The scope grants of every kind, each under its `allowed_{kind}s` wire field
+        /// ([`scope_kinds`]), a plane's member set kind like any other. Flattened, so each kind's
+        /// field sits inline; an unscoped key emits none. A field read back `null` states no list.
         #[serde(flatten)]
-        pub allowed_by_kind: BTreeMap<String, Vec<String>>,
+        pub allowed_by_kind: BTreeMap<String, Option<Vec<String>>>,
         pub enabled: bool,
         pub created_at: u64,
         #[serde(default)]
@@ -136,47 +138,46 @@ mod virtual_key_wire {
         pub aud: Option<String>,
     }
 
-    /// The per-kind wire partition: `(allowed_pools, {allowed_{kind}s → values})`. The map carries
-    pub(super) type ScopePartition = (Option<Vec<String>>, BTreeMap<String, Vec<String>>);
+    /// The per-kind wire partition: `(scoped, {allowed_{kind}s → values})`, every kind alike.
+    pub(super) type ScopePartition = (bool, BTreeMap<String, Option<Vec<String>>>);
 
-    /// Partition `allowed_scopes` into the per-kind wire fields. Total and lossless: every
+    /// Partition `allowed_scopes` into the per-kind wire fields. Total and lossless for every
+    /// nonempty kind (a scope of the empty kind names nothing a grant reaches and has no field):
+    /// `None` is unscoped and writes no field; `Some(list)` is scoped, each kind's values in their
+    /// list order under its field.
     pub(super) fn partition_scopes(scopes: &Option<Vec<ScopeRef>>) -> ScopePartition {
         let Some(list) = scopes else {
-            return (None, BTreeMap::new());
+            return (false, BTreeMap::new());
         };
-        let mut pools = Vec::new();
-        let mut by_kind: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for sr in list {
-            if sr.kind == "pool" {
-                pools.push(sr.value.clone());
-            } else {
-                by_kind
-                    .entry(scope_kinds::wire_field_for(&sr.kind))
-                    .or_default()
-                    .push(sr.value.clone());
-            }
+        let mut by_kind: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
+        for sr in list.iter().filter(|sr| !sr.kind.is_empty()) {
+            by_kind
+                .entry(scope_kinds::wire_field_for(&sr.kind))
+                .or_insert_with(|| Some(Vec::new()))
+                .get_or_insert_with(Vec::new)
+                .push(sr.value.clone());
         }
-
-        (Some(pools), by_kind)
+        (true, by_kind)
     }
 
-    /// Reassemble the per-kind wire fields into kind-tagged scopes. All three absent = the
+    /// Reassemble the per-kind wire fields into kind-tagged scopes, in field order. Scoped when the
+    /// row says so or states any kind's list (`[]` included); a row stating neither (no field, or
+    /// every field `null`) is unscoped, never scoped to nothing.
     pub(super) fn assemble_scopes(
-        pools: Option<Vec<String>>,
-        by_kind: BTreeMap<String, Vec<String>>,
+        scoped: bool,
+        by_kind: BTreeMap<String, Option<Vec<String>>>,
     ) -> Option<Vec<ScopeRef>> {
         let scope_fields: Vec<(String, Vec<String>)> = by_kind
             .into_iter()
             .filter_map(|(field, values)| {
+                let values = values?;
                 scope_kinds::kind_for_wire_field(&field).map(|kind| (kind, values))
             })
             .collect();
-        if pools.is_none() && scope_fields.is_empty() {
+        if !scoped && scope_fields.is_empty() {
             return None;
         }
         let mut list = Vec::new();
-        list.extend(pools.into_iter().flatten().map(ScopeRef::set));
-
         for (kind, values) in scope_fields {
             list.extend(values.into_iter().map(|value| ScopeRef {
                 kind: kind.clone(),
@@ -191,12 +192,12 @@ mod virtual_key_wire {
         where
             S: serde::Serializer,
         {
-            let (allowed_pools, allowed_by_kind) = partition_scopes(&self.allowed_scopes);
+            let (scoped, allowed_by_kind) = partition_scopes(&self.allowed_scopes);
             VirtualKeyWire {
                 id: self.id.clone(),
                 generation_hash: self.generation_hash.clone(),
                 name: self.name.clone(),
-                allowed_pools,
+                scoped,
                 allowed_by_kind,
                 enabled: self.enabled,
                 created_at: self.created_at,
@@ -229,7 +230,7 @@ mod virtual_key_wire {
                 id: w.id,
                 generation_hash: w.generation_hash,
                 name: w.name,
-                allowed_scopes: assemble_scopes(w.allowed_pools, w.allowed_by_kind),
+                allowed_scopes: assemble_scopes(w.scoped, w.allowed_by_kind),
                 enabled: w.enabled,
                 created_at: w.created_at,
                 group: w.group,
@@ -253,14 +254,14 @@ mod virtual_key_wire {
 
 /// The field names of a stored [`VirtualKey`] row: the one list a decoder checks a row against,
 /// kept beside [`virtual_key_wire`] so the wire mirror struct and this list change together. It
-/// holds `allowed_pools` (always emitted for a scoped key); the other per-kind `allowed_{kind}s`
+/// holds `scoped` (emitted on every scoped key); every kind's `allowed_{kind}s`
 /// fields are named by [`scope_kinds`], not listed. A field added to [`VirtualKey`] but not here
 /// fails `key_fields_name_every_emitted_field`.
 pub const KEY_FIELDS: &[&str] = &[
     "id",
     "generation_hash",
     "name",
-    "allowed_pools",
+    "scoped",
     "enabled",
     "created_at",
     "group",
@@ -280,7 +281,7 @@ pub const KEY_FIELDS: &[&str] = &[
 ];
 
 /// A virtual key issued by busbar (distinct from upstream provider keys) - a PURE AUTH binding
-/// (1.5.0): identity + pool grants + at most one `groups:` binding. Keys carry NO inline
+/// (1.5.0): identity + member set grants + at most one `groups:` binding. Keys carry NO inline
 /// limits: every cap (requests / tokens / budget / concurrent) lives on the bound group's chain,
 /// so policy is mutable in config/store without re-issuing the credential.
 /// Serde note: `Serialize`/`Deserialize` are HAND-IMPLEMENTED in [`virtual_key_wire`] (the
@@ -305,9 +306,9 @@ pub struct VirtualKey {
     pub name: String,
     /// Scopes this key may target, kind-tagged (`ScopeRef`). `None` = ALL scopes of every kind (the
     /// grant was omitted at mint); `Some(list)` = exactly those scopes; `Some([])` = NO scopes (an
-    /// empty list is the empty set, never "all"). On the WIRE this partitions by kind into
-    /// `allowed_pools` / `allowed_agents` / one field per plane-declared kind (the pool-only shape
-    /// stays byte-identical to the pre-generalization `allowed_pools: Option<Vec<String>>`): see
+    /// empty list is the empty set, never "all"). On the WIRE this partitions by kind, every kind
+    /// alike, into one `allowed_{kind}s` field per kind, beside a `scoped` marker on a scoped key:
+    /// see
     /// [`virtual_key_wire`].
     pub allowed_scopes: Option<Vec<ScopeRef>>,
     pub enabled: bool,

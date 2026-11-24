@@ -367,7 +367,9 @@ fn signed_selected_preparation_rechecks_current_policy_and_revocation_before_han
                 NewKeySpec {
                     name: "selected-original".into(),
                     group: Some("team".into()),
-                    allowed_pools: Some(vec!["seat".into()]),
+                    plane_scopes: Some(vec![busbar_contract::records::ScopeRef::of(
+                        "pool", "seat",
+                    )]),
                     ..Default::default()
                 },
                 now + 3600,
@@ -742,7 +744,7 @@ fn a_selected_catalog_attempt_records_its_instance_qualified_pool() {
                 NewKeySpec {
                     name: "selected-catalog".into(),
                     group: Some("team".into()),
-                    allowed_pools: Some(vec!["p".into()]),
+                    plane_scopes: Some(vec![busbar_contract::records::ScopeRef::of("pool", "p")]),
                     ..Default::default()
                 },
                 now + 3600,

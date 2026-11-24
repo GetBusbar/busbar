@@ -326,7 +326,10 @@ struct Request {
 /// The grant of every pool: key access is deny by default (ARCH-DECISIONS 7), so a key that
 /// states no list reaches no walk.
 fn every_pool() -> Option<Vec<ScopeRef>> {
-    Some(vec![ScopeRef::set(crate::plane_grants::grant::ALL_ITEMS)])
+    Some(vec![ScopeRef::of(
+        "pool",
+        crate::plane_grants::grant::ALL_ITEMS,
+    )])
 }
 
 fn key(id: &str, allowed_scopes: Option<Vec<ScopeRef>>) -> VirtualKey {
@@ -431,7 +434,13 @@ async fn serve(
         books: &request.pending,
         carrier: None,
     };
-    crate::plane_driver::port_serve::run_session(plane, &req(), b"{}", drive).await
+    Box::pin(crate::plane_driver::port_serve::run_session(
+        plane,
+        &req(),
+        b"{}",
+        drive,
+    ))
+    .await
 }
 
 fn asked(request: &Request) -> Vec<String> {
@@ -449,7 +458,7 @@ async fn authenticated_route_preserves_request_and_runs_normal_verification() {
     let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
     let mut request = request(51, key("alice", every_pool()));
     let mut far = Dials::default();
-    let result = serve(&plane, &mut request, &resolver, &mut far).await;
+    let result = Box::pin(serve(&plane, &mut request, &resolver, &mut far)).await;
     assert!(
         matches!(&result, Err(SessionError::AdmissionRefused(refusal)) if refusal.status == 402),
         "{result:?}"
@@ -476,7 +485,13 @@ async fn authenticated_route_requires_authentication_declaration_and_caller_refe
     let unverified = Resolver::new(&host, None);
     let mut request_unverified = request(52, key("alice", None));
     let mut far = Dials::default();
-    let result = serve(&plane, &mut request_unverified, &unverified, &mut far).await;
+    let result = Box::pin(serve(
+        &plane,
+        &mut request_unverified,
+        &unverified,
+        &mut far,
+    ))
+    .await;
     assert!(result.is_err(), "{result:?}");
     assert!(
         host.asked.lock().unwrap().is_empty(),
@@ -492,7 +507,7 @@ async fn authenticated_route_requires_authentication_declaration_and_caller_refe
     let plane = Interactions::default();
     let bob = Resolver::new(&host, None).with_principal("bob", &[]);
     let mut request_bob = request(53, key("bob", None));
-    let result = serve(&plane, &mut request_bob, &bob, &mut far).await;
+    let result = Box::pin(serve(&plane, &mut request_bob, &bob, &mut far)).await;
     assert!(result.is_err(), "{result:?}");
     assert_eq!(*host.asked.lock().unwrap(), [Some(subject_scope("bob"))]);
     assert_eq!(*plane.looked.lock().unwrap(), [false]);
@@ -509,9 +524,9 @@ async fn authenticated_route_cannot_bypass_revoked_destination_grant() {
     let plane = Interactions::default();
     let host = alices_record();
     let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
-    let mut request = request(54, key("alice", Some(vec![ScopeRef::set("p")])));
+    let mut request = request(54, key("alice", Some(vec![ScopeRef::of("pool", "p")])));
     let mut far = Dials::default();
-    let result = serve(&plane, &mut request, &resolver, &mut far).await;
+    let result = Box::pin(serve(&plane, &mut request, &resolver, &mut far)).await;
     assert!(
         matches!(&result, Err(SessionError::AdmissionRefused(refusal)) if refusal.status == 403),
         "{result:?}"
@@ -540,7 +555,7 @@ async fn authenticated_route_missing_record_refuses_without_default_scope() {
     let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
     let mut request = request(55, key("alice", None));
     let mut far = Dials::default();
-    let result = serve(&plane, &mut request, &resolver, &mut far).await;
+    let result = Box::pin(serve(&plane, &mut request, &resolver, &mut far)).await;
     assert!(result.is_err(), "{result:?}");
     assert_eq!(*host.asked.lock().unwrap(), [Some(subject_scope("alice"))]);
     assert_eq!(*plane.looked.lock().unwrap(), [false]);
@@ -566,8 +581,11 @@ async fn authenticated_route_pending_is_bounded_by_request_deadline_and_cleans_o
     let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
     let mut request = request(56, key("alice", None));
     let mut far = Dials::default();
-    let bounded =
-        tokio::time::timeout(DEADLINE, serve(&plane, &mut request, &resolver, &mut far)).await;
+    let bounded = Box::pin(tokio::time::timeout(
+        DEADLINE,
+        serve(&plane, &mut request, &resolver, &mut far),
+    ))
+    .await;
     assert!(bounded.is_err(), "the deadline ended the wait");
     assert_eq!(host.asked.lock().unwrap().len(), 1);
     assert_eq!(plane.dropped.load(Ordering::SeqCst), 1, "cancelled once");
@@ -612,7 +630,7 @@ async fn authenticated_route_caller_stop_reload_and_future_drop_cancel_before_ad
         ..alices_record()
     };
     let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
-    let result = serve(&plane, &mut request_retired, &resolver, &mut far).await;
+    let result = Box::pin(serve(&plane, &mut request_retired, &resolver, &mut far)).await;
     assert!(matches!(result, Err(SessionError::NotDriven)), "{result:?}");
     assert_eq!(*plane.looked.lock().unwrap(), [true]);
     assert_eq!(plane.dropped.load(Ordering::SeqCst), 1, "cancelled once");
@@ -638,7 +656,7 @@ async fn authenticated_route_anonymous_callers_never_read_each_others_records() 
     let resolver = Resolver::new(&host, None).with_principal(anonymous, &[]);
     let mut request = request(59, key(anonymous, None));
     let mut far = Dials::default();
-    let result = serve(&plane, &mut request, &resolver, &mut far).await;
+    let result = Box::pin(serve(&plane, &mut request, &resolver, &mut far)).await;
     assert!(result.is_err(), "{result:?}");
     assert!(
         host.asked.lock().unwrap().is_empty(),
@@ -669,7 +687,7 @@ async fn authenticated_route_anonymous_caller_scoped_lookup_is_refused_and_a_ver
     );
     let mut request_anonymous = request(60, key(anonymous, every_pool()));
     let mut far = Dials::default();
-    let result = serve(&plane, &mut request_anonymous, &unscoped, &mut far).await;
+    let result = Box::pin(serve(&plane, &mut request_anonymous, &unscoped, &mut far)).await;
     assert!(result.is_err(), "{result:?}");
     assert!(host.asked.lock().unwrap().is_empty());
     assert_eq!(*plane.looked.lock().unwrap(), [false]);
@@ -678,7 +696,7 @@ async fn authenticated_route_anonymous_caller_scoped_lookup_is_refused_and_a_ver
     let alice = Resolver::new(&host, None).with_principal("alice", &[]);
     assert_eq!(alice.subject(), Some(subject_scope("alice")));
     let mut request_alice = request(61, key("alice", every_pool()));
-    let result = serve(&plane, &mut request_alice, &alice, &mut far).await;
+    let result = Box::pin(serve(&plane, &mut request_alice, &alice, &mut far)).await;
     assert!(
         matches!(&result, Err(SessionError::AdmissionRefused(refusal)) if refusal.status == 402),
         "{result:?}"
@@ -706,7 +724,7 @@ async fn authenticated_route_anonymous_caller_reads_its_own_handles_record() {
     let resolver = Resolver::new(&host, None).with_principal(anonymous, &[]);
     let mut request = request(62, key(anonymous, every_pool()));
     let mut far = Dials::default();
-    let result = serve(&plane, &mut request, &resolver, &mut far).await;
+    let result = Box::pin(serve(&plane, &mut request, &resolver, &mut far)).await;
     assert!(
         matches!(&result, Err(SessionError::AdmissionRefused(refusal)) if refusal.status == 402),
         "{result:?}"
@@ -745,7 +763,7 @@ async fn authenticated_route_two_anonymous_handles_never_read_each_others_record
     let resolver = Resolver::new(&host, None).with_principal(anonymous, &[]);
     let mut request = request(63, key(anonymous, None));
     let mut far = Dials::default();
-    let result = serve(&plane, &mut request, &resolver, &mut far).await;
+    let result = Box::pin(serve(&plane, &mut request, &resolver, &mut far)).await;
     assert!(result.is_err(), "{result:?}");
     assert_eq!(
         *host.asked.lock().unwrap(),
@@ -776,7 +794,7 @@ async fn authenticated_route_a_verified_callers_handle_leaves_her_scope_her_own(
     let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
     let mut request = request(64, key("alice", every_pool()));
     let mut far = Dials::default();
-    let result = serve(&plane, &mut request, &resolver, &mut far).await;
+    let result = Box::pin(serve(&plane, &mut request, &resolver, &mut far)).await;
     assert!(
         matches!(&result, Err(SessionError::AdmissionRefused(refusal)) if refusal.status == 402),
         "{result:?}"
@@ -818,7 +836,7 @@ async fn authenticated_route_lookup_is_bounded_by_the_request_deadline() {
         .with_deadline(Some(at));
     let mut request_bounded = request(62, key("alice", None));
     let mut far = Dials::default();
-    let result = serve(&plane, &mut request_bounded, &resolver, &mut far).await;
+    let result = Box::pin(serve(&plane, &mut request_bounded, &resolver, &mut far)).await;
     assert!(result.is_err(), "{result:?}");
     assert_eq!(*host.within.lock().unwrap(), [at]);
     assert_eq!(*plane.looked.lock().unwrap(), [true]);
@@ -827,7 +845,7 @@ async fn authenticated_route_lookup_is_bounded_by_the_request_deadline() {
     let host = alices_record();
     let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
     let mut request_unbounded = request(63, key("alice", None));
-    let result = serve(&plane, &mut request_unbounded, &resolver, &mut far).await;
+    let result = Box::pin(serve(&plane, &mut request_unbounded, &resolver, &mut far)).await;
     assert!(result.is_err(), "{result:?}");
     assert!(host.within.lock().unwrap().is_empty());
     assert_eq!(*plane.looked.lock().unwrap(), [true]);
@@ -981,7 +999,13 @@ async fn open(
         books: &request.pending,
         carrier: None,
     };
-    let ran = crate::plane_driver::port_serve::run_session(plane, &req(), b"{}", drive).await;
+    let ran = Box::pin(crate::plane_driver::port_serve::run_session(
+        plane,
+        &req(),
+        b"{}",
+        drive,
+    ))
+    .await;
     assert_eq!(far.0, 0, "nothing is dialled");
     ran
 }
@@ -998,7 +1022,7 @@ async fn a_route_with_no_hook_admits_a_session_opening_that_writes_its_scoped_re
     let host = Records::default();
     let resolver = Resolver::new(&host, None).with_principal(anonymous, &[]);
     let mut request = request(70, key(anonymous, every_pool()));
-    let result = open(&plane, &mut request, &resolver).await;
+    let result = Box::pin(open(&plane, &mut request, &resolver)).await;
     assert!(
         matches!(&result, Err(SessionError::AdmissionRefused(refusal)) if refusal.status == 402),
         "the HANDLE goes with the write it scopes, held to the admission: {result:?}"
@@ -1015,7 +1039,7 @@ async fn a_route_with_no_hook_admits_a_retry_that_redeems_its_ask_before_answeri
     let host = Records::default();
     let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
     let mut request = request(71, key("alice", every_pool()));
-    let result = open(&plane, &mut request, &resolver).await;
+    let result = Box::pin(open(&plane, &mut request, &resolver)).await;
     assert!(
         matches!(&result, Err(SessionError::AdmissionRefused(refusal)) if refusal.status == 402),
         "a held redeem is no hook prerequisite on a route with no hook: {result:?}"

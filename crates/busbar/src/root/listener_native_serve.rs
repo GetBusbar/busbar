@@ -1000,10 +1000,11 @@ fn supervise(
                 permit = async {
                     adopted.as_ref().expect("guarded").to_plane.clone().reserve_owned().await
                 }, if adopted.as_ref().is_some_and(|side| side.held.is_some()) => {
-                    match (permit, adopted.as_mut().and_then(|side| side.held.take())) {
-                        (Ok(permit), Some(event)) => { permit.send(event); },
-                        // The plane session is over: nothing more of the caller is wanted.
-                        _ => {},
+                    // The plane session being over (anything else) leaves nothing more of the caller wanted.
+                    if let (Ok(permit), Some(event)) =
+                        (permit, adopted.as_mut().and_then(|side| side.held.take()))
+                    {
+                        permit.send(event);
                     }
                 },
             }

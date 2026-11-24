@@ -39,7 +39,10 @@ const LINE_OUTPUT_QUEUE_CAPACITY: usize = 16;
 /// size, moved to the writer, and freed by the writer once it is written.
 fn output_line(bytes: &[u8]) -> Vec<u8> {
     let terminator: &[u8] = if bytes.ends_with(b"\n") { b"" } else { b"\n" };
-    [bytes, terminator].concat()
+    let mut line = Vec::with_capacity(bytes.len() + terminator.len());
+    line.extend_from_slice(bytes);
+    line.extend_from_slice(terminator);
+    line
 }
 
 #[derive(Default)]
@@ -231,15 +234,14 @@ where
                                 line = %String::from_utf8_lossy(line.as_ref()),
                                 "DIAG stdio line refused by its group limit"
                             );
-                            match seat
-                                .refuse_line(
-                                    carrier,
-                                    request_id,
-                                    line.into_session_input(),
-                                    &line_caller,
-                                    refusal,
-                                )
-                                .await
+                            match Box::pin(seat.refuse_line(
+                                carrier,
+                                request_id,
+                                line.into_session_input(),
+                                &line_caller,
+                                refusal,
+                            ))
+                            .await
                             {
                                 Ok(body) if !body.is_empty() => {
                                     let _ = caller.write(body).await;

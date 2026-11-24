@@ -693,6 +693,10 @@ pub(crate) async fn serve(serving: AdminServing) -> ServedAdmin {
 /// Boot `serving` in the production order up to its built boot App, with every requested edit
 /// applied to it.
 pub(crate) async fn prepare(serving: AdminServing) -> (busbar_kernel::state::App, Prepared) {
+    // The served deployments grant member sets as the default image's llm plane names them (root
+    // term `pools`, kind `pool`): declared as that plane's describe would, since no plane image is
+    // staged here.
+    busbar_kernel::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let AdminServing {
         mut document,
         plugins,

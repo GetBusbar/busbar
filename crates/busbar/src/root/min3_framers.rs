@@ -175,7 +175,7 @@ impl Carriers<Arc<str>> {
             let Ok(identity) = self.get(carrier) else {
                 continue;
             };
-            let (kind, facts) = described(&**identity).ok_or_else(|| {
+            let (kind, facts) = described(identity).ok_or_else(|| {
                 format!("carrier `{word}`: its transport image `{identity}` is not admitted")
             })?;
             let role = if carrier == CARRIER_DATAGRAM {
@@ -306,7 +306,8 @@ fn declared_table(
     declares: impl Fn(&str) -> Option<Result<Declared, String>>,
 ) -> Result<Option<busbar_kernel::config_validate::schemes::SchemeTable>, String> {
     use busbar_kernel::config_validate::schemes::{DeclaredCarrier, DeclaredScheme, SchemeTable};
-    let mut stated: Vec<(u32, Vec<DeclaredScheme>, bool, Box<[Box<str>]>)> = Vec::new();
+    type Stated = (u32, Vec<DeclaredScheme>, bool, Box<[Box<str>]>);
+    let mut stated: Vec<Stated> = Vec::new();
     for (carrier, _) in CARRIERS {
         let Ok(identity) = carriers.get(carrier) else {
             continue;

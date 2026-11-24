@@ -477,7 +477,10 @@ async fn rig(id: &str, cap: u64) -> Rig {
         name: id.into(),
         enabled: true,
         group: Some("g".into()),
-        allowed_scopes: Some(vec![ScopeRef::set(crate::plane_grants::grant::ALL_ITEMS)]),
+        allowed_scopes: Some(vec![ScopeRef::of(
+            "pool",
+            crate::plane_grants::grant::ALL_ITEMS,
+        )]),
         revision: 1,
         ..Default::default()
     });
@@ -620,7 +623,7 @@ async fn serve(
     let resolver = Resolver::new(&store, Some([1; 32]));
     let refusals = CoreRefusals::new();
     let effects = Admitting(&request.pending);
-    super::run_session(
+    Box::pin(super::run_session(
         &rig.plane,
         &req(),
         body,
@@ -634,7 +637,7 @@ async fn serve(
             books: &request.pending,
             carrier: None,
         },
-    )
+    ))
     .await
 }
 
@@ -665,7 +668,7 @@ fn admitted(request: &Request) -> bool {
 async fn a_second_unit_whose_estimate_does_not_fit_is_refused_before_its_upstream() {
     let rig = rig("vk_s8_second", 50).await;
     let mut first = request(&rig, 801, &["m1"]);
-    serve(&rig, &mut first, b"40 30", &mut Far::answering())
+    Box::pin(serve(&rig, &mut first, b"40 30", &mut Far::answering()))
         .await
         .expect("the first unit runs");
     assert!(admitted(&first));
@@ -677,7 +680,7 @@ async fn a_second_unit_whose_estimate_does_not_fit_is_refused_before_its_upstrea
     assert_eq!(used(&rig.gov), (n(0), n(40)), "in flight until it settles");
 
     let mut second = request(&rig, 802, &["m1"]);
-    let refused = serve(&rig, &mut second, b"40 30", &mut Far::answering()).await;
+    let refused = Box::pin(serve(&rig, &mut second, b"40 30", &mut Far::answering())).await;
     assert!(
         matches!(refused, Err(SessionError::AdmissionRefused(_))),
         "{refused:?}"
@@ -712,7 +715,13 @@ async fn a_second_unit_whose_estimate_does_not_fit_is_refused_before_its_upstrea
 async fn a_failed_upstream_gives_back_its_whole_hold() {
     let rig = rig("vk_s8_failed", 50).await;
     let mut failed = request(&rig, 811, &["m1"]);
-    let _ = serve(&rig, &mut failed, b"40 30", &mut Far::failing(usize::MAX)).await;
+    let _ = Box::pin(serve(
+        &rig,
+        &mut failed,
+        b"40 30",
+        &mut Far::failing(usize::MAX),
+    ))
+    .await;
     assert!(admitted(&failed));
     assert_eq!(failed.walk.failed, 1, "its one member failed");
     assert_eq!(rig.plane.upstreams(), [(n(0), n(40))]);
@@ -728,7 +737,7 @@ async fn a_failed_upstream_gives_back_its_whole_hold() {
     assert_eq!(rig.gov.unit_windows.live_cells(), 0);
 
     let mut whole = request(&rig, 812, &["m1"]);
-    serve(&rig, &mut whole, b"50 0", &mut Far::answering())
+    Box::pin(serve(&rig, &mut whole, b"50 0", &mut Far::answering()))
         .await
         .expect("the whole cap is free again");
     assert!(admitted(&whole));
@@ -743,7 +752,7 @@ async fn a_failed_upstream_gives_back_its_whole_hold() {
 async fn an_actual_below_the_estimate_frees_the_difference_at_settle() {
     let rig = rig("vk_s8_below", 50).await;
     let mut first = request(&rig, 821, &["m1"]);
-    serve(&rig, &mut first, b"40 10", &mut Far::answering())
+    Box::pin(serve(&rig, &mut first, b"40 10", &mut Far::answering()))
         .await
         .expect("the first unit runs");
     assert_eq!(used(&rig.gov), (n(0), n(40)));
@@ -751,14 +760,14 @@ async fn an_actual_below_the_estimate_frees_the_difference_at_settle() {
     assert_eq!(used(&rig.gov), (n(10), n(0)), "10 settled, 30 freed");
 
     let mut next = request(&rig, 822, &["m1"]);
-    serve(&rig, &mut next, b"40 40", &mut Far::answering())
+    Box::pin(serve(&rig, &mut next, b"40 40", &mut Far::answering()))
         .await
         .expect("10 settled + 40 fits 50");
     assert!(admitted(&next));
     assert_eq!(used(&rig.gov), (n(10), n(40)));
 
     let mut over = request(&rig, 823, &["m1"]);
-    let refused = serve(&rig, &mut over, b"1 1", &mut Far::answering()).await;
+    let refused = Box::pin(serve(&rig, &mut over, b"1 1", &mut Far::answering())).await;
     assert!(
         matches!(refused, Err(SessionError::AdmissionRefused(_))),
         "{refused:?}"
@@ -774,7 +783,7 @@ async fn an_actual_below_the_estimate_frees_the_difference_at_settle() {
 async fn a_retried_unit_holds_its_estimate_once() {
     let rig = rig("vk_s8_retry", 50).await;
     let mut retried = request(&rig, 831, &["m1", "m2"]);
-    serve(&rig, &mut retried, b"40 35", &mut Far::failing(1))
+    Box::pin(serve(&rig, &mut retried, b"40 35", &mut Far::failing(1)))
         .await
         .expect("the second member serves");
     assert_eq!(retried.walk.failed, 1, "the first member failed");
@@ -849,8 +858,13 @@ async fn racing_units_on_the_driver_path_never_pass_the_cap_nor_charge_twice() {
                         // The whole unit on the worker's runtime: registered, served, settled.
                         runtime.block_on(async {
                             let mut unit = request(rig, 10_000 + t * 100 + k, &["m1"]);
-                            let _ =
-                                serve(rig, &mut unit, body.as_bytes(), &mut Far::answering()).await;
+                            let _ = Box::pin(serve(
+                                rig,
+                                &mut unit,
+                                body.as_bytes(),
+                                &mut Far::answering(),
+                            ))
+                            .await;
                             if admitted(&unit) {
                                 settle(rig, &unit, 200, true);
                                 settle(rig, &unit, 200, true);

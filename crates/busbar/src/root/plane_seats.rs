@@ -842,7 +842,7 @@ pub(crate) struct ConfiguredSectionGroup {
 
 /// Where one instance's plane image says its member groups and its registrations sit in its block
 /// (D_GROUP_PATH, D_UPSTREAM_PATH), as its admitted description states them. A plane that states no
-/// group path keeps its groups under the block's reserved group key.
+/// group path has no member groups.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DeclaredPaths {
     pub(crate) groups: Vec<String>,
@@ -871,11 +871,11 @@ pub(crate) struct DeclaredPaths {
 /// (ROOT-TERM-CUT G4): none is read here, so no set is read by both.
 ///
 /// # Errors
-/// A set either reader refuses (a `members` that is no list, a member naming no entry, a tier that
-/// is no `u32`, one name at two group paths, a word no member set knows), or a reserved-word set
-/// that is no member set's shape, as BUSBAR-3127 naming the instance and where it was written; a
-/// set the member-set rules refuse, under that rule's own number (BUSBAR-3105 to 3110) in the
-/// plane's words.
+/// A set either reader refuses (a `members` that is no list, a tier that is no `u32`, one name at
+/// two group paths, a word no member set knows), or a set under a set key the plane declared that
+/// is no member set's shape, as BUSBAR-3127 naming the instance and where it was written; a
+/// member that names no entry, and a set the member-set rules refuse, under that rule's own number
+/// (BUSBAR-3105 to 3110) in the plane's words.
 pub(crate) fn section_groups(
     sections: &BTreeMap<&'static str, busbar_contract::yaml::Value>,
     paths: &BTreeMap<String, DeclaredPaths>,
@@ -907,18 +907,22 @@ fn section_member_sets(
     let want_keys: Vec<&str> = declared.want_keys.iter().map(String::as_str).collect();
     let key = section_key(instance);
     let words = busbar_kernel::plane_driver::registry::words_of(instance);
-    // The reserved group key is core's, so there every entry is a member set and is held to a
-    // member set's shape; at a path the plane declares, an entry that writes no `members` is the
-    // plane's own setting.
-    let set_paths: Vec<String> = if groups.is_empty() {
-        reserved_groups_judged(instance, section)?;
-        vec![format!(
-            "/{}/*",
-            busbar_contract::section::RESERVED_POOLS_KEY
-        )]
-    } else {
-        declared.groups.clone()
-    };
+    // A plane that declares no member-set path has no member sets.
+    if groups.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    // A set key the plane declared (`/<key>/*`) is core's in its block, so there every entry is a
+    // member set and is held to a member set's shape; at a set path the plane declares at its
+    // block's top, an entry that writes no `members` is the plane's own setting.
+    for set_key in groups
+        .iter()
+        .copied()
+        .filter_map(busbar_contract::section::declared_path_key)
+    {
+        declared_set_key_judged(instance, section, set_key)?;
+    }
+    unnamed_members_refused(instance, section, &groups, &upstreams, words)?;
+    let set_paths = &declared.groups;
     let read = busbar_kernel::plane_driver::request_admission::declared_groups_in(
         section,
         &groups,
@@ -1032,27 +1036,26 @@ fn section_key(instance: &str) -> &str {
         .map_or(instance, |grammar| grammar.section_key_of(instance))
 }
 
-/// Each entry under `section`'s reserved group key held to a member set's shape (the 1.5.5 boot
-/// refusals that are about that key's shape, restored): that key holds a map of named sets, each a
-/// map that writes `members:`, a boolean `member_granted` and a `breaker:` block of the breaker's
-/// own fields. Every other word of a set is the one member-set reader's to read and refuse, and its
-/// rules the member-set rules' ([`section_member_sets`]); a set of one member is a set.
+/// Each entry under the set key `set_key` the plane declared in `section` (`D_GROUP_PATH`
+/// `/<set_key>/*`) held to a member set's shape (the 1.5.5 boot refusals that are about that key's
+/// shape, restored): a declared set key is core's in the plane's block, so it holds a map of named
+/// sets, each a map that writes `members:`, a boolean `member_granted` and a `breaker:` block of the
+/// breaker's own fields. Every other word of a set is the one member-set reader's to read and
+/// refuse, and its rules the member-set rules' ([`section_member_sets`]); a set of one member is a
+/// set.
 ///
 /// # Errors
 /// The first entry that is no member set's shape, as BUSBAR-3127 naming where it was written.
-fn reserved_groups_judged(
+fn declared_set_key_judged(
     instance: &str,
     section: &busbar_contract::yaml::Value,
+    set_key: &str,
 ) -> Result<(), String> {
     use busbar_contract::member_set::{SET_MEMBERS_KEY, SET_MEMBER_GRANTED_KEY};
-    use busbar_contract::section::RESERVED_POOLS_KEY;
     use busbar_contract::yaml::{MappingExt as _, Value, ValueExt as _};
     let key = section_key(instance);
-    let at = format!("{key}: /{RESERVED_POOLS_KEY}");
-    let declared = match section
-        .as_mapping()
-        .and_then(|map| map.get_key(RESERVED_POOLS_KEY))
-    {
+    let at = format!("{key}: /{}", set_key.replace('~', "~0").replace('/', "~1"));
+    let declared = match section.as_mapping().and_then(|map| map.get_key(set_key)) {
         None | Some(Value::Null) => return Ok(()),
         Some(Value::Map(declared)) => declared,
         Some(_) => {
@@ -1094,6 +1097,55 @@ fn reserved_groups_judged(
         }
     }
     Ok(())
+}
+
+/// Each member of a member set at the plane's set paths that names no entry: a mapping that writes
+/// neither `name` nor the plane's own word for one member (`busbar_kernel::config::member_sets::
+/// names_entry`; a `{model: x}` member on a plane whose member is no model names nothing). Refused
+/// under core's member-set members rule, naming the plane's own member key, before either reader
+/// reads the set.
+///
+/// # Errors
+/// Every such member, as BUSBAR-3105 naming where it is written, one per line.
+fn unnamed_members_refused(
+    instance: &str,
+    section: &busbar_contract::yaml::Value,
+    groups: &[&str],
+    upstreams: &[&str],
+    words: busbar_contract::member_set::MemberSetWords,
+) -> Result<(), String> {
+    use busbar_contract::member_set::SET_MEMBERS_KEY;
+    use busbar_contract::yaml::ValueExt as _;
+    use busbar_kernel::config::member_sets::{names_entry, unnamed_member};
+    let key = section_key(instance);
+    let entries =
+        busbar_kernel::plane_driver::request_admission::group_entries(section, groups, upstreams)
+            .map_err(|why| plane_group_invalid(format!("{key}: {why}")))?;
+    let mut refused = Vec::new();
+    for (_, at, entry) in entries {
+        let Some(members) = entry
+            .get(SET_MEMBERS_KEY)
+            .and_then(busbar_contract::yaml::Value::as_sequence)
+        else {
+            continue;
+        };
+        for (position, member) in members.iter().enumerate() {
+            if member.as_mapping().is_some() && !names_entry(member, words) {
+                refused.push(
+                    busbar_kernel::diagnostics::coded::member_set_members_invalid(format!(
+                        "{key}: {at}: `{SET_MEMBERS_KEY}` {position}: {}",
+                        unnamed_member(words)
+                    ))
+                    .to_string(),
+                );
+            }
+        }
+    }
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(refused.join("\n"))
+    }
 }
 
 /// A member set's core-owned `breaker:` block: read for its walk, and never handed to the plane
@@ -1619,7 +1671,7 @@ fn egress_of(
             })?;
             // Every need the member rides (the spelling it rides) is declared over its own scheme and
             // held to the member's anchors and private reach exactly as its own need is.
-            for (need, _) in &route.rides {
+            for need in route.rides.keys() {
                 let base_url = route
                     .ride(need.0.checked_add(1).ok_or("ride need IDs exhausted")?)
                     .ok_or("a member's ride has no base URL")?
@@ -1692,7 +1744,10 @@ fn egress_of(
         )),
         clock: busbar_contract::clock::HostClock::system(super::egress_ports::tokio_sleep),
         journal: Arc::clone(journal) as Arc<dyn Journal>,
-        telemetry: Arc::new(busbar_kernel::plane_driver::walk_telemetry::WalkTelemetry::new(names)),
+        telemetry: Arc::new(
+            busbar_kernel::plane_driver::walk_telemetry::WalkTelemetry::new(names)
+                .on_plane(instance),
+        ),
         member_sets: seat.member_sets.clone(),
         routes: seat.routes.clone(),
         stream_ceiling_secs: limits.as_ref().map_or(

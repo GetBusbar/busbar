@@ -179,12 +179,13 @@ impl GovState {
             .cost()
             .admitted_chain(request.key(), plan)
             .ok_or(AdmissionViewUnavailable::WrongChain)?;
-        let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(request.member_set());
+        let (plane, member_set) =
+            busbar_kernel_ledger::cost::split_plane_lane(request.member_set());
         let buckets = || {
             chain
                 .iter()
                 .copied()
-                .filter(|bucket| bucket.applies_to_set(member_set))
+                .filter(|bucket| bucket.applies_to(plane, member_set))
         };
         let mut budgets =
             self.ordinary_budget_state_buckets(request.cost(), buckets(), request.arrived());

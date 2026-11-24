@@ -89,12 +89,12 @@ impl Mutation {
     fn row<'a>(&'a self, seal: &Seal) -> scoped::MutationRow<'a> {
         match self {
             Mutation::Put { schema, key, value } => scoped::MutationRow::Put {
-                schema: *schema,
+                schema,
                 key: key.as_bytes(),
                 value: value.expose(seal).as_slice(),
             },
             Mutation::Delete { schema, key } => scoped::MutationRow::Delete {
-                schema: *schema,
+                schema,
                 key: key.as_bytes(),
             },
         }
@@ -1025,8 +1025,8 @@ impl Shared {
         id: &str,
     ) -> Result<Option<Vec<u8>>, StorageError> {
         let schema = atomic_schema(name);
-        self.settle(&schema, Some(id.as_bytes())).await?;
-        let value = self.read_record(&schema, id.as_bytes()).await?;
+        self.settle(schema, Some(id.as_bytes())).await?;
+        let value = self.read_record(schema, id.as_bytes()).await?;
         if let Some(value) = &value {
             authority_body(value)?;
         }
@@ -1057,8 +1057,8 @@ impl Shared {
             };
         }
         let schema = Self::schema(name);
-        self.settle(&schema, Some(id.as_bytes())).await?;
-        self.read_record(&schema, id.as_bytes()).await
+        self.settle(schema, Some(id.as_bytes())).await?;
+        self.read_record(schema, id.as_bytes()).await
     }
 
     async fn get<T: DeserializeOwned>(

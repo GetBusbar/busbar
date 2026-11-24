@@ -318,7 +318,7 @@ fn deployment_seen(h: &Host) -> Vec<u8> {
 
 /// The SECRET handle a `crypto` open NEEDs between its two polls: no fixture Needs answers it with a value, so
 /// it comes back DENIED on the next step (the probe goes on without it).
-pub const CRYPTO_NEED: u32 = 2;
+const CRYPTO_NEED: u32 = 2;
 
 /// C-CRYPTO-AWAIT, C-ENTRY-GUARD (the `crypto` member): `random` and `crypto` in the open's first poll and,
 /// after a Need, in its resumed poll (SCRAM's shape: a nonce, then PBKDF2 and HMAC over the salted password).

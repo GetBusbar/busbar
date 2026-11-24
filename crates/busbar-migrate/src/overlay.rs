@@ -638,7 +638,12 @@ pub(crate) fn ordered(map: &json::Map) -> Vec<(&str, &json::Value)> {
 /// CONFIG for an overlay 1.5.5 could not read, a `${` in a folded string, a named entry that
 /// clashes with config.yaml's, a `default: true` hook that ordered groups, or an edit the patch
 /// writer cannot place.
-pub(crate) fn fold(text: &str, read: &Read, report: &mut Vec<String>) -> Result<String, Refusal> {
+pub(crate) fn fold(
+    text: &str,
+    read: &Read,
+    legacy_root: Option<&str>,
+    report: &mut Vec<String>,
+) -> Result<String, Refusal> {
     let Some(doc) = read.doc.as_ref().and_then(|doc| doc.as_object()) else {
         return Ok(text.to_owned());
     };
@@ -674,7 +679,7 @@ pub(crate) fn fold(text: &str, read: &Read, report: &mut Vec<String>) -> Result<
     if let Some(maps) = doc.get(&"named_maps") {
         fold_named(pairs, maps, &o, report)?;
     }
-    overlay_hooks::fold(pairs, doc, &o, report)?;
+    overlay_hooks::fold(pairs, doc, legacy_root, &o, report)?;
     fold_groups(pairs, doc, &o, report)?;
     patch::rewrite(text, &before, &tree, "config.yaml")
 }

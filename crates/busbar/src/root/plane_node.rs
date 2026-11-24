@@ -949,7 +949,7 @@ impl NodeEndPost {
         self.lock(record.unit)
             .get_mut(&record.unit)
             .map(|open| {
-                open.sealing.ran.dialled = record.lane.clone();
+                open.sealing.ran.dialled.clone_from(&record.lane);
                 open.sealing.ran.dial(record.lane.clone());
             })
             .is_some()

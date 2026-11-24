@@ -333,9 +333,9 @@ fn a_nested_describe_item_reaches_the_registry_typed() {
         .map(|(_, body)| body)
         .collect();
     assert_eq!(rows.len(), 1, "one D_PROTOCOL_AUTH item for the one word");
-    let mut nested = Records::new(rows[0]);
+    let nested = Records::new(rows[0]);
     let mut texts = Vec::new();
-    while let Some(rec) = nested.next() {
+    for rec in nested {
         let rec = rec.expect("a well-formed nested record");
         assert_eq!(rec.tag, rt::TEXT);
         texts.push(rec.text().expect("utf-8 text").to_owned());

@@ -199,7 +199,6 @@ async fn a_live_key(gov: &crate::governance::GovState) -> VirtualKey {
         .mint_signed_async(
             crate::governance::NewKeySpec {
                 name: "streamer".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: BTreeMap::new(),
                 ..Default::default()

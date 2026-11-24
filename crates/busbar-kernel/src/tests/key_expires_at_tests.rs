@@ -32,7 +32,11 @@ async fn mint_then_expire_the_row(
 ) -> String {
     let spec = NewKeySpec {
         name: "long-lived".into(),
-        allowed_pools: pools.map(|p| p.into_iter().map(str::to_string).collect()),
+        plane_scopes: pools.map(|p| {
+            p.into_iter()
+                .map(|pool| busbar_contract::records::ScopeRef::of("pool", pool))
+                .collect()
+        }),
         group: None,
         labels: Default::default(),
         ..Default::default()

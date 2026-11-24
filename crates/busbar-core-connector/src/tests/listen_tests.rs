@@ -77,24 +77,14 @@ fn a_stream_listener_hands_up_the_socket_as_it_arrived_under_the_cap() {
 /// what the soft `RLIMIT_NOFILE` leaves once the descriptors open at boot are counted.
 #[cfg(unix)]
 #[test]
-#[allow(unsafe_code)]
 fn an_unset_cap_is_derived_from_the_open_files_limit() {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `getrlimit` writes the one `rlimit` it is given.
-    assert_eq!(
-        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
-        0
-    );
     let cap = default_max_conns();
     assert_eq!(AcceptLimits::default().max_conns, cap);
-    if limit.rlim_cur == libc::RLIM_INFINITY {
+    let Some(soft) = rustix::process::getrlimit(rustix::process::Resource::Nofile).current else {
         assert_eq!(cap, usize::MAX, "no open-files limit: no derived cap");
         return;
-    }
-    let soft = usize::try_from(limit.rlim_cur).unwrap_or(usize::MAX);
+    };
+    let soft = usize::try_from(soft).unwrap_or(usize::MAX);
     assert!(
         (1..=soft / 2).contains(&cap),
         "cap {cap} is at most half of the soft open-files limit {soft}"

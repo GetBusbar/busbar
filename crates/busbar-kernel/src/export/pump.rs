@@ -43,9 +43,9 @@ use crate::host_disk::DiskLane;
 /// Lines one instance holds queued before the kernel's next line is shed (the old door's bound).
 pub use busbar_contract::export_calls::MAX_QUEUED_LINES;
 /// Lines in one delivered line set at most.
-pub const MAX_BATCH_LINES: usize = 256;
+const MAX_BATCH_LINES: usize = 256;
 /// Bytes in one delivered line set at most (a single larger line still goes alone).
-pub const MAX_BATCH_BYTES: usize = 1024 * 1024;
+const MAX_BATCH_BYTES: usize = 1024 * 1024;
 /// Sends of one line set at most before its lines are dropped and counted.
 pub const DELIVER_ATTEMPTS: u32 = 3;
 /// The per-delivery deadline when the instance's `limits.timeout_ms` is 0 (no extra cap).
@@ -55,7 +55,7 @@ pub const RETRY_AFTER_CLAMP_S: u64 = 300;
 /// The shared host schedule's first failure ceiling (IF §49 Q5).
 pub const RESEND_BASE: Duration = Duration::from_millis(250);
 /// Exponential backoff is capped independently of a backend's Retry-After hint.
-pub const RESEND_CAP: Duration = Duration::from_secs(60);
+const RESEND_CAP: Duration = Duration::from_secs(60);
 /// A hook scrape of an instance that mounts no hook scope.
 const NO_HOOK_FAMILIES: &str = "this instance renders no hook families";
 /// A request on a mounted export route that is none of the instance's snapshot scopes: a MIN-3
@@ -182,11 +182,11 @@ pub enum SwapRefused {
 static DELIVERY: OnceLock<AtomicU64> = OnceLock::new();
 
 /// The next core-minted delivery id: never 0, never time-derived (§8.5 round 33).
-pub fn mint_delivery() -> Result<u64, busbar_contract::crypto::RngError> {
+fn mint_delivery() -> Result<u64, busbar_contract::crypto::RngError> {
     mint_delivery_with(&DELIVERY, busbar_contract::crypto::u64)
 }
 
-/// [`mint_delivery`] over an injected counter cell and seed source, so a test can fail the RNG.
+/// `mint_delivery` over an injected counter cell and seed source, so a test can fail the RNG.
 fn mint_delivery_with(
     counter: &OnceLock<AtomicU64>,
     seed: impl FnOnce() -> Result<u64, busbar_contract::crypto::RngError>,

@@ -54,3 +54,29 @@ pub(crate) fn destination_names_two_routes(
 ) -> String {
     format!("destination {destination:?} names two routes")
 }
+
+/// `native_nests`: the audit resource of a refused ordinary child.
+#[cold]
+pub(crate) fn nest_refused_resource(
+    parent: &dyn std::fmt::Display,
+    instance: &dyn std::fmt::Display,
+    why: &dyn std::fmt::Display,
+) -> String {
+    format!("unit:{parent} instance:{instance} reason:{why}")
+}
+
+/// `native_nests`: the audit resource of a constrained child.
+#[cold]
+pub(crate) fn nest_child_resource(
+    parent: &dyn std::fmt::Display,
+    hook: &str,
+    revision: &dyn std::fmt::Display,
+) -> String {
+    format!("unit:{parent} hook:{hook} grant_revision:{revision}")
+}
+
+/// `door_steps`: one refusal text, as the list a rules check returns.
+#[cold]
+pub(crate) fn one_error(error: String) -> Vec<String> {
+    vec![error]
+}

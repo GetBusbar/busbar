@@ -152,9 +152,9 @@ async fn fleet_granted_micros(store: &Arc<CoreStore>, unit: &str) -> u128 {
 
 /// The refusal's metric word.
 fn metric_of(refused: &LimitBlocked) -> &'static str {
-    match refused {
-        LimitBlocked::Limit { metric, .. } => *metric,
-        other => panic!("a limit refusal, not {other:?}"),
+    match *refused {
+        LimitBlocked::Limit { metric, .. } => metric,
+        ref other => panic!("a limit refusal, not {other:?}"),
     }
 }
 

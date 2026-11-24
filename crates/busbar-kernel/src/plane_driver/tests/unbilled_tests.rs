@@ -589,7 +589,7 @@ fn unit_ctx() -> UnitCtx {
 
 /// The session to its end over member `b`, its books the unit's.
 async fn serve(r: &Rig, plane: &Plane, caller: &Caller, walk: &mut Walk) -> Ran {
-    session(r, plane, caller, walk)
+    Box::pin(session(r, plane, caller, walk))
         .await
         .expect("the session runs to its end")
 }
@@ -601,7 +601,7 @@ async fn session(
     caller: &Caller,
     walk: &mut Walk,
 ) -> Result<Ran, crate::plane_driver::port_session::SessionError> {
-    session_of(r, plane, caller, walk, unit_ctx()).await
+    Box::pin(session_of(r, plane, caller, walk, unit_ctx())).await
 }
 
 /// [`session`], its books those of the unit `ctx` names.
@@ -622,7 +622,7 @@ async fn session_of(
     );
     let books = UnitBooks::new(&money, &ctx, Some("k"));
     let mut far = Far;
-    super::run_session(
+    Box::pin(super::run_session(
         plane,
         &req(),
         b"{}",
@@ -636,7 +636,7 @@ async fn session_of(
             books: &books,
             carrier: None,
         },
-    )
+    ))
     .await
 }
 
@@ -739,7 +739,7 @@ async fn unbilled_a_caller_whose_last_write_fails_bills_the_stated_usage() {
     );
     let caller = Caller::failing_at(0);
     let mut walk = Walk::of_b();
-    let ran = serve(&r, &plane, &caller, &mut walk).await;
+    let ran = Box::pin(serve(&r, &plane, &caller, &mut walk)).await;
     assert_eq!(walk.served, ["b"], "b served the unit");
     assert_eq!(ran.member.as_deref(), Some("b"));
     assert_eq!(
@@ -773,7 +773,7 @@ async fn unbilled_a_stream_whose_last_write_fails_bills_the_stated_usage() {
     );
     let caller = Caller::failing_at(2);
     let mut walk = Walk::of_b();
-    serve(&r, &plane, &caller, &mut walk).await;
+    Box::pin(serve(&r, &plane, &caller, &mut walk)).await;
     assert_eq!(walk.served, ["b"]);
     assert_eq!(
         caller.took(),
@@ -810,7 +810,7 @@ async fn unbilled_a_done_piece_cut_by_budget_bills_the_stated_usage() {
     );
     let caller = Caller::staying();
     let mut walk = Walk::of_b();
-    serve(&r, &plane, &caller, &mut walk).await;
+    Box::pin(serve(&r, &plane, &caller, &mut walk)).await;
     assert_eq!(walk.served, ["b"]);
     assert_eq!(caller.took(), ["head 200", "body done", "end"]);
     assert_billed_the_stated_usage_once(&r, &caller, Checkpoint::Cut).await;
@@ -849,7 +849,7 @@ async fn unbilled_an_unpriced_done_piece_bills_the_accepted_usage_once_and_recor
     );
     let caller = Caller::staying();
     let mut walk = Walk::of_b();
-    serve(&r, &plane, &caller, &mut walk).await;
+    Box::pin(serve(&r, &plane, &caller, &mut walk)).await;
     assert_eq!(caller.took(), ["head 200", "body done", "end"]);
     assert_eq!(
         r.seam.log(),
@@ -908,7 +908,7 @@ async fn unbilled_a_count_refused_done_piece_bills_the_accepted_usage_once_and_a
     );
     let caller = Caller::staying();
     let mut walk = Walk::of_b();
-    let ran = session(&r, &plane, &caller, &mut walk).await;
+    let ran = Box::pin(session(&r, &plane, &caller, &mut walk)).await;
     assert!(
         matches!(
             ran,
@@ -1249,8 +1249,11 @@ async fn unbilled_a_done_piece_straddling_the_deadline_bills_the_stated_usage() 
     let caller = Holding::default();
     let mut walk = Walk::of_b();
     let mut far = Timed::ending_at(Some(at));
-    let cut =
-        tokio::time::timeout_at(at, session_over(&r, &plane, &caller, &mut walk, &mut far)).await;
+    let cut = Box::pin(tokio::time::timeout_at(
+        at,
+        session_over(&r, &plane, &caller, &mut walk, &mut far),
+    ))
+    .await;
     tokio::time::resume();
     assert!(cut.is_err(), "the deadline cut the session");
     assert!(
@@ -1286,10 +1289,10 @@ async fn unbilled_a_count_refused_done_piece_straddling_the_deadline_bills_the_l
     let caller = Caller::staying();
     let mut walk = Walk::of_b();
     let mut far = Timed::ending_at(Some(at));
-    let ran = tokio::time::timeout_at(
+    let ran = Box::pin(tokio::time::timeout_at(
         at,
         session_over(&raced, &plane, &caller, &mut walk, &mut far),
-    )
+    ))
     .await;
     tokio::time::resume();
     assert!(
@@ -1302,7 +1305,7 @@ async fn unbilled_a_count_refused_done_piece_straddling_the_deadline_bills_the_l
     let plane = plane_done_with(&refused);
     let caller = Caller::staying();
     let mut walk = Walk::of_b();
-    let ran = session_over(&unraced, &plane, &caller, &mut walk, &mut Far).await;
+    let ran = Box::pin(session_over(&unraced, &plane, &caller, &mut walk, &mut Far)).await;
     assert!(matches!(ran, Err(SessionError::Violation(_))), "{ran:?}");
 
     for r in [&raced, &unraced] {
@@ -1381,8 +1384,11 @@ async fn unbilled_a_far_bound_done_piece_on_the_far_leg_straddling_the_deadline_
     let caller = Caller::staying();
     let mut walk = Walk::of_b();
     let mut far = Timed::ending_at(Some(at));
-    let ran =
-        tokio::time::timeout_at(at, session_over(&r, &plane, &caller, &mut walk, &mut far)).await;
+    let ran = Box::pin(tokio::time::timeout_at(
+        at,
+        session_over(&r, &plane, &caller, &mut walk, &mut far),
+    ))
+    .await;
     tokio::time::resume();
     assert!(
         matches!(ran, Ok(Err(SessionError::Violation(_)))),
@@ -1549,7 +1555,7 @@ async fn budget_cut_ends_stream() {
     let plane = script();
     let caller = Caller::staying();
     let mut walk = Walk::of_b();
-    let outcome = session(&r, &plane, &caller, &mut walk).await;
+    let outcome = Box::pin(session(&r, &plane, &caller, &mut walk)).await;
     assert!(
         matches!(
             outcome,
@@ -1599,7 +1605,7 @@ async fn budget_cut_ends_stream() {
     let plane = script();
     let caller = Caller::staying();
     let mut walk = Walk::of_b();
-    let ran = session_of(&r, &plane, &caller, &mut walk, other)
+    let ran = Box::pin(session_of(&r, &plane, &caller, &mut walk, other))
         .await
         .expect("the unit under its ceiling runs to its end");
     assert_eq!(ran.member.as_deref(), Some("b"));

@@ -30,7 +30,6 @@ fn declare_stub_planes() {
 /// A role binding that grants exactly `grants` (`allowed_<root term>` -> names) and no pools.
 fn binding(grants: &[(&str, &[&str])]) -> RoleBindingCfg {
     RoleBindingCfg {
-        allowed_pools: None,
         group: Some("g".into()),
         admin_scope: None,
         verbs: None,

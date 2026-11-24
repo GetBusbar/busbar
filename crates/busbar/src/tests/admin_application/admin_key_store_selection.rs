@@ -127,7 +127,6 @@ async fn test_single_key_reads_use_get_key_not_list_keys() {
         .mint_signed_async(
             NewKeySpec {
                 name: "a".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: Default::default(),
                 ..Default::default()
@@ -141,7 +140,6 @@ async fn test_single_key_reads_use_get_key_not_list_keys() {
         .mint_signed_async(
             NewKeySpec {
                 name: "b".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: Default::default(),
                 ..Default::default()
@@ -155,7 +153,6 @@ async fn test_single_key_reads_use_get_key_not_list_keys() {
         .mint_signed_async(
             NewKeySpec {
                 name: "c".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: Default::default(),
                 ..Default::default()
@@ -298,7 +295,6 @@ async fn test_single_key_writes_use_get_key_for_their_existence_check() {
         .mint_signed_async(
             NewKeySpec {
                 name: "a".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: Default::default(),
                 ..Default::default()
@@ -312,7 +308,6 @@ async fn test_single_key_writes_use_get_key_for_their_existence_check() {
         .mint_signed_async(
             NewKeySpec {
                 name: "b".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: Default::default(),
                 ..Default::default()

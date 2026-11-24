@@ -921,8 +921,7 @@ fn provider_library_one_grammar_an_entry_written_with_url_and_tls_parses_in_the_
         "x:\n  protocol: mcp\n  base_url: https://two.example\n  url: https://one.example\n",
     ] {
         let refused = catalog_from_str(both, &grammar)
-            .err()
-            .expect("url and base_url together are refused")
+            .expect_err("url and base_url together are refused")
             .to_string();
         assert!(
             refused.contains("`url`") && refused.contains("`base_url`"),
@@ -950,8 +949,7 @@ fn provider_library_one_grammar_an_entry_with_command_parses_in_the_catalog() {
 
     // An entry stating no destination at all is refused as 1.5.5 refused it.
     let none = catalog_from_str("x:\n  protocol: mcp\n", &grammar)
-        .err()
-        .expect("an entry without a destination is refused")
+        .expect_err("an entry without a destination is refused")
         .to_string();
     assert!(none.contains("missing field `base_url`"), "{none}");
 }
@@ -1057,8 +1055,7 @@ fn provider_library_one_grammar_a_1_5_5_catalog_reads_as_before() {
     }
     // A 1.5.5 entry without its destination is refused with 1.5.5's words.
     let missing = catalog_from_str("p:\n  protocol: openai\n", &crate::config::Grammar::empty())
-        .err()
-        .expect("refused")
+        .expect_err("refused")
         .to_string();
     assert!(missing.contains("missing field `base_url`"), "{missing}");
 }

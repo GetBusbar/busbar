@@ -1147,7 +1147,7 @@ impl EgressFarEnd<'_> {
             .iter()
             .enumerate()
             .map(|(i, m)| (i, self.tags_of(m)));
-        let narrowing = c.enforce(tagged).map_err(|_| ())?;
+        let narrowing = c.enforce(&tagged).map_err(|_| ())?;
         if !narrows && members.iter().all(|m| narrowing.admits(self.tags_of(m))) {
             return Ok(Shaped::AsLent);
         }
@@ -3175,12 +3175,14 @@ impl EgressFarEnd<'_> {
             {
                 return answer;
             }
-            let nominated: std::collections::BTreeSet<Vec<u8>> = lines(block)
-                .filter(|(name, _)| name.eq_ignore_ascii_case(b"connection"))
-                .flat_map(|(_, value)| value.split(|b| *b == b','))
-                .map(<[u8]>::trim_ascii)
-                .map(<[u8]>::to_ascii_lowercase)
-                .collect();
+            // Whether a `connection` line nominates the (lower-cased) `name`, asked of the head itself.
+            let nominated = |name: &[u8]| {
+                lines(block)
+                    .filter(|(line, _)| line.eq_ignore_ascii_case(b"connection"))
+                    .flat_map(|(_, value)| value.split(|b| *b == b','))
+                    .map(<[u8]>::trim_ascii)
+                    .any(|token| token.eq_ignore_ascii_case(name))
+            };
             for (n, v) in lines(block) {
                 let at = answer.head.len();
                 answer.head.push((Vec::with_capacity(n.len()), Vec::new()));
@@ -3190,7 +3192,7 @@ impl EgressFarEnd<'_> {
                 let kept = std::str::from_utf8(name).is_ok_and(|name| {
                     let names_elsewhere = failing && name == "location";
                     !names_elsewhere
-                        && !nominated.contains(name.as_bytes())
+                        && !nominated(name.as_bytes())
                         && keep.keeps(name, std::iter::empty())
                 });
                 if kept {
@@ -3685,7 +3687,14 @@ impl FarEnd for EgressFarEnd<'_> {
                 return;
             };
             if fault != FAULT_NONE && live.unjudged.is_some() {
-                live.fault_reason = reason.map(str::to_string);
+                match reason {
+                    Some(reason) => {
+                        let text = live.fault_reason.get_or_insert_with(String::new);
+                        text.clear();
+                        text.push_str(reason);
+                    }
+                    None => live.fault_reason = None,
+                }
             }
             let refund =
                 if fault != FAULT_NONE && live.ended && live.kept && !live.delivered && !live.taken

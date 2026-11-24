@@ -109,18 +109,20 @@ impl NativeNests {
             // A refused ordinary child writes ONE record: its parent unit, the instance whose route
             // it selected and why it was refused. One that is served writes none.
             (None, NestReply::Unserved(why)) => {
-                let resource = format!(
-                    "unit:{} instance:{} reason:{why}",
-                    nest.parent, snapshot.served.ports[seat].instance
+                let resource = crate::root::cold::nest_refused_resource(
+                    &nest.parent,
+                    &snapshot.served.ports[seat].instance,
+                    why,
                 );
                 audit.record(NEST_REFUSED_ACTION, &resource, "refused", principal);
             }
             (None, _) => {}
             (Some(constraints), _) => {
                 let hook = nest.ancestry.last().map_or("", |hook| &**hook);
-                let resource = format!(
-                    "unit:{} hook:{hook} grant_revision:{}",
-                    nest.parent, constraints.grant.revision
+                let resource = crate::root::cold::nest_child_resource(
+                    &nest.parent,
+                    hook,
+                    &constraints.grant.revision,
                 );
                 let outcome = match &reply {
                     NestReply::Answered { .. } => "answered",

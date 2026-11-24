@@ -42,7 +42,7 @@ pub fn principal_id(sub: &str) -> String {
 }
 
 /// The exact identity the fixture states for `sub` under `issuer`.
-pub fn principal_id_of(issuer: &str, sub: &str) -> String {
+fn principal_id_of(issuer: &str, sub: &str) -> String {
     format!("fixture-v1:{}:{sub}", hex::encode(issuer))
 }
 

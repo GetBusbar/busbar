@@ -713,7 +713,7 @@ impl CoreGovernance {
             resolved_principal: None,
             kernel_audited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             effect: None,
-            history: &*crate::root::kernel::ROOT_RATE_CARD,
+            history: &crate::root::kernel::ROOT_RATE_CARD,
         }
     }
 

@@ -86,7 +86,6 @@ async fn test_1_5_2_keys_arm_resolves_the_vkey() {
         .mint_signed_async(
             NewKeySpec {
                 name: "ce".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: Default::default(),
                 ..Default::default()

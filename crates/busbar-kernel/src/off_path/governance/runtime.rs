@@ -910,13 +910,7 @@ pub(crate) fn mint_policy_from_auth(
                         .max_ttl
                         .as_deref()
                         .and_then(|s| crate::config::parse::parse_duration_secs(s).ok()),
-                    grants: c
-                        .allowed_pools
-                        .clone()
-                        .map(|list| (crate::plane_grants::grant::carried_grant_field(), list))
-                        .into_iter()
-                        .chain(c.plane_grants.clone())
-                        .collect(),
+                    grants: c.plane_grants.clone(),
                     binding_modes: modes_to_wire(&c.binding_modes),
                 },
             )

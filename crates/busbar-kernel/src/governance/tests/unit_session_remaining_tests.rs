@@ -16,6 +16,15 @@ use crate::cost::CostBasis;
 use crate::governance::units::{install_unit_sums, UnitSum};
 use crate::governance::{GovState, VirtualKey};
 
+/// One unit bucket's row: bucket id, unit, used, remaining, remaining micros.
+type UnitRow<'a> = (
+    &'a str,
+    Option<&'a str>,
+    Option<Count>,
+    Option<Count>,
+    Option<i64>,
+);
+
 /// The plane that declares the fixture sum: a name no other test uses.
 const PLANE: &str = "blive-remaining-own";
 /// A plane that ledgers a class of the same name but declares no sum.
@@ -125,7 +134,7 @@ async fn the_remaining_count_of_each_unit_budget_is_carried_split_hard_and_finis
         &counts(&[("widgets", 1_000)]),
         NOW,
     );
-    let remaining = g.session_budget_remaining(&cm, &k, NOW, "");
+    let remaining = g.session_budget_remaining(&cm, &k, NOW, "", "");
     assert_eq!(remaining.hard, None, "no money budget on the chain");
     assert_eq!(remaining.finish, None);
     assert_eq!(
@@ -147,7 +156,7 @@ async fn a_unit_budget_past_its_cap_has_none_left_and_a_chain_without_one_carrie
     let cm = rates(&[format!("{{ budget: 10, of: {SUM}, per: month }}")]);
     let k = key("vk_blive_remaining_dry");
     g.record_usage(&cm, &k, "", &lane(PLANE), &counts(&[("gadgets", 25)]), NOW);
-    let remaining = g.session_budget_remaining(&cm, &k, NOW, "");
+    let remaining = g.session_budget_remaining(&cm, &k, NOW, "", "");
     assert_eq!(remaining.units.len(), 1);
     assert_eq!(
         remaining.units[0].hard,
@@ -156,7 +165,7 @@ async fn a_unit_budget_past_its_cap_has_none_left_and_a_chain_without_one_carrie
     );
 
     let money_only = rates(&["{ budget: 1, per: month }".to_string()]);
-    let remaining = g.session_budget_remaining(&money_only, &k, NOW, "");
+    let remaining = g.session_budget_remaining(&money_only, &k, NOW, "", "");
     assert!(remaining.units.is_empty(), "money is never a unit budget");
     assert!(remaining.hard.is_some(), "the money figure is unchanged");
     assert_eq!(SessionRemaining::default().units.len(), 0);
@@ -176,7 +185,7 @@ async fn the_money_rows_carry_no_unit_facts_and_serialize_byte_identically() {
     assert!(!states.is_empty());
     // The money rows come first, one per bucket; the state of each budget of a unit follows them.
     let mut buckets: Vec<&str> = states.iter().map(|s| s.bucket_id.as_str()).collect();
-    buckets.sort_unstable();
+    buckets.sort();
     buckets.dedup();
     let (money_rows, unit_rows) = states.split_at(buckets.len());
     assert!(
@@ -263,13 +272,7 @@ async fn each_bucket_states_each_unit_once_with_its_tightest_budget() {
         NOW,
     );
     let states = g.budget_state(&cm, &k, NOW);
-    let units: Vec<(
-        &str,
-        Option<&str>,
-        Option<Count>,
-        Option<Count>,
-        Option<i64>,
-    )> = states
+    let units: Vec<UnitRow<'_>> = states
         .iter()
         .filter(|s| s.unit.is_some())
         .map(|s| {
