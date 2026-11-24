@@ -828,6 +828,82 @@ mod tests {
         );
     }
 
+    /// The blocks of `class` this thread holds in front of the global queues.
+    fn local_blocks(class: usize) -> usize {
+        LOCAL.with(|cell| if class == 0 { cell.borrow().len } else { 0 })
+    }
+
+    /// One crossing of each pooled shape, all on the global queues: a first-poll chain (`req` staged and handed to
+    /// busbar-ffi, `out[0]` answered), a request that grows to class 1, one that grows to class 2, and a sync
+    /// answer the host grows to class 1.
+    fn one_round_of_every_class() {
+        let mut bufs = ChainBufs::acquire(64 << 20);
+        bufs.req
+            .put(tag::TEXT, b"a request credential")
+            .expect("fits");
+        bufs.out[0]
+            .put(tag::TEXT, b"an answer credential")
+            .expect("fits");
+        let (mut block, len) = bufs.req.take_block().expect("held");
+        block[..len].fill(0);
+        give_back(block);
+        drop(bufs);
+        for size in [CLASSES[0] + 1, CLASSES[1] + 1] {
+            let mut grown = BufQueues::global().acquire(64 << 20);
+            grown.put(tag::TEXT, &vec![0xA5u8; size]).expect("grows");
+            drop(grown);
+        }
+        sync_out(64 << 20, |out| {
+            out.put(tag::TEXT, &vec![0x5Au8; CLASSES[0] + 1])
+                .expect("grows");
+        });
+    }
+
+    /// BUFQ-REST: after one warm-up round, a thread's crossings of classes 0, 1 and 2 take and return every block
+    /// through its own magazines: no pop and no push on the process-wide queues (each one a CAS on a line every
+    /// core shares). Class 3 (16 MiB) is never kept per thread. Run on a fresh thread so its magazines and its
+    /// counters are this test's alone.
+    #[test]
+    fn steady_crossings_of_every_class_do_no_cas_on_the_shared_queues() {
+        const ROUNDS: u64 = 32;
+        let ops = std::thread::spawn(|| {
+            one_round_of_every_class();
+            let before = shared_ops();
+            for _ in 0..ROUNDS {
+                one_round_of_every_class();
+            }
+            let after = shared_ops();
+            (after.0 - before.0, after.1 - before.1)
+        })
+        .join()
+        .expect("the rounds ran");
+        assert_eq!(
+            ops,
+            (0, 0),
+            "pops and pushes on the shared queues for {ROUNDS} steady rounds of classes 0-2"
+        );
+    }
+
+    /// BUFQ-REST (XRAY-ROUND2 H6): a thread gives back the blocks it holds and never uses. After a burst leaves
+    /// 16 class-0 blocks in front of the queues, a thread that then needs one block at a time keeps at most one.
+    #[test]
+    fn a_thread_returns_blocks_it_does_not_use() {
+        let held = std::thread::spawn(|| {
+            let burst: Vec<HostOut> = (0..16)
+                .map(|_| BufQueues::global().acquire(1 << 20))
+                .collect();
+            drop(burst);
+            assert!(local_blocks(0) > 1, "the burst's blocks are kept at first");
+            for _ in 0..8192 {
+                drop(BufQueues::global().acquire(1 << 20));
+            }
+            local_blocks(0)
+        })
+        .join()
+        .expect("the thread ran");
+        assert!(held <= 1, "{held} idle class-0 blocks still held");
+    }
+
     #[test]
     fn flat_words_rollback_in_the_real_pooled_sink() {
         let mut out = HostOut {
