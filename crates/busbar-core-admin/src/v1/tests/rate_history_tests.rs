@@ -441,7 +441,7 @@ fn every_rate_and_fee_is_exact_decimal_text_that_reads_back_to_the_stored_figure
     assert_eq!(rates["output"], ("3", Some("3000")));
     assert_eq!(rates["cache_read"], ("1.234", Some("1234")));
     assert!(
-        CardFields::from_bytes(
+        RateCardFields::from_bytes(
             br#"{"rate_card": {"smart": {"units": {"cache_write": "0.0005"}}}}"#
         )
         .is_err(),

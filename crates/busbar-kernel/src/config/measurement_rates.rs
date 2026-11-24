@@ -67,7 +67,6 @@ pub fn compose(
                 measurement_lane(kind, namespace),
                 RateEntryCfg {
                     units: classes.clone(),
-                    ..RateEntryCfg::default()
                 },
             );
         }

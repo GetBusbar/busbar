@@ -168,7 +168,7 @@ impl FleetCaps {
         bucket: &crate::cost::ChainBucket<'_>,
         cell: Option<&BudgetCell>,
         window: u64,
-        cost: &crate::cost::CostModel,
+        cost: &crate::cost::CostBasis,
     ) -> Option<&'static str> {
         if !self.enabled() || bucket.unit_budgets.is_empty() {
             return None;
@@ -604,7 +604,7 @@ fn figures_with(
     extras: &[(&'static str, u128)],
     cell: Option<&BudgetCell>,
     window: u64,
-    cost: &crate::cost::CostModel,
+    cost: &crate::cost::CostBasis,
 ) -> Option<Figures> {
     let Some(cell) = cell.filter(|cell| cell.window_start >= window) else {
         return Some(Figures {
