@@ -118,6 +118,7 @@ busbar_telemetry_request_capture_refusals_total counter [reason] - -\n\
 busbar_telemetry_request_cells gauge [state] - -\n\
 busbar_telemetry_request_reserved_bytes gauge [] bytes -\n\
 busbar_translations_total counter [from,to] - plane_carried\n\
+busbar_unit_audit_misses_total counter [] count -\n\
 busbar_unit_checkpoints_terminal gauge [] count -\n\
 busbar_unit_checkpoints_terminal_oldest_age_seconds gauge [] seconds -\n\
 busbar_unit_refusals_total counter [instance,reason] - -\n\
