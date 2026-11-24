@@ -35,10 +35,10 @@ use foldhash::HashMap;
 
 use crate::auth::login::LoginJudged;
 use crate::diagnostics::{
-    diag_debug, diag_warn, LOGIN_ACCOUNT_THROTTLE_SUSTAINED, LOGIN_CLIENT_ADDRESS_UNKNOWN,
-    LOGIN_GLOBAL_ALARM, LOGIN_LIMITER_DISABLED, LOGIN_LIMITER_NO_KEY,
-    LOGIN_LIMITER_STORE_UNAVAILABLE, LOGIN_PROVIDER_BREAKER_OPEN, LOGIN_THROTTLED_ACCOUNT,
-    LOGIN_THROTTLED_SOURCE,
+    diag_debug, diag_warn, LOGIN_ACCOUNT_THROTTLE_SUSTAINED, LOGIN_BEGIN_CEILING,
+    LOGIN_CALLBACK_THROTTLED, LOGIN_CLIENT_ADDRESS_UNKNOWN, LOGIN_GLOBAL_ALARM,
+    LOGIN_LIMITER_DISABLED, LOGIN_LIMITER_NO_KEY, LOGIN_LIMITER_STORE_UNAVAILABLE,
+    LOGIN_PROVIDER_BREAKER_OPEN, LOGIN_THROTTLED_ACCOUNT, LOGIN_THROTTLED_SOURCE,
 };
 use crate::persistence::facade::CoreStore;
 
@@ -331,8 +331,9 @@ impl LoginGuard {
     ///    `trusted_proxies`, an unparseable hop) and a new source while the source table is full
     ///    of live sources share ONE bucket (`unattributed`) of that budget.
     ///
-    /// The first throttle of a window is logged (BUSBAR-4033) and audited `auth.login_throttled`
-    /// under the source (`source:node` for the ceiling).
+    /// The first throttle of a window is logged (BUSBAR-4070 for the ceiling, BUSBAR-4033 per
+    /// source) and audited `auth.login_throttled` under the source (`source:node` for the
+    /// ceiling).
     #[must_use]
     pub fn begin_throttled(&self, method: &str, source: ClientSource, now: u64) -> Option<u64> {
         let policy = self.policy();
@@ -384,8 +385,8 @@ impl LoginGuard {
     /// the shared bucket) and this callback is refused before the single-use claim (a store call)
     /// and any plugin call; else `None`, and it is counted. Every callback whose cookie decodes
     /// spends one, a replayed or mismatched one included, so one cookie replayed for its whole
-    /// life reaches the store at most the budget a minute. Logged and audited as a begin
-    /// throttle (`limiter=callback`).
+    /// life reaches the store at most the budget a minute. Logged (BUSBAR-4071) and audited as a
+    /// begin throttle (`limiter=callback`).
     #[must_use]
     pub fn callback_throttled(&self, method: &str, source: ClientSource, now: u64) -> Option<u64> {
         let policy = self.policy();
@@ -422,12 +423,19 @@ impl LoginGuard {
             60,
             now,
         );
+        // The code names the limiter that refused: the node's begin ceiling (4070), a source's
+        // callback budget (4071) or a source's begin budget (4033).
+        let code = match limiter {
+            "ceiling" => LOGIN_BEGIN_CEILING,
+            "callback" => LOGIN_CALLBACK_THROTTLED,
+            _ => LOGIN_THROTTLED_SOURCE,
+        };
         if first {
-            diag_warn!(LOGIN_THROTTLED_SOURCE, method = %method, source = %label, limiter,
+            diag_warn!(code, method = %method, source = %label, limiter,
                 "hosted sign-in begin or callback throttled: the source (or the node) spent its \
                  budget for the minute; the login plugin was not called");
         } else {
-            diag_debug!(LOGIN_THROTTLED_SOURCE, method = %method, source = %label, limiter,
+            diag_debug!(code, method = %method, source = %label, limiter,
                 "hosted sign-in begin or callback throttled: the budget is spent");
         }
         crate::cold::auth::login::throttled_metric(method, limiter);

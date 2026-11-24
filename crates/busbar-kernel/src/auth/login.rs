@@ -23,7 +23,10 @@ use super::self_keys::{
     admit_identified_self_mint, issue_key, DeterministicEd25519Keys, ExchangeError,
     HandleProvisioner, SelfMint,
 };
-use crate::diagnostics::{diag_debug, diag_warn, LOGIN_OFFLOAD_SATURATED, LOGIN_PLUGIN_PANICKED};
+use crate::diagnostics::{
+    diag_debug, diag_warn, LOGIN_AUTHORIZE_ORIGIN_REFUSED, LOGIN_OFFLOAD_SATURATED,
+    LOGIN_PLUGIN_PANICKED,
+};
 use crate::state::{App, AppHandle};
 
 /// The admitted native auth image a hosted-login method signs in through: the opened instance's
@@ -387,7 +390,8 @@ pub(crate) async fn begin_redirect_judged(
                     |_| String::from("(not an absolute URL)"),
                     |parsed| parsed.origin().ascii_serialization(),
                 );
-                tracing::warn!(
+                diag_warn!(
+                    LOGIN_AUTHORIZE_ORIGIN_REFUSED,
                     method = %method,
                     origin = %origin,
                     "hosted sign-in refused: the login plugin answered an authorization URL on an \

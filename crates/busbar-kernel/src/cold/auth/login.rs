@@ -51,11 +51,11 @@ pub(crate) fn first_outage(
 }
 
 /// A login step ran past core's deadline and was dropped, its offload permit released
-/// (BUSBAR-4002: a login plugin is wedged and not returning).
+/// (BUSBAR-4069: a login plugin is wedged and not returning).
 #[cold]
 pub(crate) fn step_deadline_passed(method: &str, op: &'static str, deadline: std::time::Duration) {
     crate::diagnostics::diag_warn!(
-        crate::diagnostics::LOGIN_OFFLOAD_SATURATED,
+        crate::diagnostics::LOGIN_PLUGIN_DEADLINE_EXCEEDED,
         method = %method, op,
         "a login plugin did not answer within {deadline:?}; the step is dropped and its offload \
          permit released, and the sign-in is refused (503, retryable) rather than completed"
