@@ -608,13 +608,12 @@ fn figures_with(
     };
     let accepted = cell.correction.as_ref().map(|branch| &branch.accepted);
     let requests = accepted.map_or(cell.requests, |a| cell.requests.max(a.requests));
-    // A bucket with no named count cap keeps the figure it always held (the bridged total), so
-    // a record opened before a count cap appears already holds the window's ledgered count.
+    // The count figure is the cell's count of the bucket's first named count cap's unit; a bucket
+    // with no named count cap has no such unit and its figure is zero. A ledger record opened
+    // then holds zero for it, so the ledger raises the figure to the floor a claim reads once a
+    // count cap appears (`FleetCapStore::claim_units`): the window's count is never forgotten.
     let count = match caps.tokens_micros {
-        None => {
-            let own = cell.total_tokens();
-            accepted.map_or(own, |a| own.max(a.total_tokens()))
-        }
+        None => busbar_contract::count::Count::ZERO,
         Some(_) => count_on(cell, unit),
     };
     let spend = match caps.spend {
