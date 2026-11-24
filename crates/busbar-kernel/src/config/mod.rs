@@ -2496,6 +2496,17 @@ fn resolve_advised(
     };
 
     if errors.is_empty() {
+        // SEC-01: a passthrough member of a plane that relays it, under a chain that verifies the
+        // caller's identity, sends that identity token upstream. Said once, never refused.
+        let relays = catalogs.values().any(|plan| {
+            admits_passthrough(&plan.instance)
+                && plan.targets().values().any(|target| {
+                    target.credential_mode == busbar_contract::config::UpstreamCreds::Passthrough
+                })
+        });
+        if let Some(line) = identity_token_relay_line(resolved_auth.as_ref(), relays) {
+            advisories.warn_line(line);
+        }
         let security = deploy.security.clone().unwrap_or_default();
         let retained_catalogs = std::sync::Arc::new(catalogs.clone());
         Ok(ResolvedConfig {
@@ -2565,6 +2576,34 @@ fn resolve_advised(
     } else {
         Err(errors)
     }
+}
+
+/// SEC-01: the one warning line for a configuration that `relays` the caller's credential
+/// (`upstream_credentials: passthrough` on a member of a plane admitted for it) under a data chain
+/// with an identity-verifying position: any position but the built-in `keys` and `anonymous`. A
+/// token such a provider accepts is not Busbar's own, so passthrough relays it to the member's
+/// upstream. An advisory, never a refusal: it is 1.5.5's meaning of passthrough. None when either
+/// half is absent.
+fn identity_token_relay_line(auth: Option<&AuthCfg>, relays: bool) -> Option<String> {
+    if !relays {
+        return None;
+    }
+    let verifiers: Vec<String> = auth?
+        .chain
+        .iter()
+        .filter(|entry| !crate::auth::native_chain::BuiltIn::is(&entry.module))
+        .map(|entry| format!("`{}`", entry.name))
+        .collect();
+    if verifiers.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "`upstream_credentials: passthrough` is set on a member while auth.chain names {}, which \
+         verifies the caller's identity: a token it accepts is not Busbar's own, so the caller's \
+         identity token will be sent to that upstream as its credential. Set `own` on those members \
+         if the upstream must not receive it.",
+        verifiers.join(", ")
+    ))
 }
 
 /// The linked crypto backend judges its own root section, or its absence, wherever a configuration
