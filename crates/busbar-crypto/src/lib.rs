@@ -235,11 +235,51 @@ pub fn self_test() -> Result<(), Error> {
 
 // ---- Hashes -------------------------------------------------------------------------------------
 
+/// Digest work counters for the CI work budget (`work_budget.rs`): calls and bytes hashed, process-wide.
+/// Test support only: without the feature every function is an empty inline.
+pub mod work {
+    #[cfg(feature = "test-support")]
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[cfg(feature = "test-support")]
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    #[cfg(feature = "test-support")]
+    static BYTES: AtomicU64 = AtomicU64::new(0);
+
+    /// One digest call (a one-shot hash or MAC, or the start of an incremental one) over `len` bytes.
+    #[inline]
+    pub fn digest(len: usize) {
+        #[cfg(feature = "test-support")]
+        {
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            BYTES.fetch_add(len as u64, Ordering::Relaxed);
+        }
+        #[cfg(not(feature = "test-support"))]
+        let _ = len;
+    }
+
+    /// `len` more bytes absorbed by an incremental hash.
+    #[inline]
+    pub fn bytes(len: usize) {
+        #[cfg(feature = "test-support")]
+        BYTES.fetch_add(len as u64, Ordering::Relaxed);
+        #[cfg(not(feature = "test-support"))]
+        let _ = len;
+    }
+
+    /// `(calls, bytes)` so far.
+    #[cfg(feature = "test-support")]
+    pub fn read() -> (u64, u64) {
+        (CALLS.load(Ordering::Relaxed), BYTES.load(Ordering::Relaxed))
+    }
+}
+
 /// SHA-256 of `data`.
 #[inline]
 #[must_use]
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     crate::power_on::gate();
+    work::digest(data.len());
     b::sha256(data)
 }
 
@@ -248,6 +288,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
 #[must_use]
 pub fn sha384(data: &[u8]) -> [u8; 48] {
     crate::power_on::gate();
+    work::digest(data.len());
     b::sha384(data)
 }
 
@@ -256,6 +297,7 @@ pub fn sha384(data: &[u8]) -> [u8; 48] {
 #[must_use]
 pub fn sha512(data: &[u8]) -> [u8; 64] {
     crate::power_on::gate();
+    work::digest(data.len());
     b::sha512(data)
 }
 
@@ -279,6 +321,7 @@ impl Sha256 {
     #[must_use]
     pub fn new() -> Self {
         crate::power_on::gate();
+        work::digest(0);
         Self(b::Sha256State::new())
     }
 
@@ -286,6 +329,7 @@ impl Sha256 {
     #[inline]
     pub fn update(&mut self, data: &[u8]) {
         crate::power_on::gate();
+        work::bytes(data.len());
         self.0.update(data);
     }
 
@@ -315,6 +359,7 @@ pub mod link {
         #[must_use]
         pub fn new() -> Self {
             crate::power_on::gate();
+            crate::work::digest(0);
             Self(b::link::Hasher::new())
         }
 
@@ -322,6 +367,7 @@ pub mod link {
         #[inline]
         pub fn update(&mut self, data: &[u8]) {
             crate::power_on::gate();
+            crate::work::bytes(data.len());
             self.0.update(data);
         }
 
@@ -352,6 +398,7 @@ pub mod link {
 #[inline]
 pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> Result<[u8; 32], Error> {
     crate::power_on::gate();
+    work::digest(msg.len());
     b::hmac_sha256(key, msg).map_err(map)
 }
 
@@ -359,6 +406,7 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> Result<[u8; 32], Error> {
 #[inline]
 pub fn hmac_sha384(key: &[u8], msg: &[u8]) -> Result<[u8; 48], Error> {
     crate::power_on::gate();
+    work::digest(msg.len());
     b::hmac_sha384(key, msg).map_err(map)
 }
 
@@ -366,12 +414,14 @@ pub fn hmac_sha384(key: &[u8], msg: &[u8]) -> Result<[u8; 48], Error> {
 #[inline]
 pub fn hmac_sha512(key: &[u8], msg: &[u8]) -> Result<[u8; 64], Error> {
     crate::power_on::gate();
+    work::digest(msg.len());
     b::hmac_sha512(key, msg).map_err(map)
 }
 
 /// Verify `tag` as HMAC-SHA256 of `msg` under `key`, in constant time: `Err(Mismatch)` if not.
 pub fn hmac_sha256_verify(key: &[u8], msg: &[u8], tag: &[u8]) -> Result<(), Error> {
     crate::power_on::gate();
+    work::digest(msg.len());
     b::hmac_sha256_verify(key, msg, tag).map_err(map)
 }
 
@@ -384,6 +434,7 @@ pub fn hmac_sha256_verify(key: &[u8], msg: &[u8], tag: &[u8]) -> Result<(), Erro
 /// when it is dropped. No parts, or parts that are all empty, are the empty message.
 pub fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], Error> {
     crate::power_on::gate();
+    work::digest(parts.iter().map(|p| p.len()).sum());
     Ok(b::HmacSha256Key::new(key).map_err(map)?.sign_parts(parts))
 }
 
@@ -419,6 +470,7 @@ impl HmacSha256Key {
     #[must_use]
     pub fn sign(&self, msg: &[u8]) -> [u8; 32] {
         crate::power_on::gate();
+        work::digest(msg.len());
         self.0.sign(msg)
     }
 
@@ -426,12 +478,14 @@ impl HmacSha256Key {
     #[must_use]
     pub fn sign_parts(&self, parts: &[&[u8]]) -> [u8; 32] {
         crate::power_on::gate();
+        work::digest(parts.iter().map(|p| p.len()).sum());
         self.0.sign_parts(parts)
     }
 
     /// Verify `tag` over `msg` in constant time: `Err(Mismatch)` if not.
     pub fn verify(&self, msg: &[u8], tag: &[u8]) -> Result<(), Error> {
         crate::power_on::gate();
+        work::digest(msg.len());
         self.0.verify(msg, tag).map_err(map)
     }
 }
