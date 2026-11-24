@@ -1470,3 +1470,7 @@ mod unbilled_tests;
 #[cfg(test)]
 #[path = "tests/unit_reserve_driver_tests.rs"]
 mod unit_reserve_driver_tests;
+
+#[cfg(test)]
+#[path = "tests/stated_audit_tests.rs"]
+mod stated_audit_tests;
