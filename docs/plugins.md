@@ -312,8 +312,9 @@ button for each such provider:
   which returns it to `<public_url>/auth/token`. Busbar creates the state and nonce and checks the
   state before the plugin is called; the plugin checks the nonce against the identity provider's
   answer. Busbar accepts each sign-in once and sends the browser only to the origin of the authorization
-  endpoint the provider's settings name: `authorize_base`, `authorization_endpoint`, `authorize_url`
-  or `issuer` (`http` only on a loopback IP); no other setting qualifies. An authorization URL the
+  endpoint the provider's settings name: `authorize_base`, `authorization_endpoint` or `authorize_url`
+  (`http` only on a loopback IP); no other setting qualifies, an OIDC issuer included, so an OIDC
+  provider names its `authorization_endpoint`. An authorization URL the
   plugin answers on any other origin is refused (502) and audited. A redirect provider whose
   settings name no authorization endpoint is refused at boot. Redirect sign-in starts draw from the
   same per-source budget as credential form submissions,
