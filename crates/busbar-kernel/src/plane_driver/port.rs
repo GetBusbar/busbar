@@ -2804,6 +2804,7 @@ mod forward_span {
 
     /// `plane`, bound.
     fn driver_of(plane: Arc<dyn PlanePort>) -> PortDriver {
+        crate::test_hooks::bind_metric_words_plane_as("forward-span");
         PortDriver::new(
             plane,
             Arc::new(KernelServices::new()),
