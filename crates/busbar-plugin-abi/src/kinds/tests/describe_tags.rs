@@ -63,6 +63,10 @@ fn plane_describe_tags() -> Vec<(&'static str, u16)> {
         ("ML_SLOT", p::ML_SLOT),
         ("ML_WORD", p::ML_WORD),
         ("D_UNIT_SUM", p::D_UNIT_SUM),
+        ("D_ROUTE_MEDIA", p::D_ROUTE_MEDIA),
+        ("D_HEAD_READ", p::D_HEAD_READ),
+        ("D_ROUTE_ISSUES", p::D_ROUTE_ISSUES),
+        ("D_UPSTREAM_CARRIER", p::D_UPSTREAM_CARRIER),
         ("D_HEAD_SPAN", p::D_HEAD_SPAN),
         ("HS_FIELD", p::HS_FIELD),
         ("HS_PREFIX", p::HS_PREFIX),
@@ -135,4 +139,29 @@ fn no_two_plane_tags_share_a_number() {
         .map(|w| format!("{:#06x}", w[0]))
         .collect();
     assert!(dupes.is_empty(), "plane tags declared twice: {dupes:?}");
+}
+
+/// Every secret describe-range tag, by name. A new secret describe item adds its row.
+#[test]
+fn the_secret_describe_table_is_every_describe_tag_and_unique() {
+    use crate::secret::tag as s;
+    let mut table = vec![
+        ("D_SUGAR", s::D_SUGAR),
+        ("D_REF_SCHEMA", s::D_REF_SCHEMA),
+        ("D_RESOLVES_OFFLINE", s::D_RESOLVES_OFFLINE),
+    ];
+    let mut listed: Vec<u16> = s::LIST
+        .iter()
+        .copied()
+        .filter(|&t| is_describe(t))
+        .collect();
+    let mut tabled: Vec<u16> = table.iter().map(|&(_, t)| t).collect();
+    listed.sort();
+    tabled.sort();
+    assert_eq!(tabled, listed, "the table is every secret describe tag");
+    table.sort_by_key(|&(_, t)| t);
+    assert!(
+        table.windows(2).all(|w| w[0].1 != w[1].1),
+        "no two secret describe items share a number"
+    );
 }

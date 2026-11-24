@@ -653,7 +653,7 @@ busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-stor
 # 2fa0fc7 (forge tag engine-pin-2fa0fc7f: integration head f6afc88 + the E01 phase-2 plane commits) over 409b1da: its logic crate is busbar-plane-models (PLANE-RENAME-NOUNS;
 # the alias llm and identity busbar-plane-llm stay former_names; root term still `pools`). It carries the 1.5.5
 # reserved-name sentences, D_METRIC_LABEL pool/lane words and the boot narration (D295). The instance name stays `llm`.
-busbar-plane-models = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "fb2ffafbc817351cdf113ab98d19aaef044e8f8a" }
+busbar-plane-models = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-llm", rev = "d790dd72b2063526bfb419304ba5d9a37f8e92aa" }
 # ── External plugin crates: ONE pin each (ONE HOME PER FACT); members use `workspace = true` ──
 busbar-auth-admin-tokens = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "216543c0f3f440bda8da73c7cca0ee962a9259d0" }
 busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-admin-tokens", rev = "216543c0f3f440bda8da73c7cca0ee962a9259d0" }
@@ -663,8 +663,8 @@ busbar-auth-admin-tokens-plugin = { git = "https://git.getbusbar.dev/GetBusbar/b
 # The env source's logic crate is also the door the loader's secret conformance suite links; its cdylib
 # crate (`busbar-secret-env-plugin`, same repo) is NOT a dependency: it is built from this pinned
 # checkout by the build:dlopen-cdylibs step and dlopened.
-busbar-secret-env = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-env", rev = "81c1e6ce9ae50870aec27923edd30775d68847e8" }
-busbar-secret-file = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-file", rev = "7205b1da912177a023ac59dee06d6d7cea526d46" }
+busbar-secret-env = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-env", rev = "388bdd71c87afecb41db27d30e2da50b32d38d24" }
+busbar-secret-file = { git = "https://git.getbusbar.dev/GetBusbar/busbar-secret-file", rev = "d2c59896e062c081d54f6e1fc8f038f041fb13a2" }
 # THE HTTP TRANSPORT (kind: transport), a MIN-3 image pulled at a pinned rev; the logic crate whose `PLUGIN` header
 # the root admits. The pin is the transport 1.0 image (its line/all head 7f70c4a933, on the cohort SDK with the helper in busbar-plugin-abi feature `memio`): one output model, every byte
 # either role writes a WIRE_PART naming its stream; an image before transport 1.0 is refused at load by its version.
@@ -694,7 +694,7 @@ busbar-auth-header = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-he
 # advanced.allow_destinations names it, as BUSBAR-3025 says. Its `open` judges the credential as the
 # mint reads it (P077, LEDGER S-R38, line/all 89aabbb5c8): a malformed `client_id:client_secret` pair or
 # service account is refused at boot and at `--validate`, as 1.5.5 refused it.
-busbar-auth-oauth = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth", rev = "5d3c414504a681343553785fad44a8f3791a3003" }
+busbar-auth-oauth = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth", rev = "d061a5b919c40b678ec98c8de8b76b70d121c854" }
 # THE SIGV4 STYLE (kind: auth): outbound signing and the inbound SigV4 verify, linked on the root's
 # `auths` axis (row `auth-sigv4`; P2 D1: the kernel's own SigV4 copies are deleted). One pin. The
 # pin carries the sealed-Secret port (#1021, Part 2 #54): its signing secret and session token are a
@@ -712,7 +712,7 @@ busbar-hook-complexity = { git = "https://github.com/GetBusbar/busbar-hook-compl
 # pinned rev; the logic crate whose `PLUGIN` header the root admits. The pin is its transport 1.0 head cb80ce3490 (line/all;
 # the image declares its alias `webrtc` as a former name). Its dropped-in cdylib twin and its gates live in
 # that repo's plugin CI. Its media stack (str0m, aes) is pinned in that repo's own manifest.
-busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport-webrtc", rev = "a07bbb43b31df0801dd683072d1433938e31aaa8" }
+busbar-transport-webrtc = { git = "https://github.com/GetBusbar/busbar-transport-webrtc", rev = "7cc443140921b35f848f08fa6870bab43f401809" }
 # THE MEMORY STORE (kind: store), pulled at a pinned rev: the logic crate the root links on its store
 # axis in every build (`[package.metadata.busbar.linked] store-memory`) and the plugin loader's `store`
 # both-ways fixture. The kernel names it under no name: its tests link the external testkit's R-FIX3
@@ -732,27 +732,27 @@ busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory"
 # by the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `mcp`.
 # Pinned at 8a03a12 (tag engine-pin-8a03a12): 28e3f87 without 570f306/6d87cdf, the /*/env/* secret
 # declaration for a 1.5.x tools: shape that 1.5.5 never had (V155-TRUTH).
-busbar-plane-tools = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "8a03a12b36db7a60d15b16e6a9301954095f3fb7" }
+busbar-plane-tools = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-mcp", rev = "c82990298478d3b4b9ba00db4ebe12ff0edc76c8" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
 # route's dialect (D311).
-busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "4dba8788a83007b781358872a689018adc94521e" }
+busbar-plane-decisions = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-decisions", rev = "e87548e1b9cd73695592dadcdc2295fc6306f995" }
 # Published MIN-3 A2A implementation, linked through its PLUGIN header. c83fd75 (ARCH-E01 phase 2 over 31815b9),
 # 128 commits over 0332e5b (which it contains): its logic crate is busbar-plane-agents (PLANE-RENAME-NOUNS; the
 # alias a2a and identity busbar-plane-a2a stay former_names). It names busbar-contract and busbar-plugin-abi by
 # the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `a2a`.
-busbar-plane-agents = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "b130b02f047098727d963d9f5b81c2f62ea6a60d" }
+busbar-plane-agents = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a", rev = "5da08573b1db702a8eeef8ae33fce83c5985e036" }
 # Published MIN-3 streaming implementation and its matching dropped-in artifact. 632c0a4 adds the
 # xdialect deploy correction (upstream_model) to 8f49dba: its far-end words (openai_realtime, gemini_live:
 # A3-STREAMS-OWN-WORDS) and session.model membership refusal (PV-7) are unchanged.
-busbar-plane-streams = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "406abe45ffb3420b86ab6d49767c1c53cfb4e399" }
+busbar-plane-streams = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "988d972e259d594065800e888b8d61a26931abcd" }
 # Its cdylib twin, at the SAME rev: the voice conformance harness builds it in THIS workspace
 # (`cargo build -p busbar-plane-streams-plugin`), so the dropped door is compiled against the host's
 # busbar-contract through the [patch] below, exactly as the linked row is. Built from the plane's own
 # lock it carried the plane repo's busbar pin, whose plane ops table is not the host's, and every
 # leg's dropped half was refused at load (TableSlots { door: 16, host: 17 }).
-busbar-plane-streams-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "406abe45ffb3420b86ab6d49767c1c53cfb4e399" }
+busbar-plane-streams-plugin = { git = "https://git.getbusbar.dev/GetBusbar/busbar-plane-streaming", rev = "988d972e259d594065800e888b8d61a26931abcd" }
 arc-swap = "1"
 foldhash = "0.2"
 async-trait = "0.1"

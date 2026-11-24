@@ -781,12 +781,12 @@ pub(crate) fn pools_grammar(instance: &str) -> crate::config::Grammar {
 /// declares them in its block (D_UPSTREAM_PATH `/models/*`, D_GROUP_PATH `/*`).
 pub(crate) fn pools_plane(
     instance: &str,
-    dialects: &[&str],
+    protocols: &[&str],
 ) -> crate::plane_driver::provider_catalog::ProviderPlane {
     crate::plane_driver::provider_catalog::ProviderPlane {
         instance: instance.to_owned(),
         image: format!("stub-{instance}"),
-        protocols: dialects.iter().map(|d| (*d).to_owned()).collect(),
+        protocols: protocols.iter().map(|d| (*d).to_owned()).collect(),
         schema: r#"{"type":"object","additionalProperties":false}"#.into(),
         member_paths: vec!["/models/*".to_owned()],
         group_paths: vec!["/*".to_owned()],

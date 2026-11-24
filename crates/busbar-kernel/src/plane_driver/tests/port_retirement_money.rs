@@ -22,7 +22,7 @@ use busbar_contract::records::VirtualKey;
 use busbar_contract::vocab::OUTCOME_APPLIED;
 use busbar_contract::{Count, UnitKey};
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{UsageRec, AUDIT_APPLIED, SRC_REPORTED, W_MODEL};
+use busbar_plugin_abi::plane::{UsageRec, AUDIT_APPLIED, SRC_REPORTED, W_MEMBER};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, PortError};
 
@@ -421,7 +421,7 @@ impl Calls for Plane {
 /// A plane that FORWARDs its request to the walk; `request` is said before the FORWARD.
 fn forwarding(before: &[It], pieces: Vec<Vec<It>>, end: Vec<It>) -> Plane {
     let mut request = before.to_vec();
-    request.extend([It::Forward, It::Want(W_MODEL, "m")]);
+    request.extend([It::Forward, It::Want(W_MEMBER, "m")]);
     Plane {
         request,
         pieces: Mutex::new(VecDeque::from(pieces)),

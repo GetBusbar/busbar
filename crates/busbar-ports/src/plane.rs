@@ -39,9 +39,9 @@ pub mod core_carrier {
     /// Request/reply over HTTP; the held-request channel.
     pub const HTTP: u32 = 1;
     /// Framed messages over HTTP/2.
-    pub const GRPC: u32 = 2;
+    pub const FRAMED_MESSAGES: u32 = 2;
     /// Duplex messages over an upgraded stream.
-    pub const WEBSOCKET: u32 = 3;
+    pub const FRAMED_DUPLEX: u32 = 3;
 }
 
 /// The core admission bits ([`route_who`]) of one route, from its caller class (CALLER_*), its
@@ -263,12 +263,12 @@ pub enum PlaneOut<'o> {
         flags: u32,
         argument: &'o [u8],
     },
-    /// The member-set health intent: the live health of the named member set (1..=128 bytes of UTF-8), one of
-    /// this instance's own block, for the plane's admin views. Answered by the health answer in the
-    /// `FROM_CORE` piece core writes for these intents.
-    PoolHealth {
+    /// MEMBER_SET_HEALTH: the live health of the named member set `set` (1..=128 bytes of UTF-8), one of this
+    /// instance's own block, for the plane's admin views. Answered by MEMBER_SET_HEALTH_ANS in the `FROM_CORE`
+    /// piece (P_SET) core writes for these intents.
+    MemberSetHealth {
         check: u32,
-        pool: &'o str,
+        set: &'o str,
     },
     /// Raw nested records (H_METHOD, PUSH_URL, PAIR*, BODY); core's push queue copies and owns them.
     Push {
@@ -366,8 +366,8 @@ pub struct PlaneIn<'a> {
 pub struct TargetIn<'a> {
     pub attempt: u32,
     pub flags: u32,
-    pub dialect: &'a str,
-    pub model: &'a str,
+    pub protocol: &'a str,
+    pub member: &'a str,
     pub base_path: &'a str,
     pub upstream: &'a str,
     pub provider: &'a str,
@@ -457,10 +457,10 @@ pub struct WorkAnswer<'a> {
     pub target: &'a str,
 }
 
-/// One answer core encodes for the member-set health piece (the codec's answer encoder), in intent order.
+/// One answer core encodes for the member-set health piece P_SET (`encode_set_answers`), in intent order.
 /// `status` 0 = answered, else a generic REFUSED code (the encoder then writes every count as 0).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PoolAnswer {
+pub struct MemberSetAnswer {
     pub check: u32,
     pub status: u32,
     /// Any member of the set can take a call now.
@@ -498,6 +498,14 @@ pub trait PlanePort: Send + Sync + 'static {
     /// D_ROUTE_EMPTY_WALK: this Walk route serves even without a configured member. This affects
     /// mounting alone; the route's caller verification and admission still apply in full.
     fn route_serves_empty_walk(&self, route: u32) -> bool {
+        let _ = route;
+        false
+    }
+    /// D_ROUTE_ISSUES: the units of `route` issue a credential (I_ISSUE_FOR_RESOURCE). Core judges such a unit's
+    /// caller (issues as itself) and reserves one ticket-quota place before money and before any dial, and
+    /// refuses an issue on a route that does not state it (`undeclared_route`). `false` (the default, and a port
+    /// that predates the item): the route's units issue nothing.
+    fn route_issues(&self, route: u32) -> bool {
         let _ = route;
         false
     }
@@ -549,7 +557,7 @@ pub trait PlanePort: Send + Sync + 'static {
         })
     }
 
-    fn dialects(&self) -> &[Box<str>];
+    fn protocols(&self) -> &[Box<str>];
     /// The opened image's JSON schema for its keys in a provider entry (D_PROVIDER_SCHEMA).
     fn provider_schema(&self) -> Option<&str> {
         None
@@ -595,6 +603,19 @@ pub trait PlanePort: Send + Sync + 'static {
     /// resource. Additive: a port that predates the item states none.
     fn mount(&self) -> Option<&str> {
         None
+    }
+    /// D_HEAD_READ: the client head field names the plane reads, lowercase exact names or a name ending in
+    /// one `*` (a prefix). Core lends the plane a client head field only if one matches AND the field is not a
+    /// declared credential carrier. Empty (the default, and a port that predates the item): the plane is lent
+    /// no client head field.
+    fn head_read(&self) -> &[Box<str>] {
+        &[]
+    }
+    /// D_UPSTREAM_CARRIER: the head fields the plane's upstream protocol carries a credential in (lowercase exact
+    /// names, at most 16). Core unions them into its declared carrier set: never lent, never labelled, never seen
+    /// by a hook. Empty (the default, and a port that predates the item): the plane declares none.
+    fn upstream_carriers(&self) -> &[Box<str>] {
+        &[]
     }
     /// D_REFUSAL_ENVELOPE: whether the plane renders every refusal on `route` in its protocol, those
     /// core decides before any caller is verified included. Additive: a port that predates the item

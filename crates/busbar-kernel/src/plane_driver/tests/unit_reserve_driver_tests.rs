@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use busbar_contract::count::Count;
 use busbar_contract::records::{ScopeRef, VirtualKey};
 use busbar_plugin_abi::host_side::caller::BoxFut;
-use busbar_plugin_abi::plane::{FROM_CORE, SRC_REPORTED, W_MODEL};
+use busbar_plugin_abi::plane::{FROM_CORE, SRC_REPORTED, W_MEMBER};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn, UsageClass};
 use busbar_ports::{FactRef, PortError};
 
@@ -153,7 +153,7 @@ impl Calls for Plane {
     ) -> Result<Live, PortError> {
         let (expect, actual) = stated(body);
         sink(PlaneOut::Forward { stream: false });
-        sink(PlaneOut::Want(W_MODEL, FactRef::Text("m")));
+        sink(PlaneOut::Want(W_MEMBER, FactRef::Text("m")));
         sink(PlaneOut::Expect {
             class: "widgets",
             amount: expect,

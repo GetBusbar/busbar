@@ -31,17 +31,19 @@ impl NativeSecrets {
             instances: Some(grammar.secret_instances.clone()),
             linked: admitted.linked.clone(),
             declaring_schema: admitted.declaring_schema.clone(),
+            offline: admitted.offline.clone(),
         })));
     }
 
     /// Publish the native secret grammar the images prepare judged. `linked` names the identities of the linked
     /// images; every name a grammar source carries for one of them is linked. `settings` names the identities
     /// whose image declares module-level settings (its D_SCHEMA), whatever its arrival.
-    pub(crate) fn publish_images<'a, 's>(
+    pub(crate) fn publish_images<'a, 's, 'o>(
         &self,
         grammar: &busbar_kernel::config::Grammar,
         linked: impl Iterator<Item = &'a str>,
         settings: impl Iterator<Item = &'s str>,
+        offline: impl Iterator<Item = &'o str>,
     ) {
         self.admitted.store(Some(Arc::new(Admitted {
             sugars: grammar.sugars.clone(),
@@ -49,6 +51,7 @@ impl NativeSecrets {
             instances: None,
             linked: linked.map(str::to_owned).collect(),
             declaring_schema: settings.map(str::to_owned).collect(),
+            offline: offline.map(str::to_owned).collect(),
         })));
     }
 }
@@ -70,6 +73,19 @@ impl SecretAxis for NativeSecrets {
             .load()
             .as_ref()
             .is_some_and(|admitted| admitted.linked.contains(&source.identity))
+    }
+
+    /// Whether a reference to `module` resolves at config time with no instance settings and no network: the
+    /// image is compiled in AND its describe states D_RESOLVES_OFFLINE (the loader refuses a dropped-in image
+    /// that states it, so the set holds only linked images).
+    fn resolves_offline(&self, module: &str) -> bool {
+        let Some(source) = self.source(module) else {
+            return false;
+        };
+        self.admitted.load().as_ref().is_some_and(|admitted| {
+            admitted.linked.contains(&source.identity)
+                && admitted.offline.contains(&source.identity)
+        })
     }
 
     /// The admitted image's own describe answers (its D_SCHEMA), the same lookup for a linked and a

@@ -488,7 +488,7 @@ plane_behaviour! {
 
     /// THE PROTOCOLS A PROVIDER'S `protocol` MAY NAME, of those this plane speaks, in its order
     /// A door plane's
-    /// are the protocols its tail's presentation lines flag as provider-facing. The boot accepts a
+    /// are the protocols its tail states (a plane that states protocol words names them). The boot accepts a
     /// provider whose `protocol` some registered plane lists here, and its refusal lists them all.
     provider_protocols: fn(&PlaneDecl) -> &'static [&'static str],
 

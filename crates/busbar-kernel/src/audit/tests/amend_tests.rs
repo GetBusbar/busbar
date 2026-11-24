@@ -188,12 +188,12 @@ async fn a_recorded_read_is_sealed_exactly_as_the_chain_seals_its_body() {
         .unwrap();
     let projection = Projection::for_test(
         &[ExportStream::Traces],
-        &[ExportField::Ts, ExportField::Pool],
+        &[ExportField::Ts, ExportField::MemberSet],
     );
     let mut record = ProjectedRecord::new(projection, ExportStream::Traces);
     record
         .set(ExportField::Ts, 1_700_000_000u64)
-        .set(ExportField::Pool, "p");
+        .set(ExportField::MemberSet, "p");
     let members = record.finish().members;
     let exported: Vec<&str> = members.names().collect();
     assert_eq!(exported.len(), 2, "{exported:?}");

@@ -18,8 +18,8 @@ use super::min3_boot::transports::ServedTransport;
 /// and `CARRIER_DEFAULT` means "the route's carrier": neither is ever a slot of the table.
 const CARRIERS: [(u32, &str); 4] = [
     (core_carrier::HTTP, "http"),
-    (core_carrier::GRPC, "grpc"),
-    (core_carrier::WEBSOCKET, "websocket"),
+    (core_carrier::FRAMED_MESSAGES, "grpc"),
+    (core_carrier::FRAMED_DUPLEX, "websocket"),
     (CARRIER_DATAGRAM, "rtc"),
 ];
 
@@ -84,8 +84,8 @@ fn slot(carrier: u32) -> Result<usize, CarrierRefused> {
     match carrier {
         CARRIER_DEFAULT => Err(CarrierRefused::Unresolved),
         core_carrier::HTTP => Ok(0),
-        core_carrier::GRPC => Ok(1),
-        core_carrier::WEBSOCKET => Ok(2),
+        core_carrier::FRAMED_MESSAGES => Ok(1),
+        core_carrier::FRAMED_DUPLEX => Ok(2),
         CARRIER_DATAGRAM => Ok(3),
         CARRIER_STDIO => Err(CarrierRefused::Stdio),
         other => Err(CarrierRefused::OutOfRange(other)),
@@ -204,8 +204,8 @@ impl Carriers<Arc<str>> {
 pub(crate) fn carrier_of_claim(word: &str) -> Option<u32> {
     match word.to_ascii_lowercase().as_str() {
         "http" | "https" | "sse" => Some(core_carrier::HTTP),
-        "grpc" => Some(core_carrier::GRPC),
-        "ws" | "wss" | "websocket" => Some(core_carrier::WEBSOCKET),
+        "grpc" => Some(core_carrier::FRAMED_MESSAGES),
+        "ws" | "wss" | "websocket" => Some(core_carrier::FRAMED_DUPLEX),
         "webrtc" | "rtc" => Some(CARRIER_DATAGRAM),
         _ => None,
     }
@@ -377,7 +377,7 @@ fn declared_framing(
     if port.messages() || !port.owned_head().is_empty() {
         return (port.messages(), Arc::from(port.owned_head()));
     }
-    if carrier == core_carrier::WEBSOCKET {
+    if carrier == core_carrier::FRAMED_DUPLEX {
         (
             true,
             Arc::from(

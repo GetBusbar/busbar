@@ -17,8 +17,8 @@ use crate::root::min3_boot::transports::tests::with_facts;
 
 const FOUR: [(u32, &str); 4] = [
     (core_carrier::HTTP, "stream-image"),
-    (core_carrier::GRPC, "rpc-image"),
-    (core_carrier::WEBSOCKET, "session-image"),
+    (core_carrier::FRAMED_MESSAGES, "rpc-image"),
+    (core_carrier::FRAMED_DUPLEX, "session-image"),
     (CARRIER_DATAGRAM, "datagram-image"),
 ];
 
@@ -64,7 +64,7 @@ fn the_checked_read_refuses_zero_stdio_and_out_of_range_without_a_panic() {
     assert!(CarrierRefused::OutOfRange(6)
         .to_string()
         .contains("the plane's exchange is refused"));
-    assert!(CarrierRefused::NoSupplier(core_carrier::GRPC)
+    assert!(CarrierRefused::NoSupplier(core_carrier::FRAMED_MESSAGES)
         .to_string()
         .contains("`grpc`"));
 }
@@ -75,9 +75,16 @@ fn each_carrier_reads_its_own_supplier() {
     for (carrier, identity) in FOUR {
         assert_eq!(&**full.get(carrier).expect("assigned"), identity);
     }
-    let one = table(&[(core_carrier::WEBSOCKET, "ws")]).expect("one carrier");
-    assert_eq!(&**one.get(core_carrier::WEBSOCKET).expect("assigned"), "ws");
-    for carrier in [core_carrier::HTTP, core_carrier::GRPC, CARRIER_DATAGRAM] {
+    let one = table(&[(core_carrier::FRAMED_DUPLEX, "ws")]).expect("one carrier");
+    assert_eq!(
+        &**one.get(core_carrier::FRAMED_DUPLEX).expect("assigned"),
+        "ws"
+    );
+    for carrier in [
+        core_carrier::HTTP,
+        core_carrier::FRAMED_MESSAGES,
+        CARRIER_DATAGRAM,
+    ] {
         assert_eq!(one.get(carrier), Err(CarrierRefused::NoSupplier(carrier)));
     }
 }
@@ -88,9 +95,12 @@ fn a_doubled_carrier_an_image_under_two_carriers_and_a_bad_number_are_refused() 
         .err()
         .expect("a carrier assigned twice");
     assert!(doubled.contains("`http` is assigned twice"), "{doubled}");
-    let two = table(&[(core_carrier::HTTP, "a"), (core_carrier::GRPC, "a")])
-        .err()
-        .expect("one image under two carriers");
+    let two = table(&[
+        (core_carrier::HTTP, "a"),
+        (core_carrier::FRAMED_MESSAGES, "a"),
+    ])
+    .err()
+    .expect("one image under two carriers");
     assert!(
         two.contains("`a` is assigned two carriers, `http` and `grpc`"),
         "{two}"
@@ -175,7 +185,7 @@ fn the_opened_table_lends_the_assigned_instance_and_refuses_the_rest() {
         .expect("rtc is assigned");
     assert!(Arc::ptr_eq(&rtc_lent.port, &rtc_port));
 
-    for carrier in [core_carrier::GRPC, core_carrier::WEBSOCKET] {
+    for carrier in [core_carrier::FRAMED_MESSAGES, core_carrier::FRAMED_DUPLEX] {
         assert_eq!(
             framers.for_carrier(carrier).err(),
             Some(CarrierRefused::NoSupplier(carrier))
@@ -212,7 +222,7 @@ fn the_opened_table_lends_the_assigned_instance_and_refuses_the_rest() {
 
 #[test]
 fn an_assigned_image_with_no_opened_instance_refuses_the_boot() {
-    let assigned = table(&[(core_carrier::GRPC, "rpc-image")]).expect("one carrier");
+    let assigned = table(&[(core_carrier::FRAMED_MESSAGES, "rpc-image")]).expect("one carrier");
     let refused = NativeFramers::new(vec![with_facts("stream-image", FB_CLIENT)])
         .carrying(&assigned)
         .err()
@@ -270,7 +280,7 @@ fn the_installed_table_names_each_transport_by_the_words_it_declares() {
 
     let carriers = table(&[
         (core_carrier::HTTP, "stream-image"),
-        (core_carrier::WEBSOCKET, "session-image"),
+        (core_carrier::FRAMED_DUPLEX, "session-image"),
     ])
     .expect("two carriers");
     let scheme = |word: &str| DeclaredScheme {
@@ -300,7 +310,7 @@ fn the_installed_table_names_each_transport_by_the_words_it_declares() {
         .expect("a transport states a scheme");
     assert_eq!(
         built.carrier_of_protocol("x-proto"),
-        Some(core_carrier::WEBSOCKET)
+        Some(core_carrier::FRAMED_DUPLEX)
     );
     assert_eq!(built.carrier_of_protocol("x-stream"), None);
     assert!(built.dial_scheme("x-session").is_ok());

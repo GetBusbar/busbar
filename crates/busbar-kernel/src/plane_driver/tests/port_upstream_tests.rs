@@ -13,8 +13,7 @@ use std::time::Duration;
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_OK, ATT_RETRY, FC_CONTEXT_LENGTH, FC_MEMBER_DOWN, FC_RATE_LIMIT,
     FC_RETRY_ELSEWHERE, FC_SERVER, FROM_CLIENT, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_HEAD,
-    W_AFFINITY, W_CAPABILITY, W_MAX_TOKENS, W_MEMBER, W_MODEL, W_NEEDS, W_STICKY, W_STREAM,
-    W_UPSTREAM,
+    W_AFFINITY, W_CAPABILITY, W_MEMBER, W_NEEDS, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{tag as g, Records};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
@@ -304,7 +303,7 @@ impl Calls for Plane {
         self.targets
             .lock()
             .unwrap()
-            .push((t.attempt, t.upstream.into(), t.model.into()));
+            .push((t.attempt, t.upstream.into(), t.member.into()));
         let items = self
             .upstream
             .lock()
@@ -338,7 +337,7 @@ impl Calls for Plane {
         self.targets
             .lock()
             .unwrap()
-            .push((t.attempt, t.upstream.into(), t.model.into()));
+            .push((t.attempt, t.upstream.into(), t.member.into()));
         play(&self.probe, sink);
         Ok(Live(Arc::clone(&self.dropped)))
     }
@@ -546,8 +545,8 @@ fn target() -> TargetIn<'static> {
     TargetIn {
         attempt: 1,
         flags: 0,
-        dialect: "chat",
-        model: "m",
+        protocol: "chat",
+        member: "m",
         base_path: "",
         upstream: "u",
         provider: "{}",
@@ -697,10 +696,9 @@ fn exchange_zero_cannot_be_started_by_up_new() {
 #[test]
 fn wants_are_read_as_typed_facts_and_a_wrong_shape_or_an_unknown_key_is_ignored() {
     let wants = Wants::from_facts(&[
-        (W_MODEL, FactVal::Text("gpt".into())),
+        (W_MEMBER, FactVal::Text("gpt".into())),
         (W_STREAM, FactVal::U(1)),
         (W_CAPABILITY, FactVal::Text("vision".into())),
-        (W_MAX_TOKENS, FactVal::U(900)),
         (W_UPSTREAM, FactVal::Text("pin".into())),
         (W_AFFINITY, FactVal::Text("k".into())),
         (0x1FF, FactVal::U(5)),
@@ -708,11 +706,10 @@ fn wants_are_read_as_typed_facts_and_a_wrong_shape_or_an_unknown_key_is_ignored(
     assert_eq!(wants.member.as_deref(), Some("gpt"));
     assert!(wants.stream);
     assert_eq!(wants.capability.as_deref(), Some("vision"));
-    assert_eq!(wants.max_tokens, Some(900));
     assert_eq!(wants.upstream.as_deref(), Some("pin"));
     assert_eq!(wants.sticky.as_deref(), Some("k"));
     let wrong = Wants::from_facts(&[
-        (W_MODEL, FactVal::U(1)),
+        (W_MEMBER, FactVal::U(1)),
         (W_STREAM, FactVal::Text("yes".into())),
         (W_AFFINITY, FactVal::Text("a".repeat(257).into())),
     ]);
@@ -722,18 +719,16 @@ fn wants_are_read_as_typed_facts_and_a_wrong_shape_or_an_unknown_key_is_ignored(
 }
 
 /// ONE-PATH Route: the walk's selector and sticky key are the generic W_MEMBER and W_STICKY. The older
-/// W_MODEL and W_AFFINITY still name them until the interface retires them, but never over a new name, in
+/// W_AFFINITY still names the sticky key until the interface retires it, but never over a new name, in
 /// either order.
 #[test]
-fn the_generic_member_and_sticky_wants_win_over_the_older_names_in_either_order() {
+fn the_generic_sticky_want_wins_over_the_older_name_in_either_order() {
     let new_first = Wants::from_facts(&[
         (W_MEMBER, FactVal::Text("group".into())),
         (W_STICKY, FactVal::Text("s".into())),
-        (W_MODEL, FactVal::Text("old".into())),
         (W_AFFINITY, FactVal::Text("a".into())),
     ]);
     let old_first = Wants::from_facts(&[
-        (W_MODEL, FactVal::Text("old".into())),
         (W_AFFINITY, FactVal::Text("a".into())),
         (W_MEMBER, FactVal::Text("group".into())),
         (W_STICKY, FactVal::Text("s".into())),
@@ -762,7 +757,7 @@ fn need(name: &str, at_least: u64) -> Need {
 
 /// 1.6 growth (plane.rs W_NEEDS): each need names a capacity and the least the member must carry of it.
 /// Core reads the name as opaque text; one name stated twice holds the stricter need. A need of the wrong
-/// shape is ignored (the adapter refuses it before it gets here), and the older W_MAX_TOKENS still reads.
+/// shape is ignored (the adapter refuses it before it gets here), and a retired want key (`RETIRED_VALUES`) reads as nothing.
 #[test]
 fn needs_are_read_as_a_name_and_a_least_and_one_name_holds_its_stricter_need() {
     let wants = Wants::from_facts(&[
@@ -772,13 +767,20 @@ fn needs_are_read_as_a_name_and_a_least_and_one_name_holds_its_stricter_need() {
         (W_NEEDS, FactVal::Text("window=10".into())),
         (W_NEEDS, FactVal::U(5)),
         (W_NEEDS, FactVal::Text("broken".into())),
-        (W_MAX_TOKENS, FactVal::U(900)),
+        (retired_want(), FactVal::U(900)),
     ]);
     assert_eq!(
         wants.needs,
         vec![need("window", 4000), need("depth.max", 3)]
     );
-    assert_eq!(wants.max_tokens, Some(900));
+    assert_eq!(
+        wants,
+        Wants::from_facts(&[
+            (W_NEEDS, FactVal::Text("window=4000".into())),
+            (W_NEEDS, FactVal::Text("depth.max=3".into())),
+        ]),
+        "a retired want key changes nothing"
+    );
 }
 
 /// 1.6 growth (plane.rs FC_RETRY_ELSEWHERE): a member that cannot serve this request fails over, and a need
@@ -905,8 +907,8 @@ fn a_candidate_is_the_plane_s_target_with_its_params() {
     let seen = candidate("openai").with_target(2, "chat", "m", |t| {
         (
             t.attempt,
-            t.dialect.to_string(),
-            t.model.to_string(),
+            t.protocol.to_string(),
+            t.member.to_string(),
             t.base_path.to_string(),
             t.upstream.to_string(),
             t.provider.to_string(),
@@ -2500,4 +2502,13 @@ fn gated_unit_follow_exchange_after_end_screens_its_reply() {
         "the refused body belongs to the follow exchange after the first END"
     );
     assert!(matches!(out, Ok(Attempted::Served { .. })), "{out:?}");
+}
+
+/// 0x103 was the client output cap (`W_MAX_TOKENS`): retired, never reused; core reads no want of that number.
+fn retired_want() -> u32 {
+    busbar_plugin_abi::plane::RETIRED_VALUES
+        .iter()
+        .find(|(name, _)| *name == "W_MAX_TOKENS")
+        .map(|(_, number)| *number)
+        .expect("W_MAX_TOKENS is on the plane retired list")
 }

@@ -1,16 +1,16 @@
 # Hook signal wire/config names, one per line, in `Signal::ALL` order (line N, comments and
 # blank lines skipped, is the name of the signal whose `RequestedSignals` bit is N).
-# Frozen v1.5.5 rows (crates/busbar-plugin-abi/tests/fixtures/abi-1.5.5.tsv `signal`): append only,
-# never reorder or respell a row.
-requested_model
+# 1.6.0 names: append only, never reorder or respell a row. Each 1.5.5 name (crates/busbar-plugin-abi/
+# tests/fixtures/abi-1.5.5.tsv `signal`) maps to one row here or is removed, per
+# crates/busbar-plugin-abi/tests/fixtures/abi-1.5.5-to-1.6.0.tsv (kind hook-signal).
+requested_member
 request_total_chars
 request_message_count
-request_tool_count
 request_system_chars
 candidate_breaker_state
 candidate_error_rate
 candidate_latency_p95_ms
 routing_policy
-response_tokens_out
+response_units_out
 candidate_route_cost
 request_text_complete

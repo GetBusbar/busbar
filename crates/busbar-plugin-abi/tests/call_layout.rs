@@ -39,8 +39,8 @@ fn target() -> plane::Target<'static> {
     plane::Target {
         attempt: 0,
         flags: 0,
-        dialect: S,
-        model: S,
+        protocol: S,
+        member: S,
         base_path: S,
         upstream: S,
         provider: S,

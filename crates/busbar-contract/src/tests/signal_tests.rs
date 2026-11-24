@@ -150,14 +150,14 @@ struct Stated {
     signals: Vec<Signal>,
 }
 
-/// RED before the retired signal was dropped at load: `response_tokens_out` was accepted in a
+/// RED before the retired signal was dropped at load: `response_units_out` was accepted in a
 /// hook's `signals:` and did nothing (hook 2.0 sends it to no hook).
 ///
 /// An old config that still names it loads: it is dropped, a warning names the setting and the
 /// signal, and the signals that still mean something are kept in their order.
 ///
 /// Rewritten by the owner's UD-07 ("restore core hook signal candidate_error_rate
-/// (plane-neutral); response_tokens_out stays out of core"): `candidate_error_rate` was dropped
+/// (plane-neutral); response_units_out stays out of core"): `candidate_error_rate` was dropped
 /// here too; it is a live signal again, so a 1.5.5 config that names it keeps it.
 #[test]
 fn the_retired_signal_loads_with_a_warning_and_is_gone() {
@@ -166,7 +166,7 @@ fn the_retired_signal_loads_with_a_warning_and_is_gone() {
         vec![
             Signal::CandidateBreakerState,
             Signal::CandidateErrorRate,
-            Signal::ResponseTokensOut,
+            Signal::ResponseUnitsOut,
             Signal::CandidateLatencyP95Ms,
         ],
         |signal| warned.push(signal),
@@ -181,7 +181,7 @@ fn the_retired_signal_loads_with_a_warning_and_is_gone() {
     );
     assert_eq!(
         warned,
-        [Signal::ResponseTokensOut],
+        [Signal::ResponseUnitsOut],
         "one warning for each retired signal that was stated"
     );
     for signal in warned {
@@ -194,7 +194,7 @@ fn the_retired_signal_loads_with_a_warning_and_is_gone() {
     // The same through a config document: it loads, the retired one is not in what was loaded,
     // and the restored `candidate_error_rate` is, where the config named it.
     let stated: Stated = crate::json::parse_str(
-        r#"{"signals": ["candidate_error_rate", "candidate_breaker_state", "response_tokens_out"]}"#,
+        r#"{"signals": ["candidate_error_rate", "candidate_breaker_state", "response_units_out"]}"#,
     )
     .expect("an old config that names a retired signal still loads");
     assert_eq!(
@@ -202,24 +202,24 @@ fn the_retired_signal_loads_with_a_warning_and_is_gone() {
         [Signal::CandidateErrorRate, Signal::CandidateBreakerState]
     );
     let only_retired: Stated =
-        crate::json::parse_str(r#"{"signals": ["response_tokens_out"]}"#).unwrap();
+        crate::json::parse_str(r#"{"signals": ["response_units_out"]}"#).unwrap();
     assert!(only_retired.signals.is_empty());
 }
 
-/// `response_tokens_out` is the only retired entry (a plane's usage, not core vocabulary;
+/// `response_units_out` is the only retired entry (a plane's usage, not core vocabulary;
 /// `candidate_error_rate` is core's own breaker fact and was restored by the owner's UD-07), and
 /// retiring or restoring one moves no signal's bit: the catalog stays append-only.
 #[test]
-fn only_response_tokens_out_is_retired_and_candidate_error_rate_is_live() {
+fn only_response_units_out_is_retired_and_candidate_error_rate_is_live() {
     let retired: Vec<Signal> = Signal::ALL
         .iter()
         .copied()
         .filter(|signal| signal.retired())
         .collect();
-    assert_eq!(retired, [Signal::ResponseTokensOut]);
+    assert_eq!(retired, [Signal::ResponseUnitsOut]);
     assert!(!Signal::CandidateErrorRate.retired());
-    assert_eq!(Signal::CandidateErrorRate.bit(), 6);
-    assert_eq!(Signal::ResponseTokensOut.bit(), 9);
+    assert_eq!(Signal::CandidateErrorRate.bit(), 5);
+    assert_eq!(Signal::ResponseUnitsOut.bit(), 8);
 }
 
 /// A name that is no signal at all is still refused at load: dropping the retired one does not

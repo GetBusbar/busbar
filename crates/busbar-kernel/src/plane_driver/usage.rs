@@ -134,7 +134,7 @@ impl SessionUsage {
                 .iter()
                 .map(|class| UsageClass {
                     class: (*class).into(),
-                    unit: busbar_plugin_abi::plane::UNIT_TOKENS,
+                    unit: busbar_plugin_abi::plane::UNIT_COUNT,
                     expected_units: None,
                 })
                 .collect(),

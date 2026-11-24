@@ -253,7 +253,7 @@ impl Calls for Plane {
 /// The handshake request of a WebSocket far end, as a plane states it.
 fn handshake() -> Vec<It> {
     vec![
-        It::UpCarrier(core_carrier::WEBSOCKET),
+        It::UpCarrier(core_carrier::FRAMED_DUPLEX),
         It::UpPath("/v1/duplex"),
     ]
 }
@@ -919,12 +919,12 @@ fn a_far_end_that_refuses_the_handshake_is_answered_before_any_101() {
         [
             (
                 "a".to_owned(),
-                core_carrier::WEBSOCKET,
+                core_carrier::FRAMED_DUPLEX,
                 "/v1/duplex".to_owned()
             ),
             (
                 "b".to_owned(),
-                core_carrier::WEBSOCKET,
+                core_carrier::FRAMED_DUPLEX,
                 "/v1/duplex".to_owned()
             ),
         ]

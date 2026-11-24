@@ -1776,7 +1776,7 @@ fn probes_of(
         })
         .collect();
     let wire_form = port
-        .dialects()
+        .protocols()
         .first()
         .map(ToString::to_string)
         .unwrap_or_default();
