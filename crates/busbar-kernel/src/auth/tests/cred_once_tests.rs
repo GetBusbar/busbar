@@ -566,7 +566,7 @@ async fn a_token_line_with_no_owner_verdict_is_refused_until_the_owner_states_it
 
 /// A `keys` carrier named as the owner's proof field (`dpop`) is a configuration error: refused
 /// where configuration is applied (validate, boot, admin apply all read the carriers through
-/// `AuthCfg::key_carriers`) with its published code BUSBAR-3175 naming the carrier, never found as
+/// `AuthCfg::key_carriers`) with its published code BUSBAR-3181 naming the carrier, never found as
 /// a 401 on every request (CRED-ONCE designer 2A, 2026-11-24).
 #[test]
 fn a_key_carrier_named_as_the_proof_field_is_refused_at_config() {
@@ -580,7 +580,7 @@ fn a_key_carrier_named_as_the_proof_field_is_refused_at_config() {
     let refused = AuthCfg::with_chain(vec![entry])
         .key_carriers()
         .expect_err("the proof field is no key carrier");
-    assert!(refused.contains("BUSBAR-3175"), "{refused}");
+    assert!(refused.contains("BUSBAR-3181"), "{refused}");
     assert!(refused.contains("`dpop`"), "{refused}");
 }
 
@@ -624,7 +624,7 @@ fn chain_declaring(carriers: &[(&str, bool)]) -> Result<NativeChain, &'static st
 }
 
 /// A chain member that declares the owner's proof field as a CREDENTIAL header is refused when
-/// the chain is assembled (boot and apply), with BUSBAR-3175: no request ever meets it. The same
+/// the chain is assembled (boot and apply), with BUSBAR-3181: no request ever meets it. The same
 /// field declared as the member's PROOF carrier (CF_PROOF, a DPoP-verifying image) is the legal
 /// shape and is assembled.
 #[test]
@@ -633,7 +633,7 @@ fn a_member_declaring_the_proof_field_as_a_credential_is_refused_at_assembly() {
     let refused = chain_declaring(&[("authorization", false), ("dpop", false)])
         .err()
         .expect("a member reading the proof field as a credential is refused");
-    assert!(refused.contains("BUSBAR-3175"), "{refused}");
+    assert!(refused.contains("BUSBAR-3181"), "{refused}");
     assert!(
         chain_declaring(&[("authorization", false), ("dpop", true)]).is_ok(),
         "a proof carrier named as the proof field is the legal shape"
