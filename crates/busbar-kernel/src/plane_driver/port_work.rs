@@ -152,9 +152,18 @@ impl RunOpening {
     /// Wait until the tick wrote the run's work row (after its binding committed), at most until
     /// `deadline` (the request's). Ok = the reference text; past the deadline `R_UNSUPPORTED`
     /// (503): nothing may be dispatched.
-    pub async fn committed(self, deadline: std::time::Instant) -> Result<Box<str>, u32> {
-        let _ = deadline;
-        Err(R_UNSUPPORTED)
+    pub async fn committed(mut self, deadline: std::time::Instant) -> Result<Box<str>, u32> {
+        let deadline = tokio::time::Instant::from_std(deadline);
+        if matches!(
+            tokio::time::timeout_at(deadline, &mut self.written).await,
+            Ok(Ok(()))
+        ) {
+            self.published = true;
+            Ok(reference_text(&self.run).into())
+        } else {
+            // No recorded run, no paid send: the create answers 503 and dispatches nothing.
+            Err(R_UNSUPPORTED)
+        }
     }
 }
 
@@ -211,8 +220,60 @@ impl StoreWork {
         target: &str,
         lifetime_s: u32,
     ) -> Result<RunOpening, u32> {
-        let _ = (plane, principal, target, lifetime_s);
-        Err(R_UNSUPPORTED)
+        let subject = subject_of(principal).ok_or(R_DENIED)?;
+        let record = busbar_contract::host_records::poll_record(target).map_err(|_| R_INVALID)?;
+        if !crate::host_work::run_lifetime_ok(lifetime_s) {
+            return Err(R_INVALID);
+        }
+        if !self.ready.load(Ordering::Acquire) {
+            return Err(R_UNSUPPORTED);
+        }
+        let now_ms = (self.wall_ms)();
+        let recovery = (self.binder)(subject, now_ms / 1000).map_err(|_| R_UNSUPPORTED)?;
+        let instance: Arc<str> = Arc::from(plane.name);
+        // The namespace is checked here (no store call); the tick writes into it.
+        ScopedStore::host_private(Arc::clone(&self.store), &instance, [WORK_SCHEMA.as_str()])
+            .map_err(|_| R_UNSUPPORTED)?;
+        let bounds = self.bounds_of(&instance);
+        let mut run: Reference = [0; 16];
+        busbar_contract::crypto::fill(&mut run).map_err(|_| R_UNSUPPORTED)?;
+        let work = Work {
+            instance: Arc::clone(&instance),
+            reference: run,
+            kind: busbar_contract::kept::Text::fixed(KIND),
+            owner: owner_of(Some(subject)),
+            live: true,
+            opened_ms: now_ms,
+            settled_ms: 0,
+            record,
+            bound: None,
+            // Opened by this process: the book counts it against `max_live`.
+            opened_by: Some(0),
+            recovery: Some(recovery),
+        };
+        let row = work.run_row(lifetime_s).ok_or(R_INVALID)?.into_vec();
+        let handle = self
+            .book
+            .reserve_run(work, bounds.max_live)
+            .ok_or(R_RATE_LIMITED)?;
+        let (written, waiter) = tokio::sync::oneshot::channel();
+        let opening = RunOpening {
+            book: Arc::clone(&self.book),
+            handle,
+            run,
+            written: waiter,
+            published: false,
+        };
+        // The instance is listed before its row is queued, so a tick that takes the row sees it.
+        locked(&self.run_instances).insert(Arc::clone(&instance));
+        locked(&self.runs).push(PendingRun {
+            instance,
+            run,
+            handle,
+            row,
+            written,
+        });
+        Ok(opening)
     }
 
     /// THE TICK's run writer (RUN-ONCE B, C): refresh saturated quota and sweep settled rows of
@@ -220,8 +281,77 @@ impl StoreWork {
     /// committed (`bound(instance, run)`), and wake its create. A row is never written before its
     /// binding; a create that stopped waiting has its row dropped.
     pub async fn flush_runs(&self, bound: &(dyn Fn(&str, &Reference) -> bool + Sync)) -> RunFlush {
-        let _ = bound;
-        RunFlush::default()
+        let mut waiting: foldhash::HashMap<Arc<str>, Vec<PendingRun>> =
+            foldhash::HashMap::default();
+        let taken = std::mem::take(&mut *locked(&self.runs));
+        for run in taken {
+            waiting
+                .entry(Arc::clone(&run.instance))
+                .or_default()
+                .push(run);
+        }
+        let instances: Vec<Arc<str>> = locked(&self.run_instances).iter().cloned().collect();
+        let mut flush = RunFlush::default();
+        let mut kept = Vec::new();
+        let now_ms = (self.wall_ms)();
+        let owner = self.store.work_domain();
+        let schema = WORK_SCHEMA.as_str();
+        for instance in &instances {
+            let runs = waiting.remove(instance).unwrap_or_default();
+            let Ok(rows) = self.rows_of(instance).await else {
+                flush.failed += runs.len();
+                kept.extend(runs);
+                continue;
+            };
+            let bounds = self.bounds_of(instance);
+            // Quota refresh and sweep ride the tick (RUN-ONCE B). A failed refresh only leaves a
+            // saturated instance refusing until a later tick observes the released slots.
+            let _ = self.refresh_quota(&rows, instance, bounds.max_live).await;
+            for gone in self.book.sweep(instance, now_ms, bounds.retain_ms) {
+                if let Ok(cleanup) = rows.clone().in_domain(&owner) {
+                    if cleanup.delete(schema, &gone).await.is_ok() {
+                        self.book.deleted_expired(instance, &gone);
+                    }
+                }
+            }
+            if runs.is_empty() {
+                continue;
+            }
+            let Ok(writer) = rows.in_domain(&owner) else {
+                flush.failed += runs.len();
+                kept.extend(runs);
+                continue;
+            };
+            for run in runs {
+                if run.written.is_closed() {
+                    // Its create answered 503 and dispatched nothing; its charge is released.
+                    flush.abandoned += 1;
+                    continue;
+                }
+                if !bound(&**instance, &run.run) {
+                    flush.unbound += 1;
+                    kept.push(run);
+                    continue;
+                }
+                let put = writer
+                    .put(schema, &run.run, Secret::new(run.row.clone()))
+                    .await;
+                if matches!(put, Ok(Outcome::Applied)) {
+                    self.book.publish_open(run.handle);
+                    // A create that stopped waiting meanwhile leaves an orphan row: never
+                    // dispatched, closed at its ceiling.
+                    let _ = run.written.send(());
+                    flush.written += 1;
+                } else {
+                    flush.failed += 1;
+                    kept.push(run);
+                }
+            }
+        }
+        // Rows of an instance not yet listed (none: open_run lists it first) are kept as well.
+        kept.extend(waiting.into_values().flatten());
+        locked(&self.runs).extend(kept);
+        flush
     }
 
     /// RUN-ONCE D: the runs found past their ceiling since the last call, each once. The caller
@@ -229,12 +359,46 @@ impl StoreWork {
     /// [`Self::settle_run`]; if the receipt does not commit, [`Self::expiry_failed`].
     #[must_use]
     pub fn expired_runs(&self) -> Vec<ExpiredRun> {
-        Vec::new()
+        std::mem::take(&mut locked(&self.closing).due)
     }
 
     /// The receipt of an expired run did not commit: the next scan finds it again.
     pub fn expiry_failed(&self, instance: &Arc<str>, run: Reference) {
-        let _ = (instance, run);
+        locked(&self.closing)
+            .held
+            .remove(&(Arc::clone(instance), run));
+    }
+
+    /// RUN-ONCE D: take every live run row of `pending` at or past its ceiling out of the scan (it
+    /// is never polled again) and queue it once for its expired receipt.
+    fn close_expired(
+        &self,
+        instance: &Arc<str>,
+        pending: &mut VecDeque<(Vec<u8>, Secret<Vec<u8>>)>,
+        now_ms: u64,
+    ) {
+        let mut closing = locked(&self.closing);
+        let closing = &mut *closing;
+        pending.retain(|(key, bytes)| {
+            let Ok(run) = Reference::try_from(key.as_slice()) else {
+                return true;
+            };
+            let Some((work, Some(lifetime_s))) =
+                Work::read_run(instance, run, bytes.expose(&crate::seal::lend()))
+            else {
+                return true;
+            };
+            if crate::host_work::run_ceiling_ms(work.opened_ms, lifetime_s) > now_ms {
+                return true;
+            }
+            if closing.held.insert((Arc::clone(instance), run)) {
+                closing.due.push(ExpiredRun {
+                    instance: Arc::clone(instance),
+                    run,
+                });
+            }
+            false
+        });
     }
 
     /// RUN-ONCE E: core settles a run's work when the run's receipt commits (the tick's
@@ -244,8 +408,18 @@ impl StoreWork {
     /// # Errors
     /// `R_UNSUPPORTED` when the store did not confirm the settled row.
     pub async fn settle_run(&self, instance: &Arc<str>, run: Reference) -> Result<(), u32> {
-        let _ = (instance, run);
-        Err(R_UNSUPPORTED)
+        let rows = self.rows_of(instance).await?;
+        let settled = match self.settle_row(rows, instance, run, None).await {
+            // Swept already, or a run whose create was refused before its row was written.
+            Err(R_NOT_FOUND) => Ok(()),
+            other => other,
+        };
+        if settled.is_ok() {
+            locked(&self.closing)
+                .held
+                .remove(&(Arc::clone(instance), run));
+        }
+        settled
     }
 
     /// The bounds of every instance whose section writes no `work:` block (`work.max_live`, `work.retain_s`).
@@ -283,23 +457,30 @@ impl StoreWork {
 
     /// The instance's private work rows, with its book loaded from them (once).
     async fn rows(&self, plane: &Caller<'_>) -> Result<(ScopedStore, Arc<str>), u32> {
-        let store = &self.store;
         let instance: Arc<str> = Arc::from(plane.name);
-        let rows = ScopedStore::host_private(Arc::clone(store), &instance, [WORK_SCHEMA.as_str()])
-            .map_err(|_| R_UNSUPPORTED)?;
-        self.book
-            .load_native_terminal(&rows, &instance)
-            .await
-            .map_err(|_| R_UNSUPPORTED)?;
+        let rows = self.rows_of(&instance).await?;
         Ok((rows, instance))
     }
 
+    /// [`Self::rows`] by instance name (the tick has no caller).
+    async fn rows_of(&self, instance: &Arc<str>) -> Result<ScopedStore, u32> {
+        let rows =
+            ScopedStore::host_private(Arc::clone(&self.store), instance, [WORK_SCHEMA.as_str()])
+                .map_err(|_| R_UNSUPPORTED)?;
+        self.book
+            .load_native_terminal(&rows, instance)
+            .await
+            .map_err(|_| R_UNSUPPORTED)?;
+        Ok(rows)
+    }
+
+    /// The row as stored, its work, and its run lifetime when it is a run row.
     async fn current_row(
         &self,
         rows: &ScopedStore,
         instance: &Arc<str>,
         key: Reference,
-    ) -> Result<(Secret<Vec<u8>>, Work), u32> {
+    ) -> Result<(Secret<Vec<u8>>, Work, Option<u32>), u32> {
         let Some(bytes) = rows
             .get(WORK_SCHEMA.as_str(), &key)
             .await
@@ -308,10 +489,72 @@ impl StoreWork {
             self.book.observe_row(instance, key, None);
             return Err(R_NOT_FOUND);
         };
-        let current =
-            Work::read(instance, key, bytes.expose(&crate::seal::lend())).ok_or(R_UNSUPPORTED)?;
+        let (current, lifetime_s) =
+            Work::read_run(instance, key, bytes.expose(&crate::seal::lend()))
+                .ok_or(R_UNSUPPORTED)?;
         self.book.observe_row(instance, key, Some(&current));
-        Ok((bytes, current))
+        Ok((bytes, current, lifetime_s))
+    }
+
+    /// Settle the live row `key` with one conditional write over the observed bytes. `owner`
+    /// Some = the plane's WORK_SETTLE (visible to that subject only; a RUN row is left to core,
+    /// RUN-ONCE E); None = core's settle of a run on its receipt.
+    async fn settle_row(
+        &self,
+        rows: ScopedStore,
+        instance: &Arc<str>,
+        key: Reference,
+        owner: Option<&crate::host_work::Owner>,
+    ) -> Result<(), u32> {
+        let rows = rows.for_work_settlement(key).map_err(|_| R_UNSUPPORTED)?;
+        let schema = WORK_SCHEMA.as_str();
+        let mut may_write = true;
+        loop {
+            let (expected, mut current, lifetime_s) =
+                self.current_row(&rows, instance, key).await?;
+            if let Some(owner) = owner {
+                self.visible(&current, owner)?;
+                // Core settles a run when its receipt commits; the plane's settle writes nothing.
+                if lifetime_s.is_some() {
+                    return Ok(());
+                }
+            }
+            // Only the retained durable terminal row confirms a duplicate.
+            if !current.live {
+                return Ok(());
+            }
+            if !may_write || rows.work_pending().map_err(|_| R_UNSUPPORTED)? {
+                return Err(R_UNSUPPORTED);
+            }
+            current.live = false;
+            current.record.clear();
+            current.recovery = None;
+            current.settled_ms = (self.wall_ms)();
+            let row = current.row().ok_or(R_INVALID)?;
+            let request = Request {
+                op: rows.record_op().await.map_err(|_| R_UNSUPPORTED)?,
+                predicates: vec![Predicate {
+                    schema: schema.into(),
+                    key: key.to_vec(),
+                    expected: Expected::Exact(expected),
+                }],
+                mutations: vec![Mutation::Put {
+                    schema: schema.into(),
+                    key: key.to_vec(),
+                    value: Secret::new(row.into_vec()),
+                }],
+            };
+            match rows.conditional_native(&request).await {
+                Ok(Outcome::Applied) => {
+                    self.book.observe_row(instance, key, Some(&current));
+                    return Ok(());
+                }
+                // A peer changed the observed bytes. Only a durable terminal row
+                // can now confirm success; never submit another write on this call.
+                Ok(Outcome::ConditionConflict) => may_write = false,
+                _ => return Err(R_UNSUPPORTED),
+            }
+        }
     }
 
     /// At saturation, observe published quota charges in coherent, bounded batches.
@@ -495,7 +738,7 @@ impl DurableWork for StoreWork {
             let subject = subject_of(principal).ok_or(R_DENIED)?;
             let (rows, instance) = self.rows(plane).await?;
             let key = parse_reference(reference.as_bytes()).ok_or(R_NOT_FOUND)?;
-            let (_, work) = self.current_row(&rows, &instance, key).await?;
+            let (_, work, _) = self.current_row(&rows, &instance, key).await?;
             self.visible(&work, &owner_of(Some(subject)))?;
             if !work.live {
                 return Ok((WORK_SETTLED, Box::default()));
@@ -519,48 +762,7 @@ impl DurableWork for StoreWork {
             let owner = owner_of(Some(subject));
             let (rows, instance) = self.rows(plane).await?;
             let key = parse_reference(reference.as_bytes()).ok_or(R_NOT_FOUND)?;
-            let rows = rows.for_work_settlement(key).map_err(|_| R_UNSUPPORTED)?;
-            let schema = WORK_SCHEMA.as_str();
-            let mut may_write = true;
-            loop {
-                let (expected, mut current) = self.current_row(&rows, &instance, key).await?;
-                self.visible(&current, &owner)?;
-                // Only the retained durable terminal row confirms a duplicate.
-                if !current.live {
-                    return Ok(());
-                }
-                if !may_write || rows.work_pending().map_err(|_| R_UNSUPPORTED)? {
-                    return Err(R_UNSUPPORTED);
-                }
-                current.live = false;
-                current.record.clear();
-                current.recovery = None;
-                current.settled_ms = (self.wall_ms)();
-                let row = current.row().ok_or(R_INVALID)?;
-                let request = Request {
-                    op: rows.record_op().await.map_err(|_| R_UNSUPPORTED)?,
-                    predicates: vec![Predicate {
-                        schema: schema.into(),
-                        key: key.to_vec(),
-                        expected: Expected::Exact(expected),
-                    }],
-                    mutations: vec![Mutation::Put {
-                        schema: schema.into(),
-                        key: key.to_vec(),
-                        value: Secret::new(row.into_vec()),
-                    }],
-                };
-                match rows.conditional_native(&request).await {
-                    Ok(Outcome::Applied) => {
-                        self.book.observe_row(&instance, key, Some(&current));
-                        return Ok(());
-                    }
-                    // A peer changed the observed bytes. Only a durable terminal row
-                    // can now confirm success; never submit another write on this call.
-                    Ok(Outcome::ConditionConflict) => may_write = false,
-                    _ => return Err(R_UNSUPPORTED),
-                }
-            }
+            self.settle_row(rows, &instance, key, Some(&owner)).await
         })
     }
 
@@ -592,6 +794,8 @@ impl DurableWork for StoreWork {
                 scan.cursor = page.next;
                 scan.pending.extend(page.rows);
             }
+            // RUN-ONCE D: a run at its ceiling is closed, never polled (a stale poll bills nothing).
+            self.close_expired(&instance, &mut scan.pending, (self.wall_ms)());
             let active = &self.active;
             Ok(crate::off_path::host_services::recovery_batch(
                 &instance,
