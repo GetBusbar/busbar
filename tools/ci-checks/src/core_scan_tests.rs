@@ -780,3 +780,39 @@ fn core_scan_s2_leaves_only_the_listed_customer_contract_label() {
         "{found:#?}"
     );
 }
+
+/// G08 (boundary plan; PT1 F3; recommended YES by the security doctor): the config migrator's input is
+/// 1.5.5 config, so S2 does not read `crates/busbar-migrate/`. Only that crate path: S3 still reads it, and
+/// the same text in the binary's `root/migrate.rs` or a crate whose name only starts the same is still S2.
+#[test]
+fn core_scan_s2_exempts_only_the_migrator_crate() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let text = "/// The 1.5.5 `pools:` block moves under its plane.\n\
+                pub fn is_pools(key: &str) -> bool {\n    key == \"pools\"\n}\n";
+    let migrator = "crates/busbar-migrate/src/legacy_markers.rs";
+    let found = core_file_findings(migrator, text, &vocab, &BTreeSet::new());
+    assert!(at(&found, "(S2 ").is_empty(), "{found:#?}");
+    assert_eq!(
+        at(&found, "(S3 no-plane-string-branch)"),
+        [format!("{migrator}:3")],
+        "{found:#?}"
+    );
+    for other in [
+        "crates/busbar/src/root/migrate.rs",
+        "crates/busbar-migrate-extra/src/lib.rs",
+        "crates/busbar-kernel/src/busbar-migrate/x.rs",
+    ] {
+        let found = core_file_findings(other, text, &vocab, &BTreeSet::new());
+        assert_eq!(
+            at(&found, "(S2 concept-words)"),
+            [
+                format!("{other}:1"),
+                format!("{other}:2"),
+                format!("{other}:3")
+            ],
+            "{found:#?}"
+        );
+    }
+}
