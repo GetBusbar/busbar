@@ -431,13 +431,10 @@ fn config_only_start_ignores_a_bad_stored_admin_chain() {
     }
     crate::dist_root_install::install();
     let (dir, config_path, _providers_path) = boot_config_dir("bad-chain", BOOT_MINIMAL_CONFIG);
-    let mut set = busbar_contract::json::Map::new();
-    set.insert(
-        "/auth/admin_auth",
-        busbar_contract::json::json!("not-a-list"),
-    );
+    let mut set = serde_json::Map::new();
+    set.insert("/auth/admin_auth".into(), serde_json::json!("not-a-list"));
     let stored = busbar_kernel::config::document_patch::DocumentPatch::from_value(
-        busbar_contract::json::json!({"set": set, "remove": []}),
+        serde_json::json!({"set": set, "remove": []}),
     )
     .expect("the stored patch has a valid patch shape");
     let before = serde_json::to_string(&stored).unwrap();
