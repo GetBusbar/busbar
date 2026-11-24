@@ -11,7 +11,6 @@ busbar-default::e2e_open_body_hmac::refused_member_replays_the_opening_from_the_
 busbar-default::e2e_push_delivery::e2e_push_delivery_a_503_is_retried_at_most_three_attempts_in_all
 busbar-default::e2e_push_delivery::e2e_push_delivery_a_refused_delivery_is_not_retried
 busbar-default::e2e_push_delivery::e2e_push_delivery_an_agents_push_is_one_post_to_the_callers_webhook
-busbar-default::e2e_realtime_ticket::a_placed_call_reaches_the_provider_with_the_deployments_key_and_never_the_ticket
 busbar-default::e2e_xdialect::e2e_xdialect_a2a
 busbar-default::e2e_xdialect::e2e_xdialect_decisions
 busbar-default::e2e_xdialect::e2e_xdialect_llm
