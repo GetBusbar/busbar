@@ -57,6 +57,7 @@ busbar_bucket_tokens gauge [bucket,model,tier] - -\n\
 busbar_budget_overshoot_micros_total counter [limit] - -\n\
 busbar_build_info gauge [version] - -\n\
 busbar_card_history_alarms_total counter [] - -\n\
+busbar_credential_issues_total counter [outcome,reason] - -\n\
 busbar_export_audit_integrity_failures_total counter [instance] - -\n\
 busbar_export_capture_refusals_total counter [instance,reason] - -\n\
 busbar_export_custody_total counter [instance,level,stream] - -\n\
