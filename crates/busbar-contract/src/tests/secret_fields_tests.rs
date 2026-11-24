@@ -3,7 +3,10 @@
 
 use serde_json::{json, Value};
 
-use crate::secret_fields::{covers, lend, undeclared_reference, undeclared_refusal, SECRET_MARKER};
+use crate::secret_fields::{
+    covers, lend, slot_holds_reference, undeclared_refusal, undeclared_settings_reference,
+    SECRET_MARKER,
+};
 
 fn paths(p: &[&str]) -> Vec<String> {
     p.iter().map(|s| (*s).to_string()).collect()
@@ -292,21 +295,51 @@ fn a_reference_at_an_undeclared_position_is_found_anywhere() {
         "plain": {"env_name": "x"},
         "data": {"literal": {"module": "HOME", "settings": {}}}
     });
-    assert_eq!(undeclared_reference(&ok, &declared), None);
+    assert_eq!(undeclared_settings_reference(&ok, &declared), None);
     let top = json!({"api_base": {"module": "GHE_API", "settings": {}}});
     assert_eq!(
-        undeclared_reference(&top, &declared).as_deref(),
+        undeclared_settings_reference(&top, &declared).as_deref(),
         Some("api_base")
     );
     let deep = json!({"servers": {"a": {"headers": [{"v": {"module": "vault", "settings": {}}}]}}});
     assert_eq!(
-        undeclared_reference(&deep, &declared).as_deref(),
+        undeclared_settings_reference(&deep, &declared).as_deref(),
         Some("servers.a.headers.0.v")
     );
     let under_wild_parent = json!({"servers": {"a": {"env": {"module": "X", "settings": {}}}}});
     assert_eq!(
-        undeclared_reference(&under_wild_parent, &declared).as_deref(),
+        undeclared_settings_reference(&under_wild_parent, &declared).as_deref(),
         Some("servers.a.env")
+    );
+}
+
+/// The two walkers differ only at the root: a settings object's own keys name settings, so its
+/// root is never itself a reference or an escape; a slot's root is judged like everything in it.
+#[test]
+fn a_slot_is_judged_at_its_root_and_a_settings_object_is_not() {
+    let reference = json!({"module": "S", "settings": {"slot": "K"}});
+    let literal = json!({"literal": "plain"});
+    assert!(slot_holds_reference(&reference), "a root reference");
+    assert!(slot_holds_reference(&literal), "a root literal wrapper");
+    assert!(slot_holds_reference(
+        &json!({"a": [{"module": "S", "settings": {}}]})
+    ));
+    assert!(slot_holds_reference(
+        &json!({"a": {"literal": {"module": "S", "settings": {}}}})
+    ));
+    for plain in [
+        json!("text"),
+        json!(7),
+        Value::Null,
+        json!({"a": "b", "c": [1, 2]}),
+    ] {
+        assert!(!slot_holds_reference(&plain), "{plain}");
+    }
+    assert_eq!(undeclared_settings_reference(&reference, &[]), None);
+    assert_eq!(undeclared_settings_reference(&literal, &[]), None);
+    assert_eq!(
+        undeclared_settings_reference(&json!({"field": reference}), &[]).as_deref(),
+        Some("field")
     );
 }
 
