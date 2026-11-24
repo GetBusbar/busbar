@@ -2325,8 +2325,9 @@ pub fn coded(diag: &Diagnostic, detail: impl std::fmt::Display) -> String {
 /// THE ONE BOUNDING of words a far end can shape (a refused handshake's rustls words echo the names
 /// its certificate presents) before a line, a record or `/stats` carries them: at most 256
 /// characters, every control character (a newline, a carriage return, an escape) and every bidi or
-/// other invisible format character (U+061C, U+200B to U+200F, U+202A to U+202E, U+2060 to U+2069,
-/// U+FEFF: a certificate name could reorder or hide part of an operator's log line) written escaped
+/// other invisible format character or line break (U+061C, U+200B to U+200F, U+2028 and U+2029 the line
+/// and paragraph separators, U+202A to U+202E, U+2060 to U+2069, U+FEFF: a certificate name could
+/// reorder, hide or break an operator's log line) written escaped
 /// (`\n`, `\u{1b}`, `\u{202e}`), never raw. An escape that would cross the bound is left out whole. Used by the
 /// connector's BUSBAR-5047 line and the kernel's `upstream_untrusted` line and `/stats` reason alike.
 #[cold]
@@ -2355,13 +2356,13 @@ pub fn bounded_words(words: &str) -> String {
     out
 }
 
-/// A bidi control or an invisible format character ([`bounded_words`] writes it escaped).
+/// A bidi control, an invisible format character or a Unicode line or paragraph separator ([`bounded_words`] writes it escaped).
 const fn format_char(c: char) -> bool {
     matches!(
         c,
         '\u{061c}'
             | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
+            | '\u{2028}'..='\u{202e}'
             | '\u{2060}'..='\u{2069}'
             | '\u{feff}'
     )

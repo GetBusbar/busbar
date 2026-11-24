@@ -34,7 +34,7 @@
 //! force: past the bound only keys whose minute is over are forgotten.
 //! The line's reason is the handshake's words bounded by the one bounding the kernel's `upstream_untrusted`
 //! line and `/stats` reason also use (`busbar_kernel::diagnostics::bounded_words`): at most 256
-//! characters, control characters, newlines and bidi or invisible format characters escaped. No record or line carries a certificate
+//! characters, control characters, newlines, the U+2028/U+2029 separators and bidi or invisible format characters escaped. No record or line carries a certificate
 //! body, the peer's key, a credential or any part of the caller's request. The lines, records and
 //! limiter are cold (`crate::cold::egress`): they run only when a dial is refused or fails.
 
