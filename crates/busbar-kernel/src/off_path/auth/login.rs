@@ -181,7 +181,8 @@ pub(crate) fn bind<'a>(
 }
 
 impl LoginMethods {
-    /// The hosted login methods. A provider whose module an admitted native auth image answers is
+    /// The hosted login methods. A `browser_login` block needs `auth.signing_key` (refused without
+    /// it). A provider whose module an admitted native auth image answers is
     /// a method when it has a `browser_login` block (a button whose door the root binds to the
     /// generation's opened instance: [`bind`]), and no hosted-login ask without one (its instance
     /// is the root's native chain's). Any other provider is refused once its settings resolve (no
@@ -195,6 +196,16 @@ impl LoginMethods {
         for (name, mc) in &cfg.methods {
             if crate::preflight::native_auth_answers(&mc.module) {
                 if mc.browser_login.is_some() {
+                    if !cfg.signing_key.as_ref().is_some_and(|key| !key.is_none()) {
+                        return Err(browser_login_refusal(
+                            name,
+                            "hosted login needs `auth.signing_key`, which is unset: the login \
+                             cookie, the sealed plugin state and the attempt limiter are keyed from \
+                             it (without it every node keys them on its own, so a callback that \
+                             lands on another node fails, and no self-serve key can be issued); set \
+                             `auth.signing_key` on every node, or remove `browser_login`",
+                        ));
+                    }
                     methods.insert(
                         name.clone(),
                         LoginMethod {
