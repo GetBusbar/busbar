@@ -57,6 +57,12 @@ pub mod abi_scan;
 /// PLUGIN INTERFACE: part of the seam a plugin builds against.
 pub mod canary_scan;
 
+/// The metrics fixtures shared by core and exporter conformance witnesses. Test-only: it rides
+/// `test-support`.
+#[cfg(any(test, feature = "test-support"))]
+/// PLUGIN INTERFACE: part of the seam a plugin builds against.
+pub mod test_support;
+
 #[cfg(test)]
 #[path = "tests/allocation_observer.rs"]
 mod alloc_counter;
