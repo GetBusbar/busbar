@@ -776,7 +776,7 @@ impl<N: Needs> Drop for RetireNeeds<N> {
     }
 }
 
-fn bind_error(name: &str, e: BindError) -> OpenError {
+pub(crate) fn bind_error(name: &str, e: BindError) -> OpenError {
     let text = match e {
         BindError::BadNetwork => {
             format!("{name}: CHECK network authority is missing, repeated or contradictory")
@@ -1018,13 +1018,19 @@ pub(crate) struct Opened {
 }
 
 impl Registry {
-    fn freeze_check_answer(
+    /// The judged CHECK answer's endpoints, after OPERATOR-INFRASTRUCTURE R1 (`judge_operator_reach`, over the
+    /// bag `p` bound and the `refs` it resolved through), frozen for instance `p.id`.
+    async fn freeze_check_answer(
         &self,
         s: &InstanceSpec<'_>,
-        id: u64,
-        answer: &[u8],
+        p: &Prepared,
+        slot: u32,
+        refs: &dyn RefSource,
+        declared: Vec<crate::instance::DeclaredEndpoint>,
     ) -> Result<Vec<crate::instance::DeclaredEndpoint>, OpenError> {
-        let declared = self.judge_check_answer(s, answer)?;
+        self.judge_operator_reach(s, p.id, slot, p.bound.as_slice(), refs, &declared)
+            .await?;
+        let id = p.id;
         let endpoints: Vec<_> = declared
             .iter()
             .map(|e| {
@@ -1368,8 +1374,10 @@ impl Registry {
                 },
             );
         }
-        self.freeze_check_answer(s, id, check_answer.records().rest())?;
+        let declared = self.judge_check_answer(s, check_answer.records().rest())?;
         drop(checked);
+        self.freeze_check_answer(s, &p, lease.slot(), refs, declared)
+            .await?;
         let finished = self
             .run_open::<K, N>(s, &p, &lease, 0, p.bound.as_slice(), &**needs)
             .await;
@@ -1607,7 +1615,11 @@ impl Registry {
         }
         let answer = finished.answer.answer();
         if answer.status == Status::OK {
-            return self.freeze_check_answer(s, p.id, answer.records().rest());
+            let declared = self.judge_check_answer(s, answer.records().rest())?;
+            drop(finished);
+            return self
+                .freeze_check_answer(s, &p, lease.slot(), refs, declared)
+                .await;
         }
         let latch = AtomicBool::new(false);
         Err(
