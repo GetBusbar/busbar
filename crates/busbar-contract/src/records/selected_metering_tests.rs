@@ -37,6 +37,31 @@ fn selected_meter_rejects_unknown_versions_and_role_fields() {
 }
 
 #[test]
+fn only_the_fee_lane_accepts_an_explicit_null() {
+    let mut flat_fee = selected("fee");
+    flat_fee["pricing"]["lane"] = json::json!(null);
+    let delta: MeteringDelta = json::from_value(&flat_fee).unwrap();
+    assert_eq!(
+        json::to_value(&delta).unwrap()["pricing"],
+        flat_fee["pricing"]
+    );
+
+    for role in ["usage", "request", "fee"] {
+        for field in ["charged", "refunded", "unknown", "lane"] {
+            if role == "fee" && field == "lane" {
+                continue;
+            }
+            let mut wire = selected(role);
+            wire["pricing"][field] = json::json!(null);
+            assert!(
+                json::from_value::<MeteringDelta>(&wire).is_err(),
+                "{role}.{field}"
+            );
+        }
+    }
+}
+
+#[test]
 fn selected_meter_rejects_request_as_usage_and_fee_overflow_atomically() {
     let mut wire = selected("usage");
     wire["requests"] = json::json!(1);
