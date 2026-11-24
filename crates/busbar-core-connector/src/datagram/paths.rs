@@ -10,7 +10,7 @@
 use std::net::SocketAddr;
 use std::time::Instant;
 
-use super::{PathId, PathRefusal, MAX_PATHS};
+use super::{PathId, PathRefusal, MAX_PATHS, MAX_TARGETED_PATHS, REFLECTION_FACTOR, TARGET_GRANT};
 
 /// What core knows about one path.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +27,25 @@ pub struct Path {
     pub verified: bool,
     /// Made by PATH_TARGET after the egress judge admitted it (false = made by hearing from it).
     pub targeted: bool,
+    /// The bytes core received from `addr` on the session's port since the path was made.
+    pub received: u64,
+    /// The bytes core sent to the path while it was not verified.
+    pub sent_unverified: u64,
+    /// What core may send the unverified path before it answered: [`TARGET_GRANT`] when it was made by an
+    /// admitted PATH_TARGET, 0 when it was made by hearing from it (a later PATH_TARGET naming it adds nothing).
+    pub grant: u64,
+}
+
+impl Path {
+    /// The one rule of an unverified path: may `len` more bytes go to it? Core never sends it more than its
+    /// [`grant`](Self::grant) plus [`REFLECTION_FACTOR`] times what it received from it, in total.
+    #[must_use]
+    pub fn may_send_unverified(&self, len: u64) -> bool {
+        let cap = self
+            .grant
+            .saturating_add(self.received.saturating_mul(REFLECTION_FACTOR));
+        self.sent_unverified.saturating_add(len) <= cap
+    }
 }
 
 /// The table. Ids grow from 1 and are never reused within a session.
@@ -35,6 +54,8 @@ pub struct Paths {
     paths: Vec<Path>,
     next: PathId,
     bound: Option<PathId>,
+    /// Paths made by PATH_TARGET in the session's life (forgetting one gives nothing back).
+    targeted_made: u32,
 }
 
 impl Paths {
@@ -58,7 +79,8 @@ impl Paths {
 
     /// Make a path for `addr` (PATH_TARGET, once the egress judge admitted it: `targeted` = true; or a datagram
     /// heard from a new address: `targeted` = false, with `last_heard` = now). An address that already has a path
-    /// answers that path's id and makes nothing. A full table refuses.
+    /// answers that path's id and makes nothing. A full table refuses, and so does a new targeted path past the
+    /// [`MAX_TARGETED_PATHS`] the session made in its life ([`Self::remove`] gives none back).
     pub fn make(
         &mut self,
         addr: SocketAddr,
@@ -75,6 +97,9 @@ impl Paths {
         if self.paths.len() >= MAX_PATHS {
             return Err(PathRefusal::Full);
         }
+        if targeted && self.targeted_made >= MAX_TARGETED_PATHS {
+            return Err(PathRefusal::Full);
+        }
         self.next = self.next.checked_add(1).ok_or(PathRefusal::Full)?;
         let id = self.next;
         self.paths.push(Path {
@@ -84,7 +109,13 @@ impl Paths {
             last_heard: (!targeted).then_some(now),
             verified: false,
             targeted,
+            received: 0,
+            sent_unverified: 0,
+            grant: if targeted { TARGET_GRANT } else { 0 },
         });
+        if targeted {
+            self.targeted_made = self.targeted_made.saturating_add(1);
+        }
         Ok(id)
     }
 
@@ -131,6 +162,26 @@ impl Paths {
         if self.bound == Some(id) {
             self.bound = None;
         }
+    }
+
+    /// `len` bytes arrived from path `id` (counted toward what core may send it while it is unverified).
+    pub fn count_received(&mut self, id: PathId, len: u64) {
+        if let Some(p) = self.paths.iter_mut().find(|p| p.id == id) {
+            p.received = p.received.saturating_add(len);
+        }
+    }
+
+    /// `len` bytes went to the unverified path `id`.
+    pub fn count_sent_unverified(&mut self, id: PathId, len: u64) {
+        if let Some(p) = self.paths.iter_mut().find(|p| p.id == id) {
+            p.sent_unverified = p.sent_unverified.saturating_add(len);
+        }
+    }
+
+    /// How many paths PATH_TARGET made in the session's life (never lowered by [`Self::remove`]).
+    #[must_use]
+    pub fn targeted_made(&self) -> u32 {
+        self.targeted_made
     }
 
     /// How many paths the session holds.

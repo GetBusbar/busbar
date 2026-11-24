@@ -79,7 +79,8 @@ pub enum PathRefusal {
     /// PATH_PROVEN for a path core never heard from since it was made, an unknown path, a bind of a path that is
     /// not verified, or SECURE on a path that is not verified.
     Rejected,
-    /// The session already holds [`MAX_PATHS`] paths.
+    /// The session already holds [`MAX_PATHS`] paths, or a PATH_TARGET past the [`MAX_TARGETED_PATHS`] the session
+    /// made in its life.
     Full,
 }
 
