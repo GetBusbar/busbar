@@ -34,6 +34,7 @@ pub mod target;
 pub mod secure;
 pub mod carrier;
 pub mod port;
+pub mod session;
 
 pub use paths::{Path, Paths};
 
