@@ -272,7 +272,7 @@ impl CoreStore {
     }
 
     /// Drive at most `limit` slots, round-robin. This attachment collects its
-    /// abandoned WORK writes. Other owners still collect their own decisions.
+    /// abandoned WORK writes. Other owners still collect their own verdicts.
     pub async fn settle_in_doubt(&self, limit: usize) -> Result<usize, AccessError> {
         let batch = {
             let mut pending = self.lock()?;

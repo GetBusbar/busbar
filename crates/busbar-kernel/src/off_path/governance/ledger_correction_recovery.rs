@@ -391,7 +391,7 @@ impl RawCell {
             let mut identities = std::collections::BTreeSet::new();
             for lane in &self.lanes {
                 if !identities.insert((lane.lane.as_str(), lane.era.cohort()?)) {
-                    return Err(unresolved("duplicate raw model era in custody"));
+                    return Err(unresolved("duplicate raw lane era in custody"));
                 }
             }
         }

@@ -160,7 +160,7 @@ impl Birth {
     }
 
     /// A takeover changes the owner and preserves the progress already recorded. Host
-    /// bindings only accumulate until freeze, the frozen plan stays fixed, completions
+    /// bindings only accumulate until freeze, the frozen plan stays fixed, completion records
     /// accumulate, and no write follows publication. Both rows have passed `decode`.
     pub(super) fn permits_successor(
         &self,
