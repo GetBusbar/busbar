@@ -87,6 +87,8 @@ async fn the_offline_check_receives_only_its_own_resolved_caller_registrations()
     use std::sync::Arc;
 
     let mut cfg = super::Doc::new().cfg();
+    // No store image is staged here, and a named store must now resolve before any plane is judged.
+    cfg.store = None;
     cfg.identity_providers.insert(
         "per-user".into(),
         serde_json::from_value(serde_json::json!({
