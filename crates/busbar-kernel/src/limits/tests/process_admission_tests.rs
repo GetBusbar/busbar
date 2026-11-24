@@ -145,7 +145,12 @@ fn completed_pair_releases_total_before_data_at_an_observable_interleaving() {
     let budget = budget(2);
     let mut request = budget.try_enter(AdmissionClass::Data).unwrap();
     let observe = Arc::clone(&budget);
-    Arc::get_mut(&mut request.0).unwrap()._permits.after_total = Some(Box::new(move || {
+    Arc::get_mut(&mut request.0)
+        .unwrap()
+        .permits
+        .get_mut()
+        .unwrap_or_else(|p| p.into_inner())
+        .after_total = Some(Box::new(move || {
         assert_eq!(observe.counts.as_ref().unwrap().data.available_permits(), 0);
         assert!(observe.try_enter(AdmissionClass::Data).is_err());
         assert!(observe.try_enter(AdmissionClass::Operator).is_ok());

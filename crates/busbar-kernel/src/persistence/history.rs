@@ -622,6 +622,93 @@ impl<'a> History<'a> {
     ) -> Result<Outcome> {
         self.write(record, Mode::Upsert, Some(operation)).await
     }
+    /// PERF-1-AUDIT C.3: append `records`, ascending sequences of ONE parentless append
+    /// partition, as ONE candidate under ONE logical operation: all land or none. Each record is
+    /// observed exactly as [`Self::append_with_id`] observes it (an identical stored row is an
+    /// exact replay, a different one is [`Error::Fork`]); resubmitting the same operation after an
+    /// unknown outcome discovers the original plan instead of replanning.
+    pub(crate) async fn append_group_with_id(
+        &self,
+        operation: [u8; 16],
+        records: &[PlaneRecordRef<'_>],
+    ) -> Result<Outcome> {
+        let Some(first) = records.first().copied() else {
+            return Err(Error::Invalid);
+        };
+        if records.len() == 1 {
+            return self.write(first, Mode::Append, Some(operation)).await;
+        }
+        let declaration = self.declaration(first.kind)?;
+        let identity = first.parent.unwrap_or(first.id);
+        if declaration.mode != Mode::Append
+            || declaration.parent.is_some()
+            || operation == [0; 16]
+            || records.windows(2).any(|pair| pair[1].seq <= pair[0].seq)
+            || records.iter().any(|record| {
+                record.kind != first.kind
+                    || record.parent.unwrap_or(record.id) != identity
+                    || record.seq > i64::MAX as u64
+                    || record.ts > i64::MAX as u64
+            })
+        {
+            return Err(Error::Invalid);
+        }
+        let declarations = encode(&declaration_metadata(&self.declarations))?;
+        let seal = crate::seal::lend();
+        let mut hash = Sha256::new();
+        hash.update(b"busbar.history-request.group.v1");
+        for bytes in [self.owner.as_bytes(), declarations.expose(&seal).as_slice()] {
+            hash.update((bytes.len() as u64).to_be_bytes());
+            hash.update(bytes);
+        }
+        for record in records {
+            let metadata = encode(&Metadata::new(*record, None))?;
+            for bytes in [metadata.expose(&seal).as_slice(), record.body] {
+                hash.update((bytes.len() as u64).to_be_bytes());
+                hash.update(bytes);
+            }
+        }
+        let permit = match self.store.claim_logical(
+            LogicalId {
+                namespace: HISTORY.0,
+                operation,
+            },
+            hash.finalize(),
+        ) {
+            Ok(LogicalClaim::Prepare(permit)) => permit,
+            Ok(LogicalClaim::Retained(id)) => return self.retry(id).await,
+            Ok(LogicalClaim::Busy) => return Err(Error::Access(AccessError::Overloaded)),
+            Err(AccessError::OperationConflict) => return Ok(Outcome::OpIdConflict),
+            Err(error) => return Err(error.into()),
+        };
+        let mut plan = self.plan().await?;
+        plan.logical = Some(permit);
+        for record in records {
+            let meta = Metadata::new(*record, None);
+            if let Some(existing) = self
+                .observe_append(&mut plan, record.kind, identity, record.seq)
+                .await?
+            {
+                if existing.meta != meta
+                    || existing.body.expose(&crate::seal::lend()) != record.body
+                {
+                    return Err(Error::Fork);
+                }
+                // Already stored, identically: an exact replay of this member.
+                continue;
+            }
+            plan.put(
+                self.address(record.kind, identity, b'M', record.seq)?,
+                encode(&meta)?,
+            );
+            plan.put(
+                self.address(record.kind, identity, b'B', record.seq)?,
+                Secret::new(record.body.to_vec()),
+            );
+        }
+        self.ensure_index(&mut plan, first.kind, identity).await?;
+        plan.submit().await
+    }
     async fn write(
         &self,
         record: PlaneRecordRef<'_>,
