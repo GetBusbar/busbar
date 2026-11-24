@@ -358,7 +358,7 @@ fn fallback_cycles(groups: &[Group<'_>], errors: &mut Vec<String>) {
                     let mut display: Vec<&str> = ring.to_vec();
                     display.push(cursor);
                     errors.push(coded::member_set_fallback_cycle(format!(
-                        "fallback_pool cycle detected: {}; on_exhausted fallback chains must not loop — the runtime loop guard terminates a cycle on re-entry, so every {set_word} in the ring 503s instead of degrading. Break the cycle (point one {set_word} at a non-looping {set_word} or remove its on_exhausted)",
+                        "fallback_set cycle detected: {}; on_exhausted fallback chains must not loop — the runtime loop guard terminates a cycle on re-entry, so every {set_word} in the ring 503s instead of degrading. Break the cycle (point one {set_word} at a non-looping {set_word} or remove its on_exhausted)",
                         display.join(" -> ")
                     )).into());
                 }

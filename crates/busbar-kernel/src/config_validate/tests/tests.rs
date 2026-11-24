@@ -526,7 +526,7 @@ fn test_on_exhausted_is_structured_and_rejects_malformed_at_parse() {
         busbar_contract::yaml::from_str::<config::OnExhaustedCfg>("least_bad").unwrap(),
         config::OnExhaustedCfg::LeastBad
     ));
-    match busbar_contract::yaml::from_str::<config::OnExhaustedCfg>("{ fallback_pool: backup }")
+    match busbar_contract::yaml::from_str::<config::OnExhaustedCfg>("{ fallback_set: backup }")
         .unwrap()
     {
         config::OnExhaustedCfg::FallbackMemberSet(name) => assert_eq!(name, "backup"),
@@ -543,12 +543,12 @@ fn test_queue_config_parses_and_both_keys_conflict() {
         other => panic!("expected Queue, got {other:?}"),
     }
     let both = busbar_contract::yaml::from_str::<config::OnExhaustedCfg>(
-        "{ fallback_pool: cold, queue: { max_ms: 250 } }",
+        "{ fallback_set: cold, queue: { max_ms: 250 } }",
     );
     let err = format!("{}", both.expect_err("both keys must be a conflict error"));
     assert!(
         err.contains("exactly one of"),
-        "both-keys error must say exactly one of fallback_pool | queue; got: {err}"
+        "both-keys error must say exactly one of fallback_set | queue; got: {err}"
     );
 }
 

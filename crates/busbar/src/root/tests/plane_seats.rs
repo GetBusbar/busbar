@@ -1737,7 +1737,7 @@ fn a_malformed_pools_block_under_any_plane_section_is_refused() {
                 .expect_err("a malformed pools block refuses the boot");
             assert!(
                 refused.starts_with("BUSBAR-3127: ") && refused.contains(&said),
-                "`{instance}.pools: {pools}` is refused naming where it was written ({said}): {refused}"
+                "`{instance}.member_sets: {pools}` is refused naming where it was written ({said}): {refused}"
             );
         }
     }
@@ -1870,7 +1870,7 @@ fn a_plane_pool_honours_every_member_set_policy_word() {
             )
         };
         let honoured = pool(
-            "    on_exhausted: { fallback_pool: q }\n    member_granted: true\n    breaker: {}\n",
+            "    on_exhausted: { fallback_set: q }\n    member_granted: true\n    breaker: {}\n",
         )
         .unwrap_or_else(|e| panic!("the fallback, grant and breaker read for `{instance}`: {e}"));
         let p = &honoured[instance]["p"];
@@ -2006,7 +2006,7 @@ fn canonical_cross_plane_config_preserves_each_resolved_pool() {
                 "tools",
                 section(
                     "pools:\n  search:\n    members: [search-us, search-eu]\n    on_exhausted: { \
-                 fallback_pool: backup }\n    member_granted: true\n  backup:\n    members: \
+                 fallback_set: backup }\n    member_granted: true\n  backup:\n    members: \
                  [search-eu, search-us]\n",
                 ),
             ),
@@ -2297,7 +2297,7 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
 fn a_plane_declaring_its_group_path_has_its_groups_read_there() {
     let block: busbar_contract::yaml::Value = busbar_contract::yaml::from_str(
         "models:\n  m1: { provider: p }\n  m2: { provider: p }\nlimits:\n  default_max_tokens: 8\n\
-         hooks: [h]\nsmart:\n  members: [{name: m2, tier: 1}, m1]\n  on_exhausted: { fallback_pool: \
+         hooks: [h]\nsmart:\n  members: [{name: m2, tier: 1}, m1]\n  on_exhausted: { fallback_set: \
          plain }\nplain:\n  members: [m1, m2]\n",
     )
     .expect("the block parses");
