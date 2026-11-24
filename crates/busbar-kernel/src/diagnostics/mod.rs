@@ -411,6 +411,54 @@ diagnostics! {
         "A provider has a `browser_login` block, but this generation opened no auth instance for it, its `kind: auth` image declares no login (M_LOGIN with FB_LOGIN_REDIRECT or FB_LOGIN_CREDENTIAL), its login facts are invalid, or the method is already bound to another auth instance. The generation is refused at bind, so no sign-in button is shown that cannot be completed. Boot is refused; a reload or apply keeps the generation already serving. The message names `identity-providers.<name>.browser_login` and the cause.",
         "Use a `kind: auth` plugin that offers hosted login for the provider, or remove its `browser_login` block to use the provider as a verifier only.";
 
+    /// FINISH-g4 (10): a redirect BEGIN whose plugin answered an authorization URL off the provider's declared origins.
+    LOGIN_AUTHORIZE_ORIGIN_REFUSED = 4064, Auth, Actionable, "login-authorize-origin-refused", "1.6.0", false,
+        "Hosted sign-in refused: the plugin's authorization URL is off the provider's origin",
+        "A login plugin answered a sign-in BEGIN with an authorization URL whose origin is not one the provider's settings declare (`authorize_base`, `authorization_endpoint`, `authorize_url` or `issuer`). The browser is sent nowhere: the user sees a 502 and the refusal is audited as a failed security check. The line names the method and the refused origin, never the URL's path or query. A plugin that does this is misconfigured or compromised.",
+        "Check that the provider's authorization setting names the endpoint the plugin signs in through (an OIDC provider whose discovered authorization endpoint is on another origin than its issuer needs `authorization_endpoint` set), then check the plugin.";
+
+    /// FINISH-g4 (10): a redirect BEGIN whose authorization URL core may not send a browser to.
+    LOGIN_AUTHORIZE_URL_REFUSED = 4065, Auth, Actionable, "login-authorize-url-refused", "1.6.0", false,
+        "Hosted sign-in refused: the plugin's authorization URL cannot be sent to a browser",
+        "A login plugin answered a sign-in BEGIN with an authorization URL that is not an absolute `https` URL (`http` only on a loopback host), carries user info, or is not spelled in printable ASCII, so core will not put it in a `Location` header. The user sees a 502 and no login cookie is set.",
+        "Fix the login plugin or its settings so its authorization URL is an absolute `https` URL with no user info.";
+
+    /// FINISH-g4 (10): a redirect BEGIN that reached the page with no sealed plugin state.
+    LOGIN_STATE_UNSEALED = 4066, Auth, Actionable, "login-state-unsealed", "1.6.0", false,
+        "Hosted sign-in refused: the login plugin's state was not sealed",
+        "A redirect sign-in BEGIN reached the login page without the plugin's state sealed for the login cookie, so its callback could never complete. The user sees a 502 and no login cookie is set. This is a defect in the sign-in path, not a user error.",
+        "Capture the line's method and report it as a bug; sign-ins through that method fail until it is fixed.";
+
+    /// FINISH-g4 (10): a redirect BEGIN whose sealed plugin state does not fit the login cookie.
+    LOGIN_STATE_TOO_LARGE = 4067, Auth, Actionable, "login-state-too-large", "1.6.0", false,
+        "Hosted sign-in refused: the login plugin's state does not fit the login cookie",
+        "The login plugin's sealed state makes the login cookie larger than 4096 bytes, the most every browser keeps for one cookie. The cookie is refused rather than cut: the user sees a 502 and no cookie is set. The line names the method, the cookie's size and the cap.",
+        "Reduce what the login plugin keeps in its state (fewer or shorter scopes or parameters), or use a plugin version that keeps less.";
+
+    /// FINISH-g4 (10): a redirect callback whose login plugin was never entered.
+    LOGIN_PLUGIN_NOT_RUN = 4068, Auth, Actionable, "login-plugin-not-run", "1.6.0", false,
+        "Hosted sign-in callback refused: the login plugin could not be started",
+        "A redirect sign-in callback passed core's checks, but its login plugin was never entered: no login offload permit came free in time (see BUSBAR-4002), the method is no longer bound, or the callback's redirect address is not this generation's. The user sees a 503 and may retry; the sign-in is audited as an outage.",
+        "If BUSBAR-4002 is logged too, a login plugin is not returning: restore it. Otherwise check that the provider's auth plugin is running and its `browser_login` is still configured.";
+
+    /// FINISH-g4 (12): a login plugin step that did not answer by core's step deadline.
+    LOGIN_PLUGIN_DEADLINE_EXCEEDED = 4069, Auth, Actionable, "login-plugin-deadline-exceeded", "1.6.0", false,
+        "Login plugin step dropped at core's deadline (sign-in refused, retryable)",
+        "A login plugin did not answer one login step (a begin, a callback or a credential check) within core's 30 s step deadline. Core drops the step, releases its offload permit so a wedged plugin cannot hold one for ever, and refuses the sign-in with a 503 the user may retry. The line names the method and the step.",
+        "Investigate the login plugin: its directory bind or identity-provider round trip is hanging. Sign-ins through that method fail until it answers within the deadline.";
+
+    /// FINISH-g4 (7): a redirect BEGIN refused by the node-wide begin ceiling.
+    LOGIN_BEGIN_CEILING = 4070, Auth, Actionable, "login-begin-ceiling", "1.6.0", false,
+        "Hosted sign-in begin throttled: the node's begin ceiling is spent",
+        "This node started as many redirect sign-ins in the current minute as its begin ceiling allows, whatever their sources, so the next begin is answered 429 with Retry-After before any plugin call. Each begin takes a login offload permit and a plugin call, so the ceiling keeps a flood from unknown or many sources from starving sign-ins. The first refusal per minute is logged at warn and audited; later ones log at debug.",
+        "If the traffic is real, spread sign-ins over more nodes; if it is a flood, block its sources upstream. Configure `client_address.trusted_proxies` so per-source limits see real client addresses.";
+
+    /// FINISH-g4 (6): a redirect callback refused because its source spent its per-source budget.
+    LOGIN_CALLBACK_THROTTLED = 4071, Auth, BenignRecurring, "login-callback-throttled", "1.6.0", false,
+        "Hosted sign-in callback throttled: the client's source spent its budget",
+        "One client source sent more sign-in callbacks in the minute than its per-source budget, replayed or mismatched ones included (for example one login cookie replayed for its whole life). The callback is answered 429 with Retry-After before the state claim, the store or the plugin is reached. The first refusal per source and minute is logged at warn and audited; later ones log at debug.",
+        "None for a single client. If every user arrives from one address (an ingress or load balancer), configure `client_address.trusted_proxies` so busbar sees the real client address.";
+
     /// upstream_credentials: passthrough with a non-empty configured api_key on a provider; key is inert.
     CONFIG_PASSTHROUGH_UNUSED_APIKEY = 3013, Config, Actionable, "config-passthrough-unused-apikey", "1.6.0", false,
         "passthrough provider has a non-empty api_key that is never forwarded (inert config)",

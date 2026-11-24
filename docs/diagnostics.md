@@ -2181,6 +2181,94 @@ A verified identity's single-use credential had already been claimed by an earli
 
 **What to do:** Nothing for a single replay. Repeated rows for one principal point to a client that exchanges the same credential twice or to a captured credential being replayed; revoke the credential at the identity provider.
 
+<a id="login-authorize-origin-refused"></a>
+### BUSBAR-4064 — Hosted sign-in refused: the plugin's authorization URL is off the provider's origin
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `login-authorize-origin-refused`
+
+A login plugin answered a sign-in BEGIN with an authorization URL whose origin is not one the provider's settings declare (`authorize_base`, `authorization_endpoint`, `authorize_url` or `issuer`). The browser is sent nowhere: the user sees a 502 and the refusal is audited as a failed security check. The line names the method and the refused origin, never the URL's path or query. A plugin that does this is misconfigured or compromised.
+
+**What to do:** Check that the provider's authorization setting names the endpoint the plugin signs in through (an OIDC provider whose discovered authorization endpoint is on another origin than its issuer needs `authorization_endpoint` set), then check the plugin.
+
+<a id="login-authorize-url-refused"></a>
+### BUSBAR-4065 — Hosted sign-in refused: the plugin's authorization URL cannot be sent to a browser
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `login-authorize-url-refused`
+
+A login plugin answered a sign-in BEGIN with an authorization URL that is not an absolute `https` URL (`http` only on a loopback host), carries user info, or is not spelled in printable ASCII, so core will not put it in a `Location` header. The user sees a 502 and no login cookie is set.
+
+**What to do:** Fix the login plugin or its settings so its authorization URL is an absolute `https` URL with no user info.
+
+<a id="login-state-unsealed"></a>
+### BUSBAR-4066 — Hosted sign-in refused: the login plugin's state was not sealed
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `login-state-unsealed`
+
+A redirect sign-in BEGIN reached the login page without the plugin's state sealed for the login cookie, so its callback could never complete. The user sees a 502 and no login cookie is set. This is a defect in the sign-in path, not a user error.
+
+**What to do:** Capture the line's method and report it as a bug; sign-ins through that method fail until it is fixed.
+
+<a id="login-state-too-large"></a>
+### BUSBAR-4067 — Hosted sign-in refused: the login plugin's state does not fit the login cookie
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `login-state-too-large`
+
+The login plugin's sealed state makes the login cookie larger than 4096 bytes, the most every browser keeps for one cookie. The cookie is refused rather than cut: the user sees a 502 and no cookie is set. The line names the method, the cookie's size and the cap.
+
+**What to do:** Reduce what the login plugin keeps in its state (fewer or shorter scopes or parameters), or use a plugin version that keeps less.
+
+<a id="login-plugin-not-run"></a>
+### BUSBAR-4068 — Hosted sign-in callback refused: the login plugin could not be started
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `login-plugin-not-run`
+
+A redirect sign-in callback passed core's checks, but its login plugin was never entered: no login offload permit came free in time (see BUSBAR-4002), the method is no longer bound, or the callback's redirect address is not this generation's. The user sees a 503 and may retry; the sign-in is audited as an outage.
+
+**What to do:** If BUSBAR-4002 is logged too, a login plugin is not returning: restore it. Otherwise check that the provider's auth plugin is running and its `browser_login` is still configured.
+
+<a id="login-plugin-deadline-exceeded"></a>
+### BUSBAR-4069 — Login plugin step dropped at core's deadline (sign-in refused, retryable)
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `login-plugin-deadline-exceeded`
+
+A login plugin did not answer one login step (a begin, a callback or a credential check) within core's 30 s step deadline. Core drops the step, releases its offload permit so a wedged plugin cannot hold one for ever, and refuses the sign-in with a 503 the user may retry. The line names the method and the step.
+
+**What to do:** Investigate the login plugin: its directory bind or identity-provider round trip is hanging. Sign-ins through that method fail until it answers within the deadline.
+
+<a id="login-begin-ceiling"></a>
+### BUSBAR-4070 — Hosted sign-in begin throttled: the node's begin ceiling is spent
+
+- **Severity:** actionable
+- **Since:** 1.6.0
+- **Slug:** `login-begin-ceiling`
+
+This node started as many redirect sign-ins in the current minute as its begin ceiling allows, whatever their sources, so the next begin is answered 429 with Retry-After before any plugin call. Each begin takes a login offload permit and a plugin call, so the ceiling keeps a flood from unknown or many sources from starving sign-ins. The first refusal per minute is logged at warn and audited; later ones log at debug.
+
+**What to do:** If the traffic is real, spread sign-ins over more nodes; if it is a flood, block its sources upstream. Configure `client_address.trusted_proxies` so per-source limits see real client addresses.
+
+<a id="login-callback-throttled"></a>
+### BUSBAR-4071 — Hosted sign-in callback throttled: the client's source spent its budget
+
+- **Severity:** benign_recurring
+- **Since:** 1.6.0
+- **Slug:** `login-callback-throttled`
+
+One client source sent more sign-in callbacks in the minute than its per-source budget, replayed or mismatched ones included (for example one login cookie replayed for its whole life). The callback is answered 429 with Retry-After before the state claim, the store or the plugin is reached. The first refusal per source and minute is logged at warn and audited; later ones log at debug.
+
+**What to do:** None for a single client. If every user arrives from one address (an ingress or load balancer), configure `client_address.trusted_proxies` so busbar sees the real client address.
+
 ## 5xxx — Proxy & routing
 
 <a id="routing-policy-failed-on-error-fallback"></a>
