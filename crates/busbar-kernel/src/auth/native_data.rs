@@ -2348,6 +2348,19 @@ impl NativeDataPending {
                 .is_ok_and(|live_at| live_at < self.deadline)
     }
 
+    /// DIAG-B9 (temporary): which part of [`Self::is_live`] failed, and the owner whose release
+    /// first cancelled the request, for the warn a DATA unit writes when its request is not live.
+    pub(crate) fn diag_liveness(&self) -> String {
+        let binding = self.binding.check_live_now();
+        format!(
+            "context_live={} binding={:?} before_pending_deadline={:?} cancelled_by={:?}",
+            self.context.is_live(),
+            binding.map(|_| ()),
+            binding.ok().map(|live_at| live_at < self.deadline),
+            self.binding.diag_cancelled_by(),
+        )
+    }
+
     pub fn binding(&self) -> &Arc<RequestBinding> {
         &self.binding
     }
