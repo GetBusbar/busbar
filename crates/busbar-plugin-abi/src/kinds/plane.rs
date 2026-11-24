@@ -244,33 +244,6 @@ crate::kind! {
             pub scale: u32,
             pub source: u32,
         }
-        /// Current selected exchange-zero correlation; tail = configured resource, empty only if unbound.
-        pub struct SelectedResourceRec {
-            pub attempt: u32,
-            pub exchange: u32,
-        }
-        /// Complete candidate estimate replacement; tail = PREPARED_ESTIMATE records, one per declared class.
-        pub struct PreparedEstimatesRec {
-            pub attempt: u32,
-            pub exchange: u32,
-        }
-        /// Tail = class. knowledge 1 = known (scale <= 9), 2 = unknown (amount and scale exactly zero).
-        pub struct PreparedEstimateRec {
-            pub amount: u64,
-            pub scale: u32,
-            pub knowledge: u32,
-        }
-        /// Cumulative current-attempt usage; tail = declared attempt class, never a session total.
-        pub struct AttemptUsageRec {
-            pub attempt: u32,
-            pub _r: u32,
-            pub usage: UsageRec,
-        }
-        /// Current attempt terminal coverage: 1 complete, 2 partial, 3 unknown. No tail.
-        pub struct AttemptUsageEndRec {
-            pub attempt: u32,
-            pub completeness: u32,
-        }
         /// Describe: one billable class this plane may report. unit = UNIT_*. expected_units = the amount
         /// of this class one request is expected to use when the plane states no EXPECT for it (NaN = no
         /// default: the class is left out of candidate cost recipes). Tail = class text. INTERFACE-MOVE row 10:
@@ -688,15 +661,6 @@ crate::kind! {
             /// is reserved and must be 0: core refuses anything else). Core prices it per candidate into
             /// C_COST_TERM (§8.4). Plane-local.
             EXPECT = 0x013A;
-            /// Selected preparation input/echo; upstream answer only (SelectedResourceRec + resource).
-            SELECTED_RESOURCE = 0x0160;
-            /// Complete typed estimate view in upstream preparation (PreparedEstimatesRec + nested entries).
-            PREPARED_ESTIMATES = 0x0161;
-            /// Nested only in PREPARED_ESTIMATES (PreparedEstimateRec + class).
-            PREPARED_ESTIMATE = 0x0162;
-            /// Cumulative current-attempt facts; FROM_UPSTREAM exchange zero or current unsealed session end.
-            ATTEMPT_USAGE = 0x0163;
-            ATTEMPT_USAGE_END = 0x0164;
             /// Plane 2.0, additive: the server-issued handle this session acts on (a protocol session-id header,
             /// a task id), as TEXT, 1..=128 bytes (the key-text bound of the IF's SIGNAL and CHANNEL
             /// keys). Request and FROM_CORE piece answers only. For a caller the chain verified it changes
@@ -742,9 +706,6 @@ crate::kind! {
             D_ROUTE = 0x0180;
             D_TICK_S = 0x0182;
             D_USAGE_CLASS = 0x0183;
-            /// Unique attempt-owned subset of D_USAGE_CLASS: the classes the attempt reports cumulatively.
-            /// Physical token quantities must be producer-normalized and disjoint; no semantic dedup in core.
-            D_ATTEMPT_CLASS = 0x0198;
             D_PROVIDER_SCHEMA = 0x0185;
             /// Round 8, describe: the OpenAPI path fragment of this plane's ROUTE_ADMIN routes (UTF-8 JSON object:
             /// keys = those routes' path patterns relative to the instance's admin mount, plus an optional
@@ -1281,7 +1242,9 @@ crate::kind! {
         /// describe fact bits: FB_PROBES = core may call `probe` per member (today's TAIL_PROBES).
             FB_PROBES: u64 = 1;
         /// Fact bit 3 was FB_RESOURCE_ADMISSION: retired (plane 1.0). It restated "some route's scope is
-        /// selected", which the route record says itself.
+        /// selected", which the route record says itself. INTERFACE-MOVE row 1-I: fact bits 1 (FB_ATTEMPT_USAGE) and
+        /// 2 (FB_PREPARED_ESTIMATES) are retired with the selected-session words (RETIRED_VALUES); the loader
+        /// refuses an image declaring either.
             FB_RETIRED: u64 = 1 << 3;
         /// The image serves `channel`: the pure preparation of one admitted selected command channel on a
         /// live session (answer: the channel's upstream exchange records, never a TOKEN). Requires `channel`
@@ -1294,13 +1257,6 @@ crate::kind! {
             FB_TRIP_ONLY: u64 = 1 << 5;
             RESOURCE_INVENTORY: u32 = 1;
             RESOURCE_SELECT: u32 = 2;
-            /// Opt-in cumulative attempt accounting. Attempt classes cannot also use USAGE in forwarded sessions.
-            /// A statement of how the plane reports usage and nothing else: it is not tied to selection.
-            /// E.9: keep, implemented by a plane (with D_ATTEMPT_CLASS and the ATTEMPT_* records).
-            FB_ATTEMPT_USAGE: u64 = 1 << 1;
-            /// Independent opt-in: every successful preparation returns a complete known/unknown estimate view.
-            /// E.9: keep, implemented by a plane.
-            FB_PREPARED_ESTIMATES: u64 = 1 << 2;
         /// wants (core reads them to choose candidates; plane-local keys, never forwarded to another kind)
         /// Round 10: W_UPSTREAM (FACT_TEXT = a configured upstream name the plane saw in `Target.upstream`):
         /// core's walk tries only that member and never reroutes; RETRY/HARD then yield P_EXHAUSTED (a
@@ -1319,6 +1275,8 @@ crate::kind! {
                 ("UNIT_TOKENS", 2),
                 ("SRC_ESTIMATED", 2),
                 ("SRC_FLOOR", 3),
+                ("FB_ATTEMPT_USAGE", 1 << 1),
+                ("FB_PREPARED_ESTIMATES", 1 << 2),
             ];
             W_UPSTREAM: u32 = 0x104;
             W_AFFINITY: u32 = 0x105;
@@ -1519,13 +1477,17 @@ crate::kind! {
         // 0x019B. INTERFACE-MOVE row 8: the host-signing intent 0x011F, its answer 0x0120 and their nested
         // 0x012A, 0x012B (no production signer was ever wired). Never reused; one seen in a describe or an
         // answer is refused. INTERFACE-MOVE row 2: the usage-observation custody intents and answers
-        // 0x013B..=0x0145 (replaced by RUN_USAGE).
+        // 0x013B..=0x0145 (replaced by RUN_USAGE). INTERFACE-MOVE row 1-I: the selected-session words
+        // SELECTED_RESOURCE 0x0160, PREPARED_ESTIMATES 0x0161, PREPARED_ESTIMATE 0x0162, ATTEMPT_USAGE 0x0163,
+        // ATTEMPT_USAGE_END 0x0164 and D_ATTEMPT_CLASS 0x0198 (no plugin stated them; core keeps its reader in
+        // busbar_ports::codec::fallback_wire until DEL-SELECTED deletes it).
         retired {
             0x0107, 0x0108, 0x0109, 0x0115, 0x011D, 0x011E, 0x0121, 0x0122, 0x0126, 0x0127, 0x0128,
             0x0129, 0x014F, 0x0150, 0x016E, 0x016F, 0x0172, 0x0181, 0x0186, 0x0187, 0x0188, 0x0189,
             0x018A, 0x018B, 0x018C, 0x018D, 0x018E, 0x019B,
             0x011F, 0x0120, 0x012A, 0x012B,
             0x013B, 0x013C, 0x013D, 0x013E, 0x013F, 0x0140, 0x0141, 0x0142, 0x0143, 0x0144, 0x0145,
+            0x0160, 0x0161, 0x0162, 0x0163, 0x0164, 0x0198,
         }
         /// Start one request. Answer (after the shim's TOKEN) is one of: RESPOND+PAIR*+(BODY*|MSG*)+(TRAILERS+PAIR*)?+END
         /// (answered locally); FORWARD + wants (core picks candidates, then calls `upstream`); intents alone

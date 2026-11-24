@@ -8,6 +8,9 @@ pub mod auth;
 pub mod endpoint_paths;
 pub mod export;
 pub mod fallback_usage;
+/// The selected-session words the plane interface retired (INTERFACE-MOVE row 1-I): core's own, until
+/// DEL-SELECTED deletes them.
+pub mod fallback_wire;
 pub mod hook;
 pub mod plane;
 pub mod secret;

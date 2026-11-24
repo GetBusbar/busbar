@@ -26,7 +26,6 @@ fn plane_describe_tags() -> Vec<(&'static str, u16)> {
         ("D_PROTOCOL_AUTH", p::D_PROTOCOL_AUTH),
         ("D_TICK_S", p::D_TICK_S),
         ("D_USAGE_CLASS", p::D_USAGE_CLASS),
-        ("D_ATTEMPT_CLASS", p::D_ATTEMPT_CLASS),
         ("D_PROVIDER_SCHEMA", p::D_PROVIDER_SCHEMA),
         ("D_ADMIN_OPENAPI", p::D_ADMIN_OPENAPI),
         ("D_ROUTE_RESOURCES", p::D_ROUTE_RESOURCES),

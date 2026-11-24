@@ -225,7 +225,7 @@ impl Calls for Plane {
     fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>) {
         (
             if self.selected {
-                busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES
+                busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES
             } else {
                 0
             },
@@ -315,7 +315,7 @@ impl Calls for Plane {
                 .iter()
                 .any(|item| matches!(item, It::Attempt(ATT_DECLINE, _, _)))
         {
-            use busbar_plugin_abi::fallback_usage as wire;
+            use busbar_ports::codec::fallback_wire as wire;
             let selected = wire::selected_from_admission(t.admission).unwrap().unwrap();
             sink(PlaneOut::SelectedResource(selected));
             let mut records = busbar_plugin_abi::records::Reply::new();

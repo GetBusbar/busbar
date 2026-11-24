@@ -519,7 +519,7 @@ pub struct Answer {
     pub(super) command_channel: bool,
     emitted: bool,
     attempt_usage: Vec<AttemptUsageItem>,
-    attempt_end: Option<busbar_plugin_abi::fallback_usage::AttemptEnd>,
+    attempt_end: Option<busbar_ports::codec::fallback_wire::AttemptEnd>,
     preparation: PreparationFacts,
     resource_echo: Option<ResourceEcho>,
     pub client: Vec<ToClient>,
@@ -580,12 +580,12 @@ struct AttemptUsageItem {
     class: Box<str>,
     amount: u64,
     scale: u32,
-    source: busbar_plugin_abi::fallback_usage::UsageSource,
+    source: busbar_ports::codec::fallback_wire::UsageSource,
 }
 
 impl AttemptUsageItem {
-    fn borrowed(&self) -> busbar_plugin_abi::fallback_usage::AttemptUsage<'_> {
-        busbar_plugin_abi::fallback_usage::AttemptUsage {
+    fn borrowed(&self) -> busbar_ports::codec::fallback_wire::AttemptUsage<'_> {
+        busbar_ports::codec::fallback_wire::AttemptUsage {
             attempt: self.attempt,
             class: &self.class,
             amount: self.amount,
@@ -2787,8 +2787,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
 
     pub(crate) fn selected_attempts(&self) -> bool {
         self.declaration.declaration().facts()
-            & (busbar_plugin_abi::plane::FB_ATTEMPT_USAGE
-                | busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES)
+            & (busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE
+                | busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES)
             != 0
     }
 
