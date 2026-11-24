@@ -659,7 +659,7 @@ fn test_validate_accepts_https_base_url() {
     assert!(validate(&cfg).is_ok(), "an https base_url must validate");
 }
 
-// `max_concurrent: 0` (BUSBAR-3102) is the llm plane's refusal of its own block since ROOT-TERM-CUT:
+// `max_concurrent: 0` (BUSBAR-busbar-plane-models-3102) is the llm plane's refusal of its own block since ROOT-TERM-CUT:
 // plane-llm `pools_block::the_plane_refuses_what_core_refused` ("model 'claude' has max_concurrent: 0").
 
 /// GAP (no plane-llm case yet, NEEDS 925): the plane's refusal of an oversized `max_concurrent`,
@@ -706,10 +706,10 @@ fn test_validate_accepts_omitted_max_concurrent() {
 
 // `limits.reasoning_effort_budgets` (zero or non-ascending rungs) and `limits.default_max_tokens: 0`
 // (BUSBAR-3117) are the llm plane's refusals of its own `pools.limits` (ROOT-TERM-CUT, KR-I7):
-// plane-llm `pools_block::the_plane_refuses_what_core_refused`, with core's number and text.
+// plane-llm `pools_block::the_plane_refuses_what_core_refused`, under its own `BUSBAR-busbar-plane-models-NNNN` codes.
 
 /// A member's `attempt_timeout_ms: 0` is core's group grammar (BUSBAR-3105). A model's own
-/// `attempt_timeout_ms: 0` (BUSBAR-3102) is the llm plane's refusal of its block: plane-llm
+/// `attempt_timeout_ms: 0` (BUSBAR-busbar-plane-models-3102) is the llm plane's refusal of its block: plane-llm
 /// `pools_block::the_plane_refuses_what_core_refused` ("model 'claude' has attempt_timeout_ms: 0").
 #[test]
 fn test_validate_rejects_zero_attempt_timeout_ms() {
