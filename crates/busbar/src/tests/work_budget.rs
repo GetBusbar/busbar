@@ -30,7 +30,8 @@ use super::*;
 use crate::native_listener_fixture::{
     the_rest_free, with_native_fixture_serving, NativeFixture, RateCard, SERVING_POOL,
 };
-use busbar_contract::work_count::Tally;
+use busbar_contract::abi::mechanism::KindCode;
+use busbar_contract::work_count::{Tally, KIND_SLOTS};
 
 const BUDGET: &str = include_str!("../../../../perf/work-budget.toml");
 
@@ -49,6 +50,42 @@ const ITEMS: [&str; 4] = [
     "store_round_trips",
     "connector_clock_reads",
 ];
+
+/// The per-kind crossing counts, reported as `crossings_<kind>`: the ABI's seven kinds in code
+/// order, then the crossings whose plugin kind was not known.
+fn kind_counts(work: Tally) -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = KindCode::ALL
+        .iter()
+        .map(|kind| {
+            (
+                format!("crossings_{}", kind.word()),
+                work.crossings_of[*kind as usize],
+            )
+        })
+        .collect();
+    out.push(("crossings_unknown".to_owned(), work.crossings_of[0]));
+    out
+}
+
+/// The budget line `name = number` (a `crossings_<kind>` name) under `[section]`, if there is one.
+fn kind_budget(section: &str, name: &str) -> Option<u64> {
+    let mut current = "";
+    for line in BUDGET.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if let Some(head) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            current = head.trim();
+        } else if current == section {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim() == name {
+                    return Some(value.trim().parse().unwrap_or_else(|_| {
+                        panic!("perf/work-budget.toml: `{line}` is not a whole number")
+                    }));
+                }
+            }
+        }
+    }
+    None
+}
 
 /// The model the fixture's plane serves, keyed in the stated card.
 const MODEL: &str = "fixture-model";
@@ -196,6 +233,10 @@ fn budget(section: &str) -> [Option<u64>; ITEMS.len()] {
             .trim()
             .parse()
             .unwrap_or_else(|_| panic!("perf/work-budget.toml: `{line}` is not a whole number"));
+        if key.trim().starts_with("crossings_") {
+            // A per-kind line: read by `kind_budget`.
+            continue;
+        }
         let at = ITEMS
             .iter()
             .position(|name| *name == key.trim())
@@ -292,6 +333,7 @@ async fn measure(fixture: &NativeFixture, shape: Fixture) -> Tally {
     let mut low = Tally {
         allocations: u64::MAX,
         crossings: u64::MAX,
+        crossings_of: [u64::MAX; KIND_SLOTS],
         store_round_trips: u64::MAX,
         clock_reads: u64::MAX,
     };
@@ -299,6 +341,9 @@ async fn measure(fixture: &NativeFixture, shape: Fixture) -> Tally {
         let work = counted(fixture, &client, addr, &key, shape).await;
         low.allocations = low.allocations.min(work.allocations);
         low.crossings = low.crossings.min(work.crossings);
+        for (low, got) in low.crossings_of.iter_mut().zip(work.crossings_of) {
+            *low = (*low).min(got);
+        }
         low.store_round_trips = low.store_round_trips.min(work.store_round_trips);
         low.clock_reads = low.clock_reads.min(work.clock_reads);
     }
@@ -320,6 +365,14 @@ fn gate(section: &str, shape: Fixture, measured: Tally) {
     );
     let budget = budget(section);
     let mut over = Vec::new();
+    for (name, got) in kind_counts(measured) {
+        println!("WORK-COUNT section={section} {name}={got}");
+        if let Some(max) = kind_budget(section, &name) {
+            if got > max {
+                over.push(format!("{name} = {got} (budget {max})"));
+            }
+        }
+    }
     for (name, max) in ITEMS.iter().zip(budget) {
         let got = item(measured, name);
         // Fixed, greppable: one line per item, read to write the first budget.
