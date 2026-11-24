@@ -97,7 +97,7 @@ fn unknown_stream_names_the_vocabulary() {
         "x:\n  module: fixture-export\n  streams: [buckets]\n  settings: {}\n",
         &[ExportStream::Logs],
     );
-    assert_error_mentions(&errors, &["unknown stream", "buckets", "completions"]);
+    assert_error_mentions(&errors, &["unknown stream", "buckets", "response_content"]);
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn logs_fields_override_accepted() {
 #[test]
 fn logs_fields_override_omitting_correlation_id_is_refused_at_the_pin() {
     let errors = resolve_errs(
-        "soc2:\n  module: fixture-export\n  streams: [logs]\n  fields: [ts, pool]\n  settings: {}\n",
+        "soc2:\n  module: fixture-export\n  streams: [logs]\n  fields: [ts, member_set]\n  settings: {}\n",
         &[ExportStream::Logs],
     );
     assert_error_mentions(&errors, &["logs", "PINNED", "correlation_id"]);
@@ -195,7 +195,7 @@ fn logs_default_grant_adds_only_correlation_id() {
             "correlation_id",
             "ts",
             "ingress_protocol",
-            "pool",
+            "member_set",
             "outcome",
             "latency_ms",
             "attributes",
@@ -261,7 +261,7 @@ fn a_logs_record_carries_each_label_fact_as_an_attr_member() {
     let line = String::from_utf8(rendered.line.clone()).unwrap();
     assert_eq!(
         line,
-        r#"{"attr.ingress":"alpha","attr.op":3,"correlation_id":"node_1.n.1","latency_ms":5,"outcome":"ok","pool":"p","ts":1}"#
+        r#"{"attr.ingress":"alpha","attr.op":3,"correlation_id":"node_1.n.1","latency_ms":5,"member_set":"p","outcome":"ok","ts":1}"#
     );
     assert_eq!(
         rendered.members.names().collect::<Vec<_>>(),
@@ -269,8 +269,8 @@ fn a_logs_record_carries_each_label_fact_as_an_attr_member() {
             "attr.*",
             "correlation_id",
             "latency_ms",
+            "member_set",
             "outcome",
-            "pool",
             "ts"
         ]
     );
@@ -327,7 +327,7 @@ fn omitted_streams_take_only_produced() {
 #[test]
 fn fields_on_metrics_is_a_loud_error() {
     let errors = resolve_errs(
-        "m:\n  module: fixture-export\n  streams: [metrics]\n  fields: [pool]\n  settings: {}\n",
+        "m:\n  module: fixture-export\n  streams: [metrics]\n  fields: [member_set]\n  settings: {}\n",
         &[ExportStream::Metrics],
     );
     assert_error_mentions(&errors, &["metrics", "no per-record fields"]);
@@ -488,7 +488,8 @@ fn a_grant_on_one_stream_does_not_leak_into_another() {
     assert!(proj.grants(ExportStream::Events, ExportField::Ts));
 
     let mut rec = ProjectedRecord::new(proj, ExportStream::Logs);
-    rec.set(ExportField::Ts, 1u64).set(ExportField::Pool, "p");
+    rec.set(ExportField::Ts, 1u64)
+        .set(ExportField::MemberSet, "p");
     assert_eq!(rec.finish().line, b"{}");
 }
 
@@ -497,7 +498,7 @@ fn a_projected_record_is_byte_for_byte_its_json_document() {
     let fields = [
         ExportField::Ts,
         ExportField::IngressProtocol,
-        ExportField::Pool,
+        ExportField::MemberSet,
         ExportField::Outcome,
         ExportField::LatencyMs,
         ExportField::TraceId,
@@ -508,7 +509,7 @@ fn a_projected_record_is_byte_for_byte_its_json_document() {
     let proj = Projection::for_test(&[ExportStream::Traces], &fields);
     let mut rec = ProjectedRecord::new(proj, ExportStream::Traces);
     rec.set(ExportField::Ts, 1_700_000_000u64)
-        .set(ExportField::Pool, "p\"1\\\u{1}é")
+        .set(ExportField::MemberSet, "p\"1\\\u{1}é")
         .set(ExportField::Outcome, FieldValue::F64(f64::NAN))
         .set(ExportField::LatencyMs, FieldValue::F64(1e21))
         .set(ExportField::TraceId, FieldValue::Hex(0xab))
@@ -519,7 +520,7 @@ fn a_projected_record_is_byte_for_byte_its_json_document() {
     let rendered = rec.finish();
     let document = json::json!({
         "ts": 1_700_000_000u64,
-        "pool": "p\"1\\\u{1}é",
+        "member_set": "p\"1\\\u{1}é",
         "outcome": {"$busbar_f64": "NaN"},
         "latency_ms": 1e21,
         "trace_id": "00000000000000ab",

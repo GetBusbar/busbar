@@ -182,7 +182,7 @@ pub(crate) fn resolve_projection(
                             coded::config_export_invalid(format!(
                             "export.{name}.streams: `audit` is NOT a stream — it was a use case, \
                              not a data type. An auditor is a SINK whose projection includes the \
-                             right streams (e.g. `streams: [logs, identity, decisions, events, \
+                             right streams (e.g. `streams: [logs, identity, routing, events, \
                              costs]`), which is strictly more expressive. The streams are: {}.",
                             ExportStream::vocabulary()
                         ))
