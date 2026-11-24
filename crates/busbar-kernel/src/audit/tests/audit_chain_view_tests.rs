@@ -1069,3 +1069,241 @@ fn tied_positions_page_in_both_directions_and_legacy_cursors_skip_the_sequence()
         assert_eq!(actions(&page), ["next"]);
     }
 }
+
+/// Designer 2 CHANGE (13:28) point 1: there is one cursor format. A hand-made key of any form from
+/// before v4 (a bare position, one with a fork hash, a scoped restart) carries no tag, so it is
+/// refused under every scope, never accepted unauthenticated; and every position the server hands
+/// out (a mid-page row position, a restart position) is minted as a tagged v4 key that it accepts.
+#[test]
+fn a_cursor_from_before_v4_is_refused_and_every_minted_cursor_is_v4() {
+    let scope = "audit.0123456789abcdef";
+    let v1 = format!("{:020}.node_b.{:020}", 2000, 1);
+    let legacy = [
+        ("v1", v1.clone()),
+        ("v2", format!("v2:{v1}:{}", hex::encode("h"))),
+        (
+            "v3",
+            format!("v3:{}:{}", hex::encode(&v1), hex::encode(&v1)),
+        ),
+    ];
+    for (form, key) in &legacy {
+        assert_eq!(
+            AuditPosition::parse_in(key, scope),
+            None,
+            "a {form} key is refused: {key}"
+        );
+        assert_eq!(
+            AuditPosition::parse(key),
+            None,
+            "a {form} key is refused unscoped: {key}"
+        );
+    }
+
+    let log = line_log();
+    let page = log
+        .list_after(&AuditQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(page.positions.len(), 3);
+    let placed: Vec<AuditEntry> = [5u64, 6, 7]
+        .iter()
+        .map(|&seq| row("node_a", seq, seq * 1000, "a"))
+        .collect();
+    let placed = place(&placed);
+    let restart = purged_past(&placed, &at_position("node_a", 2, 2000), None)
+        .expect("rows below the oldest retained were purged");
+    for (what, position) in [
+        ("a mid-page row position", &page.positions[0]),
+        ("a restart position", &restart),
+    ] {
+        let key = position.key_in(scope);
+        assert!(key.starts_with("v4:"), "{what} is minted as v4: {key}");
+        let parsed = AuditPosition::parse_in(&key, scope)
+            .unwrap_or_else(|| panic!("{what}: the server accepts the cursor it minted"));
+        assert!(parsed.evidence.is_some(), "{what} carries its evidence");
+    }
+}
+
+fn at_position(chain: &str, seq: u64, at_ms: u64) -> AuditPosition {
+    AuditPosition {
+        at_ms,
+        chain: chain.into(),
+        seq,
+        fork_hash: None,
+        fleet_resume: None,
+        evidence: None,
+    }
+}
+
+/// node_a 1,2,3 and 5,6 (4 is committed late, out of order: a gap the cursor recorded), node_c
+/// 8,9,10 (7 is committed late, below the bottom of the line the cursor passed), node_b 1 last.
+fn gapped_rows() -> (Vec<AuditEntry>, Vec<AuditEntry>) {
+    let mut held = Vec::new();
+    for seq in [1, 2, 3, 5, 6] {
+        held.push(row("node_a", seq, seq * 1000, &format!("a.{seq}")));
+    }
+    for seq in [8, 9, 10] {
+        held.push(row("node_c", seq, seq * 1000, &format!("c.{seq}")));
+    }
+    held.push(row("node_b", 1, 11_000, "b.1"));
+    let late = vec![row("node_a", 4, 4000, "a.4"), row("node_c", 7, 7500, "c.7")];
+    (held, late)
+}
+
+/// Designer 2 CHANGE (13:28) point 2: a row that arrives behind the cursor ON the line the cursor
+/// passed (filling a gap in it, or extending it below its bottom) moves the cursor's evidence, so
+/// it is served, flagged late, exactly once: never absorbed into the line and skipped. Both read
+/// paths (the ring, and Store paging), both views.
+#[test]
+fn a_late_row_inside_a_gap_on_the_cursors_line_is_delivered_exactly_once() {
+    let (held, late) = gapped_rows();
+    let all = AuditQuery {
+        limit: 10,
+        ..Default::default()
+    };
+    let views: [(Option<&str>, &[&str]); 3] = [
+        (None, &["a.4", "c.7"]),
+        (Some("node_a"), &["a.4"]),
+        (Some("node_c"), &["c.7"]),
+    ];
+
+    // The ring.
+    let log = PlaneAuditLog::new();
+    for entry in &held {
+        push(&log, entry.clone());
+    }
+    let cursors: Vec<Option<AuditPosition>> = views
+        .iter()
+        .map(|(chain, _)| {
+            log.list_after(&AuditQuery {
+                chain: *chain,
+                after: None,
+                ..all
+            })
+            .unwrap()
+            .last_position
+        })
+        .collect();
+    for entry in &late {
+        push(&log, entry.clone());
+    }
+    for ((chain, want), cursor) in views.iter().zip(cursors) {
+        let query = &AuditQuery {
+            chain: *chain,
+            after: None,
+            ..all
+        };
+        let pages = read_to_end(
+            |after| log.list_after(&AuditQuery { after, ..*query }).unwrap(),
+            cursor,
+            10,
+        );
+        let served: Vec<&str> = pages.iter().flat_map(|page| actions(page)).collect();
+        assert_eq!(
+            served, *want,
+            "ring {chain:?}: each late row on the line, once"
+        );
+        assert!(
+            pages.iter().all(|page| page.late),
+            "ring {chain:?}: flagged late"
+        );
+    }
+
+    // Store paging.
+    let mut rows = held.clone();
+    let cursors: Vec<Option<AuditPosition>> = views
+        .iter()
+        .map(|(chain, _)| {
+            store_page(
+                &rows,
+                &AuditQuery {
+                    chain: *chain,
+                    after: None,
+                    ..all
+                },
+            )
+            .last_position
+        })
+        .collect();
+    rows.extend(late.iter().cloned());
+    for ((chain, want), cursor) in views.iter().zip(cursors) {
+        let query = &AuditQuery {
+            chain: *chain,
+            after: None,
+            ..all
+        };
+        let pages = read_to_end(
+            |after| store_page(&rows, &AuditQuery { after, ..*query }),
+            cursor,
+            10,
+        );
+        let served: Vec<&str> = pages.iter().flat_map(|page| actions(page)).collect();
+        assert_eq!(
+            served, *want,
+            "store {chain:?}: each late row on the line, once"
+        );
+    }
+}
+
+/// The cap a minted cursor key never exceeds: what the `X-Busbar-Cursor` header carries.
+const CURSOR_CAP: usize = 64 * 1024;
+
+/// The key the server mints for `position` under `scope`, or `None` where it refuses to mint one.
+fn minted(position: &AuditPosition, scope: &str) -> Option<String> {
+    Some(position.key_in(scope))
+}
+
+/// Designer 2 CHANGE (13:28) point 3: the server never mints a cursor it would refuse. Over 2,000
+/// chains (each a line and an off-line fork behind the cursor) every key minted on the walk is
+/// within the cap and accepted back; where the evidence would not fit, no key is minted at all
+/// (the read is refused with its published answer instead).
+#[test]
+fn a_fleet_cursor_over_2000_chains_never_outgrows_its_cap() {
+    let scope = "audit.0123456789abcdef";
+    let mut rows = Vec::new();
+    for i in 0..2000u64 {
+        let chain = format!("node_{i:016x}");
+        let mut fork = row(&chain, 1, 2000 + i, "fork");
+        fork.hash = format!("{chain}-fork");
+        rows.extend([
+            row(&chain, 1, 1000 + i, "first"),
+            fork,
+            row(&chain, 2, 3000 + i, "second"),
+        ]);
+    }
+    let all = AuditQuery {
+        limit: 1000,
+        ..Default::default()
+    };
+    let mut after: Option<AuditPosition> = None;
+    for _ in 0..20 {
+        let page = store_page(
+            &rows,
+            &AuditQuery {
+                after: after.clone(),
+                ..all
+            },
+        );
+        if page.items.is_empty() {
+            return;
+        }
+        let at = page.last_position.clone().expect("a page names its cursor");
+        let Some(key) = minted(&at, scope) else {
+            return;
+        };
+        assert!(
+            key.len() <= CURSOR_CAP,
+            "a minted cursor of {} bytes is past its {CURSOR_CAP}-byte cap",
+            key.len()
+        );
+        assert_eq!(
+            AuditPosition::parse_in(&key, scope).as_ref(),
+            Some(&at),
+            "the server accepts every cursor it mints"
+        );
+        after = Some(at);
+    }
+    panic!("the walk did not finish");
+}
