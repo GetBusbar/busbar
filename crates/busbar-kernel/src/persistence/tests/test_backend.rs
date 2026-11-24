@@ -51,6 +51,9 @@ pub struct Backend {
     /// The next commit is definitively refused before any effect.
     pub refuse_next: AtomicBool,
     pub now: AtomicU64,
+    /// How many times the store's clock was read on its own (`clock`), apart from a read's or
+    /// commit's observation.
+    pub clock_reads: AtomicU64,
 }
 impl Default for Backend {
     fn default() -> Self {
@@ -64,6 +67,7 @@ impl Default for Backend {
             never_applies: AtomicBool::new(false),
             refuse_next: AtomicBool::new(false),
             now: AtomicU64::new(10),
+            clock_reads: AtomicU64::new(0),
         }
     }
 }
@@ -198,6 +202,7 @@ impl PersistenceBackend for Backend {
         })
     }
     fn clock(&self, _: DatasetId) -> Call<'_, ClockObservation> {
+        self.clock_reads.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             Ok(ClockObservation {
                 authority: [3; 16],
