@@ -49,7 +49,6 @@ async fn test_delete_existing_key_returns_200() {
         .mint_signed_async(
             NewKeySpec {
                 name: "k".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: Default::default(),
                 ..Default::default()
@@ -171,7 +170,6 @@ async fn test_delete_key_is_not_idempotent_204() {
         .mint_signed_async(
             NewKeySpec {
                 name: "k".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: Default::default(),
                 ..Default::default()
@@ -248,7 +246,6 @@ async fn test_concurrent_delete_returns_exactly_one_204() {
         .mint_signed_async(
             NewKeySpec {
                 name: "k".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: Default::default(),
                 ..Default::default()
@@ -343,7 +340,6 @@ async fn test_patch_after_delete_404s_and_does_not_recreate_key() {
         .mint_signed_async(
             NewKeySpec {
                 name: "k".to_string(),
-                allowed_pools: None,
                 group: None,
                 labels: Default::default(),
                 ..Default::default()

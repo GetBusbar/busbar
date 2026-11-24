@@ -470,20 +470,7 @@ fn judge_with_plugins(
                     );
                 }
             }
-            // The one grant 1.5.5 had, under the field its grammar writes it.
-            let carried = crate::plane_grants::grant::carried_grant_field();
-            let lists = ceiling
-                .allowed_pools
-                .as_deref()
-                .map(|list| (carried.as_str(), list))
-                .into_iter()
-                .chain(
-                    ceiling
-                        .plane_grants
-                        .iter()
-                        .map(|(field, list)| (field.as_str(), list.as_slice())),
-                );
-            for (field, list) in lists {
+            for (field, list) in &ceiling.plane_grants {
                 if let Some(refusal) =
                     grant_list_refusal(&format!("auth.policy.mint_ceilings.{role}.{field}"), list)
                 {
@@ -656,19 +643,7 @@ fn judge_with_plugins(
                         );
                     }
                 }
-                let carried = crate::plane_grants::grant::carried_grant_field();
-                let lists = binding
-                    .allowed_pools
-                    .as_deref()
-                    .map(|list| (carried.as_str(), list))
-                    .into_iter()
-                    .chain(
-                        binding
-                            .plane_grants
-                            .iter()
-                            .map(|(field, list)| (field.as_str(), list.as_slice())),
-                    );
-                for (field, list) in lists {
+                for (field, list) in &binding.plane_grants {
                     if let Some(refusal) =
                         grant_list_refusal(&format!("role_bindings.{module}.{role}.{field}"), list)
                     {

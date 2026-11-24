@@ -741,13 +741,15 @@ async fn rate_headroom_reads_the_chain() {
 }
 
 fn pooled(metric: LimitMetric, amount: u64, per: LimitWindow, pool: &str) -> LimitCfg {
+    // A limit scoped to a member set of core's table, the plane's whose root term is `pools`.
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     LimitCfg {
         selected: None,
         of: None,
         metric,
         amount,
         per: Some(per),
-        scope: Some(ScopeRef::set(pool)),
+        scope: Some(ScopeRef::of("pool", pool)),
         on_exhaust: None,
         downgrade_to: None,
         on_exhaustion: None,
@@ -903,7 +905,7 @@ async fn budget_block_carries_downgrade_target() {
     let g = gov().await;
     let mut teach = pooled(LimitMetric::Budget, 25, LimitWindow::Day, "frontier");
     teach.on_exhaust = Some(crate::config::groups::OnExhaust::Downgrade);
-    teach.downgrade_to = Some(ScopeRef::set("value"));
+    teach.downgrade_to = Some(ScopeRef::of("pool", "value"));
     let cm = model_with_card(&[("team", group_cfg(None, true, vec![teach]))], 10, &[]);
     let k = key("vk_dg", Some("team"));
     let now = 1_700_000_000;
@@ -924,7 +926,7 @@ async fn budget_block_carries_downgrade_target() {
     let g2 = gov().await;
     let mut tight = pooled(LimitMetric::Budget, 25, LimitWindow::Day, "frontier");
     tight.on_exhaust = Some(crate::config::groups::OnExhaust::Downgrade);
-    tight.downgrade_to = Some(ScopeRef::set("value"));
+    tight.downgrade_to = Some(ScopeRef::of("pool", "value"));
     let loose = pooled(LimitMetric::Budget, 100, LimitWindow::Day, "frontier");
     let cm2 = model_with_card(
         &[("team", group_cfg(None, true, vec![loose, tight]))],

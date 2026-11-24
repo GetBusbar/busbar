@@ -33,16 +33,19 @@ fn request<'a>(method: &'a str, path: &'a str) -> AuthIn<'a> {
 }
 
 fn policy(surface: Surface) -> BindingsPolicy {
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let bindings = crate::config::RoleBindings::from([(
         "directory".into(),
         std::collections::BTreeMap::from([(
             "reader".into(),
             crate::config::RoleBindingCfg {
-                allowed_pools: Some(vec!["chat".into()]),
                 group: None,
                 admin_scope: Some("read-only".into()),
                 verbs: None,
-                plane_grants: Default::default(),
+                plane_grants: std::collections::BTreeMap::from([(
+                    "allowed_pools".into(),
+                    vec!["chat".into()],
+                )]),
             },
         )]),
     )]);

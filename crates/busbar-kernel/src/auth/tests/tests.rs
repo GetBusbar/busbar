@@ -6,17 +6,27 @@ use busbar_contract::json;
 use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
 use busbar_contract::records::ScopeRef;
 
+/// A binding granting `allowed_pools` (the grant of the plane whose root term is `pools`, kind
+/// `pool`, declared here as that plane's describe would) and the rest as given.
 fn binding(
     allowed_pools: Option<&[&str]>,
     group: Option<&str>,
     admin_scope: Option<&str>,
 ) -> crate::config::RoleBindingCfg {
+    crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     crate::config::RoleBindingCfg {
-        allowed_pools: allowed_pools.map(|ps| ps.iter().map(|p| p.to_string()).collect()),
         group: group.map(str::to_string),
         admin_scope: admin_scope.map(str::to_string),
         verbs: None,
-        plane_grants: Default::default(),
+        plane_grants: allowed_pools
+            .map(|ps| {
+                (
+                    "allowed_pools".to_string(),
+                    ps.iter().map(|p| p.to_string()).collect(),
+                )
+            })
+            .into_iter()
+            .collect(),
     }
 }
 
@@ -362,7 +372,7 @@ fn test_synth_key_pool_union_and_all_pools_dominates() {
     let key = synthesize_table_key(&p, &table).expect("bound roles must synthesize a key");
     assert_eq!(
         key.allowed_scopes,
-        Some(vec![ScopeRef::set("p1"), ScopeRef::set("p2")])
+        Some(vec![ScopeRef::of("pool", "p1"), ScopeRef::of("pool", "p2")])
     );
 
     let table = role_table(&[

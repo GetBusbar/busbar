@@ -96,7 +96,7 @@ fn caller(pools: &[&str]) -> PlaneRequestCtx {
         key: Some(Arc::new(VirtualKey {
             id: "ingress-terminal-key".to_string(),
             enabled: true,
-            allowed_scopes: Some(pools.iter().map(|p| ScopeRef::set(*p)).collect()),
+            allowed_scopes: Some(pools.iter().map(|p| ScopeRef::of("pool", *p)).collect()),
             ..Default::default()
         })),
     }

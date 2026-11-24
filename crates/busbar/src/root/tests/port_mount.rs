@@ -1538,6 +1538,8 @@ mod native_route_plan {
     /// and nothing for a request with no governance context.
     #[test]
     fn models_plane_qualifier_lists_the_fallback_catalog() {
+        // Core's member set table is the plane's whose root term is `pools` (kind `pool`).
+        busbar_kernel::test_hooks::member_sets::declare_grant("pools", &["pool"]);
         let engine: Arc<dyn std::any::Any + Send + Sync> = Arc::new(app(models_plane()));
         let key = |scopes: Option<Vec<ScopeRef>>| GovCtx {
             key: Some(Arc::new(VirtualKey {
@@ -1548,12 +1550,15 @@ mod native_route_plan {
             })),
         };
         assert_eq!(
-            super::super::members_of(&engine, Some(&key(Some(vec![ScopeRef::set("fast")])))),
+            super::super::members_of(
+                &engine,
+                Some(&key(Some(vec![ScopeRef::of("pool", "fast")])))
+            ),
             ["fast"],
             "a pool grant lists the pool, never the models it routes: those need their own grant"
         );
         assert_eq!(
-            super::super::members_of(&engine, Some(&key(Some(vec![ScopeRef::set("*")])))),
+            super::super::members_of(&engine, Some(&key(Some(vec![ScopeRef::of("pool", "*")])))),
             ["fast", "slow", "alpha", "beta"],
             "the `*` pool grant lists every pool and model"
         );

@@ -39,8 +39,12 @@ fn vkey(allowed_pools: &[&str]) -> Arc<VirtualKey> {
         id: "k-test".to_string(),
         generation_hash: "deadbeef".to_string(),
         name: "test".to_string(),
-        allowed_scopes: (!allowed_pools.is_empty())
-            .then(|| allowed_pools.iter().map(|s| ScopeRef::set(*s)).collect()),
+        allowed_scopes: (!allowed_pools.is_empty()).then(|| {
+            allowed_pools
+                .iter()
+                .map(|s| ScopeRef::of("pool", *s))
+                .collect()
+        }),
         enabled: true,
         created_at: 1_700_000_000,
         group: None,

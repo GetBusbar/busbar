@@ -148,7 +148,12 @@ impl NativeFixture {
             .mint_signed_async(
                 busbar_kernel::governance::NewKeySpec {
                     name: name.to_owned(),
-                    allowed_pools: Some(pools.iter().map(|pool| (*pool).to_owned()).collect()),
+                    plane_scopes: Some(
+                        pools
+                            .iter()
+                            .map(|pool| busbar_contract::records::ScopeRef::of("pool", *pool))
+                            .collect(),
+                    ),
                     ..Default::default()
                 },
                 now + busbar_kernel::governance::mint_policy::DEFAULT_KEY_TTL_SECS,

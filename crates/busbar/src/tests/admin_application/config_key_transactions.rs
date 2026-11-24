@@ -464,7 +464,6 @@ async fn concurrent_rebinds_never_bind_a_deleted_group() {
             .mint_signed_async(
                 busbar_kernel::governance::NewKeySpec {
                     name: format!("r{i}"),
-                    allowed_pools: None,
                     group: Some("other".to_string()),
                     labels: Default::default(),
                     ..Default::default()

@@ -1945,14 +1945,21 @@ role_bindings:
     let ad = auth.role_bindings.get("ad").expect("ad provider bindings");
     let platform = ad.get("platform").expect("platform role");
     assert_eq!(
-        platform.allowed_pools,
-        Some(vec!["smart".to_string(), "overflow".to_string()])
+        platform.plane_grants.get("allowed_pools"),
+        Some(&vec!["smart".to_string(), "overflow".to_string()])
     );
     assert_eq!(platform.group.as_deref(), Some("eng"));
     assert_eq!(platform.admin_scope.as_deref(), Some("read-only"));
 
-    assert_eq!(ad["contractors"].allowed_pools, Some(vec![]));
-    assert_eq!(ad["everyone"].allowed_pools, None, "omitted = ALL pools");
+    assert_eq!(
+        ad["contractors"].plane_grants.get("allowed_pools"),
+        Some(&Vec::new())
+    );
+    assert_eq!(
+        ad["everyone"].plane_grants.get("allowed_pools"),
+        None,
+        "omitted = no list stated"
+    );
 
     assert_eq!(
         auth.admin_auth,
