@@ -435,8 +435,10 @@ fn applying_a_cap_only_lowers_a_finite_balance() {
     assert_eq!(unlimited.remaining(), None);
 }
 
+/// AUDIT-RING-AND-SPEND-BUDGET: a raised cap is a freshly installed cap. Units spent under an
+/// earlier cap are never refunded into it; it does not refill either.
 #[test]
-fn a_higher_cap_creates_room_for_outstanding_refunds_without_refilling() {
+fn a_higher_cap_neither_refills_nor_takes_refunds_spent_under_an_earlier_cap() {
     let budget = LifetimeBudget::limited(4);
     assert!(budget.spend());
     assert!(budget.spend());
@@ -447,7 +449,94 @@ fn a_higher_cap_creates_room_for_outstanding_refunds_without_refilling() {
     budget.cap_remaining(3);
     assert_eq!(budget.remaining(), Some(1));
     budget.refund();
+    assert_eq!(budget.remaining(), Some(1));
+}
+
+/// AUDIT-RING-AND-SPEND-BUDGET (1): two admitted requests racing for the last slot both count.
+/// One takes the slot, the other is debited past it; a refund of the first is absorbed by the
+/// second's debit, so the slot stays spent.
+#[test]
+fn two_admitted_requests_racing_for_the_last_slot_both_count() {
+    for _ in 0..64 {
+        let budget = LifetimeBudget::limited(1);
+        let start = std::sync::Barrier::new(2);
+        let (a, b) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                start.wait();
+                budget.debit_admitted()
+            });
+            start.wait();
+            let mine = budget.debit_admitted();
+            (mine, other.join().unwrap())
+        });
+        assert_ne!(a, b, "exactly one admitted request took the last slot");
+        assert_eq!(budget.remaining(), Some(0));
+        budget.refund();
+        assert_eq!(
+            budget.remaining(),
+            Some(0),
+            "the request debited past the last slot still counts"
+        );
+    }
+}
+
+/// AUDIT-RING-AND-SPEND-BUDGET (2): a retired generation's refund does not credit a freshly
+/// installed cap, raised or lowered: the units it spent were spent under the cap it served.
+#[test]
+fn a_retired_generation_refund_does_not_credit_a_freshly_installed_cap() {
+    let lowered = LifetimeBudget::limited(10);
+    for _ in 0..10 {
+        assert!(lowered.debit_admitted());
+    }
+    lowered.cap_remaining(2);
+    for _ in 0..10 {
+        lowered.refund();
+    }
+    assert_eq!(
+        lowered.remaining(),
+        Some(0),
+        "old refunds do not fill the lowered cap"
+    );
+
+    let raised = LifetimeBudget::limited(1);
+    assert!(raised.debit_admitted());
+    raised.cap_remaining(5);
+    raised.refund();
+    assert_eq!(
+        raised.remaining(),
+        Some(0),
+        "an old refund does not reach the raised cap"
+    );
+    assert!(!raised.debit_admitted());
+}
+
+/// AUDIT-RING-AND-SPEND-BUDGET (3): a refund within the same generation still credits its own
+/// budget, including after an apply that republishes the same cap and under a new cap for a unit
+/// spent after it was installed.
+#[test]
+fn a_refund_within_the_same_generation_credits_its_own_budget() {
+    let budget = LifetimeBudget::limited(2);
+    assert!(budget.debit_admitted());
+    budget.refund();
     assert_eq!(budget.remaining(), Some(2));
+
+    assert!(budget.debit_admitted());
+    budget.cap_remaining(2);
+    budget.refund();
+    assert_eq!(
+        budget.remaining(),
+        Some(2),
+        "republishing the same cap installs nothing new"
+    );
+
+    budget.cap_remaining(3);
+    assert!(budget.debit_admitted());
+    budget.refund();
+    assert_eq!(
+        budget.remaining(),
+        Some(2),
+        "a unit spent under the new cap is refunded to it"
+    );
 }
 
 #[test]
