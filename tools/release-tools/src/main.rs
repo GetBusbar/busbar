@@ -23,7 +23,7 @@ fn main() -> ExitCode {
     if command.first().is_some_and(|word| word == "--") {
         command.remove(0);
     }
-    match busbar_release_tools::cargo_capture::capture(&PathBuf::from(directory), &command) {
+    match busbar_release_kit::cargo_capture::capture(&PathBuf::from(directory), &command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(refusal) => {
             eprintln!("cargo-capture: refused ({refusal})");
