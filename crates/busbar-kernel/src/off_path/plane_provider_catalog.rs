@@ -88,7 +88,7 @@ fn restated_protocol(at: &str, member_cfg: &MemberCfg, entry: &str) -> Option<St
     (word != entry).then(|| {
         format!(
             "{at}.protocol is `{word}`, but `providers.{}` speaks `{entry}`: a member naming `provider:` \
-             states no protocol, the dialect is the entry's. To serve it as `{word}`, add a second \
+             states no protocol, it speaks the entry's. To serve it as `{word}`, add a second \
              `providers:` entry with `protocol: {word}` (the same destination and credential) and name \
              it in {at}.provider; otherwise remove {at}.protocol",
             member_cfg.provider
