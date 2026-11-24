@@ -7,7 +7,7 @@
       "error": {"kind": "/error/data/0/reason", "words": "/error/message"},
       "whole": {
         "path": "/a2a/agents/{upstream}",
-        "body": {"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]}}},
+        "body": {"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]}, "configuration": {"blocking": false}}},
         "content_type": "application/json",
         "content": "/result/artifacts/0/parts/0/text"
       }
@@ -17,7 +17,7 @@
       "whole": {
         "path": "/a2a/agents/{upstream}",
         "headers": {"A2A-Version": "1.0"},
-        "body": {"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}}},
+        "body": {"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": {"message": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}, "configuration": {"returnImmediately": true}}},
         "content_type": "application/json",
         "content": "/result/task/artifacts/0/parts/0/text"
       }
@@ -25,7 +25,7 @@
     "http_json-v03": {
       "whole": {
         "path": "/a2a/agents/{upstream}/v1/message:send",
-        "body": {"message": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]}},
+        "body": {"message": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]}, "configuration": {"blocking": false}},
         "content_type": "application/json",
         "content": "/artifacts/0/parts/0/text"
       }
@@ -34,7 +34,7 @@
       "whole": {
         "path": "/a2a/agents/{upstream}/message:send",
         "headers": {"A2A-Version": "1.0"},
-        "body": {"message": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}},
+        "body": {"message": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}, "configuration": {"returnImmediately": true}},
         "content_type": "application/json",
         "content": "/task/artifacts/0/parts/0/text"
       }
@@ -123,10 +123,13 @@
     {"id": "message", "on": "request",
      "at": {"grpc-v10": "/messages/0", "jsonrpc-v03": "/body/params", "jsonrpc-v10": "/body/params", "http_json-v03": "/body/message", "http_json-v10": "/body/message"},
      "value": {"grpc-v10": "EhcKA20tMRIFY3R4LTEgASoHCgVoZWxsbw==",
-               "jsonrpc-v03": {"message": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]}},
-               "jsonrpc-v10": {"message": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}},
+               "jsonrpc-v03": {"message": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]}, "configuration": {"blocking": false}},
+               "jsonrpc-v10": {"message": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}, "configuration": {"returnImmediately": true}},
                "http_json-v03": {"kind": "message", "messageId": "m-1", "contextId": "ctx-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]},
                "http_json-v10": {"messageId": "m-1", "contextId": "ctx-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}}},
+    {"id": "execution-mode", "on": "request",
+     "at": {"jsonrpc-v03": "/body/params/configuration/blocking", "jsonrpc-v10": "/body/params/configuration/returnImmediately", "http_json-v03": "/body/configuration/blocking", "http_json-v10": "/body/configuration/returnImmediately"},
+     "value": {"jsonrpc-v03": false, "jsonrpc-v10": true, "http_json-v03": false, "http_json-v10": true}},
     {"id": "state", "on": "answer",
      "at": {"jsonrpc-v03": "/body/result/status/state", "jsonrpc-v10": "/body/result/task/status/state", "http_json-v03": "/body/status/state", "http_json-v10": "/body/task/status/state", "grpc-v10": "/body/task/status/state"},
      "value": {"jsonrpc-v03": "completed", "jsonrpc-v10": "TASK_STATE_COMPLETED", "http_json-v03": "completed", "http_json-v10": "TASK_STATE_COMPLETED", "grpc-v10": "TASK_STATE_COMPLETED"}},
@@ -135,11 +138,11 @@
     {"id": "artifact_text", "on": "answer",
      "at": {"jsonrpc-v03": "/body/result/artifacts/0/parts/0/text", "jsonrpc-v10": "/body/result/task/artifacts/0/parts/0/text", "http_json-v03": "/body/artifacts/0/parts/0/text", "http_json-v10": "/body/task/artifacts/0/parts/0/text", "grpc-v10": "/body/task/artifacts/0/parts/0/text"}}
   ],
-  "units": {"per_request": 1},
+  "units": {"tasks": 1},
   "units_by_upstream": {
-    "jsonrpc-v03": {"a2a.request_bytes": 181, "a2a.response_bytes": 196},
-    "jsonrpc-v10": {"a2a.request_bytes": 154, "a2a.response_bytes": 188},
-    "http_json-v03": {"a2a.request_bytes": 123, "a2a.response_bytes": 162},
-    "http_json-v10": {"a2a.request_bytes": 97, "a2a.response_bytes": 154}
+    "jsonrpc-v03": {"a2a.request_bytes": 216, "a2a.response_bytes": 196},
+    "jsonrpc-v10": {"a2a.request_bytes": 197, "a2a.response_bytes": 188},
+    "http_json-v03": {"a2a.request_bytes": 158, "a2a.response_bytes": 162},
+    "http_json-v10": {"a2a.request_bytes": 140, "a2a.response_bytes": 154}
   }
 }
