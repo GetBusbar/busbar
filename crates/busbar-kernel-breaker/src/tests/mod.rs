@@ -408,6 +408,17 @@ fn budget_spend_never_drives_the_counter_negative() {
 }
 
 #[test]
+fn concurrent_admitted_success_consumes_a_refunded_slot() {
+    let budget = LifetimeBudget::limited(1);
+    budget.debit_admitted();
+    budget.debit_admitted();
+    budget.refund();
+    assert_eq!(budget.remaining(), Some(0));
+    budget.refund();
+    assert_eq!(budget.remaining(), Some(1));
+}
+
+#[test]
 fn applying_a_cap_only_lowers_a_finite_balance() {
     let budget = LifetimeBudget::limited(1);
     budget.cap_remaining(5);

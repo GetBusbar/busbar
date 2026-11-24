@@ -361,6 +361,8 @@ pub struct Ran {
     pub attempts: u32,
     /// The walk found no member: the plane was told and its rendering (or core's text) is in `client`.
     pub exhausted: bool,
+    /// Generic refusal delivered by the walk.
+    pub(super) walk_refusal: Option<u32>,
     /// OUTPUT-GATE (pm/OUTPUT-GATE-DESIGN.md section 3): the unit's output gates refused what the member
     /// answered before any of it went out; the refusal's code. Its rendering is in `client`, and the unit
     /// ends `rejected_by_gate`.
@@ -920,6 +922,7 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 }
                 // Core failed the exchange connect-required and the plane answered the client with it.
                 Attempted::Refused { client, attempts } => {
+                    ran.walk_refusal = Some(busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED);
                     ran.client.extend(client);
                     drive.effects.observed_usage(task.usage());
                     // Core's own refusal, rendered: not content an output gate screens.
@@ -1074,6 +1077,9 @@ impl Effects for Metered<'_> {
     fn hooks(&self) -> Option<&super::port_hooks::Invocation> {
         self.inner.hooks()
     }
+    fn render_request(&self) -> Option<&crate::limits::process_admission::RequestLease> {
+        self.inner.render_request()
+    }
     fn issued_member(&self) -> Option<&str> {
         self.inner.issued_member()
     }
@@ -1204,6 +1210,7 @@ async fn exhausted<K: Calls + ?Sized>(
     } else {
         refusal.unwrap_or(R_NO_ROUTE)
     };
+    ran.walk_refusal = Some(code);
     let refusal = drive.refusals.for_core(req.route, code);
     let before = ran.client.len();
     let mut arg = Reply::new();

@@ -972,6 +972,7 @@ pub(crate) struct GovCaches {
 pub(crate) type CredentialIndex = HashMap<(String, String), (Arc<VirtualKey>, CredentialSecret)>;
 
 pub struct GovState {
+    pub(crate) observation_claims: claims::AsyncClaimSet<String>,
     /// The last authoritative observation total per bucket, per window.
     observation_view:
         RwLock<HashMap<String, HashMap<u64, crate::persistence::observations::BudgetTotal>>>,

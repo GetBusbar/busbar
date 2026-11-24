@@ -104,7 +104,7 @@ fn request_summary_a_served_unit_states_every_core_fact_once() {
     let events = Events::default();
     tracing::subscriber::with_default(tracing_subscriber::registry().with(events.clone()), || {
         let unit = UnitSummary::start(&Arc::from("models")).expect("enabled at DEBUG");
-        unit.log().lock().unwrap().extend([
+        unit.log().lock().unwrap().attempts.extend([
             note("east", 503, "retry", Some("upstream_5xx")),
             note("west", 200, "complete", None),
         ]);
@@ -209,6 +209,8 @@ fn request_summary_a_refused_unit_states_its_step_and_reason() {
         "pool",
         "requested",
         "downgraded_to",
+        "route_policy",
+        "walk_detail",
         "lane",
         "provider",
         "walk",

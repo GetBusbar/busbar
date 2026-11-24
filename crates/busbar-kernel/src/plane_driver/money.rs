@@ -549,6 +549,11 @@ struct Open {
     spend_ceiling_micros: Option<u64>,
     observation: Option<Arc<crate::persistence::observations::BoundScope>>,
     observation_started: bool,
+    // A committed create remains recoverable until all attachment reads succeed.
+    observation_created: Option<busbar_contract::observation::ScopeId>,
+    observation_binding: Option<Arc<crate::persistence::observations::Binding>>,
+    // One exact pending operation per unit; serialize across backend awaits.
+    observation_lock: Option<Arc<tokio::sync::Mutex<()>>>,
     observation_pending: Option<observations::PendingObservation>,
     observation_classes: std::collections::BTreeSet<u32>,
     checkpoint_id: [u8; 16],
@@ -604,6 +609,13 @@ struct Open {
 }
 
 impl Open {
+    fn releases_request(&self, end: UnitEnd) -> bool {
+        end.refused_unspent
+            && !self.dialled
+            && !self.ledgered
+            && self.last.iter().all(|unit| unit.amount == 0)
+    }
+
     fn new(
         money: Arc<UnitMoney>,
         grant: Option<Arc<AdmitGrant>>,
@@ -616,6 +628,9 @@ impl Open {
             spend_ceiling_micros: None,
             observation: None,
             observation_started: false,
+            observation_created: None,
+            observation_binding: None,
+            observation_lock: None,
             observation_pending: None,
             observation_classes: Default::default(),
             checkpoint_id: crate::door::op_id().0,
@@ -1383,18 +1398,8 @@ impl PlaneMoney {
     }
 
     fn settle_removed(&self, key: UnitKey, mut open: Open, end: UnitEnd) {
-        let UnitEnd {
-            caller_status,
-            refused_unspent,
-            ..
-        } = end;
-        // A REFUSED, UNSPENT UNIT IS NOT COUNTED: no units reported (nor a cancel bill ledgered),
-        // and no far end dialled (a dialled far end ran, whatever the owner says).
-        if refused_unspent
-            && !open.dialled
-            && !open.ledgered
-            && open.last.iter().all(|u| u.amount == 0)
-        {
+        let caller_status = end.caller_status;
+        if open.releases_request(end) {
             self.gov.release_request(&open.money.charge);
         }
         if !open.ledgered {

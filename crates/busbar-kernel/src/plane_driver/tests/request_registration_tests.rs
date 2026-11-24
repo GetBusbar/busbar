@@ -444,6 +444,31 @@ async fn native_ordinary_terminal_carries_the_first_unread_reason() {
     assert!(terminal.next().is_none());
 }
 
+#[tokio::test]
+async fn native_ordinary_reports_fee_storage_exhaustion_before_admission() {
+    use crate::limits::process_admission::{AdmissionClass, ProcessAdmission};
+    use crate::plane_driver::port_billing::NativeOrdinaryTerminalSlot;
+    use crate::plane_driver::{FeeRefund, NativeAdmissionError};
+
+    let rig = ordinary_rig(63).await;
+    let (ctx, _owner) = context(64);
+    let routes = RequestRoutes::new("seat", None, None, None).unwrap();
+    let receipt = allocation(ctx.clone()).local(&routes).unwrap();
+    let process = ProcessAdmission::with_limits(0, 65536, 0);
+    let storage = process.connection_storage(AdmissionClass::Data);
+    let slot = NativeOrdinaryTerminalSlot::reserve(&ctx, &storage).unwrap();
+    let _held = storage.try_reserve(65536 - process.used().0).unwrap();
+    let result = rig.money.admit_existing_ordinary(
+        receipt.begin().unwrap(),
+        &slot,
+        Arc::from([]),
+        FeeRefund::CallerStatus,
+    );
+    assert!(matches!(result, Err(NativeAdmissionError::StorageCapacity)));
+    assert!(slot.admitted().is_none());
+    assert_eq!(rig.money.open_units(), 1);
+}
+
 /// Held R: the transfer removes Open, but nothing confirms until the actual original sink
 /// acknowledges removal. A failed R retains the same pending owner; the pulse retry confirms.
 #[tokio::test]

@@ -16,6 +16,7 @@ pub enum NativeAdmissionError {
     Phase(AdmissionError),
     Parent(ReasonCode),
     Declaration,
+    StorageCapacity,
     SelectedTerminalRequired,
     Custody(busbar_contract::records::RecordStoreError),
 }
@@ -23,6 +24,16 @@ pub enum NativeAdmissionError {
 impl From<ReasonCode> for NativeAdmissionError {
     fn from(reason: ReasonCode) -> Self {
         Self::Parent(reason)
+    }
+}
+
+impl From<crate::governance::fee_debt::FeeDebtRefusal> for NativeAdmissionError {
+    fn from(reason: crate::governance::fee_debt::FeeDebtRefusal) -> Self {
+        use crate::governance::fee_debt::FeeDebtRefusal;
+        match reason {
+            FeeDebtRefusal::Capacity => Self::StorageCapacity,
+            FeeDebtRefusal::Identity => Self::Declaration,
+        }
     }
 }
 
@@ -228,6 +239,7 @@ impl PlaneMoney {
             .collect();
         let physical_classes = declared
             .physical_classes()
+            .filter(|class| declared.is_attempt_class(class))
             .map(|class| {
                 declared_classes
                     .get(class)
@@ -269,12 +281,13 @@ impl PlaneMoney {
             let mut estimates = smallvec::SmallVec::<[(&str, Count); 8]>::new();
             estimates.extend(request.estimates().each());
             self.gov
-                .try_admit_estimated(
+                .try_admit_estimated_as(
                     &money.cost,
                     &money.key,
                     &money.member_set,
                     money.arrived,
                     Some(&plan),
+                    request.charges_money(),
                     &estimates,
                 )
                 .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?
@@ -422,10 +435,10 @@ impl PlaneMoney {
         // FEE-DEBT r1: the native ordinary route funds its observer from the original request
         // before the first charge; refusal leaves the admission gate closed.
         let observer = match &ordinary {
-            Some((slot, _)) => Some(
-                crate::governance::fee_debt::FeeDebtObserver::reserve(&self.gov, slot.source())
-                    .map_err(|_| NativeAdmissionError::Declaration)?,
-            ),
+            Some((slot, _)) => Some(crate::governance::fee_debt::FeeDebtObserver::reserve(
+                &self.gov,
+                slot.source(),
+            )?),
             None => None,
         };
         // A counted unit's route charges no money unit: its budget is not judged (DESIGN-REFINE
@@ -457,8 +470,8 @@ impl PlaneMoney {
                         crate::governance::fee_debt::ObservedAdmission::Blocked(blocked) => {
                             NativeAdmissionError::Blocked(Box::new(blocked))
                         }
-                        crate::governance::fee_debt::ObservedAdmission::Observer(_) => {
-                            NativeAdmissionError::Declaration
+                        crate::governance::fee_debt::ObservedAdmission::Observer(reason) => {
+                            NativeAdmissionError::from(reason)
                         }
                     })?,
                 None if charges => self

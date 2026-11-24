@@ -68,6 +68,10 @@ impl NativeMoney {
         self.unpublished.as_ref().unwrap_or(&self.accepted)
     }
 
+    pub(super) fn accepted_checkpoint(&self) -> &Arc<UnitCheckpoint> {
+        &self.accepted
+    }
+
     pub(super) fn accepted_revision(&self) -> u64 {
         self.accepted.revision
     }
@@ -180,6 +184,7 @@ impl NativeRequestMoney {
         let physical_classes: Option<Arc<[busbar_contract::kept::Text]>> = prepared
             .declaration()
             .physical_classes()
+            .filter(|class| prepared.declaration().is_attempt_class(class))
             .map(|class| parts.physical_classes.get(class).cloned())
             .collect();
         let Some(physical_classes) = physical_classes else {
@@ -191,11 +196,6 @@ impl NativeRequestMoney {
             .all(|held| physical_classes.iter().any(|class| class == held))
         {
             return Err(NativeAttemptError::Binding);
-        }
-        // RETRY (design d): this attempt's stated estimates become the unit's one hold before it
-        // is staged or sent. Refused, the hold stands and nothing is staged.
-        if let Some(entries) = prepared.estimates() {
-            resize_attempt_hold(&self.money.gov, open.grant.as_deref(), &open.money, entries)?;
         }
         parts.attempts.push(AttemptPartition {
             preparation: selected.preparation(),
@@ -221,11 +221,14 @@ impl NativeRequestMoney {
             transport: Transport::Prepared,
             finality: Finality::Live,
         });
-        let accepted = self
-            .money
-            .gov
-            .stage_selected_checkpoint(snapshot, Some(before.revision))
-            .map_err(|_| NativeAttemptError::Custody)?;
+        let accepted = stage_attempt(
+            &self.money.gov,
+            open.grant.as_deref(),
+            &open.money,
+            snapshot,
+            before.revision,
+            prepared.estimates(),
+        )?;
         native.accepted = accepted;
         Ok(PreparedRateAttempt {
             request: self.request.clone(),
@@ -311,6 +314,28 @@ mod session;
 use live::effective_counts;
 pub(crate) use live::{NativeAttempt, NativeCommitError};
 
+impl From<busbar_contract::records::RecordStoreError> for NativeAttemptError {
+    fn from(_: busbar_contract::records::RecordStoreError) -> Self {
+        Self::Custody
+    }
+}
+
+fn stage_attempt(
+    gov: &crate::governance::GovState,
+    grant: Option<&crate::governance::AdmitGrant>,
+    money: &super::UnitMoney,
+    snapshot: UnitCheckpoint,
+    revision: u64,
+    estimates: Option<&[(Box<str>, busbar_plugin_abi::fallback_usage::EstimateValue)]>,
+) -> Result<Arc<UnitCheckpoint>, NativeAttemptError> {
+    gov.stage_selected_checkpoint_with(snapshot, Some(revision), || {
+        if let Some(entries) = estimates {
+            resize_attempt_hold(gov, grant, money, entries)?;
+        }
+        Ok(())
+    })
+}
+
 /// RETRY (design d): the selected unit's one hold becomes what this attempt's stated estimates
 /// reach, judged as if its present hold were already given back (`GovState::resize_unit_hold`),
 /// in the windows its admission charged (its arrival's), so the hold stays on the cells its
@@ -346,6 +371,25 @@ fn resize_attempt_hold(
 }
 
 impl NativeRequestMoney {
+    #[cfg(test)]
+    pub(crate) fn stage_stale_attempt_for_test(
+        &self,
+        entries: &[(Box<str>, busbar_plugin_abi::fallback_usage::EstimateValue)],
+    ) -> Result<(), NativeAttemptError> {
+        let all = self.money.shard(self.request.unit());
+        let open = all.get(&self.request.unit()).unwrap();
+        let accepted = open.native.as_ref().unwrap().accepted_checkpoint();
+        stage_attempt(
+            &self.money.gov,
+            open.grant.as_deref(),
+            &open.money,
+            accepted.as_ref().clone(),
+            accepted.revision + 1,
+            Some(entries),
+        )
+        .map(|_| ())
+    }
+
     /// The attempt-estimate resize [`Self::prepare`] makes, on this unit's still-live Open: the
     /// tests' handle on the retry step without minting a walk preparation.
     #[cfg(test)]
@@ -546,13 +590,13 @@ fn stage_attempt_facts(
 mod tests;
 
 /// The member set a selected attempt partition records: an instance-qualified identity
-/// (`instance\u{1f}member set`, required by the partition rule of ddd61a377f), never an
+/// (`instance\u{1f}member set`, required by the partition rule of ddd61a377f), never a bare
 /// internal walk key (request_admission: "Operator domain is distinct from the internal walk
 /// key"). Every walk key is internal: a seat walks its own member set under the bare instance
 /// (`SeatMemberSet::of`), a catalog member set under a length-framed key
 /// (`provider_catalog::walk_key`). An attempt in the request's own walk records the request's
-/// own qualified member set (`instance\u{1f}domain`). Any other walk key is recorded as it is,
-/// and the partition rule judges it.
+/// own qualified member set (`instance\u{1f}domain`). Other walk keys retain their opaque
+/// identity inside the same instance namespace.
 fn partition_set(
     request: &AdmittedRequest,
     request_set: &busbar_contract::kept::Text,
@@ -566,7 +610,10 @@ fn partition_set(
             shared_name(request.member_set())
         }
     } else {
-        shared_name(walk_set)
+        shared_name(&format!(
+            "{}\u{1f}{walk_set}",
+            request.context().instance_name()
+        ))
     }
 }
 

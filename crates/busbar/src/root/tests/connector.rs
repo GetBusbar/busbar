@@ -8,6 +8,39 @@ fn judge() -> Arc<dyn busbar_kernel::host_services::DestJudge> {
 }
 
 #[test]
+fn a_proxy_failure_preserves_the_send_history_of_earlier_dials() {
+    use busbar_contract::conn::{AttemptEnd, AttemptEvidence, Sent};
+
+    let proxy = (Sent::None, AttemptEnd::AtProxy);
+    for (events, unsent) in [
+        (vec![], false),
+        (vec![(Sent::None, AttemptEnd::Redialled)], false),
+        (vec![proxy], true),
+        (vec![(Sent::None, AttemptEnd::Redialled), proxy], true),
+        (vec![(Sent::Part, AttemptEnd::Failed)], false),
+        (vec![(Sent::Whole, AttemptEnd::Failed)], false),
+        (
+            vec![(Sent::Part, AttemptEnd::RefusedUnprocessed), proxy],
+            false,
+        ),
+        (
+            vec![(Sent::Whole, AttemptEnd::RefusedUnprocessed), proxy],
+            false,
+        ),
+    ] {
+        assert_eq!(
+            failed_before_send(|each| {
+                for &(sent, end) in &events {
+                    each(AttemptEvidence { sent, end });
+                }
+            }),
+            unsent,
+            "{events:?}",
+        );
+    }
+}
+
+#[test]
 fn the_process_has_one_connector_and_every_path_takes_it() {
     const CHILD: &str = "BUSBAR_TEST_CONNECTOR_SINGLETON_CHILD";
     if std::env::var_os(CHILD).is_none() {

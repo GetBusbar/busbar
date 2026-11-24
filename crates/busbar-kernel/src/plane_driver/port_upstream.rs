@@ -443,6 +443,9 @@ pub enum Chunk {
 
 /// The rest of a reply being read.
 pub trait UpChunks: Send {
+    /// The downstream sink accepted the first response items for this attempt.
+    fn response_released(&mut self) {}
+
     /// The next piece; `Ok(None)` = the reply ended. `Err` = it was cut (a failed connection, an expired
     /// deadline). Awaited on the session's task.
     fn next(&mut self) -> impl Future<Output = Result<Option<Chunk>, SendFailed>> + Send;
@@ -469,6 +472,11 @@ pub trait UpChunks: Send {
                 }
             }
         }
+    }
+
+    /// Whether the request body may still be written after the response ends.
+    fn open_request_body(&self) -> bool {
+        false
     }
 
     /// One whole message for the far end (`flags`: `MSG_TEXT` or `MSG_BINARY`, with `MSG_FIN`), written
@@ -832,6 +840,7 @@ async fn step<K: Calls + ?Sized>(
     bytes: &[u8],
     resolver: Option<&Resolver<'_>>,
     effects: &dyn Effects,
+    released: impl FnOnce() + Send,
 ) -> Result<bool, SessionError> {
     let answer = task.piece(FROM_UPSTREAM, fed.on, flags, bytes, effects)?;
     answered(task, fed, answer, resolver, effects).await?;
@@ -854,6 +863,9 @@ async fn step<K: Calls + ?Sized>(
     if !hand_out(effects, &mut fed.client).await {
         fed.gone = true;
         return Ok(false);
+    }
+    if releasing && !fed.window.released {
+        released();
     }
     fed.window.released |= releasing;
     fed.window.handed(&fed.client);
@@ -899,7 +911,17 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
     // An upgrade request's session (its client side takes messages): a 101 for the caller in the answer to
     // the far end's handshake answer commits the session to the relay.
     let caller = effects.client().and_then(|sink| sink.messages());
-    if !step(task, &mut fed, P_HEAD, head.as_bytes(), resolver, effects).await? {
+    if !step(
+        task,
+        &mut fed,
+        P_HEAD,
+        head.as_bytes(),
+        resolver,
+        effects,
+        || reply.rest.response_released(),
+    )
+    .await?
+    {
         // A failing verdict (the far end refused the handshake: the walk moves on), or the caller went
         // away as its 101 was handed over. Nothing was relayed; the far end is closed by its drop.
         return Ok(fed);
@@ -953,7 +975,10 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
         match next {
             Ok(Some(Chunk::Body(bytes))) => {
                 if !bytes.is_empty()
-                    && !step(task, &mut fed, P_BODY, &bytes, resolver, effects).await?
+                    && !step(task, &mut fed, P_BODY, &bytes, resolver, effects, || {
+                        reply.rest.response_released()
+                    })
+                    .await?
                 {
                     diag_after_head(&fed, "a body piece stopped the reading");
                     return Ok(fed);
@@ -969,6 +994,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                     bytes.as_bytes(),
                     resolver,
                     effects,
+                    || reply.rest.response_released(),
                 )
                 .await?
                 {
@@ -978,7 +1004,10 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                 within_budget(effects)?;
             }
             Ok(None) => {
-                step(task, &mut fed, P_END, &[], resolver, effects).await?;
+                step(task, &mut fed, P_END, &[], resolver, effects, || {
+                    reply.rest.response_released()
+                })
+                .await?;
                 return Ok(fed);
             }
             Err(SendFailed) => {
@@ -999,6 +1028,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                         refusal.as_bytes(),
                         resolver,
                         effects,
+                        || reply.rest.response_released(),
                     )
                     .await?;
                 } else {
@@ -1036,6 +1066,7 @@ async fn connect_refused<K: Calls + ?Sized>(
         bytes.as_bytes(),
         Some(resolver),
         effects,
+        || {},
     )
     .await?;
     let answered = fed.began || !fed.client.is_empty() || fed.gone;

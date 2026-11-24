@@ -49,7 +49,7 @@ pub(crate) fn session_audience(audience: Option<&str>, presented: bool) -> Optio
 }
 
 /// The session's one admission: judged by the deployment's data chain exactly as a plane's
-/// principal route judges a request (`busbar_kernel::auth::admit::admit_session`, BA-F-9). The
+/// principal route judges a request (`busbar_kernel::auth::admit::admit_line_session`, BA-F-9). The
 /// audience and proof-of-possession checks below only refuse, each with its own explanation; they admit nobody.
 /// `request`: the session's admission lease, which the credential's head is charged to.
 pub(crate) async fn session(
@@ -59,7 +59,7 @@ pub(crate) async fn session(
     carrier: &str,
     audience: Option<&str>,
     credential: Option<busbar_contract::secure::SecureString>,
-) -> Result<busbar_contract::records::PlaneRequestCtx, String> {
+) -> Result<busbar_kernel::plane_driver::port::AdmittedLineCaller, String> {
     let env = env_credential(plane, carrier);
     let presented = credential.is_some();
 
@@ -117,9 +117,9 @@ pub(crate) async fn session(
     }
     let audience = (!resource.is_empty()).then(|| resource.to_string());
     let admitted =
-        busbar_kernel::auth::admit::admit_session(app, request, credential, audience).await;
+        busbar_kernel::auth::admit::admit_line_session(app, request, credential, audience).await;
     match admitted {
-        Ok((_principal, gov)) => Ok(gov),
+        Ok(caller) => Ok(caller),
         Err(busbar_kernel::auth::IdentityRefusal::Denied) => {
             let refusal = if !presented {
                 format!(
@@ -164,7 +164,7 @@ pub(crate) async fn open_port_line_session(
     instance: &str,
     audience: Option<&str>,
     admission: &Arc<ProcessAdmission>,
-) -> Result<busbar_kernel::plane_driver::port::LineCaller, i32> {
+) -> Result<busbar_kernel::plane_driver::port::AdmittedLineCaller, i32> {
     // The session's credential, moved at once into its wiping holder and on into the admission,
     // which wipes it when the session is admitted or refused.
     let credential = std::env::var(env_credential(instance, PORT_LINE_CARRIER))
@@ -185,7 +185,7 @@ pub(crate) async fn open_port_line_session(
             return Err(1);
         }
     };
-    let gov = match session(
+    let caller = match session(
         app.load(),
         request,
         instance,
@@ -195,34 +195,17 @@ pub(crate) async fn open_port_line_session(
     )
     .await
     {
-        Ok(gov) => gov,
+        Ok(caller) => caller,
         Err(sentence) => {
             eprintln!("busbar: {instance} {PORT_LINE_CARRIER} serve refused to start: {sentence}");
             return Err(1);
         }
     };
     tracing::info!(
-        governed = gov.is_governed(),
+        governed = caller.caller().admitted.is_some(),
         "{PORT_LINE_CARRIER} serve: session bound; serving on stdin/stdout"
     );
-    let principal = session_principal(&gov);
-    Ok(busbar_kernel::plane_driver::port::LineCaller {
-        principal: Arc::from(principal.as_str()),
-        authenticated: gov.key().is_some(),
-        admitted: gov.key,
-    })
-}
-
-/// The principal the session's carrier units run as, spelled once when the session opens.
-pub(crate) fn session_principal(gov: &busbar_contract::records::PlaneRequestCtx) -> String {
-    gov.key().map_or_else(
-        || {
-            busbar_contract::auth::AuthPrincipal(None)
-                .actor_id()
-                .to_string()
-        },
-        |k| k.id.clone(),
-    )
+    Ok(caller)
 }
 
 /// When the session's remaining units are ended: the clock read once, as the session ends.

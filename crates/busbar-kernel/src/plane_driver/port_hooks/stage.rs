@@ -449,6 +449,9 @@ impl Effects for Observed<'_> {
     fn admission(&self) -> Option<&super::super::port_admission::Pending> {
         self.inner.admission()
     }
+    fn render_request(&self) -> Option<&crate::limits::process_admission::RequestLease> {
+        self.inner.render_request()
+    }
     fn issued_member(&self) -> Option<&str> {
         self.inner.issued_member()
     }

@@ -45,7 +45,7 @@ impl NativeOrdinaryTerminalSlot {
     ) -> Result<Arc<Self>, NativeAdmissionError> {
         let credit = source
             .try_reserve(Layout::new::<Self>().size())
-            .map_err(|_| NativeAdmissionError::Declaration)?;
+            .map_err(|_| NativeAdmissionError::StorageCapacity)?;
         let reservation =
             OrdinaryTerminalReservation::reserve(source).map_err(NativeAdmissionError::Custody)?;
         Ok(Arc::new(Self {
@@ -154,7 +154,7 @@ impl PlaneMoney {
             return Err(NativeAdmissionError::NotLive);
         }
         let usage = open.usage_fold();
-        let snapshot = self
+        let mut snapshot = self
             .checkpoint_snapshot(
                 key,
                 open,
@@ -162,6 +162,9 @@ impl PlaneMoney {
                 (200..=299).contains(&end.caller_status),
             )
             .ok_or(NativeAdmissionError::Declaration)?;
+        snapshot.unread = open
+            .unread
+            .map(|reason| busbar_contract::kept::Text::fixed(reason.as_str()));
         // The original's last participant (no child left) gives the admission's hold on capped
         // windows back in the step that publishes its counts, under the same shard guards
         // (design d). The money shard stays locked, so no child can join meanwhile.
@@ -191,10 +194,7 @@ impl PlaneMoney {
         removed.fee.refundable = refundable;
         drop(all);
         drop(state);
-        if end.refused_unspent
-            && !removed.ledgered
-            && removed.last.iter().all(|unit| unit.amount == 0)
-        {
+        if removed.releases_request(end) {
             self.gov.release_request_observed(
                 &removed.money.charge,
                 removed.fee.account.observer.as_deref(),

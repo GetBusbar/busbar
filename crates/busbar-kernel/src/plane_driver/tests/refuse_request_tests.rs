@@ -165,3 +165,39 @@ fn a_refusal_of_an_unread_request_or_an_empty_body_lends_nothing() {
         assert_eq!(read(arg), (vec![tag::REFUSAL], None));
     }
 }
+
+#[test]
+fn a_large_admitted_render_argument_keeps_the_original_body() {
+    use crate::limits::process_admission::{AdmissionClass, ProcessAdmission, RequestLease};
+    struct Funded(RequestLease);
+    impl Effects for Funded {
+        fn emit(&self, _: u64, _: &[u8]) {}
+        fn render_request(&self) -> Option<&RequestLease> {
+            Some(&self.0)
+        }
+    }
+    let budget = ProcessAdmission::with_limits(1, 32 << 20, 1);
+    let request = Funded(budget.try_enter(AdmissionClass::Data).unwrap());
+    let plane = Kept::default();
+    let body = vec![b'x'; 16 << 20];
+    let items = refuse_request(&plane, &req(), &body, &failed(), &request);
+    assert_eq!(items[1], ToClient::Body(b"rendered".to_vec()));
+    let kept = plane.0.lock().unwrap();
+    let mut records = Records::new(&kept[0]);
+    assert_eq!(records.next().unwrap().unwrap().tag, tag::REFUSAL);
+    let record = records.next().unwrap().unwrap();
+    assert_eq!(record.tag, tag::BODY);
+    assert!(record.body == body.as_slice());
+    assert!(records.next().is_none());
+    assert_eq!(budget.used(), (0, 0));
+}
+
+#[test]
+fn an_unfunded_large_request_uses_the_complete_plain_refusal() {
+    let plane = Kept::default();
+    let body = vec![b'x'; 16 << 20];
+    let decision = failed();
+    let items = refuse_request(&plane, &req(), &body, &decision, &Quiet);
+    assert_eq!(items, super::plain_refusal(&decision));
+    assert!(plane.0.lock().unwrap().is_empty());
+}

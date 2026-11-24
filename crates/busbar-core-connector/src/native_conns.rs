@@ -744,6 +744,7 @@ impl Exchange {
         &mut self,
         cx: &mut Context<'_>,
         buf: &mut [u8],
+        fields: Option<&mut busbar_contract::secure::SecureVec>,
         storage: &StorageSource,
     ) -> Poll<Result<Piece, ConnError>> {
         if self.ended {
@@ -756,7 +757,7 @@ impl Exchange {
         let Some(mut conn) = shared::riding(&mut self.state) else {
             return Poll::Ready(Err(ConnError::Closed));
         };
-        match conn.poll_read(cx, stream, buf) {
+        match conn.poll_read(cx, stream, buf, fields) {
             Poll::Pending => {
                 self.let_go_of_head(false);
                 Poll::Pending
@@ -812,7 +813,7 @@ impl Exchange {
             // A message-framing upstream carries messages after its open (a binary piece that ends its message;
             // the connection table's typed write is `Connector::write_native_message`).
             Poll::Ready(Ok(_)) if self.upgraded.is_some() => {
-                self.write_message(cx, bytes, (false, true), storage)
+                self.write_message(cx, bytes, (false, true), false, storage)
             }
             Poll::Ready(Ok(_)) => Err(ConnError::Closed),
         }
@@ -1491,6 +1492,7 @@ impl super::Connector {
         native: &NativeHeld,
         waker: &Waker,
         buf: &mut [u8],
+        fields: Option<&mut busbar_contract::secure::SecureVec>,
     ) -> Result<Piece, ConnError> {
         let Some(storage) = self.native.get().map(|natives| &natives.storage) else {
             return Err(ConnError::Closed);
@@ -1498,7 +1500,7 @@ impl super::Connector {
         let Some(mut exchange) = native.begin(waker) else {
             return Err(ConnError::Pending);
         };
-        let read = exchange.read(&mut Context::from_waker(waker), buf, storage);
+        let read = exchange.read(&mut Context::from_waker(waker), buf, fields, storage);
         // A message-framing upstream: what this read stated is kept in the entry for the reader's next question
         // (the kind of the piece it was handed; the code the far end closed with).
         if native.carries_messages() {
@@ -1554,6 +1556,7 @@ impl super::Connector {
         waker: &Waker,
         bytes: &[u8],
         (text, end): (bool, bool),
+        close_on_empty: bool,
     ) -> Result<usize, ConnError> {
         let Some(storage) = self.native.get().map(|natives| &natives.storage) else {
             return Err(ConnError::Closed);
@@ -1561,8 +1564,13 @@ impl super::Connector {
         let Some(mut exchange) = native.begin(waker) else {
             return Err(ConnError::Pending);
         };
-        let wrote =
-            exchange.write_message(&mut Context::from_waker(waker), bytes, (text, end), storage);
+        let wrote = exchange.write_message(
+            &mut Context::from_waker(waker),
+            bytes,
+            (text, end),
+            close_on_empty,
+            storage,
+        );
         let again = self.redial_native(&mut exchange, waker);
         // A connection whose session states that it multiplexes is shared from here on: later opens to the
         // same key on this core ride it.

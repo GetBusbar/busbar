@@ -517,6 +517,7 @@ fn take_from(
     one: &mut Stream,
     buf: &mut [u8],
     far_end_closed: bool,
+    fields: Option<&mut SecureVec>,
 ) -> Option<Result<Piece, NativeFailure>> {
     let id = StreamId(one.id);
     let first = one.inbox.front_mut()?;
@@ -526,13 +527,14 @@ fn take_from(
             declared_len,
             block,
         } => {
-            if block.len() > buf.len() {
+            if block.len() <= buf.len() {
+                buf[..block.len()].copy_from_slice(block.as_slice());
+            } else if fields.is_none() {
                 return Some(Err(NativeFailure::at(
                     stage::FRAMER,
                     "the far end's head does not fit the reader's buffer",
                 )));
             }
-            buf[..block.len()].copy_from_slice(block.as_slice());
             let code = *status;
             Piece {
                 kind: PieceKind::Fields,
@@ -569,13 +571,14 @@ fn take_from(
             piece
         }
         Inbound::Trailers(block) => {
-            if block.len() > buf.len() {
+            if block.len() <= buf.len() {
+                buf[..block.len()].copy_from_slice(block.as_slice());
+            } else if fields.is_none() {
                 return Some(Err(NativeFailure::at(
                     stage::FRAMER,
                     "the far end's trailers do not fit the reader's buffer",
                 )));
             }
-            buf[..block.len()].copy_from_slice(block.as_slice());
             plain_piece(PieceKind::Fields, id, block.len(), true)
         }
         Inbound::End => {
@@ -591,7 +594,14 @@ fn take_from(
             return Some(Err(crate::cold::conns::native_reset(code, far_end_closed)));
         }
     };
-    one.inbox.pop_front();
+    let taken = one.inbox.pop_front();
+    if piece.len > buf.len() {
+        if let (Some(out), Some(Inbound::Head { block, .. } | Inbound::Trailers(block))) =
+            (fields, taken)
+        {
+            *out = block;
+        }
+    }
     if one.inbox.is_empty() {
         one.inbox = VecDeque::new();
     }
@@ -981,9 +991,19 @@ impl NativeConnection {
         stream: u64,
         buf: &mut [u8],
     ) -> Poll<Result<Piece, NativeFailure>> {
+        self.poll_read_fields(cx, stream, buf, None)
+    }
+
+    pub(crate) fn poll_read_fields(
+        &mut self,
+        cx: &mut Context<'_>,
+        stream: u64,
+        buf: &mut [u8],
+        mut fields: Option<&mut SecureVec>,
+    ) -> Poll<Result<Piece, NativeFailure>> {
         self.drive();
         loop {
-            if let Some(piece) = self.take_piece(stream, buf) {
+            if let Some(piece) = self.take_piece(stream, buf, fields.as_deref_mut()) {
                 // The reader took body bytes: on a multiplexed session that is the credit that reopens the
                 // stream window (`CONSUMED`), given once half the window is owed.
                 if let Ok(taken) = &piece {
@@ -1726,9 +1746,14 @@ impl NativeConnection {
     }
 
     /// The next waiting piece of `stream`, copied into `buf` (and released from the inbox once whole).
-    fn take_piece(&mut self, stream: u64, buf: &mut [u8]) -> Option<Result<Piece, NativeFailure>> {
+    fn take_piece(
+        &mut self,
+        stream: u64,
+        buf: &mut [u8],
+        fields: Option<&mut SecureVec>,
+    ) -> Option<Result<Piece, NativeFailure>> {
         let one = self.lanes.get_mut(&stream)?;
-        take_from(one, buf, self.eof)
+        take_from(one, buf, self.eof, fields)
     }
 
     /// The length of the field block of `stream` head, when the head is its next waiting piece: what a reader

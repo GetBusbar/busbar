@@ -367,7 +367,10 @@ impl NativeBinding {
             &detach,
         ) {
             CredGet::Ready(result) => result.map(NativeCredential::Shared),
-            CredGet::Wait(wait) => wait.await.map(NativeCredential::Shared),
+            CredGet::Wait(wait) => tokio::time::timeout_at(cx.deadline.into(), wait)
+                .await
+                .map_err(|_| PortError::Call(busbar_plugin_abi::fail::CallError::Deadline))?
+                .map(NativeCredential::Shared),
             CredGet::Direct(direct) => direct.await.map(NativeCredential::Direct),
         };
         result

@@ -326,7 +326,10 @@ async fn eof_and_stop_retire_a_writer_stuck_in_write_or_flush() {
                 stop,
                 move |caller| {
                     *observed_failure = Some(Arc::clone(&caller.failure));
-                    caller.out.try_send(output_line(QUEUED_LINE)).unwrap();
+                    caller
+                        .out
+                        .try_send(output_line(QUEUED_LINE).into())
+                        .unwrap();
                     (
                         |_| std::future::ready(()),
                         move || {
@@ -367,8 +370,11 @@ async fn queued_lines_and_a_units_answer_drain_whole_and_in_order() {
         ProcessAdmission::new(0),
         std::future::pending::<()>(),
         |caller| {
-            caller.out.try_send(output_line(b"first")).unwrap();
-            caller.out.try_send(output_line(b"second\n")).unwrap();
+            caller.out.try_send(output_line(b"first").into()).unwrap();
+            caller
+                .out
+                .try_send(output_line(b"second\n").into())
+                .unwrap();
             (
                 move |line: OwnedInput| {
                     let caller = Arc::clone(&caller);
@@ -512,7 +518,10 @@ async fn writer_errors_and_panics_end_the_serve_without_repolling_a_finished_joi
                 std::future::pending::<()>(),
                 |caller| {
                     failure = Some(Arc::clone(&caller.failure));
-                    caller.out.try_send(output_line(QUEUED_LINE)).unwrap();
+                    caller
+                        .out
+                        .try_send(output_line(QUEUED_LINE).into())
+                        .unwrap();
                     (|_| std::future::ready(()), || {})
                 },
             ))
@@ -554,7 +563,10 @@ async fn an_existing_input_error_survives_the_output_drain_timeout() {
         std::future::pending::<()>(),
         |caller| {
             failure = Some(Arc::clone(&caller.failure));
-            caller.out.try_send(output_line(QUEUED_LINE)).unwrap();
+            caller
+                .out
+                .try_send(output_line(QUEUED_LINE).into())
+                .unwrap();
             (|_| std::future::ready(()), || {})
         },
     ))
@@ -1050,7 +1062,10 @@ async fn output_failure_cancels_a_global_waiter_without_local_units() {
             writer,
             std::future::pending::<()>(),
             |caller| {
-                caller.out.try_send(output_line(QUEUED_LINE)).unwrap();
+                caller
+                    .out
+                    .try_send(output_line(QUEUED_LINE).into())
+                    .unwrap();
                 (
                     |_| async {
                         panic!("a network-owned slot does not admit stdio");

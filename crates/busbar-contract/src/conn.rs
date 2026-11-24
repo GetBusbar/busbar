@@ -291,6 +291,16 @@ pub trait Conns: Send + Sync {
         text: bool,
     ) -> Result<usize, ConnError>;
 
+    /// Write one complete empty data message, preserving its text or binary kind.
+    fn write_empty_message(
+        &self,
+        caller: InstanceId,
+        conn: ConnId,
+        text: bool,
+    ) -> Result<usize, ConnError> {
+        self.write(caller, conn, &[], true, text)
+    }
+
     /// The next piece, its bytes into `buf`; with nothing ready, [`ConnError::Pending`] and interest
     fn read(
         &self,
@@ -1155,6 +1165,20 @@ pub trait PollConns: Conns {
         cx: &mut Context<'_>,
         buf: &mut [u8],
     ) -> Poll<Result<Piece, ConnError>>;
+
+    /// Read a body prefix into `buf`. The native reader can transfer an already buffered
+    /// atomic head or trailers into `fields` when the block exceeds that slice.
+    /// The caller supplies an empty field buffer for each piece.
+    fn poll_read_fields(
+        &self,
+        caller: InstanceId,
+        conn: ConnId,
+        cx: &mut Context<'_>,
+        buf: &mut [u8],
+        _fields: &mut crate::secure::SecureVec,
+    ) -> Poll<Result<Piece, ConnError>> {
+        self.poll_read(caller, conn, cx, buf)
+    }
 
     /// Why `caller`'s connection `conn` failed, once it has ([`DeclaredConns::cause`]), for the
     /// host-side reader that must tell the host's own outbound framer fault
