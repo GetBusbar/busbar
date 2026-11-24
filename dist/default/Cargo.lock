@@ -932,6 +932,7 @@ dependencies = [
  "busbar-plugin-abi",
  "tokio",
  "tracing",
+ "zerocopy",
  "zeroize",
 ]
 
