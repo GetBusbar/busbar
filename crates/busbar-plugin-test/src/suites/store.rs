@@ -6,8 +6,9 @@
 //! guard and zeroize run as in production) and drives the resulting `PersistenceBackend` with raw candidates.
 //!
 //! The slot-row cases come from `busbar_contract::persistence::conformance` (STORE-TRANSACTIONS §8
-//! item 18: 8.1, 8.2, 8.2b, 8.2c, 8.3, 8.4); the cases written here are C13 and C20 plus the C-STORE-INFO
-//! checks. Every case runs on its own instance, so the `config` must open an empty dataset on every open
+//! item 18: 8.1, 8.2, 8.2b, 8.2c, 8.3, 8.4, and M17's `atomic` case for `FB_ATOMIC_COMMIT`); the cases
+//! written here are C13 and C20 plus the C-STORE-INFO checks. Every case runs on its own instance, so the
+//! `config` must open an empty dataset on every open
 //! (store-memory does; for a file-backed store write the instance name into the path with the literal token
 //! `{instance}`, which the suite replaces in `config` before each open).
 //!
@@ -159,6 +160,15 @@ mod cases {
         drop(live);
         let live = open("c20");
         h.block_on(c20_put_then_delete(live.backend()));
+        drop(live);
+
+        // M17, the atomic-commit fact: the open above already refused a store that does not declare
+        // `FB_ATOMIC_COMMIT` (BUSBAR-3174); this is the proof the declaration stands for, at the bound the store
+        // declares (its `max_out`). The crash case needs the store's native subject
+        // (`conformance::interrupted_commit_is_all_or_nothing`).
+        let live = open("atomic");
+        let bound = live.0.max_commit_bytes();
+        h.block_on(sdk::atomic_commit(&live, bound));
         drop(live);
 
         // Nothing the suite did may have been refused unnoticed.
