@@ -1858,25 +1858,25 @@ diagnostics! {
     /// `POST /auth/token` refused: self-serve minting is disabled by `auth.policy.self_mint` (403).
     TOKEN_EXCHANGE_SELF_MINT_DISABLED = 4060, Auth, BenignRecurring, "token-exchange-self-mint-disabled", "1.6.0", false,
         "Token-exchange refused: self-serve minting is disabled",
-        "A verified identity asked `POST /auth/token` for a self-serve key, but `auth.policy.self_mint` is false. The caller gets a 403 with this code and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#self_mint_disabled`, at most once per principal per 60 seconds. Nothing is minted. Only a caller the data chain verified reaches this refusal.",
+        "A verified identity asked `POST /auth/token` for a self-serve key, but `auth.policy.self_mint` is false. The caller gets a 403 with this code and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#self_mint_disabled`, at most once per principal per 60 seconds (repeats are counted, and the next row for that key ends its resource in `;suppressed=<n>`). Nothing is minted. Only a caller the data chain verified reaches this refusal.",
         "Nothing, if self-serve minting is meant to be off. To let users mint their own keys, set `auth.policy.self_mint` to true.";
 
     /// `POST /auth/token` refused: no role of the identity is bound to a group under its identity provider (403).
     TOKEN_EXCHANGE_UNBOUND = 4061, Auth, BenignRecurring, "token-exchange-unbound", "1.6.0", false,
         "Token-exchange refused: no self-serve grant for this identity",
-        "A verified identity asked `POST /auth/token` for a self-serve key, but none of its roles is bound under the identity provider that verified it, or the bound role names no `group` to charge. The caller gets a 403 with this code and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#unbound`, at most once per principal per 60 seconds. Nothing is minted. Only a caller the data chain verified reaches this refusal.",
+        "A verified identity asked `POST /auth/token` for a self-serve key, but none of its roles is bound under the identity provider that verified it, or the bound role names no `group` to charge. The caller gets a 403 with this code and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#unbound`, at most once per principal per 60 seconds (repeats are counted, and the next row for that key ends its resource in `;suppressed=<n>`). Nothing is minted. Only a caller the data chain verified reaches this refusal.",
         "Add a role binding with a `group` for the identity's role under that identity provider, or leave the identity without a self-serve key.";
 
     /// `POST /auth/token` refused: the key the identity would mint is over the mint ceiling (403).
     TOKEN_EXCHANGE_OVER_CEILING = 4062, Auth, BenignRecurring, "token-exchange-over-ceiling", "1.6.0", false,
         "Token-exchange refused: the key would be over the mint ceiling",
-        "A verified identity asked `POST /auth/token` for a self-serve key that `auth.policy` does not allow: its TTL, binding mode or scopes exceed the block or per-role mint ceilings. The caller gets a 403 with this code (the ceiling that bit is not named to the caller) and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#over_ceiling`, at most once per principal per 60 seconds. Nothing is minted.",
+        "A verified identity asked `POST /auth/token` for a self-serve key that `auth.policy` does not allow: its TTL, binding mode or scopes exceed the block or per-role mint ceilings. The caller gets a 403 with this code (the ceiling that bit is not named to the caller) and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#over_ceiling`, at most once per principal per 60 seconds (repeats are counted, and the next row for that key ends its resource in `;suppressed=<n>`). Nothing is minted.",
         "Raise the ceiling in `auth.policy` (`max_ttl`, `binding_modes`, the per-role `mint_ceilings`) if the grant is intended, or narrow the role binding.";
 
     /// `POST /auth/token` refused: the verified identity's replay claim was already won (401).
     TOKEN_EXCHANGE_REPLAY_LOST = 4063, Auth, BenignRecurring, "token-exchange-replay-lost", "1.6.0", false,
         "Token-exchange refused: the credential was already exchanged",
-        "A verified identity's single-use credential had already been claimed by an earlier exchange, so this one is refused. The caller still receives the one uniform unverified 401, so a replay learns nothing about the credential; the code appears in the node's diagnostics and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#replay_lost`, at most once per principal per 60 seconds.",
+        "A verified identity's single-use credential had already been claimed by an earlier exchange, so this one is refused. The caller still receives the one uniform unverified 401, so a replay learns nothing about the credential; the code appears in the node's diagnostics and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#replay_lost`, at most once per principal per 60 seconds (repeats are counted, and the next row for that key ends its resource in `;suppressed=<n>`).",
         "Nothing for a single replay. Repeated rows for one principal point to a client that exchanges the same credential twice or to a captured credential being replayed; revoke the credential at the identity provider.";
 
     /// A login limiter is disabled by config.
