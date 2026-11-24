@@ -348,3 +348,11 @@ BUSBAR-3179	config-browser-login-public-url	1.6.0
 BUSBAR-3180	config-browser-login-signing-key	1.6.0
 BUSBAR-3177	config-browser-login-no-authorize-origin	1.6.0
 BUSBAR-3178	config-browser-login-plugin	1.6.0
+BUSBAR-4064	login-authorize-origin-refused	1.6.0
+BUSBAR-4065	login-authorize-url-refused	1.6.0
+BUSBAR-4066	login-state-unsealed	1.6.0
+BUSBAR-4067	login-state-too-large	1.6.0
+BUSBAR-4068	login-plugin-not-run	1.6.0
+BUSBAR-4069	login-plugin-deadline-exceeded	1.6.0
+BUSBAR-4070	login-begin-ceiling	1.6.0
+BUSBAR-4071	login-callback-throttled	1.6.0
