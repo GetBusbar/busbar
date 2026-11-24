@@ -645,10 +645,13 @@ pub fn linked_source(
     }
     out.push_str("];\n");
 
-    // THE RETIRED TABLE: in every build (a deployment may name a retired plugin whatever this build links).
+    // THE RETIRED TABLE: in every build that loads plugin images (a deployment may name a retired plugin
+    // whatever this build links); `root::retired_carriers`, its only reader, is Linux and test only.
     out.push_str(
         "/// The plugins this distribution retired (`[package.metadata.busbar.retired-plugins]`): each one's\n\
-         /// identity, its other spellings and what serves instead.\n\
+         /// identity, its other spellings and what serves instead. Read only by `root::retired_carriers`,\n\
+         /// so it is built on the same targets (the Linux boot and the tests).\n\
+         #[cfg(any(target_os = \"linux\", test))]\n\
          static RETIRED_PLUGINS: &[crate::root::retired_carriers::RetiredPlugin] = &[\n",
     );
     for (identity, names, serves) in retired_rows(manifest) {
