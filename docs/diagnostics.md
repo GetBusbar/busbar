@@ -2702,7 +2702,7 @@ RETIRED. Nothing emits this code: the engine keeps no plane task store.
 
 RETIRED. Nothing emits this code. It reported an approval redemption refused because the shared spent-approval ledger could not be reached.
 
-**What to do:** Nothing emits this code. A one-time approval is redeemed through the host's records.claim service.
+**What to do:** Nothing emits this code.
 
 <a id="plane-calllog-empty-chain"></a>
 ### BUSBAR-7092 — Durable plane call log enumerates a principal with NO records — RETIRED *(retired)*

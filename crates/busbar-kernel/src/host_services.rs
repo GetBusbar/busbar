@@ -6,7 +6,6 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use busbar_contract::caps::IdempotencyKey;
 use busbar_contract::ids::RecordSchemaId;
 use busbar_contract::kinds::codes::Outcome;
 use busbar_contract::kinds::RecordBytes;
@@ -926,33 +925,6 @@ impl Drop for WorkOpening {
     }
 }
 
-type NativeClaimKey = (Arc<str>, RecordSchemaId, String);
-#[derive(Clone, Copy)]
-struct NativeClaimAttempt {
-    /// The earliest instant an earlier spend of the key binds this claim (store seconds).
-    issued_at: u64,
-    expires_at: u64,
-    pending: Option<crate::persistence::scoped::PendingClaim>,
-    driving: bool,
-}
-type NativeClaims = Arc<Mutex<HashMap<NativeClaimKey, NativeClaimAttempt>>>;
-struct NativeClaimGuard {
-    claims: NativeClaims,
-    key: NativeClaimKey,
-}
-impl Drop for NativeClaimGuard {
-    fn drop(&mut self) {
-        if let Some(attempt) = self
-            .claims
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get_mut(&self.key)
-        {
-            attempt.driving = false;
-        }
-    }
-}
-
 pub struct KernelServices {
     observations: observations_runtime::ObservationRuntime,
     outbound: crate::host_outbound::Custody,
@@ -971,7 +943,6 @@ pub struct KernelServices {
         Mutex<HashMap<Arc<str>, crate::host_record_bootstrap::Bootstrap>>,
     records: Option<Records>,
     pub(crate) persistence: Option<Arc<crate::persistence::facade::CoreStore>>,
-    native_claims: NativeClaims,
     workers: Option<Arc<dyn Offload>>,
     pending: Arc<PendingRecords>,
     units: Arc<crate::host_units::UnitRecords>,
@@ -1195,7 +1166,6 @@ impl KernelServices {
             native_record_bootstrap: Mutex::default(),
             records: None,
             persistence: Some(inputs.persistence),
-            native_claims: Arc::default(),
             workers: Some(inputs.workers),
             pending: Arc::default(),
             units: Arc::default(),
@@ -1239,7 +1209,6 @@ impl KernelServices {
             native_record_bootstrap: Mutex::default(),
             records: None,
             persistence: None,
-            native_claims: Arc::default(),
             workers: None,
             pending: Arc::default(),
             units: Arc::default(),
@@ -2636,7 +2605,7 @@ impl KernelServices {
         Ok((schema, records, workers))
     }
 
-    /// The refusal of a record read or claim on a host with no persistence bound.
+    /// The refusal of a record read on a host with no persistence bound.
     fn unbound(&self, caller: &Caller, kind: &str) -> Stored {
         match self.facts(caller) {
             None => Stored::refused(NOT_ADMITTED),
@@ -2685,10 +2654,6 @@ pub const NOT_ADMITTED: &str = "the instance is not admitted";
 pub const NOT_A_KIND: &str = "not a record kind the instance declared";
 
 pub const NO_STORE: &str = "no store is bound";
-
-pub const NO_TTL: &str = "a claim states its time to live";
-
-pub const EXPIRY_OVERFLOW: &str = "the claim's expiry overflows";
 
 pub const NO_DOMAIN: &str = "the instance declares no signing domain";
 
@@ -2820,19 +2785,6 @@ pub const DEMOTION_SEP: char = '\u{1f}';
 #[must_use]
 pub fn demotion_key(instance: &str, counterparty: &str) -> String {
     crate::cold::host::services_demotion_key(instance, counterparty)
-}
-
-#[must_use]
-pub fn claim_token(instance: &str, kind: &str, key: &[u8]) -> String {
-    let digest = busbar_contract::crypto::sha256_parts(&[
-        instance.as_bytes(),
-        &[0],
-        kind.as_bytes(),
-        &[0],
-        key,
-    ]);
-    let minted = IdempotencyKey::mint(&crate::seal::acquire(), digest);
-    hex::encode(minted.bytes())
 }
 
 /// THE HOST SERVICES, as the kernel serves them: one inherent method per service, called by the
@@ -3080,145 +3032,6 @@ impl KernelServices {
             Ok(None) => {}
         }
         Ran::Now(self.unbound(caller, &list.kind))
-    }
-
-    /// `records.claim`: put `key` of `kind` if absent, standing `ttl_ms` (never `0`).
-    pub fn records_claim(
-        &self,
-        caller: &Caller,
-        kind: &str,
-        key: &[u8],
-        ttl_ms: u64,
-        later: Later,
-    ) -> Ran {
-        if let Some(store) = self.persistence.as_ref() {
-            let schema = match self.native_records(caller, kind) {
-                Err(refused) => return Ran::Now(refused),
-                Ok(scope) => scope.map(|scope| scope.schema),
-            };
-            if ttl_ms == 0 {
-                return Ran::Now(Stored::refused(NO_TTL));
-            }
-            let Some(workers) = self.workers() else {
-                return Ran::Now(failed(NO_WORKERS));
-            };
-            let wall_ms = (self.wall_ms)();
-            let Some(expires_ms) = wall_ms.checked_add(ttl_ms) else {
-                return Ran::Now(Stored::refused(EXPIRY_OVERFLOW));
-            };
-            let expires_at = expires_ms.div_ceil(1000);
-            // A spend of the same key binds this claim when it fell inside the window before now.
-            let issued_at = wall_ms.saturating_sub(ttl_ms) / 1000;
-            if store
-                .register_claim_scope(caller.namespace(), kind)
-                .is_err()
-            {
-                return Ran::Now(failed(STORE_FAILED));
-            }
-            let token = claim_token(caller.namespace(), kind, key);
-            let Some(schema) = schema else {
-                return Ran::Now(failed(STORE_FAILED));
-            };
-            let claim_key = (Arc::clone(caller.namespace()), schema, token);
-            let attempt = {
-                let mut claims = self
-                    .native_claims
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner());
-                if !claims.contains_key(&claim_key)
-                    && claims.len() >= crate::host_records::QUEUE_CAP
-                {
-                    return Ran::Now(failed(QUEUE_FULL));
-                }
-                let attempt = claims
-                    .entry(claim_key.clone())
-                    .or_insert(NativeClaimAttempt {
-                        issued_at,
-                        expires_at,
-                        pending: None,
-                        driving: false,
-                    });
-                if attempt.driving {
-                    return Ran::Now(failed(WORKERS_REFUSED));
-                }
-                attempt.driving = true;
-                *attempt
-            };
-            let guard = NativeClaimGuard {
-                claims: Arc::clone(&self.native_claims),
-                key: claim_key,
-            };
-            let store = Arc::clone(store);
-            let instance = Arc::clone(caller.namespace());
-            return submit_async(workers, later, async move {
-                use crate::persistence::scoped::{ClaimOutcome, ScopedStore};
-                let (_, kind, token) = &guard.key;
-                let scoped = match ScopedStore::authorized(store, &instance, Vec::<String>::new()) {
-                    Ok(scoped) => scoped,
-                    Err(_) => return failed(STORE_FAILED),
-                };
-                let result = match attempt.pending {
-                    Some(pending) => scoped.retry_claim(kind.as_str(), pending).await,
-                    None => {
-                        scoped
-                            .redeem_since(
-                                kind.as_str(),
-                                token,
-                                attempt.issued_at,
-                                attempt.expires_at,
-                            )
-                            .await
-                    }
-                };
-                match result {
-                    Ok(ClaimOutcome::Claimed) => {
-                        guard
-                            .claims
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner())
-                            .remove(&guard.key);
-                        Stored::ready(svc::CLAIM_WON)
-                    }
-                    Ok(ClaimOutcome::AlreadyClaimed | ClaimOutcome::Expired) => {
-                        guard
-                            .claims
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner())
-                            .remove(&guard.key);
-                        Stored::ready(svc::CLAIM_TAKEN)
-                    }
-                    Ok(
-                        ClaimOutcome::Pending(pending)
-                        | ClaimOutcome::Reconcile(pending)
-                        | ClaimOutcome::Busy(pending),
-                    ) => {
-                        if let Some(attempt) = guard
-                            .claims
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner())
-                            .get_mut(&guard.key)
-                        {
-                            attempt.pending = Some(pending);
-                        }
-                        failed(STORE_FAILED)
-                    }
-                    Err(_) => failed(STORE_FAILED),
-                }
-            });
-        }
-        // The caller's own standing and its `in` are judged first: a misconfigured claim is
-        // REFUSED. Only a well-formed claim of a declared kind, on a host with no store bound,
-        // is UNSERVED: the host keeps no claim ledger, and single use is the caller's own.
-        if let Err(refused) = self.declared(caller, kind) {
-            return Ran::Now(refused);
-        }
-        if ttl_ms == 0 {
-            return Ran::Now(Stored::refused(NO_TTL));
-        }
-        if (self.wall_ms)().checked_add(ttl_ms).is_none() {
-            return Ran::Now(Stored::refused(EXPIRY_OVERFLOW));
-        }
-        Ran::Now(Stored::unserved(NO_STORE))
     }
 
     /// `sign`: sign `data` under `caller`'s declared signing domain.

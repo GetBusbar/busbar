@@ -557,10 +557,9 @@ backup. The engine then:
 - moves the configuration generation to at least `restore_epoch << 40` (1,099,511,627,776 for the
   first restore), so `config_generation` and the config ETag
   `"<deployment_id>.<config_generation>"` never repeat a value served before the restore;
-- refuses, as already used, every replay claim (signed-request replay keys, plugin `records.claim`
-  keys) whose window reaches back before the detection, and every hosted login state issued before
-  it. A replay-protected request is refused for one replay window after the restore; a request
-  signed after that is served;
+- refuses, as already used, every replay claim (signed-request replay keys) whose window reaches back
+  before the detection, and every hosted login state issued before it. A replay-protected request is
+  refused for one replay window after the restore; a request signed after that is served;
 - writes one `StoreRestore` record on the journal of the node that bumped the epoch and one
   `store.restored` row (severity `error`) to the admin audit, with `restore_epoch`, `detected_at`,
   `witnessed_seq`, `witnessed_epoch`, `stored_seq` and `stored_epoch`, and logs the restore at
