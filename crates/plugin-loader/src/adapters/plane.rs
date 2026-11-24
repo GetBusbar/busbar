@@ -1252,6 +1252,60 @@ fn decode_recording(
     walk(call, demux, declaration, exchange, recs, &mut hand)
 }
 
+/// The plane answers refused because they stated a word the plugin interface retired (BUSBAR-7115
+/// `plane-retired-word`, INTERFACE-MOVE "Coded refusals"), process-wide. Counted on the refusal path only.
+static RETIRED_WORD_REFUSALS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// How many plane answers this process refused for a retired interface word (BUSBAR-7115).
+pub fn retired_word_refusals() -> u64 {
+    RETIRED_WORD_REFUSALS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// A retired interface word one refused answer stated: a retired record number, or a retired usage source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetiredWord {
+    Tag(u16),
+    UsageSource(u32),
+}
+
+/// The first retired word `recs` states at its top level, if any: a record number on the plane kind's retired
+/// list, or a USAGE / EXPECT stating a usage source the move retired (2 estimated, 3 floor).
+pub fn retired_word(recs: Records<'_>) -> Option<RetiredWord> {
+    recs.filter_map(Result::ok).find_map(|rec| {
+        if p::RETIRED_TAGS.contains(&rec.tag) {
+            return Some(RetiredWord::Tag(rec.tag));
+        }
+        if rec.tag != t::USAGE && rec.tag != t::EXPECT {
+            return None;
+        }
+        let source = rec.pod_tail::<p::UsageRec>().ok()?.0.source;
+        p::RETIRED_VALUES
+            .iter()
+            .any(|&(name, value)| name.starts_with("SRC_") && value == source)
+            .then_some(RetiredWord::UsageSource(source))
+    })
+}
+
+/// The coded refusal of a plane answer that stated a retired word: the plane sees only the generic plane fault
+/// its answer already is; the operator log gets BUSBAR-7115 (instance and word, never the answer's bytes),
+/// rate-limited to the first refusal and each power of two after it, with the running count.
+#[cold]
+fn note_retired_word(who: &str, recs: Records<'_>) {
+    let Some(word) = retired_word(recs) else {
+        return;
+    };
+    let count = RETIRED_WORD_REFUSALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+    if count.is_power_of_two() {
+        tracing::warn!(
+            code = "BUSBAR-7115",
+            instance = who,
+            word = ?word,
+            refusals = count,
+            "a plane stated a word the plugin interface retired: its answer is refused"
+        );
+    }
+}
+
 /// One pass over a plane answer's records (`perf/work-budget.toml`: one per plane answer).
 #[inline]
 fn tally_walk() {
@@ -1291,6 +1345,7 @@ impl From<Refusal> for Judged {
 /// refused exactly as the envelope-then-decode order refused it.
 #[allow(clippy::too_many_arguments)]
 fn one_walk(
+    who: &str,
     call: Call,
     answer: Unwalked<'_>,
     demux: bool,
@@ -1312,6 +1367,7 @@ fn one_walk(
                 sink,
                 record,
             )
+            .inspect_err(|_| note_retired_word(who, recs))
         })
         .map_err(Judged::from)
 }
@@ -1384,6 +1440,7 @@ pub(crate) fn judge_recorded(
         DeferredAnswer::Unwalked(answer) => {
             tally_answer(false);
             one_walk(
+                "",
                 call,
                 answer,
                 false,
@@ -1560,7 +1617,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::OUTPUT_UNREAD => flow && !core::mem::replace(&mut s.unread, true),
         t::ATTEMPT => call == Call::Upstream || call == Call::Piece(p::FROM_UPSTREAM),
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
-        t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => flow,
+        t::LOOKUP | t::ENTITLE | t::JUDGE | t::TRUST => flow,
         t::WORK | t::RENDEZVOUS | t::OBS_SCOPE | t::CH_READY | t::I_ISSUE_FOR_RESOURCE => flow,
         t::MEMBER_SET_HEALTH | t::CREDENTIAL => flow,
         t::DEMUX => call == Call::Demux && !core::mem::replace(&mut s.demux, true),
@@ -1626,7 +1683,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         | t::UP_BODY
         | t::UP_MSG => s.up = true,
         t::UP_END | t::UP_CUT | t::EX_MSG | t::UP_OPEN => s.up = true,
-        t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => s.intent = true,
+        t::LOOKUP | t::ENTITLE | t::JUDGE | t::TRUST => s.intent = true,
         t::WORK | t::CHANNEL | t::RENDEZVOUS | t::OBS_SCOPE | t::OBSERVE => s.intent = true,
         t::I_ISSUE_FOR_RESOURCE | t::MEMBER_SET_HEALTH | t::CREDENTIAL => s.intent = true,
         t::ATTEMPT => {
@@ -1987,15 +2044,6 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         }
 
         t::I_ISSUE_FOR_RESOURCE => issue(rec)?,
-        t::SIGN => {
-            let (sg, payload) = rec.pod_tail::<p::SignRec>()?;
-            check(sg.flags == p::SIGN_JWS_COMPACT || sg.flags == p::SIGN_JWS_DETACHED)?;
-            PlaneOut::Sign {
-                check: sg.check,
-                flags: sg.flags,
-                payload,
-            }
-        }
         t::CHANNEL => channel(rec)?,
         t::CH_READY => {
             let (u, tail) = rec.pod_tail::<U32Rec>()?;
@@ -2649,7 +2697,10 @@ impl<N: Needs> PlaneAdapter<N> {
             sink,
             &mut |observation| self.record_metric(observation),
         )
-        .map_err(|r| PortError::Call(CallError::Fault(r)))
+        .map_err(|r| {
+            note_retired_word(&self.proxy.instance().name, answer.records());
+            PortError::Call(CallError::Fault(r))
+        })
     }
 
     /// An answer of `call` as the plane shim returned it (`Envelope`): judged whole already, or an unwalked OK
@@ -2681,6 +2732,7 @@ impl<N: Needs> PlaneAdapter<N> {
             }
         };
         one_walk(
+            &self.proxy.instance().name,
             call,
             answer,
             demux,

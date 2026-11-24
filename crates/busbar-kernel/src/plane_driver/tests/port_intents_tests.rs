@@ -12,15 +12,14 @@ use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
 use busbar_plugin_abi::fail::refused::{R_DENIED, R_INVALID, R_NOT_FOUND, R_UNSUPPORTED};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::plane::{
-    CommittedRec, IssuedRec, LookupHit, ObsReceipt, ObsScopeAns, RefusalRec, SignedRec, TrustAns,
+    CommittedRec, IssuedRec, LookupHit, ObsReceipt, ObsScopeAns, RefusalRec, TrustAns,
     TrustItemState, UsageRec, WorkAns, DEST_ALLOWED, DEST_INTERNAL, DISTRUST_CHANGED,
     DISTRUST_NONE, DISTRUST_NOT_APPROVED, DISTRUST_UNSIGHTED, FROM_CORE, ISSUE_ONCE,
     JUDGE_REFUSE_PRIVATE, JUDGE_RESOLVE, LK_CALLER, LK_PREFIX, OBS_ATTACH, OBS_CREATE, OBS_FINAL,
     OBS_READY, OBS_REFUSED, P_COMMITTED, P_ENTITLE, P_ISSUED, P_JUDGED, P_LOOKUP, P_OBSERVED,
     P_RENDEZVOUS, P_RV_FAILED, P_SIGNED, P_STORE_FAILED, P_TRUST, P_WORK, RV_ACCEPT, RV_REMOTE,
-    SIGNED_ALGORITHM, SIGNED_VERIFIED, SIGN_JWS_COMPACT, SIGN_JWS_DETACHED, TRUST_SERVES,
-    TRUST_STATE, TS_APPROVED, TS_SIGHTED, WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE,
-    WORK_SETTLED,
+    SIGNED_ALGORITHM, SIGNED_VERIFIED, TRUST_SERVES, TRUST_STATE, TS_APPROVED, TS_SIGHTED,
+    WORK_FIND, WORK_LIVE, WORK_OPEN, WORK_SETTLE, WORK_SETTLED,
 };
 use busbar_plugin_abi::records::{commit, tag as g, RecPredRec, RecPutRec, Records, Reply, Writer};
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
@@ -35,7 +34,7 @@ use crate::plane_driver::port_services::ObservationIn;
 use crate::plane_driver::port_session::{
     finish, Calls, Effects, MediaRule, SessionError, Task, ToClient, Violation,
 };
-use crate::plane_grants::{SignedJws, TicketMint};
+use crate::plane_grants::TicketMint;
 use crate::plugin_records::{CommitOp, CommitOutcome, RecordsDenied, Scope};
 
 /// A held media bridge: writes what the resolver asks of it into the host's call log.
@@ -134,9 +133,6 @@ enum It {
         scope: Option<[u8; 32]>,
     },
     Observe,
-    Sign {
-        flags: u32,
-    },
     /// I_ISSUE_FOR_RESOURCE for `resource`, single use.
     Issue {
         resource: &'static str,
@@ -282,11 +278,6 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 party: "example",
                 payload: b"doc",
                 signatures: b"[]",
-            }),
-            It::Sign { flags } => sink(PlaneOut::Sign {
-                check: 6,
-                flags: *flags,
-                payload: b"card",
             }),
             It::Issue { resource, record } => sink(PlaneOut::IssueForResource {
                 check: 9,
@@ -527,10 +518,6 @@ impl IntentHost for Host {
         ));
     }
 
-    fn sign<'a>(&'a self, payload: &'a [u8], detached: bool) -> BoxFut<'a, Result<SignedJws, u32>> {
-        Box::pin(async move { self.sign_now(payload, detached) })
-    }
-
     fn sight<'a>(
         &'a self,
         party: &'a str,
@@ -711,21 +698,6 @@ impl Host {
         match self.refuse {
             Some(code) => Err(code),
             None => Ok((format!("{}bbt1.xyz", m.prefix).into(), 1234)),
-        }
-    }
-
-    fn sign_now(&self, payload: &[u8], detached: bool) -> Result<SignedJws, u32> {
-        self.note(format!(
-            "sign {} detached={detached}",
-            String::from_utf8_lossy(payload)
-        ));
-        match self.refuse {
-            Some(code) => Err(code),
-            None if detached => Ok(SignedJws::Detached {
-                protected: "PROT".into(),
-                signature: "SIG".into(),
-            }),
-            None => Ok(SignedJws::Compact("h.p.s".into())),
         }
     }
 
@@ -1989,65 +1961,13 @@ fn an_issue_the_ticket_store_refuses_answers_its_generic_code_and_no_credential(
     assert_eq!(issued(&script), (9, R_UNSUPPORTED, 0, Vec::new()));
 }
 
+/// INTERFACE-MOVE row 8 (doctor-authorised change of `sign_answers_...` and of the signed-piece order case):
+/// host signing left the plane interface. An answer's grant and judge results still arrive in the IF order,
+/// and no piece is ever a signing answer (its retired bit, P_SIGNED, is never set).
 #[test]
-fn sign_answers_a_compact_jws_or_the_detached_pieces_or_a_refusal() {
-    let signed = |flags: u32, refuse: Option<u32>| {
-        let script = Script {
-            request: vec![It::Sign { flags }],
-            ..Script::default()
-        };
-        let host = Host {
-            refuse,
-            ..Host::default()
-        };
-        run(&script, &host, None).unwrap();
-        (host.seen(), only_piece(&script, P_SIGNED))
-    };
-    let (seen, bytes) = signed(SIGN_JWS_COMPACT, None);
-    assert_eq!(seen, ["sign card detached=false"]);
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    assert_eq!(rec.tag, busbar_plugin_abi::plane::tag::SIGNED);
-    let (ans, tail) = rec.pod_tail::<SignedRec>().unwrap();
-    assert_eq!((ans.check, ans.status, tail), (6, 0, &b"h.p.s"[..]));
-
-    let (seen, bytes) = signed(SIGN_JWS_DETACHED, None);
-    assert_eq!(seen, ["sign card detached=true"]);
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    let (ans, tail) = rec.pod_tail::<SignedRec>().unwrap();
-    assert_eq!(ans.status, 0);
-    let nested: Vec<(u16, String)> = Records::new(tail)
-        .map(|r| {
-            let r = r.unwrap();
-            (r.tag, r.text().unwrap().to_owned())
-        })
-        .collect();
-    assert_eq!(
-        nested,
-        [
-            (
-                busbar_plugin_abi::plane::tag::SG_PROTECTED,
-                "PROT".to_owned()
-            ),
-            (
-                busbar_plugin_abi::plane::tag::SG_SIGNATURE,
-                "SIG".to_owned()
-            )
-        ]
-    );
-
-    let (_, bytes) = signed(SIGN_JWS_COMPACT, Some(R_UNSUPPORTED));
-    let rec = Records::new(&bytes).next().unwrap().unwrap();
-    let (ans, tail) = rec.pod_tail::<SignedRec>().unwrap();
-    assert_eq!((ans.status, tail.len()), (R_UNSUPPORTED, 0));
-}
-
-#[test]
-fn the_signed_piece_comes_after_entitle_and_judged_in_the_if_order() {
+fn results_come_in_the_if_order_and_none_is_a_signing_answer() {
     let script = Script {
         request: vec![
-            It::Sign {
-                flags: SIGN_JWS_COMPACT,
-            },
             It::Judge {
                 dest: "example.com",
                 class: 0,
@@ -2059,7 +1979,8 @@ fn the_signed_piece_comes_after_entitle_and_judged_in_the_if_order() {
     };
     run_as(&script, &Host::default(), b"ID").unwrap();
     let kinds: Vec<u32> = script.got().iter().map(|p| p.1).collect();
-    assert_eq!(kinds, [P_ENTITLE, P_JUDGED, P_SIGNED]);
+    assert_eq!(kinds, [P_ENTITLE, P_JUDGED]);
+    assert!(kinds.iter().all(|k| k & P_SIGNED == 0));
 }
 
 fn trust_answers(bytes: &[u8]) -> Vec<(u32, u32, Vec<u8>)> {
@@ -2250,7 +2171,6 @@ fn a_host_with_no_service_installed_answers_fail_closed() {
         record: &[],
     }))
     .is_err());
-    assert!(finish(host.sign(b"x", false)).is_err());
     assert_ne!(host.trust_serves("example", None), DISTRUST_NONE);
     let mut items = TrustItems::default();
     let (verdict, root) = host.trust_state("example", &mut items);
