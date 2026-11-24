@@ -613,7 +613,7 @@ pub(crate) fn cohort_tag(cohort: BudgetEra) -> String {
     era_text(CohortTag(cohort))
 }
 
-pub(crate) fn cohort_model(cohort: BudgetEra, lane: &str) -> String {
+pub(crate) fn cohort_lane(cohort: BudgetEra, lane: &str) -> String {
     era_text(format_args!("{}{ERA_LANE_SEP}{lane}", CohortTag(cohort)))
 }
 

@@ -133,7 +133,7 @@ async fn correcting_one_day_drains_its_share_before_using_historical_capacity_by
         let dated = store.ledger().get_usage(&era_bucket, 0).await.unwrap();
         assert_eq!(input(&plain), remaining + 11 + balance);
         if delta == -2 {
-            let name = cohort_model(BudgetEra::at(raw, now), MODEL);
+            let name = cohort_lane(BudgetEra::at(raw, now), MODEL);
             assert!(!dated.lanes.iter().any(|m| m.lane == name));
         }
         for (cohort, expected) in [
@@ -141,7 +141,7 @@ async fn correcting_one_day_drains_its_share_before_using_historical_capacity_by
             (BudgetEra::at(raw, yesterday), 11),
             (BudgetEra::at(raw, now), balance),
         ] {
-            let name = cohort_model(cohort, MODEL);
+            let name = cohort_lane(cohort, MODEL);
             let count = dated
                 .lanes
                 .iter()
@@ -1525,11 +1525,11 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
         .quarantined_correction_negative_capacity(&key.id, 0)
         .unwrap();
     assert_eq!(
-        exact_count(&capacity, &cohort_model(BudgetEra::at(entry_b, now), &lane)),
+        exact_count(&capacity, &cohort_lane(BudgetEra::at(entry_b, now), &lane)),
         2
     );
     assert_eq!(
-        exact_count(&capacity, &cohort_model(BudgetEra::at(entry_a, now), &lane)),
+        exact_count(&capacity, &cohort_lane(BudgetEra::at(entry_a, now), &lane)),
         0,
         "distinct entries sharing a start never grant each other dependency capacity"
     );
@@ -1543,7 +1543,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
                 .get_usage(&era_bucket(&key.id), 0)
                 .await
                 .unwrap(),
-            &cohort_model(BudgetEra::at(entry_a, now), &lane)
+            &cohort_lane(BudgetEra::at(entry_a, now), &lane)
         ),
         1
     );
@@ -1561,7 +1561,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
                 .get_usage(&era_bucket(&key.id), 0)
                 .await
                 .unwrap(),
-            &cohort_model(BudgetEra::at(entry_a, now), &lane)
+            &cohort_lane(BudgetEra::at(entry_a, now), &lane)
         ),
         0,
         "independent era-A negative reaches the actual Store while era-B stays quarantined"
@@ -1612,7 +1612,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
         .quarantined_correction_negative_capacity(&key.id, 0)
         .unwrap();
     assert_eq!(
-        exact_count(&capacity, &cohort_model(BudgetEra::at(entry_b, now), &lane)),
+        exact_count(&capacity, &cohort_lane(BudgetEra::at(entry_b, now), &lane)),
         1,
         "confirmed absorbed custody reduces only the matching entry's capacity"
     );
@@ -1635,7 +1635,7 @@ async fn independent_entry_refund_posts_while_only_the_matching_entry_negative_i
         .quarantined_correction_negative_capacity(&key.id, 0)
         .unwrap();
     assert_eq!(
-        exact_count(&capacity, &cohort_model(BudgetEra::at(entry_b, now), &lane)),
+        exact_count(&capacity, &cohort_lane(BudgetEra::at(entry_b, now), &lane)),
         1
     );
 }

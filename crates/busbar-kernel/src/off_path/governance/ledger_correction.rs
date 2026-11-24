@@ -22,7 +22,7 @@ use crate::governance::state::ledger_adjust::{
     AdjustRefused, Adjustment, ADJUST_DOWN_BUCKET, ADJUST_UP_BUCKET,
 };
 use crate::governance::{
-    budget_window, cohort_model, cohort_tag, era_bucket, BudgetCell, BudgetEra, CorrectionBranch,
+    budget_window, cohort_lane, cohort_tag, era_bucket, BudgetCell, BudgetEra, CorrectionBranch,
     GovState, LaneCell, MeteringRow, RecordStoreError, RecordStoreResult, ERA_FEE_UNIT,
 };
 use crate::off_path::governance::ledger as ledger_off_path;
@@ -1732,7 +1732,7 @@ impl GovState {
                         if dated_change != 0 {
                             prepare!(move_unit(
                                 &mut dated_after,
-                                &cohort_model(cohort, adj.lane),
+                                &cohort_lane(cohort, adj.lane),
                                 class,
                                 dated_change
                             ));
@@ -1743,7 +1743,7 @@ impl GovState {
                             if cohort != BudgetEra::from(0) {
                                 prepare!(move_unit(
                                     &mut dated_after,
-                                    &cohort_model(cohort, adj.lane),
+                                    &cohort_lane(cohort, adj.lane),
                                     class,
                                     remainder
                                 ));
@@ -2018,7 +2018,7 @@ fn capture_target(
             if lane.cohort() != BudgetEra::from(0) {
                 exact(add_units_difference(
                     &mut combined_dated,
-                    &cohort_model(lane.cohort(), &lane.lane),
+                    &cohort_lane(lane.cohort(), &lane.lane),
                     &lane.cur,
                     &lane.flushed_era,
                 ))?;
