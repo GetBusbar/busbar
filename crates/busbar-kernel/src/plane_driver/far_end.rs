@@ -2040,6 +2040,8 @@ impl EgressFarEnd<'_> {
             let live = &retirement.live;
             let member_set = Self::metric_member_set(&live.member_set, &live.member);
             let destination = live.member.destination;
+            // The handshake's words a far end can shape, bounded once for the line and `/stats` alike.
+            let text = crate::diagnostics::bounded_words(text);
             tracing::warn!(
                 target: "busbar::audit",
                 action = AUDIT_UPSTREAM_UNTRUSTED,
@@ -2050,7 +2052,7 @@ impl EgressFarEnd<'_> {
                 "an upstream's far end is not the destination configured; nothing was sent to it and the \
                  request is refused as not trusted (a possible interception)"
             );
-            e.telemetry.untrusted(member_set, destination, why, text);
+            e.telemetry.untrusted(member_set, destination, why, &text);
             e.telemetry.failover(member_set, net::UNTRUSTED);
             {
                 let mut w = self.lock();

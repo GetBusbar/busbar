@@ -22,7 +22,8 @@
 //! the next record (and line) written for that key states `suppressed=<n>`, the repeats held since
 //! the previous one. A key the limiter forgets to stay within its bound (4096 keys) still holding a
 //! count is reported in one summary record per action (`dest:*:...:suppressed=<n>`) as it goes.
-//! The line's reason is the handshake's words bounded as [`shown`] bounds a host: at most 256
+//! The line's reason is the handshake's words bounded by the one bounding the kernel's `upstream_untrusted`
+//! line and `/stats` reason also use (`busbar_kernel::diagnostics::bounded_words`): at most 256
 //! characters, control characters and newlines escaped. No record or line carries a certificate
 //! body, the peer's key, a credential or any part of the caller's request. The lines, records and
 //! limiter are cold (`crate::cold::egress`): they run only when a dial is refused or fails.
@@ -65,34 +66,6 @@ pub(crate) fn shown(target: &str) -> &str {
     let t = t.rsplit_once('@').map_or(t, |(_, h)| h);
     let t = t.split(['/', '?', '#']).next().unwrap_or(t);
     t.char_indices().nth(256).map_or(t, |(at, _)| &t[..at])
-}
-
-/// Far-end words as a line may carry them: at most 256 characters, as [`shown`] bounds a host, with
-/// every control character (a newline, a carriage return, an escape) written escaped (`\n`,
-/// `\u{1b}`), never raw. An escape that would cross the bound is left out whole.
-#[must_use]
-pub(crate) fn bounded(words: &str) -> String {
-    const MOST: usize = 256;
-    let mut out = String::with_capacity(words.len().min(MOST));
-    let mut count = 0;
-    for c in words.chars() {
-        if c.is_control() {
-            let escaped: String = c.escape_default().collect();
-            let n = escaped.chars().count();
-            if count + n > MOST {
-                break;
-            }
-            out.push_str(&escaped);
-            count += n;
-        } else {
-            if count >= MOST {
-                break;
-            }
-            out.push(c);
-            count += 1;
-        }
-    }
-    out
 }
 
 /// The verdict name a `dest.judge` verdict number reads as.
