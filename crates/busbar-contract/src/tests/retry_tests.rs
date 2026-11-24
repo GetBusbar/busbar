@@ -26,6 +26,19 @@ fn full_jitter_doubles_to_the_cap_and_never_waits_under_the_floor() {
 }
 
 #[test]
+fn full_jitter_preserves_the_ceiling_at_the_largest_draw() {
+    let backoff = Backoff::new(S, Duration::MAX);
+    assert_eq!(backoff.delay(u32::MAX, 1.0), Duration::MAX);
+    assert_eq!(backoff.delay(u32::MAX, 2.0), Duration::MAX);
+    assert_eq!(backoff.delay(u32::MAX, 0.0), FLOOR);
+    assert_eq!(backoff.delay(u32::MAX, f64::NAN), FLOOR);
+    assert_eq!(backoff.delay(4, 0.5), 4 * S);
+
+    let cap = Duration::from_secs(u64::MAX);
+    assert_eq!(Backoff::new(cap, cap).delay(1, 1.0), cap);
+}
+
+#[test]
 fn a_steady_retry_is_uniform_in_half_the_cap_to_the_cap() {
     let b = Backoff::new(S, 30 * S);
     assert_eq!(b.steady(0.0), 15 * S);
@@ -44,6 +57,20 @@ fn a_spread_cadence_stays_within_its_band() {
         FLOOR,
         "never under the floor"
     );
+}
+
+#[test]
+fn a_spread_cadence_saturates_at_the_duration_limit() {
+    assert_eq!(spread(Duration::MAX, 0.0, 1.0), Duration::MAX);
+    assert_eq!(spread(Duration::MAX, 1.5, 1.0), Duration::MAX);
+    assert_eq!(spread(Duration::MAX, 1.5, 0.0), FLOOR);
+    assert_eq!(spread(S, 1.5, 1.0), Duration::from_millis(2500));
+    assert_eq!(spread(Duration::ZERO, f64::MAX, 1.0), FLOOR);
+    assert_eq!(spread(S, f64::NAN, 0.5), FLOOR);
+    assert_eq!(spread(30 * S, 0.1, f64::NAN), 27 * S);
+
+    let every = Duration::from_secs(u64::MAX);
+    assert_eq!(spread(every, 0.0, 0.5), every);
 }
 
 #[test]
