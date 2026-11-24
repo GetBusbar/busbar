@@ -169,7 +169,7 @@ async fn begin(
                 Ok(start) => Begun::Redirect(start),
                 Err(outcome) => {
                     record_gated(app, source, &begin_refused(method, &outcome));
-                    Begun::Refused
+                    Begun::Refused(begin_fail_reason(&outcome))
                 }
             }
         }
@@ -186,12 +186,12 @@ async fn begin(
                     remember_login_form(app, method, &form);
                     Begun::Prompt(form)
                 }
-                _ => Begun::Refused,
+                outcome => Begun::Refused(begin_fail_reason(&outcome)),
             }
         }
     };
     let seal = CookieSeal::of(app);
-    begin_outcome(
+    begin_answer(
         &seal,
         method,
         view.presentation.as_ref(),
@@ -200,6 +200,7 @@ async fn begin(
         nonce,
         refresh,
         begun,
+        &|row| record_gated(app, source, row),
     )
 }
 
@@ -210,17 +211,20 @@ fn token_redirect_uri(app: &App) -> String {
 }
 
 /// How a method's sign-in began: the identity provider's authorization URL with the plugin's
-/// STATE as the kernel sealed it, core's credential form, or no start at all.
+/// STATE as the kernel sealed it, core's credential form, or no start at all (and why, as its
+/// audit row states it).
 enum Begun {
     Redirect(RedirectStart),
     Prompt(LoginForm),
-    Refused,
+    Refused(FailReason),
 }
 
 /// The largest `Set-Cookie` value the login cookie may take: what every browser keeps for one
 /// cookie. A larger one (a plugin STATE too big to carry) is refused, never truncated.
 const LOGIN_COOKIE_MAX_BYTES: usize = 4096;
 
+/// [`begin_answer`] with no audit row written.
+#[cfg(test)]
 fn begin_outcome(
     seal: &CookieSeal,
     method: &str,
@@ -231,6 +235,33 @@ fn begin_outcome(
     refresh: bool,
     begun: Begun,
 ) -> Response {
+    begin_answer(
+        seal,
+        method,
+        presentation,
+        base_url,
+        state,
+        nonce,
+        refresh,
+        begun,
+        &|_| {},
+    )
+}
+
+/// The answer of a BEGIN: the 302 to the identity provider or the credential form, each setting
+/// the login cookie, or a refusal with no cookie. `audit` writes the audit row of a refusal.
+fn begin_answer(
+    seal: &CookieSeal,
+    method: &str,
+    presentation: Option<&busbar_contract::auth_calls::LoginPresentation>,
+    base_url: &str,
+    state: String,
+    nonce: String,
+    refresh: bool,
+    begun: Begun,
+    audit: &dyn Fn(&LoginAudit),
+) -> Response {
+    let _ = audit;
     match begun {
         Begun::Redirect(RedirectStart { url, sealed_state }) => {
             let Some(location) = allowed_location(&url) else {
@@ -308,7 +339,7 @@ fn begin_outcome(
             resp
         }
 
-        Begun::Refused => begin_unavailable(),
+        Begun::Refused(_) => begin_unavailable(),
     }
 }
 
@@ -598,11 +629,16 @@ impl FailReason {
 fn begin_refused(method: &str, outcome: &LoginOutcome) -> LoginAudit {
     LoginAudit::Failed {
         method: method.to_owned(),
-        reason: match outcome {
-            LoginOutcome::SecurityCheckFailed => FailReason::SecurityCheck,
-            LoginOutcome::Outage { .. } => FailReason::Outage,
-            _ => FailReason::Declined,
-        },
+        reason: begin_fail_reason(outcome),
+    }
+}
+
+/// Why a BEGIN step the plugin answered without a start failed, as its audit row states it.
+fn begin_fail_reason(outcome: &LoginOutcome) -> FailReason {
+    match outcome {
+        LoginOutcome::SecurityCheckFailed => FailReason::SecurityCheck,
+        LoginOutcome::Outage { .. } => FailReason::Outage,
+        _ => FailReason::Declined,
     }
 }
 
@@ -785,34 +821,26 @@ async fn credential_submit(
     source: busbar_kernel::auth::login_limits::ClientSource,
 ) -> Response {
     let seal = CookieSeal::of(app);
-    let Some(cookie) = LoginCookie::decode(&cookie_raw, &seal) else {
-        return clear_and(session_expired());
-    };
-
     let submitted_state = form
         .iter()
         .find(|(k, _)| k == FORM_STATE_FIELD)
         .map(|(_, v)| v.as_str())
         .unwrap_or("");
-    if !busbar_contract::redacted::constant_time_eq(submitted_state, &cookie.state) {
-        return clear_and(security_check_failed());
-    }
-    let Some(m) = login_method(app, &cookie.method).filter(|m| m.has_button) else {
-        return clear_and(error_page(
-            StatusCode::BAD_REQUEST,
-            "Sign-in method not found",
-            "That sign-in method is no longer available. Head back and choose one of the listed \
-             options.",
-        ));
+    let audit = |row: &LoginAudit| record_gated(app, Some(source), row);
+    let cookie = match credential_precheck(
+        &seal,
+        &cookie_raw,
+        submitted_state,
+        |method| {
+            login_method(app, method)
+                .filter(|m| m.has_button)
+                .map(|m| m.login_kind)
+        },
+        &audit,
+    ) {
+        Ok(cookie) => cookie,
+        Err(response) => return *response,
     };
-
-    if m.login_kind != busbar_contract::auth::LoginKind::Credential {
-        return clear_and(error_page(
-            StatusCode::BAD_REQUEST,
-            "Sign-in unavailable",
-            "This sign-in method can't be completed here. Please head back and start again.",
-        ));
-    }
     if let Err(response) = claim_once(app, &cookie).await {
         return *response;
     }
@@ -835,6 +863,44 @@ async fn credential_submit(
         Err(response) => return *response,
     };
     issue_and_render(app, handle, &cookie.method, principal, cookie.refresh).await
+}
+
+/// The credential form's checks before its single-use claim: the cookie (MAC and age), the
+/// submitted state against the cookie's (constant time), the cookie's method still bound with a
+/// button (`kind_of` answers its login kind), and that method a credential login. Every refusal
+/// clears the cookie; each one past the cookie writes one audit row through `audit` (the login
+/// audit gate in service). A cookie that does not decode names no method and writes none, as on
+/// the redirect callback.
+fn credential_precheck(
+    seal: &CookieSeal,
+    cookie_raw: &str,
+    submitted_state: &str,
+    kind_of: impl Fn(&str) -> Option<LoginKind>,
+    audit: &dyn Fn(&LoginAudit),
+) -> Result<LoginCookie, Box<Response>> {
+    let _ = audit;
+    let Some(cookie) = LoginCookie::decode(cookie_raw, seal) else {
+        return Err(Box::new(clear_and(session_expired())));
+    };
+    if !busbar_contract::redacted::constant_time_eq(submitted_state, &cookie.state) {
+        return Err(Box::new(clear_and(security_check_failed())));
+    }
+    let Some(kind) = kind_of(&cookie.method) else {
+        return Err(Box::new(clear_and(error_page(
+            StatusCode::BAD_REQUEST,
+            "Sign-in method not found",
+            "That sign-in method is no longer available. Head back and choose one of the listed \
+             options.",
+        ))));
+    };
+    if kind != LoginKind::Credential {
+        return Err(Box::new(clear_and(error_page(
+            StatusCode::BAD_REQUEST,
+            "Sign-in unavailable",
+            "This sign-in method can't be completed here. Please head back and start again.",
+        ))));
+    }
+    Ok(cookie)
 }
 
 /// Render what the limiter and the plugin came to.

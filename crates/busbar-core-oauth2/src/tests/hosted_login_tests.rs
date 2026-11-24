@@ -500,7 +500,7 @@ fn a_rejected_begin_callback_and_credential_keep_their_original_response_statuse
         "state".into(),
         "nonce".into(),
         false,
-        Begun::Refused,
+        Begun::Refused(FailReason::Declined),
     );
     let called = callback_outcome("idp", LoginOutcome::Reject).unwrap_err();
     let submitted = credential_outcome("test-login-double", LoginOutcome::Reject).unwrap_err();
@@ -1350,7 +1350,10 @@ fn every_hosted_login_answer() -> Vec<(&'static str, Response)> {
                 }],
             })),
         ),
-        ("a refused begin", begun(Begun::Refused)),
+        (
+            "a refused begin",
+            begun(Begun::Refused(FailReason::Declined)),
+        ),
         ("the chooser shell", html_no_store(String::new())),
         ("signed out", signed_out()),
         ("session expired", session_expired()),
@@ -1969,5 +1972,149 @@ async fn every_failure_exit_clears_the_login_cookie() {
         let resp = form_body_refused(status);
         assert_eq!(resp.status(), status);
         cleared(&resp, "an unreadable credential form body");
+    }
+}
+
+// ---- FINISH-g4 round 4 (11): refused begins and early form refusals are audited, gated ------
+
+/// Every BEGIN that sends the browser nowhere writes one `auth.login_failed` row through the
+/// login audit gate (the same path as the callback's rows): an authorization URL core may not
+/// send a browser to, a plugin state that was not sealed or does not fit the cookie, and a step
+/// the plugin refused (an outage, a failed security check, a decline). A started sign-in writes
+/// none.
+#[test]
+fn every_refused_begin_writes_one_audit_row_through_the_gate() {
+    let start = |sealed_state: String| {
+        Begun::Redirect(RedirectStart {
+            url: "https://idp.example.com/authorize".into(),
+            sealed_state,
+        })
+    };
+    let cases = [
+        (
+            "an authorization URL core may not send a browser to",
+            redirect_to("javascript:alert(1)"),
+            Some(FailReason::SecurityCheck),
+        ),
+        (
+            "an unsealed plugin state",
+            start(String::new()),
+            Some(FailReason::SecurityCheck),
+        ),
+        (
+            "a plugin state over the cookie cap",
+            start("s".repeat(LOGIN_COOKIE_MAX_BYTES)),
+            Some(FailReason::SecurityCheck),
+        ),
+        (
+            "an outage at begin",
+            Begun::Refused(FailReason::Outage),
+            Some(FailReason::Outage),
+        ),
+        (
+            "a declined begin",
+            Begun::Refused(FailReason::Declined),
+            Some(FailReason::Declined),
+        ),
+        (
+            "a started redirect",
+            redirect_to("https://idp.example.com/authorize"),
+            None,
+        ),
+    ];
+    for (what, begun, reason) in cases {
+        let rows = std::sync::Mutex::new(Vec::new());
+        let resp = begin_answer(
+            &seal(),
+            "idp",
+            None,
+            "https://busbar.example.com",
+            "state".into(),
+            "nonce".into(),
+            false,
+            begun,
+            &|row| rows.lock().unwrap().push(row.clone()),
+        );
+        let expected: Vec<LoginAudit> = reason
+            .map(|reason| LoginAudit::Failed {
+                method: "idp".into(),
+                reason,
+            })
+            .into_iter()
+            .collect();
+        assert_eq!(rows.into_inner().unwrap(), expected, "{what}");
+        if expected.is_empty() {
+            assert_eq!(resp.status(), StatusCode::FOUND, "{what}");
+        } else {
+            assert_eq!(resp.status(), StatusCode::BAD_GATEWAY, "{what}");
+        }
+    }
+}
+
+/// Every early refusal of a credential form submission past its cookie writes one
+/// `auth.login_failed` row through the login audit gate: a foreign state, a method no longer
+/// bound, a method that is not a credential login. A cookie that does not decode names no method
+/// and writes none (as on the redirect callback); a submission that passes writes none here.
+#[test]
+fn every_early_form_refusal_writes_one_audit_row_through_the_gate() {
+    let mut credential = door_cookie();
+    credential.plugin_state = String::new();
+    let cookie = credential.encode(&seal());
+    let cases: [(&str, &str, &str, Option<LoginKind>, Option<FailReason>); 5] = [
+        (
+            "a foreign state",
+            &cookie,
+            "other",
+            Some(LoginKind::Credential),
+            Some(FailReason::State),
+        ),
+        (
+            "a method no longer bound",
+            &cookie,
+            "st",
+            None,
+            Some(FailReason::Unbound),
+        ),
+        (
+            "a redirect method's cookie",
+            &cookie,
+            "st",
+            Some(LoginKind::Redirect),
+            Some(FailReason::SecurityCheck),
+        ),
+        (
+            "an undecodable cookie",
+            "not-a-login-cookie",
+            "st",
+            Some(LoginKind::Credential),
+            None,
+        ),
+        (
+            "a submission that passes",
+            &cookie,
+            "st",
+            Some(LoginKind::Credential),
+            None,
+        ),
+    ];
+    for (what, raw, state, kind, reason) in cases {
+        let rows = std::sync::Mutex::new(Vec::new());
+        let checked = credential_precheck(&seal(), raw, state, |_| kind, &|row| {
+            rows.lock().unwrap().push(row.clone());
+        });
+        let expected: Vec<LoginAudit> = reason
+            .map(|reason| LoginAudit::Failed {
+                method: "idp".into(),
+                reason,
+            })
+            .into_iter()
+            .collect();
+        assert_eq!(rows.into_inner().unwrap(), expected, "{what}");
+        match (what, checked) {
+            ("a submission that passes", Ok(cookie)) => assert_eq!(cookie.method, "idp"),
+            ("a submission that passes", Err(_)) => panic!("{what}: refused"),
+            (_, Ok(_)) => panic!("{what}: passed"),
+            (_, Err(resp)) => assert_eq!(set_cookies(&resp), [clear_cookie()], "{what}"),
+        }
     }
 }
