@@ -211,6 +211,7 @@ fn ambiguous_trust_and_unscoped_publishers_refuse_without_mutation() {
         assert!(run(
             after.as_mapping_mut().unwrap(),
             &resolved,
+            &Value::Null,
             &facts(),
             &mut Vec::new()
         )
@@ -348,6 +349,7 @@ fn route_policy_true_is_carried_as_written() {
         run(
             after.as_mapping_mut().expect("a mapping"),
             &resolved,
+            &Value::Null,
             &facts(),
             &mut report,
         )
