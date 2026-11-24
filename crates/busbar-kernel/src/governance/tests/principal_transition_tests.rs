@@ -943,7 +943,12 @@ async fn cold_principal_transition_enumerates_exact_scoped_windows_and_eras() {
     let error = prepare(f.spec(), f.store.clone(), unsupported, None)
         .await
         .unwrap_err();
-    assert!(error.contains("lossless"));
+    // The overlay wire writes the limit's own scope kind as its key; a kind no bound plane
+    // declares cannot be read back, so the plan refuses before any head is written.
+    assert!(
+        error.contains("cannot round-trip through existing overlay grammar"),
+        "{error}"
+    );
     assert!(read_head(&TestRows(f.store.clone()))
         .await
         .unwrap()

@@ -237,10 +237,17 @@ async fn an_unwinding_close_still_retires_the_detached_resources_outside_the_mut
     }));
     let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| far.settle()));
     assert!(unwound.is_err());
+    // `all_watching` also watches the selection and the send (the breaker's admissible, ready
+    // and admit, the attempts counter), and the book's refund behind the budget refund.
     probe.assert_effects(&[
+        "admissible",
+        "ready",
+        "admit",
+        "attempt",
         "close",
         "release_probe",
         "refund_budget",
+        "refund",
         "journal",
         "permit",
     ]);

@@ -140,7 +140,7 @@ fn a_repeated_signal_serializes_as_one_array_in_push_order() {
     assert_eq!(arr[0], crate::json::json!(true));
     assert_eq!(arr[1], crate::json::json!("a"));
     assert_eq!(arr[4], crate::json::json!("b"));
-    assert_eq!(v["requested_model"], crate::json::json!(true));
+    assert_eq!(v["requested_member"], crate::json::json!(true));
 }
 
 /// A hook's `signals:` as a config document states it, read the way config load reads it.
