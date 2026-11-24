@@ -34,6 +34,11 @@ const WILDCARD: &str = "*";
 /// The scope that names the document root.
 const ROOT: &str = ".";
 
+/// A `config` scope's first segment naming every member set an installed plane declares: each
+/// entry that writes `members` at a `D_GROUP_PATH` the plane declares, inside its block, after the
+/// planes' moves. Core's own key inside a plane's set is moved without a plane word in this file.
+pub(crate) const MEMBER_SETS: &str = "@set";
+
 /// The record kinds a `record` row may name: the roles a 1.5.5 table head states.
 pub(crate) const RECORD_SCOPES: [&str; 3] = ["key", "usage", "metering"];
 
@@ -128,6 +133,15 @@ pub fn parse(text: &str) -> Result<Vec<KeyMove>, String> {
             Surface::Config if *scope == ROOT => Vec::new(),
             Surface::Config => {
                 let segments: Vec<String> = scope.split('.').map(str::to_owned).collect();
+                if segments
+                    .iter()
+                    .skip(1)
+                    .any(|segment| segment == MEMBER_SETS)
+                {
+                    return Err(bad(&format!(
+                        "`{MEMBER_SETS}` may only be a scope's first segment"
+                    )));
+                }
                 if segments
                     .iter()
                     .any(|segment| segment != WILDCARD && !plain_key(segment))
@@ -240,13 +254,20 @@ fn position(pairs: &[(Value, Value)], name: &str) -> Option<usize> {
 ///
 /// # Errors
 /// As [`run_config`]; CONFIG when the embedded file is malformed.
-pub(crate) fn run_shipped(root: &mut Pairs, report: &mut Vec<String>) -> Result<(), Refusal> {
+pub(crate) fn run_shipped(
+    root: &mut Pairs,
+    sets: &[Vec<String>],
+    report: &mut Vec<String>,
+) -> Result<(), Refusal> {
     let rows = shipped().map_err(|text| malformed(&text))?;
-    run_config(root, rows, report)
+    run_config(root, rows, sets, report)
 }
 
 /// Every `config` row of `rows`, in order: under each parent its scope names, the key `old` is
-/// renamed `new` in place, one report line each. `record` rows are not read here.
+/// renamed `new` in place, one report line each. `record` rows are not read here. `sets` is where
+/// the installed planes keep their member sets (each the path, from the document root, of a mapping
+/// whose entries are sets: [`crate::moves::set_parents`]); a row scoped [`MEMBER_SETS`] runs under
+/// each of them, nowhere else.
 ///
 /// # Errors
 /// CONFIG naming both paths when a parent holds both `old` and `new`. Any refusal discards the whole
@@ -254,13 +275,54 @@ pub(crate) fn run_shipped(root: &mut Pairs, report: &mut Vec<String>) -> Result<
 pub fn run_config(
     root: &mut Pairs,
     rows: &[KeyMove],
+    sets: &[Vec<String>],
     report: &mut Vec<String>,
 ) -> Result<(), Refusal> {
     for row in rows.iter().filter(|row| row.surface == Surface::Config) {
+        if row.scope.first().map(String::as_str) == Some(MEMBER_SETS) {
+            for scope in set_scopes(root, sets, &row.scope[1..]) {
+                let mut walked: Vec<String> = Vec::new();
+                rename_under(root, &scope, &mut walked, row, report)?;
+            }
+            continue;
+        }
         let mut walked: Vec<String> = Vec::new();
         rename_under(root, &row.scope, &mut walked, row, report)?;
     }
     Ok(())
+}
+
+/// The concrete scope of a [`MEMBER_SETS`] row under each member set `sets` reach: the set's own
+/// path (a text-keyed mapping that writes `members` under one of `sets`) followed by `rest`.
+fn set_scopes(root: &Pairs, sets: &[Vec<String>], rest: &[String]) -> Vec<Vec<String>> {
+    use busbar_contract::member_set::SET_MEMBERS_KEY;
+    use busbar_contract::yaml::MappingExt as _;
+    let mut out: Vec<Vec<String>> = Vec::new();
+    for parent in sets {
+        let mut at: Option<&Pairs> = Some(root);
+        for segment in parent {
+            at = at.and_then(|pairs| match pairs.get_key(segment.as_str()) {
+                Some(Value::Map(inner)) => Some(inner),
+                _ => None,
+            });
+        }
+        let Some(entries) = at else { continue };
+        for (key, entry) in entries {
+            let (Value::Text(name), Value::Map(fields)) = (key, entry) else {
+                continue;
+            };
+            if position(fields, SET_MEMBERS_KEY).is_none() {
+                continue;
+            }
+            let mut scope = parent.clone();
+            scope.push(name.clone());
+            scope.extend(rest.iter().cloned());
+            if !out.contains(&scope) {
+                out.push(scope);
+            }
+        }
+    }
+    out
 }
 
 /// Walk `scope` from `at` (a `*` segment visits every mapping value at its level, in order), and
