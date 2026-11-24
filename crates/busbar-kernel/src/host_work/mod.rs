@@ -27,8 +27,7 @@ pub const MAX_RUN_LIFETIME_S: u32 = 30 * 24 * 60 * 60;
 /// A plane-stated run lifetime core accepts: above zero and at most [`MAX_RUN_LIFETIME_S`].
 #[must_use]
 pub fn run_lifetime_ok(lifetime_s: u32) -> bool {
-    let _ = lifetime_s;
-    true
+    lifetime_s > 0 && lifetime_s <= MAX_RUN_LIFETIME_S
 }
 
 /// The wall-clock instant (ms) a run opened at `opened_ms` with `lifetime_s` reaches its ceiling.
@@ -196,15 +195,30 @@ impl Work {
 
     #[must_use]
     pub fn row(&self) -> Option<RecordBytes> {
+        self.encode(None)
+    }
+
+    /// The row of a RUN's live work (RUN-ONCE D): the recovery-bound row with the plane-stated
+    /// lifetime kept between its record and its binding. `None` for a settled or unbound handle or
+    /// a lifetime outside [`run_lifetime_ok`].
+    #[must_use]
+    pub fn run_row(&self, lifetime_s: u32) -> Option<RecordBytes> {
+        if !run_lifetime_ok(lifetime_s) || !self.live || self.recovery.is_none() {
+            return None;
+        }
+        self.encode(Some(lifetime_s))
+    }
+
+    fn encode(&self, lifetime_s: Option<u32>) -> Option<RecordBytes> {
         let kind = self.kind.as_bytes();
         if kind.len() > usize::from(u8::MAX) || self.record.len() > MAX_WORK_RECORD {
             return None;
         }
-        let mut b = Vec::with_capacity(53 + kind.len() + self.record.len());
-        b.push(if self.recovery.is_some() {
-            2
-        } else {
-            ROW_VERSION
+        let mut b = Vec::with_capacity(57 + kind.len() + self.record.len());
+        b.push(match (lifetime_s, &self.recovery) {
+            (Some(_), _) => RUN_ROW_VERSION,
+            (None, Some(_)) => 2,
+            (None, None) => ROW_VERSION,
         });
         b.push(self.state());
         b.extend_from_slice(&self.opened_ms.to_be_bytes());
@@ -214,38 +228,38 @@ impl Work {
         b.extend_from_slice(kind);
         b.extend_from_slice(&u16::try_from(self.record.len()).ok()?.to_be_bytes());
         b.extend_from_slice(&self.record);
+        if let Some(lifetime_s) = lifetime_s {
+            b.extend_from_slice(&lifetime_s.to_be_bytes());
+        }
         if let Some(binding) = &self.recovery {
             b.extend_from_slice(&busbar_contract::json::to_vec(binding).ok()?);
         }
         RecordBytes::new(b).ok()
     }
 
-    /// The row of a RUN's live work (RUN-ONCE D): the recovery-bound row with the plane-stated
-    /// lifetime kept between its record and its binding. `None` for a settled or unbound handle or
-    /// a lifetime outside [`run_lifetime_ok`].
     #[must_use]
-    pub fn run_row(&self, lifetime_s: u32) -> Option<RecordBytes> {
-        let _ = lifetime_s;
-        None
+    pub fn read(instance: &Arc<str>, reference: Reference, row: &[u8]) -> Option<Self> {
+        Self::read_run(instance, reference, row).map(|(work, _)| work)
     }
 
-    /// [`Self::read`], with the run lifetime of a run row (`None` for any other row).
+    /// [`Self::read`], with the run lifetime of a run row (`None` for any other row). A run row is
+    /// live, recovery-bound, and states a lifetime within [`run_lifetime_ok`], or reads as nothing.
     #[must_use]
     pub fn read_run(
         instance: &Arc<str>,
         reference: Reference,
         row: &[u8],
     ) -> Option<(Self, Option<u32>)> {
-        Self::read(instance, reference, row).map(|w| (w, None))
-    }
-
-    #[must_use]
-    pub fn read(instance: &Arc<str>, reference: Reference, row: &[u8]) -> Option<Self> {
         let (&version, rest) = row.split_first()?;
-        if version != ROW_VERSION && version != 2 {
+        if version != ROW_VERSION && version != 2 && version != RUN_ROW_VERSION {
             return None;
         }
         let (&state, rest) = rest.split_first()?;
+        let live = match state {
+            WORK_LIVE => true,
+            WORK_SETTLED => false,
+            _ => return None,
+        };
         let u64_at =
             |b: &[u8]| -> Option<u64> { Some(u64::from_be_bytes(b.get(..8)?.try_into().ok()?)) };
         let opened_ms = u64_at(rest)?;
@@ -258,8 +272,22 @@ impl Work {
         let len = usize::from(u16::from_be_bytes(rest.get(..2)?.try_into().ok()?));
         let bytes = rest.get(2..)?;
         let record = bytes.get(..len)?;
-        let recovery = if version == 2 {
-            let binding: RecoveryBinding = busbar_contract::json::parse(bytes.get(len..)?).ok()?;
+        let (lifetime_s, tail) = if version == RUN_ROW_VERSION {
+            let lifetime_s = u32::from_be_bytes(bytes.get(len..len + 4)?.try_into().ok()?);
+            if !live || !run_lifetime_ok(lifetime_s) {
+                return None;
+            }
+            (Some(lifetime_s), bytes.get(len + 4..)?)
+        } else {
+            (None, bytes.get(len..)?)
+        };
+        let recovery = if version == ROW_VERSION {
+            if !tail.is_empty() {
+                return None;
+            }
+            None
+        } else {
+            let binding: RecoveryBinding = busbar_contract::json::parse(tail).ok()?;
             if binding.principal.is_empty()
                 || binding.generation.is_empty()
                 || owner_of(Some(&binding.principal)) != owner
@@ -270,34 +298,31 @@ impl Work {
                 return None;
             }
             Some(binding)
-        } else {
-            if bytes.len() != len {
-                return None;
-            }
-            None
         };
-        let live = match state {
-            WORK_LIVE => true,
-            WORK_SETTLED => false,
-            _ => return None,
-        };
-        Some(Work {
-            instance: Arc::clone(instance),
-            reference,
-            kind: busbar_contract::kept::Text::from(Arc::<str>::from(kind)),
-            owner,
-            live,
-            opened_ms,
-            settled_ms,
-            record: record.to_vec(),
-            bound: None,
-            opened_by: None,
-            recovery,
-        })
+        Some((
+            Work {
+                instance: Arc::clone(instance),
+                reference,
+                kind: busbar_contract::kept::Text::from(Arc::<str>::from(kind)),
+                owner,
+                live,
+                opened_ms,
+                settled_ms,
+                record: record.to_vec(),
+                bound: None,
+                opened_by: None,
+                recovery,
+            },
+            lifetime_s,
+        ))
     }
 }
 
 const ROW_VERSION: u8 = 1;
+
+/// A run row (RUN-ONCE D): a version-2 row with the plane-stated lifetime (u32 seconds, big
+/// endian) between its record and its recovery binding.
+const RUN_ROW_VERSION: u8 = 3;
 
 #[derive(Debug, Default)]
 struct Book {
