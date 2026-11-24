@@ -430,10 +430,10 @@ async fn with_no_history_source_the_read_is_the_previous_release_to_the_byte() {
     let rates = BTreeMap::from([(
         LANE.to_string(),
         busbar_kernel::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 10000000000),
-            (busbar_contract::records::UNIT_OUTPUT, 20000000000),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+            (busbar_contract::test_units::UNIT_INPUT, 10000000000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 20000000000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
         ]),
     )]);
     let (app, prepared) =

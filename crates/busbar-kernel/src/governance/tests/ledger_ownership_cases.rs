@@ -43,7 +43,7 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
     let correction_node = first_node.clone();
     let first = tokio::spawn(async move {
         let delta = BTreeMap::from([(
-            busbar_contract::records::UNIT_INPUT.to_string(),
+            busbar_contract::test_units::UNIT_INPUT.to_string(),
             CORRECTION_INPUT_UNITS,
         )]);
         correction_node
@@ -67,7 +67,7 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
         .await
         .unwrap();
     let delta = BTreeMap::from([(
-        busbar_contract::records::UNIT_INPUT.to_string(),
+        busbar_contract::test_units::UNIT_INPUT.to_string(),
         CORRECTION_INPUT_UNITS,
     )]);
     let second = if paused.is_ok() {
@@ -113,7 +113,7 @@ async fn two_nodes_cannot_both_accept_corrections_beyond_the_shared_count() {
     assert_eq!(
         accepted[0]
             .delta
-            .get(busbar_contract::records::UNIT_INPUT)
+            .get(busbar_contract::test_units::UNIT_INPUT)
             .copied(),
         Some(i128::from(CORRECTION_INPUT_UNITS))
     );
@@ -155,7 +155,7 @@ async fn correction_only_hydration_registers_its_group_for_reclamation() {
     let now = crate::store::now();
     store.identity().put_key(&key).await.unwrap();
     metered(&gov, &key.id, MODEL, REQUEST_CAP, now).await;
-    let delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.to_string(), 1)]);
+    let delta = BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.to_string(), 1)]);
 
     gov.adjust_usage_async(
         &cm,
@@ -221,7 +221,7 @@ async fn correction_registers_a_second_owner_of_a_shared_legacy_bucket() {
         .unwrap();
     store.identity().put_key(&corrected_key).await.unwrap();
     metered(&gov, &corrected_key.id, MODEL, REQUEST_CAP, now).await;
-    let delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.to_string(), 1)]);
+    let delta = BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.to_string(), 1)]);
 
     gov.adjust_usage_async(
         &corrected,
@@ -425,7 +425,7 @@ async fn correction_hydration_preserves_an_older_inflight_eras_retry_and_group_o
     let (corrector, correction_key) = (gov.clone(), key.clone());
     *store.before_add.lock().unwrap() = Some(Box::new(move || {
         Box::pin(async move {
-            let delta = BTreeMap::from([(busbar_contract::records::UNIT_INPUT.to_string(), 1)]);
+            let delta = BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.to_string(), 1)]);
             corrector
                 .adjust_usage_async(
                     &minute_fee_model(),

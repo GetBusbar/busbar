@@ -7,10 +7,10 @@ use super::*;
 /// the input rate.
 fn entry(input: u64) -> RateEntryCfg {
     RateEntryCfg::of([
-        (busbar_contract::records::UNIT_INPUT, input),
-        (busbar_contract::records::UNIT_OUTPUT, input * 2),
-        (busbar_contract::records::UNIT_CACHE_READ, 0),
-        (busbar_contract::records::UNIT_CACHE_WRITE, input),
+        (busbar_contract::test_units::UNIT_INPUT, input),
+        (busbar_contract::test_units::UNIT_OUTPUT, input * 2),
+        (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+        (busbar_contract::test_units::UNIT_CACHE_WRITE, input),
     ])
 }
 

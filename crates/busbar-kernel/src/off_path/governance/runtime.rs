@@ -538,6 +538,7 @@ pub(crate) fn unit_checkpoint_selected_events<T>(
     Ok(events)
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// `GovState::record_metering`: a legacy usage report's four integer fields as class counts
 /// (`TokenUsage::legacy_class_counts`), a zero count left off. The test and embedder entry only.
 pub(crate) fn legacy_usage_counts(
@@ -551,6 +552,7 @@ pub(crate) fn legacy_usage_counts(
         .collect()
 }
 
+#[cfg(any(test, feature = "test-support"))]
 /// `door::metering_row`: the same legacy fields as whole stored counts (scale 0), a zero count left
 /// off.
 pub(crate) fn legacy_usage_whole(

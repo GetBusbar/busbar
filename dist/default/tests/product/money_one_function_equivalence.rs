@@ -111,14 +111,20 @@ fn admin_row(counts: &[(&'static str, u64)], requests: u64) -> admin::UsageBreak
             .unwrap_or(0)
     };
     admin::UsageBreakdown {
-        tokens_input: at(INPUT).into(),
-        tokens_output: at(OUTPUT).into(),
-        tokens_cache_read: at(CACHE_READ).into(),
-
-        tokens_cache_creation: at(CACHE_WRITE).into(),
         requests,
         spend_micros: 0,
-        classes: Default::default(),
+        classes: [INPUT, OUTPUT, CACHE_READ, CACHE_WRITE]
+            .into_iter()
+            .map(|class| {
+                (
+                    class.to_string(),
+                    admin::ClassUsage {
+                        count: at(class).into(),
+                        cost: 0,
+                    },
+                )
+            })
+            .collect(),
     }
 }
 
@@ -897,7 +903,7 @@ mod declared {
                     .pod_tail::<UsageClassRec>()
                     .expect("admission checked the usage-class record");
                 let class = std::str::from_utf8(text).expect("admission checked class text");
-                if !busbar_contract::records::RESERVED_UNITS.contains(&class) {
+                if !busbar_contract::test_units::RESERVED_UNITS.contains(&class) {
                     classes.insert(class.to_owned());
                 }
             }

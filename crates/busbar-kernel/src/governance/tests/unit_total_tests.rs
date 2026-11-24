@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use busbar_contract::records::RESERVED_UNITS;
+use busbar_contract::test_units::RESERVED_UNITS;
 
 use super::units::{each_unit_name, install_unit_sums, UnitSum};
 use super::*;

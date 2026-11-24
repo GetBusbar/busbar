@@ -66,10 +66,10 @@ fn cost_model(budget_cents: Option<u64>, fee: i64) -> CostBasis {
     )]);
     let rate = || {
         crate::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 1000),
-            (busbar_contract::records::UNIT_OUTPUT, 1000),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 1000),
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 1000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
         ])
     };
 
@@ -802,10 +802,10 @@ async fn billing_off_serves_free_writes_its_metering_row_reading_zero_yet_still_
     let card = BTreeMap::from([(
         "m".to_string(),
         crate::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 1000),
-            (busbar_contract::records::UNIT_OUTPUT, 1000),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 1000),
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 1000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
         ]),
     )]);
     let mut counts = Vec::new();
@@ -2486,10 +2486,10 @@ async fn exact_decimal_checkpoints_survive_settlement_flush_and_governor_reopen(
     let rates = BTreeMap::from([(
         "m".into(),
         crate::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 10000000),
-            (busbar_contract::records::UNIT_OUTPUT, 0),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 10000000),
+            (busbar_contract::test_units::UNIT_INPUT, 10000000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 10000000),
         ]),
     )]);
     r.cost = Arc::new(CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new()));
@@ -3332,10 +3332,10 @@ fn finish_cost(budget_cents: u64) -> Arc<CostBasis> {
     )]);
     let rate = || {
         crate::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 1000),
-            (busbar_contract::records::UNIT_OUTPUT, 1000),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 1000),
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 1000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
         ])
     };
     let card = BTreeMap::from([("m".to_string(), rate())]);
