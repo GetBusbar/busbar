@@ -1095,7 +1095,7 @@ other limit's.
 
 Each plane declares its billable units and records a count per unit; core prices `count x rate_card[plane][unit]` from the card under the plane's root block (`<term>.rate_card`, `<term>.fees.per_request`), see [per-plane rate cards](#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card). The model plane's per-model card and its legacy `*_utok` spelling are documented in [models plane configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#rate_card-and-per_request_fee).
 
-<!-- docs-truth: `plugin_rate_cards` is not a configuration key: the config file and `PUT /config/settings` refuse it as an unknown field (`DeployCfg` and `RootSettings` deny unknown fields and have no such member). Plugin measurement rates are set only by a signed rate-history amendment of a measurement lane (`POST /ledger/amend-rate-history`), and the stored card keeps what it set. -->
+<!-- docs-truth: `plugin_rate_cards` is not a configuration key: the config file and `PUT /config/settings` refuse it as an unknown field (`DeployCfg` and `RootSettings` deny unknown fields and have no such member). Plugin measurement rates are set only by a rate-history amendment submitted by an authenticated administrator with full scope for a measurement lane (`POST /ledger/amend-rate-history`), and the stored card keeps what it set. -->
 
 #### Per-plane rate cards (`tools.rate_card`, `agents.rate_card`, `streams.rate_card`, `decisions.rate_card`)
 
