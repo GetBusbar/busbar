@@ -3340,6 +3340,107 @@ async fn the_foreign_view_refuses_this_node() {
         .is_err());
 }
 
+/// From now on, every store read: (all reads, reads that name no address).
+fn count_reads(backend: &Arc<Backend>) -> (Arc<AtomicU64>, Arc<AtomicU64>) {
+    let (all, empty) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let (every, none) = (all.clone(), empty.clone());
+    *backend.after_read.lock().unwrap() = Some(Arc::new(move |_: &Backend, read: &Read| {
+        every.fetch_add(1, Ordering::SeqCst);
+        if read.addresses.is_empty() {
+            none.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+    (all, empty)
+}
+
+/// WHO: every recovery verification that checks the predicates it gathered (`History::finish`,
+/// the origin and checkpoint checks).
+/// DOES: (XRAY2-5) a check with no predicates is answered with no store round trip; a check with
+/// predicates still reads every one of them in one read, and a changed one still refuses.
+/// WHY: an empty check submitted a store read of zero addresses: a whole store crossing that reads
+/// nothing, about 11 per recovery operation (XRAY-ROUND2 section 3).
+#[tokio::test]
+async fn an_empty_check_makes_no_store_round_trip() {
+    let backend = Arc::new(Backend::default());
+    let recovery = sink(Arc::new(attach(backend.clone(), 1).await), 7).await;
+    let event = intent();
+    recovery.persist(&event).await.unwrap();
+    let (reads, _) = count_reads(&backend);
+    check(&recovery.store, Vec::new()).await.unwrap();
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        0,
+        "a check with no predicates crossed to the store"
+    );
+    let selected = address(&event.operation_id);
+    let raw = row(&backend.state.lock().unwrap(), &selected).expect("the Intent is selected");
+    check(
+        &recovery.store,
+        vec![Predicate {
+            address: selected.clone(),
+            expected: ExpectedValue::Exact(raw),
+        }],
+    )
+    .await
+    .unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "one read per check");
+    assert!(matches!(
+        check(
+            &recovery.store,
+            vec![Predicate {
+                address: selected,
+                expected: ExpectedValue::Absent,
+            }],
+        )
+        .await,
+        Err(RecoveryError::Conflict(_))
+    ));
+    backend.after_read.lock().unwrap().take();
+}
+
+/// WHO: the settlement flusher keeping an operation through Intent, Applied and Settled, alone and
+/// as a batch, then confirming it.
+/// DOES: (XRAY2-5) no keep and no verification sends the store a read that names no address.
+/// WHY: each keep's `History::finish` with no foreign proof, and each nested verification, sent one
+/// such read: about 11 store round trips per operation, 33 per buffered request.
+#[tokio::test]
+async fn a_keep_sends_no_store_read_without_addresses() {
+    let backend = Arc::new(Backend::default());
+    let recovery = sink(Arc::new(attach_wide(backend.clone(), 1).await), 7).await;
+    let (reads, empty) = count_reads(&backend);
+    let mut event = intent();
+    for state in [
+        RecoveryState::Intent,
+        RecoveryState::Applied,
+        RecoveryState::Settled,
+    ] {
+        if state != RecoveryState::Intent {
+            event = transition(&event, state);
+        }
+        let before = reads.load(Ordering::SeqCst);
+        recovery.persist(&event).await.unwrap();
+        assert_eq!(
+            empty.load(Ordering::SeqCst),
+            0,
+            "revision {}: a keep read the store with no address ({} reads this keep)",
+            event.revision,
+            reads.load(Ordering::SeqCst) - before
+        );
+    }
+    recovery.confirm_owned_checkpoint(&event).await.unwrap();
+    recovery.verify_checkpoint(&event).await.unwrap();
+    let events: Vec<RecoveryEvent> = (2..=5u8).map(numbered_intent).collect();
+    for result in recovery.persist_batch(&events).await {
+        result.unwrap();
+    }
+    assert_eq!(
+        empty.load(Ordering::SeqCst),
+        0,
+        "a batch keep or a verification read the store with no address"
+    );
+    backend.after_read.lock().unwrap().take();
+}
+
 /// WHO: the settlement flusher taking each finished request's money custody through Intent,
 /// Applied and Settled.
 /// DOES: (SPEED-USAGECUST) an own original read back by its carried evidence is never decoded

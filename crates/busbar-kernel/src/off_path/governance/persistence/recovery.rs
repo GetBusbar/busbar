@@ -309,6 +309,11 @@ async fn read(
     Ok(values)
 }
 async fn check(store: &CoreStore, predicates: Vec<Predicate>) -> Result<(), RecoveryError> {
+    // (XRAY2-5) No predicate, nothing to check: a read of zero addresses observes nothing and
+    // every expectation below holds vacuously, so it is not sent.
+    if predicates.is_empty() {
+        return Ok(());
+    }
     // Move each address into the read instead of cloning it; only the expectations stay behind.
     let (addresses, expected): (Vec<_>, Vec<_>) = predicates
         .into_iter()
