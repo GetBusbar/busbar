@@ -75,7 +75,7 @@ mod plane_fixture {
 
     pub const CALLERS: &str = "/plane~1settings/caller~0upstreams";
 
-    /// Echoes its bag with a record of the caller names it actually received.
+    /// Echoes its bag with a record of the binding names it actually received.
     pub struct Fixture(Vec<u8>);
 
     impl Open for Fixture {
@@ -88,14 +88,22 @@ mod plane_fixture {
                     "public_url is not core's value",
                 ));
             }
-            let names = json::pointer(&value, CALLERS)
-                .filter(|names| names.is_array())
+            let facts =
+                json::pointer(&value, CALLERS).ok_or_else(|| Fail::refused(refused::R_CONFIG))?;
+            let names = facts
+                .get("caller_upstreams")
                 .cloned()
-                .ok_or_else(|| Fail::refused_because(refused::R_CONFIG, "missing caller list"))?;
+                .ok_or_else(|| Fail::refused(refused::R_CONFIG))?;
+            let exchanges = facts
+                .get("token_exchange_upstreams")
+                .cloned()
+                .ok_or_else(|| Fail::refused(refused::R_CONFIG))?;
             let mut echo = value.get("settle_as").cloned().unwrap_or(value);
-            echo.as_object_mut()
-                .ok_or_else(|| Fail::refused(refused::R_CONFIG))?
-                .insert("seen", names);
+            let map = echo
+                .as_object_mut()
+                .ok_or_else(|| Fail::refused(refused::R_CONFIG))?;
+            map.insert("seen", names);
+            map.insert("seen_exchanges", exchanges);
             Ok(Self(
                 json::to_vec(&echo).map_err(|_| Fail::refused(refused::R_CONFIG))?,
             ))
@@ -111,6 +119,7 @@ mod plane_fixture {
             d.schema(r#"{"type":"object"}"#)
                 .public_url_path("/public_url")
                 .caller_upstreams_path(CALLERS)
+                .facts(busbar_plugin_abi::plane::FB_UPSTREAM_BINDING_FACTS)
                 .item_text(pt::D_DIALECT, "fixture-dialect")
                 .item_nested(pt::D_DIALECT_AUTH, |n| {
                     n.put_text(rt::TEXT, "fixture-dialect")?;
@@ -172,7 +181,7 @@ fn paths_harness(needs: FakeNeeds) -> Harness {
 }
 
 fn plane_harness() -> Harness {
-    Harness::admit(plane_fixture::PLUGIN.plugin(), FakeNeeds::new())
+    Harness::admit_linked(&plane_fixture::PLUGIN, FakeNeeds::new())
         .unwrap_or_else(|refusal| panic!("the fixture is admitted: {refusal:?}"))
 }
 
@@ -211,16 +220,18 @@ fn a_declared_ref_path_is_resolved_before_open() {
 }
 
 #[test]
-fn echoed_caller_names_stay_out_of_the_document_and_reopen_with_new_bindings() {
+fn echoed_binding_names_stay_out_of_the_document_and_reopen_with_new_bindings() {
     use busbar_contract::json::{self, json};
     use busbar_plugin_test::suites::harness::OpenPurpose;
     let h = plane_harness();
     let names = [Box::from("alpha"), Box::from("beta")];
+    let exchanges = [Box::from("gamma")];
     for purpose in [OpenPurpose::Canonical, OpenPurpose::ConvertUnstamped] {
         let mut spec = h.spec("p", br#"{"plane/settings":{"keep":42}}"#);
         spec.purpose = purpose;
         spec.public_url = Some("https://busbar.example");
         spec.caller_upstreams = &names;
+        spec.token_exchange_upstreams = &exchanges;
         drop(
             h.open_spec(&spec)
                 .expect("the plane opens and echoes its bag"),
@@ -228,6 +239,7 @@ fn echoed_caller_names_stay_out_of_the_document_and_reopen_with_new_bindings() {
         let normalized = h.settled("p").expect("the plane's canonical settings");
         let bag = json::parse_value(normalized.config_json.as_slice()).unwrap();
         assert_eq!(bag["seen"], json!(["alpha", "beta"]));
+        assert_eq!(bag["seen_exchanges"], json!(["gamma"]));
         assert_eq!(bag["plane/settings"], json!({"keep": 42}));
 
         let mut reopened = h.spec("p", normalized.config_json.as_slice());
@@ -239,6 +251,7 @@ fn echoed_caller_names_stay_out_of_the_document_and_reopen_with_new_bindings() {
         let next = h.settled("p").unwrap();
         let bag = json::parse_value(next.config_json.as_slice()).unwrap();
         assert_eq!(bag["seen"], json!([]));
+        assert_eq!(bag["seen_exchanges"], json!([]));
         assert_eq!(bag["plane/settings"], json!({"keep": 42}));
     }
 }
@@ -248,7 +261,11 @@ fn normalization_respects_authored_caller_slots_and_rejects_conflicting_answers(
     use busbar_contract::json::{self, json};
     let h = plane_harness();
     let names = [Box::from("alpha")];
-    for slot in [json!(null), json!(["alpha"])] {
+    for slot in [
+        json!(null),
+        json!(["alpha"]),
+        json!({"caller_upstreams":["alpha"], "token_exchange_upstreams":[]}),
+    ] {
         let authored = json!({"caller~upstreams":slot.clone()});
         for config in [
             json!({"plane/settings": authored.clone()}),
@@ -289,6 +306,7 @@ fn normalization_respects_authored_caller_slots_and_rejects_conflicting_answers(
 
     for (written, why) in [
         (br#"{"plane/settings":{}, "settle_as":{"plane/settings":{"caller~upstreams":["forged"]}}}"#.as_slice(), "open CONFIG changed core's caller upstreams"),
+        (br#"{"plane/settings":{}, "settle_as":{"plane/settings":{"caller~upstreams":{"caller_upstreams":["alpha"],"token_exchange_upstreams":["service"]}}}}"#.as_slice(), "open CONFIG changed core's caller upstreams"),
         (br#"{"plane/settings":{"caller~upstreams":[]}}"#.as_slice(), "the operator's config already holds that position"),
         (br#"{"plane/settings":{}, "settle_as":{}}"#.as_slice(), "no such parent"),
     ] {

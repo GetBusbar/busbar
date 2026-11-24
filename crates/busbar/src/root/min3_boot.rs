@@ -1655,6 +1655,7 @@ impl BootSteps for BootstrapSteps<'_> {
                     limits: spec.limits,
                     public_url: spec.public_url,
                     caller_upstreams: spec.caller_upstreams,
+                    token_exchange_upstreams: spec.token_exchange_upstreams,
                     route_auth: spec.route_auth,
                 };
                 let needs = self.built.bootstrap_needs_for(self.prefix());
@@ -2675,7 +2676,7 @@ impl ServingReady {
             public_url: self.public_url.clone(),
             // Narration reads no route auth instances. Registration bindings are already resolved.
             facts: PlaneConfigFacts {
-                caller_upstreams: self.plane_facts.caller_upstreams.clone(),
+                registrations: self.plane_facts.registrations.clone(),
                 ..Default::default()
             },
             converting: self.converting,
@@ -2913,15 +2914,29 @@ pub(crate) async fn prepare_bootstrap_over(
 #[derive(Default)]
 struct PlaneConfigFacts {
     route_auth: std::collections::BTreeMap<String, busbar_contract::json::Value>,
-    caller_upstreams: std::collections::BTreeMap<String, Vec<Box<str>>>,
+    registrations: std::collections::BTreeMap<String, RegistrationFacts>,
 }
 
-fn caller_upstreams(
+#[derive(Clone)]
+struct RegistrationFacts {
+    callers: Vec<Box<str>>,
+    token_exchanges: Vec<Box<str>>,
+}
+
+fn registration_facts(
     declared: &std::collections::BTreeMap<String, busbar_kernel::upstreams::Declared>,
-) -> std::collections::BTreeMap<String, Vec<Box<str>>> {
+) -> std::collections::BTreeMap<String, RegistrationFacts> {
     declared
         .iter()
-        .map(|(name, split)| (name.clone(), split.caller_upstreams()))
+        .map(|(name, split)| {
+            (
+                name.clone(),
+                RegistrationFacts {
+                    callers: split.caller_upstreams(),
+                    token_exchanges: split.token_exchange_upstreams.clone(),
+                },
+            )
+        })
         .collect()
 }
 
@@ -2934,6 +2949,10 @@ fn specifications<'a>(
     instances
         .iter()
         .map(|one| {
+            let registrations = facts
+                .registrations
+                .get(&one.name)
+                .filter(|_| one.kind == KindCode::Plane);
             (
                 one.kind,
                 InstanceSpec {
@@ -2948,11 +2967,9 @@ fn specifications<'a>(
                     config_json: &one.config,
                     limits: one.limits,
                     public_url,
-                    caller_upstreams: facts
-                        .caller_upstreams
-                        .get(&one.name)
-                        .filter(|_| one.kind == KindCode::Plane)
-                        .map_or(&[], Vec::as_slice),
+                    caller_upstreams: registrations.map_or(&[], |r| r.callers.as_slice()),
+                    token_exchange_upstreams: registrations
+                        .map_or(&[], |r| r.token_exchanges.as_slice()),
                     route_auth: facts
                         .route_auth
                         .get(&one.name)
@@ -3179,7 +3196,7 @@ fn prepare_serving_owned(
         .collect();
     let plane_facts = PlaneConfigFacts {
         route_auth: route_auth(cfg, &registry, &instances)?,
-        caller_upstreams: caller_upstreams(&declared),
+        registrations: registration_facts(&declared),
     };
     let specs = specifications(
         &instances,
@@ -3883,6 +3900,7 @@ pub(super) async fn finish_with_store(
                     &mut authored,
                     spec.public_url,
                     spec.caller_upstreams,
+                    spec.token_exchange_upstreams,
                     spec.route_auth,
                     spec.name,
                 )
@@ -3894,6 +3912,7 @@ pub(super) async fn finish_with_store(
                     &mut settled,
                     spec.public_url,
                     spec.caller_upstreams,
+                    spec.token_exchange_upstreams,
                     spec.route_auth,
                     spec.name,
                 )
@@ -4403,6 +4422,7 @@ impl ValidateOpened {
                 limits: one.limits,
                 public_url: None,
                 caller_upstreams: &[],
+                token_exchange_upstreams: &[],
                 route_auth: None,
             };
             let refused = |error: OpenError| {
@@ -4567,7 +4587,7 @@ impl ValidateOpened {
             registration_bindings(registry, &plan.auth, &authored, &mut declared)?;
         }
         Ok(PlaneConfigFacts {
-            caller_upstreams: caller_upstreams(&declared),
+            registrations: registration_facts(&declared),
             // Route auth facts describe the auth instances opened by serving.
             ..Default::default()
         })
@@ -4609,6 +4629,7 @@ impl ValidateOpened {
                 limits: instance_limits(cfg, "export", name),
                 public_url: None,
                 caller_upstreams: &[],
+                token_exchange_upstreams: &[],
                 route_auth: None,
             };
             if let Err(error) = registry.check_endpoints_with_refs(&spec, &refs).await {
@@ -4704,6 +4725,7 @@ impl ValidateOpened {
                 limits: super::min3_provider_plan::implicit_limits(cfg, implicit),
                 public_url: None,
                 caller_upstreams: &[],
+                token_exchange_upstreams: &[],
                 route_auth: None,
             };
             let described = cfg.grammar().map_or_else(

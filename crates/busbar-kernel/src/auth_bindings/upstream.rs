@@ -40,6 +40,8 @@ pub struct UpstreamBinding {
     pub implicit: Option<ImplicitInstance>,
     /// `UpstreamDef.auth`; None when the upstream has no `auth`.
     pub auth: Option<UpstreamAuth>,
+    /// The shared native RFC 8693 binding consumes the plane's per-exchange scope.
+    pub scoped_token_exchange: bool,
 }
 
 /// The auth instance name core gives an upstream's implicit binding.
@@ -182,6 +184,7 @@ fn resolve_upstreams(
                 name: u.name.into(),
                 implicit: None,
                 auth: None,
+                scoped_token_exchange: false,
             });
             continue;
         };
@@ -295,6 +298,10 @@ fn resolve_upstreams(
         out.push(UpstreamBinding {
             name: u.name.into(),
             implicit,
+            scoped_token_exchange: style.as_ref() == styles::TOKEN_EXCHANGE
+                && mask & STYLE_SCOPE != 0
+                && !caller
+                && u.upstream_credentials.unwrap_or(UpstreamCreds::Own) == UpstreamCreds::Own,
             auth: Some(UpstreamAuth {
                 instance,
                 cache_max_s: cfg.cache_max_s,
