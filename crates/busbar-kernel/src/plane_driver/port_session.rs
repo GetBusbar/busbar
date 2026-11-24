@@ -3048,6 +3048,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                     .any(|intent| matches!(intent, Intent::PushTarget { .. }))
             {
                 self.session = None;
+                // Designer 2A L3: counted, and reported once a window (`plane_push_held_refused`).
+                crate::push::held::anonymous_set_refused();
                 return Err(not_driven(
                     "the anonymous caller's answer sets a push target",
                 ));
