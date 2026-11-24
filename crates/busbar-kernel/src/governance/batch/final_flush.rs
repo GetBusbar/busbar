@@ -26,14 +26,20 @@
 //! drain bound (`ShutdownDrain::bounded`, `Cut::Deadline`) detaches it as it detaches every
 //! shutdown wait; [`FinalFlush::exit_code`] then answers 70 (undecided spend is unsaved).
 //!
+//! No lock (request-path ratchet): the single runner is an atomic claim (`compare_exchange` on
+//! `running`), a waiting second call parks on a [`Notify`] the runner wakes when it lets go, and
+//! the outcome is written once into a [`OnceLock`]. A run whose future is dropped before it decides
+//! lets go of the claim, and one waiting call then claims and runs (as a released lock let it).
+//!
 //! DARK until the switch (SW): `root::shutdown::finish` does not call it yet. The items are `pub`
 //! on the lib seam (as B1's fold), so the dark code needs no `dead_code` escape.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::OnceLock;
 use std::time::Duration;
 
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::governance::drain::{EXIT_SPEND_SAVED_STREAMS_CUT, EXIT_SPEND_UNSAVED};
@@ -105,10 +111,23 @@ impl Ended {
 pub struct FinalFlush {
     /// Set by the first run before its first pass; never cleared.
     sealed: AtomicBool,
-    /// Serialises runs: a second run waits for the first, then answers its outcome.
-    running: tokio::sync::Mutex<()>,
-    /// The decided outcome, once decided.
-    ended: Mutex<Option<Ended>>,
+    /// Serialises runs: true while one run holds the claim. A second run waits for the first
+    /// (on `released`), then answers its outcome.
+    running: AtomicBool,
+    /// Woken when the claim holder lets go (decided, or its future dropped).
+    released: Notify,
+    /// The decided outcome, written once.
+    ended: OnceLock<Ended>,
+}
+
+/// The run claim: lets go of `running` and wakes every waiting run when dropped.
+struct Claim<'a>(&'a FinalFlush);
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.0.running.store(false, Ordering::Release);
+        self.0.released.notify_waiters();
+    }
 }
 
 impl FinalFlush {
@@ -127,10 +146,27 @@ impl FinalFlush {
     /// The decided outcome, if the final flush has decided.
     #[must_use]
     pub fn ended(&self) -> Option<Ended> {
-        self.ended
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.ended.get().cloned()
+    }
+
+    /// Waits until this call holds the run claim (`Ok`), or the final flush has decided (`Err`
+    /// with the decided outcome). The waiter is registered before the claim is tried, so a
+    /// release between the try and the wait is never missed.
+    async fn claim(&self) -> Result<Claim<'_>, Ended> {
+        loop {
+            if let Some(ended) = self.ended() {
+                return Err(ended);
+            }
+            let released = self.released.notified();
+            if self
+                .running
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Ok(Claim(self));
+            }
+            released.await;
+        }
     }
 
     /// The exit code for this moment: the decided outcome's, else [`EXIT_SPEND_UNSAVED`] (the
@@ -162,7 +198,10 @@ impl FinalFlush {
         R: FnOnce() -> RF,
         RF: Future<Output = Result<(), String>>,
     {
-        let _running = self.running.lock().await;
+        let _claim = match self.claim().await {
+            Ok(claim) => claim,
+            Err(ended) => return ended,
+        };
         if let Some(ended) = self.ended() {
             return ended;
         }
@@ -188,7 +227,9 @@ impl FinalFlush {
                 }
             }
         };
-        *self.ended.lock().unwrap_or_else(PoisonError::into_inner) = Some(ended.clone());
+        // Only the claim holder writes, and it found the outcome unset under the claim: the
+        // write always lands. It happens before the claim lets go (`Claim::drop`, Release).
+        let _ = self.ended.set(ended.clone());
         ended
     }
 }
