@@ -1097,7 +1097,8 @@ fn x_forwarded_for_without_trusted_proxies_is_not_trusted_and_is_limited_as_the_
         headers.insert("x-forwarded-for", client.parse().unwrap());
         headers
     };
-    for peer in ["10.0.0.5", "192.0.2.80"] {
+    // An internal peer (unattributable: the shared bucket) and a public one (itself the source).
+    for (peer, attributed) in [("10.0.0.5", false), ("8.8.4.4", true)] {
         let peer: std::net::IpAddr = peer.parse().unwrap();
         let mut admitted = 0;
         for i in 0..10 {
@@ -1107,6 +1108,11 @@ fn x_forwarded_for_without_trusted_proxies_is_not_trusted_and_is_limited_as_the_
                 source,
                 ClientSource::Known(claimed.parse().unwrap()),
                 "{peer}: the forwarded address is not believed"
+            );
+            assert_eq!(
+                source == ClientSource::Known(peer),
+                attributed,
+                "{peer}: a public peer is the source, an internal one is unattributable: {source:?}"
             );
             if guard.begin_throttled("corp-sso", source, T0).is_none() {
                 admitted += 1;
