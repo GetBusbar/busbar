@@ -921,12 +921,23 @@ impl Connector {
     /// URL): the trust store's selection for its host, else the connector's own. A destination no
     /// anchor applies to is refused, coded and audited.
     fn tls_for(&self, target: &str) -> Result<Option<Arc<rustls::ClientConfig>>, ConnError> {
+        self.tls_judged_for(target).map(|(config, _)| config)
+    }
+
+    /// [`Self::tls_for`], with the trust that selection was judged by: the store it loaded (`None` = the
+    /// connector has none), the ONE load, carried to the dial and its refused handshake's record
+    /// ([`egress_audit::Judge::Own`]). Never loaded a second time, so a reload between the selection
+    /// and the record cannot make the record name another store.
+    pub(crate) fn tls_judged_for(
+        &self,
+        target: &str,
+    ) -> Result<(Option<Arc<rustls::ClientConfig>>, egress_audit::Judge), ConnError> {
         let Some(store) = self.trust.load_full() else {
-            return Ok(self.tls.clone());
+            return Ok((self.tls.clone(), egress_audit::Judge::Own(None)));
         };
         match store.config_for(&host_of(target)) {
-            Ok(Some(config)) => Ok(Some(config)),
-            Ok(None) => Ok(self.tls.clone()),
+            Ok(Some(config)) => Ok((Some(config), egress_audit::Judge::Own(Some(store)))),
+            Ok(None) => Ok((self.tls.clone(), egress_audit::Judge::Own(Some(store)))),
             Err(refusal) => {
                 crate::cold::conns::trust_refused(target, &refusal);
                 Err(ConnError::Refused)

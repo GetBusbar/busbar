@@ -261,7 +261,7 @@ pub(crate) fn dial_refused(
     );
 }
 
-/// A REFUSED UPSTREAM HANDSHAKE of `host` (as a record may name it), judged by `store`: one
+/// A REFUSED UPSTREAM HANDSHAKE of `host` (as a record may name it), judged by `judge`: one
 /// BUSBAR-5047 line and the ONE durable `egress.tls_verification_failed` record, naming `trigger`,
 /// the matched `advanced.tls.destinations` entries, the operator anchors in force and the repeats
 /// the limiter held since the previous record for `host`, rate-limited by the op's clock memo `now`.
@@ -271,15 +271,14 @@ pub(crate) fn tls_failed(
     host: &str,
     trigger: &'static str,
     why: &str,
-    store: Option<&crate::tls::store::TrustStore>,
+    judge: &crate::egress_audit::Judge,
     now: &mut Option<Instant>,
 ) {
     let Some(suppressed) = admit(host, Action::Tls, TLS, now) else {
         return;
     };
-    let (matched, anchors) = store
-        .map(|s| (s.matched(host), s.fingerprints_for(host)))
-        .unwrap_or_default();
+    // The trust that judged the dial is read only for a row that is written.
+    let (matched, anchors) = judge.render(host);
     let matched = if matched.is_empty() {
         "-".to_owned()
     } else {

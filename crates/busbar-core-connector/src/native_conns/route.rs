@@ -248,7 +248,7 @@ pub(crate) fn dial_through(
         tls,
         anchors,
         open_timeout,
-        trust,
+        judge,
         ..
     } = dial;
     NativeConnection::dial(
@@ -266,7 +266,7 @@ pub(crate) fn dial_through(
             tunnel: Some(Tunnel::planned(via.hop, connect_target, via.trust)),
         },
     )
-    .map(|conn| conn.judged_by(trust))
+    .map(|conn| conn.judged_by(judge))
     .map_err(|failure| {
         *why = Some(crate::cold::conns::native_unreached(&failure));
         error_of(&failure)

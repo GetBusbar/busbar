@@ -11,7 +11,10 @@
 //! `dest:<host:port>:trigger=<pin_mismatch|name_mismatch|unknown_issuer|other>:matched=<entries|->:anchors=<
 //! fingerprints|roots>:suppressed=<n>`: the dialled host, the trigger word taken from the refusal's
 //! rustls variant (never from free text), the `advanced.tls.destinations` entries that matched and
-//! the fingerprints of the operator anchors in force in the trust store that judged the dial. It is
+//! the fingerprints of the operator anchors in force in the trust that judged the dial ([`Judge`]:
+//! the store the dial's TLS configuration was selected from, loaded once and carried to the record;
+//! `anchors=instance` for an instance's own TLS configuration; a need's own anchor when it states
+//! one). It is
 //! written from one place only: the handshake's classification
 //! ([`crate::cold::tls::handshake_failed`], verification refusals only, [`is_verification`]), the
 //! native dial's post-handshake pin check, and the need path's handshake. A read or I/O error, an
@@ -47,16 +50,46 @@ pub fn install_store(s: Arc<TrustStore>) {
     store().store(Some(s));
 }
 
-/// WHICH TRUST STORE JUDGED A DIAL, so its failure record names the destination entries and anchors
-/// that were actually in force for it (never another connector's).
+/// WHICH TRUST JUDGED A DIAL, so its failure record names the destination entries and anchors that
+/// were actually in force for it (never another connector's, never a second load of a store that may
+/// have been replaced since): the one the dial was configured from, carried from there to the record.
 #[derive(Clone, Default)]
 pub(crate) enum Judge {
     /// The dial's maker stated none: the process's store ([`install_store`]).
     #[default]
     Process,
-    /// The dialling connector's own store; `None` = it has none (its own client config judged the
-    /// dial: no entry matched, the bundled roots).
+    /// The dialling connector's own store, as the dial's TLS configuration was selected from it;
+    /// `None` = it has none (its own client config judged the dial: no entry matched, the bundled roots).
     Own(Option<Arc<TrustStore>>),
+    /// The dialling instance's own TLS configuration (a need that states its own): no store entry judged
+    /// the dial, so the record names no entry and the anchors `instance`.
+    Instance,
+    /// A need's dial: its network's store, and the need's own anchor (its SHA-256) when it states one,
+    /// the only root that dial trusts (rule 37).
+    Need(Arc<TrustStore>, Option<[u8; 32]>),
+}
+
+impl Judge {
+    /// The `(matched entries, anchor fingerprints)` of `host` under this trust, as the record names them
+    /// (empty = `-` and `roots`). Cold: read only for a record that is written.
+    #[cold]
+    pub(crate) fn render(&self, host: &str) -> (Vec<String>, Vec<String>) {
+        let of = |s: &TrustStore| (s.matched(host), s.fingerprints_for(host));
+        match self {
+            Self::Process => store().load_full().map(|s| of(&*s)).unwrap_or_default(),
+            Self::Own(own) => own.as_deref().map(of).unwrap_or_default(),
+            Self::Instance => (Vec::new(), vec!["instance".to_owned()]),
+            Self::Need(s, None) => of(&**s),
+            Self::Need(s, Some(anchor)) => {
+                let mut fingerprint = String::with_capacity(7 + 64);
+                fingerprint.push_str("sha256:");
+                for b in anchor {
+                    let _ = std::fmt::Write::write_fmt(&mut fingerprint, format_args!("{b:02x}"));
+                }
+                (s.matched(host), vec![fingerprint])
+            }
+        }
+    }
 }
 
 /// The host of a dial target, without userinfo, port or brackets: what a record may name (at most
@@ -116,7 +149,7 @@ pub(crate) fn is_verification(e: &rustls::Error) -> bool {
     }
 }
 
-/// A REFUSED UPSTREAM HANDSHAKE of `target`, judged by `judge`'s trust store: one BUSBAR-5047 line
+/// A REFUSED UPSTREAM HANDSHAKE of `target`, judged by the trust `judge` names: one BUSBAR-5047 line
 /// and the one durable `egress.tls_verification_failed` record, stating `trigger` (`pin_mismatch`,
 /// `name_mismatch`, `unknown_issuer` or `other`, from the refusal's rustls variant) and the handshake's words `why`
 /// (bounded on the line, never in the record). `now` is the op's clock memo, as for
@@ -128,15 +161,7 @@ pub(crate) fn tls_refused(
     judge: &Judge,
     now: &mut Option<std::time::Instant>,
 ) {
-    let process;
-    let store = match judge {
-        Judge::Process => {
-            process = store().load_full();
-            process.as_deref()
-        }
-        Judge::Own(own) => own.as_deref(),
-    };
-    crate::cold::egress::tls_failed(shown(target), trigger, why, store, now);
+    crate::cold::egress::tls_failed(shown(target), trigger, why, judge, now);
 }
 
 /// A TLS VERIFICATION FAILURE on a dial of `target` that states no trigger and no store of its own:

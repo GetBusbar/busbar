@@ -128,9 +128,11 @@ pub(crate) struct PendingDial {
     /// `insecure_transport` acceptance let it ([`loopback_clear`]). Such a dial is made only directly (never
     /// through the operator's proxy) and only when every address it would go to is loopback.
     pub(crate) credential_in_clear: Option<super::InstanceId>,
-    /// The connector's own trust store as it stood at the open (`None` = it has none): the store that
-    /// judged the dial, named by its refused handshake's BUSBAR-5047 record.
-    pub(crate) trust: Option<Arc<crate::tls::store::TrustStore>>,
+    /// The trust `tls` was taken from (the connector's store as that selection loaded it, or the instance's
+    /// own configuration), carried to the dial so its refused handshake's BUSBAR-5047 record names it. Set
+    /// on the open's path that really dials and on its kept reopen ([`super::Connector::open_native`]); a
+    /// lent connection never takes one.
+    pub(crate) judge: crate::egress_audit::Judge,
 }
 
 /// THE PLAINTEXT RULE FOR A CREDENTIAL (`docs/configuration.md` "The plaintext rule": "Credentials are never
@@ -460,7 +462,7 @@ pub(crate) fn dial_at(
         plain,
         within,
         credential_in_clear,
-        trust,
+        judge,
     } = dial;
     if !class_admits(egress_class, located.secure, plain, &within, addr) {
         crate::conns::egress_audit::dial_refused(
@@ -511,7 +513,7 @@ pub(crate) fn dial_at(
             tunnel: None,
         },
     )
-    .map(|conn| conn.judged_by(trust))
+    .map(|conn| conn.judged_by(judge))
     .map_err(|failure| {
         *why = Some(crate::cold::conns::native_unreached(&failure));
         error_of(&failure)
@@ -1372,9 +1374,14 @@ impl super::Connector {
         // The operator's egress proxy is honoured here as on every other dial: a destination its choice
         // selects is tunnelled through it (`route::dial_through`), never dialled around it and never refused
         // for it.
-        let tls = match &native.tls {
-            Some(own) => Some(Arc::clone(own)),
-            None => self.tls_for(target)?,
+        // The trust the configuration is taken from is decided here, once, and carried to the dial that
+        // uses it (`PendingDial::judge`): the instance's own, or the store this selection loaded.
+        let (tls, judge) = match &native.tls {
+            Some(own) => (
+                Some(Arc::clone(own)),
+                crate::conns::egress_audit::Judge::Instance,
+            ),
+            None => self.tls_judged_for(target)?,
         };
         let (anchors, authority, anchored_as) = self.anchors_for(
             caller,
@@ -1459,7 +1466,9 @@ impl super::Connector {
             egress_class: native.egress_class,
             within: Within::from_slice(desc.within),
             credential_in_clear: credential_in_clear.then_some(caller),
-            trust: self.trust.load_full(),
+            // Set below: the trust the selection above loaded moves to the kept reopen, and is cloned for
+            // the dial only on the path that really dials (a lent connection takes none).
+            judge: crate::conns::egress_audit::Judge::default(),
         };
         // What it takes to dial this same request again, kept while the evidence may still allow it.
         let reopen = again::Reopen {
@@ -1467,7 +1476,9 @@ impl super::Connector {
             judged_class,
             reach,
         };
-        let held = |state, key, kept: bool| {
+        let held = |state, key, kept: bool, judge: crate::conns::egress_audit::Judge| {
+            let mut reopen = reopen;
+            reopen.dial.judge = judge;
             let exchange = Exchange {
                 state,
                 sending: Some(sending),
@@ -1504,7 +1515,7 @@ impl super::Connector {
             self.native_idle
                 .lend_stream(core, key, started, posture, generation)
         }) {
-            return Ok(held(State::Shared(shared), None, true));
+            return Ok(held(State::Shared(shared), None, true, judge));
         }
         // HTTP keep-alive: an idle connection this core dialled to the same key carries the exchange (it was judged
         // when it was dialled, under this very key and the guard's publication still in force, and tunnelled then
@@ -1516,8 +1527,11 @@ impl super::Connector {
             .filter(|_| lendable)
             .and_then(|key| self.native_idle.take(core, key, started, posture))
         {
-            return Ok(held(State::Dialled(conn), key, true));
+            return Ok(held(State::Dialled(conn), key, true, judge));
         }
+        // This open dials: the dial carries the trust its configuration was taken from.
+        let mut dial = dial;
+        dial.judge = judge.clone();
         let answer: Answer = Arc::new(Mutex::new((None, None, Vec::new())));
         let judged = self.judge_into(
             dial.located.authority.as_str(),
@@ -1568,7 +1582,7 @@ impl super::Connector {
                 }
             }
         };
-        Ok(held(state, key, false))
+        Ok(held(state, key, false, judge))
     }
 
     /// One read of a native entry.

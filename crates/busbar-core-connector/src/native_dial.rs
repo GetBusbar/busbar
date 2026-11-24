@@ -1226,12 +1226,13 @@ impl NativeConnection {
         self.peer_key_pin.as_deref()
     }
 
-    /// This dial was judged by the dialling connector's own trust store `store` (`None` = it has none):
-    /// its refused handshake's BUSBAR-5047 record names that store's entries and anchors, never the
-    /// process's.
+    /// This dial was judged by the trust `judge` names, the one its TLS configuration was taken from (the
+    /// dialling connector's store as that selection loaded it, the instance's own configuration, a need's
+    /// network store and anchor): its refused handshake's BUSBAR-5047 record names that trust's entries
+    /// and anchors, never the process's.
     #[must_use]
-    pub(crate) fn judged_by(mut self, store: Option<Arc<crate::tls::store::TrustStore>>) -> Self {
-        self.judge = crate::egress_audit::Judge::Own(store);
+    pub(crate) fn judged_by(mut self, judge: crate::egress_audit::Judge) -> Self {
+        self.judge = judge;
         self
     }
 
