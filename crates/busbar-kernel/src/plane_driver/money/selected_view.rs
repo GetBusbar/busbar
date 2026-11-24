@@ -95,10 +95,10 @@ impl PlaneMoney {
         let chain = money.cost.admitted_chain(&money.key, plan).ok_or_else(|| {
             refused("selected admission chain no longer matches its original generation")
         })?;
-        let (_, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
+        let (plane, member_set) = busbar_kernel_ledger::cost::split_plane_lane(&money.member_set);
         let mut targets: Vec<_> = chain
             .iter()
-            .filter(|bucket| bucket.applies_to_set(member_set))
+            .filter(|bucket| bucket.applies_to(plane, member_set))
             .map(|bucket| UnitTarget {
                 bucket: bucket.bucket_id.to_owned(),
                 window: crate::governance::budget_window(bucket.window, money.arrived),

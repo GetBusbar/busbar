@@ -1589,7 +1589,12 @@ impl GovState {
                 Ok(chain) => ledger_off_path::ledger_correction_targets(
                     chain
                         .iter()
-                        .filter(|bucket| bucket.applies_to_set(adj.set))
+                        .filter(|bucket| {
+                            // As the accrual judged it: the qualified set's plane and name.
+                            let (plane, set) =
+                                busbar_kernel_ledger::cost::split_plane_lane(adj.set);
+                            bucket.applies_to(plane, set)
+                        })
                         .map(|bucket| {
                             (
                                 bucket.bucket_id,
