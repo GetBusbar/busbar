@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use busbar_contract::count::Count;
+use busbar_contract::settings_public::MAX_SETTINGS_SCHEMA_BYTES as MAX_INSPECT_SCHEMA_JSON_BYTES;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -1245,8 +1246,6 @@ pub(crate) async fn build_with_admin_auth(
     );
     Ok((next, rotate, limits))
 }
-
-const MAX_INSPECT_SCHEMA_JSON_BYTES: usize = 256 * 1024;
 
 const MAX_INSPECT_SCHEMA_JSON_DEPTH: u32 = 64;
 

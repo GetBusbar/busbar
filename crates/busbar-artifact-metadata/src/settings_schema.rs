@@ -3,6 +3,9 @@
 
 use busbar_json::JsonValueTrait;
 
+/// Maximum wire size of a plugin settings schema in a Statement or native describe.
+pub const MAX_SETTINGS_SCHEMA_BYTES: usize = 256 * 1024;
+
 /// Read the public schema from the canonical Statement, without opening a plugin.
 /// Absence is allowed; a present but malformed schema is an admission error.
 pub fn statement_schema(schema: &crate::rendering::ReadBlob) -> Result<Option<String>, String> {
@@ -12,8 +15,10 @@ pub fn statement_schema(schema: &crate::rendering::ReadBlob) -> Result<Option<St
     if schema.fmt != crate::BLOB_JSON || schema.flags != 0 {
         return Err("Statement settings_schema must be public JSON".into());
     }
-    if schema.bytes.len() > 256 * 1024 {
-        return Err("Statement settings_schema exceeds the 262144-byte cap".into());
+    if schema.bytes.len() > MAX_SETTINGS_SCHEMA_BYTES {
+        return Err(format!(
+            "Statement settings_schema exceeds the {MAX_SETTINGS_SCHEMA_BYTES}-byte cap"
+        ));
     }
     let text = std::str::from_utf8(&schema.bytes)
         .map_err(|_| "Statement settings_schema is not UTF-8".to_string())?;
