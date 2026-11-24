@@ -47,6 +47,12 @@ use crate::retry::{Retry, RetryPolicy, RetrySite};
 /// The longest sticky-routing key (W_STICKY, and the retired W_AFFINITY it replaces; §8.6 round 13).
 const STICKY_MAX: usize = 256;
 
+/// Whether `key` is a W_* want key (0x100..=0x1FF, §8.6: the wants a FORWARD, or an RV_ACCEPT, states).
+#[must_use]
+pub(crate) fn is_want(key: u32) -> bool {
+    (0x100..0x200).contains(&key)
+}
+
 /// What a FORWARD asked core to choose candidates by (§8.6 wants). A key stated with the wrong shape, and any
 /// key core does not read, is ignored. Core reads names only: what a member is to the plane (a wire name, a
 /// server, a peer) it never learns.
@@ -201,6 +207,26 @@ impl Wants {
         }
         wants.sticky = wants.sticky.or(legacy_sticky);
         wants
+    }
+
+    /// The walk an answer states beside its RV_ACCEPT (MEDIA-ANSWER-FIRST, INTERFACE-MOVE row 25): its W_* wants,
+    /// read as [`Self::from_facts`] reads a FORWARD's, each once. `None` when a want other than W_NEEDS is stated
+    /// twice (another value or the same again): the plane's fault, never the first or the last one winning. Facts
+    /// that are not wants are not read.
+    #[must_use]
+    pub fn stated(facts: &[(u32, FactVal)]) -> Option<Self> {
+        let mut seen = 0_u32;
+        for (key, _) in facts.iter().filter(|(key, _)| is_want(*key)) {
+            if *key == W_NEEDS {
+                continue;
+            }
+            let bit = 1_u32 << (key & 0x1F);
+            if seen & bit != 0 {
+                return None;
+            }
+            seen |= bit;
+        }
+        Some(Self::from_facts(facts))
     }
 
     /// Holds `need`: a name already needed holds the stricter of the two, a new name joins the needs.
