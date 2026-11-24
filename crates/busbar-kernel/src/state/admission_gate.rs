@@ -71,8 +71,11 @@ impl AdmissionGate {
                 .unwrap_or_else(PoisonError::into_inner);
         }
         if self.waiting.load(Ordering::SeqCst) {
+            busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
             drop(self.turn.lock().unwrap_or_else(PoisonError::into_inner));
         }
+        // The read hold writes the lock's reader count: one cache line every core writes.
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         self.gate.read().unwrap_or_else(PoisonError::into_inner)
     }
 
