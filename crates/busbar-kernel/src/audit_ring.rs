@@ -178,15 +178,15 @@ impl AuditPosition {
     /// operation and the filters of the read that mints it): `v4:` (`audit::cursor`) over the
     /// position (`<at_ms>.<chain>.<seq>`, the numbers zero-padded to 20 digits; with a fork hash or
     /// a fleet restart inside) and its evidence (none behind it when the position carries none).
-    /// There is one format: every key minted is v4, and [`Self::parse_in`] reads v4 only.
+    /// There is one format: every key minted is v4, and [`Self::parse_in`] reads v4 only. `None`
+    /// when the key would pass its cap (`audit::cursor::KEY_MAX`): the server mints nothing rather
+    /// than a cursor it would refuse.
     #[must_use]
     pub fn mint(&self, scope: &str) -> Option<String> {
         let none = crate::audit::cursor::CursorEvidence::default();
         let evidence = self.evidence.as_deref().unwrap_or(&none);
-        Some(format!(
-            "v4:{}",
-            crate::audit::cursor::encode(&self.plain_key(), evidence, scope)
-        ))
+        crate::audit::cursor::encode(&self.plain_key(), evidence, scope)
+            .map(|key| format!("v4:{key}"))
     }
 
     /// [`Self::mint`] for a test that knows it fits.
