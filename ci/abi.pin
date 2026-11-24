@@ -7,3 +7,10 @@ export 3 0x69e75c8528bfef2d
 plane 1 0x2f231dfbd518ed11
 transport 1 0xdb0500135650331f
 rustc 1.98.0
+store.added 1 0xaf64724c8602eb6e
+secret.added 1 0xaf64724c8602eb6e
+auth.added 1 0xaf64724c8602eb6e
+hook.added 1 0xaf64724c8602eb6e
+export.added 1 0xaf64724c8602eb6e
+plane.added 1 0xaf64724c8602eb6e
+transport.added 1 0xaf64724c8602eb6e
