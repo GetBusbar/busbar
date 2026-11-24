@@ -47,17 +47,26 @@ pub(crate) fn hold_reason(
     provider: &str,
     unnamed: UnnamedBinding,
 ) -> Option<SelfMintRefusal> {
-    let _ = unnamed;
     if key.deleted_at.is_some() {
         None
     } else if denied {
         Some(SelfMintRefusal::Revoked)
     } else if !key.enabled {
         Some(SelfMintRefusal::Disabled)
-    } else if key.idp_provider.as_deref().is_some_and(|p| p != provider) {
+    } else if another_providers(key, provider, unnamed) {
         Some(SelfMintRefusal::OtherProvider)
     } else {
         None
+    }
+}
+
+/// Whether `key` is another provider's for a mint through `provider`: it names another one, or it
+/// names none and this mint does not adopt an unnamed binding (a hosted sign-in: the subject text
+/// alone does not say the key was this provider's).
+fn another_providers(key: &VirtualKey, provider: &str, unnamed: UnnamedBinding) -> bool {
+    match key.idp_provider.as_deref() {
+        Some(named) => named != provider,
+        None => unnamed == UnnamedBinding::Refuse,
     }
 }
 
