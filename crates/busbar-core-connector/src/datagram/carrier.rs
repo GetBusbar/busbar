@@ -123,18 +123,53 @@ impl ConnectorDatagramCarrier {
         head: &[u8],
         offer: Option<&str>,
     ) -> Result<(Box<str>, Leg), RecordsDenied> {
-        // Red: the port, the session and its task are not built yet.
-        let _ = (
-            route,
-            side,
-            head,
-            offer,
-            &self.listeners,
-            &self.open,
-            &self.audit,
+        let ip = self
+            .listeners
+            .bind_ip(route)
+            .ok_or(RecordsDenied::Unavailable)?;
+        let runtime =
+            tokio::runtime::Handle::try_current().map_err(|_| RecordsDenied::Unavailable)?;
+        let socket = port::bind(ip).map_err(|_| RecordsDenied::Unavailable)?;
+        let local = socket
+            .local_addr()
+            .map_err(|_| RecordsDenied::Unavailable)?;
+        let socket =
+            crate::io::register_on(&runtime, socket).map_err(|_| RecordsDenied::Unavailable)?;
+        let mono_ns = crate::clock::now_ns();
+        let now = crate::clock::instant_of(mono_ns);
+        let mut fx = Vec::new();
+        let engine = (self.open)(route, side, local, head, now, mono_ns, &mut fx)?;
+        let shared = Shared::new(route, engine, fx, Arc::clone(&self.audit), now, mono_ns);
+        // From here the leg owns the session: an early return or a cancelled call drops it and ends it.
+        let leg = Leg {
+            shared: Arc::clone(&shared),
+            local,
+        };
+        runtime.spawn(port::run(Arc::clone(&shared), socket));
+        if let Some(offer) = offer {
+            match shared.step(|engine, now, mono_ns, fx| engine.rendezvous(offer, now, mono_ns, fx))
+            {
+                Some(Ok(())) => {}
+                Some(Err(denied)) => return Err(denied),
+                None => return Err(RecordsDenied::Unavailable),
+            }
+        }
+        let described = tokio::time::timeout(
             self.wait,
-        );
-        Err(RecordsDenied::Invalid)
+            shared.wait(|state| match state.rendezvous.take() {
+                Some(text) => Some(Some(text)),
+                None => state.ended.map(|_| None),
+            }),
+        )
+        .await;
+        match described {
+            Ok(Some(text)) => Ok((text, leg)),
+            Ok(None) => Err(RecordsDenied::Unavailable),
+            Err(_) => {
+                shared.finish(RENDEZVOUS_TIMEOUT, true);
+                Err(RecordsDenied::Unavailable)
+            }
+        }
     }
 }
 
