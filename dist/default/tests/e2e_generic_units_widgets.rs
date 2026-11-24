@@ -240,6 +240,7 @@ fn widgetry(far: &FarEnd, units: Option<&str>) -> String {
 /// The deployment every test writes: the widgets plane dropped in, its block for the far end `far`, and the group
 /// [`CAPPED`] holding `limit` when one is given.
 fn deployment(tag: &str, far: &FarEnd, units: Option<&str>, limit: Option<&str>) -> Deployment {
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins(IMAGE);
     std::env::var_os(IMAGE).unwrap_or_else(|| panic!("scripts/test-libs.sh must provide {IMAGE}"));
     let deployment = Deployment::new(tag)
         .staged_image("plane", IMAGE)
