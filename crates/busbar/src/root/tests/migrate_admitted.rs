@@ -103,12 +103,13 @@ impl Drop for Dir {
     }
 }
 
-/// A 1.5.5 deployment that prices one lane by its rate card's first two fields.
+/// A 1.5.5 deployment that prices one lane by its rate card's four fields. Every tier is stated: the
+/// admitted plane qualifies no field by protocol, so an omitted one refuses (RULING (c), C1).
 fn priced_1_5_5() -> String {
-    let [input, output, ..] = rate_fields();
+    let [input, output, read, write] = rate_fields();
     format!(
         "listen: 127.0.0.1:0\nstore: {{module: memory}}\nrate_card:\n  lane-a:\n    \
-         {input}: 2000\n    {output}: 8000\n"
+         {input}: 2000\n    {output}: 8000\n    {read}: 500\n    {write}: 2500\n"
     )
 }
 

@@ -19,4 +19,4 @@ models:
   test-model:
     provider: mock
 rate_card:
-  test-model: {cache_read_utok: 0.0, input_utok: 2.5, output_utok: 10.0}
+  test-model: {cache_read_utok: 0.0, cache_write_utok: 0.0, input_utok: 2.5, output_utok: 10.0}
