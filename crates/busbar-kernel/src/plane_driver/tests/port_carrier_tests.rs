@@ -1443,3 +1443,287 @@ fn a_held_session_whose_unit_was_cut_sends_no_further_exchange() {
         ran.map(|r| statuses(&r.client))
     );
 }
+
+// ---- a committed carrier hold is a live session's unit (SESSION-BUDGET-CUT) -------------------------------------
+
+/// The money of one unit as the port driver's books answer it: a running checkpoint of a request unit finishes
+/// (`Continue`), so a dry hard budget cuts the unit only once it is marked a live session's
+/// ([`Effects::session_live`]) and its usage is judged again after that ([`Effects::observed_usage`]).
+#[derive(Default)]
+struct HoldMoney {
+    live: std::sync::atomic::AtomicBool,
+    /// The unit's hard budget is dry (raised at the start, or by the plane's `cut_on` mid-hold).
+    dry: Arc<std::sync::atomic::AtomicBool>,
+    cut: std::sync::atomic::AtomicBool,
+}
+
+impl Effects for HoldMoney {
+    fn emit(&self, _: u64, _: &[u8]) {}
+
+    fn observed_usage(&self, _: &SessionUsage) {
+        if self.live.load(Ordering::SeqCst) && self.dry.load(Ordering::SeqCst) {
+            self.cut.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn budget_cut(&self) -> bool {
+        self.cut.load(Ordering::SeqCst)
+    }
+
+    fn session_live(&self) {
+        self.live.store(true, Ordering::SeqCst);
+    }
+}
+
+/// An accepted media session's leg: it closes at once (`closes_now`) or stays up; `dropped` is raised when the
+/// bridge holding it is let go.
+struct HeldLeg {
+    closes_now: bool,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Drop for HeldLeg {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
+}
+
+impl crate::media::DatagramLeg for HeldLeg {
+    fn settled(&self) -> BoxFut<'_, Result<crate::media::Lines, RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+
+    fn answer<'a>(&'a self, _: &'a str) -> BoxFut<'a, Result<crate::media::Lines, RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+
+    fn close(&self) {}
+
+    fn closed(&self) -> BoxFut<'_, ()> {
+        if self.closes_now {
+            Box::pin(std::future::ready(()))
+        } else {
+            Box::pin(std::future::pending())
+        }
+    }
+}
+
+struct HeldCarrier {
+    closes_now: bool,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl crate::media::DatagramCarrier for HeldCarrier {
+    fn accept<'a>(
+        &'a self,
+        _: u32,
+        _: &'a str,
+    ) -> BoxFut<'a, Result<crate::media::Carried, RecordsDenied>> {
+        let leg: Box<dyn crate::media::DatagramLeg> = Box::new(HeldLeg {
+            closes_now: self.closes_now,
+            dropped: Arc::clone(&self.dropped),
+        });
+        Box::pin(std::future::ready(Ok((Box::<str>::from("answer"), leg))))
+    }
+
+    fn dial<'a>(
+        &'a self,
+        _: u32,
+        _: &'a [u8],
+    ) -> BoxFut<'a, Result<crate::media::Carried, RecordsDenied>> {
+        Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+    }
+}
+
+/// What a session holds past its request, besides what its request items state.
+#[derive(Clone)]
+struct HeldMedia {
+    closes_now: bool,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Runs `plane`'s request, then (with `media`) holds an accepted media bridge under exchange 1 as an accepted
+/// RENDEZVOUS does (`MediaHeld`), then pumps the held session on `money`. Returns the pump's result and how many
+/// holds remain.
+fn pump_on_money(
+    rig: &Rig,
+    plane: &Plane,
+    money: &HoldMoney,
+    media: Option<HeldMedia>,
+) -> (Result<(), SessionError>, usize) {
+    use crate::plane_driver::port_session::Task;
+    let session = rig.carrier.session_with_budget(Some(rig.budget.unit()));
+    session.map.point("member");
+    let store = Store;
+    let resolver = Resolver::new(&store, Some([1; 32])).with_channels(&session.host);
+    finish(async {
+        let (mut task, first) = Task::begin(plane, &req(), b"{}", money).unwrap();
+        let mut ran = Ran::default();
+        super::CarrierSession::apply(&mut task, first, &mut ran, &resolver, money, &NoBooks)
+            .await
+            .unwrap();
+        if let Some(media) = media {
+            let rendezvous = crate::media::Rendezvous::new(HeldCarrier {
+                closes_now: media.closes_now,
+                dropped: media.dropped,
+            });
+            let (_, bridge) = rendezvous.accept(1, "offer").await.unwrap();
+            task.held.insert(
+                1,
+                Box::new(crate::plane_driver::port_services::MediaHeld::new(bridge)),
+            );
+        }
+        assert!(
+            !money.live.load(Ordering::SeqCst),
+            "the request alone does not mark the unit live"
+        );
+        let result = session
+            .pump(&mut task, &mut ran, &resolver, money, &NoBooks)
+            .await;
+        (result, task.held.len())
+    })
+}
+
+fn budget_ending() -> (u32, u32, u32, Vec<u8>) {
+    (
+        FROM_CORE,
+        0,
+        busbar_plugin_abi::plane::P_ENDING,
+        ending_bytes(busbar_plugin_abi::plane::END_BUDGET_EXHAUSTED),
+    )
+}
+
+fn cut_at_budget(result: &Result<(), SessionError>) -> bool {
+    matches!(
+        result,
+        Err(SessionError::CoreRefused(
+            busbar_plugin_abi::fail::refused::R_BUDGET
+        ))
+    )
+}
+
+/// SESSION-BUDGET-CUT on every kind of carrier hold (a held channel, a media bridge such as a placed call's, a
+/// WAKE_AT, a DETACH): the committed hold marks its unit a live session's and judges the usage already stated
+/// again, so a budget its request already dried cuts the held session before its first wait (P_ENDING
+/// END_BUDGET_EXHAUSTED, refused `R_BUDGET`, every hold let go) instead of holding it to its bound.
+#[test]
+fn a_committed_carrier_hold_is_a_live_session_cut_at_a_dry_budget() {
+    for hold in ["channel", "media", "wake_at", "detach"] {
+        let rig = rig(
+            FakeChannels {
+                preload: Mutex::new(vec![ChannelMsg::Message(b"later".to_vec().into())]),
+                ..FakeChannels::default()
+            },
+            &["member"],
+        );
+        let (request, pieces, attach) = match hold {
+            "channel" => (vec![It::Channel], vec![vec![], vec![It::Finish]], 1),
+            "media" => (vec![], vec![vec![It::Finish]], 0),
+            "wake_at" => (vec![It::WakeAt(0)], vec![vec![It::Finish]], 0),
+            _ => (vec![It::Detach(0)], vec![vec![It::Finish]], 0),
+        };
+        let mut plane = plane(request, pieces);
+        plane.ending = true;
+        let money = HoldMoney::default();
+        money.dry.store(true, Ordering::SeqCst);
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The media bridge closes at once: unmarked, the pump would deliver its end instead of cutting it.
+        let media = (hold == "media").then(|| HeldMedia {
+            closes_now: true,
+            dropped: Arc::clone(&dropped),
+        });
+        let (result, held) = pump_on_money(&rig, &plane, &money, media);
+        assert!(
+            money.live.load(Ordering::SeqCst),
+            "{hold}: the committed hold marks its unit a live session's"
+        );
+        assert!(
+            cut_at_budget(&result),
+            "{hold}: the held session is cut at the dry budget: {result:?}"
+        );
+        assert_eq!(held, 0, "{hold}: the cut hold lets everything it held go");
+        if hold == "media" {
+            assert!(
+                dropped.load(Ordering::SeqCst),
+                "media: the cut lets the media bridge go, so no more media flows"
+            );
+        }
+        let log = plane.log.lock().unwrap();
+        assert_eq!(
+            log.len(),
+            attach + 1,
+            "{hold}: only the ending reaches the plane after the request: {log:?}"
+        );
+        assert_eq!(log[attach], budget_ending(), "{hold}");
+    }
+}
+
+/// SESSION-BUDGET-CUT mid-hold: every later running checkpoint of a held unit is a live session's, so a budget
+/// that dries at a delivery cuts the held session at that checkpoint, before its next delivery: a held channel
+/// (its second message never reaches the plane) and a held media bridge woken by its timer (its second wake never
+/// comes, the bridge is let go).
+#[test]
+fn a_held_session_whose_budget_dries_mid_hold_is_cut_at_that_checkpoint() {
+    for hold in ["channel", "media"] {
+        let rig = rig(
+            FakeChannels {
+                preload: Mutex::new(vec![
+                    ChannelMsg::Message(b"one".to_vec().into()),
+                    ChannelMsg::Message(b"two".to_vec().into()),
+                ]),
+                ..FakeChannels::default()
+            },
+            &["member"],
+        );
+        let money = HoldMoney::default();
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (request, pieces, dries_at, media) = match hold {
+            // attach, then "one" (the budget dries there), then "two" (never, once cut).
+            "channel" => (
+                vec![It::Channel],
+                vec![vec![], vec![], vec![It::Finish]],
+                2,
+                None,
+            ),
+            // the first P_TIMER (the budget dries there) asks for another, which never comes once cut.
+            _ => (
+                vec![It::WakeAt(0)],
+                vec![vec![It::WakeAt(0)], vec![It::Finish]],
+                1,
+                Some(HeldMedia {
+                    closes_now: false,
+                    dropped: Arc::clone(&dropped),
+                }),
+            ),
+        };
+        let mut plane = plane(request, pieces);
+        plane.ending = true;
+        plane.cut_on = Some((dries_at, Arc::clone(&money.dry)));
+        let (result, held) = pump_on_money(&rig, &plane, &money, media);
+        assert!(
+            cut_at_budget(&result),
+            "{hold}: the held session is cut at the checkpoint that dried its budget: {result:?}"
+        );
+        assert_eq!(held, 0, "{hold}: the cut hold lets everything it held go");
+        if hold == "media" {
+            assert!(
+                dropped.load(Ordering::SeqCst),
+                "media: the cut lets the media bridge go, so no more media flows"
+            );
+        }
+        let log = plane.log.lock().unwrap();
+        assert_eq!(
+            log.len(),
+            dries_at + 1,
+            "{hold}: the delivery that dried the budget, then the ending only: {log:?}"
+        );
+        assert_eq!(log[dries_at], budget_ending(), "{hold}");
+        if hold == "channel" {
+            assert_eq!(
+                log[1],
+                (FROM_UPSTREAM, 1, P_TEXT | P_FIN, b"one".to_vec()),
+                "channel: the first message was delivered"
+            );
+        }
+    }
+}
