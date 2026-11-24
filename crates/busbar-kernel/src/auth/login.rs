@@ -56,11 +56,6 @@ pub(crate) struct LoginMethod {
     /// authorization endpoint or base). A redirect login that declares none is refused at bind; an
     /// authorization URL the plugin answers on any other origin is refused at BEGIN.
     pub(crate) authorize_origins: Arc<[Box<str>]>,
-    /// `true` ⇒ among [`Self::authorize_origins`] is one a setting that configures the
-    /// authorization endpoint gives (`authorize_base`, `authorization_endpoint`, `authorize_url` or
-    /// `issuer`). A redirect login without one is refused at bind: an origin that only another
-    /// setting gives (GitHub's `api_base`) is not where the browser signs in.
-    pub(crate) declares_authorization_origin: bool,
 }
 
 impl LoginMethod {
@@ -71,7 +66,6 @@ impl LoginMethod {
             door: Arc::default(),
             form: Arc::default(),
             authorize_origins: Arc::from(Vec::new()),
-            declares_authorization_origin: false,
         }
     }
 
