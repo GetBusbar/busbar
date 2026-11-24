@@ -41,7 +41,7 @@ use busbar_ports::export::{Delivered, ExportPort};
 use busbar_ports::{CallCx, PortError};
 
 use crate::export::delivery::{Admit, ExportBreaker, Outcome};
-use crate::host_disk::DiskLane;
+use crate::host_disk::{DiskLane, RotationSink, RotationWords};
 
 /// Lines one instance holds queued before the kernel's next line is shed (the old door's bound).
 pub use busbar_contract::export_calls::MAX_QUEUED_LINES;
@@ -127,6 +127,20 @@ impl BoundDisk {
         dest: u32,
         bytes: AppendBytes<'_>,
     ) -> Result<(DiskReport, Arc<str>), AppendDenied> {
+        self.append_noted(dest, bytes)
+            .map(|(report, path, _)| (report, path))
+    }
+
+    /// [`Self::append_report`], also returning the OS words of any failed rotation step. Those are for the
+    /// server log only: the receipt a plugin sees is unchanged.
+    ///
+    /// # Errors
+    /// As [`Self::append_report`].
+    pub fn append_noted(
+        &self,
+        dest: u32,
+        bytes: AppendBytes<'_>,
+    ) -> Result<(DiskReport, Arc<str>, RotationWords), AppendDenied> {
         let bound = self
             .binder
             .dest(self.instance, dest)
@@ -155,13 +169,15 @@ impl BoundDisk {
             }
         };
         let (send, received) = std::sync::mpsc::sync_channel(1);
+        let words = RotationSink::default();
         self.lane
-            .submit(
+            .submit_noted(
                 to,
                 bytes,
                 Box::new(move |stored| {
                     let _ = send.send(DiskReport::of(&stored));
                 }),
+                Some(Arc::clone(&words)),
             )
             .map_err(|report| {
                 if report.error == crate::host_disk::LANE_FULL {
@@ -174,7 +190,10 @@ impl BoundDisk {
         // abandoning it and retrying could duplicate a write still owned by the disk lane.
         // PortDoor's bounded stop reports a nonquiescent worker without closing its owners.
         let report = received.recv().map_err(|_| AppendDenied::LaneGone)?;
-        Ok((report, Arc::clone(&bound.path)))
+        let rotation = *words
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok((report, Arc::clone(&bound.path), rotation))
     }
 }
 
@@ -604,17 +623,20 @@ impl Shared {
                         continue;
                     }
                     let appended = match bytes {
-                        Some(b) => binding.disk.append_report(dest, AppendBytes::Owned(b)),
+                        Some(b) => binding.disk.append_noted(dest, AppendBytes::Owned(b)),
                         None => binding
                             .disk
-                            .append_report(dest, AppendBytes::Batch(&views[..n])),
+                            .append_noted(dest, AppendBytes::Batch(&views[..n])),
                     };
                     match appended {
-                        Ok((report, path)) => {
-                            self.disk_faults
-                                .note(&self.label, &path, &report, |number| {
-                                    binding.port.declared_code(number)
-                                });
+                        Ok((report, path, rotation)) => {
+                            self.disk_faults.note_with(
+                                &self.label,
+                                &path,
+                                &report,
+                                &rotation,
+                                |number| binding.port.declared_code(number),
+                            );
                             if report.step != 0 {
                                 resend(&mut attempt, None);
                                 continue;
