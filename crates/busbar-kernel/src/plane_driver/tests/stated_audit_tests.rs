@@ -589,3 +589,71 @@ fn a_count_a_burst_left_is_written_when_the_instance_closes() {
         "nothing suppressed, nothing written"
     );
 }
+
+static CLOCK_GATES: AtomicU64 = AtomicU64::new(T0);
+
+fn clock_gates() -> u64 {
+    CLOCK_GATES.load(Ordering::Relaxed)
+}
+
+/// RED (designer 2B, 14:09 point 1): an anonymous flood never suppresses a verified principal's first rejected
+/// row. An anonymous caller cycling 60 agents spends the anonymous budget of the minute; a rejected row the plane
+/// states about a verified principal in that same minute is still written with its own action, resource and
+/// principal, because rows about a verified principal have their own budget. The anonymous caller's 61st distinct
+/// row is suppressed and counted.
+#[test]
+fn an_anonymous_flood_never_suppresses_a_verified_principals_first_rejected_row() {
+    CLOCK_GATES.store(T0, Ordering::Relaxed);
+    let rows = Arc::new(Rows::default());
+    let limiter = StatedAudits::with_clock(Arc::from(INSTANCE), sink_of(&rows), clock_gates);
+    let unbilled = AuditOnly {
+        sink: &*rows,
+        principal: None,
+    };
+    let anonymous_books = Stated {
+        books: &unbilled,
+        limiter: &limiter,
+        sink: &*rows,
+        principal: None,
+    };
+    for i in 0..60 {
+        refuse(
+            &Refusing::rejected("call", &format!("agent-{i}")),
+            &anonymous_books,
+            &[],
+            b"",
+        );
+    }
+    assert_eq!(
+        rows.take().len(),
+        60,
+        "60 distinct anonymous rows spend the anonymous budget"
+    );
+    refuse(
+        &Refusing::rejected("call", "agent-60"),
+        &anonymous_books,
+        &[],
+        b"",
+    );
+    assert!(
+        rows.take().is_empty(),
+        "the anonymous budget is spent: the 61st distinct anonymous row is counted, not written"
+    );
+
+    let alice_books = AuditOnly {
+        sink: &*rows,
+        principal: Some("alice"),
+    };
+    let alice = Stated {
+        books: &alice_books,
+        limiter: &limiter,
+        sink: &*rows,
+        principal: Some("alice"),
+    };
+    refuse(&Refusing::rejected("call", "agent-a"), &alice, &[], b"");
+    assert_eq!(
+        rows.take(),
+        vec![row("call", "agent-a", OUTCOME_REJECTED, "alice")],
+        "the verified principal's first rejected row in the flooded minute is written with its own fields"
+    );
+}
