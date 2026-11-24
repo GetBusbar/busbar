@@ -331,6 +331,17 @@ impl Node {
         }
     }
 
+    /// RED STUB (P-STALL, replaced by the fix): the money flusher's own watch.
+    pub(crate) async fn watch_money_flusher(
+        self: Arc<Self>,
+        money: tokio::task::JoinHandle<()>,
+        shutdown: Option<tokio::sync::watch::Receiver<bool>>,
+        dead: impl FnOnce() + Send,
+    ) {
+        let _ = (shutdown, dead);
+        let _ = money.await;
+    }
+
     /// THE MONEY FLUSHER (owner rule AUDIT-FINAL, designer 1 point 2): every
     /// `advanced.usage_flush_interval_ms` (read at each tick), money's own per-node writer commits
     /// every tail handed since the last tick. It never awaits the audit flush, works with no
