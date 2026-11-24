@@ -1,6 +1,6 @@
-# The 1.5.5 to 1.6.0 mapping of the wire names of the hook signals, export streams and export fields.
-# kind, name in 1.5.5, name in 1.6.0 (- = removed from core), number in 1.6.0 (stream number, field bit, signal bit; - = removed), note.
-# Every row of abi-1.5.5.tsv (signal, stream, field) is here exactly once; nothing is dropped silently.
+# The 1.5.5 to 1.6.0 mapping of the wire names of the hook signals, the hook rewrite reply keys, export streams and export fields.
+# kind, name in 1.5.5, name in 1.6.0 (- = removed from core), number in 1.6.0 (stream number, field bit, signal bit, reply key position; - = removed), note.
+# Every row of abi-1.5.5.tsv (signal, stream, field) and every 1.5.5 rewrite reply key (position in the reply, 1.5.5 reply.rs) is here exactly once; nothing is dropped silently.
 # Tests: crates/busbar-contract/tests/abi_1_5_5_wire_mapping.rs. Published in docs/migration-1.6.md and docs/plugin-sdk-migration-1.6.md.
 export-stream	metrics	metrics	0	unchanged
 export-stream	logs	logs	1	unchanged
@@ -61,3 +61,5 @@ hook-signal	candidate_error_rate	candidate_error_rate	5	unchanged
 hook-signal	candidate_latency_p95_ms	candidate_latency_p95_ms	6	unchanged
 hook-signal	routing_policy	routing_policy	7	unchanged
 hook-signal	response_tokens_out	response_units_out	8	renamed
+hook-reply	messages	messages	0	unchanged
+hook-reply	tools	definitions	1	renamed: rewrite reply key; a reply still carrying the old key is refused (parse_rewrite), never ignored
