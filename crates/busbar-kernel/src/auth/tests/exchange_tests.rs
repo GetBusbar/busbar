@@ -1063,3 +1063,57 @@ fn the_refusal_sweep_is_due_again_within_one_window() {
         now + std::time::Duration::from_secs(REFUSAL_AUDIT_WINDOW_SECS)
     );
 }
+
+/// FINISH-g4 round 4 (12), the headless twin of busbar-core-oauth2's
+/// `the_minted_key_is_never_in_a_log_line_or_its_debug`: a key the token exchange
+/// (`POST /auth/token`) issues is in its answer body only. The issued key's `Debug` is redacted,
+/// its audit row names the subject and group and never the key, and nothing logged at any level on
+/// the way names it.
+#[test]
+fn the_headless_minted_key_is_never_in_a_log_line_or_its_debug() {
+    const KEY: &str = "sk-busbar-headless-minted-key";
+    #[derive(Clone, Default)]
+    struct Captured(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let issued = IssuedKey {
+            secret: busbar_contract::redacted::Secret::new(KEY.to_string()),
+            key_id: "kid-headless".into(),
+            group: "user:alice".into(),
+            exp: 1_234_567_890,
+        };
+        assert!(!format!("{issued:?}").contains(KEY), "{issued:?}");
+        tracing::debug!(?issued, "the issued key as a log line would show it");
+        let row = crate::auth::login::self_key_minted_row(
+            "alice",
+            &issued.group,
+            false,
+            TOKEN_EXCHANGE_THROUGH,
+        );
+        assert!(!format!("{row:?}").contains(KEY), "{row:?}");
+        let body = json::to_string(&exchange_ok_body(&issued, "https://busbar.example.com"))
+            .expect("the answer serializes");
+        assert!(body.contains(KEY), "the key is in the answer body");
+    });
+    let logged = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        logged.contains("the issued key as a log line would show it"),
+        "the capture works: {logged}"
+    );
+    assert!(!logged.contains(KEY), "the key was logged: {logged}");
+}
