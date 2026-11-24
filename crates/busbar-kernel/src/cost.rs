@@ -266,13 +266,19 @@ impl ChainBucket<'_> {
         unit_cap_in(self.unit_caps, total)
     }
 
-    /// Whether a request walked on `member_set` checks and charges this bucket: always for a
-    /// group-wide bucket; for a scoped one, when its scope names that set. The scope's kind is the
-    /// one its limit was written under, a kind the plane owning the set declared (the limit
-    /// grammar admits no other key), so no kind is spelled or compared here: the caller hands the
-    /// walked set without its plane, and the set's name is what the limit named.
-    pub fn applies_to_set(&self, member_set: &str) -> bool {
-        self.scope.is_none_or(|s| s.value == member_set)
+    /// Whether a request the plane instance `plane` served, walked on its member set `member_set`
+    /// (the two halves of the unit's qualified member set `<instance>\x1f<set>`,
+    /// `split_plane_lane`; an unqualified one has the empty instance, the fallback plane's), checks
+    /// and charges this bucket: always for a group-wide bucket; for a scoped one, when its scope
+    /// names that set AND its kind is one the serving plane declares
+    /// ([`registry::instance_declares_kind`](crate::plane_driver::registry::instance_declares_kind)).
+    /// So a set name two planes both use is charged only by the limit scoped under the serving
+    /// plane's kind, and no kind is spelled here.
+    pub fn applies_to(&self, plane: &str, member_set: &str) -> bool {
+        self.scope.is_none_or(|s| {
+            s.value == member_set
+                && crate::plane_driver::registry::instance_declares_kind(plane, &s.kind)
+        })
     }
 }
 

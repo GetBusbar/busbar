@@ -319,6 +319,24 @@ pub fn plane_decl_for(key: &str) -> Option<&'static PlaneDecl> {
     plane_decls().iter().copied().find(|d| d.key == key)
 }
 
+/// Whether a request served by plane instance `instance` is one a limit scoped under `kind` can
+/// judge: the admitted plane `instance` declares `kind` (its row's `scope_kinds`). The empty
+/// instance (an unqualified lane), and an instance no registry row is, are core's own member set
+/// table, judged under the kinds the fallback plane's grant grants
+/// ([`fallback_grant_kinds`](crate::plane_grants::grant::fallback_grant_kinds), the kinds
+/// [`crate::endpoints::core_table_kind`] reads): the rule such a lane was judged by before.
+#[must_use]
+pub fn instance_declares_kind(instance: &str, kind: &str) -> bool {
+    match (!instance.is_empty())
+        .then(|| plane_decl_for(instance))
+        .flatten()
+    {
+        Some(decl) => decl.scope_kinds.iter().any(|held| *held == kind),
+        None => crate::plane_grants::grant::fallback_grant_kinds()
+            .is_some_and(|kinds| kinds.iter().any(|held| *held == kind)),
+    }
+}
+
 pub fn plane_decl_for_config_section(section: &str) -> Option<&'static PlaneDecl> {
     plane_decls()
         .iter()
