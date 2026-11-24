@@ -396,7 +396,7 @@ impl crate::auth::native_policy::BindingsPolicy {
             provider: busbar_contract::kept::Text::from(std::sync::Arc::<str>::from(provider)),
             epoch,
             current_epoch: std::sync::Arc::clone(&app.config_generation),
-            bindings: app.role_bindings.clone(),
+            bindings: app.role_bindings().clone(),
             surface: crate::auth::native_policy::Surface::Data,
         }
     }

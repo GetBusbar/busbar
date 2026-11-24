@@ -506,7 +506,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
         services.kernel(),
         busbar_kernel::plane_driver::port_work::governed_binder(
             app.governance.clone(),
-            app.role_bindings.clone(),
+            app.role_bindings().clone(),
         ),
         Some(root::min3_boot::ServingEnvironment::new(&app)),
         &reservation,

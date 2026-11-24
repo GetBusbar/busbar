@@ -42,7 +42,7 @@ fn role(group: Option<&str>, names: &[&str]) -> RoleBindingCfg {
 fn pinned_generation() -> App {
     crate::plane_grants::grant::declare_root_term(TERM, [KIND]);
     let mut app = (*crate::inbound::native::tests::app()).clone();
-    app.role_bindings = BTreeMap::from([
+    app.rebind(BTreeMap::from([
         (
             PROVIDER.into(),
             BTreeMap::from([
@@ -58,7 +58,7 @@ fn pinned_generation() -> App {
             ISSUED.into(),
             BTreeMap::from([("tools:read".into(), role(Some("issued"), &["chat"]))]),
         ),
-    ]);
+    ]));
     app
 }
 
@@ -74,7 +74,7 @@ fn synthesized(app: &App, module: &str, id: &str, roles: &[&str]) -> Option<Arc<
         roles: roles.iter().map(|role| String::from(*role)).collect(),
         ttl_secs: None,
     };
-    crate::governance::synthesize_bound_key(module, &principal, &app.role_bindings)
+    crate::governance::synthesize_bound_key(module, &principal, app.role_bindings())
 }
 
 fn scope(value: &str) -> ScopeRef {
@@ -203,7 +203,7 @@ fn each_generation_judges_the_principal_by_its_own_bindings() {
     assert_eq!(warm.group.as_deref(), Some("readers"));
 
     let mut next = prior.clone();
-    next.role_bindings
+    next.role_bindings_mut()
         .get_mut(PROVIDER)
         .unwrap()
         .insert("reader".into(), role(Some("moved"), &["embed"]));
@@ -214,7 +214,7 @@ fn each_generation_judges_the_principal_by_its_own_bindings() {
 
     let mut revoked = prior.clone();
     revoked
-        .role_bindings
+        .role_bindings_mut()
         .get_mut(PROVIDER)
         .unwrap()
         .remove("reader");
@@ -235,7 +235,7 @@ fn a_binding_edit_on_a_warm_app_judges_the_next_admission_by_the_edit() {
     assert_eq!(warm.group.as_deref(), Some("readers"));
     assert!(bound(&app, ANONYMOUS, "anonymous", &[]).is_some());
 
-    app.role_bindings
+    app.role_bindings_mut()
         .get_mut(PROVIDER)
         .unwrap()
         .insert("reader".into(), role(Some("moved"), &["embed"]));
@@ -248,7 +248,7 @@ fn a_binding_edit_on_a_warm_app_judges_the_next_admission_by_the_edit() {
     assert_eq!(edited.allowed_scopes, Some(vec![scope("embed")]));
     assert!(*edited == *synthesized(&app, PROVIDER, "alice", &["reader"]).unwrap());
 
-    app.role_bindings
+    app.role_bindings_mut()
         .get_mut(PROVIDER)
         .unwrap()
         .remove("reader");
@@ -257,7 +257,7 @@ fn a_binding_edit_on_a_warm_app_judges_the_next_admission_by_the_edit() {
         "a removed binding grants nothing on the next admission"
     );
 
-    app.role_bindings = BTreeMap::new();
+    app.rebind(BTreeMap::new());
     assert!(
         bound(&app, ANONYMOUS, "anonymous", &[]).is_none(),
         "replaced bindings judge the next admission"
@@ -271,7 +271,7 @@ fn a_kind_declared_after_first_use_is_granted_from_then_on() {
     const LATE_TERM: &str = "bklate";
     crate::plane_grants::grant::declare_root_term(LATE_TERM, ["bklate_a"]);
     let mut app = (*crate::inbound::native::tests::app()).clone();
-    app.role_bindings = BTreeMap::from([(
+    app.rebind(BTreeMap::from([(
         PROVIDER.into(),
         BTreeMap::from([(
             "reader".into(),
@@ -285,7 +285,7 @@ fn a_kind_declared_after_first_use_is_granted_from_then_on() {
                 )]),
             },
         )]),
-    )]);
+    )]));
     let kinds = |key: &VirtualKey| -> Vec<String> {
         key.allowed_scopes
             .iter()

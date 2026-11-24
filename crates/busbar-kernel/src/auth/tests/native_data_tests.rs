@@ -315,7 +315,7 @@ fn fixture_charging(
     let mut app = (*app()).clone();
     crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     app.config_generation.store(7, Ordering::Release);
-    app.role_bindings = BTreeMap::from([(
+    app.rebind(BTreeMap::from([(
         "provider-42".into(),
         BTreeMap::from([(
             "reader".into(),
@@ -329,10 +329,10 @@ fn fixture_charging(
                 )]),
             },
         )]),
-    )]);
+    )]));
     // The open relay's principal earns its key like any other identity: from its binding
     // (decision 11). This one keeps 1.5.5's reach: every pool, no group.
-    app.role_bindings.insert(
+    app.role_bindings_mut().insert(
         crate::auth::native_chain::ANONYMOUS.into(),
         BTreeMap::from([(
             crate::config::auth::UNGOVERNED_ROLE.into(),

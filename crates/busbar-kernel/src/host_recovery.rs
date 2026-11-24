@@ -95,7 +95,7 @@ impl RecoveryWork {
             if gov.is_revoked_at(&self.binding.principal, now) {
                 return None;
             }
-            return self.restore_bound(&app.role_bindings, now);
+            return self.restore_bound(app.role_bindings(), now);
         }
         self.restore(gov, now)
     }

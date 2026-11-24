@@ -51,7 +51,7 @@ fn generation(base: &App, tag: u64) -> Arc<App> {
         key_gauge_limit: tag as usize,
         ..Default::default()
     });
-    next.role_bindings = BTreeMap::from([(
+    next.rebind(BTreeMap::from([(
         crate::auth::native_chain::ANONYMOUS.into(),
         BTreeMap::from([(
             crate::config::auth::UNGOVERNED_ROLE.into(),
@@ -62,7 +62,7 @@ fn generation(base: &App, tag: u64) -> Arc<App> {
                 plane_grants: BTreeMap::new(),
             },
         )]),
-    )]);
+    )]));
     Arc::new(next)
 }
 

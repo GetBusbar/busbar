@@ -1364,7 +1364,7 @@ fn admin_door_of(
     cap: Option<busbar_contract::authz::Scope>,
 ) -> AdminDoor {
     admin_door_from_bindings(
-        &app.role_bindings,
+        app.role_bindings(),
         &app.admin_modules.operator,
         crate::config::operator_principal_id(),
         verdict,
@@ -2596,7 +2596,7 @@ async fn auth_middleware_held(
             .take()
             .map(CallerCredential::foreign_to_busbar);
     }
-    let resolved = match resolve_identity_from_bindings(&app.role_bindings, verdict) {
+    let resolved = match resolve_identity_from_bindings(app.role_bindings(), verdict) {
         Ok(admitted) if inbound.claim_replay().await => Ok(admitted),
         Ok(_) => Err(IdentityRefusal::Denied),
         Err(refused) => Err(refused),

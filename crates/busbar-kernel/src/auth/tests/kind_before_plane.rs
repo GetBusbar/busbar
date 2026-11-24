@@ -86,10 +86,10 @@ fn kinded_record(grant: RoleBindingCfg, record: RouteRecord, audience: Option<&s
     let generation = Arc::new(ServingGeneration::try_new(core, Arc::new(NoChildren)).unwrap());
     let mut app = (*app()).clone();
     app.config_generation.store(7, Ordering::Release);
-    app.role_bindings = BTreeMap::from([(
+    app.rebind(BTreeMap::from([(
         "provider-42".into(),
         BTreeMap::from([("reader".into(), grant)]),
-    )]);
+    )]));
     app.cost = Arc::new(crate::cost::CostBasis::resolve_parts(
         None,
         1,
