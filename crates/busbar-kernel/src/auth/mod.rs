@@ -1770,7 +1770,34 @@ fn admin_no_verdict_response() -> Response {
     resp
 }
 
+/// PLUGIN-FAULT-POLICY v3: where the remaining cooldown of an open auth provider comes from (whole seconds; None
+/// = no auth provider is open). The root installs it from the plugin breakers before any instance opens; a
+/// second installation is ignored. Read only when a no-verdict 503 is built, never on an admitted request.
+static OPEN_AUTH_COOLDOWN: std::sync::OnceLock<fn() -> Option<u64>> = std::sync::OnceLock::new();
+
+/// Install where an open auth provider's remaining cooldown is read.
+pub fn set_open_auth_cooldown(source: fn() -> Option<u64>) {
+    let _ = OPEN_AUTH_COOLDOWN.set(source);
+}
+
+/// The `Retry-After` seconds of a no-verdict 503 for an open provider's remaining `cooldown`: at least 1 (a
+/// cooldown that just passed, or none open, retries in a second).
+fn retry_after_of_cooldown(cooldown: Option<u64>) -> u64 {
+    cooldown.unwrap_or(0).max(1)
+}
+
+/// The `Retry-After` of the admin door's no-verdict 503: the remaining cooldown of an open auth provider, else
+/// [`ADMIN_AUTH_RETRY_AFTER`]'s one second.
+#[must_use]
+pub fn admin_auth_retry_after() -> u64 {
+    retry_after_of_cooldown(OPEN_AUTH_COOLDOWN.get().and_then(|source| source()))
+}
+
 fn admin_unavailable_response() -> Response {
+    admin_unavailable_response_after(admin_auth_retry_after())
+}
+
+fn admin_unavailable_response_after(retry_after_secs: u64) -> Response {
     let unavailable = crate::admin::gate::ApiError::Unavailable(String::new());
     let mut resp = crate::admin::gate::admin_error_envelope(
         unavailable.http_status(),
@@ -1779,7 +1806,7 @@ fn admin_unavailable_response() -> Response {
     );
     resp.headers_mut().insert(
         axum::http::header::RETRY_AFTER,
-        HeaderValue::from_static(ADMIN_AUTH_RETRY_AFTER),
+        HeaderValue::from(retry_after_secs),
     );
     resp
 }

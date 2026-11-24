@@ -742,7 +742,8 @@ pub(crate) fn authentication_unavailable_answer() -> AdminAnswer {
         error_answer_with_message(refused.http_status(), refused.code(), &refused.message());
     answer.headers.push((
         "retry-after".to_string(),
-        busbar_kernel::auth::ADMIN_AUTH_RETRY_AFTER.to_string(),
+        // PLUGIN-FAULT-POLICY v3: an open auth provider's remaining cooldown, else one second.
+        busbar_kernel::auth::admin_auth_retry_after().to_string(),
     ));
     answer
 }
