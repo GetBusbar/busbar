@@ -180,14 +180,63 @@ const KEY_ID: &[u8] = b"busbar audit-cursor key id";
 
 type CursorKey = std::sync::Arc<busbar_contract::crypto::HmacSha256Key>;
 
-/// The cursor keys, newest first: the one minting, then the ones still accepted.
-static KEYS: std::sync::LazyLock<std::sync::RwLock<Vec<([u8; 32], CursorKey)>>> =
-    std::sync::LazyLock::new(|| {
+/// This process's cursor keys.
+static KEYS: std::sync::LazyLock<std::sync::RwLock<CursorKeys>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(CursorKeys::new()));
+
+/// A node's cursor keys, newest first: the one minting, then the ones still accepted.
+pub struct CursorKeys {
+    keys: Vec<([u8; 32], CursorKey)>,
+}
+
+impl Default for CursorKeys {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CursorKeys {
+    /// A node's keys before any signing key is installed.
+    #[must_use]
+    pub fn new() -> Self {
         let mut material = [0u8; 32];
         busbar_contract::crypto::fill(&mut material)
             .expect("OS randomness for the audit cursor key");
-        std::sync::RwLock::new(vec![derive_key(&material)])
-    });
+        Self {
+            keys: vec![derive_key(&material)],
+        }
+    }
+
+    /// See [`install_key`].
+    pub fn install(&mut self, material: Option<&[u8]>) {
+        let Some(material) = material else {
+            return;
+        };
+        let (id, key) = derive_key(material);
+        if self.keys.first().is_some_and(|(held, _)| *held == id) {
+            return;
+        }
+        self.keys.retain(|(held, _)| *held != id);
+        self.keys.insert(0, (id, key));
+        self.keys.truncate(KEPT_KEYS);
+    }
+
+    /// Whether a cursor these keys mint may be handed out where `live_nodes` nodes serve.
+    #[must_use]
+    pub fn serves_fleet(&self, _live_nodes: usize) -> bool {
+        true
+    }
+
+    fn sign(&self, msg: &[u8]) -> [u8; TAG] {
+        self.keys[0].1.sign(msg)
+    }
+
+    fn verifies(&self, msg: &[u8], tag: &[u8]) -> bool {
+        self.keys
+            .iter()
+            .any(|(_, key)| key.verify(msg, tag).is_ok())
+    }
+}
 
 fn derive_key(material: &[u8]) -> ([u8; 32], CursorKey) {
     let key = busbar_kernel_identity::caller_ref::derive_hmac_key(material, KEY_LABEL);
@@ -197,15 +246,18 @@ fn derive_key(material: &[u8]) -> ([u8; 32], CursorKey) {
 /// Mint cursors under the key derived from the deployment's signing-key `material` (at boot and
 /// on every reload that installs a signing key); cursors minted under the keys before it stay
 /// accepted while they are among the last [`KEPT_KEYS`].
-pub fn install_key(material: &[u8]) {
-    let (id, key) = derive_key(material);
-    let mut keys = KEYS.write().unwrap_or_else(|e| e.into_inner());
-    if keys.first().is_some_and(|(held, _)| *held == id) {
-        return;
-    }
-    keys.retain(|(held, _)| *held != id);
-    keys.insert(0, (id, key));
-    keys.truncate(KEPT_KEYS);
+pub fn install_key(material: Option<&[u8]>) {
+    KEYS.write()
+        .unwrap_or_else(|e| e.into_inner())
+        .install(material);
+}
+
+/// Whether this process's cursors may be handed out where `live_nodes` nodes serve.
+#[must_use]
+pub fn serves_fleet(live_nodes: usize) -> bool {
+    KEYS.read()
+        .unwrap_or_else(|e| e.into_inner())
+        .serves_fleet(live_nodes)
 }
 
 /// The bytes the tag covers: the scope, length-prefixed, then the body.
@@ -221,133 +273,146 @@ fn tagged(scope: &str, body: &[u8]) -> Vec<u8> {
 /// strictly ascending by chain (a key [`decode`] would refuse).
 #[must_use]
 pub fn encode(base: &str, evidence: &CursorEvidence, scope: &str) -> Option<String> {
-    if evidence
-        .chains
-        .windows(2)
-        .any(|pair| pair[0].chain >= pair[1].chain)
-        || evidence
-            .chains
-            .iter()
-            .any(|chain| chain.segments.len() > MAX_SEGMENTS)
-    {
-        return None;
-    }
-    let mut out = vec![VERSION];
-    put_bytes(&mut out, base.as_bytes());
-    put_varint(&mut out, evidence.chains.len() as u64);
-    for chain in &evidence.chains {
-        put_bytes(&mut out, chain.chain.as_bytes());
-        let mut flags = 0;
-        if let Some(pass) = &chain.pass {
-            flags |= HAS_PASS;
-            if pass.overflow {
-                flags |= PASS_OVERFLOW;
-            }
-            if pass.marker.is_some() {
-                flags |= PASS_MARKER;
-            }
-        }
-        out.push(flags);
-        put_varint(&mut out, chain.segments.len() as u64);
-        for segment in &chain.segments {
-            out.extend_from_slice(&segment.head);
-            put_varint(&mut out, segment.floor);
-        }
-        put_counted(&mut out, chain.forks, &chain.digest);
-        if let Some(pass) = &chain.pass {
-            put_counted(&mut out, pass.forks, &pass.digest);
-            if let Some((seq, hash)) = &pass.marker {
-                put_varint(&mut out, *seq);
-                put_bytes(&mut out, hash.as_bytes());
-            }
-        }
-    }
-    let tag = {
-        let keys = KEYS.read().unwrap_or_else(|e| e.into_inner());
-        keys[0].1.sign(&tagged(scope, &out))
-    };
-    out.extend_from_slice(&tag);
-    if 3 + (out.len() * 4).div_ceil(3) > KEY_MAX {
-        return None;
-    }
-    Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(out))
+    KEYS.read()
+        .unwrap_or_else(|e| e.into_inner())
+        .encode(base, evidence, scope)
 }
 
 /// The base key text and evidence [`encode`] wrote for `scope`; `None` for anything else.
 #[must_use]
 pub fn decode(text: &str, scope: &str) -> Option<(String, CursorEvidence)> {
-    if 3 + text.len() > KEY_MAX {
-        return None;
-    }
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(text)
-        .ok()?;
-    let (body, tag) = bytes.split_at_checked(bytes.len().checked_sub(TAG)?)?;
-    let msg = tagged(scope, body);
-    let keys = KEYS.read().unwrap_or_else(|e| e.into_inner());
-    if !keys.iter().any(|(_, key)| key.verify(&msg, tag).is_ok()) {
-        return None;
-    }
-    drop(keys);
-    let mut at = Reader(body);
-    if at.byte()? != VERSION {
-        return None;
-    }
-    let base = at.text()?;
-    let count = at.varint()?;
-    let mut chains: Vec<ChainEvidence> = Vec::new();
-    for _ in 0..count {
-        let chain = at.text()?;
-        if chains.last().is_some_and(|held| held.chain >= chain) {
-            return None;
-        }
-        let flags = at.byte()?;
-        if flags & !FLAGS != 0
-            || (flags & HAS_PASS == 0 && flags & (PASS_OVERFLOW | PASS_MARKER) != 0)
+    KEYS.read()
+        .unwrap_or_else(|e| e.into_inner())
+        .decode(text, scope)
+}
+
+impl CursorKeys {
+    /// [`encode`] under these keys.
+    #[must_use]
+    pub fn encode(&self, base: &str, evidence: &CursorEvidence, scope: &str) -> Option<String> {
+        if evidence
+            .chains
+            .windows(2)
+            .any(|pair| pair[0].chain >= pair[1].chain)
+            || evidence
+                .chains
+                .iter()
+                .any(|chain| chain.segments.len() > MAX_SEGMENTS)
         {
             return None;
         }
-        let runs = at.varint()?;
-        if runs > MAX_SEGMENTS as u64 {
+        let mut out = vec![VERSION];
+        put_bytes(&mut out, base.as_bytes());
+        put_varint(&mut out, evidence.chains.len() as u64);
+        for chain in &evidence.chains {
+            put_bytes(&mut out, chain.chain.as_bytes());
+            let mut flags = 0;
+            if let Some(pass) = &chain.pass {
+                flags |= HAS_PASS;
+                if pass.overflow {
+                    flags |= PASS_OVERFLOW;
+                }
+                if pass.marker.is_some() {
+                    flags |= PASS_MARKER;
+                }
+            }
+            out.push(flags);
+            put_varint(&mut out, chain.segments.len() as u64);
+            for segment in &chain.segments {
+                out.extend_from_slice(&segment.head);
+                put_varint(&mut out, segment.floor);
+            }
+            put_counted(&mut out, chain.forks, &chain.digest);
+            if let Some(pass) = &chain.pass {
+                put_counted(&mut out, pass.forks, &pass.digest);
+                if let Some((seq, hash)) = &pass.marker {
+                    put_varint(&mut out, *seq);
+                    put_bytes(&mut out, hash.as_bytes());
+                }
+            }
+        }
+        let tag = self.sign(&tagged(scope, &out));
+        out.extend_from_slice(&tag);
+        if 3 + (out.len() * 4).div_ceil(3) > KEY_MAX {
             return None;
         }
-        let mut segments = Vec::new();
-        for _ in 0..runs {
-            let head = at.digest()?;
-            segments.push(Segment {
-                head,
-                floor: at.varint()?,
-            });
+        Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(out))
+    }
+
+    /// [`decode`] under these keys.
+    #[must_use]
+    pub fn decode(&self, text: &str, scope: &str) -> Option<(String, CursorEvidence)> {
+        if 3 + text.len() > KEY_MAX {
+            return None;
         }
-        let (forks, digest) = at.counted()?;
-        let pass = if flags & HAS_PASS != 0 {
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(text)
+            .ok()?;
+        let (body, tag) = bytes.split_at_checked(bytes.len().checked_sub(TAG)?)?;
+        let msg = tagged(scope, body);
+        if !self.verifies(&msg, tag) {
+            return None;
+        }
+        let mut at = Reader(body);
+        if at.byte()? != VERSION {
+            return None;
+        }
+        let base = at.text()?;
+        let count = at.varint()?;
+        let mut chains: Vec<ChainEvidence> = Vec::new();
+        for _ in 0..count {
+            let chain = at.text()?;
+            if chains.last().is_some_and(|held| held.chain >= chain) {
+                return None;
+            }
+            let flags = at.byte()?;
+            if flags & !FLAGS != 0
+                || (flags & HAS_PASS == 0 && flags & (PASS_OVERFLOW | PASS_MARKER) != 0)
+            {
+                return None;
+            }
+            let runs = at.varint()?;
+            if runs > MAX_SEGMENTS as u64 {
+                return None;
+            }
+            let mut segments = Vec::new();
+            for _ in 0..runs {
+                let head = at.digest()?;
+                segments.push(Segment {
+                    head,
+                    floor: at.varint()?,
+                });
+            }
             let (forks, digest) = at.counted()?;
-            let marker = if flags & PASS_MARKER != 0 {
-                Some((at.varint()?, at.text()?))
+            let pass = if flags & HAS_PASS != 0 {
+                let (forks, digest) = at.counted()?;
+                let marker = if flags & PASS_MARKER != 0 {
+                    Some((at.varint()?, at.text()?))
+                } else {
+                    None
+                };
+                Some(ForkPass {
+                    marker,
+                    forks,
+                    digest,
+                    overflow: flags & PASS_OVERFLOW != 0,
+                })
             } else {
                 None
             };
-            Some(ForkPass {
-                marker,
+            chains.push(ChainEvidence {
+                chain,
+                segments,
                 forks,
                 digest,
-                overflow: flags & PASS_OVERFLOW != 0,
-            })
-        } else {
-            None
-        };
-        chains.push(ChainEvidence {
-            chain,
-            segments,
-            forks,
-            digest,
-            pass,
-        });
+                pass,
+            });
+        }
+        if !at.0.is_empty() {
+            return None;
+        }
+        Some((base, CursorEvidence { chains }))
     }
-    if !at.0.is_empty() {
-        return None;
-    }
-    Some((base, CursorEvidence { chains }))
 }
 
 /// A count, then its digest when the count is not zero (the digest of no rows is all zero).

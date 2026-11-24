@@ -381,3 +381,23 @@ async fn a_fleet_page_whose_cursor_would_pass_its_cap_is_refused_and_each_chain_
     let cursor = page["next_cursor"].as_str().unwrap();
     assert!(cursor.len() <= super::cursor::HEADER_CURSOR_MAX);
 }
+
+/// Designer 2A 14:22 B3: the server never mints a cursor its own listener refuses. The admin
+/// listener's HTTP/2 server (hyper's, in the http transport) takes a header list of at most 16 KiB
+/// (its `SETTINGS_MAX_HEADER_LIST_SIZE` default; HTTP/1.1 takes about 400 KiB), each field counted as
+/// its name, its value and 32 (RFC 7541 section 4.1). The longest cursor the `X-Busbar-Cursor`
+/// header is read with, and so the longest `/audit` mints, fits that list with 4 KiB left for the
+/// request's other headers (credentials, host, agent).
+#[test]
+fn the_longest_cursor_header_fits_the_admin_listeners_http2_header_list() {
+    const H2_HEADER_LIST: usize = 16 * 1024;
+    const OTHER_HEADERS: usize = 4 * 1024;
+    let field = super::cursor::CURSOR_HEADER.len() + super::cursor::HEADER_CURSOR_MAX + 32;
+    assert!(
+        field + OTHER_HEADERS <= H2_HEADER_LIST,
+        "a {field}-byte cursor field and {OTHER_HEADERS} bytes of other headers pass the \
+         listener's {H2_HEADER_LIST}-byte header list"
+    );
+    // Every cursor minted, in its `k2` wrapper, is one the header is read with: the const assert
+    // beside `HEADER_CURSOR_MAX`.
+}

@@ -955,7 +955,7 @@ fn a_v4_key_is_bound_to_its_scope_and_survives_a_key_rotation() {
     );
     let mut material = [0u8; 32];
     busbar_contract::crypto::fill(&mut material).unwrap();
-    crate::audit::cursor::install_key(&material);
+    crate::audit::cursor::install_key(Some(&material[..]));
     assert_eq!(
         AuditPosition::parse_in(&key, "audit.0123456789abcdef"),
         Some(cursor.clone()),
@@ -1154,16 +1154,57 @@ fn a_cursor_from_before_v4_is_refused_and_every_minted_cursor_is_v4() {
     let placed = place(&placed);
     let restart = purged_past(&placed, &at_position("node_a", 2, 2000), None)
         .expect("rows below the oldest retained were purged");
-    for (what, position) in [
-        ("a mid-page row position", &page.positions[0]),
-        ("a restart position", &restart),
+    // A stream's mid-batch event id: the chain view's position after its first row.
+    let stream = log
+        .list_after(&AuditQuery {
+            chain: Some("node_a"),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(stream.positions.len(), 2);
+    let computed = crate::audit::cursor::CursorEvidence {
+        chains: vec![crate::audit::cursor::ChainEvidence {
+            chain: "node_a".into(),
+            segments: vec![crate::audit::cursor::Segment {
+                head: crate::audit::cursor::row_tag("m"),
+                floor: 1,
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    for (what, position, evidence) in [
+        (
+            "a mid-page row position",
+            &page.positions[0],
+            crate::audit::cursor::CursorEvidence::default(),
+        ),
+        (
+            "a restart position",
+            &restart,
+            crate::audit::cursor::CursorEvidence::default(),
+        ),
+        (
+            "a mid-batch stream event id",
+            &stream.positions[0],
+            computed,
+        ),
     ] {
         let key = position.key_in(scope);
         assert!(key.starts_with("v4:"), "{what} is minted as v4: {key}");
         let parsed = AuditPosition::parse_in(&key, scope)
             .unwrap_or_else(|| panic!("{what}: the server accepts the cursor it minted"));
-        assert!(parsed.evidence.is_some(), "{what} carries its evidence");
+        assert_eq!(
+            parsed.evidence.as_deref(),
+            Some(&evidence),
+            "{what} carries exactly the evidence of the rows behind it"
+        );
     }
+    // The restart claims no row behind it: every retained row is past it, so none is skipped.
+    assert!(placed
+        .iter()
+        .all(|row| row.cmp_position(&restart) == std::cmp::Ordering::Greater));
 }
 
 fn at_position(chain: &str, seq: u64, at_ms: u64) -> AuditPosition {
@@ -1318,6 +1359,7 @@ fn a_fleet_cursor_over_2000_chains_never_outgrows_its_cap() {
         ..Default::default()
     };
     let mut after: Option<AuditPosition> = None;
+    let mut refused = None;
     for _ in 0..20 {
         let page = store_page(
             &rows,
@@ -1326,12 +1368,14 @@ fn a_fleet_cursor_over_2000_chains_never_outgrows_its_cap() {
                 ..all
             },
         );
-        if page.items.is_empty() {
-            return;
-        }
+        assert!(
+            !page.items.is_empty(),
+            "2,000 live chains with forks do not fit one cursor: the walk is refused before its end"
+        );
         let at = page.last_position.clone().expect("a page names its cursor");
         let Some(key) = minted(&at, scope) else {
-            return;
+            refused = Some(at);
+            break;
         };
         assert!(
             key.len() <= CURSOR_CAP,
@@ -1345,7 +1389,18 @@ fn a_fleet_cursor_over_2000_chains_never_outgrows_its_cap() {
         );
         after = Some(at);
     }
-    panic!("the walk did not finish");
+    // Never minted past its cap: refused only where the live chains behind the position carry more
+    // evidence than one cursor holds (the bound docs/admin-api.md states).
+    let at = refused
+        .expect("2,000 live chains with forks are refused one cursor, never minted past its cap");
+    let named = at
+        .evidence
+        .as_deref()
+        .map_or(0, |evidence| evidence.chains.len());
+    assert!(
+        named > 100,
+        "a cursor is refused only past the live-chain bound ({named} chains behind it)"
+    );
 }
 
 /// Designer 2 CHANGE (13:28) point 3, the worst case: evidence of the largest shape a cursor can
@@ -1458,4 +1513,286 @@ fn a_chain_with_more_gaps_than_a_cursor_names_repeats_never_skips() {
         union.extend(pages);
         assert_union_holds(&union, &rows);
     }
+}
+
+/// Designer 2A 14:22 B1 (13:28 point 6): on a node without a Store, every audit append takes the
+/// ring lock, so a read clones the ring under it and computes its page (the evidence: hash maps,
+/// SHA-256 per row, per event in one chain's view) outside it. The probe runs at the start of every
+/// page computation and finds the ring lock free.
+#[test]
+fn a_ring_read_computes_its_page_outside_the_ring_lock() {
+    let log = std::sync::Arc::new(line_log());
+    let probed = std::rc::Rc::new(std::cell::Cell::new((0u32, 0u32)));
+    {
+        let (log, probed) = (log.clone(), probed.clone());
+        PAGE_PROBE.with(|probe| {
+            *probe.borrow_mut() = Some(Box::new(move || {
+                let held = log.ring.try_lock().is_err();
+                let (pages, locked) = probed.get();
+                probed.set((pages + 1, locked + u32::from(held)));
+            }));
+        });
+    }
+    for chain in [None, Some("node_a")] {
+        log.list_after(&AuditQuery {
+            chain,
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    PAGE_PROBE.with(|probe| *probe.borrow_mut() = None);
+    let (pages, locked) = probed.get();
+    assert_eq!(pages, 2, "both reads computed a page");
+    assert_eq!(
+        locked, 0,
+        "no page is computed while holding the ring lock every append takes"
+    );
+}
+
+/// Designer 2A 14:22 B2 (13:28 point 4): a cursor minted on one node verifies on every node of the
+/// deployment, or the fleet read is refused. Two simulated nodes: without a signing key each holds
+/// its own key, so node B cannot verify node A's cursor: with one node serving that is its own walk,
+/// with two the read is refused (published code and remedy) rather than handing out cursors another
+/// node rejects for ever. With the same signing key on both, B verifies A's cursor.
+#[test]
+fn a_cursor_minted_on_one_node_verifies_on_every_node_or_the_fleet_read_is_refused() {
+    use crate::audit::cursor::{CursorEvidence, CursorKeys};
+    let scope = "audit.0123456789abcdef";
+    let none = CursorEvidence::default();
+
+    let (a, b) = (CursorKeys::new(), CursorKeys::new());
+    let minted = a
+        .encode("base", &none, scope)
+        .expect("a cursor with nothing behind it fits");
+    assert_eq!(
+        b.decode(&minted, scope),
+        None,
+        "node B cannot verify a cursor node A minted under its own key"
+    );
+    assert!(
+        a.serves_fleet(1),
+        "one node serving: its own key serves its walk"
+    );
+    assert!(
+        !a.serves_fleet(2),
+        "two nodes without a shared key: refused, never a cursor the other node rejects"
+    );
+
+    let material = [7u8; 32];
+    let (mut a, mut b) = (CursorKeys::new(), CursorKeys::new());
+    a.install(Some(&material[..]));
+    b.install(Some(&material[..]));
+    let minted = a.encode("base", &none, scope).unwrap();
+    assert_eq!(
+        b.decode(&minted, scope),
+        Some(("base".to_owned(), none.clone())),
+        "the same signing key on both nodes: B verifies A's cursor"
+    );
+    assert!(a.serves_fleet(2) && b.serves_fleet(5));
+}
+
+/// Designer 2A 14:22 B2: `set_signing_keys(None)` drops the signing key's cursor key: a cursor
+/// minted under it is refused, and the node no longer claims a key it shares with others.
+#[test]
+fn removing_the_signing_key_drops_its_cursor_key() {
+    use crate::audit::cursor::{CursorEvidence, CursorKeys};
+    let scope = "audit.0123456789abcdef";
+    let none = CursorEvidence::default();
+    let mut keys = CursorKeys::new();
+    keys.install(Some(&[9u8; 32][..]));
+    let minted = keys.encode("base", &none, scope).unwrap();
+    assert!(keys.serves_fleet(2));
+    keys.install(None);
+    assert_eq!(
+        keys.decode(&minted, scope),
+        None,
+        "a cursor minted under the removed signing key is refused"
+    );
+    assert!(!keys.serves_fleet(2), "no shared key is held any more");
+    let own = keys.encode("base", &none, scope).unwrap();
+    assert!(
+        keys.decode(&own, scope).is_some(),
+        "the node still mints and reads its own walk"
+    );
+}
+
+/// `store_page` over a fleet where the chains `ended` names ended.
+fn store_page_ended(
+    rows: &[AuditEntry],
+    query: &AuditQuery<'_>,
+    ended: &EndedChains,
+) -> crate::audit_ring::AuditPage {
+    let mut rows = rows.to_vec();
+    rows.sort_by(|a, b| (&a.chain, a.seq, &a.hash).cmp(&(&b.chain, b.seq, &b.hash)));
+    page_of_ended(place(&rows), query, ended)
+}
+
+/// Walks the fleet view from `after` to its end over `rows`, every cursor minted under `scope` and
+/// read back the way a client sends it (never an early return: a cursor that is not minted fails).
+fn walk_minted(
+    rows: &[AuditEntry],
+    ended: &EndedChains,
+    after: Option<AuditPosition>,
+    scope: &str,
+) -> (Vec<crate::audit_ring::AuditPage>, Option<AuditPosition>) {
+    let mut after = after;
+    let mut pages = Vec::new();
+    loop {
+        assert!(pages.len() < 50, "the walk did not finish");
+        let page = store_page_ended(
+            rows,
+            &AuditQuery {
+                after: after.clone(),
+                limit: 1000,
+                ..Default::default()
+            },
+            ended,
+        );
+        if page.items.is_empty() {
+            return (pages, after);
+        }
+        let at = page.last_position.clone().expect("a page names its cursor");
+        let key = at.mint(scope).unwrap_or_else(|| {
+            panic!(
+                "page {}: a fleet cursor was refused ({} chains named)",
+                pages.len(),
+                at.evidence.as_deref().map_or(0, |e| e.chains.len())
+            )
+        });
+        assert!(key.len() <= crate::audit::cursor::KEY_MAX);
+        after = Some(AuditPosition::parse_in(&key, scope).expect("the server reads what it mints"));
+        pages.push(page);
+    }
+}
+
+/// 1,500 ended chains (boots one after another, each with a gap in its line) and 10 live ones
+/// writing across the whole span.
+fn ended_fleet() -> (Vec<AuditEntry>, EndedChains) {
+    let mut rows = Vec::new();
+    let mut ended = EndedChains::new();
+    for i in 0..1500u64 {
+        let chain = format!("node_{i:016x}");
+        rows.extend([
+            row(&chain, 1, 10 * i + 1, "ended.1"),
+            row(&chain, 3, 10 * i + 2, "ended.3"),
+        ]);
+        ended.insert(chain);
+    }
+    for j in 0..10u64 {
+        let chain = format!("live_{j:02}");
+        for k in 0..50u64 {
+            rows.push(row(&chain, k + 1, 300 * k + j, "live"));
+        }
+    }
+    (rows, ended)
+}
+
+/// Designer 2A 14:20 ruling (b), 14:22 B3: the fleet cursor names only chains that can still produce
+/// rows. A chain that ended (its node identity retired from the roster) and has been read to its end
+/// drops out of the cursor, so a fleet of 1,500 ended chains plus 10 live ones mints a cursor on
+/// every page (no 409), every row is served exactly once, and the last cursor names only live chains.
+#[test]
+fn ended_chains_read_to_their_end_leave_the_fleet_cursor() {
+    let scope = "audit.0123456789abcdef";
+    let (rows, ended) = ended_fleet();
+    let (pages, last) = walk_minted(&rows, &ended, None, scope);
+    assert_union_holds(&pages, &rows);
+    let served: usize = pages.iter().map(|page| page.items.len()).sum();
+    assert_eq!(served, rows.len(), "every row once, none repeated");
+    assert!(pages.iter().all(|page| !page.late));
+    let evidence = last.and_then(|at| at.evidence).expect("the last cursor");
+    assert!(
+        evidence
+            .chains
+            .iter()
+            .all(|chain| !ended.contains(&chain.chain)),
+        "the last cursor names live chains only: {:?}",
+        evidence.chains.iter().map(|c| &c.chain).collect::<Vec<_>>()
+    );
+}
+
+/// Designer 2A 14:20 ruling (b): an ended chain that left the cursor is still covered by it. A
+/// row that arrives on it later (a fork restored from a backup) and a whole ended chain whose rows
+/// arrive behind the cursor (a node that stopped right after its last commit) are both served,
+/// flagged late; rows repeat (byte-identical), none is skipped, and the reader finishes.
+#[test]
+fn a_late_row_on_an_ended_chain_or_a_late_ended_chain_is_served() {
+    let scope = "audit.0123456789abcdef";
+    let (mut rows, mut ended) = ended_fleet();
+    let (_, cursor) = walk_minted(&rows, &ended, None, scope);
+    let mut fork = row("node_0000000000000003", 1, 31, "late.fork");
+    fork.hash = "restored".into();
+    let late_chain = "node_late";
+    let late = vec![
+        fork,
+        row(late_chain, 1, 5, "late.chain.1"),
+        row(late_chain, 2, 6, "late.chain.2"),
+    ];
+    rows.extend(late.iter().cloned());
+    ended.insert(late_chain.to_owned());
+    let (pages, cursor) = walk_minted(&rows, &ended, cursor, scope);
+    assert_union_holds(&pages, &late);
+    assert!(pages.iter().any(|page| page.late), "flagged late");
+    let (again, _) = walk_minted(&rows, &ended, cursor, scope);
+    assert!(
+        again.is_empty(),
+        "read to its end, the cursor serves nothing more"
+    );
+}
+
+/// Designer 2A 14:22 B4: a stream reconnecting with the `Last-Event-ID` of an event in the middle of
+/// a batch resumes exactly after that event (nothing repeated, nothing missed), because the id
+/// carries the evidence computed at its row: a fork of an earlier row arriving in between is served
+/// once, flagged late, and the rows the reader already had are not served again.
+#[test]
+fn a_mid_batch_last_event_id_resumes_exactly_after_its_event() {
+    let scope = "audit-stream.node_a";
+    let log = PlaneAuditLog::new();
+    for seq in 1..=6u64 {
+        push(&log, row("node_a", seq, seq * 1000, &format!("a.{seq}")));
+    }
+    let chain = AuditQuery {
+        chain: Some("node_a"),
+        limit: 10,
+        ..Default::default()
+    };
+    let batch = log.list_after(&chain).unwrap();
+    assert_eq!(actions(&batch), ["a.1", "a.2", "a.3", "a.4", "a.5", "a.6"]);
+    let id = batch.positions[2].key_in(scope);
+    let at = AuditPosition::parse_in(&id, scope).expect("a mid-batch id is a full cursor");
+    let evidence = at.evidence.as_deref().expect("evidence");
+    assert_eq!(
+        evidence.chains[0].segments[0].head,
+        crate::audit::cursor::row_tag("node_a-3"),
+        "the id's evidence is computed at its own row"
+    );
+    let resumed = log
+        .list_after(&AuditQuery {
+            after: Some(at.clone()),
+            ..chain
+        })
+        .unwrap();
+    assert_eq!(
+        actions(&resumed),
+        ["a.4", "a.5", "a.6"],
+        "nothing repeated, nothing missed"
+    );
+    assert!(!resumed.late);
+
+    let mut fork = row("node_a", 2, 2500, "a.2.fork");
+    fork.hash = "node_a-2-fork".into();
+    push(&log, fork);
+    let resumed = log
+        .list_after(&AuditQuery {
+            after: Some(at),
+            ..chain
+        })
+        .unwrap();
+    assert_eq!(
+        actions(&resumed),
+        ["a.2.fork", "a.4", "a.5", "a.6"],
+        "the late fork once, then the rows after the event"
+    );
+    assert_eq!(resumed.late_rows, "1");
 }
