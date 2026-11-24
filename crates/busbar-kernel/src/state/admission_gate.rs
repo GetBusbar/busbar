@@ -29,22 +29,57 @@
 //! sequence. An effect the decision read is therefore seen together with the odd value that
 //! preceded it, and refused as an overlap.
 
-use std::sync::atomic::{fence, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::PoisonError;
+
+#[cfg(not(test))]
+use std::sync::{
+    atomic::{fence, AtomicU64, Ordering},
+    Mutex, MutexGuard,
+};
+#[cfg(test)]
+use test_sync::{fence, AtomicU64, Mutex, MutexGuard, Ordering};
+
+/// Test builds: loom's primitives under the loom feature (the model `admission_gate_loom`),
+/// std's otherwise.
+#[cfg(test)]
+mod test_sync {
+    #[cfg(feature = "loom")]
+    pub(super) use loom::sync::{
+        atomic::{fence, AtomicU64, Ordering},
+        Mutex, MutexGuard,
+    };
+    #[cfg(not(feature = "loom"))]
+    pub(super) use std::sync::{
+        atomic::{fence, AtomicU64, Ordering},
+        Mutex, MutexGuard,
+    };
+}
 
 /// The name of the publication's exclusive section, as a breach of it is reported.
 const PUBLICATION_SECTION: &str = "the publication's exclusive section (AdmissionGate::exclusive)";
 
-/// Spins on an open publication section before an arriving admission waits on `turn`.
+/// Spins on an open publication section before an arriving admission waits on `turn` (one under
+/// the loom model, which explores each spin).
+#[cfg(not(all(test, feature = "loom")))]
 const SPINS_BEFORE_WAIT: u32 = 64;
+#[cfg(all(test, feature = "loom"))]
+const SPINS_BEFORE_WAIT: u32 = 1;
 
-#[derive(Default)]
 pub(super) struct AdmissionGate {
     /// Even: no publication section is open. Odd: one is writing. Each section moves it by 2.
     sequence: AtomicU64,
     /// Held by a writer for its whole section: one section at a time. An admission touches it
     /// only to wait for a publication section that is open.
     turn: Mutex<()>,
+}
+
+impl Default for AdmissionGate {
+    fn default() -> Self {
+        Self {
+            sequence: AtomicU64::new(0),
+            turn: Mutex::new(()),
+        }
+    }
 }
 
 /// Test only: when set, the gate is REMOVED: [`AdmissionGate::begin`] never waits and
@@ -94,6 +129,8 @@ impl AdmissionGate {
             if spins < SPINS_BEFORE_WAIT {
                 spins += 1;
                 std::hint::spin_loop();
+                #[cfg(all(test, feature = "loom"))]
+                loom::thread::yield_now();
             } else {
                 busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
                 drop(self.turn.lock().unwrap_or_else(PoisonError::into_inner));
@@ -146,3 +183,7 @@ impl AdmissionGate {
 #[cfg(test)]
 #[path = "../tests/admission_gate_tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "loom"))]
+#[path = "../tests/admission_gate_loom.rs"]
+mod admission_gate_loom;
