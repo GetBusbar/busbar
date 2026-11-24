@@ -7,7 +7,7 @@
 //! `expired_runs`, `settle_run`) and the money side (IX-D, `governance::batch::run_tail`:
 //! `RunBook::{bind, state, resolve, board, rode, bound, settle}`, `RunTail`, the receipt). This file is the IX JOIN's test
 //! file (IX-J): it needs IX-C and IX-D together and lands with the join (branch money/IX-G2 =
-//! IX-D 7cd83fa820 + IX-C a9711bcfd2).
+//! IX-D 7cd83fa820 + IX-C fcf8fe4813).
 //!
 //! THE FAR END IS A MOCK, AND EVERY ASSERTION READS IT: the store is the in-tree test backend
 //! (`persistence::test_backend::Backend`): its `sent` list is every candidate it RECEIVED, its
@@ -24,9 +24,9 @@
 //! (`expired_runs`), the money writer writes the unread receipt (`RunTail::closed`, reason
 //! expired), and settle (on that receipt's commit) frees the slot (`settle_run`).
 //!
-//! RED at money/IX-G2 (on behaviour, never on compile): a create past its deadline must answer
-//! 503 WITH THE STALL CODE (`ReasonCode::DurabilityUnavailable`, Retry-After, designer 1A point
-//! 4); IX-C a9711bcfd2 (its own red) answers `RunNotRecorded { code: Internal, retry_after_s: 0 }`.
+//! The red (on behaviour, never on compile; at 2897b368a3 over IX-C a9711bcfd2): a create past its
+//! deadline must answer 503 WITH THE STALL CODE (`ReasonCode::DurabilityUnavailable`, Retry-After,
+//! designer 1A point 4); the IX-C stub answered Internal. IX-C fcf8fe4813 answers `STALLED`.
 //! Kind-neutral: a made-up plane instance, made-up classes (widgets, gadgets).
 
 use std::collections::BTreeMap;
