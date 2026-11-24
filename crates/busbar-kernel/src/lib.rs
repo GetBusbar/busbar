@@ -622,6 +622,11 @@ pub fn admin_core_lines() -> Vec<(
 #[path = "tests/real_store.rs"]
 pub(crate) mod real_store;
 
+/// Writer takeover over one real Store, for the unit tests only (crate-private store internals).
+#[cfg(test)]
+#[path = "tests/writer_takeover.rs"]
+pub(crate) mod writer_takeover;
+
 /// Backup and restore of the in-tree memory store, for the unit tests only: the integration tests
 /// that include `real_store.rs` never restore.
 #[cfg(test)]
