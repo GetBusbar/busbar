@@ -199,7 +199,7 @@ fn budget_day_tags_roundtrip_and_unknown_days_keep_the_legacy_wire() {
         let tag = cohort_tag(cohort);
         assert_eq!(parse_cohort_tag(&tag).unwrap(), Some(cohort));
         assert_eq!(
-            cohort_model(cohort, "llm\u{1f}lane"),
+            cohort_lane(cohort, "llm\u{1f}lane"),
             format!("{tag}{ERA_LANE_SEP}llm\u{1f}lane")
         );
     }

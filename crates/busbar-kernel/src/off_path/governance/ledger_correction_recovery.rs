@@ -205,7 +205,7 @@ fn positive_current(
             if lane.cohort() != BudgetEra::from(0) {
                 change_unit(
                     &mut dated,
-                    &cohort_model(lane.cohort(), &lane.lane),
+                    &cohort_lane(lane.cohort(), &lane.lane),
                     unit,
                     amount.micros(),
                 );

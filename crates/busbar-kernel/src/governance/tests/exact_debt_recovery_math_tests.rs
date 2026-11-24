@@ -45,7 +45,7 @@ fn recovery_capacity_keeps_known_days_and_the_undated_remainder_disjoint() {
     let first = BudgetEra::at(raw, 0);
     let second = BudgetEra::at(raw, SECS_PER_DAY);
     let dated = |cohort, count| {
-        let mut delta = unit(&cohort_model(cohort, "model"), count);
+        let mut delta = unit(&cohort_lane(cohort, "model"), count);
         delta.unit(
             &cohort_tag(cohort),
             ERA_FEE_UNIT,
@@ -70,7 +70,7 @@ fn recovery_capacity_keeps_known_days_and_the_undated_remainder_disjoint() {
     assert_eq!(
         input(
             &ExactUsageDelta::from_signed(&sent_dated),
-            &cohort_model(first, "model")
+            &cohort_lane(first, "model")
         ),
         -i128::MAX
     );
@@ -88,7 +88,7 @@ fn recovery_capacity_keeps_known_days_and_the_undated_remainder_disjoint() {
 
 #[test]
 fn a_counted_unnamed_lane_keeps_its_source_day_in_custody() {
-    let name = cohort_model(BudgetEra::at(RawRateEra::legacy(0), 0), "");
+    let name = cohort_lane(BudgetEra::at(RawRateEra::legacy(0), 0), "");
     let plain = unit("", 1);
     let dated = unit(&name, 1);
     let (sent_plain, sent_dated) = SegmentedUsage::of(&plain, &dated).unwrap().chunk();
