@@ -21,7 +21,8 @@
 //! - partition index (prune discovery, as the shared ledger's): namespace `NODE_USAGE` or
 //!   `NODE_METERING`, key `P | time_be8`, value `0x01 | time_be8`. Identical bytes from every node.
 //! - `counter` is `R` (admitted requests), `B` (billable requests) or `U` followed by the unit name.
-//! - `era` is the opaque dated-era tag; the empty text is the undated (aggregate) view.
+//! - `era` is the cohort's stored tag (`cohort_tag`); the empty text is the undated legacy-zero
+//!   cohort. Every row is ONE era: the plain (aggregate) view is the sum over eras, never a row.
 //! - `node` is the journal node id (`StoreJournal::new(store, node: u64)`, never zero), last, so
 //!   the rows of one cell from every node are adjacent and one prefix scan over
 //!   `N | NODE_USAGE | bucket | window_be8` returns every node's rows of that bucket-window.
@@ -127,7 +128,7 @@ pub(crate) struct UsageCell {
     /// The empty lane carries the bucket-level request counters.
     pub(crate) lane: String,
     pub(crate) counter: Counter,
-    /// Opaque dated-era tag; empty is the undated aggregate view.
+    /// The cohort tag (`cohort_tag`); empty is the undated legacy-zero cohort.
     pub(crate) era: String,
 }
 impl NodeCell for UsageCell {
@@ -171,13 +172,14 @@ impl NodeCell for UsageCell {
             ));
         }
         match &self.counter {
-            Counter::Requests | Counter::BillableRequests
-                if !self.lane.is_empty() || !self.era.is_empty() =>
-            {
-                Err(RecordStoreError::fixed(
-                    "per-node request counters are bucket-level and undated",
-                ))
-            }
+            // Admissions are bucket-level and undated; the fee base is bucket-level, dated by
+            // the cohort each request was admitted under.
+            Counter::Requests if !self.lane.is_empty() || !self.era.is_empty() => Err(
+                RecordStoreError::fixed("per-node request counters are bucket-level and undated"),
+            ),
+            Counter::BillableRequests if !self.lane.is_empty() => Err(RecordStoreError::fixed(
+                "per-node fee counters are bucket-level",
+            )),
             Counter::Unit(name) if name.is_empty() => {
                 Err(RecordStoreError::fixed("per-node usage unit has no name"))
             }
@@ -530,11 +532,12 @@ pub(crate) async fn read_metering(
     read_rows(store, day, prefix, |cell: &MeterCell| cell.day == day).await
 }
 
-/// The shared-cell shape of one era of one bucket-window's summed totals (boot hydrate reads
-/// `UsageLedger`). `totals` must come from one bucket-window; unit counts are scale 6.
+/// The shared-cell shape of one bucket-window's summed totals (boot hydrate reads `UsageLedger`).
+/// `era: None` is the plain (aggregate) row: every era summed. `Some(tag)` is that era alone
+/// (`Some("")` the undated cohort). `totals` must come from one bucket-window; units are scale 6.
 pub(crate) fn usage_ledger(
     totals: &BTreeMap<UsageCell, i128>,
-    era: &str,
+    era: Option<&str>,
 ) -> RecordStoreResult<UsageLedger> {
     let mut ledger = UsageLedger::default();
     let mut lanes: BTreeMap<&str, LaneTokens> = BTreeMap::new();
@@ -546,18 +549,18 @@ pub(crate) fn usage_ledger(
                 "a ledger view covers one bucket-window",
             ));
         }
-        if cell.era != era {
+        if era.is_some_and(|era| cell.era != era) {
             continue;
         }
         match &cell.counter {
             Counter::Requests => {
-                ledger.requests = u64::try_from(*total).map_err(|_| overflow())?;
+                ledger.requests = add_whole(ledger.requests, *total)?;
             }
             Counter::BillableRequests => {
-                ledger.billable_requests = u64::try_from(*total).map_err(|_| overflow())?;
+                ledger.billable_requests = add_whole(ledger.billable_requests, *total)?;
             }
             Counter::Unit(unit) => {
-                lanes
+                let slot = lanes
                     .entry(cell.lane.as_str())
                     .or_insert_with(|| LaneTokens {
                         scale: COUNT_SCALE,
@@ -565,12 +568,21 @@ pub(crate) fn usage_ledger(
                         usage_units: BTreeMap::new(),
                     })
                     .usage_units
-                    .insert(unit.clone(), *total);
+                    .entry(unit.clone())
+                    .or_default();
+                *slot = slot.checked_add(*total).ok_or_else(overflow)?;
             }
         }
     }
     ledger.lanes = lanes.into_values().collect();
     Ok(ledger)
+}
+
+fn add_whole(sum: u64, total: i128) -> RecordStoreResult<u64> {
+    u64::try_from(total)
+        .ok()
+        .and_then(|total| sum.checked_add(total))
+        .ok_or_else(overflow)
 }
 
 /// The usage horizon rule on node rows: the lifetime window zero is never pruned; any other
