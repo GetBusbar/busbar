@@ -1,9 +1,10 @@
 {
   "id": "subscribe",
   "op": "SubscribeToTask",
-  "about": "SubscribeToTask of a working task the caller holds: the agent streams working, one artifact `hi back`, completed. A2A 1.0 sections 3.1.6, 9.4, 10.7, 11.7; A2A 0.3.0 section 7.9 (tasks/resubscribe). The caller names the task by Busbar's id, `{task}` (PLUGIN-NEEDS XD-5 row `before`); the agent receives far-task-1. A refusal of SubscribeToTask is Busbar's own (docs/a2a.md), never relayed.",
+  "about": "SubscribeToTask of a working task the caller holds: the agent streams working, one artifact `hi back`, completed. A2A 1.0 sections 3.1.6, 9.4, 10.7, 11.7; A2A 0.3.0 section 7.9 (tasks/resubscribe). The caller names the task by Busbar's id, `{task}`, captured by each caller's `before` from a SendMessage through Busbar (docs/a2a.md `Task ids`). The grpc-v10 caller still names a fixed message (EgN0LTE=, `t-1`): the runner cannot bind a captured id into a protobuf message yet, a runner gap, not the plane's; the agent receives far-task-1. A refusal of SubscribeToTask is Busbar's own (docs/a2a.md), never relayed.",
   "caller": {
     "jsonrpc-v03": {
+      "before": [{"case": "send", "capture": {"task": "/body/result/id"}}],
       "error": {
         "kind": "/error/data/0/reason",
         "words": "/error/message"
@@ -32,6 +33,7 @@
       }
     },
     "jsonrpc-v10": {
+      "before": [{"case": "send", "capture": {"task": "/body/result/task/id"}}],
       "error": {
         "kind": "/error/data/0/reason",
         "words": "/error/message"
@@ -63,6 +65,7 @@
       }
     },
     "http_json-v03": {
+      "before": [{"case": "send", "capture": {"task": "/body/id"}}],
       "error": {
         "kind": "/error/details/0/reason",
         "words": "/error/message"
@@ -83,6 +86,7 @@
       }
     },
     "http_json-v10": {
+      "before": [{"case": "send", "capture": {"task": "/body/task/id"}}],
       "error": {
         "kind": "/error/details/0/reason",
         "words": "/error/message"
