@@ -19,10 +19,11 @@
 //! - `op`: the operation (a generation op, an encoding op, ...); it is the case's `op`;
 //! - `mode`: `whole` or `stream`;
 //! - `case`: the case file's id (`cases/<case>.json`);
-//! - `expect`: `served` or `refused`;
-//! - `refusal`: for a refused row `<status> <the caller protocol's error kind> <the documented words>`
-//!   (space-separated: the status, one word, then the words to the end of the column); `-` for a
-//!   served row;
+//! - `expect`: `served`, `refused`, or `unheld` (a task verb whose prerequisite send the build refuses:
+//!   its refusal is the one the verb is answered, read as a refused row's; [`Cell::unheld`]);
+//! - `refusal`: for a refused or unheld row `<status> <the caller protocol's error kind> <the
+//!   documented words>` (space-separated: the status, one word, then the words to the end of the
+//!   column); `-` for a served row;
 //! - `audit`: the audit action a refused row writes, where the plane documents one; else `-`.
 //!
 //! ## `shapes.tsv`: where each message is defined
@@ -2563,6 +2564,14 @@ pub struct Cell {
     pub mode: Mode,
     pub case: String,
     pub expect: Expect,
+    /// An `unheld` row (`expect` column; RULING XD-A2A-GRPC-REST (ii)): a task verb whose
+    /// prerequisite send the build refuses (it declares no carrier for the upstream's transport).
+    /// `expect` is the refusal the verb itself is answered (the caller dialect's TaskNotFound): the
+    /// engine's runner asserts the prerequisite refused with the pair's own row of the
+    /// prerequisite's operation, then still sends the verb for a task no send created. Never
+    /// served, and not a refused row of its own: a reader that judges only `expect` sees the verb's
+    /// refusal, and its upstream is never reached.
+    pub unheld: bool,
 }
 
 impl Cell {
@@ -2608,12 +2617,13 @@ pub fn cells(text: &str) -> Result<Vec<Cell>, SpecError> {
                     "{FILE}:{line}: a served row states no refusal and no audit action"
                 )))
             }
-            ("refused", "-") => {
+            ("refused" | "unheld", "-") => {
                 return Err(SpecError::new(format!(
-                    "{FILE}:{line}: a refused row states its refusal"
+                    "{FILE}:{line}: a {} row states its refusal",
+                    c[5]
                 )))
             }
-            ("refused", refusal) => {
+            ("refused" | "unheld", refusal) => {
                 let mut words = refusal.splitn(3, ' ');
                 let status = words
                     .next()
@@ -2637,7 +2647,7 @@ pub fn cells(text: &str) -> Result<Vec<Cell>, SpecError> {
             }
             (other, _) => {
                 return Err(SpecError::new(format!(
-                    "{FILE}:{line}: `{other}` is not served or refused"
+                    "{FILE}:{line}: `{other}` is not served, refused or unheld"
                 )))
             }
         };
@@ -2649,6 +2659,7 @@ pub fn cells(text: &str) -> Result<Vec<Cell>, SpecError> {
             mode,
             case: name_column(FILE, line, "case", c[4])?,
             expect,
+            unheld: c[5] == "unheld",
         };
         let key = (
             cell.caller.clone(),
@@ -3746,6 +3757,12 @@ mod tests {
                 audit: None,
             })
         );
+        assert!(read[0].unheld, "the row is unheld");
+        let refused = cells(&format!(
+            "{head}a\tb\tget\twhole\tc1\trefused\t404 TASK_NOT_FOUND task not found\t-\n"
+        ))
+        .expect("a refused row");
+        assert!(!refused[0].unheld, "a refused row is not unheld");
         assert!(cells(&format!("{head}a\tb\tget\twhole\tc1\tunheld\t-\t-\n")).is_err());
     }
 
