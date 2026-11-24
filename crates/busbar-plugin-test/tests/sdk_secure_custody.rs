@@ -669,3 +669,7 @@ fn malformed_later_batch_result_drops_completed_secret_owners() {
 #[cfg(target_os = "linux")]
 #[path = "sdk_secure_custody/store_rows.rs"]
 mod store_rows;
+
+#[cfg(target_os = "linux")]
+#[path = "sdk_secure_custody/residue.rs"]
+mod residue;
