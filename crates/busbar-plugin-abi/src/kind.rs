@@ -1406,6 +1406,40 @@ pub mod tests {
         assert!(crate::plane::tag::ADDED.is_empty() && crate::plane::REVISION == 1);
     }
 
+    // `fp_d` with its authority item read `not_stated` instead of `strict`: the downgrade d2A binding (b)
+    // forbids, which the `.added` pin in `ci/abi.pin` must catch (d2A R1).
+    pub mod fp_e {
+        crate::kind! {
+            pub trait B: kind = 2, abi = 2 {
+                views {} pods {} tags {} consts { REQUIRED: u64 = 0b1; }
+                retired {}
+                added {
+                    tags {
+                        /// An optional record introduced at revision 1.
+                        LATER = 0x0300, since = 1, absent = not_stated;
+                        /// The same limit, its absence downgraded to `not_stated`.
+                        LIMIT = 0x0301, since = 1, absent = not_stated;
+                    }
+                    consts {
+                        FB_LATER: u32 = 0b10, since = 1;
+                    }
+                }
+                async fn resolve(&self, h: &'static Host, reference: ChainBytes) -> Result<Reply, Fail> {
+                    let _ = (h, reference);
+                    Ok(crate::records::Reply::new())
+                }
+            }
+        }
+    }
+
+    /// d2A R1: an ADDED item's `absent` reading is in the additions hash, so flipping `strict` to
+    /// `not_stated` moves the pinned value (and never the kind fingerprint).
+    #[test]
+    fn a_flip_of_an_added_items_absent_reading_moves_the_additions_hash() {
+        assert_eq!(fp_d::secret::FP, fp_e::secret::FP);
+        assert_ne!(fp_d::secret::ADDITIONS_FP, fp_e::secret::ADDITIONS_FP);
+    }
+
     /// The default bodies are not hashed; the signatures and docs are (IF §7.5).
     #[test]
     fn the_fingerprint_covers_signatures_not_default_bodies() {
