@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use busbar_contract::services::codes::{
-    DISK_APPEND_FAILED, DISK_OPEN_FAILED, DISK_RENAME_FAILED, DISK_RETENTION_FAILED,
-    DISK_SHIFT_FAILED,
+    DISK_APPEND_FAILED, DISK_FAULT_APPEND, DISK_FAULT_OPEN, DISK_FAULT_RENAME,
+    DISK_FAULT_RETENTION, DISK_FAULT_SHIFT, DISK_OPEN_FAILED, DISK_RENAME_FAILED,
+    DISK_RETENTION_FAILED, DISK_SHIFT_FAILED,
 };
 use busbar_contract::services::DiskReport;
 
@@ -17,8 +18,8 @@ use crate::host_disk::RotationWords;
 use crate::plugin_text::PluginCode;
 use crate::snapshot::EXPORT_DISK_FAULTS_TOTAL;
 
-/// One disk-lane fault. Each has a fixed fault number (IF 12.21; `busbar-export-file` declares
-/// them). Core renders a code only when the instance's plugin declared that number.
+/// One disk-lane fault. Each has a fixed fault number (IF 12.21; the export kind's contract
+/// carries the numbers). Core renders a code only when the instance's plugin declared that number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiskFault {
     Append,
@@ -32,11 +33,11 @@ impl DiskFault {
     /// The fault's fixed number on the disk lane.
     pub(crate) const fn number(self) -> u16 {
         match self {
-            Self::Append => 7073,
-            Self::Open => 7074,
-            Self::Retention => 7075,
-            Self::Shift => 7076,
-            Self::Rename => 7077,
+            Self::Append => DISK_FAULT_APPEND,
+            Self::Open => DISK_FAULT_OPEN,
+            Self::Retention => DISK_FAULT_RETENTION,
+            Self::Shift => DISK_FAULT_SHIFT,
+            Self::Rename => DISK_FAULT_RENAME,
         }
     }
 
@@ -51,7 +52,7 @@ impl DiskFault {
         }
     }
 
-    /// Open and append failures drop request-log lines; rotation faults lose nothing.
+    /// Open and append failures drop lines of this export; rotation faults lose nothing.
     const fn lost(self) -> bool {
         matches!(self, Self::Append | Self::Open)
     }
