@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use busbar_kernel::diagnostics as diag;
-use foldhash::{HashMap, HashMapExt as _};
+use foldhash::HashMap;
 
 /// A failed system lookup, answered with its sentence.
 #[cold]
@@ -41,103 +41,190 @@ const AUDIT_TLS_FAILED: &str = "egress.tls_verification_failed";
 /// The limiter's reason word for a TLS verification failure (one key per host).
 const TLS: &str = "tls";
 
-/// How often one (host, reason) pair writes a line and a record.
+/// How often one key writes a line and a record.
 const EVERY: Duration = Duration::from_secs(60);
-/// The most (host, reason) pairs the limiter remembers; past it the oldest are forgotten.
-const REMEMBERED: usize = 4096;
+/// The most keys the limiter remembers.
+pub(crate) const REMEMBERED: usize = 4096;
 
-/// One remembered (host, reason): when its last line and record were written, and how many
-/// repeats the limiter has held since.
+/// Which record a limiter key writes: BUSBAR-5047's or BUSBAR-5051's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Action {
+    /// A refused upstream handshake (`egress.tls_verification_failed`).
+    Tls,
+    /// A refused dial (`egress.dial_refused`).
+    Dial,
+}
+
+impl Action {
+    const fn at(self) -> usize {
+        match self {
+            Self::Tls => 0,
+            Self::Dial => 1,
+        }
+    }
+}
+
+/// What the limiter held that no row of its own key states, per action: the repeats of the keys it
+/// forgot, and the rows its budget refused. Written as one `dest:*` summary record per action
+/// ([`summarize`]), so no held repeat is lost silently.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tally {
+    suppressed: [u64; 2],
+    over_budget: [u64; 2],
+}
+
+impl Tally {
+    fn add_suppressed(&mut self, action: Action, n: u64) {
+        let at = &mut self.suppressed[action.at()];
+        *at = at.saturating_add(n);
+    }
+
+    /// The held repeats of `action`'s forgotten keys this tally reports.
+    #[must_use]
+    pub(crate) fn suppressed(&self, action: Action) -> u64 {
+        self.suppressed[action.at()]
+    }
+
+    /// The rows of `action` the budget refused, this tally reports.
+    #[must_use]
+    pub(crate) fn over_budget(&self, action: Action) -> u64 {
+        self.over_budget[action.at()]
+    }
+}
+
+/// One remembered key: when its last line and record were written, and how many repeats the
+/// limiter has held since.
 struct Held {
     at: Instant,
     suppressed: u64,
 }
 
-static LAST: Mutex<Option<HashMap<(String, String), Held>>> = Mutex::new(None);
-
-/// Whether the limiter lets a line for `(host, why)` through now: judged by the op's one clock
-/// reading, `now` (the op's memo: the clock is read here only if the op has not read it yet).
-/// Only the limiter's own tests ask it bare; every writer takes its count ([`admit`]).
-#[cfg(test)]
-pub(crate) fn due(host: &str, why: &str, now: &mut Option<Instant>) -> bool {
-    admit(host, why, now).is_some()
+/// THE COUNTING LIMITER of the BUSBAR-5047 and BUSBAR-5051 lines and records, one value: its keys
+/// are `(host, action, reason)`. The process holds one ([`admit`]); a test holds its own.
+#[derive(Default)]
+pub(crate) struct Limiter {
+    keys: HashMap<(String, Action, String), Held>,
 }
 
-/// THE LIMITER, COUNTING: `Some(n)` when a line and a record for `(host, why)` are due now, `n` the
-/// repeats it held for that key since the previous one; `None` when this one is held (and counted).
-/// Keys forgotten to stay within [`REMEMBERED`] while still holding a count are reported in one
-/// summary record per action as they go (BUSBAR-5047 and BUSBAR-5051 alike), so no held repeat is
-/// lost silently.
-#[cold]
-fn admit(host: &str, why: &str, now: &mut Option<Instant>) -> Option<u64> {
-    let now = crate::clock::memo(now);
-    // The held repeats of forgotten keys: (TLS verification failures, refused dials).
-    let mut forgotten: (u64, u64) = (0, 0);
-    let suppressed = {
-        let mut last = LAST
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let map = last.get_or_insert_with(HashMap::new);
-        let key = (host.to_owned(), why.to_owned());
-        if let Some(held) = map.get_mut(&key) {
-            if now.duration_since(held.at) < EVERY {
+impl Limiter {
+    /// One refusal of `(host, action, why)` at `now`: `Some(n)` when its line and record are due, `n`
+    /// the repeats held for that key since the previous one; `None` when this one is held (and
+    /// counted). The tally is what must be summarized now: the counts of keys forgotten to stay
+    /// within [`REMEMBERED`].
+    pub(crate) fn admit(
+        &mut self,
+        host: &str,
+        action: Action,
+        why: &str,
+        now: Instant,
+    ) -> (Option<u64>, Tally) {
+        let mut forgotten = Tally::default();
+        let key = (host.to_owned(), action, why.to_owned());
+        if let Some(held) = self.keys.get_mut(&key) {
+            if now.saturating_duration_since(held.at) < EVERY {
                 held.suppressed = held.suppressed.saturating_add(1);
-                return None;
+                return (None, forgotten);
             }
         }
         // The key's own count is taken first, so forgetting below never loses it.
-        let own = map.remove(&key).map_or(0, |held| held.suppressed);
-        if map.len() >= REMEMBERED {
-            let mut tally = |(_, reason): &(String, String), held: &Held| {
-                if reason == TLS {
-                    forgotten.0 = forgotten.0.saturating_add(held.suppressed);
-                } else {
-                    forgotten.1 = forgotten.1.saturating_add(held.suppressed);
-                }
-            };
-            map.retain(|key, held| {
-                let kept = now.duration_since(held.at) < EVERY;
+        let own = self.keys.remove(&key).map_or(0, |held| held.suppressed);
+        if self.keys.len() >= REMEMBERED {
+            self.keys.retain(|(_, action, _), held| {
+                let kept = now.saturating_duration_since(held.at) < EVERY;
                 if !kept {
-                    tally(key, held);
+                    forgotten.add_suppressed(*action, held.suppressed);
                 }
                 kept
             });
-            if map.len() >= REMEMBERED {
-                for (key, held) in map.iter() {
-                    tally(key, held);
+            if self.keys.len() >= REMEMBERED {
+                for ((_, action, _), held) in self.keys.drain() {
+                    forgotten.add_suppressed(action, held.suppressed);
                 }
-                map.clear();
             }
         }
-        map.insert(
+        self.keys.insert(
             key,
             Held {
                 at: now,
                 suppressed: 0,
             },
         );
-        own
-    };
-    if forgotten.0 > 0 {
+        (Some(own), forgotten)
+    }
+
+    /// The limiter's pass at `now` off any refusal (the root's timer, `shutdown` = the orderly
+    /// shutdown's last one): what it hands back is summarized at once. Nothing surfaces here yet.
+    pub(crate) fn flush(&mut self, now: Instant, shutdown: bool) -> Tally {
+        let _ = (now, shutdown);
+        Tally::default()
+    }
+}
+
+static LIMITER: Mutex<Option<Limiter>> = Mutex::new(None);
+
+/// Whether the limiter lets a line for the refused dial `(host, why)` through now: judged by the
+/// op's one clock reading, `now` (the op's memo: the clock is read here only if the op has not read
+/// it yet). Only the limiter's own tests ask it bare; every writer takes its count ([`admit`]).
+#[cfg(test)]
+pub(crate) fn due(host: &str, why: &str, now: &mut Option<Instant>) -> bool {
+    admit(host, Action::Dial, why, now).is_some()
+}
+
+/// THE PROCESS'S LIMITER, COUNTING ([`Limiter::admit`]), by the op's clock memo `now`; what it
+/// forgot is summarized here.
+#[cold]
+fn admit(host: &str, action: Action, why: &str, now: &mut Option<Instant>) -> Option<u64> {
+    let now = crate::clock::memo(now);
+    let (due, tally) = LIMITER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(Limiter::default)
+        .admit(host, action, why, now);
+    summarize(tally);
+    due
+}
+
+/// THE LIMITER'S PASS off any refusal ([`Limiter::flush`]): the root's timer tick, and the orderly
+/// shutdown (`shutdown`) before its last audit drain. What it hands back is summarized.
+#[cold]
+pub(crate) fn flush_held(now: &mut Option<Instant>, shutdown: bool) {
+    let now = crate::clock::memo(now);
+    let tally = LIMITER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(Limiter::default)
+        .flush(now, shutdown);
+    summarize(tally);
+}
+
+/// One `dest:*` summary record per action that `tally` holds a count for: the held repeats of the
+/// keys the limiter forgot (`suppressed=<n>`) and the rows its budget refused (`over_budget=<n>`).
+#[cold]
+fn summarize(tally: Tally) {
+    let (held, over) = (
+        tally.suppressed(Action::Tls),
+        tally.over_budget(Action::Tls),
+    );
+    if held > 0 || over > 0 {
         busbar_kernel::audit_ring::AUDIT.record_by(
             AUDIT_TLS_FAILED,
-            &format!(
-                "dest:*:trigger=-:matched=-:anchors=-:suppressed={}",
-                forgotten.0
-            ),
+            &format!("dest:*:trigger=-:matched=-:anchors=-:suppressed={held}:over_budget={over}"),
             busbar_kernel::audit_ring::OUTCOME_REJECTED,
             "system",
         );
     }
-    if forgotten.1 > 0 {
+    let (held, over) = (
+        tally.suppressed(Action::Dial),
+        tally.over_budget(Action::Dial),
+    );
+    if held > 0 || over > 0 {
         busbar_kernel::audit_ring::AUDIT.record_by(
             AUDIT_DIAL_REFUSED,
-            &format!("dest:*:-:suppressed={}", forgotten.1),
+            &format!("dest:*:-:suppressed={held}:over_budget={over}"),
             busbar_kernel::audit_ring::OUTCOME_REJECTED,
             "system",
         );
     }
-    Some(suppressed)
 }
 
 /// A REFUSED DIAL of `host` (as a record may name it): one BUSBAR-5051 line and one audit record,
@@ -152,7 +239,7 @@ pub(crate) fn dial_refused(
     owner: Option<(u64, u32)>,
     now: &mut Option<Instant>,
 ) {
-    let Some(suppressed) = admit(host, why, now) else {
+    let Some(suppressed) = admit(host, Action::Dial, why, now) else {
         return;
     };
     let owner_text =
@@ -187,7 +274,7 @@ pub(crate) fn tls_failed(
     store: Option<&crate::tls::store::TrustStore>,
     now: &mut Option<Instant>,
 ) {
-    let Some(suppressed) = admit(host, TLS, now) else {
+    let Some(suppressed) = admit(host, Action::Tls, TLS, now) else {
         return;
     };
     let (matched, anchors) = store

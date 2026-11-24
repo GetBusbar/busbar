@@ -211,6 +211,20 @@ pub trait Breaker: Send + Sync {
         }
     }
 
+    /// THE NOT-TRUSTED HOLD (PM decision on OWNER RULING 6): a member's far end was refused at its
+    /// handshake as not the destination configured, dialled for member set `set` at `now`. Seam: a
+    /// breaker that keeps no hold places none.
+    fn hold_untrusted(&self, set: &str, destination: DestinationId, now: u64) {
+        let _ = (set, destination, now);
+    }
+
+    /// Side-effect-free: whether `destination` is held out of member set `set` as not trusted
+    /// ([`Self::hold_untrusted`]). A breaker that keeps no hold holds none.
+    fn held_untrusted(&self, set: &str, destination: DestinationId) -> bool {
+        let _ = (set, destination);
+        false
+    }
+
     /// A health probe's answer, already classified, recorded on every cell of the destination.
     fn probed(&self, destination: DestinationId, outcome: Outcome, now: u64, token: &Pass<Route>);
 

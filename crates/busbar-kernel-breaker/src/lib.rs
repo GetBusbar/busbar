@@ -758,6 +758,38 @@ impl BreakerUnit {
             cell.release_probe_owned(owned_epoch);
         }
     }
+
+    /// THE NOT-TRUSTED HOLD (PM decision on OWNER RULING 6): `destination`'s far end, dialled for
+    /// `member_set` (graded by `cfg`), was refused at its handshake as not the destination configured.
+    /// Seam: no hold is placed yet.
+    pub fn hold_untrusted(
+        &self,
+        member_set: &str,
+        destination: DestinationId,
+        cfg: &BreakerCfg,
+        now: u64,
+    ) -> bool {
+        let _ = (member_set, destination, cfg, now);
+        false
+    }
+
+    /// Whether `destination` is held out of `member_set` as not trusted ([`Self::hold_untrusted`]).
+    /// Seam: never.
+    pub fn held_untrusted(&self, member_set: &str, destination: DestinationId) -> bool {
+        let _ = (member_set, destination);
+        false
+    }
+
+    /// A probe won by [`Self::try_admit`] on a member set no breaker policy grades, whose attempt
+    /// SERVED. Seam: released as [`Self::release_probe`] releases it.
+    pub fn release_probe_served(
+        &self,
+        member_set: &str,
+        destination: DestinationId,
+        owned_epoch: u64,
+    ) {
+        self.release_probe(member_set, destination, owned_epoch);
+    }
 }
 
 /// What a named member set's cell is created carrying from the destination's default cell: its state,
