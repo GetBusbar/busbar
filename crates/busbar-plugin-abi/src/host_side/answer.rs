@@ -16,9 +16,10 @@
 //!
 //! PERF-ANSWER-ONE-WALK: `Answer::deferred` (and `deferred_opener`) judges the status and a REFUSED/FAILED tail
 //! as above but leaves an OK answer's per-record check ([`top_level`]) to the kind decoder's own walk, so the
-//! records are walked once. That decoder applies [`top_level`] to every record and, on any refusal of its own,
-//! asks [`Answer::envelope_fault`] first: the envelope's refusal (charged to the instance) then outranks its own
-//! exactly as if the envelope had walked first. Only the plane adapter defers.
+//! records are walked once. Such an answer is an [`Unwalked`], not an `Answer`: it has no `records()`, and its
+//! records are reached only by [`Unwalked::walk`], whose decoder applies [`top_level`] to every record; on any
+//! refusal of the decoder's the envelope's whole check runs first and its refusal (charged to the instance)
+//! outranks, exactly as if the envelope had walked first. Only the plane adapter defers.
 
 use zerocopy::FromBytes;
 
@@ -192,93 +193,132 @@ pub struct Answer<'o> {
     error: u32,
     facts: [Option<u64>; 2],
     has_metrics: bool,
-    /// The answer as the plugin wrote it (a leading TOKEN included), and whose answer it is: what
-    /// `envelope_fault` walks for a deferred answer.
+}
+
+/// What `Answer::deferred` answers: an answer the envelope judged whole (any status but OK), or an OK answer whose
+/// records it left to the kind decoder's one walk.
+pub enum DeferredAnswer<'o> {
+    Walked(Answer<'o>),
+    Unwalked(Unwalked<'o>),
+}
+
+/// An OK answer whose records the envelope has not walked (PERF-ANSWER-ONE-WALK). It is not an `Answer`: it has no
+/// `records()`. Its records (a session opener's leading TOKEN kept out) are reached only inside [`Unwalked::walk`],
+/// which consumes it and answers the envelope's refusal of the whole answer before the decoder's own.
+pub struct Unwalked<'o> {
+    /// The answer as the plugin wrote it, a leading TOKEN included.
     whole: &'o [u8],
     caller: Caller,
-    /// The envelope walked every record when the answer was built (false only for a deferred OK answer).
-    walked: bool,
+    /// Where the records start: after an opener's leading TOKEN, else 0.
+    at: usize,
 }
+
+/// Why an [`Unwalked`] answer was refused: `Envelope` is the generic answer check (charged to the instance as the
+/// call layer charges it), `Decode` the kind decoder's own refusal of an answer the envelope passes whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Envelope(FaultReason),
+    Decode(FaultReason),
+}
+
+impl<'o> Unwalked<'o> {
+    /// The one walk: `decode` walks the records, applying [`top_level`] to each. On its refusal the envelope's
+    /// whole check runs (refusal path only) and its refusal, if any, outranks the decoder's.
+    pub fn walk<T>(
+        self,
+        decode: impl FnOnce(Records<'o>) -> Result<T, FaultReason>,
+    ) -> Result<T, Refusal> {
+        let recs = Records::new(self.whole.get(self.at..).unwrap_or(&[]));
+        match decode(recs) {
+            Ok(done) => {
+                // Test builds re-walk: a decoder that passed a record the envelope refuses is a bug here.
+                debug_assert_eq!(
+                    layout_ok(self.whole, self.caller).err(),
+                    None,
+                    "a deferred answer's decoder passed what the envelope refuses"
+                );
+                Ok(done)
+            }
+            Err(decode) => Err(self.refusal(decode)),
+        }
+    }
+
+    /// The envelope's refusal of this answer, if any: its whole check, run now (a walk; for refusal paths only).
+    pub fn envelope_fault(&self) -> Option<FaultReason> {
+        layout_ok(self.whole, self.caller).err()
+    }
+
+    #[cold]
+    fn refusal(&self, decode: FaultReason) -> Refusal {
+        match self.envelope_fault() {
+            Some(envelope) => Refusal::Envelope(envelope),
+            None => Refusal::Decode(decode),
+        }
+    }
+}
+
 impl<'o> Answer<'o> {
     /// Validates a terminal answer (module doc) and borrows it. Every proxy and the driver build answers here.
     /// The answer of a call that opens no session: a TOKEN anywhere, first included, is FAULT UnknownTag (a
     /// forged context, P079B). A session opener's answer is `parse_opener`'s.
     pub fn parse(status: Status, bytes: &'o [u8]) -> Result<Answer<'o>, FaultReason> {
-        Answer::walk(status, bytes, Caller::Other)
+        Ok(Answer::at(
+            status,
+            bytes,
+            layout(status, bytes, Caller::Other)?,
+        ))
     }
 
     /// Validates a session opener's terminal answer (§6.4 step 7): as `parse`, but its OK answer may lead with
     /// the session TOKEN (busbar-ffi's `open_sessionN` reads it; `records()` excludes it).
     pub fn parse_opener(status: Status, bytes: &'o [u8]) -> Result<Answer<'o>, FaultReason> {
-        Answer::walk(status, bytes, Caller::Opener)
-    }
-
-    /// As `parse`, except that an OK answer's records are not walked here: the kind decoder walks them once,
-    /// applying [`top_level`] to each and asking [`Answer::envelope_fault`] before it answers any refusal of its
-    /// own (module doc). Any other status is judged whole, as `parse` judges it.
-    pub fn deferred(status: Status, bytes: &'o [u8]) -> Result<Answer<'o>, FaultReason> {
-        Answer::defer(status, bytes, Caller::Other)
-    }
-
-    /// `deferred` for a session opener's answer: a leading session TOKEN is kept out of `records()`, as
-    /// `parse_opener` keeps it.
-    pub fn deferred_opener(status: Status, bytes: &'o [u8]) -> Result<Answer<'o>, FaultReason> {
-        Answer::defer(status, bytes, Caller::Opener)
-    }
-
-    fn walk(status: Status, bytes: &'o [u8], caller: Caller) -> Result<Answer<'o>, FaultReason> {
         Ok(Answer::at(
             status,
             bytes,
-            layout(status, bytes, caller)?,
-            caller,
-            true,
+            layout(status, bytes, Caller::Opener)?,
         ))
     }
 
-    fn defer(status: Status, bytes: &'o [u8], caller: Caller) -> Result<Answer<'o>, FaultReason> {
+    /// As `parse`, except that an OK answer's records are not walked here: it is an [`Unwalked`], whose one walk
+    /// is the kind decoder's (module doc). Any other status is judged whole, as `parse` judges it.
+    pub fn deferred(status: Status, bytes: &'o [u8]) -> Result<DeferredAnswer<'o>, FaultReason> {
+        Answer::defer(status, bytes, Caller::Other)
+    }
+
+    /// `deferred` for a session opener's answer: a leading session TOKEN is kept out of the walk, as
+    /// `parse_opener` keeps it out of `records()`.
+    pub fn deferred_opener(
+        status: Status,
+        bytes: &'o [u8],
+    ) -> Result<DeferredAnswer<'o>, FaultReason> {
+        Answer::defer(status, bytes, Caller::Opener)
+    }
+
+    fn defer(
+        status: Status,
+        bytes: &'o [u8],
+        caller: Caller,
+    ) -> Result<DeferredAnswer<'o>, FaultReason> {
         if status != Status::OK {
-            return Answer::walk(status, bytes, caller);
+            let answer = Answer::at(status, bytes, layout(status, bytes, caller)?);
+            return Ok(DeferredAnswer::Walked(answer));
         }
         // Only the first record is read: a leading TOKEN of an opener's answer is the session's. A first
-        // record that does not frame stays in `records()`, where the decoder's walk meets it.
+        // record that does not frame stays in the walk, which meets it.
         let at = match Records::new(bytes).next() {
             Some(Ok(first)) if first.tag == tag::TOKEN && caller == Caller::Opener => {
                 record_size(first.body.len())
             }
             _ => 0,
         };
-        let layout = Layout {
+        Ok(DeferredAnswer::Unwalked(Unwalked {
+            whole: bytes,
+            caller,
             at,
-            // Not known without the walk: `decode_metrics` looks.
-            has_metrics: true,
-            ..Layout::default()
-        };
-        Ok(Answer::at(status, bytes, layout, caller, false))
+        }))
     }
 
-    /// The envelope's refusal of this answer, for a deferred one (`deferred`): its whole check, run now (a
-    /// walk, on a refusal path only). None for an answer the envelope already walked, or one it passes.
-    pub fn envelope_fault(&self) -> Option<FaultReason> {
-        if self.walked {
-            return None;
-        }
-        layout(self.status, self.whole, self.caller).err()
-    }
-
-    /// Whether building this answer walked its records (every `parse`d answer; a `deferred` one only when it
-    /// is not OK).
-    pub fn walked(&self) -> bool {
-        self.walked
-    }
-
-    fn at(
-        status: Status,
-        bytes: &'o [u8],
-        layout: Layout,
-        caller: Caller,
-        walked: bool,
-    ) -> Answer<'o> {
+    fn at(status: Status, bytes: &'o [u8], layout: Layout) -> Answer<'o> {
         let fail = layout.fail.map(|(code, start, len)| {
             let text = bytes
                 .get(start..start + len)
@@ -293,9 +333,6 @@ impl<'o> Answer<'o> {
             error: layout.error,
             facts: layout.facts,
             has_metrics: layout.has_metrics,
-            whole: bytes,
-            caller,
-            walked,
         }
     }
 
@@ -355,13 +392,7 @@ impl OwnedAnswer {
         })
     }
     pub fn answer(&self) -> Answer<'_> {
-        Answer::at(
-            self.status,
-            self.buf.bytes(),
-            self.layout,
-            Caller::Other,
-            true,
-        )
+        Answer::at(self.status, self.buf.bytes(), self.layout)
     }
 }
 
