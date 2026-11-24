@@ -75,7 +75,7 @@ impl ExactUsageDelta {
         };
         // Every count is read at its scale before anything is taken off, as it was when the
         // chunk was converted whole: a chunk with an invalid scale changes nothing.
-        for lane in &chunk.models {
+        for lane in &chunk.lanes {
             for count in lane.usage_units.values() {
                 let _ = micros(*count, lane.scale);
             }
@@ -88,9 +88,9 @@ impl ExactUsageDelta {
             .billable_requests
             .checked_sub(i128::from(chunk.billable_requests))
             .expect("acknowledged fee debt overflow");
-        for lane in &chunk.models {
+        for lane in &chunk.lanes {
             for (unit, count) in &lane.usage_units {
-                self.subtract_unit(&lane.model, unit, micros(*count, lane.scale))
+                self.subtract_unit(&lane.lane, unit, micros(*count, lane.scale))
                     .expect("acknowledged raw debt overflow");
             }
         }

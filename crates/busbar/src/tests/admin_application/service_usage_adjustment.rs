@@ -157,7 +157,7 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
             scale: 0,
             key_id: ADJUSTED_KEY.into(),
             bucket: day,
-            model: lane.clone(),
+            lane: lane.clone(),
             provider: PROVIDER.into(),
             tokens_input: i128::from(TOKENS),
             tokens_output: 0,

@@ -226,7 +226,7 @@ async fn one_recorded_usage_is_one_number_on_every_surface() {
                 usage_units: Default::default(),
                 key_id: KEY.into(),
                 bucket,
-                model: super::admin_usage_history::llm_lane(LANE),
+                lane: super::admin_usage_history::llm_lane(LANE),
                 provider: PROVIDER.into(),
                 tokens_input: i128::from(TOKENS),
                 tokens_output: 0,

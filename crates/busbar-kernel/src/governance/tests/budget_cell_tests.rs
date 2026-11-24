@@ -82,16 +82,16 @@ fn a_segment_pruned_mid_flush_still_flushes_its_refund() {
     assert!(cell.dirty, "the restored segment owes the store a write");
     let delta = cell.unflushed();
     let lane = delta
-        .models
+        .lanes
         .iter()
-        .find(|m| m.model == "fee-lane-double")
+        .find(|m| m.lane == "fee-lane-double")
         .expect("the segment's refund is still to be written");
     assert_eq!(lane.usage_units.get(unit), Some(&-1_000_000));
     let dated = cell.unflushed_eras();
     let dated_lane = dated
-        .models
+        .lanes
         .iter()
-        .find(|model| model.model == "7\u{1f}fee-lane-double")
+        .find(|row| row.lane == "7\u{1f}fee-lane-double")
         .expect("the dated segment also keeps its refund");
     assert_eq!(dated_lane.usage_units.get(unit), Some(&-1_000_000));
 
@@ -112,30 +112,30 @@ fn fractional_counts_remain_exact_through_debt_and_mixed_scale_hydration() {
     cell.accrue_raw("model", era, &units).unwrap();
     assert_eq!(cell.total_tokens(), Count::parse("2.000002").unwrap());
     let plain = cell.unflushed();
-    assert_eq!(plain.models[0].scale, COUNT_SCALE);
-    assert_eq!(plain.models[0].usage_units["input"], 2_000_002);
+    assert_eq!(plain.lanes[0].scale, COUNT_SCALE);
+    assert_eq!(plain.lanes[0].usage_units["input"], 2_000_002);
     let dated = cell.unflushed_eras();
-    assert_eq!(dated.models[0].scale, COUNT_SCALE);
-    assert_eq!(dated.models[0].usage_units["input"], 2_000_002);
+    assert_eq!(dated.lanes[0].scale, COUNT_SCALE);
+    assert_eq!(dated.lanes[0].usage_units["input"], 2_000_002);
 
     let aggregate = busbar_contract::records::UsageLedger {
         requests: 3,
         billable_requests: 3,
-        models: vec![busbar_contract::records::LaneTokens {
-            model: "model".into(),
+        lanes: vec![busbar_contract::records::LaneTokens {
+            lane: "model".into(),
             scale: 0,
             usage_units: BTreeMap::from([("input".into(), 3)]),
         }],
     };
     let era_row = busbar_contract::records::UsageLedger {
-        models: vec![
+        lanes: vec![
             busbar_contract::records::LaneTokens {
-                model: era_lane(era, "model"),
+                lane: era_lane(era, "model"),
                 scale: COUNT_SCALE,
                 usage_units: BTreeMap::from([("input".into(), 2_000_002)]),
             },
             busbar_contract::records::LaneTokens {
-                model: era_tag(era),
+                lane: era_tag(era),
                 scale: COUNT_SCALE,
                 usage_units: BTreeMap::from([(ERA_FEE_UNIT.into(), 3_000_000)]),
             },
@@ -204,8 +204,8 @@ fn durable_usage_hydration_preserves_full_range_and_refuses_negative_totals() {
     use std::collections::BTreeMap;
     for raw in [i128::MAX, -1] {
         let row = busbar_contract::records::UsageLedger {
-            models: vec![busbar_contract::records::LaneTokens {
-                model: "wide".into(),
+            lanes: vec![busbar_contract::records::LaneTokens {
+                lane: "wide".into(),
                 scale: COUNT_SCALE,
                 usage_units: BTreeMap::from([("input".into(), raw)]),
             }],
@@ -224,8 +224,8 @@ fn durable_usage_hydration_preserves_full_range_and_refuses_negative_totals() {
 fn durable_usage_hydration_refuses_negative_dated_totals() {
     use std::collections::BTreeMap;
     let era = busbar_contract::records::UsageLedger {
-        models: vec![busbar_contract::records::LaneTokens {
-            model: era_lane(RawRateEra::legacy(1), "wide"),
+        lanes: vec![busbar_contract::records::LaneTokens {
+            lane: era_lane(RawRateEra::legacy(1), "wide"),
             scale: COUNT_SCALE,
             usage_units: BTreeMap::from([("input".into(), -1)]),
         }],

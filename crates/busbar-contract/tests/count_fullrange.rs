@@ -11,9 +11,9 @@ fn ledger(amount: i128) -> UsageLedger {
     UsageLedger {
         requests: u64::MAX,
         billable_requests: u64::MAX,
-        models: vec![LaneTokens {
+        lanes: vec![LaneTokens {
             scale: 6,
-            model: "m".into(),
+            lane: "m".into(),
             usage_units: BTreeMap::from([("input".into(), amount)]),
         }],
     }
@@ -23,9 +23,9 @@ fn delta(amount: i128) -> UsageDelta {
     UsageDelta {
         requests: 0,
         billable_requests: 0,
-        models: vec![LaneTokensDelta {
+        lanes: vec![LaneTokensDelta {
             scale: 6,
-            model: "m".into(),
+            lane: "m".into(),
             usage_units: BTreeMap::from([("input".into(), amount)]),
         }],
     }
@@ -36,7 +36,7 @@ fn metering(amount: i128) -> MeteringRow {
         pricing: None,
         scale: 6,
         key_id: "key".into(),
-        model: "m".into(),
+        lane: "m".into(),
         provider: "provider".into(),
         tokens_input: amount,
         tokens_output: amount,
@@ -75,7 +75,7 @@ fn fullrange_numeric_wire_roundtrips_through_json_values() {
             original
         );
         assert_eq!(
-            original.models[0].counts().unwrap()["input"],
+            original.lanes[0].counts().unwrap()["input"],
             Count::from_micros(amount)
         );
         let row = metering(amount);
@@ -127,23 +127,23 @@ fn fullrange_usage_add_is_exact_and_overflow_is_atomic() {
 #[test]
 fn fullrange_legacy_conversion_and_negative_raw_counts_refuse_atomically() {
     let mut row = ledger(i128::MAX / 1_000_000);
-    row.models[0].scale = 0;
+    row.lanes[0].scale = 0;
     row.normalize_scale6().unwrap();
     assert_eq!(
-        row.models[0].usage_units["input"],
+        row.lanes[0].usage_units["input"],
         i128::MAX / 1_000_000 * 1_000_000
     );
     for amount in [i128::MAX / 1_000_000 + 1, -1] {
         let mut row = ledger(amount);
-        row.models[0].scale = 0;
+        row.lanes[0].scale = 0;
         let before = row.clone();
         assert!(row.normalize_scale6().is_err());
         assert_eq!(row, before);
-        assert!(row.models[0].counts().is_err());
+        assert!(row.lanes[0].counts().is_err());
     }
     let mut signed = delta(i128::MIN);
     signed.normalize_scale6().unwrap();
-    signed.models[0].scale = 0;
+    signed.lanes[0].scale = 0;
     let before = signed.clone();
     assert_eq!(signed.normalize_scale6(), Err(CountError::OutOfRange));
     assert_eq!(signed, before);
@@ -206,11 +206,11 @@ fn fullrange_correction_fingerprint_and_numeric_encoding_are_lossless() {
     assert_eq!(decoded, request);
     assert_eq!(decoded.fingerprint(), request.fingerprint());
     let mut changed = request.clone();
-    changed.usage[0].replacement.models[0]
+    changed.usage[0].replacement.lanes[0]
         .usage_units
         .insert("input".into(), i128::MAX - 1);
     assert_ne!(changed.fingerprint(), request.fingerprint());
-    changed.usage[0].replacement.models[0]
+    changed.usage[0].replacement.lanes[0]
         .usage_units
         .insert("input".into(), -1);
     assert!(changed.encode().is_err());
