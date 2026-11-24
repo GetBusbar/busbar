@@ -134,6 +134,9 @@ impl PendingAdmission {
 impl Drop for PendingAdmission {
     fn drop(&mut self) {
         if let Some((_, grant)) = &self.admission {
+            // M10 dark seam: the refund and the release are ONE tail-only item: no unit opened
+            // (off until SW).
+            let _tail = crate::governance::batch::seam::tail_only();
             let observer = self.observer.as_deref();
             self.gov.refund_charge_observed(grant.charge(), observer);
             self.gov.release_request_observed(grant.charge(), observer);

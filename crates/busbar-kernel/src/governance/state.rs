@@ -569,6 +569,9 @@ impl GovState {
         if units.values().any(|n| n.is_negative()) {
             return Err(CountError::Negative);
         }
+        // M10 dark seam: the counts and their metering are ONE tail (the open unit end's, else
+        // one of their own; off until SW).
+        let _tail = super::batch::seam::grouped();
 
         let (set_plane, set) = split_plane_lane(member_set);
         // Chains are a handful of buckets deep: the borrowed targets live on the stack.
@@ -2239,6 +2242,9 @@ impl GovState {
         charge: &FeeCharge,
         observer: Option<&super::fee_debt::FeeDebtObserver>,
     ) {
+        // M10 dark seam: every leg's change is ONE tail (the open unit end's, else one of its own;
+        // off until SW).
+        let _tail = super::batch::seam::grouped();
         let lane = charge.lane.as_deref().map(|l| (l, PER_REQUEST));
         for (leg, (bucket_id, window)) in charge.cells.iter().enumerate() {
             let mut map = self.budget.write(bucket_id);
@@ -2309,6 +2315,9 @@ impl GovState {
         charge: &FeeCharge,
         observer: Option<&super::fee_debt::FeeDebtObserver>,
     ) {
+        // M10 dark seam: every leg's change is ONE tail (the open unit end's, else one of its own;
+        // off until SW).
+        let _tail = super::batch::seam::grouped();
         for (bucket_id, window) in &charge.cells {
             let mut map = self.budget.write(bucket_id);
             let Some(cell) = map.get_mut(bucket_id) else {
@@ -2480,6 +2489,9 @@ impl GovState {
         fee_unit: &str,
         era: Option<RawRateEra>,
     ) {
+        // M10 dark seam: every leg's change is ONE tail (the open unit end's, else one of its own;
+        // off until SW).
+        let _tail = super::batch::seam::grouped();
         // The plane's fee lane is the qualified member set's own leading `"<plane>\u{1f}"`,
         // borrowed.
         let Some(fee_lane) = fee_lane_of(member_set) else {
@@ -2509,6 +2521,10 @@ impl GovState {
         let window = budget_window(budget_period, now);
         let mut map = self.budget.write(bucket_id);
         if let Some(cell) = map.get_mut(bucket_id) {
+            // M10 dark seam: the unit taken back as applied, per cohort (a clamp adds nothing;
+            // off until SW).
+            let before = super::batch::seam::building()
+                .then(|| super::batch::build::UnitLeg::of(cell, window, lane, unit));
             cell.mutate(|cell| {
                 if cell.window_start == window {
                     let held = (cell.lanes.iter_mut())
@@ -2571,6 +2587,14 @@ impl GovState {
                     }
                 }
             });
+            if let Some(before) = before {
+                let after = super::batch::build::UnitLeg::of(cell, window, lane, unit);
+                super::batch::seam::add(|tail| {
+                    super::batch::build::unit_refunded(
+                        tail, bucket_id, window, lane, unit, &before, &after,
+                    )
+                });
+            }
         }
     }
 

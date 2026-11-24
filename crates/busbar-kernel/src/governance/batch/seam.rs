@@ -136,19 +136,53 @@ pub fn unit_end(unit: u64) -> UnitEnd {
     UnitEnd { open }
 }
 
-/// Unit `unit`'s money, applied where its end may already be open on this thread (a selected
-/// unit's terminal transfer, a host measurement's hand-off): JOINS that end's tail when the
+/// Unit `unit`'s money, applied where its end may already be open on this thread (a host
+/// measurement's hand-off): JOINS that end's tail when the
 /// innermost open end is this unit's, else opens one (a no-op when not building).
 pub fn within_unit(unit: u64) -> UnitEnd {
-    let _ = unit;
-    UnitEnd { open: false }
+    if !building() {
+        return UnitEnd { open: false };
+    }
+    let event = TailEvent::UnitEnd { unit };
+    let joined = OPEN.with(|held| held.borrow().last().is_some_and(|top| top.event == event));
+    if joined {
+        // The open end collects it; this guard closes nothing.
+        return UnitEnd { open: false };
+    }
+    open(event)
 }
 
-/// Money applied with no unit end of its own (the tick's selected pass, a rolled-back admission,
-/// system work): everything reported until the guard drops is ONE tail-only item, however many
+fn open(event: TailEvent) -> UnitEnd {
+    OPEN.with(|held| {
+        held.borrow_mut().push(Open {
+            event,
+            tail: Ok(MoneyTail::new()),
+        });
+    });
+    UnitEnd { open: true }
+}
+
+/// Money applied with no unit end of its own (a rolled-back admission, system work): everything reported until the guard drops is ONE tail-only item, however many
 /// appliers report (a no-op when not building).
 pub fn tail_only() -> UnitEnd {
-    UnitEnd { open: false }
+    if building() {
+        open(TailEvent::Alone)
+    } else {
+        UnitEnd { open: false }
+    }
+}
+
+/// ONE applier call that reports several times (a refund or release over each charged cell, an
+/// accrual and its metering): the reports join the tail open on this thread, or, with none open,
+/// form ONE tail-only item together instead of one per report (a no-op when not building).
+pub fn grouped() -> UnitEnd {
+    if !building() {
+        return UnitEnd { open: false };
+    }
+    if OPEN.with(|held| !held.borrow().is_empty()) {
+        return UnitEnd { open: false };
+    }
+    open(TailEvent::Alone)
 }
 
 impl Drop for UnitEnd {
