@@ -985,6 +985,184 @@ async fn retired_owner_adoption_still_posts_an_operation_that_never_reached_the_
     );
 }
 
+/// Node 7 (writer 1) selects one never-applied usage Intent of three requests in bucket
+/// `retired-owner`, lifetime window. Its writer stays live: nothing retires it.
+async fn owner_intent(backend: &Arc<Backend>) -> RecoveryEvent {
+    use crate::governance::{exact_debt::ExactUsageDelta, GovState};
+    let owner = sink(Arc::new(attach(backend.clone(), 1).await), 7).await;
+    let child = GovState::usage_recovery_child(
+        "retired-owner",
+        0,
+        ExactUsageDelta {
+            requests: 3,
+            billable_requests: 3,
+            ..Default::default()
+        },
+        Default::default(),
+        crate::store::now_ms(),
+    )
+    .unwrap()
+    .unwrap();
+    let initial = RecoveryEvent {
+        operation_id: child.operation_id,
+        revision: 0,
+        previous_event: None,
+        kind: child.kind,
+        body_fingerprint: child.body_fingerprint,
+        state: RecoveryState::Intent,
+        first_sent_at_ms: Some(1000),
+        payload: child.payload,
+    };
+    owner.persist(&initial).await.unwrap();
+    initial
+}
+
+/// The rows one apply of `initial` writes (its receipt, its usage cell and the cell's partition
+/// index), applied once and then taken back out of the Store: a late apply a test replays at a
+/// chosen read. Returns the rows and the usage cell's address.
+async fn withheld_apply(
+    backend: &Arc<Backend>,
+    initial: &RecoveryEvent,
+) -> (Vec<(Address, Secret<Vec<u8>>)>, Address) {
+    use crate::governance::GovState;
+    let before: BTreeSet<Address> = backend.state.lock().unwrap().rows.keys().cloned().collect();
+    let store = attach(backend.clone(), 1).await;
+    let cells = GovState::legacy_usage_values(initial).unwrap();
+    let cells = cells
+        .iter()
+        .map(|(bucket, window, delta)| (bucket.as_str(), *window, delta.clone()))
+        .collect::<Vec<_>>();
+    store
+        .ledger()
+        .add_usage_batch_deduped(busbar_contract::records::OpId(initial.operation_id), &cells)
+        .await
+        .unwrap();
+    let receipts = crate::persistence::partition::namespace(
+        super::super::ledger::LOGICAL_RECEIPTS,
+        &[&initial.operation_id[..8]],
+    );
+    let mut state = backend.state.lock().unwrap();
+    let written: Vec<(Address, Secret<Vec<u8>>)> = state
+        .rows
+        .iter()
+        .filter(|(at, _)| !before.contains(*at))
+        .map(|(at, value)| (at.clone(), value.clone()))
+        .collect();
+    for (at, _) in &written {
+        state.rows.remove(at);
+    }
+    let cell = written
+        .iter()
+        .map(|(at, _)| at.clone())
+        .find(|at| at.namespace != receipts.0 && at.namespace != super::super::ledger::USAGE.0)
+        .expect("the apply wrote the usage cell");
+    (written, cell)
+}
+
+/// Replay `rows` into the Store right after the next read of `cell`: a write that lands between a
+/// reader's observation of the empty cell and its commit.
+fn land_after_read_of(backend: &Backend, cell: Address, rows: Vec<(Address, Secret<Vec<u8>>)>) {
+    let rows = Mutex::new(Some(rows));
+    *backend.after_read.lock().unwrap() = Some(Arc::new(move |backend, read| {
+        if read.addresses.contains(&cell) {
+            if let Some(rows) = rows.lock().unwrap().take() {
+                backend.state.lock().unwrap().rows.extend(rows);
+            }
+        }
+    }));
+}
+
+/// RESOLVE-EVIDENCE (ii): the operator's not_landed verdict on a foreign operation reads the
+/// receipt and the cell (both absent), then hands the operation over and re-posts it. The old owner
+/// applies it late, between that read and the handover's commit. The handover must commit under
+/// the absence it relied on (receipt and cell expected Absent in the same CAS), so the verdict
+/// fails and nothing is posted twice.
+///
+/// At the base the handover carried no ledger predicate: it committed, the re-post added the chunk
+/// again and the cell read 6 requests, so the verdict is not refused and the count assertion fails.
+#[tokio::test]
+async fn a_late_apply_between_the_not_landed_check_and_the_handover_is_not_posted_twice() {
+    let _guard = crate::persistence::undrained::ledger_test_guard().await;
+    let backend = Arc::new(Backend::default());
+    let store = Arc::new(attach(backend.clone(), 2).await);
+    let gov = crate::governance::GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    gov.attach_recovery_sink(Arc::new(sink(store.clone(), 8).await))
+        .await
+        .unwrap();
+    let initial = owner_intent(&backend).await;
+    let (late, cell) = withheld_apply(&backend, &initial).await;
+    let item = gov
+        .recovery()
+        .list(None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.operation_id == initial.operation_id)
+        .expect("the owner's operation is listed");
+    assert_eq!(item.owner_node, Some(7));
+    land_after_read_of(&backend, cell, late);
+    let cost = crate::cost::CostBasis::resolve_parts(None, 0, &Default::default());
+    let verdict = gov
+        .recovery()
+        .resolve(&cost, operator_verdict(&item, RecoveryVerdict::NotLanded))
+        .await;
+    gov.flush_budgets().await;
+    gov.flush_budgets().await;
+    assert_eq!(
+        store
+            .ledger()
+            .get_usage("retired-owner", 0)
+            .await
+            .unwrap()
+            .requests,
+        3,
+        "the late apply lands once; the handover does not post it again"
+    );
+    assert!(
+        matches!(verdict, Err(RecoveryError::Conflict(_))),
+        "the handover's CAS fails on the receipt and cell it expected absent: {verdict:?}"
+    );
+}
+
+/// RESOLVE-EVIDENCE (ii): boot adoption of a retired writer's never-applied operation reads its
+/// cell empty and decides not_landed; a row then lands in that cell before the adoption commits.
+/// The adoption must commit under the cell's absence, so it fails, nothing is posted, and boot
+/// still completes: the next replay judges the operation again.
+///
+/// At the base the adoption carried the receipt's absence but not the cell's: it committed and
+/// re-posted the chunk over the new row, so the cell read 6 requests and the count assertion fails.
+#[tokio::test]
+async fn a_cell_row_written_before_the_adoption_commits_stops_the_automatic_post() {
+    let _guard = crate::persistence::undrained::ledger_test_guard().await;
+    let backend = Arc::new(Backend::default());
+    let initial = retired_owner_operation(&backend, false).await;
+    let (late, cell) = withheld_apply(&backend, &initial).await;
+    let row: Vec<_> = late.into_iter().filter(|(at, _)| *at == cell).collect();
+    land_after_read_of(&backend, cell, row);
+    let (store, gov) = retired_owner_adopter(&backend).await;
+    assert_eq!(
+        store
+            .ledger()
+            .get_usage("retired-owner", 0)
+            .await
+            .unwrap()
+            .requests,
+        3,
+        "only the row that landed; the adoption posted nothing over it"
+    );
+    let item = gov
+        .recovery()
+        .list(None, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|item| item.operation_id == initial.operation_id)
+        .expect("the operation is still listed, unadopted");
+    assert_eq!(item.owner_node, Some(7));
+}
+
 #[tokio::test]
 async fn dev_import_disposition_row_is_refused_before_native_adoption() {
     let backend = Arc::new(Backend::default());
