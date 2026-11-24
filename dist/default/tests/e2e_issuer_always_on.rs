@@ -228,6 +228,7 @@ pools:
   routes:
     "{CHAT_ROUTE}": {{ audience: "http://127.0.0.1:{data}/llm" }}
 tools:
+  format: 2
   canonical_uri: "http://127.0.0.1:{data}/mcp"
   routes:
     "{MCP_ROUTE}": {{ audience: "http://127.0.0.1:{data}/mcp" }}
