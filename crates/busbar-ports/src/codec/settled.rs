@@ -3,12 +3,13 @@
 
 //! The settled part of an `open` answer, every kind (IF §8.8, round 31 §47, round 33 §49): INSTANCE, then an
 //! optional CONFIG and CORE_CFG*. The decoder is kind-blind. It stops before a last record tagged
-//! `export::tag::CUSTODY`, which A9's `decode_ceiling` reads; any other record there is `RecErr::Unknown`.
+//! `export::tag::CUSTODY`, which A9's `decode_ceiling` reads, or an exporter's first `export::tag::AUDIT_HEAD` (row 21,
+//! `decode_audit_heads`); any other record there is `RecErr::Unknown`.
 
 use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait};
 use busbar_plugin_abi::host_side::answer::Answer;
 use busbar_plugin_abi::host_side::caller::InstanceLimits;
-use busbar_plugin_abi::kinds::export::export::tag::CUSTODY;
+use busbar_plugin_abi::kinds::export::export::tag::{AUDIT_HEAD, CUSTODY};
 use busbar_plugin_abi::records::{core_cfg, tag, CoreCfgRec, Rec, RecErr, Records};
 
 use crate::SettledOut;
@@ -127,6 +128,9 @@ fn settled_records(
                 });
             }
             other if custody_allowed && other == CUSTODY && recs.rest().is_empty() => break,
+            // Row 21: an exporter's AUDIT_HEAD run ends the settled part (`decode_audit_heads` reads it; only
+            // the last CUSTODY may follow it).
+            other if custody_allowed && other == AUDIT_HEAD => break,
             other => return Err(RecErr::Unknown(other)),
         }
     }
