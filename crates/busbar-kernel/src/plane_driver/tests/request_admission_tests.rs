@@ -215,6 +215,7 @@ fn catalog_plan() -> Arc<CatalogPlan> {
             },
             want_keys: vec!["context_max".into()],
             settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+            caller_carriers: Vec::new(),
         }],
     )
     .unwrap();

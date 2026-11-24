@@ -1631,6 +1631,7 @@ mod native_route_plan {
             },
             want_keys: vec!["context_max".into()],
             settings_schema: Some(super::LLM_SETTINGS_SCHEMA.into()),
+            caller_carriers: Vec::new(),
         }];
         let mut resolved = config::resolve_with_provider_planes(&deploy, &defs, &planes).unwrap();
         let plan = resolved.catalogs.remove("chat").unwrap();

@@ -5949,6 +5949,9 @@ mod far_end_open_body_tests;
 #[path = "passthrough_lock_tests.rs"]
 mod passthrough_lock_tests;
 
+#[path = "byok_far_end_tests.rs"]
+mod byok_far_end_tests;
+
 #[tokio::test]
 async fn native_credential_hashes_exact_body_bytes() {
     use crate::auth_bindings::native_tests::{native_binding, NativePort};
@@ -6168,7 +6171,7 @@ async fn native_retry_mints_for_the_actual_second_destination() {
                     auth_instance: 21,
                     credential_namespace: index as u64 + 1,
                     style_flags: 0,
-                    mode: busbar_contract::config::UpstreamCreds::Own,
+                    source: crate::auth_bindings::caller_source::UpstreamCredentialSource::Operator,
                     cache_max_s: None,
                 },
                 port.clone(),

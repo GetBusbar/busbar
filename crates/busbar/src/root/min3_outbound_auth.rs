@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use busbar_contract::config::UpstreamCreds;
 use busbar_contract::dest::DestinationId;
+use busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource;
 use busbar_kernel::auth_bindings::native::{
     NativeBinding, NativeBindingSpec, NativeRouteBindings, SelectedCredential, SelectedRouteKey,
 };
@@ -32,7 +32,7 @@ pub(crate) struct SelectedRow {
     pub(crate) destination: DestinationId,
     pub(crate) upstream: Box<str>,
     pub(crate) selection: Selection,
-    pub(crate) mode: UpstreamCreds,
+    pub(crate) source: UpstreamCredentialSource,
     pub(crate) cache_max_s: Option<u32>,
 }
 
@@ -108,9 +108,14 @@ pub(crate) fn prepare(
     let mut completed = BTreeMap::new();
     let mut namespace = 0_u64;
     for (key, row) in selected {
-        // These modes require the separately adopted grant and verified-field producers, including
-        // for an otherwise unauthenticated row. Candidate construction must not bypass that hold.
-        if row.mode != UpstreamCreds::Own {
+        // A connection source requires the separately adopted grant and verified-field producers, including
+        // for an otherwise unauthenticated row. Candidate construction must not bypass that hold. A Caller
+        // source (BYOK-MODEL) is admitted bound to its own keyless instance only; the binding itself refuses a
+        // style that could cache or hold the credential (`NativeBinding::new`).
+        let keyless = matches!(&row.selection, Selection::Instance(_));
+        if row.source == UpstreamCredentialSource::Connection
+            || (matches!(row.source, UpstreamCredentialSource::Caller(_)) && !keyless)
+        {
             return Err(
                 "native caller credentials require the grant and verified-field producers".into(),
             );
@@ -154,7 +159,7 @@ pub(crate) fn prepare(
                         auth_instance: opened.who.instance,
                         credential_namespace: namespace,
                         style_flags: style.flags,
-                        mode: row.mode,
+                        source: row.source,
                         cache_max_s: row.cache_max_s,
                     },
                     Arc::clone(&opened.port),

@@ -408,6 +408,7 @@ async fn catalog_with_cap(
             },
             want_keys: vec!["context_max".into()],
             settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+            caller_carriers: Vec::new(),
         }],
     )
     .unwrap();
@@ -2359,6 +2360,7 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
                 words,
                 want_keys: vec!["context_max".into()],
                 settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+                caller_carriers: Vec::new(),
             },
         ],
     )
@@ -3000,7 +3002,8 @@ async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled
     let lane = |member: &str| format!("mcp{}{member}", busbar_kernel::governance::PLANE_LANE_SEP);
     assert!(rows.iter().all(|row| *row.key.plane == *"mcp"
         && *row.key.member == *lane(&row.upstream)
-        && row.mode == busbar_contract::config::UpstreamCreds::Own));
+        && row.source
+            == busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Operator));
     assert_eq!(
         selected,
         [
@@ -3283,7 +3286,8 @@ mod held_http_credential {
                 auth_instance: 21,
                 credential_namespace: 1,
                 style_flags: 0,
-                mode: busbar_contract::config::UpstreamCreds::Own,
+                source:
+                    busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Operator,
                 cache_max_s: None,
             },
             port,

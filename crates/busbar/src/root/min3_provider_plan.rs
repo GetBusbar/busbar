@@ -101,6 +101,11 @@ pub(crate) fn descriptors(files: &FileImages) -> Result<Vec<ProviderPlane>, Stri
                 })
                 .unwrap_or_default(),
             settings_schema: described.schema.as_deref().map(str::to_owned),
+            // BYOK-MODEL rule 1: the head fields a caller may present its own upstream key on, per protocol word.
+            caller_carriers: described
+                .plane_describe()
+                .map(|describe| describe.caller_carriers)
+                .unwrap_or_default(),
         });
     }
     Ok(out)
@@ -195,6 +200,15 @@ pub(crate) fn capture(
     catalogs: &ProviderCatalogs,
 ) -> Result<Plan, String> {
     let descriptors = descriptors(files)?;
+    // BYOK-MODEL (INTERFACE-MOVE row 15 (b)): EVERY caller carrier a plane declares, chosen or not, is a
+    // credential carrier: never lent to a plane, so never in the head the plane or the upstream receives.
+    // Only the chosen one's value is read, at the one resolution point.
+    busbar_kernel::plane_driver::port::declare_carriers(
+        descriptors
+            .iter()
+            .flat_map(|plane| &plane.caller_carriers)
+            .map(|declared| &*declared.carrier.field),
+    );
     let mut selections = BTreeMap::new();
     for plan in catalogs.values() {
         if !descriptors
@@ -304,14 +318,32 @@ pub(crate) fn capture(
         .iter()
         .map(|(id, one)| (id.as_str(), one.clone()))
         .collect();
-    let bindings = auth_bindings::bind_providers(&auth_bindings::ProviderPlan {
+    let provider_plan = auth_bindings::ProviderPlan {
         members: &members,
         providers: &providers,
         rows: &rows,
         styles: &styles,
         operator: &operator_views,
+    };
+    let mut bindings =
+        auth_bindings::bind_providers(&provider_plan).map_err(|errors| errors.join("; "))?;
+    // BYOK-MODEL: each Caller-source member's attempt (its carrier fixed at assembly) is bound to its own
+    // keyless instance, opened below with the others: never the provider's keyed one. None without one.
+    let callers: BTreeSet<(&str, &str)> = catalogs
+        .values()
+        .flat_map(|plan| {
+            plan.targets()
+                .values()
+                .filter(|target| target.caller_carrier.is_some())
+                .map(move |target| (plan.instance.as_str(), target.member.as_str()))
+        })
+        .collect();
+    let caller = auth_bindings::caller_source::bind_caller(&provider_plan, &|member| {
+        callers.contains(&(member.plane, member.member))
     })
     .map_err(|errors| errors.join("; "))?;
+    bindings.implicit.extend(caller.implicit);
+    bindings.by_caller = caller.by_attempt;
     let mut admitted = BTreeMap::new();
     let mut auth = Vec::new();
     for mut one in operators {

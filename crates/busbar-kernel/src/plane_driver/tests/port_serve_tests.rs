@@ -2325,6 +2325,7 @@ fn an_upgrade_whose_money_is_refused_is_answered_before_any_dial_and_any_101() {
                 },
                 want_keys: vec!["context_max".into()],
                 settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+                caller_carriers: Vec::new(),
             }],
         )
         .unwrap();

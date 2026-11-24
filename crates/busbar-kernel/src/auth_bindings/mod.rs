@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use busbar_contract::config::outbound_owner;
 use busbar_contract::config::outbound_styles::Settings;
 
+pub mod caller_source;
 pub mod native;
 mod outbound;
 mod upstream;
@@ -158,6 +159,10 @@ pub struct ProviderBindings {
     pub by_attempt: BTreeMap<AttemptKey, Box<str>>,
     /// Explicit bindings' core-vocabulary keys their `settings` lacked, to add in memory before bind.
     pub fills: BTreeMap<Box<str>, Fills>,
+    /// BYOK-MODEL: `(serving plane instance, provider, wire format)` -> the keyless instance a Caller-source
+    /// member's attempts use ([`caller_source::bind_caller`], holding no credential); empty unless the root binds
+    /// Caller-source members. Never an instance of [`Self::by_attempt`].
+    pub by_caller: BTreeMap<AttemptKey, Box<str>>,
 }
 
 /// The binding the serving plane image `image` states for the attempt's protocol word: the member's wire format

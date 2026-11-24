@@ -73,9 +73,9 @@ fn empty_native_answer_does_not_require_credential_transport() {
     assert!(!credential.require_secure());
 }
 
+use super::caller_source::UpstreamCredentialSource;
 use super::native::{NativeBinding, NativeBindingSpec, SelectedRouteKey};
 use crate::custody::{CredCache, CredPolicy};
-use busbar_contract::config::UpstreamCreds;
 use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_ports::auth::{
     AuthIn, AuthPort, LoginAnswer, LoginIn, ServeIn, ServeOut, UpstreamIn, Verify,
@@ -94,6 +94,10 @@ pub(crate) struct NativePort {
     pub(crate) body_hashes: Mutex<Vec<Option<[u8; 32]>>>,
     /// A header (bearer) style: its facts state no body hash (`FB_NEEDS_BODY_HASH` unset).
     pub(crate) bearer: bool,
+    /// The image declares FB_PASSTHROUGH (it presents a lent caller credential).
+    pub(crate) passthrough: bool,
+    /// Each call's lent caller credential values, in call order.
+    pub(crate) lent: Mutex<Vec<Vec<Vec<u8>>>>,
     seen: Mutex<Vec<SeenCall>>,
 }
 impl NativePort {
@@ -114,11 +118,17 @@ fn unsupported<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
 }
 impl AuthPort for NativePort {
     fn facts(&self) -> u64 {
-        if self.bearer {
-            0
+        let lends = if self.passthrough {
+            busbar_plugin_abi::auth::FB_PASSTHROUGH
         } else {
-            busbar_plugin_abi::auth::FB_NEEDS_BODY_HASH
-        }
+            0
+        };
+        lends
+            | if self.bearer {
+                0
+            } else {
+                busbar_plugin_abi::auth::FB_NEEDS_BODY_HASH
+            }
     }
     fn cred_headers(&self) -> &[Box<str>] {
         &[]
@@ -156,6 +166,12 @@ impl AuthPort for NativePort {
         Box::pin(async move {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.body_hashes.lock().unwrap().push(req.body_sha256);
+            self.lent.lock().unwrap().push(
+                req.caller_cred
+                    .iter()
+                    .map(|pair| pair.value.get().to_vec())
+                    .collect(),
+            );
             self.seen.lock().unwrap().push((
                 req.method.into(),
                 req.url.into(),
@@ -203,7 +219,7 @@ fn spec(flags: u64, namespace: u64) -> NativeBindingSpec {
         auth_instance: 21,
         credential_namespace: namespace,
         style_flags: flags,
-        mode: UpstreamCreds::Own,
+        source: crate::auth_bindings::caller_source::UpstreamCredentialSource::Operator,
         cache_max_s: Some(30),
     }
 }
@@ -265,7 +281,7 @@ async fn shared_native_mints_once_and_clamps_before_publication() {
     let port = Arc::new(NativePort::default());
     let binding = native_binding(Arc::clone(&port), 0, 3);
     for scope in [Some("a"), Some("b")] {
-        let answer = binding.credential(cx(), &input(scope)).await.unwrap();
+        let answer = binding.credential(cx(), &input(scope), None).await.unwrap();
         assert!(matches!(answer, NativeCredential::Shared(_)));
         assert_eq!(answer.answer().cache_s, 30);
     }
@@ -286,25 +302,142 @@ async fn scoped_and_per_request_native_credentials_do_not_alias() {
     use busbar_plugin_abi::auth::{STYLE_PER_REQUEST, STYLE_SCOPE};
     let port = Arc::new(NativePort::default());
     let binding = native_binding(Arc::clone(&port), STYLE_SCOPE, 3);
-    binding.credential(cx(), &input(Some("a"))).await.unwrap();
-    binding.credential(cx(), &input(Some("b"))).await.unwrap();
+    binding
+        .credential(cx(), &input(Some("a")), None)
+        .await
+        .unwrap();
+    binding
+        .credential(cx(), &input(Some("b")), None)
+        .await
+        .unwrap();
     assert_ne!(binding.cache_key(Some("a")), binding.cache_key(Some("b")));
     assert_eq!(port.calls.load(Ordering::SeqCst), 2);
     let direct = native_binding(Arc::clone(&port), STYLE_PER_REQUEST, 4);
     for _ in 0..2 {
         assert!(matches!(
-            direct.credential(cx(), &input(None)).await.unwrap(),
+            direct.credential(cx(), &input(None), None).await.unwrap(),
             NativeCredential::Direct(_)
         ));
     }
     assert_eq!(port.calls.load(Ordering::SeqCst), 4);
 }
 
+/// A Caller source on `x-api-key` (BYOK-MODEL), as assembly fixes one.
+fn caller_source() -> UpstreamCredentialSource {
+    UpstreamCredentialSource::Caller(
+        super::caller_source::choose_carrier(
+            &[busbar_ports::auth::DeclaredCarrier {
+                place: busbar_ports::auth::CarrierPlace::Header,
+                field: "x-api-key".into(),
+                scheme: None,
+                proof: false,
+            }],
+            &[],
+        )
+        .unwrap(),
+    )
+}
+
+/// A Caller-source binding of a per-request style on an image that presents a lent credential.
+fn caller_binding(port: Arc<NativePort>) -> NativeBinding {
+    let mut spec = spec(busbar_plugin_abi::auth::STYLE_PER_REQUEST, 9);
+    spec.source = caller_source();
+    NativeBinding::new(spec, port, cache()).unwrap()
+}
+
+fn admitted(lines: &[(&str, &str)]) -> http::HeaderMap {
+    let mut head = http::HeaderMap::new();
+    for (name, value) in lines {
+        head.append(
+            http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            http::HeaderValue::from_str(value).unwrap(),
+        );
+    }
+    head
+}
+
+/// BYOK-MODEL rule 5, the one resolution point: a Caller source reads the carrier assembly fixed from the
+/// admitted head, at the call, and lends exactly that value; the Busbar key in `authorization` is never
+/// lent. Never cached: every attempt reads and calls again.
+#[tokio::test]
+async fn rule5_a_caller_source_lends_the_fixed_carrier_value_from_the_admitted_head_uncached() {
+    let port = Arc::new(NativePort {
+        bearer: true,
+        passthrough: true,
+        ..NativePort::default()
+    });
+    let binding = caller_binding(Arc::clone(&port));
+    let head = admitted(&[
+        ("authorization", "Bearer bbk_busbar-virtual-key"),
+        ("x-api-key", "sk-provider-own-key"),
+    ]);
+    for _ in 0..2 {
+        assert!(matches!(
+            binding
+                .credential(cx(), &input(None), Some(&head))
+                .await
+                .unwrap(),
+            NativeCredential::Direct(_)
+        ));
+    }
+    assert_eq!(port.calls.load(Ordering::SeqCst), 2, "never cached");
+    assert_eq!(
+        *port.lent.lock().unwrap(),
+        vec![
+            vec![b"sk-provider-own-key".to_vec()],
+            vec![b"sk-provider-own-key".to_vec()]
+        ],
+        "only the fixed carrier's value is lent, never the Busbar key"
+    );
+}
+
+/// BYOK-MODEL rules 5 and 7: no admitted head (a probe, an operator egress), no value or an empty one on the
+/// carrier: the attempt has no credential and is refused; the port is never called, so an empty credential
+/// is never sent. An Operator binding is never lent a caller value.
+#[tokio::test]
+async fn rule7_a_caller_source_without_a_value_is_refused_and_nothing_is_called() {
+    let port = Arc::new(NativePort {
+        bearer: true,
+        passthrough: true,
+        ..NativePort::default()
+    });
+    let binding = caller_binding(Arc::clone(&port));
+    assert!(binding.credential(cx(), &input(None), None).await.is_err());
+    for head in [
+        admitted(&[]),
+        admitted(&[("x-api-key", "")]),
+        admitted(&[("authorization", "Bearer sk-on-the-gate-carrier")]),
+    ] {
+        assert!(binding
+            .credential(cx(), &input(None), Some(&head))
+            .await
+            .is_err());
+    }
+    assert_eq!(port.calls.load(Ordering::SeqCst), 0);
+    let operator = Arc::new(NativePort::bearer());
+    let own = native_binding(
+        Arc::clone(&operator),
+        busbar_plugin_abi::auth::STYLE_PER_REQUEST,
+        10,
+    );
+    own.credential(
+        cx(),
+        &input(None),
+        Some(&admitted(&[("x-api-key", "sk-x")])),
+    )
+    .await
+    .unwrap();
+    assert_eq!(*operator.lent.lock().unwrap(), vec![Vec::<Vec<u8>>::new()]);
+}
+
 #[test]
 fn caller_and_passthrough_cannot_activate_without_authority_producers() {
-    for mode in [UpstreamCreds::Connection, UpstreamCreds::Passthrough] {
+    // A connection source is a separately held activation; a Caller source on a style that could cache or
+    // share the credential (no STYLE_PER_REQUEST), or on an image that does not declare FB_PASSTHROUGH, is
+    // never admitted.
+    for source in [UpstreamCredentialSource::Connection, caller_source()] {
         let mut spec = spec(0, 1);
-        spec.mode = mode;
+        spec.source = source;
         assert!(NativeBinding::new(spec, Arc::new(NativePort::default()), cache()).is_err());
     }
     assert!(NativeBinding::new(
@@ -326,7 +459,7 @@ async fn two_route_policies_share_one_cache_without_sharing_credentials() {
     let second = NativeBinding::new(other, port.clone(), cache).unwrap();
     assert_eq!(
         first
-            .credential(cx(), &input(None))
+            .credential(cx(), &input(None), None)
             .await
             .unwrap()
             .answer()
@@ -335,15 +468,15 @@ async fn two_route_policies_share_one_cache_without_sharing_credentials() {
     );
     assert_eq!(
         second
-            .credential(cx(), &input(None))
+            .credential(cx(), &input(None), None)
             .await
             .unwrap()
             .answer()
             .cache_s,
         7
     );
-    first.credential(cx(), &input(None)).await.unwrap();
-    second.credential(cx(), &input(None)).await.unwrap();
+    first.credential(cx(), &input(None), None).await.unwrap();
+    second.credential(cx(), &input(None), None).await.unwrap();
     assert_eq!(port.calls.load(Ordering::SeqCst), 2);
     assert_ne!(first.cache_key(None), second.cache_key(None));
 }
@@ -362,9 +495,9 @@ async fn configured_cap_expires_the_cached_native_value() {
     let mut spec = spec(0, 1);
     spec.cache_max_s = Some(2);
     let binding = NativeBinding::new(spec, port.clone(), cache).unwrap();
-    binding.credential(cx(), &input(None)).await.unwrap();
+    binding.credential(cx(), &input(None), None).await.unwrap();
     tokio::time::advance(Duration::from_secs(3)).await;
-    binding.credential(cx(), &input(None)).await.unwrap();
+    binding.credential(cx(), &input(None), None).await.unwrap();
     assert_eq!(
         port.calls.load(Ordering::SeqCst),
         2,
@@ -612,7 +745,7 @@ fn reported(
 
 /// What the binding presents now: the header value it would append, or None when it presents nothing.
 async fn presented(binding: &NativeBinding) -> Option<Vec<(String, Vec<u8>)>> {
-    let credential = binding.credential(cx(), &input(None)).await.ok()?;
+    let credential = binding.credential(cx(), &input(None), None).await.ok()?;
     let mut head = OwnedHead::with_capacity(1);
     credential.append_to(&mut head);
     Some(
@@ -669,7 +802,7 @@ async fn a_rotated_header_credential_is_presented_in_the_same_header() {
     assert_eq!(presented(&binding).await, header("X-Api-Key", "key-1"));
     port.then(&[Answer::Value("key-2")]);
     tokio::time::advance(Duration::from_secs(31)).await;
-    let rotated = binding.credential(cx(), &input(None)).await.unwrap();
+    let rotated = binding.credential(cx(), &input(None), None).await.unwrap();
     assert!(rotated.covers_header(b"x-api-key"));
     assert!(!rotated.covers_header(b"authorization"));
     assert_eq!(rotated.sealed_names(), ["x-api-key"]);

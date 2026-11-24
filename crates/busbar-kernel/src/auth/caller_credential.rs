@@ -101,11 +101,13 @@ impl CallerCredential {
         Self(secret.share(), Provenance::NotForeign)
     }
 
-    /// The same credential, marked foreign to Busbar (SEC-01): no Busbar verifier accepted it, so
-    /// passthrough may relay it. Only the place that builds the credential from such a verdict marks
-    /// it (the auth gate); the one buffer is shared, never copied.
+    /// The same credential, marked foreign to Busbar (SEC-01). BYOK-MODEL phase A: the gate marks NOTHING
+    /// foreign any more (the H1 heuristic `accepted_as_busbar_own` is deleted: a Caller source reads its own
+    /// carrier at the one resolution point, never the credential the gate consumed), so the far end's LOCK 2
+    /// refuses every relay of a consumed credential. Only the far end's tests build one; phase B deletes this
+    /// with `Provenance` and LOCK 2.
     #[must_use]
-    pub(crate) fn foreign_to_busbar(self) -> Self {
+    pub fn foreign_to_busbar(self) -> Self {
         Self(self.0, Provenance::Foreign)
     }
 
@@ -116,9 +118,11 @@ impl CallerCredential {
     }
 
     /// The handle an egress input holds (an outbound auth call's caller credential): the one
-    /// buffer, shared, never a copy of it.
+    /// buffer, shared, never a copy of it. Its one remaining reader is the far end's Configured-binding
+    /// lend (no production constructor; phase B deletes both): the per-request lend copy it fed
+    /// (`UnitRecords::lend`, `LendCredential`) is deleted.
     #[must_use]
-    pub fn lend(&self) -> busbar_contract::SharedSecret {
+    pub(crate) fn lend(&self) -> busbar_contract::SharedSecret {
         self.0.clone()
     }
 }
@@ -138,35 +142,6 @@ pub(super) fn verified_caller_credential(
     token.map(CallerCredential::verified)
 }
 
-/// SEC-01 LOCK 2: whether the gate accepted the request's credential as Busbar's own: a Busbar
-/// verifier identified the caller by it (the `keys` verifier, or an engine arm that verified a
-/// Busbar-minted credential and so resolved a virtual key: a virtual key, a delegated token), or the
-/// gate spent a Busbar ticket admitting it. A credential no Busbar verifier accepted (an open
-/// door's provider key, a third party's identity token) is the caller's own: passthrough may relay
-/// it, and only that is marked foreign ([`CallerCredential::foreign_to_busbar`]).
-/// A token accepted at a chain position whose provider `auth.admin_auth` also lists
-/// (`operator_positions`: an operator position, read from the configuration, never from a module
-/// word) is Busbar's own too, whichever chain judged it.
-pub(crate) fn accepted_as_busbar_own(
-    verdict: &super::ChainVerdict,
-    ticket_spent: bool,
-    operator_positions: &[String],
-) -> bool {
-    ticket_spent
-        || matches!(
-            verdict,
-            super::ChainVerdict::Identified {
-                module,
-                resolved,
-                signed_authority,
-                ..
-            } if resolved.is_some()
-                || signed_authority.is_some()
-                || *module == crate::config::KEYS_MODULE
-                || operator_positions.iter().any(|name| **name == **module)
-        )
-}
-
 impl std::fmt::Debug for CallerCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("CallerCredential(<present>)")
@@ -176,7 +151,3 @@ impl std::fmt::Debug for CallerCredential {
 #[cfg(test)]
 #[path = "tests/caller_credential_tests.rs"]
 mod caller_credential_tests;
-
-#[cfg(test)]
-#[path = "tests/caller_credential_own_tests.rs"]
-mod caller_credential_own_tests;

@@ -241,6 +241,7 @@ fn resolution_retains_the_catalog_from_this_reads_descriptors() {
             },
             want_keys: vec!["context_max".into()],
             settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+            caller_carriers: Vec::new(),
         }]),
     );
     let mut deploy = config::deploy_from_yaml_str(

@@ -17,6 +17,7 @@ use busbar_contract::conn::NeedId;
 use busbar_contract::dest::DestinationId;
 use busbar_contract::json;
 use busbar_contract::transport::trust::Anchors;
+use busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource;
 use busbar_kernel::auth_bindings::native::SelectedRouteKey;
 use busbar_kernel::auth_bindings::ProviderBindings;
 use busbar_kernel::config::{min3::UpstreamCfg, RootCfg};
@@ -53,7 +54,8 @@ pub(crate) type Allocations = BTreeMap<(String, String), Allocation>;
 pub(crate) struct Association {
     pub(crate) destination: DestinationId,
     pub(crate) attempt_timeout_ms: Option<u64>,
-    pub(crate) credential_mode: busbar_contract::config::UpstreamCreds,
+    /// The member's upstream credential source, fixed at assembly (BYOK-MODEL).
+    pub(crate) source: UpstreamCredentialSource,
 }
 
 struct StagedRow {
@@ -66,7 +68,7 @@ struct StagedRow {
     provider: String,
     connection_required: bool,
     attempt_timeout_ms: Option<u64>,
-    credential_mode: busbar_contract::config::UpstreamCreds,
+    source: UpstreamCredentialSource,
 }
 
 /// Private preparation facts. They cannot be used as a runnable target table before auth seal.
@@ -148,7 +150,7 @@ impl StagedCatalog {
                 Association {
                     destination: row.allocation.destination,
                     attempt_timeout_ms: row.attempt_timeout_ms,
-                    credential_mode: row.credential_mode,
+                    source: row.source.clone(),
                 },
             );
             // Retain the definition in the closure too: replacing a generation's registry
@@ -255,7 +257,50 @@ pub(crate) fn prepare(
         let attempt = plan
             .attempt_key(&pair.0, &pair.1)
             .ok_or("catalog auth selection has no target")?;
-        let (selection, upstream_auth) = if required {
+        // BYOK-MODEL: the member's ONE credential source, fixed here. A Caller source (its carrier fixed at
+        // assembly) presents the caller's own key through its own keyless instance
+        // (`caller_source::bind_caller`): keyed or keyless provider, never the instance holding the provider's key.
+        let source = match (&target.caller_carrier, target.credential_mode) {
+            (Some(carrier), _) => UpstreamCredentialSource::Caller(carrier.clone()),
+            (None, busbar_contract::config::UpstreamCreds::Own) => {
+                UpstreamCredentialSource::Operator
+            }
+            (None, busbar_contract::config::UpstreamCreds::Connection) => {
+                UpstreamCredentialSource::Connection
+            }
+            (None, busbar_contract::config::UpstreamCreds::Passthrough) => {
+                return Err("a passthrough member has no caller carrier fixed at assembly".into())
+            }
+        };
+        let (selection, upstream_auth) = if let UpstreamCredentialSource::Caller(_) = &source {
+            let name = bindings
+                .by_caller
+                .get(&attempt)
+                .ok_or("caller provider binding is absent")?;
+            let style = styles
+                .get(name)
+                .ok_or("caller provider style is not admitted")?;
+            if style.flags & (STYLE_CALLER | STYLE_SCOPE | STYLE_FRAME) != 0
+                || style.flags & STYLE_PER_REQUEST == 0
+            {
+                return Err(
+                    "a passthrough member's outbound style must present a per-request credential"
+                        .into(),
+                );
+            }
+            (
+                Selection::Instance(name.clone()),
+                Some(UpstreamAuth {
+                    instance: name.clone(),
+                    cache_max_s: None,
+                    connect_callback: None,
+                    caller: false,
+                    scoped: false,
+                    per_request: true,
+                    framed: false,
+                }),
+            )
+        } else if required {
             let name = bindings
                 .by_attempt
                 .get(&attempt)
@@ -362,7 +407,7 @@ pub(crate) fn prepare(
             destination: allocation.destination,
             upstream: definition.name.clone(),
             selection,
-            mode: target.credential_mode,
+            source: source.clone(),
             cache_max_s: None,
         });
         rows.insert(
@@ -377,7 +422,7 @@ pub(crate) fn prepare(
                 connection_required: target.credential_mode
                     == busbar_contract::config::UpstreamCreds::Connection,
                 attempt_timeout_ms: target.attempt_timeout_ms,
-                credential_mode: target.credential_mode,
+                source,
             },
         );
     }

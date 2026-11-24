@@ -1431,6 +1431,50 @@ Two admitted planes declare the same upstream protocol word (the protocol a `pro
 
 **What to do:** Load only one of the two planes, or install a plane image that does not declare the word, then restart.
 
+<a id="config-caller-carrier-undeclared"></a>
+### BUSBAR-3413 — A passthrough member's protocol declares no carrier for the caller's own key
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-caller-carrier-undeclared`
+
+A member is configured `upstream_credentials: passthrough` (the caller brings its own upstream key), but the plane serving it declares no head field on which a caller may present that key for the member's protocol. Core reads a caller's key only on a carrier the protocol declares, so the member could never be given one. It is refused at startup, on `--validate` and on every configuration apply. The message names the member and the protocol.
+
+**What to do:** Use `upstream_credentials: own` (Busbar's configured key) or `connection` for the member, or install a plane that declares a caller carrier for the protocol.
+
+<a id="config-caller-carrier-consumed"></a>
+### BUSBAR-3414 — A passthrough member's caller carriers are all read by the auth chain
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-caller-carrier-consumed`
+
+A member is configured `upstream_credentials: passthrough`, but every head field its protocol declares for the caller's own upstream key is also a field the data auth chain reads a credential from (an identity provider's or the `keys` verifier's carrier), or core holds no carriers for a chain position. A credential the gate consumed is never sent upstream, so no carrier is left for the caller's key. It is refused at startup, on `--validate` and on every configuration apply. The message names the protocol's carriers and the chain's.
+
+**What to do:** Have callers authenticate to Busbar on a field the protocol does not declare (for example configure the `keys` verifier's `carriers`), so a declared field stays free for the provider key; or use `upstream_credentials: own`.
+
+<a id="config-caller-member-set-mixed"></a>
+### BUSBAR-3415 — A member set mixes passthrough members with other providers or sources
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-caller-member-set-mixed`
+
+A member set holds `upstream_credentials: passthrough` members of more than one provider, or passthrough members beside members that use Busbar's own key or a caller connection. A caller's key is never sent to a second provider and never replaced by the lane's key on failover, so such a set is refused at startup, on `--validate` and on every configuration apply. The message names the set and the providers.
+
+**What to do:** Give each provider's passthrough members a member set of their own, with no member of another credential source.
+
+<a id="config-caller-grant-unknown"></a>
+### BUSBAR-3416 — A caller-credential grant names no passthrough member set
+
+- **Severity:** fatal
+- **Since:** 1.6.0
+- **Slug:** `config-caller-grant-unknown`
+
+A role binding's `allow_caller_credential` names a member set none of whose members is `upstream_credentials: passthrough`. The grant would admit nothing, so it is refused rather than left inert. It is refused at startup, on `--validate` and on every configuration apply. The message names the set.
+
+**What to do:** Name a member set whose members are `upstream_credentials: passthrough`, or `*` for every such set.
+
 ## 4xxx — Auth & identity
 
 <a id="token-exchange-mint-failed"></a>

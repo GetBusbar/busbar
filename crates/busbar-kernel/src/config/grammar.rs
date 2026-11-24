@@ -16,6 +16,10 @@ use busbar_contract::secret_ref::Sugars;
 
 use super::PluginsCfg;
 
+/// The D_CARRIER items of the admitted auth image a `module:` word names (`None`: no admitted image answers).
+pub type AuthCarriers =
+    Arc<dyn Fn(&str) -> Option<Box<[busbar_ports::auth::DeclaredCarrier]>> + Send + Sync>;
+
 /// One read's immutable metadata and the root-owned admission that produced it.
 /// The opaque context owns executable image leases; metadata alone grants no OPEN authority.
 pub struct PreparedConfigRead {
@@ -23,6 +27,9 @@ pub struct PreparedConfigRead {
     planes: Vec<crate::plane_driver::provider_catalog::ProviderPlane>,
     /// Every admitted plane image's D_PROVIDER_PROTOCOL words, a plane with no provider schema's among them.
     declared_protocols: Vec<String>,
+    /// BYOK-MODEL rule 2: the credential carriers (D_CARRIER) of the admitted auth image a `module:` word names,
+    /// read off this same admission. `None`: the read holds no auth images (a chain member is then unjudged).
+    auth_carriers: Option<AuthCarriers>,
     context: Option<Arc<dyn std::any::Any + Send + Sync>>,
     input: Option<(PluginsCfg, BTreeMap<String, String>)>,
 }
@@ -34,6 +41,7 @@ impl PreparedConfigRead {
             grammar,
             planes: Vec::new(),
             declared_protocols: Vec::new(),
+            auth_carriers: None,
             context: None,
             input: None,
         }
@@ -58,6 +66,21 @@ impl PreparedConfigRead {
     pub fn with_declared_protocols(mut self, words: Vec<String>) -> Self {
         self.declared_protocols = words;
         self
+    }
+
+    /// The admitted auth images' carriers by `module:` word ([`Self::auth_carriers_of`]).
+    #[must_use]
+    pub fn with_auth_carriers(mut self, carriers: AuthCarriers) -> Self {
+        self.auth_carriers = Some(carriers);
+        self
+    }
+
+    /// The D_CARRIER items of the admitted auth image `module` names, or `None` when no admitted image answers.
+    pub fn auth_carriers_of(
+        &self,
+        module: &str,
+    ) -> Option<Box<[busbar_ports::auth::DeclaredCarrier]>> {
+        self.auth_carriers.as_ref().and_then(|of| of(module))
     }
 
     pub fn grammar(&self) -> &Grammar {
