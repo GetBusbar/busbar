@@ -10,8 +10,10 @@
 //! 2. Freeze: every number 1.5.5 gave a name keeps that name. A 1.5.5 name may be retired (its number then
 //!    stays unused), but its number is never given to another name and the name never moves to another number.
 //!
-//! busbar-contract's `tests/abi_1_5_5_vocabulary_freeze.rs` checks rule 2 for the vocabularies that live there
-//! (export streams and fields, hook signals) against the same fixture.
+//! busbar-contract's `tests/abi_1_5_5_wire_mapping.rs` checks the vocabularies that live there (export streams and
+//! fields, hook signals) against the same fixture and `tests/fixtures/abi-1.5.5-to-1.6.0.tsv`: 1.6.0 renamed some
+//! of those names, so there a 1.5.5 name has exactly one 1.6.0 row instead of keeping its spelling. The export
+//! stream numbers below are checked here under their 1.6.0 names, read back to 1.5.5's through that table.
 
 use busbar_plugin_abi as abi;
 
@@ -20,6 +22,21 @@ use abi::types::KindCode;
 use abi::versions;
 
 const TABLE: &str = include_str!("fixtures/abi-1.5.5.tsv");
+const MAPPING: &str = include_str!("fixtures/abi-1.5.5-to-1.6.0.tsv");
+
+/// The 1.5.5 name of the 1.6.0 export stream `now`, per the mapping table.
+fn stream_was(now: &str) -> &'static str {
+    MAPPING
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| {
+            let mut cols = line.split('\t');
+            let (kind, was, new) = (cols.next()?, cols.next()?, cols.next()?);
+            (kind == "export-stream" && new == now).then_some(was)
+        })
+        .next()
+        .unwrap_or_else(|| panic!("export stream {now} is in the mapping table"))
+}
 
 /// The `(name, number)` rows of one table of the fixture.
 fn rows(table: &str) -> Vec<(&'static str, &'static str)> {
@@ -168,7 +185,7 @@ fn the_1_5_5_export_streams_keep_their_numbers() {
         ("logs", i64::from(abi::export::STREAM_LOGS)),
         ("traces", i64::from(abi::export::STREAM_TRACES)),
         ("costs", i64::from(abi::export::STREAM_COSTS)),
-        ("decisions", i64::from(abi::export::STREAM_ROUTING)),
+        ("routing", i64::from(abi::export::STREAM_ROUTING)),
         ("events", i64::from(abi::export::STREAM_EVENTS)),
         ("identity", i64::from(abi::export::STREAM_IDENTITY)),
         (
@@ -181,6 +198,20 @@ fn the_1_5_5_export_streams_keep_their_numbers() {
         ),
         ("content", i64::from(abi::export::STREAM_CONTENT)),
     ];
+    // "content" is new in 1.6.0 and has no 1.5.5 name.
+    let now: Vec<(&str, i64)> = now
+        .iter()
+        .map(|&(name, number)| {
+            (
+                if name == "content" {
+                    name
+                } else {
+                    stream_was(name)
+                },
+                number,
+            )
+        })
+        .collect();
     assert_frozen("stream", &now, &[]);
 }
 
