@@ -943,6 +943,7 @@ fn supervise(
                                     answering.set(Some(Box::pin(deliver((prepared, feeds)))));
                                 }
                                 Some(feeds) => {
+                                    busbar_contract::work_count::tally(busbar_contract::work_count::Work::TaskSpawn);
                                     responses.spawn(deliver((prepared, feeds)));
                                 }
                                 None => {
