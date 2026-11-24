@@ -1088,3 +1088,22 @@ async fn output_failure_cancels_a_global_waiter_without_local_units() {
         "the cancelled waiter retained no permit"
     );
 }
+
+#[tokio::test]
+async fn a_panicked_line_returns_failure_after_input_ends() {
+    let code = run_io(
+        TEST_CARRIER,
+        &b"one\n"[..],
+        tokio::io::sink(),
+        ProcessAdmission::new(0),
+        std::future::pending::<()>(),
+        |_| {
+            (
+                |_: OwnedInput| async { panic!("fixture worker panic") },
+                || {},
+            )
+        },
+    )
+    .await;
+    assert_eq!(code, 1);
+}
