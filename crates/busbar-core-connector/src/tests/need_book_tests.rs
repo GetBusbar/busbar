@@ -193,11 +193,10 @@ fn one_request(connector: &Connector, target: &str) -> (bool, bool) {
 /// Every lock a writer of the needs and grants takes (a declaration, a plaintext grant, a posture change, a
 /// retirement): the declarations and the need book's one writer.
 fn hold_the_need_writers(connector: &Connector) -> impl Sized + '_ {
+    // In the order a declaration takes them (the declarations, then the book's writer).
     let declared = connector.declared.lock().unwrap();
-    let native = connector.native_needs.lock().unwrap();
-    let plaintext = connector.plaintext_owners.lock().unwrap();
-    let posture = connector.reuse_sets.posture.write().unwrap();
-    (declared, native, plaintext, posture)
+    let writer = connector.need_book_writer.lock().unwrap();
+    (declared, writer)
 }
 
 /// THE BUDGET of process-wide lock takes for one request (head, open, the need's state and refusal, close) on a

@@ -298,7 +298,7 @@ async fn connected(addr: SocketAddr) -> NativeConnection {
 /// A key as one connector's pools seal it (one hasher for every key, as in a connector).
 fn key(owner: u64) -> ReuseKey {
     static POOLS: std::sync::OnceLock<crate::reuse::ReuseSets> = std::sync::OnceLock::new();
-    let reuse_sets = POOLS.get_or_init(|| crate::reuse::ReuseSets::new(ReusePosture::NONE));
+    let reuse_sets = POOLS.get_or_init(crate::reuse::ReuseSets::new);
     reuse_sets.keyed(ReuseKey {
         owner: InstanceId(owner),
         need: NEED,
@@ -595,7 +595,7 @@ mod pool_posture_and_joins {
 
     #[test]
     fn pool_key_hashed_once() {
-        let reuse_sets = crate::reuse::ReuseSets::new(ReusePosture::NONE);
+        let reuse_sets = crate::reuse::ReuseSets::new();
         let key = reuse_sets.keyed(unsealed());
         assert_eq!(
             handed(&key),
@@ -953,7 +953,7 @@ mod pool_posture_and_joins {
                     .iter()
                     .all(|core| core.map.try_lock().is_ok() && core.in_use.try_lock().is_ok())
             });
-            let posture_free = c.reuse_sets.posture.try_write().is_ok();
+            let posture_free = c.need_book_writer.try_lock().is_ok();
             self.free.lock().unwrap().push(cores_free && posture_free);
         }
     }
@@ -1073,7 +1073,7 @@ mod pool_posture_and_joins {
             c.reuse_sets.keyed(unsealed()),
             conn,
             Instant::now(),
-            c.reuse_sets.posture(),
+            c.posture(),
         );
         assert_eq!(kept_for(&c, OWNER), 1);
         assert!(free.lock().unwrap().is_empty(), "nothing is closed yet");
@@ -1207,15 +1207,14 @@ mod pool_posture_and_joins {
 
     /// `f` run while every lock a cold-path writer of the need registry takes is held: what a declaration, an
     /// owner's authority or plaintext grant, a retirement or a reuse-posture change holds while another core opens
-    /// (the declarations, the native needs, the owners' grants and the posture). The table's own need set, private to
-    /// the contract's slab, is not reachable from here: its insert is the table's work, not the registry's.
+    /// (the declarations and the need book's writer, which every change to the needs, the grants and the posture
+    /// takes). The table's own need set, private to the contract's slab, is not reachable from here: its insert is
+    /// the table's work, not the registry's.
     fn with_the_need_registry_held<R>(c: &Connector, f: impl FnOnce() -> R) -> R {
         let declared = c.declared.lock().unwrap();
-        let native = c.native_needs.lock().unwrap();
-        let plaintext = c.plaintext_owners.lock().unwrap();
-        let posture = c.reuse_sets.posture.write().unwrap();
+        let writer = c.need_book_writer.lock().unwrap();
         let answer = f();
-        drop((declared, native, plaintext, posture));
+        drop((declared, writer));
         answer
     }
 
@@ -2530,7 +2529,7 @@ fn colliding(reuse_sets: &crate::reuse::ReuseSets, key: ReuseKey, like: &ReuseKe
 async fn a_pooled_line_is_never_lent_to_another_need_or_instance() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let reuse_sets = crate::reuse::ReuseSets::new(ReusePosture::NONE);
+    let reuse_sets = crate::reuse::ReuseSets::new();
     let trusted = |config: rustls::ClientConfig| Some(crate::reuse::Same::of(Arc::new(config)));
     let config = || {
         crate::tls::client::build_client_config(
@@ -2608,7 +2607,7 @@ async fn a_pooled_line_is_never_lent_to_another_need_or_instance() {
 async fn pool_key_collision_never_lends() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let reuse_sets = crate::reuse::ReuseSets::new(ReusePosture::NONE);
+    let reuse_sets = crate::reuse::ReuseSets::new();
     let first = reuse_sets.keyed(unsealed());
     let second = colliding(
         &reuse_sets,
@@ -4194,15 +4193,15 @@ mod native_exchange {
         if c.declared.lock().unwrap().keys().any(|(o, _)| *o == owner) {
             held.push("declarations");
         }
-        if c.native_needs
-            .lock()
-            .unwrap()
-            .keys()
-            .any(|(o, _)| *o == owner)
-        {
+        // The need book's page for `owner`: its needs' native records, their place in the table and its grants.
+        let book = c.need_book.load();
+        let page = book.owner(owner);
+        if page.is_some_and(|page| page.needs.values().any(|entry| entry.native.is_some())) {
             held.push("native needs");
         }
-        if c.slab.check_need(owner, NEED).is_ok() {
+        if c.slab.check_need(owner, NEED).is_ok()
+            || book.need(owner, NEED).is_some_and(|entry| entry.table)
+        {
             held.push("table needs");
         }
         if c.anchored
@@ -4227,7 +4226,7 @@ mod native_exchange {
         if c.reaching.lock().unwrap().0.contains_key(&owner) {
             held.push("private reaches");
         }
-        if c.plaintext_owners.lock().unwrap().contains(&owner) {
+        if page.is_some_and(|page| page.plaintext) {
             held.push("plaintext acceptance");
         }
         if c.flagged.lock().unwrap().iter().any(|(o, _)| *o == owner) {
