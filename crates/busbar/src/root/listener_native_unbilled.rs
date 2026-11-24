@@ -361,6 +361,7 @@ async fn serve(
     // The registration lives until the session's task has ended (it is joined, never dropped
     // running): the hooks are heard under it for exactly that long.
     let registered = hooked.clone();
+    busbar_contract::work_count::tally(busbar_contract::work_count::Work::TaskSpawn);
     let mut work = tokio::spawn(async move {
         let served = if executing.check_executing().is_ok() {
             seat.driver
