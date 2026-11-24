@@ -266,3 +266,95 @@ fn undeclared_number_still_logs_uncoded() {
     assert_eq!(event.target, EXPORT_LOSS_TARGET, "{text}");
     assert_eq!(faults.count(DiskFault::Append), 1);
 }
+
+/// A local recorder that keeps one shared count per `fault` label of `busbar_export_disk_faults_total` and checks
+/// that every registration carries exactly the bounded `{instance, fault}` labels.
+#[derive(Default)]
+struct FaultRecorder {
+    counts: Mutex<BTreeMap<String, Arc<std::sync::atomic::AtomicU64>>>,
+}
+
+impl FaultRecorder {
+    fn total(&self, fault: &str) -> u64 {
+        self.counts
+            .lock()
+            .unwrap()
+            .get(fault)
+            .map_or(0, |c| c.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl metrics::Recorder for FaultRecorder {
+    fn describe_counter(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_gauge(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn describe_histogram(
+        &self,
+        _: metrics::KeyName,
+        _: Option<metrics::Unit>,
+        _: metrics::SharedString,
+    ) {
+    }
+    fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        assert_eq!(key.name(), EXPORT_DISK_FAULTS_TOTAL);
+        let labels: BTreeMap<&str, &str> = key.labels().map(|l| (l.key(), l.value())).collect();
+        assert_eq!(
+            labels.keys().copied().collect::<Vec<_>>(),
+            ["fault", "instance"],
+            "bounded labels only"
+        );
+        assert_eq!(labels["instance"], INSTANCE);
+        let count = Arc::clone(
+            self.counts
+                .lock()
+                .unwrap()
+                .entry(labels["fault"].to_owned())
+                .or_default(),
+        );
+        metrics::Counter::from_arc(count)
+    }
+    fn register_gauge(&self, _: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Gauge {
+        metrics::Gauge::noop()
+    }
+    fn register_histogram(
+        &self,
+        _: &metrics::Key,
+        _: &metrics::Metadata<'_>,
+    ) -> metrics::Histogram {
+        metrics::Histogram::noop()
+    }
+}
+
+/// Design property: every occurrence is counted on `busbar_export_disk_faults_total{instance, fault}`, not only
+/// the latched (logged) one, with the bounded label set.
+#[test]
+fn every_occurrence_counts_on_the_metric_with_bounded_labels() {
+    let faults = DiskFaults::default();
+    let recorder = FaultRecorder::default();
+    metrics::with_local_recorder(&recorder, || {
+        for r in [
+            report(DISK_OPEN_FAILED, false, 0, NO_DIR),
+            report(DISK_OPEN_FAILED, false, 0, NO_DIR),
+            report(DISK_OPEN_FAILED, false, 0, NO_DIR),
+            report(0, false, DISK_SHIFT_FAILED | DISK_RENAME_FAILED, ""),
+        ] {
+            faults.note(INSTANCE, PATH, &r, undeclared);
+        }
+    });
+    assert_eq!(recorder.total("open"), 3);
+    assert_eq!(recorder.total("shift"), 1);
+    assert_eq!(recorder.total("rename"), 1);
+    assert_eq!(recorder.total("append"), 0);
+    assert_eq!(recorder.total("retention"), 0);
+}
