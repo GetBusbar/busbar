@@ -85,7 +85,7 @@ impl Told {
             PlaneOut::ObsScope { .. } | PlaneOut::Observe { .. } => self.unserved.push("OBSERVE"),
             PlaneOut::Work { .. } => self.unserved.push("WORK"),
             PlaneOut::Credential { .. } => self.unserved.push("CREDENTIAL"),
-            PlaneOut::MemberSetHealth { .. } => self.unserved.push("POOL_HEALTH"),
+            PlaneOut::MemberSetHealth { .. } => self.unserved.push("MEMBER_SET_HEALTH"),
             PlaneOut::Channel { .. } | PlaneOut::ChReady { .. } => self.unserved.push("CHANNEL"),
             // Everything else is output (headers, bodies, messages, usage, audit, facts, wants, upstream
             // request pieces, ...): the suite compares the status only.
@@ -357,7 +357,7 @@ fn drive(
     case: &PlaneCase<'_>,
     index: usize,
     core: &mut Core,
-    dialect: &str,
+    protocol: &str,
 ) -> u16 {
     core.records.clear();
     for (key, value) in case.lookups {
@@ -390,8 +390,8 @@ fn drive(
         let target = TargetIn {
             attempt,
             flags: 0,
-            dialect,
-            model: "",
+            protocol,
+            member: "",
             base_path: "",
             upstream: "",
             provider: "",
@@ -503,7 +503,7 @@ pub(super) fn run(
         declared,
         "plane suite: a usage class is declared twice"
     );
-    let dialect: String = port
+    let protocol: String = port
         .protocols()
         .first()
         .map(|d| d.to_string())
@@ -522,10 +522,10 @@ pub(super) fn run(
             );
         }
         if routes.iter().any(|r| r.flags & p::ROUTE_CATALOG != 0) {
-            let mut models = Reply::new();
-            encode_catalog(&mut models, &["suite-model"])
+            let mut catalog_body = Reply::new();
+            encode_catalog(&mut catalog_body, &["suite-member"])
                 .expect("plane suite: a catalog fits a reply");
-            if let Some(status) = render_status(&*port, &req, p::RENDER_CATALOG, models.as_bytes())
+            if let Some(status) = render_status(&*port, &req, p::RENDER_CATALOG, catalog_body.as_bytes())
             {
                 assert_eq!(
                     status, 200,
@@ -537,7 +537,7 @@ pub(super) fn run(
 
     // The cases.
     for (index, case) in cases.iter().enumerate() {
-        let status = drive(&*port, case, index, &mut core, &dialect);
+        let status = drive(&*port, case, index, &mut core, &protocol);
         assert_eq!(
             status, case.expect_status,
             "plane suite: case {index} ({} {}): client status",

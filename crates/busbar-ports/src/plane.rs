@@ -263,11 +263,11 @@ pub enum PlaneOut<'o> {
         flags: u32,
         argument: &'o [u8],
     },
-    /// POOL_HEALTH: the live health of `pool` (1..=128 bytes of UTF-8), a pool of this instance's own block, for
-    /// the plane's admin views. Answered by POOL_HEALTH_ANS in `piece(FROM_CORE, 0, P_POOL)`.
+    /// MEMBER_SET_HEALTH: the live health of `set` (1..=128 bytes of UTF-8), a member set of this instance's own block, for
+    /// the plane's admin views. Answered by MEMBER_SET_HEALTH_ANS in `piece(FROM_CORE, 0, P_SET)`.
     MemberSetHealth {
         check: u32,
-        pool: &'o str,
+        set: &'o str,
     },
     /// Raw nested records (H_METHOD, PUSH_URL, PAIR*, BODY); core's push queue copies and owns them.
     Push {
@@ -365,8 +365,8 @@ pub struct PlaneIn<'a> {
 pub struct TargetIn<'a> {
     pub attempt: u32,
     pub flags: u32,
-    pub dialect: &'a str,
-    pub model: &'a str,
+    pub protocol: &'a str,
+    pub member: &'a str,
     pub base_path: &'a str,
     pub upstream: &'a str,
     pub provider: &'a str,

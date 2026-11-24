@@ -1749,10 +1749,10 @@ impl Answer {
             }),
             // The loader holds it to `request` and `piece` answers and a 1..=128-byte name; a DATA unit's answer
             // may not state it (it is no read a DATA unit is allowed, below).
-            PlaneOut::MemberSetHealth { check, pool } => {
+            PlaneOut::MemberSetHealth { check, set } => {
                 self.intents.push(Intent::MemberSetHealth {
                     check,
-                    pool: self.lent.put(pool.as_bytes()),
+                    set: self.lent.put(set.as_bytes()),
                 })
             }
             PlaneOut::Lookup { flags, limit, key } => self.intents.push(Intent::Lookup {
@@ -2214,8 +2214,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let target = TargetIn {
             attempt: 0,
             flags: 0,
-            dialect,
-            model: "",
+            protocol: dialect,
+            member: "",
             base_path: "",
             upstream: &definition.name,
             provider: "{}",

@@ -1694,11 +1694,11 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::MEMBER_SET_HEALTH => {
             // The pool name: 1..=128 bytes of UTF-8 (the bound of the IF's other key texts). Core checks the pool is
             // one of this instance's when it answers.
-            let (pr, pool) = rec.pod_tail::<p::MemberSetRec>()?;
-            check(pr._r == 0 && (1..=128).contains(&pool.len()))?;
+            let (pr, set) = rec.pod_tail::<p::MemberSetRec>()?;
+            check(pr._r == 0 && (1..=128).contains(&set.len()))?;
             PlaneOut::MemberSetHealth {
                 check: pr.check,
-                pool: utf8(pool)?,
+                set: utf8(set)?,
             }
         }
 
@@ -2395,8 +2395,8 @@ fn target<'a>(x: &'a TargetIn<'a>) -> Target<'a> {
     Target {
         attempt: x.attempt,
         flags: x.flags,
-        protocol: Str::new(x.dialect),
-        member: Str::new(x.model),
+        protocol: Str::new(x.protocol),
+        member: Str::new(x.member),
         base_path: Str::new(x.base_path),
         upstream: Str::new(x.upstream),
         provider: Str::new(x.provider),
@@ -3923,8 +3923,8 @@ mod tests {
             None,
             Records::new(r.as_bytes()),
             &mut |o: PlaneOut<'_>| {
-                if let PlaneOut::MemberSetHealth { check, pool } = o {
-                    pools.push((check, pool.to_owned()));
+                if let PlaneOut::MemberSetHealth { check, set } = o {
+                    pools.push((check, set.to_owned()));
                 }
             },
         )?;
