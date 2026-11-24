@@ -437,6 +437,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "exporter.delete",
     "exporter.replace",
     "exporter.settings",
+    "fleet_cap.bucket_refused",
     "group.create",
     "group.delete",
     "group.patch",
