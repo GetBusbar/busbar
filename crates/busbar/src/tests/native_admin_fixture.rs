@@ -597,24 +597,6 @@ impl ServedAdmin {
         join_aborted(&mut handle).await;
         kept.stop().await;
     }
-}
-
-/// Abort a serving task of the fixture and wait until it is gone.
-///
-/// A listener's serving task that is still draining its connections when the test's runtime
-/// shuts down sees a connection task cancelled by that shutdown (`task N was cancelled`) and,
-/// exactly as the product does for any failed connection task, ends the process through
-/// `die` (exit 1, BUSBAR-9007): a test that already passed every assertion then fails
-/// (FLAKE-CUSTODY-9007). An aborted task that is joined is dropped before the runtime ends, so
-/// it never observes the runtime's shutdown. A panic of the task is not swallowed: it is raised
-/// here, in the test that owns the deployment.
-async fn join_aborted(task: &mut tokio::task::JoinHandle<()>) {
-    task.abort();
-    match task.await {
-        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-        // Cancelled by this abort, or it had already ended: either way it is gone.
-        Ok(()) | Err(_) => {}
-    }
 
     /// THE GRACEFUL STOP `main` makes, in-process: an operator shutdown request (SIGTERM) to the
     /// drain coordinator (`ShutdownDrain::start_deregister`, zero deregistration delay), then
@@ -699,6 +681,24 @@ async fn join_aborted(task: &mut tokio::task::JoinHandle<()>) {
         drop(owners);
         drop(kept);
         code
+    }
+}
+
+/// Abort a serving task of the fixture and wait until it is gone.
+///
+/// A listener's serving task that is still draining its connections when the test's runtime
+/// shuts down sees a connection task cancelled by that shutdown (`task N was cancelled`) and,
+/// exactly as the product does for any failed connection task, ends the process through
+/// `die` (exit 1, BUSBAR-9007): a test that already passed every assertion then fails
+/// (FLAKE-CUSTODY-9007). An aborted task that is joined is dropped before the runtime ends, so
+/// it never observes the runtime's shutdown. A panic of the task is not swallowed: it is raised
+/// here, in the test that owns the deployment.
+async fn join_aborted(task: &mut tokio::task::JoinHandle<()>) {
+    task.abort();
+    match task.await {
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        // Cancelled by this abort, or it had already ended: either way it is gone.
+        Ok(()) | Err(_) => {}
     }
 }
 
