@@ -3142,6 +3142,33 @@ pub fn reopen_instance(kind: &str, name: &str) -> Option<Result<Reopen, UnknownK
     Some(ACTIVE.get()?.reopen_named(kind, name))
 }
 
+/// Test support (PLUGIN-FAULT-POLICY v3 N10): lease a synthetic instance `(kind, name)` on the process's slot table and
+/// move it through the real fault path: OPEN (three malformed answers in a row) or, with `stopped`, STOPPED
+/// (integrity evidence). None before the process's plugin resources exist. The lease releases the slot when dropped.
+#[cfg(any(test, feature = "test-support"))]
+pub fn faulted_instance_for_test(kind: KindCode, name: &str, stopped: bool) -> Option<SlotLease> {
+    use busbar_plugin_abi::fail::FaultReason;
+    let table = ACTIVE.get()?;
+    let lease = table.alloc(
+        SlotRecord {
+            kind,
+            name: Arc::from(name),
+            scrub: Arc::new(Scrub::new()),
+            errors: &ErrorBook::None,
+            undeclared_warned: AtomicBool::new(false),
+        },
+        &[50_000; 64],
+    );
+    if stopped {
+        table.fault(lease.slot(), false, FaultReason::BadToken);
+    } else {
+        for _ in 0..3 {
+            table.fault(lease.slot(), false, FaultReason::MissingFail);
+        }
+    }
+    Some(lease)
+}
+
 /// The process's open instances of `kind`: their remaining cooldown ([`SlotTable::open_cooldown`]). The root
 /// installs it as the auth door's `Retry-After` source. Cold.
 pub fn open_cooldown_remaining(kind: KindCode) -> Option<u64> {
