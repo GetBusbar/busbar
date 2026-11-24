@@ -657,6 +657,7 @@ fn registry_with_env(custody: &Arc<Custody>, signer: crate::admit::Signer) -> Re
                 items: Vec::new(),
                 schema: None,
                 metrics: Vec::new(),
+                endpoint_paths: Box::default(),
             },
         )
         .expect("the env secret image is added");
