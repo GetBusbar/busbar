@@ -103,6 +103,7 @@ pub fn connect_unix(path: &str) -> io::Result<UnixStream> {
 
 /// Begin a non-blocking connect to `addr`: the socket comes back at once, the connect in flight.
 pub fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
+    busbar_contract::work_count::tally(busbar_contract::work_count::Work::UpstreamConnect);
     let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
     socket.set_nonblocking(true)?;
     socket.set_tcp_nodelay(true)?;
