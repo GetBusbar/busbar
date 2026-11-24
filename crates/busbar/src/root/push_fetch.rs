@@ -346,3 +346,7 @@ fn generations_share_the_connectors_pinned_needs() {
         &ConnectorPlaneFetch::root()
     ));
 }
+
+#[cfg(test)]
+#[path = "tests/push_fetch.rs"]
+mod tests;
