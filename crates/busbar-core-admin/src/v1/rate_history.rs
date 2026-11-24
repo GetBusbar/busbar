@@ -210,9 +210,9 @@ pub struct RateHistoryRate {
     /// The stored or inherited rate, in micro-units of the cost unit per unit of the class, as
     /// exact decimal text.
     pub micro_per_unit: String,
-    /// The rate the card prices with, in nano-units of the cost unit per unit of the class, as
+    /// The rate the rate card prices with, in nano-units of the cost unit per unit of the class, as
     /// decimal text. Null when the stored rate is unrepresentable or conflicting figures
-    /// resolve to the same class, so the card refuses to price it.
+    /// resolve to the same class, so the rate card refuses to price it.
     pub nanos_per_unit: Option<String>,
 }
 

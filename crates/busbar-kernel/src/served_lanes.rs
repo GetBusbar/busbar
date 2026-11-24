@@ -123,7 +123,7 @@ impl<'s> ServedLanes<'s> {
                 if cells {
                     served
                         .cells
-                        .entry((reading.set, reading.lane, reading.provider))
+                        .entry((lane.set, lane.lane, lane.provider))
                         .or_default()
                         .fold(lane.ready, reported.pool, &lane);
                 }
@@ -131,7 +131,7 @@ impl<'s> ServedLanes<'s> {
                 held.breaker
                     .fold(lane.suppressed_since.is_none(), reported.destination, &lane);
                 if held.reason.is_none() {
-                    held.reason = reading.reason;
+                    held.reason = lane.reason;
                 }
             });
         }

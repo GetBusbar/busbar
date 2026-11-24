@@ -220,7 +220,7 @@ pub trait PortUpstream: Send + Sync {
     /// generation's traffic and probes record into (the source of [`Self::usable`]). Reads only;
     /// admits nothing. Default: no member.
     fn lane_breakers<'s>(&'s self, _now: u64, _visit: &mut dyn FnMut(LaneBreaker<'s>)) {}
-    /// Visit the same members with the current reported cause for the pool and the destination.
+    /// Visit the same members with the current reported cause for the member set and the destination.
     fn lane_breakers_with_causes<'s>(
         &'s self,
         now: u64,
@@ -1778,8 +1778,8 @@ impl PortUpstream for PortEgress {
                 });
                 visit(
                     LaneBreaker {
-                        pool: set.as_str(),
-                        model: std::str::from_utf8(operator_name(member.name.as_str().as_bytes()))
+                        set: set.as_str(),
+                        lane: std::str::from_utf8(operator_name(member.name.as_str().as_bytes()))
                             .expect("a qualified UTF-8 member has a UTF-8 operator name"),
                         provider: route.provider.as_str(),
                         base_url: &route.base_url,
