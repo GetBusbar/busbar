@@ -15,7 +15,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{SendBudget, UNPROVEN_MAX_DATAGRAM, UNPROVEN_PER_SECOND};
+use super::{SendBudget, SESSION_UNPROVEN_PER_SECOND, UNPROVEN_MAX_DATAGRAM, UNPROVEN_PER_SECOND};
 
 /// How many sends the window holds: one slot per allowed send in the rolling second.
 const SLOTS: usize = UNPROVEN_PER_SECOND as usize;
@@ -67,6 +67,55 @@ impl SendBudget for UnprovenBudget {
         *slot = Some(now);
         self.next = (self.next + 1) % SLOTS;
         true
+    }
+}
+
+/// How many sends the session's window holds.
+const SESSION_SLOTS: usize = SESSION_UNPROVEN_PER_SECOND as usize;
+
+/// The send window of ONE session across all its unverified paths: at most [`SESSION_UNPROVEN_PER_SECOND`]
+/// datagrams to unverified paths in any rolling second, on top of each path's own budget. The same exact ring
+/// as [`UnprovenBudget`]; the caller asks [`Self::room`] before a path's budget counts the datagram and
+/// [`Self::take`] once it is sent, so a datagram refused anywhere costs nothing here.
+pub struct SessionWindow {
+    /// The time of each of the last `SESSION_SLOTS` sends (`None` = never used).
+    sent: [Option<Instant>; SESSION_SLOTS],
+    /// The slot the next send writes: the oldest one.
+    next: usize,
+}
+
+impl SessionWindow {
+    /// An empty window: the full cap is available.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            sent: [None; SESSION_SLOTS],
+            next: 0,
+        }
+    }
+
+    /// May one more datagram go to an unverified path at `now`? Counts nothing.
+    #[must_use]
+    pub fn room(&self, now: Instant) -> bool {
+        match self.sent.get(self.next) {
+            Some(Some(at)) => now.saturating_duration_since(*at) >= WINDOW,
+            Some(None) => true,
+            None => false,
+        }
+    }
+
+    /// One datagram went to an unverified path at `now` (after [`Self::room`] said yes).
+    pub fn take(&mut self, now: Instant) {
+        if let Some(slot) = self.sent.get_mut(self.next) {
+            *slot = Some(now);
+            self.next = (self.next + 1) % SESSION_SLOTS;
+        }
+    }
+}
+
+impl Default for SessionWindow {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

@@ -39,6 +39,9 @@ mod tests {
             last_heard,
             verified: false,
             targeted: true,
+            received: 0,
+            sent_unverified: 0,
+            grant: 0,
         }
     }
 

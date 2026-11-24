@@ -10,7 +10,10 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use super::{PathId, PathRefusal, HEARD_MAX_PATHS, MAX_PATHS, NEW_SOURCES_PER_SECOND};
+use super::{
+    PathId, PathRefusal, HEARD_MAX_PATHS, MAX_PATHS, MAX_TARGETED_PATHS, NEW_SOURCES_PER_SECOND,
+    REFLECTION_FACTOR, TARGET_GRANT,
+};
 
 /// What core knows about one path.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +30,25 @@ pub struct Path {
     pub verified: bool,
     /// Made by PATH_TARGET after the egress judge admitted it (false = made by hearing from it).
     pub targeted: bool,
+    /// The bytes core received from `addr` on the session's port since the path was made.
+    pub received: u64,
+    /// The bytes core sent to the path while it was not verified.
+    pub sent_unverified: u64,
+    /// What core may send the unverified path before it answered: [`TARGET_GRANT`] when it was made by an
+    /// admitted PATH_TARGET, 0 when it was made by hearing from it (a later PATH_TARGET naming it adds nothing).
+    pub grant: u64,
+}
+
+impl Path {
+    /// The one rule of an unverified path: may `len` more bytes go to it? Core never sends it more than its
+    /// [`grant`](Self::grant) plus [`REFLECTION_FACTOR`] times what it received from it, in total.
+    #[must_use]
+    pub fn may_send_unverified(&self, len: u64) -> bool {
+        let cap = self
+            .grant
+            .saturating_add(self.received.saturating_mul(REFLECTION_FACTOR));
+        self.sent_unverified.saturating_add(len) <= cap
+    }
 }
 
 /// Why a datagram from an address with no path made no heard path.
@@ -46,6 +68,8 @@ pub struct Paths {
     bound: Option<PathId>,
     /// The admission window of new sources: when it opened and how many it admitted.
     window: Option<(Instant, u32)>,
+    /// Paths made by PATH_TARGET in the session's life (forgetting one gives nothing back).
+    targeted_made: u32,
 }
 
 impl Paths {
@@ -69,7 +93,8 @@ impl Paths {
 
     /// Make a path for `addr` (PATH_TARGET, once the egress judge admitted it: `targeted` = true; or a datagram
     /// heard from a new address: `targeted` = false, with `last_heard` = now). An address that already has a path
-    /// answers that path's id and makes nothing. A full table refuses.
+    /// answers that path's id and makes nothing. A full table refuses, and so does a new targeted path past the
+    /// [`MAX_TARGETED_PATHS`] the session made in its life ([`Self::remove`] gives none back).
     pub fn make(
         &mut self,
         addr: SocketAddr,
@@ -86,6 +111,9 @@ impl Paths {
         if self.paths.len() >= MAX_PATHS {
             return Err(PathRefusal::Full);
         }
+        if targeted && self.targeted_made >= MAX_TARGETED_PATHS {
+            return Err(PathRefusal::Full);
+        }
         self.next = self.next.checked_add(1).ok_or(PathRefusal::Full)?;
         let id = self.next;
         self.paths.push(Path {
@@ -95,7 +123,13 @@ impl Paths {
             last_heard: (!targeted).then_some(now),
             verified: false,
             targeted,
+            received: 0,
+            sent_unverified: 0,
+            grant: if targeted { TARGET_GRANT } else { 0 },
         });
+        if targeted {
+            self.targeted_made = self.targeted_made.saturating_add(1);
+        }
         Ok(id)
     }
 
@@ -204,6 +238,26 @@ impl Paths {
         }
     }
 
+    /// `len` bytes arrived from path `id` (counted toward what core may send it while it is unverified).
+    pub fn count_received(&mut self, id: PathId, len: u64) {
+        if let Some(p) = self.paths.iter_mut().find(|p| p.id == id) {
+            p.received = p.received.saturating_add(len);
+        }
+    }
+
+    /// `len` bytes went to the unverified path `id`.
+    pub fn count_sent_unverified(&mut self, id: PathId, len: u64) {
+        if let Some(p) = self.paths.iter_mut().find(|p| p.id == id) {
+            p.sent_unverified = p.sent_unverified.saturating_add(len);
+        }
+    }
+
+    /// How many paths PATH_TARGET made in the session's life (never lowered by [`Self::remove`]).
+    #[must_use]
+    pub fn targeted_made(&self) -> u32 {
+        self.targeted_made
+    }
+
     /// How many paths the session holds.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -220,6 +274,7 @@ impl Paths {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::datagram::UNPROVEN_MAX_DATAGRAM;
     use std::time::Duration;
 
     fn addr(n: u16) -> SocketAddr {
@@ -311,5 +366,50 @@ mod tests {
         assert!(paths
             .make_heard(addr(next), t0 + Duration::from_secs(1))
             .is_ok());
+    }
+
+    fn at(n: u32) -> SocketAddr {
+        let port = u16::try_from(10_000 + n).unwrap();
+        SocketAddr::from(([192, 0, 2, 1], port))
+    }
+
+    #[test]
+    fn the_grant_is_sixteen_full_datagrams() {
+        assert_eq!(TARGET_GRANT, 16 * UNPROVEN_MAX_DATAGRAM as u64);
+    }
+
+    #[test]
+    fn the_257th_targeted_path_is_refused_and_path_gone_refunds_nothing() {
+        let now = Instant::now();
+        let mut paths = Paths::new();
+        // Each targeted path is forgotten (PATH_GONE) as soon as it is made: the live table never fills.
+        for n in 0..MAX_TARGETED_PATHS {
+            let id = paths.make(at(n), true, now).unwrap();
+            paths.remove(id);
+        }
+        assert!(paths.is_empty());
+        // The session made its 256 in its life: the next one is refused, however many slots are free.
+        assert_eq!(
+            paths.make(at(MAX_TARGETED_PATHS), true, now),
+            Err(PathRefusal::Full)
+        );
+        assert!(paths.is_empty(), "the refusal made nothing");
+        // A heard (inbound) path is not a targeted one: it is still made.
+        assert!(paths.make(at(1_000), false, now).is_ok());
+    }
+
+    #[test]
+    fn a_targeted_path_counts_once_and_the_live_cap_still_holds() {
+        let now = Instant::now();
+        let mut paths = Paths::new();
+        let id = paths.make(at(0), true, now).unwrap();
+        // Naming an address that already has a path makes nothing and counts nothing.
+        for _ in 0..1_000 {
+            assert_eq!(paths.make(at(0), true, now), Ok(id));
+        }
+        for n in 1..u32::try_from(MAX_PATHS).unwrap() {
+            assert!(paths.make(at(n), true, now).is_ok());
+        }
+        assert_eq!(paths.make(at(999), true, now), Err(PathRefusal::Full));
     }
 }
