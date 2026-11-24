@@ -151,6 +151,10 @@ The thousands digit is the area.
 | [BUSBAR-3410](/docs/1.6/errors/BUSBAR-3410/) | A registration's allow_private was replaced by exact advanced.allow_destinations entries *(retired)* | 1.6.0 |
 | [BUSBAR-3411](/docs/1.6/errors/BUSBAR-3411/) | A retired cloud-metadata carve-out key was removed | 1.6.0 |
 | [BUSBAR-3412](/docs/1.6/errors/BUSBAR-3412/) | A protocol word is declared by two loaded planes | 1.6.0 |
+| [BUSBAR-3413](/docs/1.6/errors/BUSBAR-3413/) | A passthrough member's protocol declares no carrier for the caller's own key | 1.6.0 |
+| [BUSBAR-3414](/docs/1.6/errors/BUSBAR-3414/) | A passthrough member's caller carriers are all read by the auth chain | 1.6.0 |
+| [BUSBAR-3415](/docs/1.6/errors/BUSBAR-3415/) | A member set mixes passthrough members with other providers or sources | 1.6.0 |
+| [BUSBAR-3416](/docs/1.6/errors/BUSBAR-3416/) | A caller-credential grant names no passthrough member set | 1.6.0 |
 
 ## 4xxx: Auth & identity
 

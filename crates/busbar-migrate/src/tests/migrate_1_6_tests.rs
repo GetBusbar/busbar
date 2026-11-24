@@ -825,3 +825,44 @@ fn a_login_client_that_differs_from_settings_is_refused() {
         "{err}"
     );
 }
+
+/// BYOK-MODEL rule 3 (red): 1.5.5's open front door written `auth.chain: []` (its BYOK recipe with
+/// `upstream_credentials: passthrough`) upgrades to `auth.chain: [anonymous]`, and the anonymous
+/// binding the upgrade writes carries the caller-credential grant (`allow_caller_credential: ["*"]`)
+/// beside the 1.5.5 reach, with one BUSBAR-8014 line. Idempotent over its own output.
+#[test]
+fn a_1_5_5_empty_chain_upgrades_to_anonymous_carrying_the_caller_credential_grant() {
+    let (after, report) = passes("auth:\n  chain: []\n", &facts()).unwrap();
+    assert_eq!(after.at("auth").at("chain"), &value("[anonymous]"));
+    let binding = after.at("auth").at("role_bindings").at("anonymous").at("*");
+    assert_eq!(
+        binding.at(busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL),
+        &value("['*']"),
+        "the open relay's binding carries the grant: {binding:?}"
+    );
+    assert!(
+        report.iter().any(|line| line.starts_with("BUSBAR-8014")),
+        "{report:?}"
+    );
+    let (again, report) = passes(&yaml::to_string(&after).unwrap(), &facts()).unwrap();
+    assert!(yaml::same_tree(&again, &after));
+    assert!(report.is_empty(), "{report:?}");
+}
+
+/// Control: a chain naming any member is the operator's and is kept as written, with no grant.
+#[test]
+fn a_1_5_5_chain_naming_a_member_gains_no_caller_credential_grant() {
+    let (after, _) = passes(
+        "identity-providers:\n  corp: { module: header, settings: {} }\nauth:\n  chain: [corp]\n",
+        &facts(),
+    )
+    .unwrap();
+    assert_eq!(after.at("auth").at("chain"), &value("[corp]"));
+    assert!(after
+        .at("auth")
+        .at("role_bindings")
+        .at("corp")
+        .at("*")
+        .at(busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL)
+        .is_null());
+}

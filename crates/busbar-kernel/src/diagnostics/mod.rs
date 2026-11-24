@@ -300,6 +300,30 @@ diagnostics! {
         "Two admitted planes declare the same upstream protocol word (the protocol a `providers:` entry speaks), so the entry could not be given to one of them. The message names the word and both planes. It is refused at startup, on `--validate` and on a configuration reload, even when no entry or registration uses the word.",
         "Load only one of the two planes, or install a plane image that does not declare the word, then restart.";
 
+    /// BYOK-MODEL rule 1: a Caller-source member (`upstream_credentials: passthrough`) on a protocol that declares no caller carrier.
+    CONFIG_CALLER_CARRIER_UNDECLARED = 3413, Config, Fatal, "config-caller-carrier-undeclared", "1.6.0", false,
+        "A passthrough member's protocol declares no carrier for the caller's own key",
+        "A member is configured `upstream_credentials: passthrough` (the caller brings its own upstream key), but the plane serving it declares no head field on which a caller may present that key for the member's protocol. Core reads a caller's key only on a carrier the protocol declares, so the member could never be given one. It is refused at startup, on `--validate` and on every configuration apply. The message names the member and the protocol.",
+        "Use `upstream_credentials: own` (Busbar's configured key) or `connection` for the member, or install a plane that declares a caller carrier for the protocol.";
+
+    /// BYOK-MODEL rule 2: every carrier a passthrough member could read is one the data chain consumes.
+    CONFIG_CALLER_CARRIER_CONSUMED = 3414, Config, Fatal, "config-caller-carrier-consumed", "1.6.0", false,
+        "A passthrough member's caller carriers are all read by the auth chain",
+        "A member is configured `upstream_credentials: passthrough`, but every head field its protocol declares for the caller's own upstream key is also a field the data auth chain reads a credential from (an identity provider's or the `keys` verifier's carrier), or core holds no carriers for a chain position. A credential the gate consumed is never sent upstream, so no carrier is left for the caller's key. It is refused at startup, on `--validate` and on every configuration apply. The message names the protocol's carriers and the chain's.",
+        "Have callers authenticate to Busbar on a field the protocol does not declare (for example configure the `keys` verifier's `carriers`), so a declared field stays free for the provider key; or use `upstream_credentials: own`.";
+
+    /// BYOK-MODEL rule 4: a member set with passthrough members names two providers or mixes credential sources.
+    CONFIG_CALLER_SET_MIXED = 3415, Config, Fatal, "config-caller-member-set-mixed", "1.6.0", false,
+        "A member set mixes passthrough members with other providers or sources",
+        "A member set holds `upstream_credentials: passthrough` members of more than one provider, or passthrough members beside members that use Busbar's own key or a caller connection. A caller's key is never sent to a second provider and never replaced by the lane's key on failover, so such a set is refused at startup, on `--validate` and on every configuration apply. The message names the set and the providers.",
+        "Give each provider's passthrough members a member set of their own, with no member of another credential source.";
+
+    /// BYOK-MODEL rule 3: `allow_caller_credential` names a set that is not a passthrough member set.
+    CONFIG_CALLER_GRANT_UNKNOWN = 3416, Config, Fatal, "config-caller-grant-unknown", "1.6.0", false,
+        "A caller-credential grant names no passthrough member set",
+        "A role binding's `allow_caller_credential` names a member set none of whose members is `upstream_credentials: passthrough`. The grant would admit nothing, so it is refused rather than left inert. It is refused at startup, on `--validate` and on every configuration apply. The message names the set.",
+        "Name a member set whose members are `upstream_credentials: passthrough`, or `*` for every such set.";
+
     /// A plugin declares a retired ABI value or need shape; the plugin or need is refused.
     PLUGIN_DECLARES_RETIRED_ABI_VALUE = 6017, Plugins, Fatal, "plugin-declares-retired-abi-value", "1.6.0", false,
         "A plugin declares a retired ABI value",

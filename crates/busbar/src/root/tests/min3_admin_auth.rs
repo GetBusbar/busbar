@@ -790,6 +790,7 @@ async fn swapped_chain_over(
                     admin_scope: Some("full".into()),
                     verbs: None,
                     plane_grants: Default::default(),
+                    allow_caller_credential: Vec::new(),
                 },
             )]),
         );
@@ -1193,6 +1194,7 @@ async fn a_responder_bound_in_role_bindings_is_refused() {
                     admin_scope: Some("read-only".into()),
                     verbs: None,
                     plane_grants: Default::default(),
+                    allow_caller_credential: Vec::new(),
                 },
             )]),
         );

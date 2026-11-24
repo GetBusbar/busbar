@@ -15,7 +15,6 @@ use busbar_plugin_abi::host_side::caller::BoxFut;
 use busbar_ports::auth::OutboundAnswer;
 use busbar_ports::PortError;
 
-use busbar_contract::config::UpstreamCreds;
 use busbar_contract::dest::DestinationId;
 
 use super::{CredCache, CredEvent, CredGet, CredKey, CredOutcome, CredPolicy, CredentialCache};
@@ -683,7 +682,7 @@ fn observed(fx: &Fixture) -> Outcomes {
         auth_instance: 7,
         credential_namespace: 1,
         style_flags: 0,
-        mode: UpstreamCreds::Own,
+        source: crate::auth_bindings::caller_source::UpstreamCredentialSource::Operator,
         cache_max_s: None,
     };
     let binding = Arc::new(NativeReport::of(&spec, reported));
