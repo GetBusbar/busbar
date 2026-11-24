@@ -16,6 +16,7 @@ fn passes(source: &str, facts: &Facts) -> Result<(Value, Vec<String>), Refusal> 
     run(
         after.as_mapping_mut().expect("a mapping"),
         &resolved,
+        &Value::Null,
         facts,
         &mut report,
     )?;
@@ -56,19 +57,26 @@ fn the_overlay_selector_is_dropped_and_the_lock_kept() {
     assert_eq!(after.at("config").at("unknown").as_str(), Some("retained"));
 }
 
+/// RULING (c): core no longer reads a 1.5.5 `cache_write_utok: 0` as "price writes at the input
+/// rate" (true for one 1.5.5 protocol and false for another). With no plane converting the card by
+/// the lanes' 1.5.5 protocols the pass leaves every figure as written; the conversion is the legacy
+/// plane's rows (`convert_by_protocol`). (Was `a_zero_cache_write_rate_is_unfolded_into_input`.)
 #[test]
-fn a_zero_cache_write_rate_is_unfolded_into_input() {
+fn a_zero_cache_write_rate_is_kept_as_written_when_no_plane_converts_it() {
     let (after, report) = passes(
         "rate_card:\n  claude: {input_utok: 3, cache_write_utok: 0}\n  opus: {input_utok: 5, \
          cache_write_utok: 7}\n",
         &facts(),
     )
     .unwrap();
-    assert!(after
-        .at("rate_card")
-        .at("claude")
-        .get("cache_write_utok")
-        .is_none());
+    assert_eq!(
+        after
+            .at("rate_card")
+            .at("claude")
+            .at("cache_write_utok")
+            .as_u64(),
+        Some(0)
+    );
     assert_eq!(
         after
             .at("rate_card")
@@ -77,14 +85,7 @@ fn a_zero_cache_write_rate_is_unfolded_into_input() {
             .as_u64(),
         Some(7)
     );
-    assert_eq!(
-        report[..1],
-        [
-            "rate_card.claude.cache_write_utok: 0 removed (1.5.5 spelling of 'no separate write \
-          tariff'); cache writes price at input_utok"
-        ]
-    );
-    assert_eq!(report[1..], OPEN_CHAIN_LINES, "{report:?}");
+    assert_eq!(report, OPEN_CHAIN_LINES, "{report:?}");
 }
 
 #[test]
@@ -210,6 +211,7 @@ fn ambiguous_trust_and_unscoped_publishers_refuse_without_mutation() {
         assert!(run(
             after.as_mapping_mut().unwrap(),
             &resolved,
+            &Value::Null,
             &facts(),
             &mut Vec::new()
         )
@@ -347,6 +349,7 @@ fn route_policy_true_is_carried_as_written() {
         run(
             after.as_mapping_mut().expect("a mapping"),
             &resolved,
+            &Value::Null,
             &facts(),
             &mut report,
         )
@@ -373,8 +376,12 @@ const RATE_CARD_1_5_5: &str = concat!(
 /// The fixture's lane.
 const LANE: &str = "test-model";
 
+/// The root term of the plane that declares the 1.5.5 rate card field names (`D_LEGACY_CLASS`).
+const TERM: &str = "widgetry";
+
 /// The fallback plane's open units as the boot's facts name them: the two cache-write TTL units and
-/// one other open unit.
+/// one other open unit; and the plane that declares the 1.5.5 rate card field names, so the upgrade
+/// converts the card to that plane's units (1.6.0 core reads no 1.5.5 rate field).
 fn open_unit_facts() -> Facts {
     Facts {
         open_units: vec![
@@ -382,16 +389,85 @@ fn open_unit_facts() -> Facts {
             WRITE_TIER_UNITS[0].into(),
             WRITE_TIER_UNITS[1].into(),
         ],
+        moves: crate::Moves {
+            terms: vec![TERM.to_owned()],
+            legacy: Some(crate::LegacyPlane {
+                term: TERM.to_owned(),
+                classes: [
+                    ("input_utok", "input"),
+                    ("output_utok", "output"),
+                    ("cache_read_utok", "cache_read"),
+                    ("cache_write_utok", "cache_write"),
+                ]
+                .into_iter()
+                .map(|(from, class)| (from.to_owned(), class.to_owned()))
+                .chain(protocol_rows())
+                .collect(),
+            }),
+            ..crate::Moves::default()
+        },
         ..facts()
     }
 }
 
-/// The document's `rate_card:` typed as the boot types it (`RateEntryCfg`, unknown keys refused, an
-/// open-unit rate read exactly).
+/// The legacy plane's protocol-qualified rows (`<field>.<protocol>`), as the llm plane states them
+/// (pm/designs/UNITS-CACHE-WRITE.md): the class 1.5.5 billed each rate field's tokens in, per 1.5.5
+/// protocol word. Opaque words to the pass.
+fn protocol_rows() -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    for protocol in [
+        "anthropic",
+        "bedrock",
+        "openai",
+        "responses",
+        "gemini",
+        "cohere",
+    ] {
+        let inside_input_writes = matches!(protocol, "openai" | "responses");
+        for (field, class) in [
+            ("input_utok", "input"),
+            ("output_utok", "output"),
+            (
+                "cache_read_utok",
+                if protocol == "cohere" {
+                    "input"
+                } else {
+                    "cache_read"
+                },
+            ),
+            (
+                "cache_write_utok",
+                if inside_input_writes {
+                    "input"
+                } else {
+                    "cache_write"
+                },
+            ),
+        ] {
+            rows.push((format!("{field}.{protocol}"), class.to_owned()));
+        }
+    }
+    rows
+}
+
+/// `source` through this step's passes and then the moves the upgrade runs after them: the 1.5.5
+/// card converted to the legacy plane's units, as the first boot converts it.
+fn passes_and_moves(source: &str, facts: &Facts) -> Result<(Value, Vec<String>), Refusal> {
+    let (mut after, mut report) = passes(source, facts)?;
+    crate::moves::run(
+        after.as_mapping_mut().expect("a mapping"),
+        &facts.moves,
+        &mut report,
+    )?;
+    Ok((after, report))
+}
+
+/// The converted document's card (the legacy plane's `rate_card:`) typed as the boot types it
+/// (`RateEntryCfg`: `units` only, an unknown key refused, every rate read exactly).
 fn typed_card(
     document: &Value,
 ) -> Result<std::collections::BTreeMap<String, busbar_kernel::config::RateEntryCfg>, String> {
-    yaml::from_value(document.at("rate_card").clone()).map_err(|error| error.to_string())
+    yaml::from_value(document.at(TERM).at("rate_card").clone()).map_err(|error| error.to_string())
 }
 
 /// What the kernel's one cost function bills `counts` on `lane` of `card`, in nano-units.
@@ -413,8 +489,9 @@ fn billed(
         .unwrap_or_else(|| panic!("{LANE} prices {counts:?}"))
 }
 
-/// A Chat call of 100 prompt tokens of which 20 were cache writes, and 9 output tokens, as 1.5.5
-/// metered it: the write inside one `cache_write` count.
+/// A Chat call of 100 prompt tokens of which 20 were cache writes, and 9 output tokens, as 1.6.0
+/// meters an unpartitioned write: one `cache_write` count beside the input. (1.5.5 metered the same
+/// call as 100 input: its Chat reader set no write count, v1.5.5 proto/openai_chat/reader.rs.)
 const WRITE_1_5_5: [(&str, u64); 3] = [("input", 80), ("cache_write", 20), ("output", 9)];
 
 /// The same call as 1.6.0 meters a partitioned write: 8 written at the 30-minute TTL, 12 at the
@@ -432,7 +509,7 @@ fn plan_fixture(source: &str) -> (Value, Vec<String>) {
     let scratch = crate::scratch::Scratch::new();
     scratch.file(
         "providers.yaml",
-        "mock:\n  protocol: anthropic\n  base_url: \"https://mock.example\"\n",
+        "mock:\n  protocol: openai\n  base_url: \"https://mock.example\"\n",
     );
     let path = scratch.config(source);
     let facts = open_unit_facts();
@@ -453,20 +530,54 @@ fn plan_fixture(source: &str) -> (Value, Vec<String>) {
 }
 
 /// E:82 (MONEY). A 1.5.5 card with no `units:` gains the open units: the two cache-write TTL units
-/// at the entry's resolved write rate (here its input_utok, 3) as an exact UnitRate, every other
-/// added unit at 0; and the migrated card bills a partitioned write exactly what 1.5.5 billed the
-/// same write.
+/// at the entry's resolved write rate (here its input rate, 3) as an exact UnitRate, every other
+/// added unit at 0; its 1.5.5 rate fields become the legacy plane's units at the same figures (the
+/// write rate it left out at its input rate); and the migrated card bills a partitioned write, and
+/// the write as 1.5.5 metered it, exactly what 1.5.5 billed (1.6.0 core no longer reads the 1.5.5
+/// card itself, so 1.5.5's figure is stated: 80 x 3 + 20 x 3 + 9 x 15 = 435 micro-units).
 #[test]
 fn a_1_5_5_rate_card_without_units_migrates_to_one_that_bills_the_same() {
     let source = std::fs::read_to_string(RATE_CARD_1_5_5).expect("the shipped 1.5.5 fixture");
-    let before = typed_card(&value(&source)).expect("the 1.5.5 card types");
-    assert!(before[LANE].units.is_empty(), "the fixture states no units");
+    assert!(
+        value(&source)
+            .at("rate_card")
+            .at(LANE)
+            .get("units")
+            .is_none(),
+        "the fixture states no units"
+    );
     let (planned, report) = plan_fixture(&source);
-    let entry = planned.at("rate_card").at(LANE);
-    assert_eq!(entry.at("input_utok"), &value("3.0"), "token prices kept");
-    assert_eq!(entry.at("output_utok"), &value("15.0"), "token prices kept");
+    let entry = planned.at(TERM).at("rate_card").at(LANE);
+    assert!(
+        entry.get("input_utok").is_none() && entry.get("output_utok").is_none(),
+        "no 1.5.5 rate field survives: {entry:?}"
+    );
     let units = entry.at("units").as_mapping().expect("units were added");
-    assert_eq!(units.len(), 3, "every open unit, no other: {units:?}");
+    assert_eq!(
+        units.len(),
+        4 + 3,
+        "the four legacy classes and every open unit, no other: {units:?}"
+    );
+    assert_eq!(
+        entry.at("units").at("input"),
+        &value("3"),
+        "token prices kept"
+    );
+    assert_eq!(
+        entry.at("units").at("output"),
+        &value("15"),
+        "token prices kept"
+    );
+    assert_eq!(
+        entry.at("units").at("cache_read"),
+        &value("0"),
+        "an omitted tier at 0"
+    );
+    assert_eq!(
+        entry.at("units").at("cache_write"),
+        &value("3"),
+        "the omitted write rate at the input rate"
+    );
     let after = typed_card(&planned).expect("the migrated card types as the boot types it");
     for unit in WRITE_TIER_UNITS {
         assert_eq!(entry.at("units").at(unit), &value("3"), "{unit}");
@@ -484,8 +595,8 @@ fn a_1_5_5_rate_card_without_units_migrates_to_one_that_bills_the_same() {
     assert!(
         report.iter().any(|line| line
             == "rate_card.test-model.units: added cache_write_30m, cache_write_12h at 3 (the \
-                entry's cache_write_utok, else input_utok; 1.5.5 billed cache writes inside \
-                input, never at 0)"),
+                entry's cache_write_utok, as converted for the lane's 1.5.5 protocol, else \
+                input_utok)"),
         "{report:?}"
     );
     assert!(
@@ -496,8 +607,8 @@ fn a_1_5_5_rate_card_without_units_migrates_to_one_that_bills_the_same() {
     );
 
     // 80 x 3 + 20 x 3 + 9 x 15 = 435 micro-units, in nano-units: 1.5.5's figure, to the nano.
-    let billed_1_5_5 = billed(&before, &WRITE_1_5_5);
-    assert_eq!(billed_1_5_5, 435_000);
+    let billed_1_5_5 = 435_000;
+    assert_eq!(billed(&after, &WRITE_1_5_5), billed_1_5_5);
     assert_eq!(billed(&after, &WRITE_PARTITIONED), billed_1_5_5);
     // An open unit 1.5.5 billed at nothing still bills nothing.
     let mut searched = WRITE_PARTITIONED.to_vec();
@@ -519,7 +630,12 @@ fn first_boot_migrates_ttl_write_units_and_bills_the_partitioned_write() {
     let card = typed_card(&planned).expect("the planned card types");
     for unit in WRITE_TIER_UNITS {
         assert_eq!(
-            planned.at("rate_card").at(LANE).at("units").at(unit),
+            planned
+                .at(TERM)
+                .at("rate_card")
+                .at(LANE)
+                .at("units")
+                .at(unit),
             &value("3")
         );
     }
@@ -530,13 +646,16 @@ fn first_boot_migrates_ttl_write_units_and_bills_the_partitioned_write() {
     assert_eq!(billed(&card, &WRITE_PARTITIONED), 435_000);
 }
 
-/// E:86 (MONEY). The migrated TTL write units take the entry's write rate: input_utok when the
-/// entry states no write rate, an explicit cache_write_utok as an exact decimal string; and a
-/// partitioned write bills at that rate.
+/// E:86 (MONEY). The migrated TTL write units take the entry's write rate: its input rate when the
+/// entry states no write rate, an explicit write rate as an exact decimal string; and a
+/// partitioned write, and the write as 1.5.5 metered it, bill at that rate (the card converted to
+/// the legacy plane's units as the first boot converts it; 1.6.0 core reads no 1.5.5 rate field).
 #[test]
 fn migrated_ttl_write_units_price_at_the_write_rate() {
-    let (after, report) = passes(
-        "rate_card:\n  test-model: {input_utok: 3.0, output_utok: 15.0, cache_write_utok: 3.75}\n  \
+    let (after, report) = passes_and_moves(
+        "providers:\n  own: {protocol: anthropic}\n  chat: {protocol: openai}\nmodels:\n  \
+         test-model: {provider: own}\n  other: {provider: chat}\nrate_card:\n  \
+         test-model: {input_utok: 3.0, output_utok: 15.0, cache_write_utok: 3.75}\n  \
          other: {input_utok: 2.5, output_utok: 10}\n",
         &open_unit_facts(),
     )
@@ -545,7 +664,7 @@ fn migrated_ttl_write_units_price_at_the_write_rate() {
     for (lane, text, nanos) in [(LANE, "'3.75'", 3_750), ("other", "'2.5'", 2_500)] {
         for unit in WRITE_TIER_UNITS {
             assert_eq!(
-                after.at("rate_card").at(lane).at("units").at(unit),
+                after.at(TERM).at("rate_card").at(lane).at("units").at(unit),
                 &value(text),
                 "{lane}.{unit} is an exact decimal string"
             );
@@ -569,11 +688,7 @@ fn migrated_ttl_write_units_price_at_the_write_rate() {
     }
     // 80 x 3 + 20 x 3.75 + 9 x 15 = 450 micro-units: the explicit write rate, as 1.5.5 billed it.
     assert_eq!(billed(&card, &WRITE_PARTITIONED), 450_000);
-    let before = typed_card(&value(
-        "rate_card:\n  test-model: {input_utok: 3.0, output_utok: 15.0, cache_write_utok: 3.75}\n",
-    ))
-    .unwrap();
-    assert_eq!(billed(&before, &WRITE_1_5_5), 450_000);
+    assert_eq!(billed(&card, &WRITE_1_5_5), 450_000);
 }
 
 /// UD-33: a 1.5.5 `advanced.worker_threads` is carried unchanged; the `0` 1.5.5 ignored is removed

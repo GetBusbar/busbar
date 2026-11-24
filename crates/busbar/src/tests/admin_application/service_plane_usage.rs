@@ -407,11 +407,11 @@ fn prices() -> Prices {
 /// [`prices`]' pools fee with a card: the pools model's tokens and `search_units`, the fee
 /// plane's `srv.read` `tool_calls` at `per_call_micros` and its own fees.
 fn carded_prices(per_call_micros: u64, per_request: i64, per_session: i64) -> Prices {
-    let mut pools: busbar_kernel::config::RateEntryCfg =
-        serde_json::from_value(serde_json::json!({ "units": { "search_units": 3 } }))
-            .expect("a rate entry");
-    pools.input_utok = 1.0;
-    pools.output_utok = 2.0;
+    let pools: busbar_kernel::config::RateEntryCfg =
+        serde_json::from_value(serde_json::json!({ "units": {
+            "search_units": 3, "input": 1, "output": 2, "cache_read": 0, "cache_write": 1,
+        } }))
+        .expect("a rate entry");
     Prices {
         pools_fee: 5,
         pools_entry: Some(pools),
@@ -433,13 +433,12 @@ async fn with_no_history_source_the_read_is_the_previous_release_to_the_byte() {
     const KEY: &str = "vk_payg";
     let rates = BTreeMap::from([(
         LANE.to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 10_000_000.0,
-            output_utok: 20_000_000.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 10000000000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 20000000000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
+        ]),
     )]);
     let (app, prepared) =
         app_unbooked(CostBasis::resolve_parts(Some(&rates), 3, &BTreeMap::new())).await;
@@ -646,9 +645,13 @@ fn carded_cost(
             .collect();
         serde_json::from_value(serde_json::json!({ "units": units })).expect("a rate entry")
     };
-    let mut pools = entry(&[("search_units", 3)]);
-    pools.input_utok = 1.0;
-    pools.output_utok = 2.0;
+    let pools = entry(&[
+        ("search_units", 3),
+        ("input", 1),
+        ("output", 2),
+        ("cache_read", 0),
+        ("cache_write", 1),
+    ]);
     let card = std::collections::BTreeMap::from([
         (POOLS_MODEL.to_string(), pools),
         (PLANE_LANE_SEP.to_string(), Default::default()),
@@ -1088,9 +1091,13 @@ mod dated_pricing {
                 .collect();
             serde_json::from_value(serde_json::json!({ "units": units })).expect("a rate entry")
         };
-        let mut pools = entry(&[("search_units", 3)]);
-        pools.input_utok = 1.0;
-        pools.output_utok = 2.0;
+        let pools = entry(&[
+            ("search_units", 3),
+            ("input", 1),
+            ("output", 2),
+            ("cache_read", 0),
+            ("cache_write", 1),
+        ]);
         let card = std::collections::BTreeMap::from([
             (POOLS_MODEL.to_string(), pools),
             (PLANE_LANE_SEP.to_string(), Default::default()),

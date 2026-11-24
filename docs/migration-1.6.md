@@ -515,11 +515,48 @@ to compute the digest, for example `printf %s "$TOKEN" | openssl dgst -sha256 -r
 
 ## Usage and rate cards
 
-Review prices explicitly. Migration removes root `cache_write_utok: 0`, the 1.5.5 spelling of
-no separate write tariff, so writes price at `input_utok`. It adds newly declared open billable
-units at zero where 1.5.5 billed nothing. The TTL-specific `cache_write_30m` and
-`cache_write_12h` units instead take the resolved write rate, falling back to `input_utok`.
-Read any report of an unrepresentable rate rather than assuming it was converted.
+A 1.6.0 rate card entry prices every unit under `units: {<unit>: <rate>}` and has no other key:
+the four 1.5.5 per-token fields are not read, and an entry that still carries one is refused at
+boot, on reload and on every apply, naming the field and this upgrade. The first 1.6.0 boot
+converts a 1.5.5 card once, moving it into the llm plane's `pools.rate_card`, each field to the
+unit the plane declares for it, at the same figure:
+
+- `rate_card.<lane>.input_utok` -> `rate_card.<lane>.units.input`
+- `rate_card.<lane>.output_utok` -> `rate_card.<lane>.units.output`
+- `rate_card.<lane>.cache_read_utok` -> `rate_card.<lane>.units.cache_read`
+- `rate_card.<lane>.cache_write_utok` -> `rate_card.<lane>.units.cache_write`
+
+Review prices explicitly. The same traffic bills the same amount after the upgrade, by the
+1.5.5 protocol of each lane (the `protocol` of the lane's provider, in config.yaml or the providers
+catalog). 1.5.5 billed some tokens in a different tier depending on the protocol, and 1.6.0 counts
+each class on its own, so the upgrade converts each field by what 1.5.5 billed on that protocol:
+
+- A cache write on `anthropic` and `bedrock` was its own count, billed at `cache_write_utok`: an
+  omitted or `0` write rate stays `0` (1.5.5 billed those writes nothing).
+- A cache write on `openai` (Chat) and `responses` was billed inside the input: the write rate,
+  and the TTL units `cache_write_30m` and `cache_write_12h`, take the lane's `input_utok`. A
+  `cache_write_utok` you stated on such a lane was never applied by 1.5.5; it also converts to the
+  input rate, and the upgrade prints a WARNING with the figure and the 1.6.0 line
+  (`pools.rate_card.<lane>.units.cache_write: "<figure>"`) that applies it, if you want it.
+- A cached read on `cohere` was billed inside the input (1.5.5 read no cached count): the cache
+  read rate takes the lane's `input_utok` the same way.
+- Every other omitted field is written at `0`, as 1.5.5 billed it.
+
+Each converted lane is listed in the upgrade report with every field before and after. A lane
+whose protocol cannot be read, or whose protocol the llm plane names no conversion for, refuses
+the upgrade naming the lane and writes nothing: give its provider a `protocol`, or remove the lane
+from the 1.5.5 card and price it under `pools.rate_card.<lane>.units` after the upgrade. The
+upgrade adds newly declared billable units at zero where 1.5.5 billed nothing. A 1.5.5
+rate finer than one nano-unit (more than three decimal places of micro-units, such as `0.0005`)
+is never rounded: the upgrade refuses, naming the lane and field, and writes nothing until you
+correct the rate.
+
+The rate cards the upgrade converts are the ones 1.5.5 kept: `rate_card:` in config.yaml and the
+`root.rate_card` that admin-API changes wrote to the 1.5.5 overlay file, which the upgrade folds
+into config.yaml first. A 1.5.5 Store holds no rate card or rate history, so there is no Store
+data to convert. A Store or configuration written by a 1.6.0 pre-release build is not a supported
+upgrade source: its rate cards and rate history are not converted. Start from the 1.5.5
+deployment, or rewrite the card in the `units:` form by hand on a fresh Store.
 
 Rate-card changes price subsequent usage; they do not reprice booked usage. Corrections use
 `POST /api/v1/admin/ledger/amend-rate-history`. The ledger exposes totals, checkpoints,
@@ -781,6 +818,9 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
   match exactly. A 1.5.5 build, including the published 1.5.5 stores, is refused cleanly with an
   explanation, an audit record and a download link; rebuild or install the 1.6.0 release.
   Third-party authors follow the [SDK migration note](plugin-sdk-migration-1.6.md).
+- **A plane plugin built before unit sums is refused at load.** A plane image that ledgers
+  token-unit classes but declares no unit sum over them is refused (`describe.unit_sum_missing`),
+  because a token limit or budget could no longer count its usage; upgrade the plugin.
 - **Plugin diagnostic codes are in plugin form.** Core codes are `BUSBAR-NNNN`. Every plugin,
   first-party or not, uses `BUSBAR-<PLUGIN>-NNNN`; a bad or duplicate declaration is refused for
   that plugin only, is audited, and boot continues. The 1.5.5 plugin codes 7070 to 7073 are now

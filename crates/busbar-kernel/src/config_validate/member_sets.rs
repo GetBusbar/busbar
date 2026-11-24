@@ -72,6 +72,20 @@ pub(super) fn named_group_exists(cfg: &RootCfg, name: &str) -> bool {
     })
 }
 
+/// The instance of every plane that holds a named member set `name`, in instance order: the planes
+/// whose lanes a limit scoped by `pool: <name>` counts.
+pub(super) fn named_group_owners<'a>(
+    grammar: &'a crate::config::GrammarField,
+    name: &'a str,
+) -> impl Iterator<Item = &'a str> + 'a {
+    grammar
+        .provider_catalogs()
+        .into_iter()
+        .flat_map(|catalogs| catalogs.values())
+        .filter(move |plan| named_group(plan, name).is_some())
+        .map(|plan| plan.instance.as_str())
+}
+
 /// Whether any member any plane serves sends its caller's credential upstream
 /// (`upstream_credentials: passthrough`, the block's default or its member set's own).
 pub(super) fn any_passthrough(cfg: &RootCfg) -> bool {
