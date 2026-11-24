@@ -81,6 +81,8 @@ fn boot_node() -> u64 {
 }
 
 /// The row owns its names; the caller hands them over, so building a row copies none of them.
+/// Test and test-support only: it reads the legacy usage shape no production path builds.
+#[cfg(any(test, feature = "test-support"))]
 pub fn metering_row(
     key_id: String,
     member: String,

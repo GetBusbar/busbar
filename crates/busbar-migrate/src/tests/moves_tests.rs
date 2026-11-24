@@ -117,8 +117,9 @@ fn the_card_moves_by_the_declared_map_with_every_class_explicit_and_exact() {
     assert_eq!(m.get("in").cloned(), exact(2));
     assert_eq!(
         m.get("w").cloned(),
-        exact(2),
-        "an omitted write rate prices at input, as on 1.5.5"
+        Some(Value::from(0)),
+        "an omitted write rate is 0 here: the move converts by the map alone and defaults no field \
+         from another (a protocol-qualified conversion is the 1d pass's, before the move)"
     );
     assert_eq!(m.get("b").cloned(), Some(Value::from(0)), "omitted at 0");
     assert_eq!(
@@ -134,7 +135,7 @@ fn the_card_moves_by_the_declared_map_with_every_class_explicit_and_exact() {
         at(&after, &["xyz", "fees", "per_request"]).and_then(ValueExt::as_u64),
         Some(7)
     );
-    assert_eq!(report.len(), 3, "{report:?}");
+    assert_eq!(report.len(), 2, "{report:?}");
 }
 
 /// UPG-FIX-2: a plane's legacy map names its 1.5.5 fee (`per_request_fee`) as its fee class, as

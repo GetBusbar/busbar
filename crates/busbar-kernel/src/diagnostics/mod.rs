@@ -1509,7 +1509,7 @@ diagnostics! {
         "A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a rate card entry for a lane that is not defined, or a negative per-request fee.",
         "Fix the named entry: price only the units and classes the plane declares, keep rates finite and non-negative, and name only defined lanes."
         => config_rate_card_invalid(detail) "{detail}",
-        example "rate_card:\n  undefined-lane: { input_utok: 1.25 }   # no such member",
+        example "rate_card:\n  undefined-lane: { units: { <unit>: \"1.25\" } }   # no such member",
         detail "rate_card names <member noun> 'undefined-lane', which is not defined under <members key>:";
 
     CONFIG_GROUP_INVALID = 3119, Config, Fatal, "config-group-invalid", "1.6.0", false,
