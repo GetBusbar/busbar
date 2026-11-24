@@ -830,7 +830,11 @@ fn unspecified_broadcast_and_multicast_are_refused_in_every_class_and_under_reac
 #[test]
 fn a_private_address_stays_admitted_in_the_operator_class() {
     assert_eq!(
-        guard(true).judge_answer("svc.test", &[ip("10.0.0.5")], EGRESS_OPERATOR_INFRASTRUCTURE),
+        guard(true).judge_answer(
+            "svc.test",
+            &[ip("10.0.0.5")],
+            EGRESS_OPERATOR_INFRASTRUCTURE
+        ),
         Ok(())
     );
 }
