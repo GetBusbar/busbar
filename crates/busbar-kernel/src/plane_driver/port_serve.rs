@@ -465,6 +465,7 @@ pub async fn run_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     match drive_task(&mut task, first, req, body, &mut drive).await {
         Ok(ran) => Ok(ran),
         Err(error) => {
+            media_refused(drive.books, &mut task);
             failed(drive.books, task.usage(), &error);
             Err(error)
         }
@@ -498,6 +499,13 @@ pub(super) fn issued_walk(
 
 /// A session that broke after it began: a USAGE it refused is audited (never billed), then it ends `Failed`,
 /// which bills the usage it accepted before it broke, once (P087B).
+/// A session its route's media rule dropped (`Once::media`): its `media_session_refused` row on `books`, once.
+fn media_refused<K: Calls + ?Sized>(books: &dyn Books, task: &mut Task<'_, K>) {
+    if let Some(row) = task.take_media_refusal() {
+        books.audit(&row);
+    }
+}
+
 fn failed(books: &dyn Books, usage: &SessionUsage, error: &SessionError) {
     if let SessionError::Violation(Violation::Usage(why)) = error {
         books.refused(*why, usage);
@@ -659,6 +667,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     }
     .await;
     if let Err(error) = &outcome {
+        media_refused(drive.books, &mut task);
         failed(drive.books, task.usage(), error);
     }
     outcome
@@ -740,6 +749,7 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     }
     .await;
     if let Err(error) = &outcome {
+        media_refused(drive.books, &mut task);
         failed(drive.books, task.usage(), error);
     }
     outcome
