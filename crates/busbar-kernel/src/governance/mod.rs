@@ -2488,7 +2488,7 @@ impl TestWholeCount for Count {
 #[cfg(test)]
 trait TestLedgerCounts {
     fn tokens_for_whole_test(&self, model: &str) -> Option<u64>;
-    fn total_whole_tokens_for_test(&self) -> u64;
+    fn total_whole_tokens_for_test(&self, counts: impl Fn(&str) -> bool) -> u64;
 }
 #[cfg(test)]
 impl TestLedgerCounts for busbar_contract::records::UsageLedger {
@@ -2506,13 +2506,12 @@ impl TestLedgerCounts for busbar_contract::records::UsageLedger {
                 .whole_for_test()
             })
     }
-    fn total_whole_tokens_for_test(&self) -> u64 {
+    fn total_whole_tokens_for_test(&self, counts: impl Fn(&str) -> bool) -> u64 {
+        let counts = &counts;
         Count::total(self.models.iter().flat_map(|row| {
             row.usage_units
                 .iter()
-                .filter(|(name, _)| {
-                    busbar_contract::records::RESERVED_UNITS.contains(&name.as_str())
-                })
+                .filter(move |(name, _)| counts(name.as_str()))
                 .map(|(_, n)| Count::from_stored(*n, row.scale).unwrap())
         }))
         .unwrap()

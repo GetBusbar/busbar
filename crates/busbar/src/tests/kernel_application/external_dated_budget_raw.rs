@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use super::*;
-use busbar_contract::records::UNIT_INPUT;
+use busbar_contract::test_units::UNIT_INPUT;
 use busbar_kernel::governance::{metering_bucket, SECS_PER_DAY, WINDOW_DAY};
 use busbar_kernel_ledger::cost::RawRateEra;
 
@@ -44,9 +44,9 @@ fn raw_cost(rate: f64, fee: i64) -> CostBasis {
             .expect("a whole number of nano-units");
         busbar_kernel::config::RateEntryCfg::of([
             (UNIT_INPUT, input),
-            (busbar_contract::records::UNIT_OUTPUT, 0),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, input),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, input),
             (OPEN_UNIT, OPEN_UNIT_MICROS * 1_000),
         ])
     })]);

@@ -130,10 +130,10 @@ fn cost(input_nanos: u64, cap: u64) -> CostBasis {
     let card = BTreeMap::from([(
         "m".to_string(),
         busbar_kernel::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, input_nanos),
-            (busbar_contract::records::UNIT_OUTPUT, 0),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, input_nanos),
+            (busbar_contract::test_units::UNIT_INPUT, input_nanos),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, input_nanos),
         ]),
     )]);
     let groups = BTreeMap::from([(
@@ -445,10 +445,10 @@ fn fee_cost(fee_cents: i64) -> CostBasis {
     let card = BTreeMap::from([(
         "m".to_string(),
         busbar_kernel::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 1000),
-            (busbar_contract::records::UNIT_OUTPUT, 0),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 1000),
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 1000),
         ]),
     )]);
     let groups = BTreeMap::from([(

@@ -126,7 +126,7 @@ async fn test_scrape_gauges_key_spend_and_remaining() {
                     scale: 0,
                     model: "m".to_string(),
                     usage_units: std::collections::BTreeMap::from([(
-                        busbar_contract::records::UNIT_INPUT.to_string(),
+                        busbar_contract::test_units::UNIT_INPUT.to_string(),
                         5000i128,
                     )]),
                 }],
@@ -288,10 +288,10 @@ async fn test_scrape_gauges_bucket_model_tier_and_key_labels() {
         "",
         "gpt-5",
         &std::collections::BTreeMap::from([
-            (busbar_contract::records::UNIT_INPUT.to_string(), 100u64),
-            (busbar_contract::records::UNIT_OUTPUT.to_string(), 40),
-            (busbar_contract::records::UNIT_CACHE_READ.to_string(), 7),
-            (busbar_contract::records::UNIT_CACHE_WRITE.to_string(), 3),
+            (busbar_contract::test_units::UNIT_INPUT.to_string(), 100u64),
+            (busbar_contract::test_units::UNIT_OUTPUT.to_string(), 40),
+            (busbar_contract::test_units::UNIT_CACHE_READ.to_string(), 7),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE.to_string(), 3),
         ]),
         1_700_000_000,
     );
@@ -418,7 +418,7 @@ async fn test_key_gauge_limit_truncation() {
                         scale: 0,
                         model: "m".to_string(),
                         usage_units: std::collections::BTreeMap::from([(
-                            busbar_contract::records::UNIT_INPUT.to_string(),
+                            busbar_contract::test_units::UNIT_INPUT.to_string(),
                             10i128,
                         )]),
                     }],
@@ -489,7 +489,7 @@ async fn gov_with_n_keys(n: usize) -> Arc<GovState> {
                         scale: 0,
                         model: "m".to_string(),
                         usage_units: std::collections::BTreeMap::from([(
-                            busbar_contract::records::UNIT_INPUT.to_string(),
+                            busbar_contract::test_units::UNIT_INPUT.to_string(),
                             1i128,
                         )]),
                     }],
@@ -851,7 +851,7 @@ async fn seed_viewed_key(store: &CoreStore, id: &str, input: u64) -> VirtualKey 
             scale: 0,
             model: "m".to_string(),
             usage_units: std::collections::BTreeMap::from([(
-                busbar_contract::records::UNIT_INPUT.to_string(),
+                busbar_contract::test_units::UNIT_INPUT.to_string(),
                 i128::from(input),
             )]),
         }],
@@ -866,10 +866,10 @@ fn priced_at(input_nanos: u64, fee: i64) -> crate::cost::CostBasis {
     let card = std::collections::BTreeMap::from([(
         "m".to_string(),
         crate::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, input_nanos),
-            (busbar_contract::records::UNIT_OUTPUT, 0),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, input_nanos),
+            (busbar_contract::test_units::UNIT_INPUT, input_nanos),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, input_nanos),
         ]),
     )]);
     crate::cost::CostBasis::resolve_parts(Some(&card), fee, &Default::default())
@@ -935,7 +935,7 @@ async fn a_scrape_reprices_only_the_buckets_whose_facts_moved() {
     gov.try_admit(&cost, &keys[0], "", now)
         .expect("an uncapped key admits");
     let units = std::collections::BTreeMap::from([(
-        busbar_contract::records::UNIT_INPUT.to_string(),
+        busbar_contract::test_units::UNIT_INPUT.to_string(),
         5_000u64,
     )]);
     gov.record_usage(&cost, &keys[0], "", "m", &units, now);
@@ -1135,10 +1135,10 @@ async fn bucket_token_and_spend_gauges_are_the_1_5_5_lines() {
     let card = std::collections::BTreeMap::from([(
         "m".to_string(),
         crate::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 100_000),
-            (busbar_contract::records::UNIT_OUTPUT, 0),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 100_000),
+            (busbar_contract::test_units::UNIT_INPUT, 100_000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 100_000),
             ("search_units", 0),
         ]),
     )]);

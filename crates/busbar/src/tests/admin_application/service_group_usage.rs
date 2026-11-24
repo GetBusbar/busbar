@@ -78,10 +78,10 @@ fn usage_cost(
     let card = std::collections::BTreeMap::from([(
         super::admin_usage_history::llm_lane("m"),
         busbar_kernel::config::RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 10000),
-            (busbar_contract::records::UNIT_OUTPUT, 10000),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+            (busbar_contract::test_units::UNIT_INPUT, 10000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 10000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
         ]),
     )]);
     busbar_kernel::cost::CostBasis::resolve_parts(Some(&card), 0, groups)
@@ -107,7 +107,7 @@ fn usage_key(group: &str) -> VirtualKey {
 fn input_toks(n: u64) -> std::collections::BTreeMap<String, u64> {
     let mut m = std::collections::BTreeMap::new();
     if n != 0 {
-        m.insert(busbar_contract::records::UNIT_INPUT.to_string(), n);
+        m.insert(busbar_contract::test_units::UNIT_INPUT.to_string(), n);
     }
     m
 }

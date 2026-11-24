@@ -697,6 +697,8 @@ impl GovState {
         Ok(())
     }
 
+    /// Test and embedder-test entry only: it reads the legacy usage shape no production path builds.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn record_metering(
         &self,
         key_id: &str,
@@ -734,6 +736,7 @@ impl GovState {
         self.record_metered_request(key_id, "", lane, provider, add, now);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn record_metered_request(
         &self,
         key_id: &str,
@@ -755,6 +758,7 @@ impl GovState {
         );
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn record_metered_request_dated<E: Into<RawRateEra>>(
         &self,
         key_id: &str,
@@ -770,6 +774,7 @@ impl GovState {
         self.record_metered_request_in_era(key_id, key_group_at_use, lane, provider, add, now, era);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn record_metered_request_in_era(
         &self,
         key_id: &str,

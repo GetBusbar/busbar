@@ -5,8 +5,9 @@ use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::config::RateEntryCfg;
 use busbar_contract::json::{self, JsonValueTrait};
-use busbar_contract::records::{
-    VirtualKey, RESERVED_UNITS, UNIT_CACHE_READ, UNIT_CACHE_WRITE, UNIT_INPUT, UNIT_OUTPUT,
+use busbar_contract::records::VirtualKey;
+use busbar_contract::test_units::{
+    RESERVED_UNITS, UNIT_CACHE_READ, UNIT_CACHE_WRITE, UNIT_INPUT, UNIT_OUTPUT,
 };
 use busbar_kernel_ledger::cost::{whole, Money, MoneyError, Tally, STANDARD_TIER_BP};
 use std::collections::BTreeMap;
@@ -156,10 +157,10 @@ fn nano_scale_keeps_sub_micro_precision() {
     let c = BTreeMap::from([(
         "m".to_string(),
         RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 3125),
-            (busbar_contract::records::UNIT_OUTPUT, 0),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+            (busbar_contract::test_units::UNIT_INPUT, 3125),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
         ]),
     )]);
     let cm = resolve_card_fee(Some(&c), 0);
@@ -441,10 +442,10 @@ fn four_tier_card_prices_each_tier_against_its_own_rate() {
     let c = BTreeMap::from([(
         "quad".to_string(),
         RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 1000),
-            (busbar_contract::records::UNIT_OUTPUT, 2000),
-            (busbar_contract::records::UNIT_CACHE_READ, 500),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 4000),
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 2000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 500),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 4000),
         ]),
     )]);
     let cm = resolve_card_fee(Some(&c), 0);
@@ -510,10 +511,10 @@ fn explicit_zero_rate_model_is_known_and_derives_zero() {
     let c = BTreeMap::from([(
         "freebie".to_string(),
         RateEntryCfg::of([
-            (busbar_contract::records::UNIT_INPUT, 0),
-            (busbar_contract::records::UNIT_OUTPUT, 0),
-            (busbar_contract::records::UNIT_CACHE_READ, 0),
-            (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+            (busbar_contract::test_units::UNIT_INPUT, 0),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
         ]),
     )]);
     let cm = resolve_card_fee(Some(&c), 0);
@@ -678,10 +679,10 @@ impl FourRates {
 
 fn reserved_rate(rate: &FourRates, unit: &str) -> u64 {
     match unit {
-        busbar_contract::records::UNIT_INPUT => rate.input,
-        busbar_contract::records::UNIT_OUTPUT => rate.output,
-        busbar_contract::records::UNIT_CACHE_READ => rate.cache_read,
-        busbar_contract::records::UNIT_CACHE_WRITE => rate.cache_write,
+        busbar_contract::test_units::UNIT_INPUT => rate.input,
+        busbar_contract::test_units::UNIT_OUTPUT => rate.output,
+        busbar_contract::test_units::UNIT_CACHE_READ => rate.cache_read,
+        busbar_contract::test_units::UNIT_CACHE_WRITE => rate.cache_write,
         other => panic!("`{other}` is not a reserved class"),
     }
 }
