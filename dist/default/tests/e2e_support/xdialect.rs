@@ -3795,12 +3795,13 @@ impl<'t> Matrix<'t> {
     /// The key's sealed records once there is one (or [`WAIT`] has passed): never a panic, so a
     /// unit that never settles is a cell's fault and the run goes on. A signed sender's request
     /// (the Twilio door) is no key's: its unit is the verified sender's, charged to its role's
-    /// group, so its records are the node's records no earlier run has read.
+    /// group ([`TWILIO_GROUP`]), so its records are that group's records no earlier run has read:
+    /// the node's other units (every keyed caller's, the operator's) are never its.
     fn records(&self, key: &Key, sealed: &BTreeSet<String>, signed: bool) -> Vec<Value> {
         let deadline = Instant::now() + WAIT;
         loop {
             let read = if signed {
-                self.node_records()
+                self.group_records(TWILIO_GROUP)
             } else {
                 self.node.records_of(key)
             };
@@ -3852,11 +3853,13 @@ impl<'t> Matrix<'t> {
         Ok(billing)
     }
 
-    /// Every sealed record on the current node, whoever's unit it is.
-    fn node_records(&self) -> Vec<Value> {
-        let reply = self
-            .node
-            .operator("GET", "/api/v1/admin/records?limit=1000", None);
+    /// The node's sealed records charged to `group`, as `/records` serves them now.
+    fn group_records(&self, group: &str) -> Vec<Value> {
+        let reply = self.node.operator(
+            "GET",
+            &format!("/api/v1/admin/records?group={group}&limit=1000"),
+            None,
+        );
         json::parse_value(&reply.body)
             .ok()
             .and_then(|page| page["items"].as_array().map(|items| items.to_vec()))
@@ -4441,10 +4444,13 @@ impl<'t> Matrix<'t> {
                 faults.push(Fault::product(6, "a sealed record has no unit identifier"));
             }
         }
-        let unit = records
-            .first()
-            .and_then(|r| r["unit"].as_str())
-            .map(str::to_owned);
+        // The cell's unit is its ONE sealed record's: none, or more than one, names no unit (check 6
+        // states the count), so no other unit's audit rows or bill are judged as this cell's.
+        let one: Option<&Value> = match records.as_slice() {
+            [record] => Some(record),
+            _ => None,
+        };
+        let unit = one.and_then(|r| r["unit"].as_str()).map(str::to_owned);
         let read = match answered {
             Ok(read) => read,
             Err(why) => {
@@ -4747,14 +4753,14 @@ impl<'t> Matrix<'t> {
         if run != Run::Failing {
             // The billing of the plane whose unit was sealed (with none sealed bill_holds refuses
             // the count and reads no billing).
-            let billing = match records.first() {
+            let billing = match one {
                 Some(record) => self.billing_of(record),
                 None => Ok(PlaneBilling::default()),
             };
             match billing {
                 Ok(billing) => {
                     faults.extend(bill_holds(cell, case, &records, &billing));
-                    if let Some(record) = records.first() {
+                    if let Some(record) = one {
                         let label = match run {
                             Run::Stream(cut) => format!("{} ({})", cell.label(), cut.word()),
                             _ => cell.label(),
