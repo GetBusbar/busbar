@@ -1597,8 +1597,10 @@ fn doc_for(
             description: "The caller's own operation under `Idempotency-Key`: `state` is one of \
                 `applied`, `rejected` or `in_flight`, with the status, the request digest, the \
                 times, the config generation it ran under, and the stored response. A 404 means \
-                the key is unknown or past retention. `?principal=` reads another principal's \
-                operation and needs the `full` scope."
+                the key is unknown or past retention. Only the principal that sent an operation \
+                reads it, at every scope: `?principal=` naming the caller is the same read, and \
+                naming any other principal is refused 403 `forbidden`, reason \
+                `foreign_principal`, before the key or the Store is read."
                 .to_string(),
             success: Success::Json(
                 schema_of(gen.subschema_for::<OperationView>()),
@@ -1609,9 +1611,20 @@ fn doc_for(
                 json!({"name": "key", "in": "path", "required": true,
                        "schema": {"type": "string", "minLength": 1, "maxLength": 128}}),
                 json!({"name": "principal", "in": "query", "required": false,
+                       "description": "Optional; when present it must name the caller. Any other \
+                           principal is refused 403 `foreign_principal`.",
                        "schema": {"type": "string"}}),
             ],
             errors: vec![
+                (
+                    "403",
+                    "`forbidden`, reason `foreign_principal`: `principal` names another \
+                     principal. An operation is read only by the principal that sent it, at every \
+                     scope (a `full` credential included), so the answer names no scope and \
+                     carries no `WWW-Authenticate` challenge; it is the same for a known and an \
+                     unknown key"
+                        .to_string(),
+                ),
                 (
                     "404",
                     "`not_found`: the key is unknown or past retention".to_string(),

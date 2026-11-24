@@ -827,18 +827,10 @@ pub(crate) async fn get_operation(
         || "anonymous".to_string(),
         |Extension(p)| p.actor_id().to_string(),
     );
+    // The lookup below is keyed by the authenticated actor alone: `principal` can only refuse,
+    // never widen what is read.
     if query.get("principal").is_some_and(|other| *other != actor) {
-        let full = crate::v1::contract::Scope::Full.as_str();
-        return gate::with_insufficient_scope_challenge(
-            gate::admin_error_envelope_with(
-                403,
-                "forbidden",
-                Some(gate::REASON_INSUFFICIENT_SCOPE),
-                "reading another principal's operation needs the full admin scope",
-                &gate::scope_details(full),
-            ),
-            full,
-        );
+        return foreign_principal_refusal(&actor);
     }
     let missing = || err_json(&AdminError::not_found("operation"));
     if !valid_idempotency_key(&key) {
@@ -896,6 +888,38 @@ pub(crate) async fn get_operation(
         body.to_string(),
     )
         .into_response()
+}
+
+/// The closed reason of [`foreign_principal_refusal`] (`busbar_kernel::admin::reasons`).
+const REASON_FOREIGN_PRINCIPAL: &str = "foreign_principal";
+
+/// The 403 of `GET /operations/{key}` whose `principal` names someone other than the caller. An
+/// operation is read only by the principal that sent it, at every scope (a `full` credential
+/// included), so the answer names no scope and carries no `WWW-Authenticate` challenge: no
+/// credential would pass. It is answered before the key is checked or the Store is read, so it is
+/// the same for a known and an unknown key. The other name is caller input: never echoed, never
+/// logged. The refusal is logged at `warn` with the caller and the request id the answer carries.
+fn foreign_principal_refusal(actor: &str) -> Response {
+    let response = gate::admin_error_envelope_with(
+        403,
+        "forbidden",
+        Some(REASON_FOREIGN_PRINCIPAL),
+        "an operation is read only by the principal that sent it: `principal` must be omitted or \
+         name the caller",
+        &busbar_contract::json::json!({}),
+    );
+    let request_id = response
+        .headers()
+        .get(gate::HEADER_REQUEST_ID)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    tracing::warn!(
+        principal = %actor,
+        request_id,
+        reason = REASON_FOREIGN_PRINCIPAL,
+        "GET /operations/{{key}} refused: `principal` names another principal"
+    );
+    response
 }
 
 /// What the serving process is, read once per `GET /operations/{key}`: an operation's `result`

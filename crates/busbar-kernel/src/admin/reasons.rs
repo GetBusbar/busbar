@@ -128,6 +128,10 @@ pub const REASONS: &[ReasonRow] = &[
     // Section 1.3.
     // RFC 6750 §3.1 `insufficient_scope` (owner rule 42), the word the 403 challenge carries.
     row!("insufficient_scope", "forbidden", 403, details SCOPE_DETAILS),
+    // SW-1: `GET /operations/{key}` with a `principal` naming another principal. An operation is
+    // read only by the principal that sent it, at every scope, so this 403 names no scope and
+    // carries no scope challenge.
+    row!("foreign_principal", "forbidden", 403),
     row!("credential_expired", "unauthorized", 401),
     row!("credential_revoked", "unauthorized", 401),
     row!("credential_invalid", "unauthorized", 401),
