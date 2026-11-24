@@ -496,20 +496,11 @@ pub(crate) const SECRET_BEARING_TYPES: &[(&str, SecretBearing)] = &[
         "Program",
         SecretBearing::NotInResolvedConfig(
             "a member PROGRAM the host reads off a plane's settings at open and refresh \
-             (`busbar_contract::conn::Program`), never a `RootCfg` type: its `env_refs` \
-             references are resolved when the need that names the program is declared and on the \
-             refresher's lease, with the config-time proof (#865, row 166), and held for its \
-             spawns in a `SpawnEnv`; one that does not resolve refuses every spawn, naming the \
-             variable.",
-        ),
-    ),
-    (
-        "SpawnEnv",
-        SecretBearing::NotInResolvedConfig(
-            "the connector's HELD environment of one member program (its spawn environment, \
-             #865, row 166): a runtime CARRIER built from a \
-             `Program`'s `env_refs` when its need is declared, resolved there and on the \
-             refresher's lease and never at a spawn; it is never part of `RootCfg`.",
+             (`busbar_contract::conn::Program`), never a `RootCfg` type. The connector refuses \
+             every need that names a program (UNSERVED), so nothing is spawned from it and its \
+             `env_refs` are never resolved. A local program's secret environment lives in the \
+             stdio upstream's `StdioCommand.env` and is resolved by core at every spawn \
+             (`channels::stdio`); one that does not resolve refuses the spawn.",
         ),
     ),
     (
@@ -555,9 +546,9 @@ pub(crate) const SECRET_BEARING_TYPES: &[(&str, SecretBearing)] = &[
     (
         "Entry",
         SecretBearing::NotInResolvedConfig(
-            "the `#[cfg(test)]` neutral source fixture's table row in \
-             `busbar-core-connector::spawn_env` (52237f7b88), standing in for a secret source in \
-             config-time custody tests; a test fixture, never part of `RootCfg`.",
+            "one instance's bindings in the plugin-config binder (`plugin_config::binder`): a \
+             runtime carrier built FROM the references the walk already reported (its `secrets` \
+             and `RefEntry` rows); never part of `RootCfg`.",
         ),
     ),
     (
