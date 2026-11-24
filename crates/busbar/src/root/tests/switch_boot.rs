@@ -75,3 +75,68 @@ fn the_cold_read_tick_runs_off_the_request_path() {
         assert!(!production(source).contains("cold_read_tick"));
     }
 }
+
+const CUSTODY_RS: &str = include_str!(
+    "../../../../busbar-kernel/src/off_path/governance/persistence/custody_leftover.rs"
+);
+const MIGRATION_MD: &str = include_str!("../../../../../docs/migration-1.6.md");
+
+/// THE SWITCH point 1 (D1): boot runs the pre-release custody scan and refuses on its answer
+/// BEFORE the journal opens, before the money writer and the seam's sink are bound and before the
+/// book is Ready; main serves (the listeners bind) only from the Ready book.
+#[test]
+fn boot_refuses_leftover_custody_before_the_cold_path_writes_and_before_any_listener() {
+    let scan = at(
+        BOOT_RS,
+        "super::boot_app::refuse_leftover_custody(\n            busbar_kernel::governance::persistence::custody_leftover::leftover_custody(&self.core)",
+    );
+    for later in [
+        "RuntimeJournal::open(",
+        "MoneyWriter::open(",
+        "seam::install_sink(",
+        ".hydrate_node_budgets(",
+        "self.phase = BookPhase::Ready;",
+    ] {
+        assert!(
+            scan < at(BOOT_RS, later),
+            "the custody scan runs before `{later}`"
+        );
+    }
+    assert!(
+        production(BOOT_RS)[scan..].contains(")?;"),
+        "a refusal ends the boot"
+    );
+    assert!(at(MAIN_RS, "boot_app.take()") < at(MAIN_RS, "root::serve::compose("));
+}
+
+/// Designer binding (money/DG): docs/migration-1.6.md's BUSBAR-9029 sentence states what the
+/// boot does. The sentence says a store holding any fleet cap record a 1.6.0 development build
+/// wrote is refused at boot as BUSBAR-9029; the boot scan reads the fleet cap namespace and its
+/// refusal for that family is BUSBAR-9029, and boot refuses on it (test above).
+#[test]
+fn the_migration_guide_9029_sentence_is_what_the_boot_does() {
+    let text = MIGRATION_MD
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let sentence = text
+        .split(". ")
+        .find(|sentence| sentence.contains("BUSBAR-9029"))
+        .expect("the migration guide names BUSBAR-9029");
+    assert!(sentence.contains("fleet cap record"), "{sentence}");
+    assert!(sentence.contains("refused at boot"), "{sentence}");
+    let scan = CUSTODY_RS
+        .split("pub async fn leftover_custody(")
+        .nth(1)
+        .and_then(|body| body.split("\n}\n").next())
+        .expect("leftover_custody");
+    assert!(scan.contains("fleet_cap_records(store)"), "{scan}");
+    let refused = refuse_leftover_custody(Ok(Some(CustodyLeftover {
+        namespace: "busbar.fleetcap1",
+        count: 1,
+        more: false,
+        first_key: Vec::new(),
+    })))
+    .expect_err("a pre-release fleet cap record refuses the boot");
+    assert!(refused.contains("BUSBAR-9029"), "{refused}");
+}
