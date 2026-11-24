@@ -167,6 +167,14 @@ const TAG: usize = 32;
 /// How many signing keys' cursor keys a node keeps accepting after a rotation.
 pub const KEPT_KEYS: usize = 16;
 
+/// The longest v4 key (`v4:` and its base64url) a server mints or reads (Designer 2 CHANGE 13:28
+/// point 3: the server never mints a cursor it would refuse). The evidence grows with the chains
+/// behind a cursor (about 60 bytes each, so about a thousand fit); where it would not fit,
+/// [`encode`] mints nothing and the read is refused with its published answer instead, so a reader
+/// is never handed a cursor that every later read refuses. The admin header that carries the
+/// cursor takes this with room to spare.
+pub const KEY_MAX: usize = 60 * 1024;
+
 const KEY_LABEL: &[u8] = b"busbar audit-cursor v1";
 const KEY_ID: &[u8] = b"busbar audit-cursor key id";
 
@@ -209,9 +217,21 @@ fn tagged(scope: &str, body: &[u8]) -> Vec<u8> {
 }
 
 /// The v4 key text after `v4:`: `base` (the position's earlier key) and `evidence`, tagged for
-/// the reader `scope`.
+/// the reader `scope`; `None` when the key would be longer than [`KEY_MAX`], or the evidence is not
+/// strictly ascending by chain (a key [`decode`] would refuse).
 #[must_use]
-pub fn encode(base: &str, evidence: &CursorEvidence, scope: &str) -> String {
+pub fn encode(base: &str, evidence: &CursorEvidence, scope: &str) -> Option<String> {
+    if evidence
+        .chains
+        .windows(2)
+        .any(|pair| pair[0].chain >= pair[1].chain)
+        || evidence
+            .chains
+            .iter()
+            .any(|chain| chain.segments.len() > MAX_SEGMENTS)
+    {
+        return None;
+    }
     let mut out = vec![VERSION];
     put_bytes(&mut out, base.as_bytes());
     put_varint(&mut out, evidence.chains.len() as u64);
@@ -247,12 +267,18 @@ pub fn encode(base: &str, evidence: &CursorEvidence, scope: &str) -> String {
         keys[0].1.sign(&tagged(scope, &out))
     };
     out.extend_from_slice(&tag);
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(out)
+    if 3 + (out.len() * 4).div_ceil(3) > KEY_MAX {
+        return None;
+    }
+    Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(out))
 }
 
 /// The base key text and evidence [`encode`] wrote for `scope`; `None` for anything else.
 #[must_use]
 pub fn decode(text: &str, scope: &str) -> Option<(String, CursorEvidence)> {
+    if 3 + text.len() > KEY_MAX {
+        return None;
+    }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(text)
         .ok()?;

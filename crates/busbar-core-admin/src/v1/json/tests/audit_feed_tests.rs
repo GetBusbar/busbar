@@ -351,3 +351,33 @@ async fn a_k1_audit_cursor_is_refused_with_a_k2_restart() {
         );
     }
 }
+
+/// Designer 2 CHANGE (13:28) point 3: where the cursor a fleet page would carry passes its cap,
+/// the server mints none (it never hands out a cursor it would refuse): the read is `409
+/// conflict`, `cursor_capacity`, and nothing is skipped: each chain still reads with `chain=`,
+/// whose cursor always fits.
+#[tokio::test]
+async fn a_fleet_page_whose_cursor_would_pass_its_cap_is_refused_and_each_chain_still_reads() {
+    let wide = "x".repeat(200);
+    let log = PlaneAuditLog::from_test_entries((1..=400u64).map(|i| AuditEntry {
+        seq: 1,
+        ts: i,
+        at_ms: Some(i * 1000),
+        action: "hook.register".into(),
+        resource: "hook:x".into(),
+        chain: format!("node_{i:016x}_{wide}"),
+        hash: format!("{i:064x}"),
+        ..AuditEntry::default()
+    }));
+    let (status, body) =
+        page_of(get_audit_on(q(&[("order", "asc"), ("limit", "1000")]).0, &log).await).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["reason"], "cursor_capacity", "{body}");
+    let chain = format!("node_{:016x}_{wide}", 7);
+    let (status, page) =
+        page_of(get_audit_on(q(&[("order", "asc"), ("chain", &chain)]).0, &log).await).await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
+    let cursor = page["next_cursor"].as_str().unwrap();
+    assert!(cursor.len() <= super::cursor::HEADER_CURSOR_MAX);
+}
