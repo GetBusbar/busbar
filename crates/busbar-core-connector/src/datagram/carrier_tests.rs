@@ -3,7 +3,9 @@
 
 //! The carrier's port and task rules: a route with no media listen address binds nothing; each session has
 //! its own port and hears only what reaches that port; closing or dropping the leg ends the task and frees
-//! the port; unread pieces are bounded; the description answered is the session's.
+//! the port; unread pieces are bounded; the description answered is the session's; the sessions one carrier
+//! holds are bounded, refused past it before any port, and a session's slot comes back when its task ends;
+//! the outbox drops the newest past its bound, counted.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,7 +19,7 @@ use busbar_ports::transport::{
 };
 use busbar_ports::PortError;
 
-use super::super::port::{Engine, LINE_MEMORY_EXHAUSTED, PIECES_MAX};
+use super::super::port::{Engine, LINE_MEMORY_EXHAUSTED, OUTBOX_MAX, PIECES_MAX};
 use super::super::session::{Effect, Side};
 use super::super::{
     DatagramAudit, HostCertificate, PathRefusal, PathSecurity, PeerDigest, SecureRole, TargetJudge,
@@ -246,6 +248,14 @@ impl Engine for Fake {
 
 /// A carrier over [`Fake`] sessions (`silent`: they never state a description).
 fn fake(ip: Option<IpAddr>, silent: bool) -> (ConnectorDatagramCarrier, Arc<Seen>, Arc<Audit>) {
+    fake_over(Arc::new(Listeners(ip)), silent)
+}
+
+/// [`fake`] over `listeners`.
+fn fake_over(
+    listeners: Arc<dyn MediaListeners>,
+    silent: bool,
+) -> (ConnectorDatagramCarrier, Arc<Seen>, Arc<Audit>) {
     let seen = Arc::new(Seen::default());
     let audit = Arc::new(Audit::default());
     let opened = Arc::clone(&seen);
@@ -275,7 +285,7 @@ fn fake(ip: Option<IpAddr>, silent: bool) -> (ConnectorDatagramCarrier, Arc<Seen
     );
     let carrier = ConnectorDatagramCarrier::over(
         open,
-        Arc::new(Listeners(ip)),
+        listeners,
         Arc::clone(&audit) as Arc<dyn DatagramAudit>,
     );
     (carrier, seen, audit)
@@ -453,4 +463,138 @@ async fn a_session_that_states_no_description_is_closed_and_unavailable() {
     ));
     assert_eq!(seen.closes.load(Ordering::SeqCst), 1);
     assert_eq!(audit.ended(), vec![(ROUTE, RENDEZVOUS_TIMEOUT)]);
+}
+
+/// A media listen address that counts how often it was asked: a session is refused as capacity before core
+/// asks where to bind, so no port exists for it.
+struct CountedListeners {
+    ip: IpAddr,
+    asked: AtomicUsize,
+}
+
+impl MediaListeners for CountedListeners {
+    fn bind_ip(&self, _: u32) -> Option<IpAddr> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Some(self.ip)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_past_the_bound_is_refused_as_capacity_and_binds_no_port() {
+    let listeners = Arc::new(CountedListeners {
+        ip: LOOPBACK,
+        asked: AtomicUsize::new(0),
+    });
+    let (mut carrier, seen, _) =
+        fake_over(Arc::clone(&listeners) as Arc<dyn MediaListeners>, false);
+    carrier.max_sessions = 2;
+    let a = accepted(&carrier).await;
+    let b = accepted(&carrier).await;
+    assert_eq!(listeners.asked.load(Ordering::SeqCst), 2);
+
+    // Bound + 1: refused as capacity (the kernel's 429 "the media session limit is reached"), both ways.
+    assert!(matches!(
+        carrier.accept(ROUTE, "offer").await,
+        Err(RecordsDenied::Quota)
+    ));
+    assert!(matches!(
+        carrier.dial(ROUTE, b"opening").await,
+        Err(RecordsDenied::Quota)
+    ));
+    assert_eq!(
+        listeners.asked.load(Ordering::SeqCst),
+        2,
+        "a refused session never reaches the bind"
+    );
+    assert_eq!(seen.begun.load(Ordering::SeqCst), 2, "no session begun");
+
+    // Neither held session is disturbed: each still hears its own port.
+    let far = UdpSocket::bind((LOOPBACK, 0)).unwrap();
+    for (leg, bytes) in [(&a, &b"still-a"[..]), (&b, &b"still-b"[..])] {
+        far.send_to(bytes, leg.local).unwrap();
+        let piece = tokio::time::timeout(BOUND, leg.next())
+            .await
+            .expect("the held session still hears its port")
+            .expect("a piece");
+        assert_eq!(piece.bytes, bytes);
+        assert!(leg.shared.lock().ended.is_none());
+    }
+    assert_eq!(seen.closes.load(Ordering::SeqCst), 0);
+
+    // One closes: its slot is free once its task has ended, and a new session is admitted.
+    a.close();
+    ended(&a).await;
+    let c = accepted(&carrier).await;
+    assert_ne!(c.local.port(), b.local.port());
+    assert!(matches!(
+        carrier.accept(ROUTE, "offer").await,
+        Err(RecordsDenied::Quota)
+    ));
+    drop(b);
+    drop(c);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_that_failed_or_was_dropped_frees_its_slot() {
+    // A session that never describes itself is ended by the carrier: its slot comes back.
+    let (mut carrier, _, _) = fake(Some(LOOPBACK), true);
+    carrier.max_sessions = 1;
+    carrier.wait = Duration::from_millis(50);
+    for _ in 0..3 {
+        let freed = tokio::time::timeout(BOUND, async {
+            loop {
+                match carrier.accept(ROUTE, "offer").await {
+                    Err(RecordsDenied::Quota) => tokio::time::sleep(Duration::from_millis(5)).await,
+                    Err(RecordsDenied::Unavailable) => return,
+                    _ => panic!("a silent session is unavailable"),
+                }
+            }
+        })
+        .await;
+        assert!(freed.is_ok(), "the failed session's slot was released");
+    }
+
+    // A dropped leg frees its slot.
+    let (mut carrier, _, _) = fake(Some(LOOPBACK), false);
+    carrier.max_sessions = 1;
+    let leg = accepted(&carrier).await;
+    let shared = Arc::clone(&leg.shared);
+    drop(leg);
+    tokio::time::timeout(BOUND, shared.wait(|state| state.task_done.then_some(())))
+        .await
+        .expect("the session task ended");
+    drop(accepted(&carrier).await);
+}
+
+/// Datagrams queued for the port past [`OUTBOX_MAX`] in one call are dropped, newest first, and counted.
+#[test]
+fn the_outbox_drops_the_newest_past_its_bound_and_counts_them() {
+    let far = SocketAddr::new(LOOPBACK, 9);
+    let fx: Vec<Effect> = (0..OUTBOX_MAX + 5)
+        .map(|n| Effect::Send {
+            to: far,
+            bytes: vec![u8::try_from(n % 251).unwrap()],
+        })
+        .collect();
+    let engine = Box::new(Fake {
+        seen: Arc::new(Seen::default()),
+        datagrams: Arc::new(AtomicUsize::new(0)),
+        dial: false,
+        silent: false,
+        closed: false,
+    });
+    let mono_ns = crate::clock::now_ns();
+    let now = crate::clock::instant_of(mono_ns);
+    let shared = super::super::port::Shared::new(
+        ROUTE,
+        engine,
+        fx,
+        Arc::new(Audit::default()),
+        now,
+        mono_ns,
+    );
+    let state = shared.lock();
+    assert_eq!(state.queued(), OUTBOX_MAX);
+    assert_eq!(state.outbox_dropped, 5);
+    assert!(state.ended.is_none(), "a full outbox ends nothing");
 }

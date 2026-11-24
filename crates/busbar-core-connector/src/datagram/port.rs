@@ -160,6 +160,8 @@ pub(crate) struct State {
     route: u32,
     /// Datagrams the session asked to send from a call off the task, sent by the task at its next wake.
     outbox: VecDeque<(SocketAddr, Vec<u8>)>,
+    /// Datagrams dropped because the outbox was full (the newest, never one already queued).
+    pub(crate) outbox_dropped: u64,
     /// Pieces for the plane, in the order the session said them.
     pieces: VecDeque<LegPiece>,
     piece_bytes: usize,
@@ -251,6 +253,12 @@ impl State {
         self.engine.stream_kind(stream)
     }
 
+    /// Datagrams queued for the port now (tests).
+    #[cfg(test)]
+    pub(crate) fn queued(&self) -> usize {
+        self.outbox.len()
+    }
+
     /// Pieces held now (tests).
     #[cfg(test)]
     pub(crate) fn held(&self) -> usize {
@@ -284,6 +292,7 @@ impl Shared {
             fx,
             route,
             outbox: VecDeque::new(),
+            outbox_dropped: 0,
             pieces: VecDeque::new(),
             piece_bytes: 0,
             rendezvous: None,
