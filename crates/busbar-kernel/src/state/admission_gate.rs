@@ -2,10 +2,12 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The admission gate ([`super::AppHandle`]): for an admission, a publication sequence, not a
-//! lock. An admission reads the sequence before and after its decision and writes nothing shared;
+//! lock. An admission reads the sequence before and after its decision and the gate writes nothing
+//! shared for it (the decision itself may: the role-binding key table takes its read lock per
+//! call, `state::bound_keys`, counted by the gate test of a role-binding key);
 //! a publication moves it to odd for its section and to the next even value when the section ends.
 //!
-//! So an admission takes no lock another core holds (no reader count): it reads the sequence,
+//! So the gate takes no lock another core holds (no reader count): an admission reads the sequence,
 //! decides, then reads it again. The same value means no publication section began or ended while
 //! it decided, so everything it read was one published generation's, whole; another value means a
 //! publication overlapped the decision, which is then judged again (and, holding the generation
