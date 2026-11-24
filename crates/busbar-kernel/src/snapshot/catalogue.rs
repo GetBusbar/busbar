@@ -430,6 +430,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
     ),
     // Governance and durability.
     row(
+        UNIT_AUDIT_MISSES_TOTAL,
+        Counter,
+        &[],
+        Some(Unit::Count),
+        "note_unit_audit calls that matched zero or several live checkpoint entries; the removal used its cold journal lookup",
+    ),
+    row(
         UNIT_CHECKPOINTS_TERMINAL,
         Gauge,
         &[],
