@@ -66,7 +66,7 @@ fn kernel(
         tickets,
         standing: busbar_kernel::plane_driver::policy_standing(
             app.governance.clone(),
-            app.role_bindings.clone(),
+            app.role_bindings().clone(),
         ),
         judge: dest,
         credentials: Arc::new(crate::root::credentials::AppCredentials::new(

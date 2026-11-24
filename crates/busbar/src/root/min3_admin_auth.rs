@@ -143,7 +143,7 @@ fn refuse_responder_authority(app: &App, auth: &AuthSet) -> Result<(), String> {
         if instance.opened.port.responder().is_none() {
             continue;
         }
-        if app.role_bindings.contains_key(name) {
+        if app.role_bindings().contains_key(name) {
             return Err(coded::config_role_binding_invalid(format_args!(
                 "auth.role_bindings.{name}: '{name}' is a responder (D_RESPONDER): it never \
                  identifies anyone, so a binding under it grants nothing. Remove \
