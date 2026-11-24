@@ -870,8 +870,8 @@
     "slug": "config-member-set-breaker-invalid",
     "title": "A member set's circuit-breaker settings are invalid",
     "severity": "fatal",
-    "summary": "A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0].",
-    "action": "Fix the field the message names under `<root term>.<set>.breaker:`; docs/circuit-breaker.md gives every default.",
+    "summary": "A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0]. A plugin instance's `plugins.breakers.<instance>` block is judged by the same rules, merged over its kind's default, with `max_cooldown_secs` at most 3600; the block is also refused when it names no configured plugin instance, or a name configured under two kinds.",
+    "action": "Fix the field the message names under `<root term>.<set>.breaker:` or `plugins.breakers.<instance>:` (or name a configured instance); docs/circuit-breaker.md gives every default.",
     "since": "1.6.0",
     "retired": false
   },
