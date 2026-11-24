@@ -127,7 +127,10 @@ impl AuditServices {
         floor: Option<FloorHints>,
         book: Arc<Mutex<super::Durability>>,
     ) -> bool {
-        let _ = self.clock.set(Arc::clone(&clock));
+        let mut unstarted = self.unstarted.lock().unwrap_or_else(|p| p.into_inner());
+        if unstarted.is_none() {
+            return false;
+        }
         let host = super::host_identity();
         let template = busbar_kernel_audit::Stamp {
             node: self.node,
@@ -156,14 +159,12 @@ impl AuditServices {
             threads,
             pending,
             delegated,
-        }) = self
-            .unstarted
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()
+        }) = unstarted.take()
         else {
             return false;
         };
+        drop(unstarted);
+        let _ = self.clock.set(Arc::clone(&clock));
         let boot = self.boot.lock().unwrap_or_else(|p| p.into_inner()).take();
         let needs_boot = !pending.is_empty() || delegated.is_some();
         if needs_boot && boot.is_none() {

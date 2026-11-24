@@ -84,10 +84,14 @@ fn host_reference_input(reference: crate::config::SecretRef) -> crate::config::R
     cfg.providers.insert("acme".into(), provider.into());
     cfg
 }
-fn semantic_reference_errors(cfg: &crate::config::RootCfg) -> Vec<String> {
-    let mut errors = Vec::new();
-    super::super::validate_cost_model(cfg, &mut errors);
-    errors
+fn assert_no_semantic_reference_refusal(cfg: &crate::config::RootCfg, module: &str) {
+    let errors = super::super::validate(cfg).err().unwrap_or_default();
+    assert!(
+        errors
+            .iter()
+            .all(|line| !line.contains(module) && !line.contains("providers.acme.api_key")),
+        "pre-registry validation refused the reference to {module}: {errors:?}"
+    );
 }
 
 #[test]
@@ -95,10 +99,7 @@ fn secret_ref_plugin_backed_module_passes_when_plugin_present() {
     for module in ["vault", "acme-secret-vault"] {
         let cfg = host_reference_input(crate::config::secret::fixed_reference(module));
 
-        assert!(
-            semantic_reference_errors(&cfg).is_empty(),
-            "pre-registry validate must not reject plugin-backed module '{module}'"
-        );
+        assert_no_semantic_reference_refusal(&cfg, module);
 
         assert!(
             reference_module_row(
@@ -116,10 +117,7 @@ fn secret_ref_plugin_backed_module_passes_when_plugin_present() {
 fn secret_ref_typo_module_still_fails_at_preflight() {
     let cfg = host_reference_input(crate::config::secret::fixed_reference("vaultt"));
 
-    assert!(
-        semantic_reference_errors(&cfg).is_empty(),
-        "pre-registry validate cannot (and must not) reject the unknown module by itself"
-    );
+    assert_no_semantic_reference_refusal(&cfg, "vaultt");
     let err = reference_module_row("providers.acme.api_key", "vaultt", false, None)
         .expect_err("a typo'd secret module with no plugin must fail the pre-flight");
     assert!(

@@ -139,7 +139,12 @@ async fn after_restart_head_tip_and_every_anchor_survive() {
     let tip = reopened.record.heads().tip().unwrap();
     assert_eq!((tip.seq, tip.hash.as_str()), (3, sealed[2].hash.as_str()));
     assert_eq!(reopened.record.heads().anchors(), anchors_before);
-    assert_eq!(expose::range_body(&sealed, 1, 2), range_before);
+    let window = reopened
+        .chain_at()
+        .audit_window(1, 2)
+        .await
+        .expect("persisted audit window");
+    assert_eq!(expose::range_body(&window, 1, 2), range_before);
 }
 
 /// audit-chain-digest-v4 §6 (Decision 82): the permanent head samples and the tip are retained in

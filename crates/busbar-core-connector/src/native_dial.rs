@@ -701,12 +701,25 @@ fn timer_at(from: Instant, after: Duration) -> Pin<Box<tokio::time::Sleep>> {
     }
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static USE_TOKIO_DIAL_CLOCK: ();
+}
+
 /// One reading of the clock a dialled session runs on ([`crate::off_path::framing::session_clock`]: the
 /// instant and, taken with it, the host's `mono` that WAKE_AT and `ConnIn.mono_ns` are stated in), counted.
 fn read_clock() -> (Instant, u64) {
     busbar_contract::work_count::tally(busbar_contract::work_count::Work::ClockRead);
     #[cfg(test)]
-    crate::clock::reads::read();
+    {
+        crate::clock::reads::read();
+        if USE_TOKIO_DIAL_CLOCK.try_with(|()| ()).is_ok() {
+            return (
+                tokio::time::Instant::now().into_std(),
+                busbar_plugin_abi::host_side::host_vt::vt::mono(),
+            );
+        }
+    }
     crate::off_path::framing::session_clock()
 }
 

@@ -60,14 +60,14 @@ fn random_0_and_65_537_fail_to_compile() {
     std::fs::copy(here.join("../../Cargo.lock"), dir.join("Cargo.lock")).unwrap();
     std::fs::write(dir.join("src/main.rs"), PROBE).unwrap();
     let build = |features: &[&str]| {
-        Command::new(env!("CARGO"))
+        let mut command = Command::new(env!("CARGO"));
+        command
             .args(["build", "--offline", "--quiet", "--manifest-path"])
             .arg(dir.join("Cargo.toml"))
             .arg("--target-dir")
             .arg(dir.join("target"))
-            .args(features)
-            .output()
-            .expect("run cargo")
+            .args(features);
+        crate::arena_rig::output_with_deadline(&mut command, std::time::Duration::from_secs(300))
     };
     let edges = build(&[]);
     assert!(

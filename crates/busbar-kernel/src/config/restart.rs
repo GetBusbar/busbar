@@ -139,6 +139,16 @@ pub(crate) struct Source {
 }
 
 impl Source {
+    const DEREGISTER_DELAY_PATH: &'static str = "/shutdown/deregister_delay";
+    const RESPONSE_HEADERS_PATH: &'static str = "/telemetry/response_headers";
+
+    fn update_pending(&self, boot: &Self, paths: &mut Vec<String>) {
+        paths.retain(|path| {
+            path != Self::DEREGISTER_DELAY_PATH && path != Self::RESPONSE_HEADERS_PATH
+        });
+        paths.extend(self.changed(boot));
+    }
+
     fn capture(cfg: &DeployCfg) -> Self {
         Self {
             deregister_delay: cfg.shutdown.delay(),
@@ -155,10 +165,10 @@ impl Source {
     fn changed(&self, boot: &Self) -> Vec<String> {
         let mut paths = Vec::new();
         if self.deregister_delay != boot.deregister_delay {
-            paths.push("/shutdown/deregister_delay".to_owned());
+            paths.push(Self::DEREGISTER_DELAY_PATH.to_owned());
         }
         if self.headers != boot.headers {
-            paths.push("/telemetry/response_headers".to_owned());
+            paths.push(Self::RESPONSE_HEADERS_PATH.to_owned());
         }
         if self.admin_mtls != boot.admin_mtls {
             paths.push("/admin_require_mtls".to_owned());
@@ -185,7 +195,7 @@ impl Source {
 pub(crate) fn capture_documents(app: &mut crate::state::App, cfg: &DeployCfg) {
     let candidate = Source::capture(cfg);
     if let Some(boot) = &app.boot_restart_source {
-        app.config_pending_restart.extend(candidate.changed(boot));
+        candidate.update_pending(boot, &mut app.config_pending_restart);
         app.config_pending_restart.sort();
         app.config_pending_restart.dedup();
     } else {
@@ -372,9 +382,13 @@ mod shutdown_tests {
             "the next boot consumes the stored value"
         );
         document.shutdown = Default::default();
-        assert!(
-            Source::capture(&document).changed(&boot).is_empty(),
-            "reset removes the pending restart difference"
+        let mut pending = vec!["/limits/idle_conns_per_host".to_owned()];
+        changed.update_pending(&boot, &mut pending);
+        assert_eq!(
+            pending,
+            ["/limits/idle_conns_per_host", "/shutdown/deregister_delay"]
         );
+        Source::capture(&document).update_pending(&boot, &mut pending);
+        assert_eq!(pending, ["/limits/idle_conns_per_host"]);
     }
 }

@@ -182,6 +182,15 @@ impl MeteringRole {
 }
 
 impl MeteringPricingV1 {
+    pub(super) fn borrowed_identity(&self) -> (u8, Option<&str>) {
+        // Keep the ordering of MeteringRole's variants for canonical correction rows.
+        match self {
+            Self::SelectedUsage => (0, None),
+            Self::SelectedRequest => (1, None),
+            Self::SelectedFee { lane, .. } => (2, lane.as_deref()),
+        }
+    }
+
     pub fn identity(&self) -> MeteringRole {
         match self {
             Self::SelectedUsage => MeteringRole::Usage,
@@ -233,7 +242,7 @@ impl MeteringPricingV1 {
     }
 
     pub fn checked_add(&self, other: &Self) -> Result<Self, CountError> {
-        if self.identity() != other.identity() {
+        if self.borrowed_identity() != other.borrowed_identity() {
             return Err(CountError::Malformed);
         }
         match (self, other) {

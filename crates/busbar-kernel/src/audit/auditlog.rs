@@ -1526,6 +1526,13 @@ struct PendingAuditDrain<'a> {
     active: bool,
 }
 
+impl PendingAuditDrain<'_> {
+    async fn run(self, drain: impl std::future::Future<Output = ()>) {
+        let _owner = self;
+        drain.await;
+    }
+}
+
 impl Drop for PendingAuditDrain<'_> {
     fn drop(&mut self) {
         if self.active {
@@ -1805,11 +1812,11 @@ fn drain_pending_audit() {
             .draining = false;
         return;
     };
-    runtime.spawn(async move {
-        let _owner = PendingAuditDrain {
-            queue: &PENDING_AUDIT,
-            active: true,
-        };
+    let owner = PendingAuditDrain {
+        queue: &PENDING_AUDIT,
+        active: true,
+    };
+    runtime.spawn(owner.run(async move {
         match tokio::time::timeout(
             std::time::Duration::from_secs(2),
             drain_native(&PENDING_AUDIT, &AUDIT_LOG, native),
@@ -1822,7 +1829,7 @@ fn drain_pending_audit() {
                 "native audit drain timed out; original operation and envelope remain queued"
             ),
         }
-    });
+    }));
 }
 
 /// Resolve retained audit originals during orderly shutdown or an explicit retry.

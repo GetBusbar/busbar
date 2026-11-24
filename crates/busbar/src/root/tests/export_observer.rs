@@ -97,11 +97,11 @@ fn facts(count: u64) -> ExportLossFacts {
 #[test]
 fn first_loss_freezes_facts_and_owned_unknown_never_transfers_again() {
     let mut first = FirstLoss::<Arc<AtomicU64>>::default();
-    assert!(first.record(facts(7)));
+    assert!(first.record(|| facts(7)));
     let mut later = facts(9);
     later.observed_at = 99;
     later.kind = ExportLossKind::IntegrityFailed;
-    assert!(!first.record(later));
+    assert!(!first.record(|| later));
     let calls = AtomicU64::new(0);
     assert!(
         first.step(
@@ -142,7 +142,7 @@ fn first_loss_freezes_facts_and_owned_unknown_never_transfers_again() {
     assert!(first.settled());
     assert_eq!(first.facts, Some(facts(7)));
     assert!(
-        !first.record(facts(20)),
+        !first.record(|| panic!("settled loss must not build another record")),
         "confirmation does not reset first-loss identity"
     );
 }

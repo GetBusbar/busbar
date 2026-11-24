@@ -292,6 +292,25 @@ async fn records_scan_bounded() {
 }
 
 #[tokio::test]
+async fn records_scan_budget_includes_empty_windows() {
+    let bound = busbar_core_admin::v1::records::RECORDS_SCAN_BOUND;
+    let view = Memory::sealed((1..=bound + 1).map(|n| n * 1_000));
+    view.0.lock().unwrap().1.retain(|row| row.seq == bound + 1);
+
+    let (status, body) = page(&view, "").await;
+    assert_eq!(status, 200, "{body}");
+    assert!(seqs(&body).is_empty());
+    assert_eq!(body["complete"], false);
+    let cursor = body["next_cursor"].as_str().unwrap();
+    assert_eq!(cursor, format!("rc1.{NODE:016x}.{}", bound + 1));
+
+    let (status, body) = page(&view, &format!("?cursor={cursor}")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(seqs(&body), vec![bound + 1]);
+    assert_eq!(body["complete"], true);
+}
+
+#[tokio::test]
 async fn records_from_ms_seeks() {
     let bound = busbar_core_admin::v1::records::RECORDS_SCAN_BOUND;
     let view = Memory::sealed((1..=bound + 100).map(|n| n * 1_000));

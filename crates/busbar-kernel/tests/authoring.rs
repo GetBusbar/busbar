@@ -39,6 +39,31 @@ fn authoring_views_preserve_nested_settings_references_and_omitted_overlay_field
 }
 
 #[test]
+fn overlay_authoring_retains_an_explicit_hook_output_window() {
+    let doc: overlay::OverlayDoc = serde_json::from_value(json!({
+        "version": overlay::OVERLAY_VERSION,
+        "hooks": {
+            "small": {"module": "fixture", "kind": "gate", "phase": ["output"],
+                      "output_window_bytes": 4096},
+            "default": {"module": "fixture", "kind": "gate", "phase": ["output"]}
+        }
+    }))
+    .unwrap();
+    let seal = busbar_kernel::seal::acquire();
+    let wire = serde_json::to_value(doc.authoring(&seal)).unwrap();
+    assert_eq!(wire["hooks"]["small"]["output_window_bytes"], json!(4096));
+    assert!(wire["hooks"]["default"]
+        .get("output_window_bytes")
+        .is_none());
+    let restored: overlay::OverlayDoc = serde_json::from_value(wire).unwrap();
+    assert_eq!(restored.hooks["small"].output_window(), 4096);
+    assert_eq!(
+        restored.hooks["default"].output_window(),
+        DEFAULT_OUTPUT_WINDOW_BYTES
+    );
+}
+
+#[test]
 fn auth_authoring_retains_null_options_and_exact_owner_document() {
     let expected = json!({
         "module":"auth-owner","max_admin_scope":null,

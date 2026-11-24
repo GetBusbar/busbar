@@ -767,6 +767,22 @@ fn a_panicking_store_behind_its_door_is_a_queued_fault_not_an_unwind() {
 }
 
 #[test]
+fn dropping_an_unpolled_background_drain_releases_the_queue() {
+    let queue = PendingAuditQueue::new(1);
+    queue.rows.lock().unwrap().draining = true;
+
+    let owner = PendingAuditDrain {
+        queue: &queue,
+        active: true,
+    };
+    let drain = owner.run(std::future::pending());
+    assert!(queue.rows.lock().unwrap().draining);
+    drop(drain);
+
+    assert!(!queue.rows.lock().unwrap().draining);
+}
+
+#[test]
 fn pending_audit_queue_drains_in_fifo_order() {
     let q = PendingAuditQueue::new(8);
     q.enqueue(pending("admin", 1));

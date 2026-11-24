@@ -102,6 +102,9 @@ impl PersistenceBackend for MemoryBackend {
                 }
                 bytes += at.key.len() + value.expose(&seal).len();
                 if rows.len() == request.max_items || bytes > request.max_bytes {
+                    if rows.is_empty() {
+                        return Err(Failure::Refused);
+                    }
                     more = true;
                     break;
                 }
@@ -233,4 +236,42 @@ pub(crate) async fn memory_store_on(backend: Arc<MemoryBackend>) -> Arc<CoreStor
 
 pub(crate) fn lose_next_reply(backend: &MemoryBackend) {
     backend.lose_reply.store(true, Ordering::SeqCst);
+}
+
+#[tokio::test]
+async fn scan_refuses_when_the_first_matching_row_cannot_fit() {
+    let backend = MemoryBackend::default();
+    let namespace = NamespaceId([4; 16]);
+    let key = b"row".to_vec();
+    let value = vec![1, 2, 3];
+    let row_bytes = key.len() + value.len();
+    backend.state.lock().unwrap().rows.insert(
+        Address {
+            namespace: namespace.0,
+            key: key.clone(),
+        },
+        Secret::new(value),
+    );
+
+    let scan = |max_bytes| {
+        Arc::new(Scan {
+            dataset: backend.info().dataset,
+            namespace,
+            prefix: b"r".to_vec(),
+            after: None,
+            generation: None,
+            allow_change: false,
+            max_items: 1,
+            max_bytes,
+        })
+    };
+    assert!(matches!(
+        backend.scan(scan(row_bytes - 1)).await,
+        Err(Failure::Refused)
+    ));
+
+    let page = backend.scan(scan(row_bytes)).await.unwrap();
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!(page.rows[0].0.key, key);
+    assert!(page.next.is_none());
 }

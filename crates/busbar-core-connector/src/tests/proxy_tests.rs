@@ -514,11 +514,33 @@ fn bypass_list_star_exempts_ip_literals_too() {
 
 #[test]
 fn request_method_env_does_not_disable_proxy() {
-    std::env::set_var("REQUEST_METHOD", "GET");
+    const CHILD: &str = "BUSBAR_CONNECTOR_REQUEST_METHOD_CHILD";
+    let thread = std::thread::current();
+    let name = thread.name().expect("the test's name");
+    if std::env::var(CHILD).as_deref() != Ok(name) {
+        let output = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
+            .env(CHILD, name)
+            .env("REQUEST_METHOD", "GET")
+            .output()
+            .expect("run this test in its own process");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success()
+                && stdout
+                    .lines()
+                    .any(|line| line.starts_with("test result: ok. 1 passed;")),
+            "{name} in its own process: {}\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    assert_eq!(std::env::var("REQUEST_METHOD").as_deref(), Ok("GET"));
     let config = test_config("proxy.corp", 3128, None, "internal");
     let via = selected(&config, true, "api.upstream.test");
     let exempt = config.exempts("api.upstream.test");
-    std::env::remove_var("REQUEST_METHOD");
     assert_eq!(
         via.as_deref(),
         Some("proxy.corp:3128"),

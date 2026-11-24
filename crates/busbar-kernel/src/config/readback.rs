@@ -244,7 +244,7 @@ impl ConfiguredView {
                 (
                     name,
                     json!({
-                        "base_url": presence(true),
+                        "base_url": presence(!p.base_url.is_empty()),
                         "api_key": presence(!p.api_key.is_none()),
                         "token_url": presence(p.token_url.is_some()),
                         "path": presence(p.path.is_some()),
@@ -367,7 +367,7 @@ fn catalog_provider_view(def: &super::ProviderDef) -> Value {
         "auth_style": def.auth.as_ref().map(super::ProviderAuth::as_str),
         "health_config": health_view(def.health.as_ref()),
         "allow_metadata_hosts": def.allow_metadata_hosts,
-        "base_url": presence(true), "path": presence(def.path.is_some()),
+        "base_url": presence(!def.base_url.is_empty()), "path": presence(def.path.is_some()),
         "path_base": presence(def.path_base.is_some()), "token_url": presence(def.token_url.is_some()),
         "scope": presence(def.scope.is_some()), "subject": presence(def.subject.is_some()),
         "error_map_keys": def.error_map.keys().collect::<std::collections::BTreeSet<_>>(),

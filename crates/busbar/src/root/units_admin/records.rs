@@ -868,7 +868,7 @@ impl Scanned {
     }
 }
 
-/// SCAN FORWARD FROM `at`: at most [`RECORDS_SCAN_BOUND`] sealed records, stopping at `limit`
+/// SCAN FORWARD FROM `at`: at most [`RECORDS_SCAN_BOUND`] journal positions, stopping at `limit`
 /// matches or at the head. `Err(())` when the store did not answer.
 pub(crate) async fn scan(
     view: &dyn AuditView,
@@ -877,16 +877,15 @@ pub(crate) async fn scan(
     at: u64,
     head: u64,
 ) -> Result<Scanned, ()> {
+    let mut at = at.max(view.retained_from().unwrap_or(at));
+    let end = head.min(at.saturating_add(RECORDS_SCAN_BOUND));
     let mut out = Scanned {
         items: Vec::new(),
         next: at,
         first: None,
     };
-    let mut scanned = 0u64;
-    let mut at = at;
-    while scanned < RECORDS_SCAN_BOUND && out.items.len() < query.limit && at < head {
-        let room = (RECORDS_SCAN_BOUND - scanned).min(AUDIT_RING as u64);
-        let to = at.saturating_add(room - 1).min(head - 1);
+    while out.items.len() < query.limit && at < end {
+        let to = at.saturating_add(AUDIT_RING as u64 - 1).min(end - 1);
         let mut read = Read::Unavailable;
         let (items, next) = (&mut out.items, &mut out.next);
         let limit = query.limit;
@@ -901,7 +900,6 @@ pub(crate) async fn scan(
                     break;
                 }
                 first.get_or_insert(record.seq);
-                scanned += 1;
                 *next = record.seq.saturating_add(1);
                 let (unit, priceable) = project(record, planes);
                 if filters.admits(&unit) {
@@ -1013,6 +1011,9 @@ pub(crate) async fn records_answer(
             Some(("attribute", name.as_str())),
         );
     }
+    // Arm before capturing the head: a run confirmed after that snapshot must wake the wait.
+    let mut pulse = std::pin::pin!(records_pulse().notified());
+    let _ = pulse.as_mut().enable();
     let (node, head) = bounds(view);
     let cursor = match query.cursor.as_deref().map(Cursor::decode) {
         None => None,
@@ -1044,9 +1045,6 @@ pub(crate) async fn records_answer(
         },
         (None, None) => 1,
     };
-    // Armed before the scan, so a run confirmed between the scan and the wait still wakes it.
-    let mut pulse = std::pin::pin!(records_pulse().notified());
-    let _ = pulse.as_mut().enable();
     let mut scanned = match scan(view, planes, &query, start, head).await {
         Ok(scanned) => scanned,
         Err(()) => return refused(503, "unavailable", None, "the chain did not answer", None),

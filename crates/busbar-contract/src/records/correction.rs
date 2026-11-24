@@ -200,7 +200,7 @@ fn metering_identity(
     &str,
     &str,
     u64,
-    Option<super::MeteringRole>,
+    Option<(u8, Option<&str>)>,
 ) {
     (
         &row.key_id,
@@ -209,7 +209,9 @@ fn metering_identity(
         &row.key_group_at_use,
         &row.pricing_version,
         row.priced_from_ms,
-        row.pricing.as_ref().map(|pricing| pricing.identity()),
+        row.pricing
+            .as_ref()
+            .map(|pricing| pricing.borrowed_identity()),
     )
 }
 

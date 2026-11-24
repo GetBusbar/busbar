@@ -10,6 +10,7 @@ mod money;
 
 pub mod catalogue;
 mod source;
+pub(crate) use source::output::series_labels;
 
 pub(crate) use source::request_store;
 
