@@ -149,8 +149,8 @@ fn take_positives_mode(
         return Ok(Some((plain, dated)));
     }
     let op_id = branch.op_id;
-    before.dirty = true;
-    accepted.dirty = true;
+    before.mark_dirty();
+    accepted.mark_dirty();
     before.correction = Some(Box::new(CorrectionBranch {
         op_id,
         window,

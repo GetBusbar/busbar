@@ -494,8 +494,6 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "plugin.trust",
     "principal_held",
     "provision_refused",
-    "recovery_list",
-    "recovery_resolve",
     "self_serve.mint",
     "shutdown.drain_incomplete",
     "store.connected",

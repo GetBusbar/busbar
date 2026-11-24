@@ -886,7 +886,7 @@ impl GovState {
             }
             cell.flushing += 1;
             *cell.flushing_windows.entry(window).or_default() += 1;
-            cell.dirty = true;
+            cell.mark_dirty();
         });
         if let (Some(witness), Some(fee)) = (consumed, flight.fee.as_ref()) {
             witness.defer_to(fee);

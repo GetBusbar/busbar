@@ -656,8 +656,6 @@ fn surface_cases() -> Vec<Case> {
         c!("plugin_rollback_bad_body", "POST", "/plugins/rollback", "/plugins/rollback", None, Some("{"), BAD, INVALID, "malformed_body"),
         c!("plugin_rollback_bad_if_match", "POST", "/plugins/rollback", "/plugins/rollback", Some(BAD_ETAG), Some(r#"{"file":"p.tar.gz"}"#), BAD, INVALID, "malformed_if_match"),
         c!("plugin_rollback_stale", "POST", "/plugins/rollback", "/plugins/rollback", Some(STALE), Some(r#"{"file":"p.tar.gz"}"#), CONFLICT, VERSION, "stale_if_match"),
-        c!("recovery_list_bad_body", "POST", "/ledger/recovery/list", "/ledger/recovery/list", None, Some("{"), BAD, INVALID, "malformed_body"),
-        c!("recovery_resolve_bad_body", "POST", "/ledger/recovery/resolve", "/ledger/recovery/resolve", None, Some("{"), BAD, INVALID, "malformed_body"),
         // keys
         c!("keys_list_bad_cursor", "GET", "/keys", "/keys?cursor=%21%21", None, None, BAD, INVALID, "malformed_cursor"),
         c!("keys_list_bad_limit", "GET", "/keys", "/keys?limit=abc", None, None, BAD, INVALID, "invalid_query_value"),
@@ -1258,13 +1256,6 @@ const UNREACHED: &[(&str, &str, &str, &str)] = &[
         "settings_push",
         "another configuration commit landing between the PATCH's read and its transaction: a \
          race no single request makes",
-    ),
-    (
-        "POST",
-        "/ledger/recovery/resolve",
-        "recovery_conflict",
-        "a retained recovery item (a usage commit whose reply the Store lost) resolved against a \
-         stale fingerprint or revision; a served root over the actual Store loses no reply",
     ),
     (
         "POST",

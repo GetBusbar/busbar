@@ -181,6 +181,14 @@ pub(crate) struct Node {
     /// The cores' audit state and the flusher that pulls it (design 2, A3).
     pub(in crate::root) cores: crate::root::durability::core_audit::CoreFlusher,
 
+    /// THE SWITCH: the money tails the seam hands this node, riding its journal records until they
+    /// commit (`durability::money_tails`).
+    pub(in crate::root) tails: Arc<crate::root::durability::money_tails::TailBook>,
+
+    /// THE SWITCH (B6): the graceful stop's one awaited final batch. Once sealed, the periodic core
+    /// flusher never flushes again (B13): the final pass is the only one.
+    pub(in crate::root) final_flush: busbar_kernel::governance::batch::final_flush::FinalFlush,
+
     /// The node the bound book seals as: the node half of every unit id this node stamps.
     sealing: std::sync::OnceLock<crate::root::durability::LineIdentity>,
 
@@ -212,6 +220,8 @@ impl Node {
             money_refusals: AtomicU64::new(0),
             response_intent: std::sync::OnceLock::new(),
             cores: crate::root::durability::core_audit::CoreFlusher::default(),
+            tails: Arc::default(),
+            final_flush: busbar_kernel::governance::batch::final_flush::FinalFlush::new(),
             sealing: std::sync::OnceLock::new(),
             kernel: Arc::new(kernel),
 

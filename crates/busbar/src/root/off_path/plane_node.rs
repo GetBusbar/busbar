@@ -259,7 +259,14 @@ impl Node {
                 () = self.cores.wake().notified() => false,
                 () = tokio::time::sleep(every) => false,
             };
-            match self.flush_cores().await {
+            // THE SWITCH (B13): the graceful stop's final batch (`final_pass` under `FinalFlush`)
+            // is the ONE last flush. Stopping, or once the final flush has sealed, this loop never
+            // flushes again: a second flusher racing the final pass could commit after the exit
+            // decided what was saved.
+            if stopping || !self.final_flush.admits_flush() {
+                return;
+            }
+            match self.flush_tick().await {
                 Ok(()) => {
                     if let Some(journal) = self.lane.get() {
                         journal.set_flusher_stalled(false);
@@ -292,8 +299,52 @@ impl Node {
                     }
                 }
             }
-            if stopping {
-                return;
+        }
+    }
+
+    /// ONE TICK: the audit flush (when audit is on: a bound book) and, DECOUPLED from it (owner
+    /// rule AUDIT-FINAL), money's own per-node commit of every tail handed since the last tick.
+    /// The money commit runs whether or not the audit flush succeeded and never waits on the
+    /// audit destination. The tick is good only when both are.
+    async fn flush_tick(&self) -> Result<(), String> {
+        let audit = self.flush_cores().await;
+        let money = self.tails.commit(self.clock.now()).await;
+        match (audit, money) {
+            (Ok(()), crate::root::durability::money_tails::MoneyCommitted::Applied) => Ok(()),
+            (Err(why), _) => Err(why),
+            (Ok(()), crate::root::durability::money_tails::MoneyCommitted::Fenced(why))
+            | (Ok(()), crate::root::durability::money_tails::MoneyCommitted::Unavailable(why)) => {
+                Err(format!("money commit: {why}"))
+            }
+        }
+    }
+
+    /// THE GRACEFUL STOP'S FINAL PASS (B6 `Pass`): the audit flush when audit is on, then the
+    /// money commit of every tail still held. Applied only when the money commit took every tail
+    /// AND the audit flush staged and committed every line; fenced when either lost its writer
+    /// authority (nothing later can apply); anything else is unavailable, retried by
+    /// `FinalFlush::run` until its bound.
+    pub(crate) async fn final_pass(&self) -> busbar_kernel::governance::batch::final_flush::Pass {
+        use crate::root::durability::money_tails::MoneyCommitted;
+        use busbar_kernel::governance::batch::final_flush::Pass;
+        use busbar_kernel::persistence::journal::runtime::RuntimeError;
+        let audit = self.flush_cores().await;
+        let money = self.tails.commit(self.clock.now()).await;
+        let audit_fenced = self
+            .lane
+            .get()
+            .and_then(|journal| journal.failed())
+            .is_some_and(|failed| matches!(failed, RuntimeError::Authority));
+        match (audit, money) {
+            (_, MoneyCommitted::Fenced(why)) => Pass::Fenced(format!("money commit: {why}")),
+            _ if audit_fenced => Pass::Fenced("the audit journal lost its writer authority".into()),
+            (Ok(()), MoneyCommitted::Applied) if !self.tails.holds() => Pass::Applied,
+            (Ok(()), MoneyCommitted::Applied) => {
+                Pass::Unavailable("money tails were handed during the final pass".into())
+            }
+            (Err(why), _) => Pass::Unavailable(why),
+            (Ok(()), MoneyCommitted::Unavailable(why)) => {
+                Pass::Unavailable(format!("money commit: {why}"))
             }
         }
     }

@@ -783,17 +783,11 @@ async fn validate(candidate: &mut ReadyCandidate) -> Result<Readiness, Validatio
         .governance
         .as_ref()
         .ok_or(Permanent("candidate governance is missing"))?;
-    governance
-        .resume_correction_verdicts(&candidate.app.cost)
-        .await
-        .map_err(|_| Permanent("candidate correction recovery refused"))?;
-    governance
-        .flush_unit_checkpoints()
-        .await
-        .map_err(|_| Permanent("candidate checkpoint recovery refused"))?;
-    let _ = governance.settle_ticket_operations().await;
-    let _ = governance.flush_budgets().await;
-    let _ = governance.flush_metering().await;
+    // THE SWITCH (D1): no custody to resume or flush. Corrections commit as their own candidate
+    // with their receipt (C1), unit checkpoints have no sink, and the shared budget and metering
+    // cells are never written after the switch (a write here would sit beside the node rows every
+    // reader sums: a double count). Ticket operations are idempotent and settle on the tick.
+    let _settled_tickets = governance.settle_ticket_operations().await;
     let prices = crate::root::kernel::ROOT_RATE_CARD
         .rate_card_store()
         .ok_or(Permanent("candidate prices were not hydrated"))?;

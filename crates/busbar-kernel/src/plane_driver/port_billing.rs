@@ -194,6 +194,11 @@ impl PortBilling {
     /// FEE-DEBT r1: resolve this slot's transferred fee obligations against their exact pinned
     /// owners. Called by the existing native pulse outside every Node, money and budget lock.
     pub async fn resolve_fee_transfers(&self, slot: &NativeOrdinaryTerminalSlot) {
+        // THE SWITCH (C2): no fee flight exists; the fee rides the unit's money tail. Nothing to
+        // resolve.
+        if crate::governance::batch::seam::building() {
+            return;
+        }
         if let Some(observer) = slot.fee_observer() {
             self.gov.resolve_fee_transfers(&observer).await;
         }
@@ -204,6 +209,11 @@ impl PortBilling {
         &self,
         slot: &Arc<NativeOrdinaryTerminalSlot>,
     ) -> Result<bool, NativeAdmissionError> {
+        // THE SWITCH (A1): the cold terminal bills today's facts inline and hands ONE tail off
+        // (SWA); the custody terminal errors without a sink and is never taken after the switch.
+        if crate::governance::batch::seam::building() {
+            return self.money.drive_ordinary_terminal_cold(slot);
+        }
         self.money.drive_ordinary_terminal(slot)
     }
 

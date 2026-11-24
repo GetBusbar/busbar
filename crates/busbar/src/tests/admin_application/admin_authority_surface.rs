@@ -151,9 +151,7 @@ fn authority_of(verb: KernelVerb) -> Authority {
         | V::ChainBreak
         | V::CommitUpgrade
         | V::Adjust
-        | V::AmendRateHistory
-        | V::RecoveryList
-        | V::RecoveryResolve => LEDGER,
+        | V::AmendRateHistory => LEDGER,
         V::GetConfig
         | V::GetConfigDiff
         | V::GetConfigSettings

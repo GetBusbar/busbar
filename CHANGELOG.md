@@ -7,6 +7,9 @@ All notable changes to Busbar are documented here. The format is based on
 
 ## [1.6.0], unreleased
 
+- **Money is written by one batch per node per flush interval; the ledger recovery routes are gone.**
+  1.6.0 Changed: every finished unit's spend and metering are accrued in memory and committed by the node's own batch once per `advanced.usage_flush_interval_ms` (a crash loses at most that interval, or the interval plus the 2 s stall limit while the store cannot commit); a graceful stop commits one final batch and exits 0 when it applied and the writer retired, 75 when it applied but the writer did not retire, 70 when it did not apply. 1.6.0 Removed (admin API revision 24): `POST /api/v1/admin/ledger/recovery/list` and `POST /api/v1/admin/ledger/recovery/resolve` and their audit actions `recovery_list` and `recovery_resolve`: no ledger operation is left undecided, so there is nothing to list or resolve. A store holding custody written by a pre-release 1.6.0 build refuses the boot (`BUSBAR-9029`). See [the admin API](docs/admin-api.md#ledger-views-no-retained-operation-recovery).
+
 - **`/metrics` and `/metrics/hooks` are served on the admin listener only.**
   1.6.0 Changed: 1.5.5 served them on the data listener (`listen`, default `:8080`) behind a virtual key, once a `module: prometheus` export instance was configured. 1.6.0 serves them only on the admin listener (`admin_listen`, default `127.0.0.1:8081`) behind the admin chain (read-only scope is enough), governed by `telemetry.enabled`; the data listener answers `404`. Repoint scrape jobs at the admin listener and give them an admin credential. See [the upgrade guide](docs/migration-1.6.md#metrics-moves-to-the-admin-listener).
 
