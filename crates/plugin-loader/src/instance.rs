@@ -2415,8 +2415,10 @@ pub use busbar_plugin_abi::host_side::driver::SlotCell;
 
 /// PLUGIN-FAULT-POLICY v3: each instance's one breaker cell, mirrored into its slot's state word.
 mod breaker;
+#[cfg(test)]
+use breaker::integrity;
 pub(crate) use breaker::unix_now;
-pub use breaker::{BreakerCfgs, BreakerView};
+pub use breaker::{BreakerCfgs, BreakerView, Reopen};
 
 const PAGE: usize = 64;
 const FAN: usize = 512;
@@ -2630,21 +2632,9 @@ impl SlotTable {
         let Some(breaker) = e.breaker.load_full().filter(|_| !image_owned) else {
             return;
         };
-        let epoch = cell.epoch();
-        // Only the call that moved a live instance to open reports a health change.
-        if cell.quarantine(epoch) {
-            let now = breaker::unix_now();
-            breaker.force_open(now);
-            self.tend_locked(slot, epoch, None, false);
-            self.moved(
-                &rec,
-                &breaker,
-                HealthState::Open,
-                HealthCause::Fault,
-                true,
-                now,
-            );
-        }
+        // PLUGIN-FAULT-POLICY v3: refuse the call, not the plugin. Integrity evidence stops the instance; a
+        // malformed answer or a panic counts on its breaker, and only the fault that trips it opens the instance.
+        self.fault_locked(slot, cell.epoch(), reason, &cell, &rec, &breaker);
     }
 
     fn release(&self, slot: u32, epoch: u32) {

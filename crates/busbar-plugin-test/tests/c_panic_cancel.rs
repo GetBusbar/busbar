@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! C-PANIC-CANCEL (ABI-MIN3-INTERFACE §14): A future's and a session's `Drop` panicking during cancel and close:
-//! FAULT, quarantine, no abort.
+//! FAULT (counted on the instance's breaker:
+//! a panic fails only its call, PLUGIN-FAULT-POLICY v3), no abort.
 //!
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
@@ -20,7 +21,7 @@ use busbar_ports::CallCx;
 use crate::c_cancel_inflight::{counting_waker, poll_once, rig, spec, YieldNeeds};
 
 #[test]
-#[ignore = "blocked on #271, the close half only: a chain's cancel (ChainGuard::cancel) and a session's (busbar-ffi CancelScope, driver::session_cancel) run watched as their slot and report FAULT (a_panicking_chain_cancel_is_watched_and_quarantines_its_instance, a_panicking_session_cancel_is_watched_and_quarantines_its_instance below); `Drop for Instance` (close) runs under entry::guard but its Status is still discarded (busbar-ffi host.rs `let _ = close(..)`), so a close that panics is audited nowhere. The no-abort half runs as a_panicking_drop_in_cancel_or_close_does_not_abort"]
+#[ignore = "blocked on #271, the close half only: a chain's cancel (ChainGuard::cancel) and a session's (busbar-ffi CancelScope, driver::session_cancel) run watched as their slot and report FAULT (a_panicking_chain_cancel_is_watched_and_fails_only_its_call, a_panicking_session_cancel_is_watched_and_fails_only_its_call below); `Drop for Instance` (close) runs under entry::guard but its Status is still discarded (busbar-ffi host.rs `let _ = close(..)`), so a close that panics is audited nowhere. The no-abort half runs as a_panicking_drop_in_cancel_or_close_does_not_abort"]
 fn drop_panic_in_cancel_or_close_faults_and_quarantines() {
     todo!("owner: W1-L2 (C-PANIC-CANCEL)")
 }
@@ -416,7 +417,7 @@ pub(crate) fn assert_open_cancel_fault() {
 }
 
 #[test]
-fn a_panicking_chain_cancel_is_watched_and_quarantines_its_instance() {
+fn a_panicking_chain_cancel_is_watched_and_fails_only_its_call() {
     let _serial = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let (registry, needs, identity) = rig(fixture::PLUGIN.plugin(), fixture::released);
     let port = open(&registry, &needs, &identity, "cancel-instance-fault", b"{}");
@@ -430,19 +431,17 @@ fn a_panicking_chain_cancel_is_watched_and_quarantines_its_instance() {
     drop(future);
     assert_guarded_cancel_before_release();
     assert_one_cancel_fault(&capture, "cancel-instance-fault", false);
+    // PLUGIN-FAULT-POLICY v3: the panic fails only the cancelled call. The instance's breaker counts it (one of
+    // the three in a row that would open it) and the instance keeps serving: its next call enters the plugin.
     let mut next = port.deliver(cx(), busbar_plugin_abi::export::STREAM_LOGS, 2, 1, &lines);
     assert!(
-        matches!(
+        !matches!(
             poll_once(&mut next, &waker),
             Poll::Ready(Err(busbar_ports::PortError::Call(
                 busbar_plugin_abi::fail::CallError::Quarantined
             )))
         ),
-        "the faulted instance refuses its next call before plugin entry"
-    );
-    assert!(
-        fixture::take_events().is_empty(),
-        "the terminal refusal creates no second cancellation"
+        "one faulted cancel leaves the instance serving: its next call is not refused"
     );
 }
 
@@ -651,10 +650,11 @@ mod session_fixture {
 
 /// GetBusbar/busbar#271, the session arm: a session handle dropped without `end` is cancelled inline as its
 /// instance's slot under the watchdog word `ENTRY_CANCEL` (as a chain's cancel is), and a FAULT its `cancel`
-/// answers (the session's `Drop` panicked) is the instance's: one `plugin_fault` audit, the instance quarantined,
-/// so its next `begin` is refused before any plugin entry. The owner is restored afterwards.
+/// answers (the session's `Drop` panicked) is the instance's: one `plugin_fault` audit, counted on its breaker
+/// (PLUGIN-FAULT-POLICY v3: a panic fails only its call), so its next `begin` is admitted. The owner is restored
+/// afterwards.
 #[test]
-fn a_panicking_session_cancel_is_watched_and_quarantines_its_instance() {
+fn a_panicking_session_cancel_is_watched_and_fails_only_its_call() {
     use busbar_plugin_abi::host_side::watch;
     use busbar_plugin_test::suites::harness::Harness;
     use busbar_plugin_test::FakeNeeds;
@@ -693,17 +693,10 @@ fn a_panicking_session_cancel_is_watched_and_quarantines_its_instance() {
         "entry owner restored after the cancel"
     );
     assert_one_cancel_fault(&capture, "session-cancel-fault", false);
+    // PLUGIN-FAULT-POLICY v3: the panic fails only the cancelled session; the instance keeps serving.
     assert!(
-        matches!(
-            port.begin(&session_fixture::conn(), &mut |_o: TransportOut<'_>| {}),
-            Err(busbar_ports::PortError::Call(
-                busbar_plugin_abi::fail::CallError::Quarantined
-            ))
-        ),
-        "the faulted instance refuses its next begin before plugin entry"
-    );
-    assert!(
-        session_fixture::take().is_empty(),
-        "the refused begin made no session to cancel"
+        port.begin(&session_fixture::conn(), &mut |_o: TransportOut<'_>| {})
+            .is_ok(),
+        "one faulted cancel leaves the instance serving: its next begin is admitted"
     );
 }

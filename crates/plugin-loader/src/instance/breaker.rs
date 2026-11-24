@@ -14,9 +14,10 @@
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, PoisonError};
 
-use busbar_kernel_breaker::cell::{BreakerCell, BreakerState};
+use busbar_kernel_breaker::cell::{BreakerCell, BreakerState, FailureEffect};
 use busbar_kernel_breaker::cfg::BreakerCfg;
 use busbar_kernel_breaker::DEFAULT_MAX_HONORED_RETRY_AFTER_SECS as WAIT_CAP;
+use busbar_plugin_abi::fail::FaultReason;
 use busbar_plugin_abi::host_side::watch;
 use busbar_plugin_abi::types::KindCode;
 
@@ -115,6 +116,30 @@ impl BreakerView {
             _ => 2,
         }
     }
+}
+
+/// Whether a FAULT is integrity evidence (an answer outside its buffer, a forged or foreign token, a stale
+/// handle) rather than a malformed answer or a panic. Integrity evidence is not a statistic: it latches the
+/// instance STOPPED. Everything else is a `Transient` failure of the one call that met it.
+pub(crate) fn integrity(reason: FaultReason) -> bool {
+    matches!(
+        reason,
+        FaultReason::BadToken
+            | FaultReason::StaleHandle
+            | FaultReason::BadInstance
+            | FaultReason::UnknownTag(busbar_plugin_abi::records::tag::TOKEN)
+    )
+}
+
+/// What [`SlotTable::reopen`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reopen {
+    /// The stopped instance serves again, its breaker closed and its counts kept; one `reopened` row.
+    Reopened,
+    /// The instance is not stopped (live, open or probing recover by themselves): nothing changed.
+    NotStopped,
+    /// No live instance of that kind has that configured name.
+    Unknown,
 }
 
 impl SlotTable {
@@ -358,5 +383,105 @@ impl SlotTable {
     pub fn breakers(&self) -> Vec<BreakerView> {
         let next = self.cold.lock().unwrap_or_else(PoisonError::into_inner).1;
         (0..next).filter_map(|slot| self.breaker(slot)).collect()
+    }
+}
+
+impl SlotTable {
+    /// Under the cold mutex: the instance in `slot` (lease `epoch`) broke the interface contract in one call.
+    /// Integrity evidence latches it STOPPED (one transition). Any other fault is a `Transient` failure of that
+    /// call, recorded on the breaker cell: below the trip count nothing changes (the call alone is refused); the
+    /// fault that trips the cell, or fails its recovery probe, opens the instance (one transition).
+    pub(crate) fn fault_locked(
+        &self,
+        slot: u32,
+        epoch: u32,
+        reason: FaultReason,
+        cell: &SlotCell,
+        rec: &SlotRecord,
+        breaker: &PluginBreaker,
+    ) {
+        let now = unix_now();
+        if integrity(reason) {
+            if cell.stop(epoch) {
+                self.moved(
+                    rec,
+                    breaker,
+                    HealthState::Stopped,
+                    HealthCause::Integrity,
+                    false,
+                    now,
+                );
+            }
+            return;
+        }
+        if !matches!(
+            cell.state(epoch),
+            Some(SlotCell::LIVE | SlotCell::OPEN | SlotCell::PROBE)
+        ) {
+            return;
+        }
+        match breaker
+            .cell
+            .record_failure(now, &breaker.cfg, None, WAIT_CAP)
+        {
+            FailureEffect::Tripped | FailureEffect::Reopened => {
+                let tripped = cell.shift(epoch, SlotCell::LIVE, SlotCell::OPEN);
+                if !tripped {
+                    cell.shift(epoch, SlotCell::PROBE, SlotCell::OPEN);
+                }
+                if cell.state(epoch) != Some(SlotCell::OPEN) {
+                    return;
+                }
+                self.tend_locked(slot, epoch, None, false);
+                self.moved(
+                    rec,
+                    breaker,
+                    HealthState::Open,
+                    HealthCause::Fault,
+                    tripped,
+                    now,
+                );
+            }
+            FailureEffect::Benched | FailureEffect::Nothing => {}
+        }
+    }
+
+    /// The operator's reopen of a STOPPED instance (`kind`, configured `name`): its breaker cell closes (its
+    /// lifetime counts kept), its state word returns to LIVE, and one `reopened` transition is written. Anything
+    /// but a stopped instance is left as it is. Cold: takes the table's mutex.
+    pub fn reopen(&self, kind: KindCode, name: &str) -> Reopen {
+        let cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = cold.1;
+        let mut found = Reopen::Unknown;
+        for slot in 0..next {
+            let Some(e) = self.entry(slot) else { continue };
+            let (Some(cell), Some(rec), Some(breaker)) = (
+                e.cell.load_full(),
+                e.record.load_full(),
+                e.breaker.load_full(),
+            ) else {
+                continue;
+            };
+            if rec.kind != kind || &*rec.name != name {
+                continue;
+            }
+            let epoch = cell.epoch();
+            if !cell.shift(epoch, SlotCell::STOPPED, SlotCell::LIVE) {
+                found = Reopen::NotStopped;
+                continue;
+            }
+            breaker.cell.close();
+            self.moved(
+                &rec,
+                &breaker,
+                HealthState::Reopened,
+                HealthCause::Operator,
+                false,
+                unix_now(),
+            );
+            return Reopen::Reopened;
+        }
+        drop(cold);
+        found
     }
 }

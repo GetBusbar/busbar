@@ -52,17 +52,22 @@ fn leased(table: &Arc<SlotTable>, name: &str) -> SlotLease {
 
 #[test]
 fn a_fault_of_a_live_instance_reports_once_and_a_second_fault_reports_nothing() {
+    // PLUGIN-FAULT-POLICY v3: a fault that moves the instance at once is integrity evidence; a malformed answer
+    // moves it only on the third in a row (instance::fault_class_tests).
     let table = Arc::new(SlotTable::new());
     let lease = leased(&table, "c1-health-fault");
     table.fault(
         lease.slot(),
         false,
-        busbar_plugin_abi::fail::FaultReason::Panic,
+        busbar_plugin_abi::fail::FaultReason::BadToken,
     );
-    assert!(!lease.is_live(), "an instance-owned fault quarantines");
+    assert!(
+        !lease.is_live(),
+        "an instance-owned integrity fault stops the instance"
+    );
     assert_eq!(
         reports_for("c1-health-fault"),
-        vec![("plane", HealthState::Open, HealthCause::Fault)],
+        vec![("plane", HealthState::Stopped, HealthCause::Integrity)],
         "one report for the call that moved the instance to quarantined"
     );
     table.fault(
