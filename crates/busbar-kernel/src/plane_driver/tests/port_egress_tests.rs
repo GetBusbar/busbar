@@ -565,7 +565,7 @@ fn is_request_of_agrees_with_building_the_request_and_comparing_it() {
         }
         // Carrier and missing parts: nothing is built, nothing matches.
         let grpc = UpExchange {
-            carrier: core_carrier::GRPC,
+            carrier: core_carrier::FRAMED_MESSAGES,
             ..rich.clone()
         };
         assert!(!is_request_of(&built, "lane:a", "pool", &grpc));
@@ -580,7 +580,7 @@ fn is_request_of_agrees_with_building_the_request_and_comparing_it() {
 #[test]
 fn an_exchange_this_carrier_does_not_send_is_not_a_request() {
     let grpc = UpExchange {
-        carrier: core_carrier::GRPC,
+        carrier: core_carrier::FRAMED_MESSAGES,
         ..exchange()
     };
     assert!(request_of(&"a".into(), &"p".into(), 1, grpc.clone()).is_none());
@@ -2128,13 +2128,13 @@ fn a_sighting_fetch_sends_only_plain_http_exchanges() {
     let mut send = walk.sender();
     for refused in [
         UpExchange {
-            carrier: core_carrier::WEBSOCKET,
+            carrier: core_carrier::FRAMED_DUPLEX,
             method: Some("GET".into()),
             body: Vec::new(),
             ..exchange()
         },
         UpExchange {
-            carrier: core_carrier::GRPC,
+            carrier: core_carrier::FRAMED_MESSAGES,
             ..exchange()
         },
         UpExchange {
@@ -2214,14 +2214,14 @@ fn a_sighting_fetch_sends_a_further_plain_exchange_and_nothing_else() {
     for refused in [
         UpExchange {
             id: 1,
-            carrier: core_carrier::WEBSOCKET,
+            carrier: core_carrier::FRAMED_DUPLEX,
             method: Some("GET".into()),
             body: Vec::new(),
             ..exchange()
         },
         UpExchange {
             id: 1,
-            carrier: core_carrier::GRPC,
+            carrier: core_carrier::FRAMED_MESSAGES,
             ..exchange()
         },
         UpExchange {
