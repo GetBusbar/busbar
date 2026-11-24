@@ -22,7 +22,7 @@ fn row(path: &str, old: &str, new: Option<&str>) -> ValueMove {
 
 /// Run `rows` over the document `source`, as the upgrade step does.
 fn moved(source: &str, rows: &[ValueMove]) -> (yaml::Value, Vec<String>) {
-    let mut after = yaml::from_str(source).expect("fixture parses");
+    let mut after: yaml::Value = yaml::from_str(source).expect("fixture parses");
     let mut report = Vec::new();
     run(
         after.as_mapping_mut().expect("a mapping"),
@@ -342,7 +342,7 @@ hooks:
 #[test]
 fn an_unmigrated_1_6_0_document_with_an_old_word_is_listed_naming_the_new_word() {
     let rows = shipped().expect("parses");
-    let doc = yaml::from_str(
+    let doc: yaml::Value = yaml::from_str(
         "\
 hooks:
   a: {signals: [requested_model, request_tool_count, latency_ms]}
