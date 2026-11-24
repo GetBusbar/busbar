@@ -41,3 +41,36 @@ fn an_open_auth_instance_states_its_remaining_cooldown() {
         "a stopped instance has no cooldown: it does not recover by itself"
     );
 }
+
+/// Designer 2A point 7: the remaining cooldown a refusal states is one atomic load, no lock: a flood of refusals
+/// while an instance is open never contends with the watchdog or the fault path for the slot table's mutex.
+#[test]
+fn the_open_cooldown_is_read_without_the_tables_lock() {
+    let table = Arc::new(SlotTable::new());
+    set_health_sink(super::health_sink_tests::test_sink);
+    let lease = table.alloc(record(KindCode::Plane, "n7-plane"), &[50_000; 64]);
+    for _ in 0..3 {
+        table.fault(lease.slot(), false, FaultReason::MissingFail);
+    }
+    let held = table.hold_transitions();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = {
+        let table = Arc::clone(&table);
+        std::thread::spawn(move || {
+            let _ = tx.send(table.open_cooldown(KindCode::Plane, unix_now()));
+        })
+    };
+    let read = rx.recv_timeout(std::time::Duration::from_secs(10));
+    drop(held);
+    reader.join().expect("the reader returns");
+    assert!(
+        matches!(read, Ok(Some(left)) if left <= 30),
+        "the open plane's cooldown is read while every transition lock is held: {read:?}"
+    );
+    table.fault(lease.slot(), false, FaultReason::BadToken);
+    assert_eq!(
+        table.open_cooldown(KindCode::Plane, unix_now()),
+        None,
+        "the reading follows every transition: a stopped instance has no cooldown"
+    );
+}
