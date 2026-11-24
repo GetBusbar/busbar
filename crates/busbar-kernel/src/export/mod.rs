@@ -140,3 +140,7 @@ pub fn deliver_native_request_log(app: &crate::state::App, log: &NativeRequestLo
         },
     );
 }
+
+#[cfg(test)]
+#[path = "tests/audit_destination_tests.rs"]
+mod audit_destination_tests;
