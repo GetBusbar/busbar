@@ -165,6 +165,10 @@ pub struct PlaneDescribe {
     /// at most once (`unit_sum::read`). Empty: the plane declares none (a describe written before the
     /// item).
     pub unit_sums: Vec<UnitSumInfo>,
+    /// D_HEAD_READ*: the client head field names the plane reads, in describe order (lowercase exact names, or
+    /// a name ending in one `*` as a prefix; at most 64, none twice). Empty: the plane states none, and core
+    /// lends it no client head field (fail closed).
+    pub head_read: Vec<Box<str>>,
 }
 
 /// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
@@ -612,6 +616,17 @@ pub fn decode_describe(
             }
             t::D_ROUTE_CHARGES => charges.push(rec.body),
             t::D_UNIT_SUM => sums.push(rec.body),
+            t::D_HEAD_READ => {
+                let bad = DescribeInvalid("describe.head_read");
+                let name = rec.text().map_err(|_| bad)?;
+                if !p::head_read_ok(name)
+                    || d.head_read.len() == 64
+                    || d.head_read.iter().any(|have| &**have == name)
+                {
+                    return Err(bad);
+                }
+                d.head_read.push(name.into());
+            }
             t::D_MOUNT => {
                 let bad = DescribeInvalid("describe.mount");
                 let mount = rec.text().map_err(|_| bad)?;
@@ -2524,6 +2539,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn mount(&self) -> Option<&str> {
         self.describe.mount.as_deref()
+    }
+
+    fn head_read(&self) -> &[Box<str>] {
+        &self.describe.head_read
     }
 
     fn ending(&self) -> bool {
