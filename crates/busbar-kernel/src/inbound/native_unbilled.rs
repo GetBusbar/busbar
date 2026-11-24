@@ -107,7 +107,7 @@ impl PhysicalUnbilledExecution {
 
 impl Drop for PhysicalUnbilledExecution {
     fn drop(&mut self) {
-        self.binding.state.cancel();
+        self.binding.state.cancel("the unbilled execution dropped");
     }
 }
 
@@ -371,7 +371,10 @@ impl PhysicalKeyExecution {
 
 impl Drop for PhysicalKeyExecution {
     fn drop(&mut self) {
-        self.authorization.binding.state.cancel();
+        self.authorization
+            .binding
+            .state
+            .cancel("the key execution dropped");
     }
 }
 
@@ -390,7 +393,7 @@ impl PhysicalKeyRefusal {
 
 impl Drop for PhysicalKeyRefusal {
     fn drop(&mut self) {
-        self.binding.state.cancel();
+        self.binding.state.cancel("the key refusal dropped");
     }
 }
 
@@ -473,7 +476,7 @@ impl PhysicalGateRefusal {
 
 impl Drop for PhysicalGateRefusal {
     fn drop(&mut self) {
-        self.binding.state.cancel();
+        self.binding.state.cancel("the gate refusal dropped");
     }
 }
 
