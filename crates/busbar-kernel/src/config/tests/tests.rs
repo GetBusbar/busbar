@@ -764,18 +764,22 @@ fn test_pool_member_model_key_and_removed_keys() {
     assert_eq!(m.tier.as_deref(), Some("large"));
     assert_eq!(m.tags, ["opus"]);
 
-    for (yaml, key) in [
-        ("target: widget\n", "target"),
-        ("model: widget\ncost_per_mtok: 15\n", "cost_per_mtok"),
-    ] {
-        let e = crate::tests::read_pool_member(yaml)
-            .expect_err("a removed member key must be rejected");
-        let msg = e.to_string();
-        assert!(
-            msg.contains("unknown field") && msg.contains(key),
-            "expected unknown-field naming `{key}`; got: {msg}"
-        );
-    }
+    // `target` is refused before any key is read: the mapping names no entry.
+    let msg = crate::tests::read_pool_member("target: widget\n")
+        .expect_err("a removed member key must be rejected")
+        .to_string();
+    assert!(
+        msg.contains("a model names no entry: write `name` or `model`"),
+        "expected the names-no-entry refusal for `target`; got: {msg}"
+    );
+
+    let msg = crate::tests::read_pool_member("model: widget\ncost_per_mtok: 15\n")
+        .expect_err("a removed member key must be rejected")
+        .to_string();
+    assert!(
+        msg.contains("unknown field") && msg.contains("cost_per_mtok"),
+        "expected unknown-field naming `cost_per_mtok`; got: {msg}"
+    );
 }
 
 #[test]
@@ -3198,7 +3202,7 @@ fn a_deployments_options_ride_the_resolved_table_under_their_wire_names() {
         crate::config::providers::judge_options("p", &merged),
         Err(
             "providers.p: unknown field `Example-Organization`: no loaded plane speaks this \
-             provider's dialect, so it takes no option"
+             provider's protocol, so it takes no option"
                 .to_string()
         )
     );
@@ -3231,7 +3235,7 @@ fn a_catalog_entrys_stray_key_is_refused_at_resolve() {
     let no_plane = |name: &str, key: &str| {
         crate::diagnostics::coded::config_provider_invalid(format_args!(
             "providers.yaml: providers.{name}: unknown field `{key}`: no loaded plane speaks this \
-             provider's dialect, so it takes no option"
+             provider's protocol, so it takes no option"
         ))
         .to_string()
     };
