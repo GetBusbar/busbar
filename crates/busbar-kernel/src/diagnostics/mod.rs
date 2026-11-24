@@ -1278,7 +1278,7 @@ diagnostics! {
     /// A shutdown-signal handler could not be installed; that signal will not trigger graceful drain.
     SHUTDOWN_SIGNAL_HANDLER_INSTALL_FAILED = 9009, Boot, Actionable, "shutdown-signal-handler-install-failed", "1.6.0", false,
         "Shutdown-signal handler not installed (that signal won't trigger graceful drain)",
-        "A graceful-shutdown signal handler (SIGINT/ctrl_c, SIGTERM on unix, or CTRL_CLOSE/CTRL_SHUTDOWN on Windows) failed to register. busbar fails soft — that one branch parks forever so the others still trigger the drain — but a stop delivered ONLY via the failed signal will kill the process without draining in-flight requests.",
+        "A graceful-shutdown signal handler (SIGINT/ctrl_c, SIGTERM on unix, or CTRL_BREAK/CTRL_CLOSE/CTRL_SHUTDOWN on Windows) failed to register. busbar fails soft — that one branch parks forever so the others still trigger the drain — but a stop delivered ONLY via the failed signal will kill the process without draining in-flight requests.",
         "Investigate the logged registration error (an unusual sandbox or signal-handling environment). Other shutdown signals still drain; if the affected signal is your deployment's stop path, restart in an environment where it can register.";
 
     /// RETIRED in 1.6.0: nothing emits it. busbar runs no idle-purge fallback helper.

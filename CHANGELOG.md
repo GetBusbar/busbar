@@ -1438,8 +1438,9 @@ each dialect translates, field by field, is listed in the generated
   case.** The scan matched `.dll` case-sensitively on a case-insensitive filesystem, so a loadable
   plugin was reported absent on the one surface that answers "did my install land".
 - **Windows now drains in-flight requests on an orderly stop.** The shutdown path listened only for
-  SIGTERM and an interactive Ctrl+C, so `docker stop`, a closing console and a machine shutdown all
-  bypassed the drain and killed the process mid-request.
+  SIGTERM and an interactive Ctrl+C, so `docker stop`, Ctrl+Break (how a service wrapper stops a
+  console process), a closing console and a machine shutdown all bypassed the drain and killed the
+  process mid-request.
 - **The Windows platform gaps are written down.** [The operations guide](docs/operations.md) now
   states plainly that the `0600`/`0700` modes protecting the config overlay, the signing key and
   the plugin staging directory do not exist on Windows, that `BUSBAR_CONFIG` is effectively

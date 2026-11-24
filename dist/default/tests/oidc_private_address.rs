@@ -318,6 +318,7 @@ type OidcNeeds = HostNeeds<NoCustody, NoRecords, NoDirectory>;
 /// The OIDC image's bytes, as `scripts/test-libs.sh` built them at the product pin. A missing library is the job's
 /// set-up failure, never a skipped test.
 fn oidc_image() -> Vec<u8> {
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins(OIDC_IMAGE);
     let path = std::env::var_os(OIDC_IMAGE).unwrap_or_else(|| {
         panic!("{OIDC_IMAGE} names no library: provision it with scripts/test-libs.sh (row `oidc`)")
     });

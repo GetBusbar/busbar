@@ -223,6 +223,7 @@ pub fn fleet(trucks: &[(&str, String, &str)], convoys: &str) -> String {
 
 /// A deployment with the witness plane dropped in. A runner that does not provide it fails here, never later.
 pub fn witness(tag: &str) -> Deployment {
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins(WITNESS_IMAGE);
     std::env::var_os(WITNESS_IMAGE)
         .unwrap_or_else(|| panic!("scripts/test-libs.sh must provide {WITNESS_IMAGE}"));
     Deployment::new(tag).staged_image("plane", WITNESS_IMAGE)

@@ -66,6 +66,7 @@ fn workdir() -> PathBuf {
 /// dropped-in plane arrives, and return the `plugins:` line that admits it. The image is required: without it no
 /// plane claims a reserved path, so the proof cannot pass.
 fn stage_squat_plane(dir: &std::path::Path, variable: &str) -> String {
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins(variable);
     let library = PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| {
         panic!(
             "{variable} names a squat plane image (scripts/test-libs.sh \

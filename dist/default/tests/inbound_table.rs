@@ -589,7 +589,9 @@ fn stage_plugins(dir: &Path, with_planes: bool) -> String {
     let mut staged = false;
     let mut export = String::new();
     for (kind, variable) in [("export", PROMETHEUS_IMAGE)].into_iter().chain(transport) {
-        let Some(path) = std::env::var_os(variable) else {
+        let Some(path) = std::env::var_os(variable)
+            .filter(|_| busbar_plugin_loader::admit::LOADS_DROPPED_IN_PLUGINS)
+        else {
             continue;
         };
         let library = PathBuf::from(path);

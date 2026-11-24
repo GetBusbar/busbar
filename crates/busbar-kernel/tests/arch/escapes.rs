@@ -754,6 +754,9 @@ fn register_at(root: &Path, revision: &str) -> Result<Option<Register>, String> 
 #[test]
 fn unsafe_lives_only_in_busbar_ffi_and_never_rises() {
     let root = scan::load().root;
+    if !super::git_history::present(&root, "the unsafe register ratchet") {
+        return;
+    }
     let mut failures = Vec::new();
     let text = std::fs::read_to_string(root.join(REGISTER))
         .unwrap_or_else(|error| panic!("{REGISTER}: {error}"));

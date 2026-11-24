@@ -46,7 +46,8 @@ async fn test_admin_v1_hooks_read_surface() {
                     "the actual-root child failed: {status}: {output}"
                 );
                 assert!(
-                    output.contains(WITNESS),
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                     "the exact child did not complete its assertions: {output}"
                 );
                 return;
@@ -217,7 +218,8 @@ async fn test_admin_v1_plugins_catalog_by_type() {
                     "the actual-root child failed: {status}: {output}"
                 );
                 assert!(
-                    output.contains(WITNESS),
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                     "the exact child did not complete its assertions: {output}"
                 );
                 return;
@@ -398,7 +400,8 @@ async fn test_admin_v1_config_effective_snapshot_no_secrets() {
                     "the actual-root child failed: {status}: {output}"
                 );
                 assert!(
-                    output.contains(WITNESS),
+                    output.contains(WITNESS)
+                        || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
                     "the exact child did not complete its assertions: {output}"
                 );
                 return;

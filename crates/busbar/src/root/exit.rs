@@ -23,7 +23,7 @@ static FIRST_START: OnceLock<Arc<FirstStart>> = OnceLock::new();
 /// The longest an exit waits for the store to confirm the hand-over.
 pub const EXIT_RETIRE_BUDGET: Duration = Duration::from_secs(5);
 
-/// The status of an exit on SIGTERM, SIGINT or a console close: 128 + SIGTERM.
+/// The status of an exit on SIGTERM, SIGINT, Ctrl+Break or a console close: 128 + SIGTERM.
 pub(crate) const EXIT_SIGNALLED: i32 = 143;
 
 /// Right after Store admission: arm the exit path if this process owns a first start.
@@ -140,10 +140,11 @@ fn hold_console_events() -> impl Sized {
     )
 }
 
-/// The first statement of `run`: until the listener's own handler owns signals, SIGTERM, SIGINT
-/// and a console close exit through [`exit`] (status 143), so an armed owner hands over. Send on
-/// the returned handoff (or drop it) once the listener's handler is installed. On Windows, while
-/// [`exec`] waits on its child, the signal is left to the child and this process does not exit.
+/// The first statement of `run`: until the listener's own handler owns signals, SIGTERM, SIGINT,
+/// Ctrl+Break and a console close exit through [`exit`] (status 143), so an armed owner hands over.
+/// Send on the returned handoff (or drop it) once the listener's handler is installed. On Windows,
+/// while [`exec`] waits on its child, the signal is left to the child and this process does not
+/// exit.
 pub(crate) fn exit_on_signal() -> tokio::sync::oneshot::Sender<()> {
     exit_on(crate::shutdown_signal(), |code| {
         #[cfg(windows)]
