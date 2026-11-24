@@ -1070,7 +1070,10 @@ fn pin_bytes(written: &str) -> Option<[u8; 32]> {
     bytes.try_into().ok()
 }
 
-fn read_source(src: &TlsSource, env: EnvFn<'_>) -> Result<(Vec<u8>, Option<PathBuf>), String> {
+pub(crate) fn read_source(
+    src: &TlsSource,
+    env: EnvFn<'_>,
+) -> Result<(Vec<u8>, Option<PathBuf>), String> {
     match src {
         TlsSource::Inline(pem) => Ok((pem.as_bytes().to_vec(), None)),
         TlsSource::Env(name) => env(name)
