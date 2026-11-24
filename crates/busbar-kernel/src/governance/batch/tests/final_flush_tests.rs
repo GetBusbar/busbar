@@ -449,7 +449,7 @@ async fn a_fenced_writer_decides_at_once_and_exits_unsaved() {
     let node = SimNode::new(Arc::clone(&first), 7);
     node.serve(2);
     let second = crate::real_store::started_over(Arc::clone(&backend)).await;
-    crate::real_store::take_over(&second, first.authority().expect("the first writer"))
+    crate::writer_takeover::take_over(&second, first.authority().expect("the first writer"))
         .await
         .expect("the successor takes the writer over");
 

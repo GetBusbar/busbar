@@ -53,15 +53,15 @@ fn applied(result: &SubmitResult) -> bool {
 
 #[tokio::test]
 async fn a_writer_taken_over_is_fenced_and_its_successor_commits() {
-    let backend = super::native_backend().await;
-    let first = super::started_over(Arc::clone(&backend)).await;
+    let backend = crate::real_store::native_backend().await;
+    let first = crate::real_store::started_over(Arc::clone(&backend)).await;
     let (result, _) = commit(&first, b"a-before").await;
     assert!(
         applied(&result),
         "A commits while it is the live writer: {result:?}"
     );
 
-    let second = super::started_over(Arc::clone(&backend)).await;
+    let second = crate::real_store::started_over(Arc::clone(&backend)).await;
     let predecessor = first.authority().expect("A's authority");
     assert_ne!(
         predecessor.writer,
