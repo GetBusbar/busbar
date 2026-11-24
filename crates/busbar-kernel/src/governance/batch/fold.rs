@@ -41,6 +41,27 @@ impl CellSum {
     pub fn debit(self) -> i128 {
         self.debit
     }
+
+    fn with(self, delta: i128) -> Option<Self> {
+        if delta >= 0 {
+            Some(Self {
+                credit: self.credit.checked_add(delta)?,
+                debit: self.debit,
+            })
+        } else {
+            Some(Self {
+                credit: self.credit,
+                debit: self.debit.checked_add(delta)?,
+            })
+        }
+    }
+
+    fn plus(self, other: Self) -> Option<Self> {
+        Some(Self {
+            credit: self.credit.checked_add(other.credit)?,
+            debit: self.debit.checked_add(other.debit)?,
+        })
+    }
 }
 
 /// Why a fold was refused. A refused step changes nothing.
@@ -81,21 +102,74 @@ pub struct MoneyBatch {
 
 /// Sum `tails` into one batch. Pure: reads nothing but the tails.
 pub fn fold<'a>(tails: impl Iterator<Item = &'a MoneyTail>) -> Result<MoneyBatch, FoldError> {
-    let _ = tails;
-    todo!("M10 B1 red: the fold is not written yet")
+    let mut batch = MoneyBatch::default();
+    for tail in tails {
+        batch.add_tail(tail)?;
+    }
+    Ok(batch)
 }
 
 impl MoneyBatch {
     /// Add one tail, all or nothing.
     pub fn add_tail(&mut self, tail: &MoneyTail) -> Result<(), FoldError> {
-        let _ = tail;
-        todo!("M10 B1 red: the fold is not written yet")
+        for (key, delta) in tail.cells() {
+            let held = self.cells.get(key).copied().unwrap_or_default();
+            if held.with(*delta).is_none() {
+                return Err(FoldError::CellOverflow(key.clone()));
+            }
+        }
+        for (identity, delta) in tail.meters() {
+            if let Some(held) = self.meters.get(identity) {
+                held.checked_sum(delta)
+                    .map_err(|error| FoldError::Meter(identity.clone(), error))?;
+            }
+        }
+        for (key, delta) in tail.cells() {
+            let slot = self.cells.entry(key.clone()).or_default();
+            *slot = slot
+                .with(*delta)
+                .expect("cell sum checked before any cell changed");
+        }
+        for (identity, delta) in tail.meters() {
+            self.add_meter(identity, delta);
+        }
+        Ok(())
     }
 
     /// Merge another batch (the fold of an adjacent range), all or nothing.
     pub fn merge(&mut self, other: &Self) -> Result<(), FoldError> {
-        let _ = other;
-        todo!("M10 B1 red: the fold is not written yet")
+        for (key, sum) in &other.cells {
+            let held = self.cells.get(key).copied().unwrap_or_default();
+            if held.plus(*sum).is_none() {
+                return Err(FoldError::CellOverflow(key.clone()));
+            }
+        }
+        for (identity, delta) in &other.meters {
+            if let Some(held) = self.meters.get(identity) {
+                held.checked_sum(delta)
+                    .map_err(|error| FoldError::Meter(identity.clone(), error))?;
+            }
+        }
+        for (key, sum) in &other.cells {
+            let slot = self.cells.entry(key.clone()).or_default();
+            *slot = slot
+                .plus(*sum)
+                .expect("cell sum checked before any cell changed");
+        }
+        for (identity, delta) in &other.meters {
+            self.add_meter(identity, delta);
+        }
+        Ok(())
+    }
+
+    fn add_meter(&mut self, identity: &MeterIdentity, delta: &MeterDelta) {
+        let row = match self.meters.get(identity) {
+            Some(held) => held
+                .checked_sum(delta)
+                .expect("metering sum checked before any row changed"),
+            None => delta.clone(),
+        };
+        self.meters.insert(identity.clone(), row);
     }
 
     /// The per node-cell net deltas the writer adds, in key order; a cell that nets to zero is
