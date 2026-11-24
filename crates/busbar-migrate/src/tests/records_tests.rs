@@ -782,11 +782,7 @@ fn the_production_chain_preserves_payloads_and_refuses_future_formats() {
     assert_eq!(RECORD_FORMAT, 2);
     assert!(!has_step(0) && has_step(1) && !has_step(2));
     let mem = evolve_store(3, 1, 2);
-    mem.put(
-        MANIFEST_NS,
-        CURSOR_KEY.to_vec(),
-        initial_cursor(1).unwrap(),
-    );
+    mem.put(MANIFEST_NS, CURSOR_KEY.to_vec(), initial_cursor(1).unwrap());
     assert_eq!(evolve_once(&mem), Ok(Some(0)));
     assert_eq!(manifest_of(&mem), manifest_bytes(2, 0));
     assert_eq!(mem.scans.get(), 0);
@@ -800,12 +796,7 @@ fn the_production_chain_preserves_payloads_and_refuses_future_formats() {
     }
     for (format, tail) in [(2, 3), (3, 0)] {
         let mem = evolve_store(3, format, tail);
-        assert_eq!(
-            evolve_once(&mem)
-                .unwrap_err()
-                .word(),
-            "NEWER"
-        );
+        assert_eq!(evolve_once(&mem).unwrap_err().word(), "NEWER");
         assert_eq!(mem.commits.get(), 0);
     }
     let mem = evolve_store(3, 2, 0);

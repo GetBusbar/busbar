@@ -3,10 +3,9 @@
 
 //! 1a, the pre-1.5.5 markers (MIGRATE-ON-BOOT §A3 1a): whatever v1.5.5's own boot loud-fail
 //! (`config/migrate.rs` `detect_legacy_markers`) reports, this reports, word for word. A config
-//! that holds one is the 1.x shape ([`SHAPE`], registered in [`crate::version::SHAPES`]): 1.5.5
-//! itself refused to boot it, so it was written for an older busbar. Version detection
-//! ([`crate::version::detect`]) names it; the chain refuses it UNSUPPORTED in [`unsupported`]'s
-//! words because no step from it is registered, and 1.6.0 upgrades only from 1.5.5.
+//! that holds one is the 1.x shape: 1.5.5 itself refused to
+//! boot it, so it was written for an older busbar. The 1.5.5 step ([`refuse_1x`])
+//! refuses it UNSUPPORTED in [`unsupported`]'s words, because 1.6.0 upgrades only from 1.5.5.
 //!
 //! Two departures from the tag, both required by the design: v1.5.5's one name-based marker (a
 //! retired `store.module`, its `RETIRED_STORE_MODULES_1_5_3` table) is not copied, since core holds
@@ -15,24 +14,15 @@
 //! migration flag 1.6.0 no longer has is cut (r41 §9 C1 (mc1)).
 //!
 //! The markers are read on I, the interpolated document, as 1.5.5's boot read them. No pass of the
-//! 1.5.5 step converts a marker's input (the dead-pass rule): that is the work of a step from the
-//! 1.x shape, once one is registered (docs/design/migrate-chain.md).
+//! 1.5.5 step converts a marker's input (the dead-pass rule).
 
 use busbar_contract::yaml::{MappingExt, Pairs, Value, ValueExt};
 
-use crate::version::Shape;
 use crate::{ExporterRoles, Facts, Refusal, UPGRADE_FIRST};
-
-/// The 1.x shape: an unstamped config that holds a marker 1.5.5's own boot refused.
-pub(crate) const SHAPE: Shape = Shape {
-    name: "1.x",
-    detect: found,
-    unsupported,
-};
 
 /// The UNSUPPORTED text for a 1.x config no step reads: every marker v1.5.5 reports, then
 /// [`UPGRADE_FIRST`].
-pub(crate) fn unsupported(markers: &[String]) -> String {
+fn unsupported(markers: &[String]) -> String {
     format!(
         "config.yaml was written for a busbar older than 1.5.5: 1.5.5 itself refused to boot it, \
          and 1.6.0 upgrades only a config 1.5.5 ran. 1.x markers found:\n  - {}\n\
@@ -78,7 +68,7 @@ const RETIRED_CONFIG_KEYS_1_5_3: &[(&str, &str)] = &[
 
 /// The 1.5.5 step's refusal over the interpolated document: CONFIG for a top-level `transport`
 /// section, which no 1.5.5 config could hold (round 12 C-RETIRE). A 1.x marker never reaches it:
-/// detection named the document the 1.x shape, and the chain refused it first.
+/// [`refuse_1x`] refused the document first.
 pub(crate) fn refuse(doc: &Value) -> Result<(), Refusal> {
     if doc
         .as_mapping()
@@ -94,9 +84,19 @@ pub(crate) fn refuse(doc: &Value) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// [`SHAPE`]'s detection: [`markers`] with the exporters the boot's facts name by role.
-fn found(doc: &Value, facts: &Facts) -> Vec<String> {
-    markers(doc, &facts.exporter_roles)
+/// Refuse a 1.x config (an unstamped one that holds a marker 1.5.5's own boot refused) UNSUPPORTED:
+/// every marker [`markers`] finds, with the exporters the boot's facts name by role, then
+/// [`UPGRADE_FIRST`].
+///
+/// # Errors
+/// UNSUPPORTED when `doc` holds a 1.x marker.
+pub(crate) fn refuse_1x(doc: &Value, facts: &Facts) -> Result<(), Refusal> {
+    let found = markers(doc, &facts.exporter_roles);
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(Refusal::Unsupported(unsupported(&found)))
+    }
 }
 
 /// [`markers`] with the exporters the test facts name by role.
