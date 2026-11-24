@@ -25,13 +25,12 @@ fn lane() -> String {
 fn zero_cost() -> CostBasis {
     let rates = BTreeMap::from([(
         lane(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 0.0,
-            output_utok: 0.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 0),
+            (busbar_contract::records::UNIT_OUTPUT, 0),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+        ]),
     )]);
     CostBasis::resolve_parts(Some(&rates), 0, &BTreeMap::new())
 }
@@ -74,7 +73,7 @@ impl Fixture {
             "identity-providers": {(operator): {"module": operator, "settings": {"sha256": crate::root::test_plugins::operator_sha256()}}},
             "auth": { "chain": [], "admin_auth": [operator] },
             "store": { "module": module, "settings": settings },
-            "pools": {"rate_card": { (LANE): {"input_utok":0.0,"output_utok":0.0,"cache_read_utok":0.0,"cache_write_utok":0.0} }},
+            "pools": {"rate_card": { (LANE): {"units": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}} }},
             "advanced": {  },
         });
         let provider_defs = super::admin_usage_history::complete_usage_fixture(

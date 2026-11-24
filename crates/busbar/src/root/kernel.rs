@@ -905,12 +905,6 @@ impl PriceTableForm {
     }
 }
 
-fn micro_of(nanos: u64) -> f64 {
-    format!("{}.{:03}", nanos / 1000, nanos % 1000)
-        .parse()
-        .unwrap_or(0.0)
-}
-
 #[must_use]
 pub(crate) fn cells_onto(
     base: &busbar_kernel::config::card::RateCardFields,
@@ -918,34 +912,12 @@ pub(crate) fn cells_onto(
     fee: Option<i64>,
 ) -> busbar_kernel::config::card::RateCardFields {
     let mut composed = base.composed().unwrap_or_default();
+    // Every cell lands under its unit's name at its exact rate, as the card prices it.
     for (lane, class, nanos) in cells {
-        let entry = composed.entry(lane.clone()).or_default();
-        // A unit lands where the lane prices it: a measurement lane, and a lane that prices its
-        // classes under `units` (`RateEntryCfg::class_rates` reads nothing else there), take the
-        // exact rate under `units`.
-        if busbar_kernel_ledger::cost::split_measurement_lane(lane).is_some()
-            || entry.prices_tokens_by_units()
-        {
-            entry.units.insert(
-                class.clone(),
-                busbar_kernel_ledger::cost::UnitRate::from_nanos(*nanos),
-            );
-            continue;
-        }
-        match class.as_str() {
-            busbar_contract::records::UNIT_INPUT => entry.input_utok = micro_of(*nanos),
-            busbar_contract::records::UNIT_OUTPUT => entry.output_utok = micro_of(*nanos),
-            busbar_contract::records::UNIT_CACHE_READ => entry.cache_read_utok = micro_of(*nanos),
-            busbar_contract::records::UNIT_CACHE_WRITE => {
-                entry.cache_write_utok = Some(micro_of(*nanos));
-            }
-            other => {
-                entry.units.insert(
-                    other.to_string(),
-                    busbar_kernel_ledger::cost::UnitRate::from_nanos(*nanos),
-                );
-            }
-        }
+        composed.entry(lane.clone()).or_default().units.insert(
+            class.clone(),
+            busbar_kernel_ledger::cost::UnitRate::from_nanos(*nanos),
+        );
     }
     let present = base.rate_card.is_some()
         || !base.plane_rate_cards.is_empty()

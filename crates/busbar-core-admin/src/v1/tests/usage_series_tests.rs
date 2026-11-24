@@ -18,13 +18,12 @@ const D2: u64 = D1 + DAY;
 fn cost() -> Arc<busbar_kernel::cost::CostBasis> {
     let rates = std::collections::BTreeMap::from([(
         LANE.to_string(),
-        busbar_kernel::config::RateEntryCfg {
-            input_utok: 1.0,
-            output_utok: 0.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        busbar_kernel::config::RateEntryCfg::of([
+            (busbar_contract::records::UNIT_INPUT, 1000),
+            (busbar_contract::records::UNIT_OUTPUT, 0),
+            (busbar_contract::records::UNIT_CACHE_READ, 0),
+            (busbar_contract::records::UNIT_CACHE_WRITE, 0),
+        ]),
     )]);
     Arc::new(busbar_kernel::cost::CostBasis::resolve_parts(
         Some(&rates),

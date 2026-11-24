@@ -30,7 +30,7 @@ const MODEL: &str = "apply-priced-model";
 const POOL: &str = "apply-priced-pool";
 /// The provider, keyless on a loopback stand-in upstream (as the kit's live engine runs one).
 const PROVIDER: &str = "live-upstream";
-/// The rate card's per-token prices, in micro-units (`input_utok`, `output_utok`).
+/// The rate card's per-token prices, in micro-units per token (`units.input`, `units.output`).
 const INPUT_UTOK: u128 = 2000;
 const OUTPUT_UTOK: u128 = 8000;
 /// What the stand-in upstream reports for every call.

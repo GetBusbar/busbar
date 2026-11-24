@@ -24,7 +24,7 @@ Fix the named entry: price only the units and classes the plane declares, keep r
 
 ```text
 rate_card:
-  gpt-5: { input_utok: 1.25 }   # no model gpt-5
+  gpt-5: { units: { <unit>: "1.25" } }   # no model gpt-5
 ```
 
 Busbar reports:

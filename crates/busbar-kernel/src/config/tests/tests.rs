@@ -2181,9 +2181,9 @@ advanced:
             .and_then(|v| v.as_i64()),
         Some(250)
     );
-    // The plane's card and fee ride in its `pools:` block; core lifts both off it. A lane's
-    // 1.5.5 `*_utok` field is `units.<class>` (the plane's D_LEGACY_CLASS); the tier 1.5.5 billed at
-    // 0 when omitted is written at 0, as the upgrade writes it (busbar-migrate moves.rs lane_units).
+    // The plane's card and fee ride in its `pools:` block; core lifts both off it. A lane
+    // prices each unit under `units.<class>`; a 1.5.5 tier billed at 0 when omitted is written at 0,
+    // as the upgrade writes it (busbar-migrate moves.rs lane_units).
     let rc = &deploy.plane_rate_cards[crate::tests::LLM];
     let widget = rc.get("widget").expect("widget rate entry");
     let micros = |m: u64| busbar_kernel_ledger::cost::UnitRate::from_whole_micros(m).unwrap();
@@ -2195,7 +2195,11 @@ advanced:
         "omitted tier prices at 0"
     );
 
-    assert_eq!(rate_entry_per_mtok(widget), 9.0);
+    // Routing reads each unit's price off the card: the mean of input and output is 9.0.
+    let routing =
+        crate::cost::CostModel::resolve_parts(Some(rc), 0, &std::collections::BTreeMap::new());
+    let price = |class: &str| routing.routing_price("widget", class).expect("priced");
+    assert_eq!((price("input") + price("output")) / 2.0, 9.0);
     assert_eq!(deploy.plane_fees[crate::tests::LLM].per_request, 2);
     assert_eq!(deploy.groups.len(), 2);
     assert_eq!(deploy.groups["eng-batch"].parent.as_deref(), Some("eng"));

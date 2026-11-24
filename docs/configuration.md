@@ -1101,7 +1101,7 @@ other limit's.
 
 ### `rate_card` and `per_request_fee`
 
-Each plane declares its billable units and records a count per unit; core prices `count x rate_card[plane][unit]` from the card under the plane's root block (`<term>.rate_card`, `<term>.fees.per_request`), see [per-plane rate cards](#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card). The model plane's per-model card and its legacy `*_utok` spelling are documented in [models plane configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#rate_card-and-per_request_fee).
+Each plane declares its billable units and records a count per unit; core prices `count x rate_card[plane][unit]` from the card under the plane's root block (`<term>.rate_card`, `<term>.fees.per_request`), see [per-plane rate cards](#per-plane-rate-cards-toolsrate_card-agentsrate_card-streamsrate_card-decisionsrate_card). The model plane's per-model card (`pools.rate_card`, one `units:` map per model) is documented in [models plane configuration](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/configuration.md#rate_card-and-per_request_fee).
 
 <!-- docs-truth: `plugin_rate_cards` is not a configuration key: the config file and `PUT /config/settings` refuse it as an unknown field (`DeployCfg` and `RootSettings` deny unknown fields and have no such member). Plugin measurement rates are set only by a signed rate-history amendment of a measurement lane (`POST /ledger/amend-rate-history`), and the stored card keeps what it set. -->
 
@@ -1109,9 +1109,8 @@ Each plane declares its billable units and records a count per unit; core prices
 
 The reserved `rate_card` key is also accepted, core-owned, under every non-models plane's own section —
 `tools:`, `agents:`, `streams:`, `decisions:` — one card per plane, resolved independently of the
-`pools.rate_card` card and of every other plane's card (there is no root `rate_card:` in 1.6.0). Each entry is the same `{ *_utok fields,
-units: {...} }` shape (a non-models plane's classes are all OPEN, so only `units:` is meaningful for
-it); the field-by-field grammar for each is documented in
+`pools.rate_card` card and of every other plane's card (there is no root `rate_card:` in 1.6.0). Each entry is the same `{ units: {...} }` shape on every
+plane: each unit the plane declares, priced under its own name (`units` is the entry's only key); the field-by-field grammar for each is documented in
 [MCP](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md) (`tools.rate_card`, keyed by tool name — prices `tool_calls` and `bytes`),
 [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md) (`agents.rate_card`, keyed `agent:<id>` — prices `bytes`, the request + response
 body bytes an A2A hop relayed both ways), and
@@ -1128,11 +1127,12 @@ a warning does not authorize treating an unknown cost as zero. `GET /usage`, `/g
 rate card in force names no price for class \`<class>\` of \`<lane>\`"}}`) instead of a bare `500
 internal`; no figure moves, only the status and code the caller sees change.
 
-> **Upgrading from 1.5.5.** A 1.5.5 `rate_card:` that names every configured model still boots, but
-> each class its plane declares and the card does not price is left unpriced, with a warning naming
-> the lane and classes. To keep 1.5.5's billing, add a `units:` map (every LLM open class
-> at `0`) to any one entry of `pools.rate_card` (the upgrade moves a root `rate_card:` there), and
-> price the ones you bill. The declared classes per plane are: `pools` (LLM) = `input`, `output`,
+> **Upgrading from 1.5.5.** The first 1.6.0 boot converts a 1.5.5 `rate_card:` once, into
+> `pools.rate_card` entries of `units` at the figures 1.5.5 billed: each 1.5.5 rate becomes the unit
+> it priced, an absent or `0` cache-write rate becomes the input rate, the cache-write TTL units
+> take that write rate, and every other unit the plane declares is written at `0` (see
+> [the 1.6 migration guide](migration-1.6.md#usage-and-rate-cards)). Review the converted card and
+> price the units you bill. The declared classes per plane are: `pools` (LLM) = `input`, `output`,
 > `cache_read`, `cache_write` and the plane's open classes (40 in 1.6.0: `search_units`,
 > `classifications`, `web_fetch_requests`, the Bedrock `guardrail_*` units, the cache-write TTL,
 > Responses tool and Interactions tier classes, and others), listed in
@@ -1934,15 +1934,16 @@ pools:
       provider: openai
       max_concurrent: 30        # high capacity overflow lane
 
-  # Pricing: the ONE cost source (abstract micro-units per token, per model). An
-  # open class the card does not price is left unpriced, with one warning naming it;
-  # `units:` prices open classes (0 = free). Full class list: models plane configuration.
+  # Pricing: the ONE cost source (abstract micro-units per unit, per model). Every unit
+  # the plane ledgers is priced under `units:` by its name (a decimal as a string; 0 = free);
+  # a unit an entry leaves out is unpriced. Full unit list (`...` below): models plane
+  # configuration, or the stub `--validate` prints.
   rate_card:
-    claude-sonnet: { input_utok: 3.0, output_utok: 15.0, cache_read_utok: 0.3, cache_write_utok: 3.75,
-                     units: { search_units: 0, web_fetch_requests: 0, unitemized_tokens: 0 } }
-    gpt-4o:         { input_utok: 2.5, output_utok: 10.0 }
-    gpt-4o-mini:    { input_utok: 0.15, output_utok: 0.6 }
-    gemini-1.5-pro: { input_utok: 1.25, output_utok: 5.0 }
+    claude-sonnet:  { units: { input: 3, output: 15, cache_read: "0.3", cache_write: "3.75",
+                              search_units: 0, web_fetch_requests: 0, unitemized_tokens: 0, ... } }
+    gpt-4o:         { units: { input: "2.5", output: 10, cache_read: 0, cache_write: "2.5", ... } }
+    gpt-4o-mini:    { units: { input: "0.15", output: "0.6", cache_read: 0, cache_write: "0.15", ... } }
+    gemini-1.5-pro: { units: { input: "1.25", output: 5, cache_read: 0, cache_write: "1.25", ... } }
   fees: { per_request: 1 }
   # Primary pool, weighted SWRR with session affinity and a tight breaker.
   smart:

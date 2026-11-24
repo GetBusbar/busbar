@@ -37,9 +37,9 @@ config: |
     m-gemini: { provider: gemini }
     m-bedrock: { provider: bedrock }
   rate_card:
-    m-openai: { input_utok: 100000, output_utok: 200000 }
-    m-anthropic: { input_utok: 1000, output_utok: 2000 }
-    m-gemini: { input_utok: 1000, output_utok: 2000 }
+    m-openai: { units: { input: 100000, output: 200000, cache_read: 0, cache_write: 100000 } }
+    m-anthropic: { units: { input: 1000, output: 2000, cache_read: 0, cache_write: 1000 } }
+    m-gemini: { units: { input: 1000, output: 2000, cache_read: 0, cache_write: 1000 } }
   decisions:
     models:
       d-jev: { provider: dec, upstream_model: systemone }

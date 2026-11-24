@@ -510,11 +510,23 @@ to compute the digest, for example `printf %s "$TOKEN" | openssl dgst -sha256 -r
 
 ## Usage and rate cards
 
-Review prices explicitly. Migration removes root `cache_write_utok: 0`, the 1.5.5 spelling of
-no separate write tariff, so writes price at `input_utok`. It adds newly declared open billable
-units at zero where 1.5.5 billed nothing. The TTL-specific `cache_write_30m` and
-`cache_write_12h` units instead take the resolved write rate, falling back to `input_utok`.
-Read any report of an unrepresentable rate rather than assuming it was converted.
+A 1.6.0 rate card entry prices every unit under `units: {<unit>: <rate>}` and has no other key:
+the four 1.5.5 per-token fields are not read, and an entry that still carries one is refused at
+boot, on reload and on every apply, naming the field and this upgrade. The first 1.6.0 boot
+converts a 1.5.5 card once, moving it into the llm plane's `pools.rate_card`, each field to the
+unit the plane declares for it, at the same figure:
+
+- `rate_card.<lane>.input_utok` -> `rate_card.<lane>.units.input`
+- `rate_card.<lane>.output_utok` -> `rate_card.<lane>.units.output`
+- `rate_card.<lane>.cache_read_utok` -> `rate_card.<lane>.units.cache_read`
+- `rate_card.<lane>.cache_write_utok` -> `rate_card.<lane>.units.cache_write`
+
+Review prices explicitly. An omitted 1.5.5 field is written at `0`, except the cache-write rate:
+an absent `cache_write_utok`, or the root `cache_write_utok: 0` that was the 1.5.5 spelling of no
+separate write tariff, is written at the input rate, so writes never become free. The upgrade
+adds newly declared billable units at zero where 1.5.5 billed nothing; the TTL-specific
+`cache_write_30m` and `cache_write_12h` units instead take the converted write rate. Read any
+report of an unrepresentable rate rather than assuming it was converted.
 
 Rate-card changes price subsequent usage; they do not reprice booked usage. Corrections use
 `POST /api/v1/admin/ledger/amend-rate-history`. The ledger exposes totals, checkpoints,
