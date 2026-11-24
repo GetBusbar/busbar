@@ -2221,3 +2221,7 @@ mod checkpoint_change_tests;
 #[cfg(test)]
 #[path = "tests/unit_budget_cut_tests.rs"]
 mod unit_budget_cut_tests;
+
+#[cfg(test)]
+#[path = "tests/session_publish_cut_tests.rs"]
+mod session_publish_cut_tests;
