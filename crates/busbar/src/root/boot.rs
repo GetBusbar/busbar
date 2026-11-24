@@ -1230,22 +1230,8 @@ pub(crate) fn classify_against(
         };
         (running, standing)
     };
-    let mut items = Vec::new();
-    let mut push =
-        |kind: ItemKind, names: Vec<String>, module: &str, image: &str, standing: &Standing| {
-            for name in names {
-                items.push(Item {
-                    kind,
-                    name,
-                    module: module.to_owned(),
-                    image: image.to_owned(),
-                    standing: standing.clone(),
-                });
-            }
-        };
-    let mut known = std::collections::BTreeSet::new();
+    let mut items = Vec::with_capacity(registered.planes.len());
     for (name, file) in &registered.planes {
-        known.insert(name.clone());
         let (image, standing) = match file {
             None => ("linked".to_owned(), Standing::Counts),
             Some(file) => judged("plane", name, file),
@@ -1273,13 +1259,21 @@ pub(crate) fn classify_against(
                 )),
             ),
         };
-        push(ItemKind::Section, vec![instance], name, &image, &standing);
+        items.push(Item {
+            kind: ItemKind::Section,
+            name: instance,
+            module: name.clone(),
+            image,
+            standing,
+        });
     }
-    for row in registry
-        .loadable()
-        .iter()
-        .filter(|row| row.manifest.kind == "plane" && !known.iter().any(|name| row.is_module(name)))
-    {
+    for row in registry.loadable().iter().filter(|row| {
+        row.manifest.kind == "plane"
+            && !registered
+                .planes
+                .iter()
+                .any(|(name, _)| row.is_module(name))
+    }) {
         // Every admitted plane image this process did not register at start is judged, whatever
         // names it: a MIN-3 image is named by its stamp and carries no door Statement, so gating on
         // a Statement would let a first section of a dropped-in native plane escape the restart
@@ -1289,13 +1283,13 @@ pub(crate) fn classify_against(
             "" => row.manifest.name.clone(),
             alias => alias.to_owned(),
         };
-        push(
-            ItemKind::Section,
-            vec![instance],
-            &row.manifest.name,
-            &image,
-            &Standing::Unregistered,
-        );
+        items.push(Item {
+            kind: ItemKind::Section,
+            name: instance,
+            module: row.manifest.name.clone(),
+            image,
+            standing: Standing::Unregistered,
+        });
     }
     items
 }
