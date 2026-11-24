@@ -48,8 +48,8 @@ const RECORD_VERSION: u32 = 3;
 /// The `version` of the pre-release record whose first count sat in a positional slot.
 const PRE_RELEASE_VERSION: u32 = 2;
 
-/// The entry name of the count figure for a caller that does not name its unit ([`FleetCapStore::
-/// claim_units`], [`FleetCapStore::release_units`], [`FleetCapStore::granted`]).
+/// The entry name of the count figure for a caller that does not name its unit
+/// ([`FleetCapStore::claim_units`], [`FleetCapStore::release_units`], [`FleetCapStore::granted`]).
 /// It starts with `#`, a byte outside the unit grammar every unit name a configuration writes
 /// passes (`off_path::governance::units::is_unit_name`), so no unit, whatever it is named, can
 /// share this entry.
@@ -555,18 +555,53 @@ pub fn plan_renewals(
     renewals: &[Renewal<'_>],
     observed: Vec<Option<Secret<Vec<u8>>>>,
 ) -> Result<RenewalPlan, Error> {
-    // Not yet planned: every renewal answers "nothing granted" and no row is written.
     if observed.len() != renewals.len() {
         return Err(Error::Corrupt);
     }
-    Ok(RenewalPlan {
+    let mut plan = RenewalPlan {
         predicates: Vec::new(),
         mutations: Vec::new(),
-        answers: renewals
+        answers: Vec::with_capacity(renewals.len()),
+    };
+    for (at, (renewal, value)) in renewals.iter().zip(observed).enumerate() {
+        if renewals[..at]
             .iter()
-            .map(|_| Ok((Claimed::Granted(Figures::default()), Figures::default())))
-            .collect(),
-    })
+            .any(|earlier| earlier.bucket == renewal.bucket && earlier.window == renewal.window)
+        {
+            return Err(Error::Corrupt);
+        }
+        if let Err(error) = check_units(
+            count_entry(&renewal.capped.caps, renewal.capped.count),
+            renewal.capped.units,
+        ) {
+            plan.answers.push(Err(error));
+            continue;
+        }
+        let record = match &value {
+            Some(bytes) => match Record::decode(bytes.expose(&crate::seal::lend())) {
+                Ok(record) => Some(record),
+                Err(error) => {
+                    plan.answers.push(Err(error));
+                    continue;
+                }
+            },
+            None => None,
+        };
+        let (claimed, room, write) = decide(record, renewal.capped, &renewal.ask, &renewal.floor);
+        if let Some(record) = write {
+            let address = address(renewal.bucket, renewal.window);
+            plan.predicates.push(Predicate {
+                address: address.clone(),
+                expected: value.map_or(ExpectedValue::Absent, ExpectedValue::Exact),
+            });
+            plan.mutations.push(Mutation::Put {
+                address,
+                value: Secret::new(record.encode()?),
+            });
+        }
+        plan.answers.push(Ok((claimed, room)));
+    }
+    Ok(plan)
 }
 
 #[derive(Clone)]

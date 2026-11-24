@@ -572,13 +572,14 @@ impl GovState {
         if !self.fleet.enabled() {
             return Ok(0);
         }
-        let held: Vec<(String, Lease)> = self
-            .fleet
-            .leases()
-            .iter()
-            .filter(|(_, lease)| !lease.exhausted && lease.window == budget_window(lease.kind, now))
-            .map(|(bucket_id, lease)| (bucket_id.clone(), lease.clone()))
-            .collect();
+        // The leases to renew, copied out: no lock is held across the store.
+        let mut held: Vec<(String, Lease)> = Vec::new();
+        for (bucket_id, lease) in self.fleet.leases().iter() {
+            if !lease.exhausted && !lease.refused && lease.window == budget_window(lease.kind, now)
+            {
+                held.push((bucket_id.clone(), lease.clone()));
+            }
+        }
         let mut asks = Vec::with_capacity(held.len());
         for (bucket_id, lease) in held {
             let current = {
@@ -627,9 +628,9 @@ impl GovState {
         if asks.is_empty() {
             return Ok(0);
         }
-        let renewals: Vec<Renewal<'_>> = asks
-            .iter()
-            .map(|(bucket_id, lease, ask, floor)| Renewal {
+        let mut renewals: Vec<Renewal<'_>> = Vec::with_capacity(asks.len());
+        for (bucket_id, lease, ask, floor) in &asks {
+            renewals.push(Renewal {
                 bucket: bucket_id,
                 window: lease.window,
                 capped: Capped {
@@ -639,8 +640,8 @@ impl GovState {
                 },
                 ask: ask.clone(),
                 floor: floor.clone(),
-            })
-            .collect();
+            });
+        }
         let answers = FleetCapStore::new(self.core.clone())
             .renew(&renewals)
             .await?;
@@ -671,6 +672,7 @@ impl GovState {
                         short_metric(&held.caps, held.unit, &held.extras, &ask.need, &room);
                     lease.room_spend = Some(room.spend);
                 }
+                Err(error) if error.refuses_bucket() => refuse_bucket(lease, bucket_id, &error),
                 Err(error) => {
                     tracing::warn!(bucket = %bucket_id, %error, "fleet cap: no credit renewed; admissions on this bucket spend only what the node already holds");
                 }
