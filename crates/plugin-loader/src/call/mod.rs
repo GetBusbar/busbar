@@ -30,7 +30,7 @@ pub mod record;
 use std::sync::Arc;
 
 use busbar_plugin_abi::fail::{CallError, FaultReason};
-use busbar_plugin_abi::host_side::answer::{Answer, OwnedAnswer};
+use busbar_plugin_abi::host_side::answer::{Answer, DeferredAnswer, OwnedAnswer};
 use busbar_plugin_abi::host_side::driver::{Driver, Instance};
 use busbar_plugin_abi::host_side::needs::Needs;
 use busbar_plugin_abi::host_side::out_bufs::HostOut;
@@ -80,28 +80,61 @@ fn host_fault() -> CallError {
     CallError::Fault(FaultReason::BadInstance)
 }
 
-/// How a shim judges the answer envelope (step 5).
+/// How a shim judges the answer envelope (step 5): [`Eager`] walks and judges the whole answer now
+/// (`Answer::parse`), as every kind's calls do; [`Envelope`] lets the plane adapter choose, per call, to defer an OK
+/// answer's records to its one walk.
+pub trait Judge: Copy {
+    /// What the shim answers.
+    type Out<'o>;
+    fn judge<'o>(self, status: Status, bytes: &'o [u8]) -> Result<Self::Out<'o>, FaultReason>;
+    fn judge_opener<'o>(
+        self,
+        status: Status,
+        bytes: &'o [u8],
+    ) -> Result<Self::Out<'o>, FaultReason>;
+}
+
+/// The whole envelope, judged now: an `Answer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Eager;
+
+impl Judge for Eager {
+    type Out<'o> = Answer<'o>;
+    fn judge<'o>(self, status: Status, bytes: &'o [u8]) -> Result<Answer<'o>, FaultReason> {
+        Answer::parse(status, bytes)
+    }
+    fn judge_opener<'o>(self, status: Status, bytes: &'o [u8]) -> Result<Answer<'o>, FaultReason> {
+        Answer::parse_opener(status, bytes)
+    }
+}
+
+/// The plane adapter's choice of envelope: a `DeferredAnswer` either way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Envelope {
-    /// Walk and judge the whole answer now (`Answer::parse`): every kind's calls.
+    /// Walk and judge the whole answer now (`Answer::parse`): `DeferredAnswer::Walked`.
     Whole,
     /// Judge the status (and a REFUSED/FAILED answer whole) now and leave an OK answer's records to the kind
-    /// decoder's one walk (`Answer::deferred`, PERF-ANSWER-ONE-WALK). That decoder charges the instance for an
-    /// envelope refusal (`Answer::envelope_fault`) exactly as this layer would have: only the plane adapter.
+    /// decoder's one walk (`Answer::deferred`: an `Unwalked`, PERF-ANSWER-ONE-WALK). That walk charges the
+    /// instance for an envelope refusal exactly as this layer would have: only the plane adapter.
     Deferred,
 }
 
-impl Envelope {
-    fn judge<'o>(self, status: Status, bytes: &'o [u8]) -> Result<Answer<'o>, FaultReason> {
+impl Judge for Envelope {
+    type Out<'o> = DeferredAnswer<'o>;
+    fn judge<'o>(self, status: Status, bytes: &'o [u8]) -> Result<DeferredAnswer<'o>, FaultReason> {
         match self {
-            Envelope::Whole => Answer::parse(status, bytes),
+            Envelope::Whole => Answer::parse(status, bytes).map(DeferredAnswer::Walked),
             Envelope::Deferred => Answer::deferred(status, bytes),
         }
     }
 
-    fn judge_opener<'o>(self, status: Status, bytes: &'o [u8]) -> Result<Answer<'o>, FaultReason> {
+    fn judge_opener<'o>(
+        self,
+        status: Status,
+        bytes: &'o [u8],
+    ) -> Result<DeferredAnswer<'o>, FaultReason> {
         match self {
-            Envelope::Whole => Answer::parse_opener(status, bytes),
+            Envelope::Whole => Answer::parse_opener(status, bytes).map(DeferredAnswer::Walked),
             Envelope::Deferred => Answer::deferred_opener(status, bytes),
         }
     }
@@ -122,7 +155,7 @@ pub fn plain<
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
 ) -> Result<Answer<'o>, CallError> {
-    plain_as(to, method, at, frame, list, buf, Envelope::Whole)
+    plain_as(to, method, at, frame, list, buf, Eager)
 }
 
 /// `plain`, its envelope judged as `envelope` says.
@@ -130,6 +163,7 @@ pub fn plain_as<
     'o,
     K: Kind,
     H: zerocopy::IntoBytes + zerocopy::Immutable,
+    J: Judge,
     const T: usize,
     const B: usize,
 >(
@@ -139,8 +173,8 @@ pub fn plain_as<
     frame: &Frame<'_, H, T, B>,
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
-    envelope: Envelope,
-) -> Result<Answer<'o>, CallError> {
+    envelope: J,
+) -> Result<J::Out<'o>, CallError> {
     let inst = &*to.inst;
     if !inst.is_live() {
         return Err(CallError::Quarantined);
@@ -173,7 +207,7 @@ pub fn opens<
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
 ) -> Result<(Option<Sess<K>>, Answer<'o>), CallError> {
-    opens_as(to, method, at, frame, list, buf, Envelope::Whole)
+    opens_as(to, method, at, frame, list, buf, Eager)
 }
 
 /// `opens`, its envelope judged as `envelope` says. A deferred answer the decoder later refuses drops the
@@ -182,6 +216,7 @@ pub fn opens_as<
     'o,
     K: Kind,
     H: zerocopy::IntoBytes + zerocopy::Immutable,
+    J: Judge,
     const T: usize,
     const B: usize,
 >(
@@ -191,8 +226,8 @@ pub fn opens_as<
     frame: &Frame<'_, H, T, B>,
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
-    envelope: Envelope,
-) -> Result<(Option<Sess<K>>, Answer<'o>), CallError> {
+    envelope: J,
+) -> Result<(Option<Sess<K>>, J::Out<'o>), CallError> {
     let inst = &*to.inst;
     if !inst.is_live() {
         return Err(CallError::Quarantined);
@@ -232,7 +267,7 @@ pub fn on<
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
 ) -> Result<Answer<'o>, CallError> {
-    on_as(s, method, at, frame, list, buf, Envelope::Whole)
+    on_as(s, method, at, frame, list, buf, Eager)
 }
 
 /// `on`, its envelope judged as `envelope` says.
@@ -240,6 +275,7 @@ pub fn on_as<
     'o,
     K: Kind,
     H: zerocopy::IntoBytes + zerocopy::Immutable,
+    J: Judge,
     const T: usize,
     const B: usize,
 >(
@@ -249,8 +285,8 @@ pub fn on_as<
     frame: &Frame<'_, H, T, B>,
     list: &[Pair<'_>],
     buf: &'o mut HostOut,
-    envelope: Envelope,
-) -> Result<Answer<'o>, CallError> {
+    envelope: J,
+) -> Result<J::Out<'o>, CallError> {
     let Sess { inst, session } = s;
     let inst = &**inst;
     if !inst.is_live() {
@@ -325,7 +361,7 @@ pub fn ends<
     frame: &Frame<'_, H, T, B>,
     buf: &'o mut HostOut,
 ) -> Result<Answer<'o>, CallError> {
-    ends_as(s, method, at, frame, buf, Envelope::Whole)
+    ends_as(s, method, at, frame, buf, Eager)
 }
 
 /// `ends`, its envelope judged as `envelope` says.
@@ -333,6 +369,7 @@ pub fn ends_as<
     'o,
     K: Kind,
     H: zerocopy::IntoBytes + zerocopy::Immutable,
+    J: Judge,
     const T: usize,
     const B: usize,
 >(
@@ -341,8 +378,8 @@ pub fn ends_as<
     at: Mono,
     frame: &Frame<'_, H, T, B>,
     buf: &'o mut HostOut,
-    envelope: Envelope,
-) -> Result<Answer<'o>, CallError> {
+    envelope: J,
+) -> Result<J::Out<'o>, CallError> {
     let Sess { inst, session } = s;
     let inst = &*inst;
     if !inst.is_live() {
