@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-const WORKERS: usize = 3;
 const ADMIN_TOKEN: &str = "root-dispatcher-boot-admin-token";
 
 fn fixture_dir() -> PathBuf {
@@ -89,7 +88,9 @@ fn data_worker_threads(pid: u32) -> usize {
         .count()
 }
 
-fn boot(tag: &str, env: &[(&str, &str)], workers: Option<usize>) -> (usize, String) {
+/// Boot with `env` set and `advanced.worker_threads: workers`: the data workers, counted once the
+/// count settles on `expect` (or the wait runs out), and the log.
+fn boot(tag: &str, env: &[(&str, &str)], workers: Option<usize>, expect: usize) -> (usize, String) {
     let dir = fixture_dir();
     let data_port = common::boot::free_port();
     let admin_port = common::boot::free_port();
@@ -122,12 +123,13 @@ fn boot(tag: &str, env: &[(&str, &str)], workers: Option<usize>) -> (usize, Stri
     });
     // A data worker names itself from inside its own thread once it starts, so the listener's line
     // can print while a sibling worker is still unnamed (a loaded runner counted 3 of 4). Give the
-    // count time to settle on the full size; a different size still fails the caller's assert.
+    // count time to settle on the size the boot should start; a different size still fails the
+    // caller's assert.
     let mut threads = data_worker_threads(child.id());
     if ready {
         wait_for(Duration::from_secs(10), || {
             threads = data_worker_threads(child.id());
-            threads == full_size()
+            threads == expect
         });
     }
     let _ = child.kill();
@@ -151,21 +153,48 @@ fn notice_lines<'a>(out: &'a str, name: &str) -> Vec<&'a str> {
     out.lines().filter(|l| l.starts_with(&notice)).collect()
 }
 
-/// One data worker per core this process may use (the owner rule of 2026-11-18:
-/// no launch variable and no `advanced.worker_threads` sizes the engine).
+/// One data worker per core this process may use: the count when no launch variable and no
+/// `advanced.worker_threads` states one (docs/configuration.md `advanced.worker_threads`).
 fn full_size() -> usize {
     std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(busbar_kernel::config::sections::MAX_WORKER_THREADS)
 }
 
+/// The count the launch variables state: never the full size, so a boot that ignores the
+/// variable is told apart.
+fn launch_workers() -> usize {
+    if full_size() == 2 {
+        4
+    } else {
+        2
+    }
+}
+
+/// The `advanced.worker_threads` the configured boots state: never the full size nor
+/// [`launch_workers`], so the source that decided is told apart. The order is 1.5.5's
+/// (PM-DECIDES-1124 item 13 and pm/triage/DT-1-WORKER-THREADS.md point 1): BUSBAR_WORKER_THREADS
+/// > advanced.worker_threads > TOKIO_WORKER_THREADS > one per core.
+fn configured_workers() -> usize {
+    if full_size() == 3 {
+        5
+    } else {
+        3
+    }
+}
+
 #[test]
 fn the_binary_boots_with_the_root_dispatcher_installed() {
-    let (threads, out) = boot("plain", &[], Some(WORKERS));
+    let (threads, out) = boot(
+        "plain",
+        &[],
+        Some(configured_workers()),
+        configured_workers(),
+    );
     assert_eq!(
         threads,
-        full_size(),
-        "the booted binary runs the root's dispatcher at full size: advanced.worker_threads is ignored"
+        configured_workers(),
+        "the booted binary runs the root's dispatcher at the stated advanced.worker_threads"
     );
     assert!(
         !out.contains("worker-thread"),
@@ -173,15 +202,28 @@ fn the_binary_boots_with_the_root_dispatcher_installed() {
     );
 }
 
+/// TOKIO_WORKER_THREADS stands in for an unset key, below it; one that is not a positive integer is
+/// not read and the cores decide. Each is said once, before the boot's own lines.
 #[test]
-fn the_worker_count_warnings_print_as_before_and_the_dispatcher_is_full_size() {
-    for value in ["0", "2"] {
-        let (threads, out) = boot("tokio-env", &[("TOKIO_WORKER_THREADS", value)], None);
-        assert_eq!(
-            threads,
-            full_size(),
-            "TOKIO_WORKER_THREADS={value} is retired: the dispatcher is full size"
-        );
+fn the_tokio_worker_variable_sizes_the_dispatcher_only_when_the_key_is_unset() {
+    let launch = launch_workers().to_string();
+    for (value, key, expect, why) in [
+        (
+            launch.as_str(),
+            None,
+            launch_workers(),
+            "stands in for the unset key",
+        ),
+        (
+            launch.as_str(),
+            Some(configured_workers()),
+            configured_workers(),
+            "the key wins over it",
+        ),
+        ("0", None, full_size(), "0 is not read: one per core"),
+    ] {
+        let (threads, out) = boot("tokio-env", &[("TOKIO_WORKER_THREADS", value)], key, expect);
+        assert_eq!(threads, expect, "TOKIO_WORKER_THREADS={value}: {why}");
         let lines = notice_lines(&out, "TOKIO_WORKER_THREADS");
         assert_eq!(lines.len(), 1, "one notice for the variable: {out}");
         let at = out.find(lines[0]).unwrap();
@@ -192,25 +234,58 @@ fn the_worker_count_warnings_print_as_before_and_the_dispatcher_is_full_size() {
     }
 }
 
+/// BUSBAR_WORKER_THREADS wins over the key, as 1.5.5 ordered it; one that is not a positive integer
+/// is not read and the next source decides. Each is said once, and the boot goes on.
 #[test]
-fn retired_worker_environment_refuses_even_with_configured_workers() {
-    for value in ["0", "2"] {
-        let (threads, out) = boot(
-            "worker-env",
-            &[("BUSBAR_WORKER_THREADS", value)],
-            Some(WORKERS),
-        );
-        assert_eq!(
-            threads,
-            full_size(),
-            "BUSBAR_WORKER_THREADS={value} and advanced.worker_threads are both ignored"
-        );
+fn the_busbar_worker_variable_wins_over_the_key_and_a_bad_one_is_not_read() {
+    let launch = launch_workers().to_string();
+    let cases: [(&[(&str, &str)], usize, &str); 3] = [
+        (
+            &[("BUSBAR_WORKER_THREADS", launch.as_str())],
+            launch_workers(),
+            "it wins over the key",
+        ),
+        (
+            &[("BUSBAR_WORKER_THREADS", "0")],
+            configured_workers(),
+            "0 is not read: the key decides",
+        ),
+        (
+            &[
+                ("BUSBAR_WORKER_THREADS", "0"),
+                ("TOKIO_WORKER_THREADS", "1"),
+            ],
+            configured_workers(),
+            "0 is not read: the key decides, over TOKIO_WORKER_THREADS",
+        ),
+    ];
+    for (env, expect, why) in cases {
+        let (threads, out) = boot("worker-env", env, Some(configured_workers()), expect);
+        assert_eq!(threads, expect, "{env:?}: {why}");
         assert_eq!(
             notice_lines(&out, "BUSBAR_WORKER_THREADS").len(),
             1,
             "one notice, and the boot goes on: {out}"
         );
     }
+    let (threads, out) = boot(
+        "worker-env-fallthrough",
+        &[
+            ("BUSBAR_WORKER_THREADS", "not-a-count"),
+            ("TOKIO_WORKER_THREADS", launch.as_str()),
+        ],
+        None,
+        launch_workers(),
+    );
+    assert_eq!(
+        threads,
+        launch_workers(),
+        "a bad BUSBAR_WORKER_THREADS and no key: TOKIO_WORKER_THREADS decides"
+    );
+    assert!(
+        !out.contains("not-a-count"),
+        "never echoes the value: {out}"
+    );
 }
 
 #[test]
@@ -223,7 +298,12 @@ fn every_retired_launch_variable_refuses_boot_and_never_echoes_values() {
         ("BUSBAR_UPSTREAM_HTTP1_ONLY", "1"),
         ("BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE", "0"),
     ];
-    let (_, out) = boot("all-retired", &env, Some(WORKERS));
+    let (_, out) = boot(
+        "all-retired",
+        &env,
+        Some(configured_workers()),
+        configured_workers(),
+    );
     let mut last = None;
     for (name, _) in env {
         let lines = notice_lines(&out, name);
