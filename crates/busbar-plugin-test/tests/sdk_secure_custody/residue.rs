@@ -482,3 +482,80 @@ fn secret_bytes_copy_first_unwind_leaves_no_secret_on_the_stack() {
         },
     );
 }
+
+// ---- busbar-plugin-abi record writers ----
+
+use busbar_plugin_abi::records::{Fixed, Reply, Writer};
+use busbar_plugin_abi::secret::tag::VALUE;
+
+/// A record head's size: a record of `PAYLOAD_LEN - HEAD` body bytes fills `PAYLOAD_LEN` exactly.
+const HEAD: usize = 8;
+
+/// `Fixed` appends a record's body (a secret tail) into caller-owned custody.
+#[test]
+#[cfg_attr(
+    not(target_arch = "aarch64"),
+    ignore = "the residue is shown on aarch64"
+)]
+fn records_fixed_append_first_unwind_leaves_no_secret_on_the_stack() {
+    first_unwind(
+        "residue::records_fixed_append_first_unwind_leaves_no_secret_on_the_stack",
+        "Fixed record append before the process's first unwind",
+        WipeProof::new,
+        |proof| {
+            let value = payload(proof);
+            let mut room = SecureVec::zeroed(2 * PAYLOAD_LEN);
+            {
+                let mut out = Fixed::new(&mut room);
+                interrupted(|| out.put(VALUE, &value).expect("room"));
+            }
+            drop(room);
+            drop(value);
+        },
+    );
+}
+
+/// `Reply` appends a record's body (a secret tail) into its own custody.
+#[test]
+#[cfg_attr(
+    not(target_arch = "aarch64"),
+    ignore = "the residue is shown on aarch64"
+)]
+fn records_reply_append_first_unwind_leaves_no_secret_on_the_stack() {
+    first_unwind(
+        "residue::records_reply_append_first_unwind_leaves_no_secret_on_the_stack",
+        "Reply record append before the process's first unwind",
+        WipeProof::new,
+        |proof| {
+            let value = payload(proof);
+            let mut reply = Reply::with_capacity(2 * PAYLOAD_LEN);
+            interrupted(|| reply.put(VALUE, &value).expect("room"));
+            drop(reply);
+            drop(value);
+        },
+    );
+}
+
+/// `Reply` growth copies the records it holds into a fresh block.
+#[test]
+#[cfg_attr(
+    not(target_arch = "aarch64"),
+    ignore = "the residue is shown on aarch64"
+)]
+fn records_reply_growth_first_unwind_leaves_no_secret_on_the_stack() {
+    first_unwind(
+        "residue::records_reply_growth_first_unwind_leaves_no_secret_on_the_stack",
+        "Reply growth before the process's first unwind",
+        WipeProof::new,
+        |proof| {
+            // The canary lands at OFFSET of the reply: right after the record's head.
+            let value = canary_at(proof, PAYLOAD_LEN - HEAD, OFFSET - HEAD);
+            let mut reply = Reply::with_capacity(PAYLOAD_LEN);
+            reply.put(VALUE, &value).expect("room");
+            assert_eq!(reply.len(), PAYLOAD_LEN, "the reply is exactly full");
+            interrupted(|| reply.put(VALUE, &[]).expect("room"));
+            drop(reply);
+            drop(value);
+        },
+    );
+}
