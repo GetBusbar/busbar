@@ -224,6 +224,7 @@ fn request_finished_in(
     }
 }
 
+#[cfg(test)]
 fn fallback_request_finished_in(
     slots: &AppSlots,
     ingress_protocol: &str,
