@@ -101,7 +101,117 @@ struct PendingRun {
     run: Reference,
     handle: u64,
     row: Vec<u8>,
-    written: tokio::sync::oneshot::Sender<()>,
+    slot: Arc<RunSlot>,
+    written: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+/// Where a run's row is, shared by its waiting create and the tick: the live slot is released
+/// only when no row can exist (RUN-ONCE C, review point 5).
+#[derive(Default)]
+struct RunSlot(std::sync::Mutex<SlotState>);
+
+impl RunSlot {
+    fn state(&self) -> std::sync::MutexGuard<'_, SlotState> {
+        locked(&self.0)
+    }
+}
+
+#[derive(Default)]
+struct SlotState {
+    phase: Phase,
+    /// The create stopped waiting: it answered 503 and dispatched nothing.
+    gone: bool,
+    /// A put was sent whose outcome is undecided: a row may exist, so the slot is held and the
+    /// tick sends the same row again (written only if absent) until the store decides.
+    attempted: bool,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    /// Waiting for the tick: never put, or put with an outcome not yet decided (`attempted`).
+    #[default]
+    Queued,
+    /// A put is in flight: undecided, the slot is held.
+    Writing,
+    /// The row is durable: the slot is held until the run settles (an orphan, to its ceiling).
+    Written,
+    /// No row exists or ever will: the slot is released.
+    Abandoned,
+}
+
+/// What the tick does with one waiting run.
+enum BeforePut {
+    Abandoned,
+    Unbound,
+    Put,
+}
+
+/// What the store said to one run row put (written only if absent).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RunPut {
+    Applied,
+    /// The row is already there (an earlier undecided put of it applied).
+    Present,
+    /// Provably not applied.
+    NotApplied,
+    /// The store may still apply it.
+    Undecided,
+}
+
+impl RunPut {
+    /// `Some(true)` the row is in the store, `Some(false)` it is not, `None` undecided.
+    fn decided(self) -> Option<bool> {
+        match self {
+            Self::Applied | Self::Present => Some(true),
+            Self::NotApplied => Some(false),
+            Self::Undecided => None,
+        }
+    }
+}
+
+/// Where one put left its run.
+enum AfterPut {
+    Written,
+    Orphaned,
+    Abandoned,
+    Kept,
+}
+
+/// Runs the tick took off the queue: whatever is still here when it is dropped (a put not
+/// decided, a run kept for the next tick, or the tick itself dropped mid-flight) goes back on
+/// the queue, so no run with a held slot is ever lost.
+struct Requeue<'a> {
+    work: &'a StoreWork,
+    runs: Vec<PendingRun>,
+}
+
+impl Drop for Requeue<'_> {
+    fn drop(&mut self) {
+        if !self.runs.is_empty() {
+            locked(&self.work.runs).append(&mut self.runs);
+        }
+    }
+}
+
+/// The one run whose put is in flight: back on the queue, its outcome undecided, if the tick is
+/// dropped before the store answers.
+struct Taken<'a> {
+    work: &'a StoreWork,
+    run: Option<PendingRun>,
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        if let Some(run) = self.run.take() {
+            {
+                let mut state = run.slot.state();
+                if state.phase == Phase::Writing {
+                    state.phase = Phase::Queued;
+                }
+            }
+            locked(&self.work.runs).push(run);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -159,12 +269,14 @@ impl RunNotRecorded {
 }
 
 /// A run's work opened on a request with no store call (RUN-ONCE B). The create waits on
-/// [`Self::committed`] BEFORE the paid dispatch (RUN-ONCE C); dropped unpublished, its live charge
-/// is released.
+/// [`Self::committed`] BEFORE the paid dispatch (RUN-ONCE C). Dropped before its row is written,
+/// it releases its live charge only when no row can exist; a put in flight or undecided keeps the
+/// charge until the tick decides it (an applied row is an orphan holding its slot to its ceiling).
 pub struct RunOpening {
     book: Arc<WorkBook>,
     handle: u64,
     run: Reference,
+    slot: Arc<RunSlot>,
     written: tokio::sync::oneshot::Receiver<()>,
     published: bool,
 }
@@ -176,11 +288,13 @@ impl RunOpening {
         self.run
     }
 
-    /// Wait until the tick wrote the run's work row (after its binding committed), at most until
-    /// `deadline` (the request's). Ok = the reference text.
+    /// Wait for BOTH commits, at most until `deadline` (the request's): the tick writes the run's
+    /// work row only once the run's binding COMMITTED (the money writer's answer, see
+    /// [`StoreWork::flush_runs`]), and wakes this wait only when that row is applied. Ok = the
+    /// reference text; only then may the paid dispatch go.
     ///
     /// # Errors
-    /// [`RunNotRecorded`] past the deadline: nothing may be dispatched.
+    /// [`RunNotRecorded::STALLED`] past the deadline: nothing may be dispatched.
     pub async fn committed(
         mut self,
         deadline: std::time::Instant,
@@ -193,19 +307,23 @@ impl RunOpening {
             self.published = true;
             Ok(reference_text(&self.run).into())
         } else {
-            // No recorded run, no paid send: the create answers 503 and dispatches nothing.
-            // RED stub (RUN-ONCE IX-C review point 4): still the old "unsupported" answer.
-            Err(RunNotRecorded {
-                code: busbar_contract::caps::ReasonCode::Internal,
-                retry_after_s: 0,
-            })
+            // No recorded run, no paid send: the create answers 503 (the durability refusal)
+            // and dispatches nothing.
+            Err(RunNotRecorded::STALLED)
         }
     }
 }
 
 impl Drop for RunOpening {
     fn drop(&mut self) {
-        if !self.published {
+        if self.published {
+            return;
+        }
+        let mut state = self.slot.state();
+        state.gone = true;
+        if state.phase == Phase::Queued && !state.attempted {
+            // Never put, or every put provably not applied: no row can exist.
+            state.phase = Phase::Abandoned;
             self.book.unreserve(self.handle);
         }
     }
@@ -293,10 +411,12 @@ impl StoreWork {
             .reserve_run(work, bounds.max_live)
             .ok_or(R_RATE_LIMITED)?;
         let (written, waiter) = tokio::sync::oneshot::channel();
+        let slot = Arc::new(RunSlot::default());
         let opening = RunOpening {
             book: Arc::clone(&self.book),
             handle,
             run,
+            slot: Arc::clone(&slot),
             written: waiter,
             published: false,
         };
@@ -307,42 +427,71 @@ impl StoreWork {
             run,
             handle,
             row,
-            written,
+            slot,
+            written: Some(written),
         });
         Ok(opening)
     }
 
-    /// THE TICK's run writer (RUN-ONCE B, C): refresh saturated quota and sweep settled rows of
-    /// every instance that opened a run, then write each waiting run row whose binding has
-    /// committed (`bound(instance, run)`), and wake its create. A row is never written before its
-    /// binding; a create that stopped waiting has its row dropped.
+    /// THE TICK's run writer (RUN-ONCE B, C), run after the money batch commit. For every
+    /// instance that opened a run: read its live runs (the other nodes' feed this node's live
+    /// count), refresh saturated quota and sweep settled rows, then write each waiting run row
+    /// whose binding COMMITTED and wake its create.
+    ///
+    /// `bound(instance, run)` is the money writer's answer from its COMMITTED set (IX-D
+    /// `RunBook::bound`): true only once the binding is in the store, never while it is merely
+    /// appended or its commit's ack was lost. A work row is never written while it says false. A
+    /// row is written only if absent, so sending it again after an undecided put never replaces
+    /// what the store holds. A create that stopped waiting before any put has its row dropped and
+    /// its slot released; one that stopped while a put was in flight or undecided keeps its slot
+    /// until the store decides (an applied row is an orphan: never dispatched, closed at its
+    /// ceiling like any run).
+    ///
+    /// The live-run bound ([`WorkBounds::max_live`]) is fleet-wide: each node counts its own runs
+    /// plus the other nodes' live runs this tick read, so the fleet exceeds it by at most the runs
+    /// the other nodes open within one tick interval (nodes x opens in one interval). A read that
+    /// fails keeps the last count ([`RunFlush::quota_unread`]): it never admits more.
     pub async fn flush_runs(&self, bound: &(dyn Fn(&str, &Reference) -> bool + Sync)) -> RunFlush {
-        let mut waiting: foldhash::HashMap<Arc<str>, Vec<PendingRun>> =
-            foldhash::HashMap::default();
-        let taken = std::mem::take(&mut *locked(&self.runs));
-        for run in taken {
-            waiting
-                .entry(Arc::clone(&run.instance))
-                .or_default()
-                .push(run);
-        }
+        let mut waiting = Requeue {
+            work: self,
+            runs: std::mem::take(&mut *locked(&self.runs)),
+        };
         let instances: Vec<Arc<str>> = locked(&self.run_instances).iter().cloned().collect();
         let mut flush = RunFlush::default();
-        let mut kept = Vec::new();
         let now_ms = (self.wall_ms)();
         let owner = self.store.work_domain();
         let schema = WORK_SCHEMA.as_str();
         for instance in &instances {
-            let runs = waiting.remove(instance).unwrap_or_default();
+            let (mine, rest): (Vec<PendingRun>, Vec<PendingRun>) =
+                std::mem::take(&mut waiting.runs)
+                    .into_iter()
+                    .partition(|run| run.instance == *instance);
+            waiting.runs = rest;
+            let mut runs = Requeue {
+                work: self,
+                runs: mine,
+            };
             let Ok(rows) = self.rows_of(instance).await else {
-                flush.failed += runs.len();
-                kept.extend(runs);
+                flush.failed += runs.runs.len();
                 continue;
             };
             let bounds = self.bounds_of(instance);
-            // Quota refresh and sweep ride the tick (RUN-ONCE B). A failed refresh only leaves a
-            // saturated instance refusing until a later tick observes the released slots.
-            let _ = self.refresh_quota(&rows, instance, bounds.max_live).await;
+            // The live count and the quota refresh ride the tick (RUN-ONCE B): the peers' live
+            // runs feed this node's bound; the refresh releases the slots peers settled.
+            let mut unread = match self.peer_runs(&rows, instance).await {
+                Ok(live) => {
+                    self.book.observe_peer_runs(instance, live);
+                    false
+                }
+                Err(_) => true,
+            };
+            let room = self.book.run_room(instance, bounds.max_live);
+            if self.refresh_quota(&rows, instance, room).await.is_err() {
+                unread = true;
+            }
+            if unread {
+                flush.quota_unread += 1;
+            }
             for gone in self.book.sweep(instance, now_ms, bounds.retain_ms) {
                 if let Ok(cleanup) = rows.clone().in_domain(&owner) {
                     if cleanup.delete(schema, &gone).await.is_ok() {
@@ -350,44 +499,177 @@ impl StoreWork {
                     }
                 }
             }
-            if runs.is_empty() {
-                continue;
-            }
-            let Ok(writer) = rows.in_domain(&owner) else {
-                flush.failed += runs.len();
-                kept.extend(runs);
-                continue;
+            let mut kept = Requeue {
+                work: self,
+                runs: Vec::new(),
             };
-            for run in runs {
-                if run.written.is_closed() {
-                    // Its create answered 503 and dispatched nothing; its charge is released.
-                    flush.abandoned += 1;
-                    continue;
+            // Oldest first; a run stays in `runs` until it is taken.
+            runs.runs.reverse();
+            while let Some(run) = runs.runs.pop() {
+                match Self::before_put(&run, bound) {
+                    BeforePut::Abandoned => {
+                        // Its create answered 503 before any put; its charge is released.
+                        flush.abandoned += 1;
+                        continue;
+                    }
+                    BeforePut::Unbound => {
+                        flush.unbound += 1;
+                        kept.runs.push(run);
+                        continue;
+                    }
+                    BeforePut::Put => {}
                 }
-                if !bound(&**instance, &run.run) {
-                    flush.unbound += 1;
-                    kept.push(run);
+                let mut taken = Taken {
+                    work: self,
+                    run: Some(run),
+                };
+                let put = match taken.run.as_ref() {
+                    Some(run) => Self::put_run(&rows, run).await,
+                    None => continue,
+                };
+                let Some(mut run) = taken.run.take() else {
                     continue;
+                };
+                let reference = run.run;
+                match self.after_put(&mut run, put.decided()) {
+                    AfterPut::Written => flush.written += 1,
+                    AfterPut::Orphaned => flush.orphaned += 1,
+                    AfterPut::Abandoned => flush.abandoned += 1,
+                    AfterPut::Kept => {
+                        flush.failed += 1;
+                        kept.runs.push(run);
+                    }
                 }
-                let put = writer
-                    .put(schema, &run.run, Secret::new(run.row.clone()))
-                    .await;
-                if matches!(put, Ok(Outcome::Applied)) {
-                    self.book.publish_open(run.handle);
-                    // A create that stopped waiting meanwhile leaves an orphan row: never
-                    // dispatched, closed at its ceiling.
-                    let _ = run.written.send(());
-                    flush.written += 1;
-                } else {
-                    flush.failed += 1;
-                    kept.push(run);
+                if put == RunPut::Present {
+                    // The row of an earlier undecided put may since have been settled by its
+                    // receipt: observe it, so a settled run frees its slot.
+                    let _ = self.current_row(&rows, instance, reference).await;
                 }
             }
         }
-        // Rows of an instance not yet listed (none: open_run lists it first) are kept as well.
-        kept.extend(waiting.into_values().flatten());
-        locked(&self.runs).extend(kept);
+        // Rows of an instance not yet listed (none: open_run lists it first) stay queued.
+        drop(waiting);
         flush
+    }
+
+    /// Whether the tick puts `run` now; marks the put in flight (the slot is held from here). A
+    /// run whose earlier put is undecided is sent again without asking: its binding committed
+    /// before that first put.
+    fn before_put(
+        run: &PendingRun,
+        bound: &(dyn Fn(&str, &Reference) -> bool + Sync),
+    ) -> BeforePut {
+        let mut state = run.slot.state();
+        if state.phase == Phase::Abandoned {
+            return BeforePut::Abandoned;
+        }
+        if !state.attempted && !bound(&*run.instance, &run.run) {
+            return BeforePut::Unbound;
+        }
+        state.phase = Phase::Writing;
+        state.attempted = true;
+        BeforePut::Put
+    }
+
+    /// Write `run`'s row only if absent, under the run's own work operation (so core's settle of
+    /// the run waits while this put is undecided).
+    async fn put_run(rows: &ScopedStore, run: &PendingRun) -> RunPut {
+        let Ok(writer) = rows.clone().for_work_settlement(run.run) else {
+            return RunPut::NotApplied;
+        };
+        let Ok(op) = writer.record_op().await else {
+            // Nothing was submitted.
+            return RunPut::NotApplied;
+        };
+        let schema = WORK_SCHEMA.as_str();
+        let request = Request {
+            op,
+            predicates: vec![Predicate {
+                schema: schema.into(),
+                key: run.run.to_vec(),
+                expected: Expected::Absent,
+            }],
+            mutations: vec![Mutation::Put {
+                schema: schema.into(),
+                key: run.run.to_vec(),
+                value: Secret::new(run.row.clone()),
+            }],
+        };
+        match writer.conditional_native(&request).await {
+            Ok(Outcome::Applied) => RunPut::Applied,
+            // The key is the run's own random id: what is there is this run's row, from an
+            // earlier undecided put of the same bytes.
+            Ok(Outcome::ConditionConflict) => RunPut::Present,
+            Ok(Outcome::OpIdConflict | Outcome::NoEffect(_)) => RunPut::NotApplied,
+            // Pending, Reconcile, Busy, an error: the store may still apply it.
+            _ => RunPut::Undecided,
+        }
+    }
+
+    /// The slot after one put of `run` (`decided` as [`RunPut::decided`]).
+    fn after_put(&self, run: &mut PendingRun, decided: Option<bool>) -> AfterPut {
+        let gone = {
+            let mut state = run.slot.state();
+            match decided {
+                Some(true) => state.phase = Phase::Written,
+                Some(false) if state.gone => state.phase = Phase::Abandoned,
+                Some(false) => {
+                    // Provably no row: a create that gives up now frees its own slot.
+                    state.phase = Phase::Queued;
+                    state.attempted = false;
+                }
+                // Undecided: a row may exist, the slot stays held, the same row goes again.
+                None => state.phase = Phase::Queued,
+            }
+            state.gone
+        };
+        match decided {
+            Some(true) => {
+                self.book.publish_open(run.handle);
+                let woken = run.written.take().is_some_and(|w| w.send(()).is_ok());
+                if woken && !gone {
+                    AfterPut::Written
+                } else {
+                    // Never dispatched; the row holds its slot to its ceiling like any run.
+                    AfterPut::Orphaned
+                }
+            }
+            Some(false) if gone => {
+                self.book.unreserve(run.handle);
+                AfterPut::Abandoned
+            }
+            _ => AfterPut::Kept,
+        }
+    }
+
+    /// One complete read of `instance`'s rows: the live RUN rows this process's book does not
+    /// count itself (other nodes', or an earlier process's).
+    async fn peer_runs(&self, rows: &ScopedStore, instance: &Arc<str>) -> Result<usize, u32> {
+        let mut cursor = None;
+        let mut live = 0usize;
+        loop {
+            let page = rows
+                .page(WORK_SCHEMA.as_str(), &[], cursor.as_ref())
+                .await
+                .map_err(|_| R_UNSUPPORTED)?;
+            for (key, bytes) in &page.rows {
+                let Ok(run) = Reference::try_from(key.as_slice()) else {
+                    continue;
+                };
+                let Some((work, Some(_))) =
+                    Work::read_run(instance, run, bytes.expose(&crate::seal::lend()))
+                else {
+                    continue;
+                };
+                if work.live && !self.book.counts_live(instance, run) {
+                    live += 1;
+                }
+            }
+            cursor = page.next;
+            if cursor.is_none() {
+                return Ok(live);
+            }
+        }
     }
 
     /// RUN-ONCE D: the runs found past their ceiling since the last call, each once. The caller
@@ -424,6 +706,15 @@ impl StoreWork {
             else {
                 return true;
             };
+            // Settled since this page was read (its receipt committed): stale live bytes never
+            // poll it or hand it out again (review point 9: ONCE).
+            if self
+                .book
+                .by_reference(instance, &run)
+                .is_some_and(|(_, known)| !known.live)
+            {
+                return false;
+            }
             if crate::host_work::run_ceiling_ms(work.opened_ms, lifetime_s) > now_ms {
                 return true;
             }
@@ -549,6 +840,10 @@ impl StoreWork {
             let (expected, mut current, lifetime_s) =
                 self.current_row(&rows, instance, key).await?;
             if let Some(owner) = owner {
+                if lifetime_s.is_some() && current.owner != *owner {
+                    // Another caller's run misses by scope (design rule 9).
+                    return Err(R_NOT_FOUND);
+                }
                 self.visible(&current, owner)?;
                 // Core settles a run when its receipt commits; the plane's settle writes nothing.
                 if lifetime_s.is_some() {
@@ -774,8 +1069,14 @@ impl DurableWork for StoreWork {
             let subject = subject_of(principal).ok_or(R_DENIED)?;
             let (rows, instance) = self.rows(plane).await?;
             let key = parse_reference(reference.as_bytes()).ok_or(R_NOT_FOUND)?;
-            let (_, work, _) = self.current_row(&rows, &instance, key).await?;
-            self.visible(&work, &owner_of(Some(subject)))?;
+            let (_, work, lifetime_s) = self.current_row(&rows, &instance, key).await?;
+            let owner = owner_of(Some(subject));
+            if lifetime_s.is_some() && work.owner != owner {
+                // RUN-ONCE (design rule 9): another caller's GET of a run misses by scope, 404,
+                // before anything of the run (its poll target, so its usage) is read out.
+                return Err(R_NOT_FOUND);
+            }
+            self.visible(&work, &owner)?;
             if !work.live {
                 return Ok((WORK_SETTLED, Box::default()));
             }
