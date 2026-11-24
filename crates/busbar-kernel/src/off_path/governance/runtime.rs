@@ -1154,7 +1154,7 @@ impl crate::governance::money_view::Inputs {
                 billable_requests: cell.billable_requests,
                 fee_eras: cell.fee_eras.clone(),
                 lanes: (cell.lanes.iter())
-                    .map(|m| (m.lane.clone(), m.era, m.cur.clone()))
+                    .map(|m| (m.lane.clone(), m.cohort(), m.cur.clone()))
                     .collect(),
             },
             cost_generation: cost.generation(),

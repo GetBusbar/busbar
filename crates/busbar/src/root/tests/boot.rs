@@ -811,7 +811,14 @@ fn the_release_feature_set_excludes_test_harness() {
     assert!(features_reached(planted, "default").contains("test-harness"));
 
     let root = dir.join("../..");
-    for script in ["scripts/release-build.sh", "scripts/pgo-build.sh"] {
+    // RELBIN: one release recipe. The shipped bytes are built by the shared release tooling (busbar-release
+    // build: dist/default, PGO and BOLT); the engine's own second recipe, scripts/release-build.sh, is gone and
+    // must not come back. scripts/pgo-build.sh builds the benchmark image only, from the same distribution.
+    assert!(
+        !root.join("scripts/release-build.sh").exists(),
+        "scripts/release-build.sh is a second release recipe beside busbar-release build"
+    );
+    for script in ["scripts/pgo-build.sh"] {
         let text = std::fs::read_to_string(root.join(script)).expect("read the release script");
         let builds: Vec<&str> = text
             .lines()

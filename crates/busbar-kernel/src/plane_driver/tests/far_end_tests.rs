@@ -9,16 +9,17 @@ use std::task::{Context, Poll};
 use busbar_contract::abi::transport::{FAULT_CALLER, FAULT_HEALTHY};
 use busbar_contract::auth_calls::{AuthField, Fielding, Fields, FieldsRequest, OutboundAuth};
 use busbar_contract::caps::{Pass, Route};
+use busbar_contract::conn::codes::{CAUSE_FRAMER, CAUSE_PROXY};
 use busbar_contract::conn::{
-    ConnError, ConnId, HeadDefaults, InstanceId, NeedId, OpenDesc, Piece, PieceKind,
+    ConnCause, ConnError, ConnId, HeadDefaults, InstanceId, NeedId, OpenDesc, Piece, PieceKind,
 };
 use busbar_contract::ids::StreamId;
 use busbar_contract::transport::codes::{FAULT_HARD, FAULT_NONE, FAULT_TRANSIENT};
 use busbar_contract::transport::wire::{WireFault, WireStatusClass};
 use busbar_kernel_egress::{
     ports::{
-        Admit, Breaker, Classified, DestinationId, Dispatched, Disposition, DurabilityUnavailable,
-        Journal, MemberPermits, Outcome, Unavailable, UpstreamStatus,
+        Admit, AttemptOutcome, Breaker, Classified, DestinationId, Dispatched, Disposition,
+        DurabilityUnavailable, Journal, MemberPermits, Outcome, Unavailable, UpstreamStatus,
     },
     Failover, Member, MemberSet, OnExhausted,
 };
@@ -46,10 +47,8 @@ enum Script {
     Refused,
     /// The open answers this error, after the dial was asked for.
     OpenFails(ConnError),
-    /// The open succeeds, then the host's framer FAILS the connection before any answer: the
-    /// read answers `ConnError::Fault` and the table names `CAUSE_FRAMER` with this text, raised
-    /// `outbound` (the host's own emit failed) or not (the framer rejected the far end's bytes).
-    FramerFault(&'static str, bool),
+    /// The open succeeds; the first read returns `ConnError::Fault` with this cause.
+    ReadFault(ConnCause),
     /// The open succeeds; the first read answers this error, before any answer.
     ReadFails(ConnError),
 }
@@ -90,7 +89,7 @@ struct Table {
     /// The connections whose stream FAILS once their scripted pieces are read.
     failing: Mutex<Vec<u64>>,
     /// Why each failed connection failed, as `PollConns::failure_cause` names it.
-    causes: Mutex<HashMap<u64, busbar_contract::conn::ConnCause>>,
+    causes: Mutex<HashMap<u64, ConnCause>>,
     /// The connections whose first read answers an error ([`Script::ReadFails`]).
     read_fails: Mutex<HashMap<u64, ConnError>>,
     /// The head lines the framer states for every target (`PollConns::head_defaults`).
@@ -203,16 +202,9 @@ impl Table {
                 (VecDeque::new(), VecDeque::new())
             }
             Script::Silent => (VecDeque::new(), VecDeque::new()),
-            Script::FramerFault(text, outbound) => {
+            Script::ReadFault(cause) => {
                 self.failing.lock().unwrap().push(id);
-                self.causes.lock().unwrap().insert(
-                    id,
-                    busbar_contract::conn::ConnCause {
-                        stage: busbar_contract::conn::codes::CAUSE_FRAMER,
-                        text: text.into(),
-                        outbound,
-                    },
-                );
+                self.causes.lock().unwrap().insert(id, cause);
                 (VecDeque::new(), VecDeque::new())
             }
             Script::Trailed(status, chunks, trailers) => {
@@ -314,11 +306,7 @@ impl Table {
         Ok(())
     }
 
-    fn failure_cause(
-        &self,
-        _: InstanceId,
-        conn: ConnId,
-    ) -> Option<busbar_contract::conn::ConnCause> {
+    fn failure_cause(&self, _: InstanceId, conn: ConnId) -> Option<ConnCause> {
         self.causes.lock().unwrap().get(&conn.0).cloned()
     }
 
@@ -453,6 +441,8 @@ struct Book {
     /// window: the fixture's stand-in for the plane's context-length verdict.
     too_long: Mutex<Vec<DestinationId>>,
     observed: Mutex<Vec<(DestinationId, Outcome)>>,
+    next_probe: Mutex<Option<u64>>,
+    observed_probes: Mutex<Vec<Option<u64>>>,
     /// Every health probe's answer, as the far end told it; a success ends a cooldown.
     probed: Mutex<Vec<(DestinationId, Outcome)>>,
     cooldown: Mutex<HashMap<DestinationId, u64>>,
@@ -465,7 +455,9 @@ impl Breaker for Book {
     fn try_admit(&self, _: &str, d: DestinationId, _: u64) -> Result<Admit, Unavailable> {
         match self.cooldown.lock().unwrap().get(&d) {
             Some(until) => Err(Unavailable::BreakerOpen { until: *until }),
-            None => Ok(Admit { probe_epoch: None }),
+            None => Ok(Admit {
+                probe_epoch: self.next_probe.lock().unwrap().take(),
+            }),
         }
     }
     fn unavailable(
@@ -525,6 +517,20 @@ impl Breaker for Book {
     fn observe(&self, _: &str, d: DestinationId, o: Outcome, _: u64, _: &Pass<Route>) -> bool {
         self.observed.lock().unwrap().push((d, o));
         false
+    }
+    fn observe_attempt(
+        &self,
+        pool: &str,
+        destination: DestinationId,
+        attempt: AttemptOutcome<'_>,
+        now: u64,
+        token: &Pass<Route>,
+    ) -> bool {
+        self.observed_probes
+            .lock()
+            .unwrap()
+            .push(attempt.probe_epoch);
+        self.observe(pool, destination, attempt.outcome, now, token)
     }
     fn suppressed_since(&self, d: DestinationId, _: u64) -> Option<u64> {
         self.cooldown.lock().unwrap().contains_key(&d).then_some(0)
@@ -587,6 +593,7 @@ struct Bearer {
     extensions: Mutex<Vec<Vec<u8>>>,
     /// The head each call was handed to sign (`FieldsRequest::headers`).
     heads: Mutex<Vec<Lines>>,
+    extra_fields: Mutex<Vec<AuthField>>,
 }
 struct Done(Fields);
 
@@ -638,13 +645,15 @@ impl OutboundAuth for Bearer {
             .push((r.point, r.body.map(<[u8]>::to_vec)));
         self.extensions.lock().unwrap().push(r.extensions.to_vec());
         self.heads.lock().unwrap().push(r.head().cloned().collect());
-        Some(Fields::Ready(vec![AuthField {
+        let mut fields = vec![AuthField {
             name: b"authorization".to_vec(),
             value: b"Bearer sk-test".to_vec().into(),
             sensitive: true,
             query: self.query.load(Ordering::SeqCst),
             require_secure: self.require_secure.load(Ordering::SeqCst),
-        }]))
+        }];
+        fields.extend(self.extra_fields.lock().unwrap().iter().cloned());
+        Some(Fields::Ready(fields))
     }
     fn fields(&self, h: u64, r: &FieldsRequest<'_>, _: u64) -> Box<dyn Fielding> {
         if self.stall.load(Ordering::SeqCst) {
@@ -804,6 +813,15 @@ impl ProbeEgress {
     /// as the rig's table does (401/403 hard, 408/429/5xx transient, any other 4xx the caller's).
     pub(crate) fn answering(status: u32) -> Self {
         Self::of(Script::Answer(status, None, vec![b"probe answer"]))
+    }
+
+    /// The same walk with a proxy fault before the member's answer.
+    pub(crate) fn proxy_fault() -> Self {
+        Self::of(Script::ReadFault(ConnCause {
+            stage: CAUSE_PROXY,
+            text: "proxy unavailable".into(),
+            outbound: false,
+        }))
     }
 
     /// Two members of pool `p`, each answering 200 (`port_egress_tests` operator egress): `m0` at
@@ -1528,7 +1546,7 @@ async fn one_attempt_end_to_end() {
     let names: Vec<&str> = head.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(
         names,
-        ["authorization", "content-type"],
+        ["authorization", "content-type", "accept-encoding"],
         "1.5.5's egress order: the auth fields before the plane's"
     );
     assert_eq!(head[0].1, b"Bearer sk-test");
@@ -1691,7 +1709,7 @@ async fn an_answered_failure_of_an_at_most_once_operation_is_not_retried_elsewhe
 /// is kept as the plane's keep rule says, and the rule's other fields reach the plane either way.
 #[tokio::test]
 async fn a_failing_answers_location_never_reaches_the_plane() {
-    const HEAD: &[u8] = b"location: http://elsewhere.test/v1/chat\r\nx-request-id: r1\r\n";
+    const HEAD: &[u8] = b"location: http://elsewhere.test/v1/chat\r\nx-request-id: r1\r\nx-local: one\r\nConnection: keep-alive, X-Local\r\n";
     for (status, fault, location_kept) in
         [(302, Some(WireFault::Transient), false), (201, None, true)]
     {
@@ -1719,6 +1737,7 @@ async fn a_failing_answers_location_never_reaches_the_plane() {
         assert!(!head.fail_over, "{status}: {head:?}");
         assert_eq!(head.status.map(|s| s.0), Some(status));
         let names: Vec<&[u8]> = head.head.iter().map(|(n, _)| n.as_slice()).collect();
+        assert!(!names.contains(&b"x-local".as_slice()));
         assert!(
             names.contains(&b"x-request-id".as_slice()),
             "{status}: the plane's keep rule still holds: {names:?}"
@@ -2156,23 +2175,25 @@ async fn the_planes_fields_go_out_but_the_per_connection_mechanics() {
             ("authorization", b"Bearer sk-test".as_slice()),
             ("content-type", b"application/json".as_slice()),
             ("x-client-trace", b"abc".as_slice()),
+            ("accept-encoding", b"identity".as_slice()),
         ]
     );
 }
 
 #[tokio::test]
-async fn hop_by_hop_host_and_length_are_re_derived() {
+async fn hop_by_hop_host_length_and_accept_encoding_are_re_derived() {
     let r = rig(
         &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
         OnExhausted::Status503,
         None,
     );
+    *r.table.defaults.lock().unwrap() = vec![(b"ACCEPT-ENCODING".to_vec(), b"deflate".to_vec())];
     let t = token();
     let far = r.egress.unit(route());
     assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
     let mut req = request();
     for (n, v) in [
-        ("connection", "keep-alive, x-nominated"),
+        ("connection", "keep-alive, x-nominated, accept-encoding"),
         ("x-nominated", "1"),
         ("keep-alive", "timeout=5"),
         ("te", "trailers"),
@@ -2180,6 +2201,9 @@ async fn hop_by_hop_host_and_length_are_re_derived() {
         ("proxy-authorization", "Basic Zm9v"),
         ("host", "client.example"),
         ("content-length", "9999"),
+        ("Accept-Encoding", "gzip"),
+        ("accept-encoding", "br"),
+        ("grpc-accept-encoding", "gzip"),
         ("x-client-trace", "abc"),
     ] {
         req.fields
@@ -2228,8 +2252,72 @@ async fn hop_by_hop_host_and_length_are_re_derived() {
         [
             ("authorization", b"Bearer sk-test".as_slice()),
             ("content-type", b"application/json".as_slice()),
+            ("grpc-accept-encoding", b"gzip".as_slice()),
             ("x-client-trace", b"abc".as_slice()),
+            ("accept-encoding", b"identity".as_slice()),
         ]
+    );
+    let signed = r.auth.heads.lock().unwrap();
+    assert_eq!(
+        signed[0]
+            .iter()
+            .map(|(name, value)| (name.as_slice(), value.as_slice()))
+            .collect::<Vec<_>>(),
+        [
+            (b"content-type".as_slice(), b"application/json".as_slice()),
+            (b"grpc-accept-encoding".as_slice(), b"gzip".as_slice()),
+            (b"x-client-trace".as_slice(), b"abc".as_slice()),
+            (b"accept-encoding".as_slice(), b"identity".as_slice()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn auth_can_echo_the_http_encoding_offer_but_cannot_change_or_duplicate_it() {
+    let r = rig(
+        &[("a.test", Script::Answer(200, None, vec![b"ok"]))],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    for (values, accepted) in [
+        (vec![b"identity".as_slice()], true),
+        (vec![b"gzip".as_slice()], false),
+        (vec![b"identity".as_slice(); 2], false),
+    ] {
+        *r.auth.extra_fields.lock().unwrap() = values
+            .into_iter()
+            .map(|value| AuthField {
+                name: b"Accept-Encoding".to_vec(),
+                value: value.to_vec().into(),
+                sensitive: false,
+                query: false,
+                require_secure: false,
+            })
+            .collect();
+        let far = r.egress.unit(route());
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        assert_eq!(far.send(&t, request()).await, accepted);
+        if accepted {
+            drain(&far, &t).await;
+        } else {
+            assert_eq!(far.unsent(&t), Some(RefusalCode::UnsentAuthFailed));
+        }
+    }
+    let opened = r.table.opened.lock().unwrap();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(
+        opened[0]
+            .1
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("accept-encoding"))
+            .map(|(_, value)| value.as_slice())
+            .collect::<Vec<_>>(),
+        [b"identity".as_slice()]
+    );
+    assert_eq!(
+        *r.table.sealed.lock().unwrap(),
+        [Some(b"authorization,accept-encoding".to_vec())]
     );
 }
 
@@ -3338,6 +3426,17 @@ async fn a_member_bound_over_an_upgrade_need_dials_its_spelled_base() {
         let opened = r.table.opened.lock().unwrap().clone();
         assert_eq!(opened.len(), before + 1, "one open");
         assert_eq!(opened[before].0, dialled);
+        let coding = opened[before]
+            .1
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("accept-encoding"))
+            .map(|(_, value)| value.as_slice());
+        assert_eq!(
+            coding,
+            dialled
+                .starts_with("https://")
+                .then_some(b"identity".as_slice())
+        );
         assert!(
             opened[before]
                 .1
@@ -3517,6 +3616,58 @@ async fn an_answer_the_plane_never_reads_is_recorded_with_the_transports_reading
         vec![(DestinationId::new(1), Outcome::HardDown)],
         "the transport's reading, recorded as the attempt settled"
     );
+}
+
+#[tokio::test]
+async fn dispatch_carries_the_won_probe_through_each_organic_observation() {
+    let failure = Outcome::Transient { retry_after: None };
+    for (script, expected) in [
+        (
+            Script::Answer(200, None, vec![b"ok"]),
+            vec![(Outcome::Success, Some(7))],
+        ),
+        (
+            Script::Answer(503, None, vec![b"busy"]),
+            vec![(failure, Some(7))],
+        ),
+        (
+            Script::ReadFault(ConnCause {
+                stage: CAUSE_FRAMER,
+                text: "read failed".into(),
+                outbound: false,
+            }),
+            vec![(failure, Some(7))],
+        ),
+        (
+            Script::Broken(200, vec![b"partial"]),
+            vec![(Outcome::Success, Some(7)), (failure, None)],
+        ),
+    ] {
+        let r = rig(&[("a.test", script)], OnExhausted::Status503, None);
+        *r.book.next_probe.lock().unwrap() = Some(7);
+        let t = token();
+        let far = r.egress.unit(route());
+        assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+        assert!(far.send(&t, request()).await);
+        while let Some(piece) = far.next(&t).await {
+            far.judged(&t, FAULT_NONE);
+            if piece.last || piece.fail_over {
+                break;
+            }
+        }
+        drop(far);
+        assert_eq!(
+            *r.book.observed.lock().unwrap(),
+            expected
+                .iter()
+                .map(|(outcome, _)| (DestinationId::new(1), *outcome))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            *r.book.observed_probes.lock().unwrap(),
+            expected.iter().map(|(_, epoch)| *epoch).collect::<Vec<_>>()
+        );
+    }
 }
 
 #[tokio::test]
@@ -4261,6 +4412,7 @@ async fn the_framers_own_head_lines_follow_the_planes_fields_in_the_head_that_go
         [
             ("authorization", b"Bearer sk-test".as_slice()),
             ("content-type", b"application/json".as_slice()),
+            ("accept-encoding", b"identity".as_slice()),
             ("accept", b"*/*".as_slice()),
             ("host", b"a.test".as_slice()),
         ]
@@ -4275,7 +4427,16 @@ async fn the_framers_own_head_lines_follow_the_planes_fields_in_the_head_that_go
     let _ = drain(&far, &t).await;
     let opened = r.table.opened.lock().unwrap().clone();
     let head: Vec<&str> = opened[1].1.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(head, ["authorization", "content-type", "Accept", "host"]);
+    assert_eq!(
+        head,
+        [
+            "authorization",
+            "content-type",
+            "Accept",
+            "accept-encoding",
+            "host"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -4320,6 +4481,7 @@ async fn a_framer_that_states_its_length_has_the_bodys_length_last_in_the_head()
         signed(0),
         pairs(&[
             ("content-type", "application/json"),
+            ("accept-encoding", "identity"),
             ("accept", "*/*"),
             ("host", "a.test"),
             ("content-length", "2"),
@@ -4336,6 +4498,7 @@ async fn a_framer_that_states_its_length_has_the_bodys_length_last_in_the_head()
         [
             ("authorization", b"Bearer sk-test".as_slice()),
             ("content-type", b"application/json".as_slice()),
+            ("accept-encoding", b"identity".as_slice()),
             ("accept", b"*/*".as_slice()),
             ("host", b"a.test".as_slice()),
         ]
@@ -4351,12 +4514,22 @@ async fn a_framer_that_states_its_length_has_the_bodys_length_last_in_the_head()
         signed(1),
         pairs(&[
             ("content-type", "application/json"),
+            ("accept-encoding", "identity"),
             ("accept", "*/*"),
             ("host", "a.test"),
         ])
     );
     let head: Vec<String> = names(1).into_iter().map(|(n, _)| n).collect();
-    assert_eq!(head, ["authorization", "content-type", "accept", "host"]);
+    assert_eq!(
+        head,
+        [
+            "authorization",
+            "content-type",
+            "accept-encoding",
+            "accept",
+            "host"
+        ]
+    );
 
     r.table
         .states_length
@@ -4369,12 +4542,22 @@ async fn a_framer_that_states_its_length_has_the_bodys_length_last_in_the_head()
         signed(2),
         pairs(&[
             ("content-type", "application/json"),
+            ("accept-encoding", "identity"),
             ("accept", "*/*"),
             ("host", "a.test"),
         ])
     );
     let head: Vec<String> = names(2).into_iter().map(|(n, _)| n).collect();
-    assert_eq!(head, ["authorization", "content-type", "accept", "host"]);
+    assert_eq!(
+        head,
+        [
+            "authorization",
+            "content-type",
+            "accept-encoding",
+            "accept",
+            "host"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -4922,7 +5105,11 @@ async fn an_outbound_framer_fault_before_the_answer_is_refused_as_internal_and_n
     let r = rig(
         &[(
             "a.test",
-            Script::FramerFault("stream 1 already carries a request", true),
+            Script::ReadFault(ConnCause {
+                stage: CAUSE_FRAMER,
+                text: "stream 1 already carries a request".into(),
+                outbound: true,
+            }),
         )],
         OnExhausted::Status503,
         None,
@@ -4961,7 +5148,14 @@ async fn an_outbound_framer_fault_before_the_answer_is_refused_as_internal_and_n
 async fn a_far_end_framer_fault_before_the_answer_still_fails_over_and_charges_the_member() {
     let r = rig(
         &[
-            ("a.test", Script::FramerFault("a malformed reply", false)),
+            (
+                "a.test",
+                Script::ReadFault(ConnCause {
+                    stage: CAUSE_FRAMER,
+                    text: "a malformed reply".into(),
+                    outbound: false,
+                }),
+            ),
             ("b.test", Script::Answer(200, None, vec![b"ok"])),
         ],
         OnExhausted::Status503,

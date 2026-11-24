@@ -106,7 +106,16 @@ pub enum Billing {
 /// RENDER AN EXACT DURATION BACK ONTO THE WIRE, AND THE ONLY PLACE A BILLABLE QUANTITY BECOMES A
 #[must_use]
 pub fn duration_seconds_to_wire(seconds: Count) -> f64 {
-    seconds.micros() as f64 / 1_000_000.0_f64
+    let micros = seconds.micros();
+    if micros.unsigned_abs() <= 1 << 53 {
+        return micros as f64 / 1_000_000.0;
+    }
+    // Above this range the cast can round before the division. Parse the exact duration
+    // so the wire double is rounded once, as it is for a decimal from the provider.
+    seconds
+        .to_decimal_string()
+        .parse()
+        .expect("Count renders a finite decimal")
 }
 
 /// The one neutral usage representation every plane hands core (the neutral-usage section of
@@ -277,17 +286,26 @@ impl IntoIterator for ClassRates {
         self.0.into_iter()
     }
 }
-/// READ A JSON NUMBER AS AN EXACT, NON-NEGATIVE INTEGER COUNT, or `None` when it is not one: the
+
+/// Read a nonnegative integer count. Plain integer tokens may use the whole `u64` range.
+/// Floating-point and decimal/exponent spellings must denote an integer below 2⁵³.
 #[must_use]
 pub fn read_count_u64(v: &crate::json::Value) -> Option<u64> {
     use crate::json::JsonValueTrait as _;
+    const EXACT_INTEGER_LIMIT: u64 = 1 << 53;
+    if let Some(raw) = v.as_raw_number() {
+        let text = raw.as_str();
+        if let Ok(u) = text.parse::<u64>() {
+            return Some(u);
+        }
+        let whole = Count::parse(text).ok()?.whole_u64().ok()?;
+        return (whole < EXACT_INTEGER_LIMIT).then_some(whole);
+    }
     if let Some(u) = v.as_u64() {
         return Some(u);
     }
     let f = v.as_f64()?;
-
-    const EXACT_INTEGER_LIMIT: f64 = 9_007_199_254_740_992.0;
-    if (0.0..EXACT_INTEGER_LIMIT).contains(&f) && f.fract() == 0.0 {
+    if (0.0..EXACT_INTEGER_LIMIT as f64).contains(&f) && f.fract() == 0.0 {
         Some(f as u64)
     } else {
         None

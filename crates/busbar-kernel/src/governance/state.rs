@@ -589,7 +589,7 @@ impl GovState {
         self.accrue_count_targets_then(
             &targets[..],
             model,
-            era,
+            BudgetEra::at(era, now),
             units,
             now,
             || self.meter_classes(key, model, provider, units, era, now),
@@ -1713,7 +1713,30 @@ impl GovState {
                 .expect("every bucket's shard was acquired")
         };
 
+        // One fee request on a plane's fee lane: the unit map is built once per process.
+        static PER_REQUEST_ONE: std::sync::OnceLock<BTreeMap<String, Count>> =
+            std::sync::OnceLock::new();
+        let one =
+            PER_REQUEST_ONE.get_or_init(crate::cold::governance::state::state_per_request_one);
+        grant.charge.lane = (!plane.is_empty()).then(|| plane_fee_lane(plane));
+        let plane_fee = grant.charge.lane.as_deref();
         for (bi, bucket) in buckets.iter().enumerate() {
+            let gi = guard_for(&guard_shards, shard_idx[bi]);
+            let window = budget_window(bucket.window, now);
+            let map = guards[gi].as_deref().expect("guard held");
+            let current = map.get(bucket.bucket_id);
+            if let (Some(lane), Some(cell)) =
+                (plane_fee, current.filter(|c| c.window_start >= window))
+            {
+                if cell.check_accrual(lane, one).is_err()
+                    || cell
+                        .correction
+                        .as_deref()
+                        .is_some_and(|branch| branch.accepted.check_accrual(lane, one).is_err())
+                {
+                    return Err(bucket_refusal(bucket, "budget", None, None, None));
+                }
+            }
             if bucket.requests_cap.is_none()
                 && bucket.unit_caps.is_empty()
                 && bucket.unit_budgets.is_empty()
@@ -1721,13 +1744,8 @@ impl GovState {
             {
                 continue;
             }
-            let gi = guard_for(&guard_shards, shard_idx[bi]);
-            let window = budget_window(bucket.window, now);
-            let map = guards[gi].as_deref().expect("guard held");
 
-            if let Some(block) =
-                bucket_blocked(bucket, map.get(bucket.bucket_id), window, cost, fee, money)
-            {
+            if let Some(block) = bucket_blocked(bucket, current, window, cost, fee, money) {
                 drop(guards);
                 drop(grant);
                 return Err(bucket_refusal(
@@ -1819,17 +1837,10 @@ impl GovState {
             }
         }
 
-        let era = crate::rate_apply::era_at(wall_ms());
+        let era = BudgetEra::at(crate::rate_apply::era_at(wall_ms()), now);
 
-        // One fee request on a plane's fee lane: the unit map is built once per process.
-        static PER_REQUEST_ONE: std::sync::OnceLock<BTreeMap<String, Count>> =
-            std::sync::OnceLock::new();
-        let one =
-            PER_REQUEST_ONE.get_or_init(crate::cold::governance::state::state_per_request_one);
-        grant.charge.lane = (!plane.is_empty()).then(|| plane_fee_lane(plane));
         grant.charge.era = era;
         grant.charge.chain = Some(chain.plan(carried));
-        let plane_fee = grant.charge.lane.as_deref();
 
         for (bi, bucket) in buckets.iter().enumerate() {
             let gi = guard_for(&guard_shards, shard_idx[bi]);
@@ -1876,8 +1887,7 @@ impl GovState {
                 }
                 cell.requests = cell.requests.saturating_add(1);
                 if let Some(lane) = plane_fee {
-                    cell.accrue_raw(lane, era, one)
-                        .expect("fee count exceeds Count range");
+                    cell.add_checked_cohort(lane, era, one);
                 } else {
                     cell.billable_requests = cell.billable_requests.saturating_add(1);
                     cell.fee_eras.charge(era);
@@ -2208,7 +2218,7 @@ impl GovState {
         observer: Option<&super::fee_debt::FeeDebtObserver>,
     ) {
         let lane = charge.lane.as_deref().map(|l| (l, PER_REQUEST));
-        for (bucket_id, window) in &charge.cells {
+        for (leg, (bucket_id, window)) in charge.cells.iter().enumerate() {
             let mut map = self.budget.write(bucket_id);
             let Some(cell) = map.get_mut(bucket_id) else {
                 if let Some(observer) = observer {
@@ -2216,6 +2226,21 @@ impl GovState {
                 }
                 continue;
             };
+            if let Some(observer) = observer {
+                let charged = observer.charged_leg(leg);
+                if charged
+                    .as_ref()
+                    .is_none_or(|(bucket, paid_window, incarnation)| {
+                        bucket != bucket_id
+                            || *paid_window != Some(*window)
+                            || *incarnation != cell.fee_incarnation
+                            || cell.window_start < *window
+                    })
+                {
+                    observer.unresolved();
+                    continue;
+                }
+            }
             cell.mutate(|cell| {
                 if cell.window_start == *window {
                     refund_in_place(cell, lane, charge.era);
@@ -2381,52 +2406,6 @@ impl GovState {
         self.refund_fee_unit_in_era(cost, key, pool, now, fee_unit, None);
     }
 
-    /// FEE-DEBT r1: an observed extra fee-unit refund on exactly the legs the original charge
-    /// reached (never a recomputed chain). A leg whose cell is gone or recreated is unresolved.
-    pub(crate) fn refund_fee_unit_observed(
-        &self,
-        pool: &str,
-        fee_unit: &str,
-        era: Option<RawRateEra>,
-        observer: &super::fee_debt::FeeDebtObserver,
-    ) {
-        // The plane's fee lane is the qualified pool's own leading `"<plane>\u{1f}"`, borrowed.
-        let Some(fee_lane) = fee_lane_of(pool) else {
-            return;
-        };
-        let mut leg = 0;
-        while let Some((bucket, window, incarnation)) = observer.charged_leg(leg) {
-            leg += 1;
-            let Some(window) = window else {
-                observer.unresolved();
-                continue;
-            };
-            let mut map = self.budget.write(&bucket);
-            let Some(cell) = map.get_mut(&*bucket) else {
-                observer.unresolved();
-                continue;
-            };
-            if cell.fee_incarnation != incarnation || cell.window_start < window {
-                observer.unresolved();
-                continue;
-            }
-            cell.mutate(|cell| {
-                let held = (cell.lanes.iter_mut())
-                    .filter(|m| {
-                        &*m.lane == fee_lane
-                            && era.is_none_or(|era| m.era == era)
-                            && m.cur.get(fee_unit).is_some_and(|n| *n >= Count::ONE)
-                    })
-                    .max_by_key(|m| m.era);
-                if let Some(m) = held {
-                    take_one(&mut m.cur, fee_unit);
-                }
-                cell.dirty = true;
-            });
-            Self::fee_refund_marker(Some(observer), &bucket, window, cell);
-        }
-    }
-
     pub fn refund_fee_unit_in_era(
         &self,
         cost: &crate::cost::CostBasis,
@@ -2460,6 +2439,7 @@ impl GovState {
         (lane, unit): (&str, &str),
         era: Option<RawRateEra>,
     ) {
+        let day = metering_bucket(now);
         let window = budget_window(budget_period, now);
         let mut map = self.budget.write(bucket_id);
         if let Some(cell) = map.get_mut(bucket_id) {
@@ -2468,6 +2448,7 @@ impl GovState {
                     let held = (cell.lanes.iter_mut())
                         .filter(|m| {
                             &*m.lane == lane
+                                && m.day == Some(day)
                                 && era.is_none_or(|era| m.era == era)
                                 && m.cur.get(unit).is_some_and(|n| *n >= Count::ONE)
                         })
@@ -3003,7 +2984,7 @@ fn bucket_blocked(
     })
 }
 
-fn refund_in_place(cell: &mut BudgetCell, lane: Option<(&str, &str)>, era: RawRateEra) {
+fn refund_in_place(cell: &mut BudgetCell, lane: Option<(&str, &str)>, era: BudgetEra) {
     cell.mutate(|cell| {
         match lane {
             None => {
@@ -3012,7 +2993,8 @@ fn refund_in_place(cell: &mut BudgetCell, lane: Option<(&str, &str)>, era: RawRa
             }
 
             Some((lane, unit)) => {
-                let charged = (cell.lanes.iter_mut()).find(|m| &*m.lane == lane && m.era == era);
+                let charged =
+                    (cell.lanes.iter_mut()).find(|m| &*m.lane == lane && m.cohort() == era);
                 if let Some(m) = charged {
                     take_one(&mut m.cur, unit);
                 }

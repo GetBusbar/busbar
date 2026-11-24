@@ -8,9 +8,6 @@ use crate::rendering::ReadNeed;
 use crate::{caps::KernelSeal, plugin_settings::Settings, secret_ref::SecretRef};
 use serde::{Deserialize, Serialize};
 
-/// Default bound for a plugin-owned listener.
-pub const DEFAULT_MAX_CONNS: u64 = 1024;
-
 /// Native inbound TLS configuration for the client↔Busbar hop. Absent (`Config.tls == None`) ⇒
 /// Busbar serves plain HTTP exactly as before. Present ⇒ Busbar terminates TLS itself; if
 /// `client_ca` is also set, it additionally requires and verifies a client certificate (mTLS).
@@ -67,7 +64,9 @@ pub struct ListenerBinding {
     pub tls: Option<TlsCfg>,
     /// Distinguishes omitted TLS from explicitly requested cleartext.
     pub tls_explicit: bool,
-    /// The maximum accepted connections.
+    /// The maximum accepted connections. `u64::MAX` when the settings name none (as the root's
+    /// own binds state it): the host derives the cap from its open-files limit, as no fixed number
+    /// would hold what 1.5.5 held (it capped no connections).
     pub max_conns: u64,
     /// Distinguishes an omitted bound from an explicitly requested bound.
     pub max_conns_explicit: bool,
@@ -111,7 +110,7 @@ fn interpret(settings: &Settings, needs: &[ReadNeed]) -> Result<Vec<ListenerClai
                 .ok_or_else(|| format!("{path}.listen: not set"))?
                 .parse().map_err(|_| format!("{path}.listen: not an ip:port address"))?;
             let max_conns = match block.get("max_conns") {
-                None => DEFAULT_MAX_CONNS,
+                None => u64::MAX,
                 Some(value) => value.as_u64().filter(|n| *n > 0)
                     .ok_or_else(|| format!("{path}.max_conns: not a positive whole number"))?,
             };

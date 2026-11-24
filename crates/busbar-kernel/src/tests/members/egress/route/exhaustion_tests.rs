@@ -232,6 +232,37 @@ fn a_spill_applies_the_target_pools_own_blocklist() {
     );
 }
 
+fn excluded_primary_spill_node() -> Node {
+    let mut node = spill_node();
+    node.breaker.set(DestinationId::new(0), Health::default());
+    node.tune("primary", |p| {
+        p.set_failover(busbar_kernel_egress::Failover {
+            exclusions: vec!["a".to_string()],
+            ..p.failover().clone()
+        });
+    });
+    node
+}
+
+#[test]
+fn a_fully_blocklisted_primary_spills_to_its_configured_overflow_pool() {
+    let node = excluded_primary_spill_node();
+    let taken = node.walker("primary").take();
+    assert_eq!(taken.member.destination, DestinationId::new(1));
+    assert_eq!(taken.pool, "overflow");
+    assert!(taken.degraded);
+}
+
+#[test]
+fn a_fully_blocklisted_primary_honors_a_shaping_veto_before_spilling() {
+    let node = excluded_primary_spill_node();
+    let shed = node
+        .walker("primary")
+        .shaped(Restrict(vec![DestinationId::new(1)]))
+        .shed();
+    assert_eq!(shed, busbar_kernel_egress::wire::Shed::restrict_no_lane());
+}
+
 #[test]
 fn a_spill_carries_the_deadline_across_the_hop() {
     let node = spill_node();

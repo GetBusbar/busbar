@@ -6,7 +6,7 @@ use busbar_json::JsonValueTrait;
 /// Read the public schema from the canonical Statement, without opening a plugin.
 /// Absence is allowed; a present but malformed schema is an admission error.
 pub fn statement_schema(schema: &crate::rendering::ReadBlob) -> Result<Option<String>, String> {
-    if schema.bytes.is_empty() {
+    if schema.fmt == crate::BLOB_ABSENT && schema.flags == 0 && schema.bytes.is_empty() {
         return Ok(None);
     }
     if schema.fmt != crate::BLOB_JSON || schema.flags != 0 {

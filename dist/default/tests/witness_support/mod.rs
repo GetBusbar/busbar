@@ -223,9 +223,16 @@ pub fn fleet(trucks: &[(&str, String, &str)], convoys: &str) -> String {
 
 /// A deployment with the witness plane dropped in. A runner that does not provide it fails here, never later.
 pub fn witness(tag: &str) -> Deployment {
+    busbar_plugin_loader::test_host::needs_dropped_in_plugins(WITNESS_IMAGE);
     std::env::var_os(WITNESS_IMAGE)
         .unwrap_or_else(|| panic!("scripts/test-libs.sh must provide {WITNESS_IMAGE}"));
-    Deployment::new(tag).staged_image("plane", WITNESS_IMAGE)
+    // DIAG-38790: the request path at debug, so a haul the node refuses or leaves unanswered says why in
+    // the node log the harness prints (run 38790: every haul refused, render fallback, no answer head).
+    Deployment::new(tag)
+        .staged_image("plane", WITNESS_IMAGE)
+        .section(
+            "log: info,busbar_kernel::plane_driver=debug,busbar_kernel::auth=debug,busbar::root=debug\n",
+        )
 }
 
 /// Boot the witness plane on these trucks and convoys (and any further top-level YAML).

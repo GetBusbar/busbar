@@ -361,7 +361,8 @@ impl Describe<'_> {
         self.write(|w| w.put_text(crate::plane::tag::D_PUBLIC_URL_PATH, pointer))
     }
     /// Round 22, plane only: the config position where core writes the caller-connection upstream names
-    /// (D_CALLER_UPSTREAMS_PATH). D_SCHEMA states `{"type": "array", "items": {"type": "string"}}` there.
+    /// (D_CALLER_UPSTREAMS_PATH). FB_UPSTREAM_BINDING_FACTS additionally accepts the object
+    /// containing both caller and scoped token-exchange registration names at the same position.
     pub fn caller_upstreams_path(&mut self, pointer: &'static str) -> &mut Self {
         self.write(|w| w.put_text(crate::plane::tag::D_CALLER_UPSTREAMS_PATH, pointer))
     }

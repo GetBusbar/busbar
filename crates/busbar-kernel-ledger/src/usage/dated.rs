@@ -6,18 +6,16 @@
 use std::collections::BTreeMap;
 
 use crate::cost::{
-    nanos_of_exact, whole, EntryKey, History, HistoryView, Money, MoneyError, RateCard, RawRateEra,
-    Tally, STANDARD_TIER_BP,
+    nanos_of_exact, whole, Count, EntryKey, History, HistoryView, Money, MoneyError, RateCard,
+    RawRateEra, Tally, STANDARD_TIER_BP,
 };
 
 /// One bucket's billable-request count (the flat fee's base), SPLIT BY THE ERA each request was
 /// admitted under.
 ///
-/// Only known eras are recorded: an identity or a nonzero historical timestamp, one entry per era
-/// in the order they were first seen. Whatever of the bucket's billable total these entries do not
-/// account for is era zero — so a cell charged where no history is installed records nothing here
-/// and costs nothing more than it did, and a cell hydrated from an undated durable row needs no
-/// seeding.
+/// Segments are recorded in first-seen order. Only the undated legacy-zero era is implicit:
+/// its count is the billable total less the explicit segments. A legacy-zero era with a known
+/// source day is a distinct segment.
 ///
 /// Beside the eras rides their request total, kept up to date as they are charged and refunded, so
 /// [`FeeEras::split`] never walks them, and each era's place in the list, so a charge or a refund
@@ -55,16 +53,16 @@ impl<E: std::fmt::Debug> std::fmt::Debug for FeeEras<E> {
     }
 }
 
-impl<E: Copy + Eq + std::hash::Hash + Into<RawRateEra> + From<u64>> FeeEras<E> {
-    /// One request admitted under `era`. Legacy zero is the implicit remainder; a known opening
+impl<E: Copy + Eq + std::hash::Hash + From<u64>> FeeEras<E> {
+    /// Record one request admitted under `era`.
     pub fn charge(&mut self, era: E) {
         self.add(era, 1);
     }
 
     /// `n` requests counted under `era`, merged into the era's entry when it is already recorded
-    /// and appended after the others when it is not. Legacy zero and a zero count record nothing.
+    /// and appended after the others when it is not. The implicit remainder and zero counts are skipped.
     pub(crate) fn add(&mut self, era: E, n: u64) {
-        if n == 0 || era.into() == RawRateEra::legacy(0) {
+        if n == 0 || era == E::from(0) {
             return;
         }
         match self.at.get(&era) {
@@ -136,65 +134,84 @@ pub fn price_dated_counts_raw<'r>(
     live: &RateCard,
     dated: Option<DatedHistory<'_>>,
 ) -> Result<Money, MoneyError> {
-    price_dated_at(rows, fees, window_start_ms, live, dated)
+    price_dated_cohorts_raw(
+        rows.into_iter()
+            .map(|(lane, era, counts)| (lane, era, None, counts)),
+        fees.into_iter().map(|(era, n)| (era, None, n)),
+        window_start_ms,
+        live,
+        dated,
+    )
 }
 
-fn price_dated_at<'r, C: Copy + Into<crate::cost::Count> + 'r>(
-    rows: impl IntoIterator<Item = (&'r str, RawRateEra, &'r BTreeMap<String, C>), IntoIter: Clone>,
-    fees: impl IntoIterator<Item = (RawRateEra, u64), IntoIter: Clone>,
+/// Price usage and flat fees at their original rate entry with amendments for their source day.
+/// Each optional day is its UTC start in Unix seconds. Rows without a recorded day use their
+/// budget window's start. Both resolve no earlier than the original era's effective instant.
+pub fn price_dated_cohorts_raw<'r>(
+    rows: impl IntoIterator<
+        Item = (
+            &'r str,
+            RawRateEra,
+            Option<u64>,
+            &'r BTreeMap<String, Count>,
+        ),
+        IntoIter: Clone,
+    >,
+    fees: impl IntoIterator<Item = (RawRateEra, Option<u64>, u64), IntoIter: Clone>,
     window_start_ms: u64,
     live: &RateCard,
     dated: Option<DatedHistory<'_>>,
 ) -> Result<Money, MoneyError> {
     let view = dated.map(|d| d.view);
-    let resolve = |era: RawRateEra| -> Result<(Option<EntryKey>, &RateCard), MoneyError> {
-        let Some(view) = view.as_ref() else {
-            return Ok((None, live));
+    let resolve =
+        |era: RawRateEra, day: Option<u64>| -> Result<(Option<EntryKey>, &RateCard), MoneyError> {
+            let Some(view) = view.as_ref() else {
+                return Ok((None, live));
+            };
+            let at = day
+                .map_or(window_start_ms, |start| start.saturating_mul(1_000))
+                .max(era.effective_from);
+            let (seq, rate_card) = view
+                .rate_card_for_raw_era(era, at)
+                .ok_or(MoneyError::NoRateCardInForce { at })?;
+            Ok((Some(seq), rate_card))
         };
-        let at = window_start_ms.max(era.effective_from);
-        let (seq, rate_card) = view
-            .rate_card_for_raw_era(era, at)
-            .ok_or(MoneyError::NoRateCardInForce { at })?;
-        Ok((Some(seq), rate_card))
-    };
     let (rows, fees) = (rows.into_iter(), fees.into_iter());
     // Every era resolves before anything prices, rows then fees, so a hole in the history refuses
     // ahead of any row's own refusal.
-    for (_, era, _) in rows.clone() {
-        resolve(era)?;
+    for (_, era, day, _) in rows.clone() {
+        resolve(era, day)?;
     }
-    for (era, n) in fees.clone() {
+    for (era, day, n) in fees.clone() {
         if n != 0 {
-            resolve(era)?;
+            resolve(era, day)?;
         }
     }
     // Each row and fee prices against its era's rate card at the standard tier, which is the identity,
     // so the per-era sums need no table of their own: one checked total of the per-row figures.
-    let tally_at = |era: RawRateEra| -> Result<Tally<'_>, MoneyError> {
-        Ok(match resolve(era)? {
+    let tally_at = |era: RawRateEra, day| -> Result<Tally<'_>, MoneyError> {
+        Ok(match resolve(era, day)? {
             (Some(key), rate_card) => Tally::at_rate_card_seq(key, rate_card),
             (None, rate_card) => Tally::at_rate_card(rate_card),
         })
     };
     let mut exact = 0i128;
-    for (lane, era, counts) in rows {
-        let mut tally = tally_at(era)?;
+    for (lane, era, day, counts) in rows {
+        let mut tally = tally_at(era, day)?;
         tally.row(
             lane,
             0,
             STANDARD_TIER_BP,
-            counts
-                .iter()
-                .map(|(class, n)| (class.as_str(), (*n).into())),
+            counts.iter().map(|(class, n)| (class.as_str(), *n)),
             whole(0),
         )?;
         exact = exact
             .checked_add(tally.exact()?)
             .ok_or(MoneyError::Overflow)?;
     }
-    for (era, n) in fees {
+    for (era, day, n) in fees {
         if n != 0 {
-            let mut tally = tally_at(era)?;
+            let mut tally = tally_at(era, day)?;
             tally.fee(0, STANDARD_TIER_BP, whole(n))?;
             exact = exact
                 .checked_add(tally.exact()?)

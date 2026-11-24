@@ -72,7 +72,8 @@ pub const fn check_io(out: &IoOut, cap: u64, flags_allowed: u32) -> Result<(), F
     within(out.len, cap, "io.len")
 }
 
-/// `locate`: authority, name and protocol offer under the short-buffer rule; `has_name` and
+/// `locate`: authority, name, protocol offer and defaults under the short-buffer rule.
+/// A successful protocol offer is bounded by [`MAX_ALPN_BYTES`].
 pub fn check_locate(
     outcome: Outcome,
     out: &LocateOut,
@@ -123,6 +124,7 @@ pub fn check_locate(
         ],
     )?;
     if outcome == Outcome::Ready {
+        check_alpn_len(out.alpn_written)?;
         check_alpn(alpn)?;
     }
     Ok(())
@@ -131,8 +133,17 @@ pub fn check_locate(
 /// The most bytes one protocol offer may take (a TLS ProtocolNameList is at most `2^16 - 1`).
 pub const MAX_ALPN_BYTES: u64 = 0xffff;
 
-/// A protocol offer in the handshake's ProtocolNameList encoding: it partitions exactly into ids,
+fn check_alpn_len(len: u64) -> Result<(), Fault> {
+    if len > MAX_ALPN_BYTES {
+        return Err(fault(Rule::OverMax, "locate.alpn"));
+    }
+    Ok(())
+}
+
+/// A bounded protocol offer in the handshake's ProtocolNameList encoding. It partitions exactly
+/// into nonempty ids.
 pub fn check_alpn(offer: &[u8]) -> Result<(), Fault> {
+    check_alpn_len(offer.len() as u64)?;
     let mut at = 0usize;
     while at < offer.len() {
         let n = usize::from(offer[at]);

@@ -393,7 +393,7 @@ pub mod plumbing {
         self as wire, AttemptId, CandHead, Committed, MutationRec, PredicateRec, TimeGuard,
     };
     use crate::records::{Rec, RecErr, Records, tag};
-    use crate::secure::{Overflow, SecureVec};
+    use crate::secure::{Overflow, SecureVec, Tail};
     use std::convert::Infallible;
     use zeroize::Zeroize;
 
@@ -486,7 +486,21 @@ pub mod plumbing {
         Ok((key_len, total))
     }
 
+    /// Copies row bytes one at a time, never through `memcpy`. A libc `memcpy` stages the bytes it
+    /// moves in caller-saved vector registers and leaves them there (aarch64 glibc: a 65..=128-byte
+    /// copy leaves bytes 32..64 in q4/q5); the next code that saves those registers writes them onto a
+    /// stack nobody wipes. A writer that panics does exactly that: the first unwind in a process makes
+    /// the unwinder resolve its lazily bound symbols, and the aarch64 glibc resolver
+    /// (`_dl_runtime_resolve`) saves q0..q7 on the stack. `black_box` keeps the compiler from turning
+    /// this loop back into a `memcpy` or a vector loop, so at most one byte is ever in a register.
+    fn fill(into: &mut [u8], from: &[u8]) {
+        for (to, byte) in into.iter_mut().zip(from) {
+            *to = std::hint::black_box(*byte);
+        }
+    }
+
     /// Emit an admitted row using operation-owned scratch. Dirty input and every exit are volatile-wiped.
+    /// The key and value are copied into custody byte by byte (see [`fill`]).
     pub fn write_row(
         out: &mut impl crate::records::Writer,
         scratch: &mut SecureVec,
@@ -508,8 +522,18 @@ pub mod plumbing {
             }
             *scratch.0 = SecureVec::with_capacity(total).map_err(|_| RowErr::Allocation)?;
         }
-        scratch.0.extend(key).map_err(|_| RowErr::Allocation)?;
-        scratch.0.extend(value).map_err(|_| RowErr::Allocation)?;
+        // The row's room is already zero and in custody (capacity covers it, nothing is live), so
+        // the loan neither grows nor copies; the bytes go in through `fill`, never `memcpy`.
+        scratch
+            .0
+            .read_into(total, Tail::Trusted, |row| {
+                let (k, v) = row.split_at_mut(key.len());
+                fill(k, key);
+                fill(v, value);
+                Ok(total)
+            })
+            .map_err(|_| RowErr::Allocation)?
+            .map_err(|_| RowErr::Allocation)?;
         out.put_pod_tail(
             wire::tag::ROW,
             &wire::RowRec { key_len, _r: 0 },

@@ -6,7 +6,7 @@
 //! `get` reference CAS and the guard's `release` CAS, sharded-slab 0.1.7 src/page/slot.rs), which I5 forbids on the
 //! session lookup; busbar's is one Acquire load of the slot's state word and a compare (0 RMWs).
 //!
-//! - **Generation-miss lookups** (`B_SLOTS_LOOKUPS`, default 10,000,000), one thread, timed in batches of 1,000:
+//! - **Generation-miss lookups** (`B_SLOTS_LOOKUPS`, default 10,000,000), one thread, timed in batches of up to 1,000:
 //!   busbar's lookup uses its unique handle's `take_if` with a generation one bit away from the live one.
 //!   This includes handle dispatch plus the production page/slot/Acquire/compare miss, and touches no value.
 //!   sharded-slab's comparison is a live `get` plus the guard's drop.
@@ -16,10 +16,10 @@
 //! Run on the EC2 bench shape; the output is published with the MR.
 
 use std::hint::black_box;
-use std::sync::Barrier;
 use std::time::Instant;
 
 use busbar_plugin_abi::slots::Slots;
+use busbar_plugin_bench::workers::run_workers;
 use sharded_slab::Slab;
 
 const BATCH: usize = 1_000;
@@ -55,7 +55,9 @@ fn main() {
         }),
     );
 
-    report("clock (an empty timed call)", timed(pairs, || {}));
+    let mut clock_samples = Vec::with_capacity(pairs);
+    record_calls(&mut clock_samples, pairs, || {});
+    report("clock (an empty timed call)", clock_samples);
     contended("B-SLOTS insert+remove, busbar Slots", pairs, |value| {
         let owned = slots.insert(value).expect("insert");
         black_box(owned.take());
@@ -70,66 +72,64 @@ fn main() {
     );
 }
 
-/// Per-op nanoseconds, one sample per batch of `BATCH` ops.
+/// Per-op nanoseconds, one sample per batch of up to `BATCH` ops.
 fn batched(ops: usize, mut op: impl FnMut(usize)) -> Vec<u64> {
-    let batches = ops.div_ceil(BATCH).max(1);
-    let mut samples = Vec::with_capacity(batches);
-    let mut i = 0;
-    for _ in 0..batches {
+    let mut samples = Vec::with_capacity(ops.div_ceil(BATCH));
+    for first in (0..ops).step_by(BATCH) {
+        let size = (ops - first).min(BATCH);
         let start = Instant::now();
-        for _ in 0..BATCH {
+        for i in first..first + size {
             op(i);
-            i += 1;
         }
-        samples.push(nanos(start) / BATCH as u64);
+        samples.push(nanos(start) / size as u64);
     }
     samples
 }
 
 /// `THREADS` threads each run `pairs` timed pairs against the same table.
 fn contended(name: &str, pairs: usize, pair: impl Fn(u64) + Sync) {
-    let start_line = Barrier::new(THREADS);
-    let begun = Instant::now();
-    let worst = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..THREADS)
-            .map(|thread| {
-                let (pair, start_line) = (&pair, &start_line);
-                scope.spawn(move || {
-                    start_line.wait();
-                    let mut value = (thread as u64) << 40;
-                    percentiles(timed(pairs, || {
-                        pair(value);
-                        value += 1;
-                    }))
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .map(|worker| worker.join().expect("worker"))
-            .fold((0, 0), |worst, (median, p99)| {
-                (worst.0.max(median), worst.1.max(p99))
-            })
-    });
-    let seconds = begun.elapsed().as_secs_f64();
-    let total = (THREADS * pairs) as f64;
+    let (begun, ended, median, p99) = run_workers(THREADS, |thread, phases| {
+        let mut samples = Vec::with_capacity(pairs);
+        let mut value = (thread as u64) << 40;
+        phases.wait()?;
+        let begun = Instant::now();
+        record_calls(&mut samples, pairs, || {
+            pair(value);
+            value += 1;
+        });
+        let ended = Instant::now();
+        // Wait until all workers finish timing before any thread starts sorting its samples.
+        phases.wait()?;
+        let (median, p99) = percentiles(samples);
+        Some((begun, ended, median, p99))
+    })
+    .into_iter()
+    .reduce(
+        |(earliest, latest, worst_median, worst_p99), (begun, ended, median, p99)| {
+            (
+                earliest.min(begun),
+                latest.max(ended),
+                worst_median.max(median),
+                worst_p99.max(p99),
+            )
+        },
+    )
+    .expect("at least one worker");
+    let seconds = (ended - begun).as_secs_f64();
+    let total = THREADS as u128 * pairs as u128;
     println!(
-        "{name}, {THREADS} threads: worst thread median {} ns, p99 {} ns; {:.1} M pairs/s",
-        worst.0,
-        worst.1,
-        total / seconds / 1e6
+        "{name}, {THREADS} threads: worst thread median {median} ns, p99 {p99} ns; {:.1} M pairs/s",
+        total as f64 / seconds / 1e6
     );
 }
 
 /// Nanoseconds per call of `call`, one sample per call.
-fn timed(calls: usize, mut call: impl FnMut()) -> Vec<u64> {
-    let mut samples = Vec::with_capacity(calls);
+fn record_calls(samples: &mut Vec<u64>, calls: usize, mut call: impl FnMut()) {
     for _ in 0..calls {
         let start = Instant::now();
         call();
         samples.push(nanos(start));
     }
-    samples
 }
 
 fn nanos(start: Instant) -> u64 {
@@ -138,7 +138,7 @@ fn nanos(start: Instant) -> u64 {
 
 fn percentiles(mut samples: Vec<u64>) -> (u64, u64) {
     samples.sort();
-    let at = |q: usize| samples.get(samples.len() * q / 100).copied().unwrap_or(0);
+    let at = |q: u128| samples[(samples.len() as u128 * q / 100) as usize];
     (at(50), at(99))
 }
 
@@ -148,8 +148,10 @@ fn report(name: &str, samples: Vec<u64>) {
 }
 
 fn env(name: &str, default: usize) -> usize {
-    std::env::var(name)
+    let count = std::env::var(name)
         .ok()
         .and_then(|value| value.parse().ok())
-        .unwrap_or(default)
+        .unwrap_or(default);
+    assert!(count > 0, "{name} must be greater than zero");
+    count
 }

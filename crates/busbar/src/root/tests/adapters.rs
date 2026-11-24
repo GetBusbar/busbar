@@ -463,3 +463,235 @@ fn a_served_success_on_an_unconfigured_pool_still_counts_as_ok() {
     );
     assert!(breaker.ready("unknown-pool", dest, 0, &t));
 }
+
+#[test]
+fn late_attempts_count_but_only_the_current_probe_resolves_half_open() {
+    let breaker = adapter_for("pool");
+    let dest = DestinationId::new(6);
+    let token = route_token();
+    let observe = |admit: Admit, outcome, now| {
+        breaker.observe_attempt(
+            "pool",
+            dest,
+            AttemptOutcome {
+                outcome,
+                probe_epoch: admit.probe_epoch,
+                reason: None,
+            },
+            now,
+            &token,
+        )
+    };
+    let ordinary = breaker.try_admit("pool", dest, 0).unwrap();
+    let failure = Outcome::Transient { retry_after: None };
+    assert!(observe(ordinary, failure, 0));
+    let cell = breaker.unit.cell("pool", dest);
+    let now = cell.cooldown_until();
+    let first = breaker.try_admit("pool", dest, now).unwrap();
+    breaker.release_probe("pool", dest, first.probe_epoch.unwrap(), now);
+    let owner = breaker.try_admit("pool", dest, now).unwrap();
+    assert_ne!(first, owner);
+
+    for late in [ordinary, first] {
+        assert!(!observe(late, Outcome::Success, now));
+        assert!(!observe(late, failure, now));
+        assert_eq!(cell.state(), CellState::HalfOpen);
+        assert!(cell.probe_in_flight());
+        assert_eq!(cell.streak(), 1);
+    }
+    assert_eq!(cell.outcomes_in_window(now, now), (5, 3));
+    assert_eq!(breaker.unit.lifetime(dest), Some((2, 3)));
+
+    assert!(!observe(owner, failure, now));
+    assert!(matches!(cell.state(), CellState::Open { until } if until > now));
+    assert_eq!(cell.streak(), 2);
+    let later = cell.cooldown_until();
+    let next = breaker.try_admit("pool", dest, later).unwrap();
+    assert!(!observe(next, Outcome::Success, later));
+    assert_eq!(cell.state(), CellState::Closed);
+    assert_eq!(breaker.unit.lifetime(dest), Some((3, 4)));
+}
+
+#[test]
+fn a_late_requested_wait_survives_probe_recovery_and_hard_down() {
+    let breaker = adapter_for("pool");
+    let dest = DestinationId::new(6);
+    let token = route_token();
+    breaker.unit.set_limits(5, 60);
+    let observe = |outcome, probe_epoch, now| {
+        breaker.observe_attempt(
+            "pool",
+            dest,
+            AttemptOutcome {
+                outcome,
+                probe_epoch,
+                reason: Some("upstream account"),
+            },
+            now,
+            &token,
+        )
+    };
+    let cell = breaker.unit.cell("pool", dest);
+    assert!(observe(Outcome::HardDown, None, 0));
+    assert!(!observe(
+        Outcome::Transient {
+            retry_after: Some(0)
+        },
+        None,
+        6
+    ));
+    assert_eq!(cell.cooldown_until(), 5);
+    assert!(!observe(
+        Outcome::RateLimit {
+            retry_after: Some(12)
+        },
+        None,
+        6
+    ));
+    assert_eq!(cell.cooldown_until(), 18);
+    let owner = breaker.try_admit("pool", dest, 18).unwrap();
+    assert!(!observe(
+        Outcome::RateLimit {
+            retry_after: Some(600)
+        },
+        None,
+        19
+    ));
+    assert_eq!(cell.state(), CellState::HalfOpen);
+    assert!(!observe(Outcome::Success, owner.probe_epoch, 20));
+    assert_eq!(cell.state(), CellState::Closed);
+    assert_eq!(cell.cooldown_until(), 79);
+    assert!(!observe(Outcome::HardDown, None, 21));
+    assert_eq!(cell.state(), CellState::Open { until: 79 });
+    assert_eq!(
+        breaker.hard_down_reason(dest).as_deref(),
+        Some("upstream account")
+    );
+    assert!(breaker.try_admit("pool", dest, 78).is_err());
+    assert!(breaker.try_admit("pool", dest, 79).is_ok());
+}
+
+#[test]
+fn reporting_tracks_each_unresolved_hard_down_and_keeps_the_last_diagnostic() {
+    let breaker = adapter_for("pool");
+    let dest = DestinationId::new(6);
+    let token = route_token();
+    breaker.unit.set_limits(5, 900);
+    assert!(breaker.observe_stated(
+        "pool",
+        dest,
+        Outcome::HardDown,
+        Some("operator detail"),
+        0,
+        &token
+    ));
+    let owner = breaker.try_admit("pool", dest, 5).unwrap().probe_epoch;
+    let observe = |outcome, probe_epoch| {
+        breaker.observe_attempt(
+            "pool",
+            dest,
+            AttemptOutcome {
+                outcome,
+                probe_epoch,
+                reason: None,
+            },
+            6,
+            &token,
+        )
+    };
+    let failure = Outcome::RateLimit {
+        retry_after: Some(90),
+    };
+    assert!(!observe(failure, None));
+    assert!(!observe(Outcome::Success, None));
+    assert!(breaker.reported_hard_down("pool", dest).pool);
+    assert!(!observe(Outcome::Success, owner));
+    assert_eq!(breaker.cooldown_remaining("pool", dest, 6, &token), 90);
+    let partial = breaker.reported_hard_down("pool", dest);
+    assert!(!partial.pool);
+    assert!(partial.destination);
+    assert!(breaker.reported_hard_down("fresh", dest).pool);
+
+    breaker.probed(dest, Outcome::Success, 7, &token);
+    assert!(breaker.observe("pool", dest, failure, 8, &token));
+    assert!(breaker.suppressing(dest, 8));
+    assert_eq!(
+        breaker.reported_hard_down("pool", dest),
+        ReportedHardDown::default()
+    );
+    assert_eq!(
+        breaker.hard_down_reason(dest).as_deref(),
+        Some("operator detail")
+    );
+
+    assert!(breaker.observe("pool", dest, Outcome::HardDown, 9, &token));
+    assert_eq!(
+        breaker.reported_hard_down("pool", dest),
+        ReportedHardDown::default()
+    );
+}
+
+#[test]
+fn a_failed_recovery_probe_changes_the_active_diagnostic_to_transient() {
+    let breaker = adapter(BreakerPolicy::new().with_default_cell(a_slow_ladder()));
+    let dest = DestinationId::new(6);
+    let token = route_token();
+    breaker.unit.set_limits(5, 900);
+    assert!(breaker.observe_stated(
+        "",
+        dest,
+        Outcome::HardDown,
+        Some("operator detail"),
+        0,
+        &token
+    ));
+    let owner = breaker.try_admit("", dest, 5).unwrap().probe_epoch;
+    assert!(!breaker.observe_attempt(
+        "",
+        dest,
+        AttemptOutcome {
+            outcome: Outcome::Transient {
+                retry_after: Some(900)
+            },
+            probe_epoch: owner,
+            reason: None,
+        },
+        5,
+        &token
+    ));
+    assert!(!breaker.ready("", dest, 6, &token));
+    assert!(!breaker.ready("new", dest, 6, &token));
+    assert_eq!(
+        breaker.reported_hard_down("", dest),
+        ReportedHardDown::default()
+    );
+    assert!(breaker.try_admit("new", dest, 6).is_err());
+    assert_eq!(
+        breaker.reported_hard_down("new", dest),
+        ReportedHardDown::default()
+    );
+}
+
+#[test]
+fn a_success_without_group_policy_counts_and_returns_an_inherited_probe() {
+    let breaker = adapter(BreakerPolicy::new().with_default_cell(a_slow_ladder()));
+    let dest = DestinationId::new(6);
+    let token = route_token();
+    assert!(breaker.observe("", dest, Outcome::HardDown, 0, &token));
+    let now = breaker.unit.hard_down_cooldown_secs();
+    let owner = breaker.try_admit("other", dest, now).unwrap();
+    assert!(owner.probe_epoch.is_some());
+    assert!(!breaker.observe_attempt(
+        "other",
+        dest,
+        AttemptOutcome {
+            outcome: Outcome::Success,
+            probe_epoch: owner.probe_epoch,
+            reason: None
+        },
+        now,
+        &token,
+    ));
+    assert_eq!(breaker.unit.lifetime(dest), Some((1, 0)));
+    assert!(breaker.try_admit("other", dest, now).is_ok());
+}

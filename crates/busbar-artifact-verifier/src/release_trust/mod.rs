@@ -255,7 +255,7 @@ pub enum SealRefusal {
         threshold: u64,
         valid: u64,
     },
-    /// The release manifest's signatures came from revoked signers.
+    /// A revoked signer provided a valid signature, and current signers missed the threshold.
     SignerRevoked { keyids: Vec<String> },
     /// The release manifest has expired.
     TargetsExpired {
@@ -367,8 +367,9 @@ impl std::fmt::Display for SealRefusal {
             ),
             SealRefusal::SignerRevoked { keyids } => write!(
                 f,
-                "the release manifest is signed by revoked signer key(s) [{}]; a revoked signer's \
-                 releases never load, install a release re-signed by a current signer",
+                "the release manifest has signatures from revoked keys [{}] and too few valid \
+                 signatures from current signers to meet the required threshold. Install a \
+                 published release with a seal that meets the threshold",
                 keyids.join(", ")
             ),
             SealRefusal::TargetsExpired {

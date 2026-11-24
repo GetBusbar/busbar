@@ -260,6 +260,10 @@ pub const PLANE_CHANNEL_SLOT_FULL_TOTAL: &str = "busbar_plane_channel_slot_full_
 /// message: a plane channel write, or a line of busbar's own standard output.
 pub const LINE_BREAK_REFUSED_TOTAL: &str = "busbar_line_break_refused_total";
 
+/// Connections a root listener (`listen`, `admin_listen`, a plugin's inbound bind) accepted past its connection cap
+/// and closed unanswered (PERF-3).
+pub const LISTENER_CAP_REFUSALS_TOTAL: &str = "busbar_listener_cap_refusals_total";
+
 pub const PLUGIN_TEXT_CUT_TOTAL: &str = "busbar_plugin_text_cut_total";
 
 /// Plugin inspections refused because the process opened its cap of distinct images for inspection (DES-443 r3).

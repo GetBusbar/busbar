@@ -134,9 +134,9 @@
 //! - `configure`/`status`/`describe`'s `in` beyond the shared [`InHead`] is only what B.4 states
 //!   (configure: a version + settings; status/describe: nothing extra) — no other 1.5.5 status
 //!   JSON field is renamed or reshaped here; it crosses unchanged as a [`Blob`] payload.
-//! - The `CancelOut` disposition vocabulary ([`cancel`]) is not stated in B.4; `decide`/`transform`/
-//!   `serve` are this kind's `may_pend` ops, and the two dispositions below cover a cancelled
-//!   verdict/response uniformly (nothing partial is ever committed for a hook reply).
+//! - `decide`, `transform`, `notify`, `configure`, and `serve` are this kind's `may_pend` ops.
+//!   When a pending op is cancelled before producing a result, the cancel operation sets
+//!   `CancelOut.disposition` to [`cancel::ABORTED`]. A cancelled hook reply commits no partial result.
 //!
 //!
 

@@ -15,7 +15,8 @@
 //! `CAPTURED_TARGET` are usage ledger rows, not custody records.
 
 use super::*;
-use crate::governance::exact_debt::ExactLaneDelta;
+use crate::governance::era_lane;
+use crate::governance::exact_debt::ExactModelDelta;
 use busbar_kernel_ledger::cost::EntryId;
 
 const WINDOW: u64 = 1_700_000_000;
@@ -43,12 +44,12 @@ fn split(rows: &[(RawRateEra, u64, u64)]) -> RawFeeEras {
     let mut eras = RawFeeEras::default();
     for (era, charged, _) in rows {
         for _ in 0..*charged {
-            eras.charge(*era);
+            eras.charge((*era).into());
         }
     }
     for (era, _, refunded) in rows {
         for _ in 0..*refunded {
-            eras.refund(*era);
+            eras.refund((*era).into());
         }
     }
     eras
@@ -234,9 +235,18 @@ fn a_captured_cell_read_back_and_captured_again_is_the_same_record() {
     );
 }
 
-/// A target's basis for a correction: the fee differences land era by era, ascending.
 #[test]
-fn a_target_captured_for_a_correction_keeps_its_bytes() {
+fn a_sealed_target_basis_replays_even_its_empty_historical_model() {
+    let sealed = CAPTURED_TARGET[0];
+    let stored: RawCell = busbar_contract::json::parse(sealed.as_bytes()).unwrap();
+    let restored = stored.restore("bucket").unwrap();
+    assert_eq!(text(&RawCell::capture(&restored).unwrap()), sealed);
+}
+
+/// Since c8806a4146, a fresh hydration drops a lane's empty undated remainder after
+/// splitting off all its dated usage. Every other byte of the historical basis still applies.
+#[test]
+fn a_fresh_target_captures_only_the_remaining_segments() {
     let live = BudgetCell {
         flushed_fee_eras: split(&[(dated(300), 1, 0), (dated(900), 2, 0)]),
         ..accepted()
@@ -254,7 +264,14 @@ fn a_target_captured_for_a_correction_keeps_its_bytes() {
         text(&plain),
         text(&dated),
     ];
-    same_bytes("captured-target", &captured, &CAPTURED_TARGET);
+    const EMPTY_UNDATED_N: &str = r#"{"model":"n","era":{"effective_from":0,"entry_id":null},"current":{},"flushed":{},"flushed_era":{}},"#;
+    let (before, after) = CAPTURED_TARGET[0].split_once(EMPTY_UNDATED_N).unwrap();
+    let fresh = format!("{before}{after}");
+    same_bytes(
+        "fresh-target",
+        &captured,
+        &[&fresh, CAPTURED_TARGET[1], CAPTURED_TARGET[2]],
+    );
 }
 
 /// What this thread holds now: what it was handed less what it gave back, by jemalloc's own

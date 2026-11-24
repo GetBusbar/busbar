@@ -14,9 +14,8 @@ use serde::Deserialize;
 /// and differ by `labels` — the per-dimension breakdown (per-strategy, per-member) a flat map cannot
 /// carry and a real plugin dashboard needs first.
 ///
-/// Anti-exfiltration holds structurally: `name`/label KEYS are charset-enforced, every string
-/// (label values, `help`, `label`, `unit`) is sanitized + length-bounded, and every number must be
-/// finite — a `prompt: ro` hook cannot smuggle content into a scrape.
+/// Producers must keep request content and secrets out of names, labels and display text.
+/// The host checks names, bounds and sanitizes label values, and requires finite numbers.
 #[derive(Debug, Clone, Deserialize)]
 pub struct HookMetric {
     /// The series name: `^[a-z][a-z0-9_]{0,63}$` (counters SHOULD end `_total`).
@@ -25,9 +24,8 @@ pub struct HookMetric {
     /// `histogram` (a distribution reported via `quantiles`).
     #[serde(rename = "type")]
     pub kind: String,
-    /// The scalar value. Required for counter/gauge; for a histogram it is the observation COUNT
-    /// (the distribution rides `quantiles`). Defaults to 0 when absent so a pure-histogram entry
-    /// need not send it.
+    /// Producers supply the scalar for counters and gauges. For histograms it is the observation
+    /// count. The reader accepts an absent value as zero for compatibility with hook reports.
     #[serde(default)]
     pub value: f64,
     /// METRIC DIMENSIONS (the per-strategy / per-member breakdown a dashboard drills into).
@@ -368,7 +366,9 @@ impl From<crate::observe::PluginMetric> for HookMetric {
 
 use crate::hooks::RewriteReply;
 
-/// Parse the untyped `rewrite` value fail-closed. A well-formed rewrite is `{"messages": [...],
+/// Parse the legacy `rewrite` value. It must contain a nonempty `messages` array.
+/// The optional `tools` field accepts an array or `null`. If either field fails these checks,
+/// the parser returns `None`.
 pub fn parse_rewrite(value: &serde_json::Value) -> Option<RewriteReply> {
     crate::stage_probe::tick(crate::stage_probe::Derive::ProjectCopy);
     let messages: Vec<serde_json::Value> = value.get("messages")?.as_array()?.clone();

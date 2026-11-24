@@ -30,11 +30,11 @@ fn the_manifest_is_classified_by_its_format_and_tail() {
     let none = |_: u32| false;
     let from_one = |f: u32| f == 1;
     let current = RECORD_FORMAT;
-    assert_eq!(current, 1);
-    assert_eq!(classify(&manifest([1; 4], 0), none), Format::Current);
-    // 1.6.0 ships no step: a newer format or tail is NEWER, before any write.
-    assert_eq!(classify(&manifest([2; 4], 0), none), Format::Newer);
-    assert_eq!(classify(&manifest([1; 4], 2), none), Format::Newer);
+    assert_eq!(current, 2);
+    assert_eq!(classify(&manifest([current; 4], 0), none), Format::Current);
+    // A newer format or migration target is refused before any write.
+    assert_eq!(classify(&manifest([3; 4], 0), none), Format::Newer);
+    assert_eq!(classify(&manifest([2; 4], 3), none), Format::Newer);
     // An older format: Older with a step, UNSUPPORTED without.
     assert_eq!(classify(&manifest([0; 4], 0), none), Format::Unsupported);
     assert_eq!(classify(&manifest([0; 4], 0), |f| f == 0), Format::Older(0));
@@ -42,7 +42,11 @@ fn the_manifest_is_classified_by_its_format_and_tail() {
         classify(&manifest([0; 4], 1), |f| f == 0),
         Format::Migrating { from: 0, to: 1 }
     );
-    assert_eq!(classify(&manifest([1; 4], 0), from_one), Format::Current);
+    assert_eq!(classify(&manifest([1; 4], 0), from_one), Format::Older(1));
+    assert_eq!(
+        classify(&manifest([1; 4], 2), from_one),
+        Format::Migrating { from: 1, to: 2 }
+    );
     // The four copies disagree, or the reserved tail is not zero: Corrupt.
     assert_eq!(classify(&manifest([1, 1, 2, 1], 0), none), Format::Corrupt);
     let mut reserved = manifest([1; 4], 0);
@@ -56,9 +60,9 @@ fn the_manifest_is_classified_by_its_format_and_tail() {
 
 #[test]
 fn decode_still_admits_only_a_current_manifest() {
-    assert!(Manifest::decode(&manifest([1; 4], 0)).is_ok());
+    assert!(Manifest::decode(&manifest([2; 4], 0)).is_ok());
     for bytes in [
-        manifest([2; 4], 0),
+        manifest([1; 4], 0),
         manifest([3; 4], 0),
         manifest([1; 4], 2),
         manifest([0; 4], 0),

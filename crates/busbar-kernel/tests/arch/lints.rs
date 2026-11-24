@@ -616,6 +616,9 @@ fn stem(file: &str) -> String {
 fn single_impl_traits_late_binding_and_capability_minting_stay_frozen() {
     let mut workspace = scan::load();
     let root = workspace.root.clone();
+    if !super::git_history::present(&root, "the frozen lint lists") {
+        return;
+    }
     let text = std::fs::read_to_string(root.join(LINTS)).expect(LINTS);
     let lints: Lints = sonic_rs::from_str(&text).expect(LINTS);
     assert_eq!(lints.version, 1, "{LINTS}: unknown version");

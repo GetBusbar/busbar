@@ -476,6 +476,135 @@ fn a_tally_names_its_attached_entry_key_and_leaves_an_unattached_card_unbound() 
     );
 }
 
+#[test]
+fn ordinary_open_ended_changes_store_one_cover_slot_each() {
+    let mut cover = crate::cost::Cover::default();
+    for t in 0..4096 {
+        cover.add(EntryKey::new(t, [0; 8], 0), t, None);
+    }
+    assert_eq!(cover.open.len(), 4096);
+    assert!(cover.pieces.is_empty());
+
+    // An overlapping finite correction only cuts pieces for its own two boundaries.
+    let correction = EntryKey::new(4096, [0; 8], 0);
+    cover.add(correction, 5, Some(4000));
+    assert_eq!(cover.pieces.len(), 2);
+    assert_eq!(cover.pieces[&5], [correction]);
+    assert!(cover.pieces[&4000].is_empty());
+}
+
+#[test]
+fn void_finds_a_backdated_open_entry_after_the_later_start_is_removed() {
+    let mut history = History::opening(rate_card_at(1.0), 0);
+    for (at, from) in [(10, 10), (20, 5), (30, 10)] {
+        history.append(PriceEntryDraft {
+            effective_from: from,
+            effective_until: None,
+            rate_card: rate_card_at(2.0),
+            appended_at: at,
+            author: Author::Amend {
+                reason_hash: [0; 32],
+            },
+        });
+    }
+    let keys: Vec<_> = history.entries().iter().map(PriceEntry::key).collect();
+    let original = keys[0].id();
+    assert_eq!(
+        history.snapshot(keys[2]).entry_at(10).unwrap().key(),
+        keys[2]
+    );
+    assert_eq!(history.current().entry_at(10).unwrap().key(), keys[3]);
+    assert!(history.void(&keys[3]));
+    assert!(history.void(&keys[1]));
+    assert_eq!(history.current().entry_at(10).unwrap().key(), keys[2]);
+    assert!(history.void(&keys[2]));
+    let view = history.current();
+    assert_eq!(view.entry_at(10).unwrap().key(), keys[0]);
+    assert_eq!(
+        view.rate_card_for_entry_era(original, 10).unwrap().0,
+        keys[0]
+    );
+}
+
+#[test]
+fn void_subtracts_only_its_interval_when_a_saturated_append_reuses_a_key() {
+    let key = EntryKey::new(u64::MAX, [0; 8], 1);
+    let draft = |(from, until)| PriceEntryDraft {
+        effective_from: from,
+        effective_until: until,
+        appended_at: u64::MAX,
+        author: Author::Amend {
+            reason_hash: [0; 32],
+        },
+        rate_card: rate_card_at(1.0),
+    };
+    for (first, second) in [
+        ((10, None), (10, None)),
+        ((10, None), (20, None)),
+        ((10, None), (5, Some(15))),
+        ((10, Some(20)), (30, None)),
+    ] {
+        let mut history = History::new();
+        history.insert(key, draft(first));
+        history.append(draft(second));
+        assert_eq!(history.len(), 2);
+        assert!(history.entries().iter().all(|entry| entry.key() == key));
+        let selected = history.entry(&key).unwrap().clone();
+        assert!(history.void(&key));
+        for t in (0..=30).chain([u64::MAX]) {
+            let in_union = history.entries().iter().any(|entry| entry.covers(t));
+            assert_eq!(
+                history.current().entry_at(t).is_some(),
+                in_union && !selected.covers(t)
+            );
+        }
+    }
+}
+
+#[test]
+fn saturated_config_void_uses_the_original_amendment_boundaries() {
+    let mut history = History::opening(rate_card_at(1.0), 0);
+    let original = history.entries()[0].key();
+    let amendment = |from| PriceEntryDraft {
+        effective_from: from,
+        effective_until: None,
+        appended_at: from,
+        author: Author::Amend {
+            reason_hash: [0; 32],
+        },
+        rate_card: rate_card_at(2.0),
+    };
+    for from in [15, 25] {
+        history.append(amendment(from));
+        assert!(history.void(&history.head_key().unwrap()));
+    }
+    let key = EntryKey::new(u64::MAX, [0; 8], 4);
+    history.insert(key, amendment(0));
+    history.append(PriceEntryDraft {
+        effective_from: 10,
+        effective_until: Some(20),
+        author: Author::Config { policy_epoch: 1 },
+        ..amendment(10)
+    });
+    let voiding_config = matches!(history.entry(&key).unwrap().author(), Author::Config { .. });
+    assert!(history.void(&key));
+    for t in [0, 10, 14, 15, 19, 20, 24, 25, u64::MAX] {
+        let expected = if voiding_config && !(15..25).contains(&t) {
+            key
+        } else {
+            original
+        };
+        assert_eq!(
+            history
+                .current()
+                .rate_card_for_entry_era(original.id(), t)
+                .unwrap()
+                .0,
+            expected
+        );
+    }
+}
+
 /// A fixed-seed generator (xorshift64*), so a failing history replays exactly.
 struct Rng(u64);
 

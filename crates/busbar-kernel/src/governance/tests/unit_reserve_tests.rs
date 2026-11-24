@@ -486,6 +486,7 @@ fn terminal_checkpoint(k: &VirtualKey, actual: &[(&str, u64)], at: u64) -> UnitC
         principal: k.id.clone(),
         group: "g".to_string(),
         arrived: at,
+        budget_by_arrival_day: true,
         lane: lane(),
         provider: None,
         era_at: 0,

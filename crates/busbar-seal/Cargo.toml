@@ -8,8 +8,8 @@ description = "The two capability seals and their mint: a key, named only by bus
 license = "Apache-2.0"
 
 [features]
-# Test-only; named only in [dev-dependencies] (busbar-contract's own `test-seal` forwards it), absent from
-# release builds: `KernelSeal::acquire_for_kernel` and `SlotSeal::acquire_for_tests`.
+# Enables `KernelSeal::acquire_for_kernel` and `SlotSeal::acquire_for_tests` for tests.
+# The contract's `test-seal` feature forwards it, and shipped builds leave it disabled.
 test-seal = []
 
 [lints]

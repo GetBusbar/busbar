@@ -930,6 +930,12 @@ impl RateEntryCfg {
                 cache_write: unit(cache_write),
             };
         }
+        self.legacy_raw_tier_rates()
+    }
+
+    /// The original 1.5.5 figures, before any exact rates stored under `units` take precedence.
+    #[must_use]
+    pub fn legacy_raw_tier_rates(&self) -> busbar_contract::billing::RawTierRates {
         let nanos = busbar_kernel_ledger::cost::representable_nano_rate;
         busbar_contract::billing::RawTierRates {
             input: nanos(self.input_utok),

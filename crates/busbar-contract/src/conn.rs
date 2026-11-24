@@ -1291,7 +1291,7 @@ enum Entry<T> {
 /// THE OWNERSHIP BOOK of a host's connections: which needs each instance declared, and which
 pub struct ConnSlab<T> {
     entries: Mutex<Vec<Entry<T>>>,
-    /// Indices of `Entry::Free` slots, so an insert reuses one without scanning. Locked only while
+    /// Indices of reusable free slots. A slot closed at its last generation is retired. Locked only while
     /// `entries` is held.
     free: Mutex<Vec<usize>>,
     declared: Mutex<std::collections::BTreeSet<(InstanceId, NeedId)>>,
@@ -1370,6 +1370,12 @@ impl<T> ConnSlab<T> {
                 (i, generation)
             }
             None => {
+                // The low half of a ConnId is the nonzero, one-based slot index.
+                if entries.len() >= u32::MAX as usize {
+                    drop(entries);
+                    drop(declared);
+                    return Err(ConnError::Fault);
+                }
                 entries.push(Entry::Live {
                     generation: 0,
                     owner,
@@ -1408,14 +1414,16 @@ impl<T> ConnSlab<T> {
         match std::mem::replace(
             &mut entries[index],
             Entry::Free {
-                generation: generation.wrapping_add(1),
+                generation: generation.saturating_add(1),
             },
         ) {
             Entry::Live { state, .. } => {
-                self.free
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(index);
+                if generation < u32::MAX {
+                    self.free
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(index);
+                }
                 Ok(state)
             }
             Entry::Free { .. } => unreachable!("checked live above"),

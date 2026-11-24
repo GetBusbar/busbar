@@ -104,7 +104,7 @@ impl NativeFixture {
         &self,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-        let listener = Listening::bind_stream("127.0.0.1:0", ROOT_BIND_LIMITS)
+        let listener = Listening::bind_stream("127.0.0.1:0", root_bind_limits())
             .expect("bind the fixture's local socket");
         let addr = listener.local_addr();
         let serving = tokio::spawn(serve_listener(
@@ -291,7 +291,8 @@ fn in_own_process() -> bool {
         "the fixture child failed: {status}: {why}\n{output}\n{errors}"
     );
     assert!(
-        output.contains(WITNESS),
+        output.contains(WITNESS)
+            || busbar_plugin_loader::test_host::dropped_in_plugins_skipped(&output),
         "the fixture child did not complete its exercise: {output}\n{errors}"
     );
     // What the child printed (a gate's measured counts) reaches the calling test's output.
@@ -550,7 +551,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
                 at: "listen".into(),
                 listen: "127.0.0.1:0".parse().expect("a loopback socket address"),
                 tls: None,
-                max_conns: ROOT_BIND_LIMITS.max_conns as u64,
+                max_conns: root_bind_limits().max_conns as u64,
             }],
         },
         &native.framers,
@@ -589,10 +590,10 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
             },
             Arc::new(root::serve::native_slot),
             root::listener_native::NativeLimits {
-                max_connections: ROOT_BIND_LIMITS.max_conns,
+                max_connections: root_bind_limits().max_conns,
                 body_bytes: cfg.limits.request_body_max_bytes,
                 stall_ms: None,
-                handshake_timeout: ROOT_BIND_LIMITS.handshake_timeout,
+                handshake_timeout: root_bind_limits().handshake_timeout,
                 request_timeout: Duration::from_secs(cfg.limits.request_body_read_timeout_secs),
                 write_timeout: Duration::from_secs(cfg.limits.upstream_request_timeout_secs),
                 drain_grace: busbar_kernel::detached::DETACHED_DRAIN_GRACE,

@@ -556,11 +556,12 @@ impl<'a> Tally<'a> {
         for (tier_bp, amount) in self.pre_tier.iter() {
             let tiered_magnitude =
                 checked_apply_tier(amount.unsigned_abs(), *tier_bp).ok_or(MoneyError::Overflow)?;
-            let narrowed = i128::try_from(tiered_magnitude).map_err(|_| MoneyError::Overflow)?;
-            let tiered = if amount.is_negative() {
-                -narrowed
-            } else {
-                narrowed
+            let negative = amount.is_negative();
+            let tiered = match i128::try_from(tiered_magnitude) {
+                Ok(narrowed) if negative => -narrowed,
+                Ok(narrowed) => narrowed,
+                Err(_) if negative && tiered_magnitude == i128::MIN.unsigned_abs() => i128::MIN,
+                Err(_) => return Err(MoneyError::Overflow),
             };
             total = total.checked_add(tiered).ok_or(MoneyError::Overflow)?;
         }

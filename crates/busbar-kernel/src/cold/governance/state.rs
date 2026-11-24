@@ -107,7 +107,7 @@ fn state_refund_delta(lane: Option<(&str, &str)>) -> UsageDelta {
 #[cold]
 pub(crate) fn state_refund_debt(
     lane: Option<(&str, &str)>,
-    era: busbar_kernel_ledger::cost::RawRateEra,
+    era: crate::governance::BudgetEra,
 ) -> (ExactUsageDelta, ExactUsageDelta) {
     let taken_back = state_refund_delta(lane);
     let dated = crate::off_path::governance::state::mod_dated_delta(&taken_back, era);

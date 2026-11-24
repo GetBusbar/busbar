@@ -84,12 +84,11 @@ pub fn migrated(chains: &[Chain], writer: u64) -> Result<Vec<StoredEntry>, Strin
                         original_keys.push(None);
                         continue;
                     };
-                    let cells: Vec<(String, String, u64)> = correction
-                        .cells
-                        .iter()
-                        .map(|(cell, nanos)| (cell.lane.clone(), cell.class.clone(), *nanos))
-                        .collect();
-                    let fields = crate::root::kernel::cells_onto(base, &cells, correction.fee);
+                    let mut fields = base.clone();
+                    crate::root::kernel::cells_onto(&mut fields, &correction.cells);
+                    if let Some(fee) = correction.fee {
+                        fields.per_request_fee = fee.max(0);
+                    }
                     let reason = match &draft.author {
                         Author::Amend { reason_hash } => Some(hex::encode(reason_hash)),
                         _ => Some(String::new()),
@@ -162,7 +161,7 @@ fn amended_fields(body: &[u8]) -> RateCardFields {
         .iter()
         .filter_map(|(l, c, n)| n.map(|n| (l.clone(), c.clone(), n)))
         .collect();
-    crate::root::kernel::cells_onto(
+    crate::root::kernel::legacy_cells_onto(
         &RateCardFields {
             rate_card: Some(BTreeMap::new()),
             ..RateCardFields::default()

@@ -210,29 +210,23 @@ impl RecorderRequirements {
     ) -> Result<Self, String> {
         use crate::json::JsonValueTrait as _;
         for (setting, field) in marks {
-            let Some(value) = settings.get(setting) else {
-                continue;
-            };
-            // A number carried over from the kernel's tree keeps its lexeme, which `as_u64` does
-            // not read; the lexeme as an unsigned integer is the same exact reading either way.
-            let Some(stated) = value.as_u64().or_else(|| {
-                crate::json::number_text(value).and_then(|text| text.parse::<u64>().ok())
-            }) else {
-                return Err(format!(
-                    "settings.{setting}: the recorder's {field} is not an unsigned integer"
-                ));
-            };
-            match field.as_str() {
-                "retention_seconds" => self.retention_seconds = stated,
-                "key_gauge_limit" => {
-                    self.key_gauge_limit = usize::try_from(stated).map_err(|_| {
+            let stated = settings.get(setting).map(|value| {
+                value.as_u64().or_else(|| {
+                    crate::json::number_text(value).and_then(|text| text.parse::<u64>().ok())
+                }).ok_or_else(|| format!("settings.{setting}: the recorder's {field} is not an unsigned integer"))
+            }).transpose()?;
+            match (field.as_str(), stated) {
+                ("retention_seconds", Some(value)) => self.retention_seconds = value,
+                ("key_gauge_limit", Some(value)) => {
+                    self.key_gauge_limit = usize::try_from(value).map_err(|_| {
                         format!(
-                            "settings.{setting}: the recorder's key_gauge_limit {stated} does not fit \
+                            "settings.{setting}: the recorder's key_gauge_limit {value} does not fit \
                              this host"
                         )
                     })?;
                 }
-                other => {
+                ("retention_seconds" | "key_gauge_limit", None) => {}
+                (other, _) => {
                     return Err(format!(
                         "settings.{setting}: {RECORDER_SETTING} names no recorder field '{other}'"
                     ))
