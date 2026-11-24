@@ -1076,7 +1076,8 @@ fn protocol_auth<'a>(body: &'a [u8]) -> Result<&'a str, DescribeInvalid> {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
         && !style.starts_with('-');
     let object = settings.len() <= 4096
-        && serde_json::from_str::<serde_json::Value>(settings).is_ok_and(|v| v.is_object());
+        && busbar_contract::json::parse_value(settings.as_bytes())
+            .is_ok_and(|v| busbar_contract::json::JsonValueTrait::is_object(&v));
     if parts.next().is_some() || !word_ok(word, 128) || !style_ok || !object {
         return Err(bad);
     }
