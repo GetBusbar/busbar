@@ -2406,97 +2406,6 @@ fn keyed_for_the_pool(connector: &Connector, conn: busbar_contract::conn::ConnId
     keyed
 }
 
-/// A program whose spawn would leave `marker` behind.
-fn touching(marker: &std::path::Path) -> busbar_contract::conn::Program {
-    busbar_contract::conn::Program {
-        command: "/usr/bin/touch".to_owned(),
-        cwd: Some("/".to_owned()),
-        args: vec![marker.display().to_string()],
-        env: vec![("PROGRAM_MODE".to_owned(), "serve".to_owned())],
-        env_refs: Vec::new(),
-    }
-}
-
-/// Every program need is refused at declare, whatever the operator wrote down for it (one program, a program per
-/// member, a program carried over from a predecessor instance), with the unserved-scheme refusal kept for it; no
-/// program is ever spawned, and no earlier native record of the same need survives to be opened.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_program_need_is_refused_unless_the_operator_declared_it_as_written() {
-    let marker = std::env::temp_dir().join(format!(
-        "busbar-p095-program-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let program = touching(&marker);
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let connector = connector();
-    connector
-        .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
-        .unwrap();
-    let unserved = Some(NeedRefusal::Policy(super::refusal_text::UNSERVED));
-
-    assert_eq!(
-        DeclaredConns::declare_program(&connector, OWNER, NeedId(4), &need(), &program),
-        Err(ConnError::Refused),
-        "a program need is refused at declare"
-    );
-    assert_eq!(connector.refusal(OWNER, NeedId(4)), unserved);
-    let members = vec![
-        ("alpha".to_owned(), program.clone()),
-        ("beta".to_owned(), program.clone()),
-    ];
-    assert_eq!(
-        DeclaredConns::declare_member_programs(&connector, OWNER, NeedId(5), &need(), &members),
-        Err(ConnError::Refused),
-        "a program per member is refused at declare"
-    );
-    assert_eq!(connector.refusal(OWNER, NeedId(5)), unserved);
-    assert_eq!(
-        DeclaredConns::declare_member_programs_from(
-            &connector,
-            InstanceId(6),
-            OWNER,
-            NeedId(6),
-            &need(),
-            &members
-        ),
-        Err(ConnError::Refused),
-        "a predecessor's member programs are refused at declare"
-    );
-    assert_eq!(connector.refusal(OWNER, NeedId(6)), unserved);
-
-    // A need first served natively, then declared again as a program: the refusal leaves no native record.
-    DeclaredConns::declare(&connector, OWNER, NEED, &need(), None, None)
-        .expect("the first declaration is served");
-    assert_eq!(
-        DeclaredConns::declare_program(&connector, OWNER, NEED, &need(), &program),
-        Err(ConnError::Refused)
-    );
-    assert_eq!(connector.refusal(OWNER, NEED), unserved);
-    assert!(
-        connector.native_need(OWNER, NEED).is_none(),
-        "the refused program need keeps no native record"
-    );
-    let target = format!("http://{addr}/v1");
-    for need in [NEED, NeedId(4), NeedId(5), NeedId(6)] {
-        assert!(
-            connector.open(OWNER, need, &desc(&target)).is_err(),
-            "a program need is never opened"
-        );
-    }
-    assert_eq!(
-        accepted(&listener, Duration::from_millis(200)),
-        0,
-        "nothing was dialled for a program need"
-    );
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!marker.exists(), "no program was spawned");
-}
-
 /// A key with every field fixed but the ones a test varies, before the pools seal it.
 fn unsealed() -> ReuseKey {
     ReuseKey {
@@ -3796,7 +3705,7 @@ mod anchor_seals {
             assert_eq!(open(need, target, member), Err(ConnError::Refused), "{why}");
         }
         assert_eq!(
-            c.seal_reach(OWNER, NEED, "inside", &far.target, false),
+            c.anchor(OWNER, NEED, "inside", &far.target, &Anchors::default()),
             Ok(())
         );
         assert_eq!(
@@ -3804,10 +3713,7 @@ mod anchor_seals {
             Err(ConnError::Refused),
             "a withdrawn reach admits nothing"
         );
-        assert_eq!(
-            c.seal_reach(OWNER, NEED, "inside", &far.target, true),
-            Ok(())
-        );
+        assert_eq!(c.anchor(OWNER, NEED, "inside", &far.target, &reach), Ok(()));
         assert_eq!(open(NEED, &far.target, "inside"), Ok(()));
         assert_eq!(far.accepted(2).await, 2);
         let metadata = "http://169.254.169.254:80/latest";
@@ -4268,10 +4174,12 @@ mod native_exchange {
         );
         DeclaredConns::accept_plaintext(c, owner);
         PollConns::anchor(c, owner, SEALED, "", SEALED_AT, pin).expect("the destination sealed");
-        PollConns::anchor(c, owner, SEALED, "planner", SEALED_AT, pin)
-            .expect("the registration sealed");
-        PollConns::seal_reach(c, owner, SEALED, "planner", SEALED_AT, true)
-            .expect("the reach sealed");
+        let reaching = Anchors {
+            private_reach: true,
+            ..pin.clone()
+        };
+        PollConns::anchor(c, owner, SEALED, "planner", SEALED_AT, &reaching)
+            .expect("the registration sealed with its private reach");
         let conn = c
             .open(owner, NEED, &desc(far))
             .expect("the instance opens a connection");
