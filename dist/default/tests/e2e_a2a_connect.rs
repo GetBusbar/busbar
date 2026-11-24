@@ -3,8 +3,8 @@
 
 //! The A2A operator `connect` on the real binary (`docs/a2a.md`, Admin operations): connect reaches
 //! the network, fetches the registered agent's card, records it and answers `200` with the card's
-//! fingerprint and the state `pending` (it approves nothing); a card that cannot be fetched is still
-//! a `200`, with the reason in `failure` and the state `error`. The fetch is the operator's own
+//! fingerprint and the state `pending` (it approves nothing); a card that cannot be fetched is a
+//! failure in core's envelope: `500` internal (BUSBAR-8109), the plane's words (agent, reason) only in `details.text`. The fetch is the operator's own
 //! egress to the one agent the route names: it runs with no caller key and bills nothing.
 //!
 //! Every fact here crossed a socket of the real binary.
