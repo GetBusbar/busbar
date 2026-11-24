@@ -257,7 +257,7 @@ The thousands digit is the area.
 
 | Code | What it reports | Since |
 |---|---|---|
-| [BUSBAR-6001](/docs/1.6/errors/BUSBAR-6001/) | plugins.fetch missed on reload (keeping the current artifact) | 1.6.0 |
+| [BUSBAR-6001](/docs/1.6/errors/BUSBAR-6001/) | plugins.fetch missed on reload | 1.6.0 |
 | [BUSBAR-6002](/docs/1.6/errors/BUSBAR-6002/) | Plugin present but NOT loaded (skipped by trust policy) | 1.6.0 |
 | [BUSBAR-6003](/docs/1.6/errors/BUSBAR-6003/) | Plugin loaded UNVERIFIED (permitted by an explicit plugins.trust opt-in) | 1.6.0 |
 | [BUSBAR-6004](/docs/1.6/errors/BUSBAR-6004/) | Cannot fingerprint the plugins dir (bypassing the catalog cache) | 1.6.0 |

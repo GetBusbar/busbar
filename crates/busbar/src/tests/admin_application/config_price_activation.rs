@@ -176,7 +176,7 @@ async fn an_absent_card_and_unchanged_prices_allow_a_successful_settings_handler
 async fn reload_refuses_a_retired_rate_field_and_keeps_the_running_card() {
     const CHILD: &str = "BUSBAR_ZERO_CACHE_WRITE_RELOAD_CHILD";
     const WITNESS: &str = "actual root zero cache write refusals completed";
-    const REFUSAL: &str = "model 'test-model': unknown field `";
+    const REFUSAL: &str = "lane 'test-model': unknown field `";
     const REMEDY: &str = "upgrade the first 1.6.0 boot runs";
     const ZERO_WRITE_VAR: &str = "BUSBAR_T_ZERO_WRITE";
     isolated!(CHILD, WITNESS, witness = "zero cache write");

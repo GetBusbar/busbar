@@ -198,7 +198,6 @@ operator-chosen and not listed.
 | `busbar_bucket_units` | gauge | `bucket`, `model`, `unit` | none | Per-(bucket, model, unit) count of each unit of the one list in the bucket's current budget window (key buckets add the key's mint labels, budget-group buckets add group and window; derived from the ledger at scrape time) |
 | `busbar_budget_overshoot_micros_total` | counter | `limit` | none | Micros live sessions and streams ran past an on_exhaustion: finish budget limit, by limit id; each checkpoint adds what it overshoots beyond the last |
 | `busbar_build_info` | gauge | `version` | none | Build identity: always 1, labelled with the running version |
-| `busbar_card_history_alarms_total` | counter | none | none | Rate-card history alarms raised by the prices runtime |
 | `busbar_credential_issues_total` | counter | `outcome`, `reason` | none | Credentials planes asked core to issue (I_ISSUE_FOR_RESOURCE), by outcome (issued, denied, not_trusted) and reason |
 | `busbar_export_audit_integrity_failures_total` | counter | `instance` | none | Export audit integrity failure occurrences by instance |
 | `busbar_export_capture_refusals_total` | counter | `instance`, `reason` | none | Export capture admission refusals by instance and bounded reason |
@@ -239,6 +238,7 @@ operator-chosen and not listed.
 | `busbar_plugin_request_headers_truncated_total` | counter | none | none | Plugin route requests whose forwarded headers were truncated to the plugin cap |
 | `busbar_plugin_response_headers_rejected_total` | counter | none | none | Plugin route responses whose headers the host rejected |
 | `busbar_plugin_text_cut_total` | counter | `plugin`, `field` | none | Over-cap values received in plugin and hook replies, by plugin and field |
+| `busbar_rate_card_history_alarms_total` | counter | none | none | Rate-card history alarms raised by the prices runtime |
 | `busbar_request_duration_seconds` | histogram | `ingress_protocol`, `pool` | seconds | End-to-end request duration in seconds |
 | `busbar_request_phase_client_errors_total` | counter | `plane`, `phase`, `pool`, `ingress_protocol`, `process_boot_nonce` | none | Request phase observations whose outcome was client_error |
 | `busbar_request_phase_duration_bin_total` | counter | `plane`, `phase`, `pool`, `ingress_protocol`, `process_boot_nonce`, `upper_bound_ms` | none | Request phase observations per exclusive duration bin, by upper bound in milliseconds (+Inf for the last bin) |
