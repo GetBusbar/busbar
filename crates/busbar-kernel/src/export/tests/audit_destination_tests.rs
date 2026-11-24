@@ -120,7 +120,7 @@ fn a_port_that_states_nothing_carries_no_audit_stream_and_refuses_a_batch() {
     assert!(sink.audit_heads().is_empty());
     let lines: [&[u8]; 2] = [b"{}", b"{}"];
     let batch = AuditBatch {
-        node: 1,
+        node: [1; 16],
         first: 1,
         last: 2,
         prev_hash: [0; 32],

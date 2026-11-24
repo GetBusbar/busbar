@@ -22,7 +22,7 @@ const LINES: [&[u8]; 3] = [b"{\"seq\":5}", b"{\"seq\":6}", b"{\"seq\":7}"];
 
 fn batch() -> AuditBatch<'static> {
     AuditBatch {
-        node: 7,
+        node: node(7),
         first: 5,
         last: 7,
         prev_hash: [4; 32],
@@ -31,9 +31,14 @@ fn batch() -> AuditBatch<'static> {
     }
 }
 
-fn mark(node: u64, position: u64, fill: u8) -> AuditMark {
+/// The 128-bit stable node identity numbered `n` (W2).
+fn node(n: u64) -> [u8; 16] {
+    u128::from(n).to_be_bytes()
+}
+
+fn mark(n: u64, position: u64, fill: u8) -> AuditMark {
     AuditMark {
-        node,
+        node: node(n),
         position,
         hash: [fill; 32],
     }
