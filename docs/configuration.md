@@ -1464,14 +1464,7 @@ A `context_length` classification is suppressed on any 5xx response, it cannot m
 
 **Omitting the `breaker` block** uses all defaults above. The defaults match ADR-0002.
 
-**A plugin instance takes the same block.** Each plugin instance (auth, store, secret, hook, export, plane, transport) has one breaker cell of its own, and its `breaker:` block has the keys, types and validation of the table above, refused under the same code (BUSBAR-3110) with the same message naming `<kind> plugin '<instance>'`. Two things differ, because a plugin's healthy call is not counted (its hot path records nothing): `trip.mode` must be `consecutive` (`error_rate` is refused, and so is a `trip:` that names no mode, since that means `error_rate`), and a fault below `consecutive_n` benches nothing. A block with no `trip:` keeps the plugin trip; a cooldown key the block omits takes the default in the table above. With no block an instance takes its kind's defaults:
-
-| Kind | `base_cooldown_secs` | `max_cooldown_secs` | `trip` |
-|---|---|---|---|
-| auth, store | `2` (nothing is admitted or billed while one is open, so it retries sooner) | `120` | `consecutive`, `consecutive_n: 3` |
-| secret, hook, export, plane, transport | `15` | `120` | `consecutive`, `consecutive_n: 3` |
-
-These are starting values, to be tuned from the counters. What the breaker does for a plugin instance is described in [Circuit breaker → Plugin instances](circuit-breaker.md#plugin-instances).
+**A plugin instance is configured elsewhere.** Each plugin instance has a breaker cell of its own, tuned under [`plugins.breakers`](#pluginsbreakers), not here.
 
 ---
 
@@ -1717,8 +1710,35 @@ plugins:
 | `trust.allow_untrusted` | bool | no | `false` | Explicit opt-in for unsigned or unknown-publisher code, always labelled unverified. Invalid known-publisher signatures, altered bytes, scope failures, revocations, incompatible ABI and trusted floors remain hard refusals. |
 | `fetch` | list | no | empty | Tarballs Busbar downloads into `dir` before the plugin preflight: at boot (a miss is fatal) and on `POST /plugins/reload` (a miss warns, BUSBAR-6001, and keeps the current artifact). Each entry is exactly one of `{ release: "org/repo@tag", sha256? }` (1.5.5's `github:` key is moved to `release:` by the migrator; downloaded from `https://getbusbar.com/download/<repo>/<tag>/<repo>.tar.gz`; `org` is not part of the URL), `{ url: "https://…/plugin.tar.gz", sha256? }` or `{ env: VAR }` (the variable holds a URL, optionally `url@sha256`); a complete-archive pin is required before dropped native bootstrap/check/migration code executes (see [Plugins](plugins.md#how-plugins-are-secured)); a URL must end in a tarball filename, and an unknown key fails the parse. `sha256` is an integrity pin and the download-skip cache key (a file in `dir` already hashing to it means no network); signature verification remains the trust gate. `--validate` does no network, so it does not fetch. |
 | `min_versions` | map | no | empty | Anti-downgrade floors: manifest `name` -> minimum `version`. A floored plugin must prove (trusted signature at/above the floor) that it meets it; no opt-in flag can bypass a floor. First-party plugins are automatically floored at the highest accepted version of each plugin on this host. |
+| `breakers` | map | no | empty | Each plugin instance's breaker cell, by instance name: a partial overlay on its kind's defaults. See [`plugins.breakers`](#pluginsbreakers). |
 
 **Fail-closed guarantees:** with plugins enabled, ANY invalid tarball or manifest in `dir` (unparseable, missing/malformed fields, sha256 mismatch, unsupported `abi_version`) aborts boot naming the file and reason; any name/alias conflict between loadable plugins aborts boot naming both. `busbar --validate` checks operator inputs and local artifacts without network access, Store opening or overlay recovery. Authorized native grammar/check callbacks may execute; they require the bootstrap archive authorization described in [Plugins](plugins.md#how-plugins-are-secured). Validation does not prove plugin opening, readiness or backend reachability. `busbar --list-plugins` remains manifest-only.
+
+#### `plugins.breakers`
+
+Each plugin instance (auth, store, secret, hook, export, plane, transport) has one breaker cell of its own: the same cell as an upstream member's, with the same states and single recovery probe (see [Circuit breaker → Plugin instances](circuit-breaker.md#plugin-instances)). This map is the one place to tune it, for every kind, keyed by the instance name: the entry's key under `identity-providers`, `export`, `hooks` or `secrets`, `store` for the store, the plane's section name for a plane, and the image's identity for a linked transport. With no entry an instance takes its kind's defaults:
+
+| Kind | `base_cooldown_secs` | `max_cooldown_secs` | `trip.consecutive_n` |
+|---|---|---|---|
+| auth, store | `2` (nothing is admitted or billed while one is open, so it retries sooner) | `120` | `3` |
+| secret, hook, export, plane, transport | `15` | `120` | `3` |
+
+```yaml
+plugins:
+  breakers:
+    corp:                       # an identity-providers entry (auth)
+      max_cooldown_secs: 60     # base 2 s and 3 faults in a row are kept: auth's defaults
+    store:
+      trip: { consecutive_n: 5 }
+```
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `base_cooldown_secs` | integer | the kind's | The cooldown a trip arms. `>= 1`. |
+| `max_cooldown_secs` | integer | `120` | The ceiling the doubling stops at. `>= 1` and `>= base_cooldown_secs`. |
+| `trip.consecutive_n` | integer | `3` | Faults in a row that open the cell. `>= 1`. |
+
+An entry is a partial overlay: every field is optional, and a field it omits keeps the instance's **kind** default (an auth entry that writes only `max_cooldown_secs` keeps the 2 s base, not the 15 s an upstream member set defaults to). The merged value is what is validated, so `base_cooldown_secs: 200` alone is refused against the default 120 s ceiling. A plugin cell always trips on faults in a row, because a plugin's healthy call is not counted, so the upstream keys `trip.mode`, `trip.window_secs`, `trip.threshold` and `trip.min_requests` are not taken: they fail the parse, naming the key, as any unknown key does. An entry whose name no section configures is refused, naming the configured instances; that refusal and an out-of-range value are BUSBAR-3110. All of these refuse at boot, on every apply and at `--validate`. The defaults are starting values, to be tuned from the counters.
 
 ### `secrets`
 
