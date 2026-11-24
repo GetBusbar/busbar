@@ -50,7 +50,6 @@ use crate::trust::book::{
 };
 use crate::trust::demotion::{DemotionRecord, Verdict, WriteFailure};
 use crate::trust::section::TrustEntry;
-use crate::trust::signed;
 
 /// A destination whose transport already supplied authority and security intent. The intent is
 /// independent of its spelling and is not evidence that connection security has completed.
@@ -2661,10 +2660,6 @@ pub const NO_KEY: &str = "no signing key is configured";
 
 pub const NOT_A_COUNTERPARTY: &str = "not a counterparty the instance declares";
 
-pub const NO_ROOT_KEY: &str = "the counterparty declares no root key";
-
-pub const SIGNATURES_NOT_JSON: &str = "the signatures are not one JSON document";
-
 pub const NO_WORKERS: &str = "no workers are bound";
 
 pub const WORKERS_REFUSED: &str = "the workers refused the store call";
@@ -3364,51 +3359,6 @@ impl KernelServices {
         }
     }
 
-    /// `trust.serves`: THE KERNEL'S APPROVE as a query: whether `counterparty` serves `item`.
-    pub fn trust_serves(
-        &self,
-        caller: &Caller,
-        counterparty: &str,
-        item: Option<&str>,
-        digest: Option<&str>,
-    ) -> Stored {
-        let facts = TrustFacts {
-            counterparty,
-            item,
-            digest,
-        };
-        Stored::ready(match self.trust.judge(caller.namespace(), &facts) {
-            Ok(()) => svc::DISTRUST_NONE,
-            Err(why) => distrust_code(why),
-        })
-    }
-
-    /// `trust.verify`: verify `sigs` (a JSON array as the document wrote it; empty = none).
-    pub fn trust_verify(&self, caller: &Caller, cp: &str, payload: &[u8], sigs: &[u8]) -> Stored {
-        let key = match self.trust.root_key(caller.namespace(), cp) {
-            Ok(Some(key)) => key,
-            Ok(None) => return Stored::refused(NO_ROOT_KEY),
-            Err(Unjudged::UnknownInstance) => return Stored::refused(NOT_ADMITTED),
-            Err(Unjudged::UnknownCounterparty) => return Stored::refused(NOT_A_COUNTERPARTY),
-        };
-        let sigs = match sigs {
-            [] => busbar_contract::json::Value::new(),
-            json => match busbar_contract::json::parse_value(json) {
-                Ok(v) => v,
-                Err(_) => return Stored::refused(SIGNATURES_NOT_JSON),
-            },
-        };
-        let judged = signed::root_key(&key).and_then(|root| signed::verify(payload, &sigs, &root));
-        let (value, named) = judged
-            .err()
-            .unwrap_or((svc::SIGNED_VERIFIED, String::new()));
-        Stored {
-            bytes: named.into_bytes(),
-            spans: Vec::new(),
-            ..Stored::ready(value)
-        }
-    }
-
     /// `work.open`: open a durable work handle of `kind` (a record kind `caller` declared).
     pub fn work_open(
         &self,
@@ -3828,18 +3778,6 @@ pub(crate) fn sight_code(sight: Sight) -> u64 {
         Sight::Same => svc::TRUST_SAME,
         Sight::Drifted => svc::TRUST_DRIFTED,
         Sight::Quarantined => svc::TRUST_QUARANTINED,
-    }
-}
-
-#[must_use]
-pub fn distrust_code(why: Distrust) -> u64 {
-    match why {
-        Distrust::Unknown => svc::DISTRUST_UNKNOWN,
-        Distrust::Unsighted => svc::DISTRUST_UNSIGHTED,
-        Distrust::Quarantined => svc::DISTRUST_QUARANTINED,
-        Distrust::NotApproved => svc::DISTRUST_NOT_APPROVED,
-        Distrust::Changed => svc::DISTRUST_CHANGED,
-        Distrust::UnknownItem => svc::DISTRUST_UNKNOWN_ITEM,
     }
 }
 
