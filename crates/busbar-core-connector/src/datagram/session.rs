@@ -1036,8 +1036,11 @@ impl DatagramSession {
             return;
         }
         // Past the targeted paths the session may make in its life: refused before it is judged (nothing to audit,
-        // nothing made), counted. An address that already has a path makes none and is not refused here.
-        if self.paths.by_addr(addr).is_none() && self.paths.targeted_made() >= MAX_TARGETED_PATHS {
+        // nothing made), counted. A heard path named here would become one more targeted path and is refused too
+        // (it stays heard-only); only an address that is already a targeted path is not refused here.
+        if !self.paths.by_addr(addr).is_some_and(|p| p.targeted)
+            && self.paths.targeted_made() >= MAX_TARGETED_PATHS
+        {
             self.dropped += 1;
             self.events.push_back(Ev::Path {
                 path: 0,

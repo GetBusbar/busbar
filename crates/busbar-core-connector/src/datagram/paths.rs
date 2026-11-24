@@ -97,7 +97,8 @@ impl Paths {
 
     /// Make a path for `addr` (PATH_TARGET, once the egress judge admitted it: `targeted` = true; or a datagram
     /// heard from a new address: `targeted` = false, with `last_heard` = now). An address that already has a path
-    /// answers that path's id and makes nothing. A full table refuses, and so does a new targeted path past the
+    /// answers that path's id and makes nothing (a heard path named by PATH_TARGET becomes targeted, counted once,
+    /// with no grant). A full table refuses, and so does a targeted path (new, or a heard one named) past the
     /// [`MAX_TARGETED_PATHS`] the session made in its life ([`Self::remove`] gives none back).
     pub fn make(
         &mut self,
@@ -105,8 +106,17 @@ impl Paths {
         targeted: bool,
         now: Instant,
     ) -> Result<PathId, PathRefusal> {
+        let named = self.targeted_made;
         if let Some(p) = self.paths.iter_mut().find(|p| p.addr == addr) {
-            p.targeted |= targeted;
+            // A heard path named by PATH_TARGET becomes targeted once, and that counts toward the session's
+            // life cap like any new target (its grant stays 0: it was heard first).
+            if targeted && !p.targeted {
+                if named >= MAX_TARGETED_PATHS {
+                    return Err(PathRefusal::Full);
+                }
+                p.targeted = true;
+                self.targeted_made = named.saturating_add(1);
+            }
             if !targeted {
                 p.last_heard = Some(now);
             }
