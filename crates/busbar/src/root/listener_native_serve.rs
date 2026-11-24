@@ -350,7 +350,7 @@ async fn accepted(
         let connection = Arc::new(
             node.response_intents()
                 .ok_or(InputError::Invalid)?
-                .connection(core)
+                .connection(Arc::clone(&core))
                 .map_err(InputError::FinalIntent)?,
         );
         let park_plain = security.is_none();
@@ -363,6 +363,7 @@ async fn accepted(
                 native.clone(),
                 node.clone(),
                 connection.clone(),
+                Arc::clone(&core),
                 stopped.clone(),
                 holders.clone(),
                 past_heads,
@@ -440,7 +441,12 @@ async fn parked_wait(
 /// carried no output authority). A caller that went away is not a failure of this side.
 fn ended_with(native: &NativeListener, stop: &InputError) {
     use busbar_contract::response_delivery::ResponseStop;
-    if matches!(stop, InputError::Delivery(ResponseStop::Cancelled)) {
+    // An unpaid credential head (CRED-ONCE) is counted where it ended and warned at most once a
+    // window there (`refuse_prepared`): its connection's end says nothing more.
+    if matches!(
+        stop,
+        InputError::Delivery(ResponseStop::Cancelled) | InputError::UnpaidCredentials
+    ) {
         return;
     }
     tracing::warn!(
@@ -543,6 +549,8 @@ fn supervise(
     native: Arc<NativeListener>,
     node: Arc<Node>,
     connection: Arc<ResponseConnection>,
+    // This connection's core audit state: where a request that ended with no answer is counted.
+    core: Arc<CoreAudit>,
     mut stopped: watch::Receiver<bool>,
     holders: Arc<ReadHolders>,
     past_heads: usize,
@@ -1008,6 +1016,19 @@ fn supervise(
                                 super::data::DataPrepareError::Input(error) => (error, None),
                                 super::data::DataPrepareError::HeldNode { error, handle } => (error, Some(handle)),
                             };
+                            if matches!(error, InputError::UnpaidCredentials) {
+                                // A request that could not pay for its credential lines (CRED-ONCE): no
+                                // answer, one count in this core's flushed refusal counts, and the one
+                                // rate-limited warning `refuse_prepared` gave, never a line per request.
+                                core.count_refusal(
+                                    &native.slot,
+                                    busbar_contract::caps::StepName::Authenticate,
+                                    busbar_contract::caps::ReasonCode::CredentialBudget,
+                                    0,
+                                );
+                            } else {
+                                tracing::warn!(listener = %native.slot, stream = owner.stream(), "DIAG-B8c a request's preparation failed: it is cancelled and the connection stopped");
+                            }
                             let slot = ingress.slots.iter_mut().find(|slot| Arc::ptr_eq(&slot.owner, &owner))
                                 .expect("preparing request retains its original input slot");
                             slot.node = handle;
@@ -1111,7 +1132,7 @@ pub(super) mod tests {
         let connection = Arc::new(
             node.response_intents()
                 .ok_or(InputError::Invalid)?
-                .connection(core)
+                .connection(Arc::clone(&core))
                 .map_err(InputError::FinalIntent)?,
         );
         supervise(
@@ -1119,6 +1140,7 @@ pub(super) mod tests {
             native,
             node,
             connection,
+            core,
             stopped,
             Arc::default(),
             0,
