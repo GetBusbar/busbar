@@ -298,6 +298,9 @@ pub const AUDIT_STAGE_FAILURES_TOTAL: &str = "busbar_audit_stage_failures_total"
 /// `unit`, `engine`, `background`: a row its owner now holds). Never a loss (PERF-1-AUDIT C.4).
 pub const AUDIT_QUEUE_REFUSALS_TOTAL: &str = "busbar_audit_queue_refusals_total";
 pub const EXPORT_DROPPED_TOTAL: &str = "busbar_export_dropped_total";
+/// Export disk-lane faults by instance and fault (`open`, `append`, `retention`, `shift`, `rename`),
+/// counted on every occurrence (`export::disk_faults`).
+pub const EXPORT_DISK_FAULTS_TOTAL: &str = "busbar_export_disk_faults_total";
 pub const EXPORT_CAPTURE_REFUSALS_TOTAL: &str = "busbar_export_capture_refusals_total";
 pub const EXPORT_INTEGRITY_FAILURES_TOTAL: &str = "busbar_export_audit_integrity_failures_total";
 pub const EXPORT_HELD_LINES: &str = "busbar_export_held_lines";

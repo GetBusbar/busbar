@@ -205,6 +205,7 @@ operator-chosen and not listed.
 | `busbar_export_audit_integrity_failures_total` | counter | `instance` | none | Export audit integrity failure occurrences by instance |
 | `busbar_export_capture_refusals_total` | counter | `instance`, `reason` | none | Export capture admission refusals by instance and bounded reason |
 | `busbar_export_custody_total` | counter | `instance`, `stream`, `level` | none | Accepted export lines by instance, stream and checked custody level |
+| `busbar_export_disk_faults_total` | counter | `instance`, `fault` | none | Export disk-lane faults by instance and fault (open, append, retention, shift, rename) |
 | `busbar_export_dropped_total` | counter | `instance`, `reason` | none | Terminally discarded export lines by instance and bounded reason |
 | `busbar_export_held_lines` | gauge | `instance`, `reason` | none | Current retained export ciphertext lines with an unavailable key by instance |
 | `busbar_failovers_total` | counter | `pool`, `reason` | none | Failover events, by pool and reason |
@@ -422,6 +423,7 @@ The root observer distinguishes terminal line loss from capture refusal, audit-i
 | `busbar_export_capture_refusals_total` | `instance`, `reason` | Capture refusal occurrences; reason is `admission_rejected`. |
 | `busbar_export_audit_integrity_failures_total` | `instance` | Audit-integrity failure occurrences, independent of later delivery. |
 | `busbar_export_held_lines` | `instance`, `reason` | Absolute retained ciphertext lines; reason is `key_unavailable`. Held bytes are not counted as dropped. |
+| `busbar_export_disk_faults_total` | `instance`, `fault` | File-sink disk-lane faults, counted on every attempt; fault is `append` (7073), `open` (7074), `retention` (7075), `shift` (7076) or `rename` (7077). The first occurrence of each condition logs once under `busbar::export::loss` (error for `open`/`append`: request-log lines are being dropped; warn for rotation faults: no lines lost), with the plugin's code `BUSBAR-<plugin>-NNNN` only when the plugin declares that number; recovery re-arms it silently. |
 
 The first loss or failure retains its original timestamp, class and count until native audit confirms it. Later observations continue updating metrics without manufacturing additional first-loss records. A failed notification does not require a later request to retry. BUSBAR-2052 reports the first observation; BUSBAR-2053 reports unconfirmed evidence or a callback after producer quiescence. These coded warnings remain visible on stderr and are excluded from exported events and trace records, including events attached to an ordinary exported span.
 

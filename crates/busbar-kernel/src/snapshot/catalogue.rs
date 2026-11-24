@@ -501,6 +501,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Terminally discarded export lines by instance and bounded reason",
     ),
     row(
+        EXPORT_DISK_FAULTS_TOTAL,
+        Counter,
+        &["instance", "fault"],
+        None,
+        "Export disk-lane faults by instance and fault (open, append, retention, shift, rename)",
+    ),
+    row(
         crate::export::delivery::EXPORT_CUSTODY_TOTAL,
         Counter,
         &["instance", "stream", "level"],
