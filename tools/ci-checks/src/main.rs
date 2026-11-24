@@ -39,6 +39,9 @@
 //! - `core-boundary`, `plugin-boundary <repo-dir>`: the core/plugin boundary rules S1-S10 (`boundary.rs`).
 //! - `no-known-red`: no known-red, baseline or allow-failure list of failing tests (TST-8, busbar#280;
 //!   `known_red.rs`).
+//! - `abi-frozen <from> <to>`: no commit of the pushed range changes `ci/abi.frozen` (the frozen plugin
+//!   interface) without an `Owner-Ruling: <inbox id>` trailer (INTERFACE-MOVE freeze; `abi_frozen.rs`). Run on
+//!   the dev pipeline over the pushed range and on the green-tag move over the range the tag moves across.
 //! - `no-uncompiled-tests`: every `.rs` file under `dist/default/tests` and `crates/*/tests` is compiled by a Cargo target (`uncompiled_tests.rs`).
 //! - `no-stubs`: no `todo!(` or `unimplemented!(` in crates/ or the repo's utility crates, no `#[ignore` in crates/ beyond the named
 //!   cost-measurement tests (RULES A.5/A.6, busbar#284; `no_stubs.rs`).
@@ -67,6 +70,7 @@ use syn::{
     Attribute, Expr, ExprLit, ImplItem, Item, ItemMod, Lit, Meta, Token, TraitItem, UseTree,
 };
 
+mod abi_frozen;
 mod core_bytes;
 mod core_lines;
 mod migrate;
@@ -106,7 +110,7 @@ const CHECKS: [&str; 21] = [
     "no-uncompiled-tests",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
-const ARG_CHECKS: [&str; 17] = [
+const ARG_CHECKS: [&str; 18] = [
     "openapi-additive",
     "openapi-breaking",
     "size",
@@ -124,6 +128,7 @@ const ARG_CHECKS: [&str; 17] = [
     "loc-report",
     "core-boundary",
     "plugin-boundary",
+    "abi-frozen",
 ];
 
 /// A check's findings, or the error that stopped it.
@@ -215,6 +220,7 @@ fn main() -> ExitCode {
             "fork-pins" => ratchets::fork_pins(&root, rest),
             "fleet-compile" => ratchets::fleet_compile(&root, rest),
             "verdict" => verdict::verdict(rest),
+            "abi-frozen" => abi_frozen::abi_frozen(&root, rest),
             other => Err(format!(
                 "unknown check `{other}` (checks: {}; with arguments: {})",
                 CHECKS.join(", "),
@@ -891,5 +897,7 @@ mod core_lines_tests;
 #[cfg(test)]
 mod core_bytes_tests;
 
+#[cfg(test)]
+mod abi_frozen_tests;
 #[cfg(test)]
 mod verdict_tests;

@@ -22,8 +22,8 @@
  * bb_stamp.kind_revision: a stamp stating 0 is refused. */
 #define BB_SECRET_REVISION 1u
 #define BB_KIND_SECRET 2u
-#define BB_CORE_FP   0x4e5578754a73faf0ull /* versions::CORE_CONTRACT.wire; C-HEADER asserts == CORE_FP */
-#define BB_SECRET_FP 0x1fe7008b620522c8ull /* C-HEADER asserts == secret::FP */
+#define BB_CORE_FP   0x0000000000000000ull /* versions::CORE_CONTRACT.wire; C-HEADER asserts == CORE_FP */
+#define BB_SECRET_FP 0x0000000000000000ull /* C-HEADER asserts == secret::FP */
 
 /* §2 */
 typedef struct { const uint8_t *ptr; size_t len; } bb_bytes;  /* ptr may be NULL only when len == 0; {NULL,0} is empty everywhere (round 17, C-NULL-EMPTY) */
