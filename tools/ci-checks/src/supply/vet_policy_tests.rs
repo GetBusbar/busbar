@@ -58,3 +58,35 @@ fn default_vet_policy_retains_only_exact_grandfathered_audits() {
         &[("aws-lc-rs", "1.19.0")],
     );
 }
+
+// cargo-vet keys git exemptions by the full revision, so a pin bump without a matching
+// exemption bump orphans the row and turns `cargo vet --locked` red. Each locked fork crate
+// below must have an exemption row naming exactly the revision Cargo.lock resolves.
+#[test]
+fn default_fork_exemptions_name_the_locked_rev() {
+    let root = crate::repo_root().join("dist/default");
+    let config = std::fs::read_to_string(root.join("supply-chain/config.toml")).expect("config");
+    let lock = std::fs::read_to_string(root.join("Cargo.lock")).expect("Cargo.lock");
+    for name in ["is", "str0m", "str0m-proto"] {
+        let block = lock
+            .split("[[package]]")
+            .find(|b| b.contains(&format!("\nname = \"{name}\"\n")))
+            .unwrap_or_else(|| panic!("{name} locked"));
+        let field = |key: &str| {
+            block
+                .lines()
+                .find_map(|l| l.strip_prefix(&format!("{key} = \"")))
+                .and_then(|l| l.strip_suffix('"'))
+                .unwrap_or_else(|| panic!("{name} {key}"))
+        };
+        let rev = field("source").rsplit('#').next().expect("rev");
+        let header = format!(
+            "[[exemptions.{name}]]\nversion = \"{}@git:{rev}\"\n",
+            field("version")
+        );
+        assert!(
+            config.contains(&header),
+            "dist/default/supply-chain/config.toml needs {header:?} to match Cargo.lock"
+        );
+    }
+}
