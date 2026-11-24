@@ -29,13 +29,15 @@ impl Node {
     pub(crate) fn money_gate(&self) -> Result<(), ClientRefusal> {
         // THE SWITCH (designer 1 point 2): money has its OWN latch (its writer's stall on the
         // watermark, and its bounded outbox), judged with or without a journal.
-        // MW's ONE latch, judged AT THE GATE from the last commit (so a dead money flusher trips
-        // it too), then its admission (stall, or the outbox bound; counted by the latch).
+        // MW's ONE latch, judged AT THE GATE from its atomics (oldest unsaved tail, last committed
+        // batch: designer 1A point 2), so a hung or dead money flusher trips it with nobody
+        // running; then its admission, which refuses AND COUNTS every refusal it causes (stalled,
+        // or the flusher-set outbox flag). No lock, no shared write, no store call on this path.
         if let Some(latch) = self.tails.latch() {
-            let stalled = latch.observe(tokio::time::Instant::now());
-            if stalled || !latch.admit() {
+            latch.observe(tokio::time::Instant::now());
+            if !latch.admit() {
                 return Err(self.refuse_money_for(
-                    if stalled {
+                    if latch.stalled() {
                         "money has not been committed within the stall limit"
                     } else {
                         "the money outbox is full"
