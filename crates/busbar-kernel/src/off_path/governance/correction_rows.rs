@@ -414,7 +414,7 @@ fn repair_cells(
 /// below-zero repair), in a candidate predicated on every row its read summed and on the
 /// correction partition's generation, so two nodes detecting at once land one repair: the loser
 /// re-reads and finds nothing to repair. Returns the deficits THIS call repaired (empty when there
-/// were none or another node repaired them first); the caller reports each once (BUSBAR-8033).
+/// were none or another node repaired them first); the caller reports each once (BUSBAR-8037).
 /// An uncertain outcome re-drives the identical candidate; still unknown is `Err`.
 pub(crate) async fn repair_below_zero(
     store: &CoreStore,

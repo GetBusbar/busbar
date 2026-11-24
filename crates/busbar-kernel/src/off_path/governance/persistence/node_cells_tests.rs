@@ -264,7 +264,8 @@ fn node_cell_puts_are_pure_absolute_and_carry_no_predicate() {
     let empty = BTreeMap::from([(cell.clone(), i128::MIN)]);
     assert!(node_cell_puts(7, [(&cell, -1i128)], &empty).is_err());
     // SIGNED rows (money doctor decision 1, step B3): one node's own total may go below zero (a
-    // correction of usage another node accrued); only the fleet sum may not (`NodeRows::sum`).
+    // refund of usage another node accrued; a correction is never a usage row, it has its own
+    // rows); only the fleet sum may not (`NodeRows::sum`).
     let below = node_cell_puts(7, [(&cell, -1i128)], &BTreeMap::new()).unwrap();
     assert_eq!(below.totals, BTreeMap::from([(cell.clone(), -1)]));
     assert_eq!(
