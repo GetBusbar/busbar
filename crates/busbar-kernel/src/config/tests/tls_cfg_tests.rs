@@ -222,3 +222,52 @@ fn a_rotated_inline_key_reads_as_changed_though_it_serializes_the_same() {
     assert_ne!(before.tls, after.tls);
     assert_eq!(before, key(INLINE_KEY_MARKER));
 }
+
+/// SECRETS-AUDIT SA-3: private-key material written inline in ANY source (a certificate file pasted
+/// with its key, a key misplaced among the trust anchors) is never shown by `Debug` and never
+/// serialized; the public material around it is not the point.
+#[test]
+fn key_material_in_any_inline_source_is_never_shown_or_serialized() {
+    let bundle = format!(
+        "-----BEGIN CERTIFICATE-----\\nMIIBleafcertificatebodyAAAA\\n-----END CERTIFICATE-----\\n-----BEGIN PRIVATE KEY-----\\n{INLINE_KEY_MARKER}\\n-----END PRIVATE KEY-----\\n"
+    );
+    let cfg = advanced(&format!(
+        "tls:\n  trust_anchors:\n    - \"-----BEGIN EC PRIVATE KEY-----\\n{INLINE_KEY_MARKER}\\n-----END EC PRIVATE KEY-----\\n\"\n  destinations:\n    - match: ccp.corp.example\n      client_identity:\n        cert: \"{bundle}\"\n        key: {{ file: /etc/busbar/client.key }}\n"
+    ))
+    .expect("parses");
+    let json = serde_json::to_string(&cfg).expect("the outbound block serializes");
+    let yaml = busbar_contract::yaml::to_string(&cfg).expect("the outbound block serializes");
+    for shown in [json, yaml, format!("{cfg:?}"), format!("{cfg:#?}")] {
+        assert!(
+            !shown.contains(INLINE_KEY_MARKER) && !shown.contains("PRIVATE KEY"),
+            "inline key material is shown or serialized: {shown}"
+        );
+        assert!(shown.contains("<redacted>"), "{shown}");
+        assert!(shown.contains("/etc/busbar/client.key"), "{shown}");
+    }
+}
+
+/// SECRETS-AUDIT SA-3: `Debug` redacts key material only. An inline CA (public material) is shown as
+/// written; a client identity's key is redacted whatever it holds, PEM or not.
+#[test]
+fn debug_shows_an_inline_ca_and_redacts_the_key_whatever_it_holds() {
+    const CA_MARKER: &str = "MIIBinlineCAcertificatebodyBBBB";
+    const NOT_PEM: &str = "rawkeymaterialwrittenwithoutarmor";
+    let cfg = advanced(&format!(
+        "tls:\n  trust_anchors:\n    - \"-----BEGIN CERTIFICATE-----\\n{CA_MARKER}\\n-----END CERTIFICATE-----\\n\"\n  destinations:\n    - match: ccp.corp.example\n      client_identity:\n        cert: {{ file: /etc/busbar/client.pem }}\n        key: \"{NOT_PEM}\"\n"
+    ))
+    .expect("parses");
+    let shown = format!("{cfg:?}");
+    assert!(
+        shown.contains(CA_MARKER),
+        "an inline CA is shown as written: {shown}"
+    );
+    assert!(!shown.contains(NOT_PEM), "the key is shown: {shown}");
+    let id = cfg.tls.destinations[0]
+        .client_identity
+        .as_ref()
+        .expect("the identity");
+    assert!(!format!("{id:?}").contains(NOT_PEM));
+    let json = serde_json::to_string(&cfg).expect("serializes");
+    assert!(!json.contains(NOT_PEM), "the key is serialized: {json}");
+}
