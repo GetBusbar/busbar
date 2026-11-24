@@ -36,9 +36,6 @@ openapi-schema = ["dep:schemars", "busbar-kernel/openapi-schema"]
 
 [dev-dependencies]
 jsonschema = { workspace = true }
-# The admin OpenAPI generator is a build-time tool (tools/openapi-gen); these tests read the document it
-# builds. It depends on this crate, so the edge is dev-only and nothing here links it in a product build.
-busbar-openapi-gen = { path = "../../tools/openapi-gen" }
 busbar-kernel = { path = "../busbar-kernel", default-features = false, features = ["test-support"] }
 busbar-kernel-egress = { path = "../busbar-kernel-egress" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "test-util"] }

@@ -4272,7 +4272,7 @@ mod patch_tests;
 #[path = "tests/group_limit_removed_keys.rs"]
 mod group_limit_removed_keys;
 
-#[cfg(all(test, feature = "openapi-schema"))]
+#[cfg(test)]
 mod archive_precondition_contract_tests {
     use super::*;
 
@@ -4300,61 +4300,6 @@ mod archive_precondition_contract_tests {
                 json!({"file":"old.tar.gz","expected_archive_sha256":invalid})
             )
             .is_err());
-        }
-        let doc = busbar_openapi_gen::openapi_doc();
-        let schema = &doc["components"]["schemas"]["PluginRollbackReq"];
-        assert_eq!(
-            schema["properties"]["expected_archive_sha256"]["type"],
-            "string"
-        );
-        assert!(!schema["required"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|field| field == "expected_archive_sha256"));
-        let delete = &doc["paths"]["/api/v1/admin/plugins/{file}"]["delete"];
-        assert!(delete["parameters"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["name"] == "expected_archive_sha256"
-                && p["in"] == "query"
-                && p["required"] == false));
-        assert!(delete["responses"].get("409").is_some());
-        let restart = &doc["paths"]["/api/v1/admin/restart"]["post"];
-        assert!(restart["parameters"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|p| p["name"] == "If-Match"));
-        assert!(restart["responses"].get("409").is_some());
-        let plugin = &doc["components"]["schemas"]["PluginView"];
-        assert!(!plugin["required"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|field| field == "archive_sha256"));
-    }
-    #[test]
-    fn installed_schema_lookup_contract_is_hash_bound_and_optional() {
-        let doc = busbar_openapi_gen::openapi_doc();
-        let operation = &doc["paths"]["/api/v1/admin/plugins/{file}/schema"]["get"];
-        let parameters = operation["parameters"].as_array().unwrap();
-        assert!(parameters.iter().any(|p| p["name"] == "source"
-            && p["schema"]["enum"] == json!(["installed_archive", "linked_statement"])));
-        assert!(parameters
-            .iter()
-            .any(|p| p["name"] == "expected_archive_sha256" && p["required"] == false));
-        assert!(operation["responses"].get("400").is_some());
-        assert!(operation["responses"].get("409").is_some());
-        let schema = &doc["components"]["schemas"]["PluginSchemaView"];
-        for field in ["file", "archive_sha256", "schema_state"] {
-            assert!(schema["properties"].get(field).is_some());
-            assert!(!schema["required"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|p| p == field));
         }
     }
 }

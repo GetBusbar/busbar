@@ -25,7 +25,7 @@ pub enum ErrKind {
     Conflict,
     /// The `forbidden` (403) kind. After the 1.5.2 scope collapse there is NO per-endpoint
     /// `Forbidden` declaration left (the hook-escalation refinement — its only site — is gone; every
-    /// 403 is now the generic under-scope response `busbar_openapi_gen::openapi_doc` stamps algorithmically). The variant
+    /// 403 is now the generic under-scope response the generator (tools/openapi-gen) stamps algorithmically). The variant
     /// stays real for the `ErrKind ↔ AdminError` bridge (`err_kind_of`, test-only), so it is only
     /// CONSTRUCTED under `test`; narrow-suppress the dead-code lint in the openapi-schema-only build
     /// rather than deleting a kind the frozen taxonomy still recognizes.

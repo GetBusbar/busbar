@@ -223,13 +223,12 @@ fn hook_admin_writes_require_canonical_module_and_phase() {
 }
 
 /// A group holding a budget of a unit, `{ budget: 50, of: <unit>, per: month }`, round-trips
-/// through the admin write and read paths: the published Group form accepts it (and refuses `of`
-/// beside any other metric, as the parser does), the POST, PUT and PATCH bodies parse it to one
-/// group, the stored form reads back the same, the group view names the unit beside the budget,
-/// and the view's limit written back in the compact form is the same group. It runs in a child
-/// process: the made-up sum it installs joins that process's one list of units, which the
-/// generated forms read, and never reaches the document the other tests generate.
-#[cfg(feature = "openapi-schema")]
+/// through the admin write and read paths: the parser refuses `of` beside any other metric or
+/// naming no declared unit, the POST, PUT and PATCH bodies parse it to one group, the stored form
+/// reads back the same, the group view names the unit beside the budget, and the view's limit
+/// written back in the compact form is the same group. The published Group form's half is
+/// tools/openapi-gen's test of the same name. It runs in a child process: the made-up sum it
+/// installs joins that process's one list of units and never reaches the other tests.
 #[test]
 fn a_budget_of_a_unit_round_trips_through_the_admin_write_and_read_paths() {
     use serde_json::json;
@@ -272,21 +271,11 @@ fn a_budget_of_a_unit_round_trips_through_the_admin_write_and_read_paths() {
     let limit = json!({"budget":50,"of":SUM,"per":"month"});
     let config = json!({"limits":[limit]});
 
-    // The accepted form: the published Group form takes the budget of the unit, and refuses `of`
-    // beside a metric that is not a budget, exactly as the parser does.
-    let defs = busbar_openapi_gen::schema_document()["$defs"].clone();
-    let form = busbar_openapi_gen::validator(&json!({
-        "$schema":"https://json-schema.org/draft/2020-12/schema",
-        "x-busbar-settings-profile":"integer-token-v1",
-        "$defs":defs,
-        "$ref":"#/$defs/Group"
-    }));
-    assert!(form.is_valid(&config), "the Group form accepts {config}");
+    // The parser refuses `of` beside a metric that is not a budget, and an unknown unit.
     for wrong in [
         json!({"limits":[{"requests":50,"of":SUM,"per":"month"}]}),
         json!({"limits":[{"budget":50,"of":"admin_no_such_unit","per":"month"}]}),
     ] {
-        assert!(!form.is_valid(&wrong), "the Group form refuses {wrong}");
         assert!(serde_json::from_value::<GroupCfg>(wrong).is_err());
     }
 

@@ -19,7 +19,6 @@ crates/busbar-contract/src/transport/listener_bindings.rs                       
 crates/busbar-contract/tests/architecture_surface.rs                                       # W3-D-CONTRACT
 crates/busbar-core-admin/src/keys.rs                                                       # W3-D-CONTRACT
 crates/busbar-core-admin/src/tests/key_grant_generated_tests.rs                            # W3-D-CONTRACT: lift_plane_grants in keys.rs hands these tests a serde_json Value; the row leaves with it
-tools/openapi-gen/src/contract_metadata.rs                                                 # W3-D-CONTRACT
 crates/busbar-core-admin/src/v1/tests/service_tests.rs                                     # W3-D-CONTRACT
 crates/busbar-core-oauth2/src/cimd.rs                                                      # W3-D-CONTRACT
 crates/busbar-core-oauth2/src/tests/cimd_tests.rs                                          # W3-D-CONTRACT
@@ -57,23 +56,12 @@ crates/busbar-core-admin/src/tests/idempotency_tests.rs                         
 crates/busbar-core-admin/src/tests/versions_tests.rs                                       # D
 crates/busbar-core-admin/src/v1/contract/tests/tests.rs                                    # D
 crates/busbar-core-admin/src/v1/json/config_document.rs                                    # D
-tools/openapi-gen/src/config_forms/core.rs                                                 # D
-tools/openapi-gen/src/config_forms/host.rs                                                 # D
-tools/openapi-gen/src/config_forms/integer_token.rs                                        # D
-tools/openapi-gen/src/config_forms/mod.rs                                                  # D
-tools/openapi-gen/src/config_forms/store_secret_tests.rs                                   # D
-tools/openapi-gen/src/config_forms/tables_tests.rs                                         # D
-tools/openapi-gen/src/config_forms/tables.rs                                               # D
-tools/openapi-gen/src/config_forms/tests.rs                                                # D
 crates/busbar-core-admin/src/v1/json/envelope.rs                                           # D
-tools/openapi-gen/src/evolution.rs                                                         # D
 crates/busbar-core-admin/src/v1/json/handlers.rs                                           # D
 crates/busbar-core-admin/src/v1/json/hook_attachments.rs                                   # D
 crates/busbar-core-admin/src/v1/json/instance_settings.rs                                  # D
-tools/openapi-gen/src/kernel_verbs.rs                                                      # D
 crates/busbar-core-admin/src/v1/json/mod.rs                                                # D
 crates/busbar-core-admin/src/v1/json/named_map.rs                                          # D
-tools/openapi-gen/src/replay_metadata.rs                                                   # D
 crates/busbar-core-admin/src/v1/json/tests/admin_grant_tests.rs                            # D
 crates/busbar-core-admin/src/v1/json/tests/envelope_reasons.rs                             # D
 crates/busbar-core-admin/src/v1/json/tests/group_limit_removed_keys.rs                     # D
@@ -83,7 +71,6 @@ crates/busbar-core-admin/src/v1/json/tests/operator_file_policy_tests.rs        
 crates/busbar-core-admin/src/v1/json/tests/patch_tests.rs                                  # D
 crates/busbar-core-admin/src/v1/json/tests/schema_fallback.rs                              # D
 crates/busbar-core-admin/src/v1/json/tests/tests.rs                                        # D
-tools/openapi-gen/src/schema.rs                                                            # D
 crates/busbar-core-admin/src/v1/service_operations.rs                                      # D
 crates/busbar-core-admin/src/v1/service.rs                                                 # D
 crates/busbar-core-admin/src/v1/tests/read_view_redaction.rs                               # D
@@ -240,9 +227,12 @@ dist/default/tests/product/plugin_preflight_scan.rs                             
 dist/default/tests/product/rate_apply_commit.rs                                            # D
 dist/default/tests/product/registry_cross_plane.rs                                         # D
 dist/default/tests/provider_key_never_surfaces.rs                                          # D
-tools/openapi-gen/src/doc.rs                                                               # D
-tools/openapi-gen/src/named_map_doc.rs                                                     # D
-tools/openapi-gen/src/product_docs.rs                                                      # D
+
+# The admin OpenAPI generator (CS-C3): a build-time tool, never linked into a shipped binary (no
+# manifest under crates/ names it; dist/default links it only under its optional openapi-schema
+# feature). Its schemars output IS serde_json values, so the whole directory is one row, manifest
+# included; a second row under it would be reported unused.
+tools/openapi-gen/                                                                         # D
 
 # oracle (RULING NO-SERDE-JSON-LEFTOVERS (a)): the ONE integration test that holds busbar_contract::json
 # against serde_json. The check proves it stays out of production: under a crate's tests/, built by no

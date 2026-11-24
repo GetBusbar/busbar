@@ -23,6 +23,10 @@ jsonschema = { workspace = true }
 
 [dev-dependencies]
 busbar-kernel = { path = "../../crates/busbar-kernel", default-features = false, features = ["openapi-schema", "test-support"] }
+# The admin document tests moved here with the generator (tests/admin_document): a few render an
+# admin error envelope and read its body.
+http-body-util = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros"] }
 
 [lints]
 workspace = true

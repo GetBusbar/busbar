@@ -3,45 +3,8 @@
 
 use super::*;
 use axum::http::HeaderMap;
-#[cfg(feature = "openapi-schema")]
 use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::JsonValueTrait as _;
-
-#[cfg(feature = "openapi-schema")]
-#[test]
-fn settings_openapi_declares_the_actual_instance_edit_idempotency_header() {
-    let doc = busbar_openapi_gen::openapi_doc();
-    let operation = &doc["paths"]["/api/v1/admin/config/settings"]["put"];
-    let headers: Vec<_> = operation["parameters"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|parameter| parameter["in"] == "header" && parameter["name"] == "Idempotency-Key")
-        .collect();
-    assert_eq!(headers.len(), 1);
-    let header = headers[0];
-    assert_eq!(
-        header["required"], false,
-        "other settings modes retain optional replay"
-    );
-    assert_eq!(header["schema"]["minLength"], 1);
-    assert_eq!(header["schema"]["maxLength"], 128);
-    assert_eq!(header["schema"]["pattern"], "^[A-Za-z0-9._:-]+$");
-    assert!(header["description"]
-        .as_str()
-        .unwrap()
-        .contains("instance_edit"));
-    assert_eq!(
-        operation["x-busbar-instance-edit"]["idempotency"],
-        "required_exact_method_path_query_body"
-    );
-    for valid in ["a", "Aa09._:-", &"a".repeat(128)] {
-        assert!(valid_idempotency_key(valid));
-    }
-    for invalid in ["", "two words", "slash/value", "é", &"a".repeat(129)] {
-        assert!(!valid_idempotency_key(invalid));
-    }
-}
 
 #[test]
 fn original_precondition_clone_retains_first_backing_and_all_duplicate_counts() {
@@ -223,7 +186,6 @@ fn malformed_header_layout_is_not_replayed() {
 }
 
 /// The record `GET /operations/{key}` sends for a stored operation, as the client sees it.
-#[cfg(feature = "openapi-schema")]
 fn operation_reply(looked: Looked) -> busbar_contract::json::Value {
     let live = Live {
         incarnation: Some("inc-a"),
@@ -234,16 +196,19 @@ fn operation_reply(looked: Looked) -> busbar_contract::json::Value {
     busbar_contract::json::parse_value(body.to_string().as_bytes()).unwrap()
 }
 
-/// The generated admin API document, as a tree: the drift test pins it to the committed file the
-/// default distribution installs and serves (this test binary installs none).
-#[cfg(feature = "openapi-schema")]
+/// The admin API document the product serves, as a tree: the committed file the default
+/// distribution installs (dist/default's `served_openapi_equals_committed_file` pins it to the
+/// generator, a build-time tool this crate names nowhere).
 fn served_document() -> busbar_contract::json::Value {
-    let text = busbar_openapi_gen::openapi_doc().to_string();
-    busbar_contract::json::parse_value(text.as_bytes()).unwrap()
+    let text = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../dist/default/openapi.json"
+    ))
+    .expect("read the committed openapi.json");
+    busbar_contract::json::parse_value(text.as_slice()).unwrap()
 }
 
 /// The `components.schemas` entry the served document has under `name`.
-#[cfg(feature = "openapi-schema")]
 fn served_schema(name: &str) -> busbar_contract::json::Value {
     let document = served_document();
     document
@@ -256,7 +221,6 @@ fn served_schema(name: &str) -> busbar_contract::json::Value {
 
 /// The known values of the served open enum `name` (CONSOLE-API-GAPS #3: an extensible enum is
 /// served as a string that lists them).
-#[cfg(feature = "openapi-schema")]
 fn documented_enum(name: &str) -> Vec<String> {
     let schema = served_schema(name);
     let values = schema
@@ -272,7 +236,6 @@ fn documented_enum(name: &str) -> Vec<String> {
 /// Every state the engine reports for a stored operation, each produced by the reply code from
 /// what the idempotency store holds: in flight (claimed, and bound but unsettled), applied and
 /// rejected.
-#[cfg(feature = "openapi-schema")]
 fn operation_replies() -> [(&'static str, busbar_contract::json::Value); 4] {
     let settled = |status| {
         let answer = encode_answer(
@@ -308,7 +271,6 @@ fn operation_replies() -> [(&'static str, busbar_contract::json::Value); 4] {
     ]
 }
 
-#[cfg(feature = "openapi-schema")]
 #[test]
 fn every_operation_reply_state_is_one_the_served_document_lists() {
     let documented = documented_enum("OperationState");
@@ -322,7 +284,6 @@ fn every_operation_reply_state_is_one_the_served_document_lists() {
     }
 }
 
-#[cfg(feature = "openapi-schema")]
 #[test]
 fn every_operation_reply_member_is_one_the_served_document_names() {
     let view = served_schema("OperationView");
@@ -343,7 +304,6 @@ fn every_operation_reply_member_is_one_the_served_document_names() {
     }
 }
 
-#[cfg(feature = "openapi-schema")]
 #[test]
 fn the_documented_operation_states_are_the_ones_the_reply_sends() {
     let mut named = documented_enum("OperationState");
@@ -437,59 +397,4 @@ fn an_applied_operation_result_is_its_generation_and_a_rejected_one_has_none() {
     );
     assert_eq!(refused["state"], "rejected");
     assert!(refused["result"].is_null(), "{refused:?}");
-}
-
-/// SW-1: the served document states the rule `GET /operations/{key}` enforces. Only the principal
-/// that sent an operation reads it, at every scope: the description never offers another
-/// principal's operation to the `full` scope, the operation lists the 403 it answers for a
-/// `principal` naming anyone else, and that answer's reason is in the closed reason table as a
-/// `forbidden` 403.
-#[cfg(feature = "openapi-schema")]
-#[test]
-fn the_operation_read_documents_the_foreign_principal_refusal_it_answers() {
-    let document = served_document();
-    let operation = document
-        .get("paths")
-        .and_then(|paths| paths.get("/api/v1/admin/operations/{key}"))
-        .and_then(|item| item.get("get"))
-        .expect("the served document has GET /operations/{key}");
-    let description = operation
-        .get("description")
-        .and_then(|value| value.as_str())
-        .expect("the operation is described");
-    assert!(
-        !description.contains("reads another principal's operation"),
-        "the document offers another principal's operation, which no scope reads: {description}"
-    );
-    assert!(
-        description.contains("`foreign_principal`"),
-        "the description states the refusal: {description}"
-    );
-    let refused = operation
-        .get("responses")
-        .and_then(|responses| responses.get("403"))
-        .and_then(|response| response.get("description"))
-        .and_then(|value| value.as_str())
-        .expect("the operation lists the 403 it answers");
-    assert!(
-        refused.contains("`foreign_principal`") && refused.contains("`full`"),
-        "the 403 names its reason and that a `full` credential is refused too: {refused}"
-    );
-    let reason = document
-        .get("components")
-        .and_then(|components| components.get("x-busbar-reasons"))
-        .and_then(|reasons| reasons.get("foreign_principal"))
-        .expect("foreign_principal is in the closed reason table");
-    assert_eq!(
-        reason.get("code").and_then(|value| value.as_str()),
-        Some("forbidden")
-    );
-    assert_eq!(
-        reason.get("http").and_then(|value| value.as_u64()),
-        Some(403)
-    );
-    assert_eq!(
-        reason.get("retryable").and_then(|value| value.as_bool()),
-        Some(false)
-    );
 }
