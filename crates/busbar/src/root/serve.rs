@@ -17,7 +17,7 @@ pub(crate) use crate::root::off_path::serve::*;
 pub(crate) mod native_nests;
 
 /// The serving generation's kernel services: the core store, the blocking executor, the signer and
-/// ticket press over governance, the destination judge, the credentials and the disk lane.
+/// ticket press over governance, the destination judge and the credentials.
 pub(crate) fn compose(
     dest: Arc<dyn DestJudge>,
     app: &busbar_kernel::state::App,
@@ -72,7 +72,6 @@ fn kernel(
         credentials: Arc::new(crate::root::credentials::AppCredentials::new(
             app.governance.clone(),
         )),
-        disk: crate::root::linked::disk_lane(),
     })
     .with_mono_clock(Arc::new(busbar_kernel::store::monotonic_ns))
 }

@@ -1519,9 +1519,6 @@ where
         parts: &mut axum::http::request::Parts,
         state: &S,
     ) -> Result<Self, Self::Rejection> {
-        if let Some(admission) = parts.extensions.get::<crate::inbound::RequestAdmission>() {
-            return Ok(CurrentApp(admission.app()));
-        }
         if let Some(app) = parts.extensions.get::<Arc<App>>() {
             return Ok(CurrentApp(Arc::clone(app)));
         }

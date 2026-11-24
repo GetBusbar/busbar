@@ -1020,7 +1020,6 @@ pub struct CoreServicesInputs {
     pub standing: Standing,
     pub judge: Arc<dyn DestJudge>,
     pub credentials: Arc<dyn CredentialRead>,
-    pub disk: Arc<crate::host_disk::DiskLane>,
 }
 
 pub use crate::channels::line_carriers::CarrierSink;
