@@ -168,11 +168,15 @@ const AUDIT_RESIDUE_CLOSED: &str = "transport_residue_closed";
 /// One audit row per instance per window.
 const RESIDUE_WINDOW_S: u64 = 60;
 
-/// The window marks, one cell per instance slot (slots past the table share a cell: two instances
-/// may then each write a row in one window, never fewer than one each). A mark is the set bit, the
-/// slot (24 bits) and the window number; each cell is swapped atomically, so nothing is locked.
-static RESIDUE_AUDITED: [std::sync::atomic::AtomicU64; 64] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 64];
+/// The window each instance (by its registry slot, < 2^24) last wrote its row in: ONE MARK PER
+/// INSTANCE (T3, designer 2A 15:31; a cell shared by slots let two alternating instances write a row
+/// per event). Locked only on this cold path, after a session was already closed.
+static RESIDUE_AUDITED: std::sync::Mutex<Option<foldhash::HashMap<u32, u64>>> =
+    std::sync::Mutex::new(None);
+
+/// The most instances the limiter remembers; past it, those not in the current window are forgotten
+/// (and, were all of them in it, every mark: the bound holds, at worst one extra row each).
+const RESIDUE_REMEMBERED: usize = 4096;
 
 /// The first reading the windows are counted from.
 static RESIDUE_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
@@ -203,13 +207,25 @@ pub(crate) fn residue_closed(instance: Option<(u32, &str)>, now: std::time::Inst
 }
 
 /// Whether the instance in `slot` writes its warning and audit record of a residue close now: once
-/// per window, judged by the call's reading `now`.
+/// per window per instance, judged by the call's reading `now`.
 #[cold]
 pub(crate) fn residue_due(slot: u32, now: std::time::Instant) -> bool {
-    use std::sync::atomic::Ordering;
+    use foldhash::HashMapExt as _;
     let epoch = *RESIDUE_EPOCH.get_or_init(|| now);
     let window = now.saturating_duration_since(epoch).as_secs() / RESIDUE_WINDOW_S;
-    let mark = (1 << 63) | (u64::from(slot & 0x00FF_FFFF) << 39) | (window & ((1 << 39) - 1));
-    let cell = &RESIDUE_AUDITED[usize::try_from(slot).unwrap_or(0) % RESIDUE_AUDITED.len()];
-    cell.swap(mark, Ordering::Relaxed) != mark
+    let mut marks = RESIDUE_AUDITED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let marks = marks.get_or_insert_with(foldhash::HashMap::new);
+    if marks.get(&slot) == Some(&window) {
+        return false;
+    }
+    if marks.len() >= RESIDUE_REMEMBERED && !marks.contains_key(&slot) {
+        marks.retain(|_, at| *at == window);
+        if marks.len() >= RESIDUE_REMEMBERED {
+            marks.clear();
+        }
+    }
+    marks.insert(slot, window);
+    true
 }
