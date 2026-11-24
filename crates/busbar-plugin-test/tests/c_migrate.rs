@@ -922,7 +922,7 @@ fn refused_with_6020(
 
     let result = harness.open_converting(name, operator);
     let Err(OpenError::Config { code, text, .. }) = result else {
-        panic!("{name}: a settled answer moving the operator's host to another port must refuse CONFIG");
+        panic!("{name}: a settled answer naming an authority the operator's bag does not name must refuse CONFIG");
     };
     assert_eq!(code, refused::R_CONFIG, "{name}");
     assert!(text.starts_with("BUSBAR-6020: "), "{name}: {text}");
