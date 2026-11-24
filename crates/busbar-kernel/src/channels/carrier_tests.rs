@@ -365,6 +365,7 @@ async fn message(a: &mut Attachment) -> String {
     match timeout(WAIT, a.recv()).await.expect("a message") {
         Some(ChannelMsg::Message(bytes)) => String::from_utf8(bytes.to_vec()).unwrap(),
         Some(ChannelMsg::Ended) => "<ended>".to_owned(),
+        Some(ChannelMsg::Piece { .. }) => "<piece>".to_owned(),
         None => "<none>".to_owned(),
     }
 }

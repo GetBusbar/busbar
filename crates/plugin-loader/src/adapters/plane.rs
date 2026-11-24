@@ -41,7 +41,7 @@ use busbar_ports::codec::fallback_usage::Declaration;
 use busbar_ports::codec::plane::decode_provider_schema;
 use busbar_ports::plane::{
     core_carrier, route_who, route_who_of, HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession,
-    RouteInfo, TargetIn, UsageClass,
+    RouteInfo, RouteMedia, TargetIn, UsageClass,
 };
 use busbar_ports::PluginCode;
 use busbar_ports::{CallCx, FactRef, PortError};
@@ -122,6 +122,9 @@ pub struct PlaneDescribe {
     pub adopts_roots: Vec<(Box<str>, Box<str>)>,
     /// D_ROUTE_CALLER*: (route, CALLER_*), exactly one per declared route.
     pub route_callers: Vec<(u32, u32)>,
+    /// D_ROUTE_MEDIA*: (route, its media-session policy), at most one per declared route, in describe
+    /// order. A route not here states no RENDEZVOUS on any unit (default closed).
+    pub route_media: Vec<(u32, RouteMedia)>,
     /// D_WANT_KEY*: the capacity names W_NEEDS may state.
     pub want_keys: Vec<Box<str>>,
     /// D_FACT_KEY*: (key, FK_* flags, name).
@@ -553,6 +556,15 @@ pub fn decode_describe(
                 }
                 d.route_callers.push((c.route, c.class));
             }
+            t::D_ROUTE_MEDIA => {
+                let bad = DescribeInvalid("describe.route_media");
+                let m: p::RouteMediaRec = rec.pod().map_err(|_| bad)?;
+                if m._r != 0 || d.route_media.iter().any(|(r, _)| *r == m.route) {
+                    return Err(bad);
+                }
+                d.route_media
+                    .push((m.route, route_media_policy(m.accepts, m.flags).ok_or(bad)?));
+            }
             t::D_WANT_KEY | t::D_PROJECT_KEY => {
                 let (bad, list, cap) = if rec.tag == t::D_WANT_KEY {
                     (DescribeInvalid("describe.want_key"), &mut d.want_keys, 32)
@@ -836,6 +848,9 @@ pub fn decode_describe(
     if !d.route_admissions.iter().all(|a| declared(a.route)) {
         return Err(DescribeInvalid("describe.route_admission"));
     }
+    if !d.route_media.iter().all(|(route, _)| declared(*route)) {
+        return Err(DescribeInvalid("describe.route_media"));
+    }
     let any = |bit: u32| d.routes.iter().any(|r| r.flags & bit != 0);
     if any(p::ROUTE_ADMIN) != d.admin_openapi.is_some() {
         return Err(DescribeInvalid("describe.admin_openapi"));
@@ -888,6 +903,15 @@ pub fn decode_describe(
         return Err(DescribeInvalid("describe.route_issues"));
     }
     Ok(d)
+}
+
+/// One D_ROUTE_MEDIA's policy, or `None` when the load rules refuse it: `accepts` 1..=1 (a wider range is
+/// a later decision), no flag outside MS_REMOTE | MS_MIRROR_ONLY, and MS_REMOTE only with MS_MIRROR_ONLY
+/// (the remote leg is the one that mirrors the accepted caller leg).
+fn route_media_policy(accepts: u32, flags: u32) -> Option<RouteMedia> {
+    let known = p::MS_REMOTE | p::MS_MIRROR_ONLY;
+    let remote_mirrors = flags & p::MS_REMOTE == 0 || flags & p::MS_MIRROR_ONLY != 0;
+    (accepts == 1 && flags & !known == 0 && remote_mirrors).then_some(RouteMedia { accepts, flags })
 }
 
 /// GENERIC-UNITS: each D_UNIT_SUM item names itself once and adds only classes this describe declares
@@ -1538,7 +1562,15 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         }
         t::EX_MSG => {
             let (m, bytes) = rec.pod_tail::<p::ExMsg>()?;
-            check(m.flags & !(MSG_BITS | p::MSG_ASK) == 0)?;
+            check(m.flags & !(MSG_BITS | p::MSG_ASK | p::MSG_FLUSH | p::MSG_PACED) == 0)?;
+            // D-MEDIA-GENERIC-PATH: a flush is its flags word alone with no payload; a paced frame is a text or
+            // binary frame, never an ask. Whether the stream is a media stream of a rendezvous exchange is core's
+            // to judge (the kernel's write of EX_MSG: FAULT anywhere else).
+            check(m.flags & p::MSG_FLUSH == 0 || (m.flags == p::MSG_FLUSH && bytes.is_empty()))?;
+            check(
+                m.flags & p::MSG_PACED == 0
+                    || (m.flags & p::MSG_ASK == 0 && m.flags & (p::MSG_TEXT | p::MSG_BINARY) != 0),
+            )?;
             PlaneOut::ExMsg {
                 exchange: m.exchange,
                 flags: m.flags,
@@ -2521,6 +2553,14 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn route_issues(&self, route: u32) -> bool {
         self.describe.issue_routes.contains(&route)
+    }
+
+    fn route_media(&self, route: u32) -> Option<RouteMedia> {
+        self.describe
+            .route_media
+            .iter()
+            .find(|(declared, _)| *declared == route)
+            .map(|(_, policy)| *policy)
     }
 
     fn route_charges(&self, route: u32) -> Option<&[Box<str>]> {
@@ -4513,8 +4553,71 @@ mod tests {
             })
         ));
     }
-}
 
+    /// D-MEDIA-GENERIC-PATH: EX_MSG takes MSG_FLUSH alone with an empty tail and MSG_PACED beside MSG_TEXT or
+    /// MSG_BINARY only (never MSG_ASK, never with MSG_FLUSH); every other shape is FAULT. An empty message without
+    /// MSG_FLUSH decodes as before, keeps its flags and never becomes a flush. Whether the stream is a media
+    /// stream of a rendezvous exchange is core's to judge (the kernel's write of EX_MSG).
+    #[test]
+    fn ex_msg_takes_a_flush_alone_and_a_paced_text_or_binary_frame_only() {
+        let ex_msg = |flags: u32, tail: &[u8]| {
+            let mut out = Reply::new();
+            let m = p::ExMsg {
+                exchange: 3,
+                flags,
+                stream: 1 << 32,
+            };
+            out.put_pod_tail(t::EX_MSG, &m, tail).unwrap();
+            let rec = Records::new(out.as_bytes()).next().unwrap().unwrap();
+            match item(&rec) {
+                Ok(PlaneOut::ExMsg {
+                    flags: read,
+                    stream,
+                    bytes,
+                    ..
+                }) => Ok((read, stream, bytes.len())),
+                Ok(_) => panic!("an EX_MSG decodes as one"),
+                Err(e) => Err(e),
+            }
+        };
+        assert_eq!(ex_msg(p::MSG_FLUSH, b""), Ok((p::MSG_FLUSH, 1 << 32, 0)));
+        assert!(
+            ex_msg(p::MSG_FLUSH, b"x").is_err(),
+            "a flush has no payload"
+        );
+        for with in [
+            p::MSG_TEXT,
+            p::MSG_BINARY,
+            p::MSG_FIN,
+            p::MSG_ASK,
+            p::MSG_PACED,
+        ] {
+            assert!(
+                ex_msg(p::MSG_FLUSH | with, b"").is_err(),
+                "a flush is alone ({with:#x})"
+            );
+        }
+        assert_eq!(
+            ex_msg(p::MSG_BINARY | p::MSG_PACED, b"opus"),
+            Ok((p::MSG_BINARY | p::MSG_PACED, 1 << 32, 4))
+        );
+        assert!(ex_msg(p::MSG_TEXT | p::MSG_PACED | p::MSG_FIN, b"{}").is_ok());
+        assert!(
+            ex_msg(p::MSG_PACED, b"x").is_err(),
+            "a paced frame is text or binary"
+        );
+        assert!(
+            ex_msg(p::MSG_TEXT | p::MSG_PACED | p::MSG_ASK, b"x").is_err(),
+            "a paced frame is never an ask"
+        );
+        assert!(ex_msg(64, b"x").is_err(), "no other bit");
+        // The older words decode as they did; an empty frame without MSG_FLUSH stays the empty frame it is (the
+        // transport refuses it: EMPTY_REFUSED keeps its meaning).
+        assert!(ex_msg(p::MSG_TEXT | p::MSG_ASK, b"call").is_ok());
+        assert!(ex_msg(p::MSG_BINARY | p::MSG_FIN, b"x").is_ok());
+        assert_eq!(ex_msg(p::MSG_BINARY, b""), Ok((p::MSG_BINARY, 1 << 32, 0)));
+    }
+}
 #[cfg(test)]
 #[path = "plane_fallback_tests.rs"]
 mod fallback_tests;

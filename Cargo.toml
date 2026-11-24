@@ -2,7 +2,7 @@
 resolver = "2"
 # dist/default is its own workspace; the root crate depends on no plugin. busbar-crypto-backend is its own
 # lock root so a private build can [patch] a backend of the same name in.
-exclude = ["dist/default", "tools/system-hammer", "crates/busbar-crypto-backend", "tools/ci-checks/tests/fixtures"]
+exclude = ["dist/default", "tools/system-hammer", "crates/busbar-crypto-backend", "tools/ci-checks/tests/fixtures", "third_party/dimpl"]
 members = [
     "crates/busbar",
     "crates/busbar-core-connector",
@@ -49,6 +49,8 @@ httparse = { version = "1", default-features = false }
 busbar-contract = { path = "crates/busbar-contract" }
 # The one crypto backend: busbar-crypto names it by this URL; a private build patches its own in.
 busbar-crypto-backend = { path = "crates/busbar-crypto-backend" }
+# Datagram TLS (core #288): the published 0.7.6, patched in-tree to third_party/dimpl by [patch.crates-io].
+dimpl = { version = "=0.7.6", default-features = false }
 # The plugin host's scrubber automaton (busbar-plugin-abi[host], IF §12.16); already in the lock.
 aho-corasick = "1"
 arc-swap = "1"
@@ -241,6 +243,11 @@ granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6
 # JSON (SERDE-NUMBERS r17 P0-P3): sonic-rs 0.5.11 plus exact numbers through foreign deserializers
 # (serde buffering, YAML) and an authenticated Value hand-off, offered upstream (cloudwego/sonic-rs).
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
+# DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.7.6 as published plus one change, every random byte (handshake
+# Random, cookie secret, GCM explicit nonce, timer jitter, certificate serial) drawn through the crypto provider's
+# SecureRandom (the backend's DRBG) and `rand` out of its production dependencies. Carried in-tree until it moves to
+# a fork under the owner's account; it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.
+dimpl = { path = "third_party/dimpl" }
 
 [profile.release]
 opt-level = 3        # opt-3 for the CPU-bound in-process work (parse/translate/serialize on the hot

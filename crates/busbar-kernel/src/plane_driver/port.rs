@@ -927,6 +927,20 @@ impl PortDriver {
         self.port.retain_max().unwrap_or(0)
     }
 
+    /// The routes this instance declares D_ROUTE_MEDIA on, with their declarations (the resolver's re-check
+    /// before the media service, `KernelIntents::with_media_routes`), fixed for the generation. Read once at
+    /// boot; empty when the image declares none.
+    #[must_use]
+    pub fn media_routes(&self) -> Box<[(u32, busbar_ports::plane::RouteMedia)]> {
+        let port = self.port.as_ref();
+        port.routes()
+            .iter()
+            .filter_map(|route| {
+                PlanePort::route_media(port, route.route).map(|policy| (route.route, policy))
+            })
+            .collect()
+    }
+
     /// One `admin(ADMIN_TICK)` (§8.6): the plane's EMITs are written to their carriers at once (an ended carrier,
     /// or one another instance owns, drops it and counts), and its PUSHes are returned for the push queue, which
     /// belongs to the caller (it enqueues them under the instance's namespace, §12.9).
@@ -2279,6 +2293,8 @@ async fn drive_session(
             (Some(books), None) => books,
             (None, None) => &audit_books,
         };
+        // The session's media rows (opened, refused) go on the same books as its end (`media_session_closed`).
+        let resolver = resolver.with_books(books);
         let run = SessionRun {
             port,
             req,
@@ -2421,6 +2437,17 @@ fn session_ending(ran: &Result<Ran, SessionError>) -> SessionEnding {
     use super::timing::Reason;
     use busbar_plugin_abi::fail::refused::R_NO_ROUTE;
     let (outcome, reason) = match ran {
+        // MEDIA-ANSWER-FIRST R6: the session answered its caller first and core ended it after (no FORWARD
+        // within the window, or a walk that served no member): the delivered answer stays the line's status,
+        // the walk's outcome is the unit's, elected once.
+        Ok(Ran {
+            after_answer: Some(Reason::Refused(code)),
+            ..
+        }) => ("refused", Some(Reason::Refused(*code))),
+        Ok(Ran {
+            after_answer: Some(Reason::Failed(code)),
+            ..
+        }) => ("failed", Some(Reason::Failed(*code))),
         Ok(ran) if ran.exhausted => ("failed", Some(Reason::Refused(R_NO_ROUTE))),
         // The unit's output gates refused what its member answered (pm/OUTPUT-GATE-DESIGN.md section 3).
         Ok(Ran {

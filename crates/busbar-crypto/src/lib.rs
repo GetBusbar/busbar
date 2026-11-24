@@ -22,6 +22,10 @@ use core::fmt;
 #[cfg(feature = "conformance")]
 pub mod conformance;
 mod contract;
+#[cfg(feature = "dtls")]
+mod contract_dtls;
+/// DTLS through the linked backend: always present; the `dtls` feature decides whether it reaches the backend.
+pub mod dtls;
 /// The power-on self-test beside the start, and the gate every call to the backend passes (#172).
 pub mod power_on;
 mod signer;
