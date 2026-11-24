@@ -376,6 +376,18 @@ pub struct Ran {
     /// The label facts of the session's request answer ([`labels_of`]): what core copies, opaque,
     /// into the unit's request-log record as `attr.<name>`.
     pub labels: Labels,
+    /// Answer first: the FORWARD a held session's plane stated after its client response was complete
+    /// ([`Task::answered_first`]); the pump hands it back here and the session walks it, then is held again.
+    pub(super) late_forward: Option<Forward>,
+    /// When the session's hold began ([`CarrierSession::pump`]): a hold that resumes after a walk keeps its
+    /// bound.
+    pub(super) held_since: Option<std::time::Instant>,
+    /// MEDIA-ANSWER-FIRST R6: core ended the session after its client response was complete (no FORWARD within
+    /// the window, or a walk that served no member): the unit's outcome, elected once, beside the answer the
+    /// client already has.
+    pub(super) after_answer: Option<super::timing::Reason>,
+    /// MEDIA-ANSWER-FIRST R2: the caller's pieces the inert window did not deliver to the plane.
+    pub(super) inert_dropped: u64,
 }
 
 /// A unit's label facts: each FK_LABEL fact (D_FACT_KEY) its plane stated, under the name the
@@ -556,7 +568,8 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         let wants = answers
             .iter()
             .find_map(|answer| answer.forward.as_ref())
-            .map(|forward| Wants::from_facts(&forward.wants));
+            .map(|forward| Wants::from_facts(&forward.wants))
+            .or_else(|| answers_first_walk(&answers, drive.effects));
         // A credential issued for one member walks that member alone: refused before the walk
         // resolves, before any hook is shown the request and before anything is charged.
         if let Some(wants) = &wants {
@@ -631,15 +644,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
         if let Some(stage) = stage {
             let observed = Observed::new(drive.effects, stage, req.route, drive.refusals);
             buffered.release();
-            let mut resolved = task.lend_answers();
-            for answer in answers.drain(..) {
-                if let (Some(carrier), Some(forward)) = (drive.carrier, &answer.forward) {
-                    carrier.map.point_wanted(&Wants::from_facts(&forward.wants));
-                }
-                task.resolve(answer, &mut resolved, drive.resolver, &observed)
-                    .await?;
-            }
-            task.hand_back_answers(answers);
+            // Resolved under the unit's metering (`drive_answers`).
             let mut allowed = Drive {
                 resolver: drive.resolver,
                 members: drive.members.take(),
@@ -650,19 +655,11 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 books: drive.books,
                 carrier: drive.carrier,
             };
-            drive_answers(&mut task, resolved, req, body, &mut allowed).await
+            drive_answers(&mut task, answers, req, body, &mut allowed).await
         } else {
             buffered.release();
-            let mut resolved = task.lend_answers();
-            for answer in answers.drain(..) {
-                if let (Some(carrier), Some(forward)) = (drive.carrier, &answer.forward) {
-                    carrier.map.point_wanted(&Wants::from_facts(&forward.wants));
-                }
-                task.resolve(answer, &mut resolved, drive.resolver, drive.effects)
-                    .await?;
-            }
-            task.hand_back_answers(answers);
-            drive_answers(&mut task, resolved, req, body, &mut drive).await
+            // Resolved under the unit's metering (`drive_answers`).
+            drive_answers(&mut task, answers, req, body, &mut drive).await
         }
     }
     .await;
@@ -755,6 +752,25 @@ async fn run_hook_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     outcome
 }
 
+/// MEDIA-ANSWER-FIRST on a pending admission: a session whose answers accept an offer (RV_ACCEPT) and state no
+/// FORWARD answers its caller before it can forward, yet its unit's one admission (the walk judged, then the
+/// money) is taken before any of its answers is resolved. The walk it may forward after its answer is admitted
+/// with the request, as a deferred FORWARD's is: the route's walk, selected as an issued credential names it
+/// (its member) or unpinned. A later FORWARD must name that same walk or the session refuses it (`Task::checked`,
+/// `accepts_forward`), and an issued credential still walks only its member (`issued_walk`).
+fn answers_first_walk(answers: &[Answer], effects: &dyn Effects) -> Option<Wants> {
+    let accepts = answers.iter().any(|answer| {
+        answer.intents.iter().any(|intent| {
+            matches!(intent, super::port_intents::Intent::Rendezvous { flags, .. }
+                if *flags == busbar_plugin_abi::plane::RV_ACCEPT)
+        })
+    });
+    accepts.then(|| Wants {
+        member: effects.issued_member().map(Box::from),
+        ..Wants::default()
+    })
+}
+
 /// The end user a plane projected on its request answer (PJ_END_USER), when it stated one.
 fn end_user_of(first: &Answer) -> Option<&str> {
     first.facts.iter().find_map(|(key, value)| match value {
@@ -774,15 +790,9 @@ async fn drive_task<K: Calls + ?Sized, M: Members, S: UpSend>(
     body: &[u8],
     drive: &mut Drive<'_, M, S>,
 ) -> Result<Ran, SessionError> {
-    if let (Some(carrier), Some(first_forward)) = (drive.carrier, &first.forward) {
-        carrier
-            .map
-            .point_wanted(&Wants::from_facts(&first_forward.wants));
-    }
-    let mut answers = task.lend_answers();
-    task.resolve(first, &mut answers, drive.resolver, drive.effects)
-        .await?;
-    drive_answers(task, answers, req, body, drive).await
+    let mut unresolved = task.lend_answers();
+    unresolved.push(first);
+    drive_answers(task, unresolved, req, body, drive).await
 }
 
 /// What the walk states of its end once no member is left ([`Members::retry_after`], [`Members::unsent`]).
@@ -887,90 +897,125 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
     if ran.rejected_by_gate.is_some() {
         forward = None;
     }
-    if let Some(forward) = forward {
-        let wants = Wants::from_facts(&forward.wants);
-        // Every walk (and command) of a request an issued credential admitted names its member.
-        issued_walk(drive.effects, req.route, &wants)?;
-        if task.is_command() {
-            let answer = task.command(&wants, drive.dialect, drive.effects)?;
-            let mut answers = task.lend_answers();
-            task.resolve(answer, &mut answers, drive.resolver, drive.effects)
+    // Answer first: a held media session's plane may state its one FORWARD after the client response is
+    // complete (`Task::answered_first`). The pump hands it back (`Ran::late_forward`), it is walked here exactly
+    // as any FORWARD is, and the session is held again; this loops at most once more (one FORWARD a session).
+    loop {
+        // MEDIA-ANSWER-FIRST R5: the refusal a walk after the client response ended with (it served no member).
+        let mut late_refusal: Option<u32> = None;
+        if let Some(forward) = forward.take() {
+            let wants = Wants::from_facts(&forward.wants);
+            // Every walk (and command) of a request an issued credential admitted names its member.
+            issued_walk(drive.effects, req.route, &wants)?;
+            if task.is_command() {
+                let answer = task.command(&wants, drive.dialect, drive.effects)?;
+                let mut answers = task.lend_answers();
+                task.resolve(answer, &mut answers, drive.resolver, drive.effects)
+                    .await?;
+                write_channels(
+                    task,
+                    &mut answers,
+                    drive.resolver,
+                    drive.effects,
+                    drive.books,
+                )
                 .await?;
-            write_channels(
-                task,
-                &mut answers,
-                drive.resolver,
-                drive.effects,
-                drive.books,
-            )
-            .await?;
-            absorb(&mut ran, &mut None, answers.drain(..), drive.books);
-            task.hand_back_answers(answers);
-            drive.effects.observed_usage(task.usage());
-            release(task, req, body, drive.effects, &mut ran).await?;
-        } else {
-            let (Some(members), Some(send)) = (drive.members.take(), drive.send.take()) else {
-                return Err(SessionError::NotDriven);
-            };
-            let wire_name = wants.member.clone().unwrap_or_default();
-            let seams = (drive.carrier, drive.dialect, drive.resolver, drive.effects);
-            let walked = walk(task, &wants, &wire_name, &mut *members, &mut *send, seams).await;
-            drive.members = Some(members);
-            drive.send = Some(send);
-            let (walked, end) = walked?;
-            match walked {
-                Attempted::Served {
-                    client,
-                    member,
-                    attempts,
-                    target,
-                    ..
-                } => {
-                    served = Some(target);
-                    // Screened window by window as the reply was fed (`port_upstream`).
-                    ran.client.extend(client);
-                    drive.effects.observed_usage(task.usage());
-                    passed(drive.effects, &mut ran).await;
-                    ran.member = Some(member);
-                    ran.attempts = attempts;
-                }
-                // Core failed the exchange connect-required and the plane answered the client with it.
-                Attempted::Refused { client, attempts } => {
-                    ran.client.extend(client);
-                    drive.effects.observed_usage(task.usage());
-                    // Core's own refusal, rendered: not content an output gate screens.
-                    passed(drive.effects, &mut ran).await;
-                    ran.attempts = attempts;
-                }
-                // The unit's output gates refused what the member answered: the refusal, rendered by the
-                // plane in the caller's dialect, is the unit's answer, and the member served (its cost stands).
-                Attempted::Blocked {
-                    refusal,
-                    member,
-                    attempts,
-                } => {
-                    ran.client
-                        .extend(task.render_refusal(req, body, &refusal, drive.effects));
-                    drive.effects.observed_usage(task.usage());
-                    passed(drive.effects, &mut ran).await;
-                    ran.member = Some(member);
-                    ran.attempts = attempts;
-                    ran.rejected_by_gate = Some(refusal.code);
-                }
-                Attempted::Exhausted {
-                    attempts,
-                    local_quota,
-                } => {
-                    ran.attempts = attempts;
-                    ran.exhausted = true;
-                    exhausted(task, req, drive.seams(), &mut ran, end, local_quota).await?;
-                    // Core's own refusal, rendered: not content an output gate screens.
-                    ran.output.handed(&ran.client);
+                absorb(&mut ran, &mut None, answers.drain(..), drive.books);
+                task.hand_back_answers(answers);
+                drive.effects.observed_usage(task.usage());
+                release(task, req, body, drive.effects, &mut ran).await?;
+            } else {
+                let (Some(members), Some(send)) = (drive.members.take(), drive.send.take()) else {
+                    return Err(SessionError::NotDriven);
+                };
+                let wire_name = wants.member.clone().unwrap_or_default();
+                let seams = (drive.carrier, drive.dialect, drive.resolver, drive.effects);
+                let walked = walk(task, &wants, &wire_name, &mut *members, &mut *send, seams).await;
+                drive.members = Some(members);
+                drive.send = Some(send);
+                let (walked, end) = walked?;
+                match walked {
+                    Attempted::Served {
+                        client,
+                        member,
+                        attempts,
+                        target,
+                        ..
+                    } => {
+                        served = Some(target);
+                        // MEDIA-ANSWER-FIRST R2: a member is admitted; the inert window is over.
+                        task.admit_member();
+                        // Screened window by window as the reply was fed (`port_upstream`).
+                        ran.client.extend(client);
+                        drive.effects.observed_usage(task.usage());
+                        passed(drive.effects, &mut ran).await;
+                        ran.member = Some(member);
+                        ran.attempts = attempts;
+                    }
+                    // Core failed the exchange connect-required and the plane answered the client with it.
+                    Attempted::Refused { client, attempts } => {
+                        if task.answered_first() {
+                            late_refusal =
+                                Some(busbar_plugin_abi::fail::refused::R_CONNECT_REQUIRED);
+                        }
+                        ran.client.extend(client);
+                        drive.effects.observed_usage(task.usage());
+                        // Core's own refusal, rendered: not content an output gate screens.
+                        passed(drive.effects, &mut ran).await;
+                        ran.attempts = attempts;
+                    }
+                    // The unit's output gates refused what the member answered: the refusal, rendered by the
+                    // plane in the caller's dialect, is the unit's answer, and the member served (its cost stands).
+                    Attempted::Blocked {
+                        refusal,
+                        member,
+                        attempts,
+                    } => {
+                        // Answer first: the client response is complete; the refusal ends the session in-session
+                        // (below), never rendered.
+                        if task.answered_first() {
+                            late_refusal = Some(refusal.code);
+                        } else {
+                            ran.client.extend(task.render_refusal(
+                                req,
+                                body,
+                                &refusal,
+                                drive.effects,
+                            ));
+                        }
+                        drive.effects.observed_usage(task.usage());
+                        passed(drive.effects, &mut ran).await;
+                        ran.member = Some(member);
+                        ran.attempts = attempts;
+                        ran.rejected_by_gate = Some(refusal.code);
+                    }
+                    Attempted::Exhausted {
+                        attempts,
+                        local_quota,
+                    } => {
+                        ran.attempts = attempts;
+                        if task.answered_first() {
+                            // MEDIA-ANSWER-FIRST R5: no P_EXHAUSTED, no rendering; the session ends below.
+                            late_refusal = Some(walk_refusal(&end, local_quota));
+                        } else {
+                            ran.exhausted = true;
+                            exhausted(task, req, drive.seams(), &mut ran, end, local_quota).await?;
+                            // Core's own refusal, rendered: not content an output gate screens.
+                            ran.output.handed(&ran.client);
+                        }
+                    }
                 }
             }
         }
-    }
-    if let Some(carrier) = drive.carrier {
+        // MEDIA-ANSWER-FIRST R5: a walk after the client response was complete that served no member ends the
+        // session in-session: its bridges closed, its plane told why once, the unit settled by the walk's outcome.
+        if let Some(code) = late_refusal {
+            end_after_answer(task, &mut ran, drive.seams(), code).await?;
+            break;
+        }
+        let Some(carrier) = drive.carrier else {
+            break;
+        };
         // The walk's carrier and the member it served are lent to the held session ([`super::port_carrier::Follow`]).
         let follow = match (drive.send.as_deref_mut(), served.as_deref()) {
             (Some(send), Some(member)) => Some(super::port_carrier::Follow { send, member }),
@@ -986,6 +1031,34 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 follow,
             )
             .await?;
+        let Some(late) = ran.late_forward.take() else {
+            break;
+        };
+        // The route's hooks screened this request before its client response, shown no walk: core has no stage
+        // to show them a walk mid-session, so a walk they never saw is never added (fail closed, never skipped).
+        // It ends as a refused walk does after the response (R5): a policy refusal. A unit admitted with no walk
+        // refuses its late FORWARD in the session's own check of every FORWARD against its admission
+        // (`Task::checked`).
+        if drive
+            .effects
+            .hooks()
+            .is_some_and(|hooks| hooks.binder.active(req.route))
+        {
+            tracing::warn!(
+                route = req.route,
+                "a FORWARD after the response on a route with bound hooks is not walked"
+            );
+            end_after_answer(
+                task,
+                &mut ran,
+                drive.seams(),
+                busbar_plugin_abi::fail::refused::R_POLICY,
+            )
+            .await?;
+            break;
+        }
+        carrier.map.point_wanted(&Wants::from_facts(&late.wants));
+        forward = Some(late);
     }
     let mut last = task.end(drive.effects)?;
     // STORE, COMMIT and PUSH of the end answer apply; a session that has ended can be told no result.
@@ -1157,11 +1230,14 @@ impl Effects for Metered<'_> {
     }
 }
 
-/// The session from its resolved answers to its end, its effects [`Metered`]: on its end the books take the
-/// usage it accepted, once ([`Books::closed`]).
+/// The session from its answers to its end, its effects [`Metered`]: on its end the books take the usage it
+/// accepted, once ([`Books::closed`]). `unresolved` (a buffer lent by the task) holds its answers in order, their
+/// intents still to resolve (an answer already resolved has none left): they are resolved here, under the
+/// unit's metering, so a judgement of the unit's money an intent asks for before any walk (MEDIA-ANSWER-FIRST
+/// R4, an accept on a session that has not forwarded) is the money's own.
 async fn drive_answers<K: Calls + ?Sized, M: Members, S: UpSend>(
     task: &mut Task<'_, K>,
-    answers: Vec<Answer>,
+    mut unresolved: Vec<Answer>,
     req: &PlaneIn<'_>,
     body: &[u8],
     drive: &mut Drive<'_, M, S>,
@@ -1182,6 +1258,15 @@ async fn drive_answers<K: Calls + ?Sized, M: Members, S: UpSend>(
         books: drive.books,
         carrier: drive.carrier,
     };
+    let mut answers = task.lend_answers();
+    for answer in unresolved.drain(..) {
+        if let (Some(carrier), Some(forward)) = (metering.carrier, &answer.forward) {
+            carrier.map.point_wanted(&Wants::from_facts(&forward.wants));
+        }
+        task.resolve(answer, &mut answers, metering.resolver, metering.effects)
+            .await?;
+    }
+    task.hand_back_answers(unresolved);
     let ran = answer_session(task, answers, req, body, &mut metering).await?;
     drive
         .books
@@ -1246,6 +1331,50 @@ async fn exhausted<K: Calls + ?Sized>(
         ran.client.extend(plain_refusal(&refusal));
     }
     stamp_retry_after(&mut ran.client[before..], wait);
+    Ok(())
+}
+
+/// The refusal a walk that found no member ends with ([`exhausted`]'s code): the walk's own judgement, a local
+/// quota, else no route.
+fn walk_refusal(end: &WalkEnd, local_quota: bool) -> u32 {
+    if local_quota {
+        busbar_plugin_abi::fail::refused::R_RATE_LIMITED
+    } else {
+        end.refusal.unwrap_or(R_NO_ROUTE)
+    }
+}
+
+/// MEDIA-ANSWER-FIRST R5: the session answered its caller first and its walk served no member (a hook's veto, no
+/// candidate, money or a member refused). It cannot be answered a refusal any more, so it ends in-session: its
+/// bridges are closed (no more media flows), its plane is told why once (`P_ENDING`, answered with accounting
+/// alone: [`Task::ending_after_answer`]), and the unit's outcome is the refusal (R6, `Ran::after_answer`),
+/// beside the answer the client already has. Neither P_EXHAUSTED nor any refusal rendering is called.
+async fn end_after_answer<K: Calls + ?Sized>(
+    task: &mut Task<'_, K>,
+    ran: &mut Ran,
+    drive: Seams<'_>,
+    code: u32,
+) -> Result<(), SessionError> {
+    use busbar_plugin_abi::plane::{END_BUDGET_EXHAUSTED, END_POLICY_BLOCKED};
+    let reason = if code == busbar_plugin_abi::fail::refused::R_BUDGET {
+        END_BUDGET_EXHAUSTED
+    } else {
+        END_POLICY_BLOCKED
+    };
+    super::port_carrier::let_all_go(
+        &mut task.held,
+        drive.books,
+        drive.resolver.route(),
+        crate::media::unit::MediaEnd::of_core_end(reason),
+    );
+    if let Some(last) = task.ending_after_answer(reason, drive.effects)? {
+        let mut answers = task.lend_answers();
+        task.resolve(last, &mut answers, drive.resolver, drive.effects)
+            .await?;
+        absorb(ran, &mut None, answers.drain(..), drive.books);
+        task.hand_back_answers(answers);
+    }
+    ran.after_answer = Some(super::timing::Reason::Refused(code));
     Ok(())
 }
 
