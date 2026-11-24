@@ -3121,6 +3121,10 @@ mod endpoint_decode_tests {
 #[path = "tests/transport_endpoint_tests.rs"]
 mod transport_endpoint_tests;
 
+#[cfg(test)]
+#[path = "tests/error_book_declared_tests.rs"]
+mod error_book_declared_tests;
+
 /// Native metadata readers for the composition root (LIFECYCLE-A-PLAN WP1).
 mod facts;
 /// The recognizer's plane instance names and the `--stdio` judgement (WP1-GAP r3).
