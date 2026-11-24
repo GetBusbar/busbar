@@ -311,11 +311,11 @@ fn held_refusal() -> Response {
 
 /// How long one (principal, reason) refusal stays one audit row.
 const REFUSAL_AUDIT_WINDOW_NS: u64 = 60_000_000_000;
-/// Most (module, principal, reason) windows held at once; past it a new key is not audited (the
-/// refusal is still answered and diagnosed), so a flood of distinct principals cannot grow memory.
+/// Most (module, principal, reason) windows held at once; past it a new key is written unlimited (the
+/// row is never skipped), so a flood of distinct principals cannot grow memory.
 const REFUSAL_AUDIT_KEYS: usize = 4096;
 
-type RefusalWindows = std::collections::BTreeMap<(String, String, &'static str), u64>;
+type RefusalWindows = std::collections::BTreeMap<(String, String, &'static str), (u64, u64)>;
 
 static REFUSAL_WINDOWS: std::sync::Mutex<RefusalWindows> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -345,6 +345,13 @@ fn refusal_class(
 #[cold]
 #[inline(never)]
 fn audit_exchange_refusal(error: &ExchangeError, module: &str, principal: &str) {
+    audit_exchange_refusal_at(error, module, principal, crate::store::monotonic_ns());
+}
+
+/// [`audit_exchange_refusal`] at the monotonic reading `now` (the window clock a test injects).
+#[cold]
+#[inline(never)]
+fn audit_exchange_refusal_at(error: &ExchangeError, module: &str, principal: &str, now: u64) {
     let Some((reason, diag)) = refusal_class(error) else {
         return;
     };
@@ -354,27 +361,42 @@ fn audit_exchange_refusal(error: &ExchangeError, module: &str, principal: &str) 
         principal
     };
     crate::diag_debug!(diag, module = %module, reason, "token-exchange refused");
-    let now = crate::store::monotonic_ns();
-    {
+    // Repeats inside a window are counted, never dropped: the next row written for the key states
+    // `suppressed=<n>`. A key the full table cannot hold is written unlimited, never skipped.
+    let suppressed = {
         let mut windows = REFUSAL_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
         let key = (module.to_string(), principal.to_string(), reason);
-        if windows
-            .get(&key)
-            .is_some_and(|at| now.saturating_sub(*at) < REFUSAL_AUDIT_WINDOW_NS)
-        {
-            return;
-        }
-        if windows.len() >= REFUSAL_AUDIT_KEYS && !windows.contains_key(&key) {
-            windows.retain(|_, at| now.saturating_sub(*at) < REFUSAL_AUDIT_WINDOW_NS);
-            if windows.len() >= REFUSAL_AUDIT_KEYS {
+        if let Some((at, count)) = windows.get_mut(&key) {
+            if now.saturating_sub(*at) < REFUSAL_AUDIT_WINDOW_NS {
+                *count = count.saturating_add(1);
                 return;
             }
+            let carried = *count;
+            *at = now;
+            *count = 0;
+            carried
+        } else {
+            if windows.len() >= REFUSAL_AUDIT_KEYS {
+                // Expired windows that suppressed nothing owe no count; those that did stay
+                // until their key is next written.
+                windows.retain(|_, (at, count)| {
+                    *count > 0 || now.saturating_sub(*at) < REFUSAL_AUDIT_WINDOW_NS
+                });
+            }
+            if windows.len() < REFUSAL_AUDIT_KEYS {
+                windows.insert(key, (now, 0));
+            }
+            0
         }
-        windows.insert(key, now);
-    }
+    };
+    let resource = if suppressed == 0 {
+        format!("exchange:{module}#{reason}")
+    } else {
+        format!("exchange:{module}#{reason};suppressed={suppressed}")
+    };
     crate::audit::auditlog::emit_admin_hostless_now(
         crate::off_path::governance::self_serve::SELF_SERVE_MINT_ACTION,
-        &format!("exchange:{module}#{reason}"),
+        &resource,
         crate::audit_ring::OUTCOME_REJECTED,
         if principal.is_empty() {
             crate::audit::auditlog::PLUGIN_REFUSAL_PRINCIPAL
@@ -383,6 +405,7 @@ fn audit_exchange_refusal(error: &ExchangeError, module: &str, principal: &str) 
         },
     );
 }
+
 fn refusal(e: &ExchangeError, presented: bool) -> Response {
     let (status, msg): (StatusCode, std::borrow::Cow<'static, str>) = match e {
         // RFC 9110 section 15.5.2: a 401 carries `WWW-Authenticate`. A bound token presented as a
