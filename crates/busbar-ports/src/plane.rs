@@ -169,8 +169,8 @@ pub enum PlaneOut<'o> {
         scale: u32,
         source: u32,
     },
-    /// USAGE_UNREAD (INTERFACE-MOVE row 11): this answer's usage could not be read, for `reason` (UR_*; from a
-    /// plane always UR_TRUNCATED).
+    /// USAGE_UNREAD (INTERFACE-MOVE row 11): this answer's usage could not be read, for `reason`
+    /// (UR_UNREADABLE or UR_TRUNCATED).
     UsageUnread {
         reason: u8,
     },
