@@ -610,3 +610,87 @@ async fn a_buffered_openai_request_with_an_upstream_key_to_a_keep_alive_upstream
     )
     .await;
 }
+
+/// The store clock reads of each plugin-records operation, against `[records]` in
+/// perf/work-budget.toml (RECORDS-CLOCK, designer binding 3): a lookup and a refused claim judge on
+/// the clock their own read answered and read none of their own; a winning claim reads one, for
+/// its stamp (relative TTL) or its late check (deferred window). Counted on the kernel's in-memory
+/// test store, whose `clock()` counts its calls; the store's clock answers ride every read.
+#[tokio::test]
+async fn plugin_records_operations_stay_within_their_clock_read_budget() {
+    use busbar_kernel::persistence::test_backend::{attach, Backend};
+    use busbar_kernel::plugin_records::{PluginRecords, Scope, StoreRecords};
+    use busbar_plugin_abi::host_side::caller::{CallStack, Caller, InstanceLimits};
+    use std::sync::atomic::Ordering;
+
+    const STORE_S: u64 = 1_000_000_000;
+    let backend = std::sync::Arc::new(Backend::default());
+    backend.now.store(STORE_S, Ordering::SeqCst);
+    let node = StoreRecords::new(std::sync::Arc::new(
+        attach(std::sync::Arc::clone(&backend)).await,
+    ));
+    let who = Caller {
+        plugin: "auth-webhook-signature",
+        kind: busbar_plugin_abi::types::KindCode::Plane,
+        name: "hooks",
+        instance: 7,
+        slot: 0,
+        chain: 1,
+        deadline: std::time::Instant::now(),
+        stack: CallStack::default(),
+        out_of_process: false,
+        mono_ns: 0,
+        limits: InstanceLimits::default(),
+    };
+    let s = Scope::default();
+    node.put(&who, s, b"ix/1", b"v", 30).await.expect("put");
+    let reads = || backend.clock_reads.swap(0, Ordering::SeqCst);
+    reads();
+
+    let mut counts = Vec::new();
+    let found = node
+        .get(&who, s, b"ix/1", &mut |_: &[u8]| {})
+        .await
+        .expect("get");
+    assert!(found);
+    let missing = node
+        .get(&who, s, b"ix/none", &mut |_: &[u8]| {})
+        .await
+        .expect("get");
+    assert!(!missing);
+    counts.push(("lookup_clock_reads", reads() / 2));
+    assert!(node.claim(&who, s, b"r/1", b"1", 30).await.expect("claim"));
+    counts.push(("winning_claim_clock_reads", reads()));
+    assert!(!node.claim(&who, s, b"r/1", b"1", 30).await.expect("claim"));
+    counts.push(("refused_claim_clock_reads", reads()));
+    assert!(node
+        .claim_until(&who, s, b"j/1", b"1", STORE_S + 60)
+        .await
+        .expect("claim_until"));
+    counts.push(("winning_claim_until_clock_reads", reads()));
+    assert!(!node
+        .claim_until(&who, s, b"j/1", b"1", STORE_S + 60)
+        .await
+        .expect("claim_until"));
+    counts.push(("refused_claim_until_clock_reads", reads()));
+
+    let mut over = Vec::new();
+    for (name, got) in counts {
+        println!("WORK-COUNT section=records {name}={got}");
+        let max = kind_budget("records", name)
+            .unwrap_or_else(|| panic!("perf/work-budget.toml: [records] has no `{name}` line"));
+        if got > max {
+            over.push(format!("{name} = {got} (budget {max})"));
+        } else if got < max {
+            println!(
+                "work-budget [records]: {name} = {got} fell below its budget {max}; lower \
+                 perf/work-budget.toml to it in this change (budgets only ratchet down)"
+            );
+        }
+    }
+    assert!(
+        over.is_empty(),
+        "[records]: a plugin-records operation reads the store clock more often; remove the read, \
+         never raise perf/work-budget.toml: {over:?}"
+    );
+}

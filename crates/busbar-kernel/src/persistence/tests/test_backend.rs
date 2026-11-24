@@ -54,6 +54,9 @@ pub struct Backend {
     /// How many times the store's clock was read on its own (`clock`), apart from a read's or
     /// commit's observation.
     pub clock_reads: AtomicU64,
+    /// Seconds the store's clock moves on after each read has observed it (0 = still): the time a
+    /// commit waits between the read it judged and its own submission.
+    pub advance_after_read: AtomicU64,
 }
 impl Default for Backend {
     fn default() -> Self {
@@ -68,6 +71,7 @@ impl Default for Backend {
             refuse_next: AtomicBool::new(false),
             now: AtomicU64::new(10),
             clock_reads: AtomicU64::new(0),
+            advance_after_read: AtomicU64::new(0),
         }
     }
 }
@@ -109,6 +113,10 @@ impl PersistenceBackend for Backend {
                 authority: [3; 16],
                 unix_seconds: self.now.load(Ordering::SeqCst),
             };
+            self.now.fetch_add(
+                self.advance_after_read.load(Ordering::SeqCst),
+                Ordering::SeqCst,
+            );
             if request
                 .time
                 .is_some_and(|guard| !guard.permits(observed_at.unix_seconds))
