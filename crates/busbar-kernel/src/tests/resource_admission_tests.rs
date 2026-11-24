@@ -81,7 +81,7 @@ fn minted(
             })
         })
         .collect();
-    key(crate::governance::grant_scopes(None, Some(plane)))
+    key(crate::governance::grant_scopes([Some(plane)]))
 }
 
 /// CF8-WILDCARD: a selection is judged by the one Approve rule (`plane_grants::grant`), as the

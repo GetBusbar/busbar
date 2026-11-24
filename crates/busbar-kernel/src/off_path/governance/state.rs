@@ -118,25 +118,20 @@ pub(crate) fn mod_unit_series(
     series
 }
 
-/// `mod`: a key's grant list, built once per key mint or binding load (control plane).
+/// `mod`: a key's grant list, built once per key mint or binding load (control plane): every
+/// stated grant list in order, `None` only when no list is stated (an empty list is stated).
 pub(crate) fn mod_grant_scopes(
-    member_sets: Option<Vec<String>>,
-    plane: Option<Vec<ScopeRef>>,
+    grants: impl IntoIterator<Item = Option<Vec<ScopeRef>>>,
 ) -> Option<Vec<ScopeRef>> {
-    if member_sets.is_none() && plane.is_none() {
-        return None;
+    let mut stated: Option<Vec<ScopeRef>> = None;
+    for list in grants.into_iter().flatten() {
+        stated.get_or_insert_with(Vec::new).extend(list);
     }
-    let mut list: Vec<ScopeRef> = member_sets
-        .into_iter()
-        .flatten()
-        .map(ScopeRef::set)
-        .collect();
-    list.extend(plane.into_iter().flatten());
-    Some(list)
+    stated
 }
 
-/// `mod`: a self-serve key's member set grant, built once per self-serve mint or refresh (control
-/// plane: its only callers are in `crate::off_path::governance::self_serve`).
+/// `mod`: a member set grant as scopes of core's member set kind, built once per mint, self-serve
+/// refresh or binding load (control plane; read through [`crate::governance::member_set_grant`]).
 pub(crate) fn member_set_scopes(allowed_sets: Option<Vec<String>>) -> Option<Vec<ScopeRef>> {
     let list = allowed_sets?;
     Some(list.into_iter().map(ScopeRef::set).collect())
@@ -219,7 +214,10 @@ pub(crate) fn state_signed_binding(
         generation_hash,
         name: spec.name,
 
-        allowed_scopes: crate::governance::grant_scopes(spec.allowed_pools, spec.plane_scopes),
+        allowed_scopes: crate::governance::grant_scopes([
+            crate::governance::member_set_grant(spec.allowed_pools),
+            spec.plane_scopes,
+        ]),
         enabled: true,
         created_at: now,
         group: spec.group,

@@ -367,7 +367,10 @@ impl RoleBindingCfg {
                 })
                 .collect()
         });
-        crate::governance::grant_scopes(self.allowed_pools.clone(), plane)
+        crate::governance::grant_scopes([
+            crate::governance::member_set_grant(self.allowed_pools.clone()),
+            plane,
+        ])
     }
 
     pub fn verb_grant(&self) -> Option<Result<VerbGrant, String>> {
