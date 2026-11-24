@@ -33,6 +33,31 @@ pub(crate) fn rounded_class_resource(unit: u64, class: &str) -> Box<str> {
     format!("unit:{unit} class:{class}").into_boxed_str()
 }
 
+// --- plane_driver::stated_audit ---
+
+/// `plane_driver::stated_audit`: the audit gate's subject of a rejected row a plane stated, its resource and
+/// the principal it is written under (an identical pair is one subject), spelled only for a stated rejected row.
+#[inline(never)]
+pub(crate) fn stated_audit_subject(resource: &str, principal: &str) -> String {
+    format!("{resource}\u{1f}{principal}")
+}
+
+/// `plane_driver::stated_audit`: the row counting the stated rejected rows an instance's limiter suppressed
+/// (`<instance> <count>`), written once their minute has passed.
+#[cold]
+pub(crate) fn stated_audit_suppressed(
+    sink: &dyn crate::plane_driver::AuditSink,
+    instance: &str,
+    count: u64,
+) {
+    sink.record(
+        crate::plane_driver::stated_audit::ACTION_STATED_SUPPRESSED,
+        &format!("{instance} {count}"),
+        busbar_contract::vocab::OUTCOME_REJECTED,
+        crate::plane_driver::stated_audit::LIMITER_PRINCIPAL,
+    );
+}
+
 // --- plane_driver::registry ---
 
 /// `plane_driver::registry::install_described_planes`: the start refusal of two admitted planes
