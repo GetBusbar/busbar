@@ -1148,28 +1148,27 @@ async fn pending_activation_and_canceled_handler_keep_the_old_generation_until_c
     request.abort();
     assert!(request.await.unwrap_err().is_cancelled());
     assert!(Arc::ptr_eq(&handle.load(), &before));
-    let queued = {
-        let handle = handle.clone();
-        tokio::spawn(async move {
-            busbar_kernel::config::transaction::config_transaction::<
-                _,
-                _,
-                busbar_core_admin::v1::contract::AdminError,
-            >(&handle, |txn| Ok(txn.done(txn.app().config_version)))
-            .await
-        })
-    };
-    tokio::task::yield_now().await;
+    let entered = std::cell::Cell::new(false);
+    let queued = busbar_kernel::config::transaction::config_transaction::<
+        _,
+        _,
+        busbar_core_admin::v1::contract::AdminError,
+    >(&handle, |txn| {
+        entered.set(true);
+        Ok(txn.done(txn.app().config_version))
+    });
+    tokio::pin!(queued);
+    assert!(futures::poll!(&mut queued).is_pending());
     assert!(
-        !queued.is_finished(),
+        !entered.get(),
         "the canceled caller does not release its blocking task's guard"
     );
     pause.release();
     let version = tokio::time::timeout(COMPLETION_TIMEOUT, queued)
         .await
         .unwrap()
-        .unwrap()
         .unwrap();
+    assert!(entered.get());
     assert!(version > before.config_version);
     assert!(!Arc::ptr_eq(&handle.load(), &before));
     assert_eq!(
