@@ -13,8 +13,8 @@ use super::{
 };
 use crate::hashing::Sha256;
 use busbar_contract::{
-    abi::sdk::plane::observation::{Observation, ScopeId, State},
     kept::Text,
+    observation::{Observation, ScopeId, State},
     persistence::{
         Address, Candidate, Decision, Durability, ExpectedValue, Mutation, NamespaceId, Predicate,
         PreparedCandidate, Read, ReadResult, CANDIDATE_VERSION,
