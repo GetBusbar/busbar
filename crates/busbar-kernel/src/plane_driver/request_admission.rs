@@ -711,7 +711,7 @@ impl RequestAllocation {
             let walked = |name: &str| {
                 asked.name() == name || hops.iter().any(|(domain, _)| domain.name() == name)
             };
-            if walked(&*to) {
+            if walked(&to) {
                 break;
             }
             let Ok((next, next_walk)) = routes.resolve(Some(&*to)) else {
