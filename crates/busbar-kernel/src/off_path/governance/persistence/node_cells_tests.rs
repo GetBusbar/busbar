@@ -43,7 +43,6 @@ fn meter(day: u64, unit: &str) -> MeterCell {
         priced_from_ms: 7,
         key_group_at_use: "group-a".into(),
         pricing_version: "v1".into(),
-        role: String::new(),
         counter: Counter::Unit(unit.into()),
     }
 }

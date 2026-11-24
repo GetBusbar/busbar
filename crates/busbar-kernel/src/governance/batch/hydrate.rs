@@ -139,8 +139,8 @@ pub async fn bucket_totals(
 
 /// The metering facade of one UTC day: today's shared rows (`Ledger::list_metering`) plus every
 /// node's rows, summed per identity, in `list_metering`'s order. On a store holding only shared
-/// rows it returns exactly what `list_metering` returns. A node row of a selected accounting role
-/// is refused: its fee evidence (`MeteringPricingV1`) has no slot in the per-node layout yet.
+/// rows it returns exactly what `list_metering` returns. A node row has no
+/// accounting role (selected-session money is deleted, rule a): it adds to the unselected row.
 pub async fn metering_totals(store: &CoreStore, day: u64) -> RecordStoreResult<Vec<MeteringRow>> {
     let shared = store.ledger().list_metering(day).await?;
     let nodes = node_cells::read_metering(store, day).await?.node_sums()?;
@@ -349,11 +349,6 @@ fn with_meters(
     }
     let mut sums: BTreeMap<MeterId, MeterSum> = BTreeMap::new();
     for (cell, total) in nodes {
-        if !cell.role.is_empty() {
-            return Err(RecordStoreError::fixed(
-                "a per-node metering row of a selected role has no fee-evidence slot",
-            ));
-        }
         let id = (
             cell.key_id.clone(),
             cell.lane.clone(),
