@@ -137,10 +137,31 @@ impl Watchdog {
     }
 }
 
-/// One watchdog tick: one `scan_held` over the slot table, every report handed to `SlotTable::hung`.
+/// Entry indices below this are kind methods (the row's method column); the header entries (describe, open,
+/// resume, cancel, close) sit above and keep their ceiling as the limit.
+const METHOD_ENTRIES: u8 = 56;
+
+/// PLUGIN-FAULT-POLICY: a method's ceiling is soft (a call that runs past it and returns is not a fault); its
+/// hard limit is the larger of 20 x the ceiling and 2 s. Header entries and a 0 ceiling (never reported) are
+/// unchanged; the product saturates at the row's u32 microseconds.
+pub(crate) fn hard_limit_us(entry: u8, ceiling_us: u32) -> u32 {
+    if ceiling_us == 0 || entry >= METHOD_ENTRIES {
+        return ceiling_us;
+    }
+    (u64::from(ceiling_us).saturating_mul(20))
+        .max(2 * S)
+        .min(u64::from(u32::MAX)) as u32
+}
+
+/// One watchdog tick: one `scan_held` over the slot table, every report handed to `SlotTable::hung`. The scan
+/// reports a method entry at its hard limit, not at its soft ceiling: a call that runs past the ceiling and
+/// returns changes no state.
 pub(crate) fn scan_once(table: &SlotTable) {
     busbar_plugin_abi::host_side::watch::scan_held(
-        |slot, entry| table.watch_view(slot, entry),
+        |slot, entry| {
+            let (ceiling_us, epoch) = table.watch_view(slot, entry);
+            (hard_limit_us(entry, ceiling_us), epoch)
+        },
         |slot, epoch, entry, busy_ms, held| {
             table.hung(slot, epoch, entry, busy_ms, &Holder::of(held))
         },
@@ -425,6 +446,21 @@ mod soft_ceiling_tests {
             "the state word the call gate reads is still LIVE"
         );
         assert_eq!(table.hung_total(), 0, "a slow call is not a hang");
+    }
+
+    #[test]
+    fn the_hard_limit_is_twenty_ceilings_and_at_least_2_s() {
+        assert_eq!(hard_limit_us(kinds::auth::VERIFY, 50_000), 2_000_000);
+        assert_eq!(hard_limit_us(kinds::auth::VERIFY, 1_000_000), 20_000_000);
+        assert_eq!(hard_limit_us(3, 120_000_000), 2_400_000_000);
+        assert_eq!(
+            hard_limit_us(3, 0),
+            0,
+            "a slot with no row is never reported"
+        );
+        assert_eq!(hard_limit_us(3, u32::MAX), u32::MAX);
+        assert_eq!(hard_limit_us(ENTRY_OPEN, 5_000_000), 5_000_000);
+        assert_eq!(hard_limit_us(ENTRY_DESCRIBE, 5_000_000), 5_000_000);
     }
 
     /// The control: a call that has not returned at the hard limit (the larger of 20 x the ceiling and 2 s)

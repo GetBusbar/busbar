@@ -2418,7 +2418,7 @@ pub struct SlotTable {
     dir: Box<[OnceLock<Mid>; FAN]>,
     /// Free slot indices and the next never-used index.
     cold: Mutex<(Vec<u32>, u32)>,
-    /// Entries the watchdog found past their ceiling (each quarantined its instance): what the core watch reads.
+    /// Entries the watchdog found past their hard limit (each quarantined its instance): what the core watch reads.
     hung: std::sync::atomic::AtomicU64,
 }
 
@@ -2511,7 +2511,9 @@ impl SlotTable {
         }
     }
 
-    /// `watch::scan`'s `report`, cold: takes the mutex (so the slot cannot be released or re-allocated meanwhile);
+    /// `watch::scan`'s `report` (the watchdog reports a method entry at its hard limit, `watchdog::hard_limit_us`; a
+    /// call that passes its soft ceiling and returns is never reported), cold: takes the mutex (so the slot cannot
+    /// be released or re-allocated meanwhile);
     /// if the cell's epoch is still `epoch` and its state is LIVE, CASes it to QUARANTINED and audits `plugin_hung`
     /// with the record's (kind, configured name), entry and busy_ms, plus the alert; otherwise (the owner already
     /// released the slot, or was already quarantined) does nothing. Never reaches an Instance: the owner observes
@@ -2548,7 +2550,7 @@ impl SlotTable {
                 thread = holder.name.unwrap_or("unnamed"),
                 thread_id = holder.id,
                 watch_word = holder.word,
-                "plugin_hung: a plugin entry passed its watchdog ceiling on the named thread; the instance is quarantined"
+                "plugin_hung: a plugin entry passed its watchdog hard limit on the named thread; the instance is quarantined"
             );
         }
     }
