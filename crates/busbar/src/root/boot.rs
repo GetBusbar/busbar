@@ -264,7 +264,8 @@ async fn hold_plugin_floor(rows: &dyn PluginRows, plugins: &PluginsCfg) -> Resul
         // Each native image receives an exact archive-bound admission observation.
         // The synchronous dlopen guard checks this proof; it performs no Store I/O.
         if let Some(registry) = super::loader::rows::registry_of(rows) {
-            let mut prepared = Vec::new();
+            let mut prepared = Vec::with_capacity(registry.loadable().len());
+            let shared_plugins = std::cell::OnceCell::new();
             for image in registry.loadable() {
                 let row = PluginRows::resolve(registry, &image.manifest.name)
                     .ok_or("admitted native image lost its registry row")?;
@@ -286,7 +287,7 @@ async fn hold_plugin_floor(rows: &dyn PluginRows, plugins: &PluginsCfg) -> Resul
                     row,
                     archive,
                     release_keys_version: image.release_keys_version(),
-                    plugins: Arc::new(plugins.clone()),
+                    plugins: Arc::clone(shared_plugins.get_or_init(|| Arc::new(plugins.clone()))),
                     floor: Some(Arc::new(proof)),
                 });
             }
@@ -1343,13 +1344,14 @@ static START_SKIPS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new(
 const SKIP_LINES: usize = 16;
 
 fn skip_lines(skipped: &[crate::root::loader::SkippedPlugin]) -> Vec<String> {
-    let mut lines: Vec<String> = skipped
-        .iter()
-        .filter_map(crate::root::loader::SkippedPlugin::skip_line)
+    let mut relevant = skipped.iter().filter(|entry| entry.has_skip_line());
+    let mut lines: Vec<_> = relevant
+        .by_ref()
+        .take(SKIP_LINES)
+        .filter_map(|entry| entry.skip_line())
         .collect();
-    if lines.len() > SKIP_LINES {
-        let more = lines.len() - SKIP_LINES;
-        lines.truncate(SKIP_LINES);
+    let more = relevant.count();
+    if more > 0 {
         lines.push(format!("\u{2026} and {more} more (busbar --list-plugins)"));
     }
     lines

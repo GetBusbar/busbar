@@ -169,6 +169,12 @@ pub struct SkippedPlugin {
 const SKIP_LINE_FILE_CHARS: usize = 96;
 
 impl SkippedPlugin {
+    /// Whether this kind can contribute a configuration grammar diagnostic.
+    #[must_use]
+    pub fn has_skip_line(&self) -> bool {
+        [kind::SECRET, kind::PLANE, kind::AUTH].contains(&self.manifest.kind.as_str())
+    }
+
     /// The operator's line for a skipped file whose kind can declare config grammar (`kind:
     /// secret | plane | auth`): which file, and why it was not admitted. `None` for other kinds.
     ///
@@ -177,9 +183,10 @@ impl SkippedPlugin {
     #[must_use]
     pub fn skip_line(&self) -> Option<String> {
         use crate::sign::RejectKind;
-        let kind = [kind::SECRET, kind::PLANE, kind::AUTH]
-            .into_iter()
-            .find(|k| *k == self.manifest.kind)?;
+        if !self.has_skip_line() {
+            return None;
+        }
+        let kind = &self.manifest.kind;
         let why = match self.kind {
             RejectKind::VerificationUnavailable => "verification unavailable",
             RejectKind::Unsigned => "unsigned",
@@ -196,9 +203,9 @@ impl SkippedPlugin {
                 "first-party, but its release does not attest the FIPS gates"
             }
         };
-        let escaped = self.file.escape_debug().to_string();
-        let mut file: String = escaped.chars().take(SKIP_LINE_FILE_CHARS).collect();
-        if file.len() < escaped.len() {
+        let mut escaped = self.file.escape_debug();
+        let mut file: String = escaped.by_ref().take(SKIP_LINE_FILE_CHARS).collect();
+        if escaped.next().is_some() {
             file.push('\u{2026}');
         }
         Some(format!("\"{file}\" (kind {kind}) was not admitted: {why}"))

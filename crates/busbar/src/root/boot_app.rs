@@ -850,12 +850,13 @@ async fn validate(candidate: &mut ReadyCandidate) -> Result<Readiness, Validatio
         .snapshot()
         .await
         .map_err(|_| Permanent("candidate identity observation refused"))?;
-    let price_snapshot = candidate
+    let price_head = candidate
         .core
         .prices()
         .snapshot()
         .await
-        .map_err(price_observation_failure)?;
+        .map_err(price_observation_failure)?
+        .head;
     let now = busbar_kernel::store::now();
     for credential in &identity.credentials {
         if !credential.meta.is_live(now)
@@ -892,7 +893,7 @@ async fn validate(candidate: &mut ReadyCandidate) -> Result<Readiness, Validatio
     proof.update(&authority.writer_epoch.to_le_bytes());
     proof.update(&authority.execution_epoch.to_le_bytes());
     proof.update(&identity.revision.to_le_bytes());
-    if let Some(head) = price_snapshot.head {
+    if let Some(head) = price_head {
         proof.update(head.to_string().as_bytes());
     }
     for record in records {

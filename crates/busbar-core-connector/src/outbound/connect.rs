@@ -305,15 +305,22 @@ mod tests {
         let mut race = Race::new(&[v6(1), v4(1), v6(2), v4(2)], 0, 8 * SEC);
         let mut now = 0;
         let mut most = 0;
-        loop {
+        // Four addresses need only a connect and a deadline transition each.
+        for _ in 0..16 {
             match race.step(now) {
                 Step::Connect(..) => most = most.max(race.in_flight()),
-                Step::Wait(at) => now = at,
-                Step::Failed => break,
+                Step::Wait(at) => {
+                    assert!(at > now, "the next wake must advance the simulated clock");
+                    now = at;
+                }
+                Step::Failed => {
+                    assert_eq!(most, 2);
+                    assert!(now <= 8 * SEC);
+                    return;
+                }
             }
         }
-        assert_eq!(most, 2);
-        assert!(now <= 8 * SEC);
+        panic!("the four-address race did not finish");
     }
 
     #[test]

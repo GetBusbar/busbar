@@ -178,7 +178,9 @@ and only for one chain.
 Every node writes its admin audit to a chain of its own (`chain` on each row: the
 node id, or `admin` for the single chain a 1.5.5 store carried); `seq` and
 `prev_hash` count within that chain, so verify each chain separately. With a store
-attached, `GET /audit` reads the store in both orders. Without `chain=` it is the
+attached, `GET /audit` reads the store in both orders. An attached Store that
+is unavailable returns `503 unavailable`. A node without an attached audit
+Store reads its local ring. Without `chain=` it is the
 fleet view: every chain merged by `at_ms` (or `ts`), then chain, then `seq`; an
 ascending read of several chains never reports `complete: true`, because a node
 can commit a row behind a cursor already past it. With `chain=<id>` it is that

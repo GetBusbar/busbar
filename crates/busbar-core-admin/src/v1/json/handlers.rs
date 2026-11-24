@@ -1926,7 +1926,14 @@ fn record_group_version(installed: &Arc<busbar_kernel::state::App>, actor: &str,
 pub(crate) async fn get_audit(
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Response {
-    use busbar_kernel::audit::auditlog::{AuditQuery, AuditReadError, AUDIT_LOG};
+    get_audit_on(q, &busbar_kernel::audit::auditlog::AUDIT_LOG).await
+}
+
+pub(super) async fn get_audit_on(
+    q: std::collections::HashMap<String, String>,
+    log: &busbar_kernel::audit::auditlog::PlaneAuditLog,
+) -> Response {
+    use busbar_kernel::audit::auditlog::{AuditQuery, AuditReadError};
     use busbar_kernel::audit_ring::AuditPosition;
     let filter = cursor::filter_digest(
         &q,
@@ -2005,10 +2012,10 @@ pub(crate) async fn get_audit(
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(wait);
     let page = loop {
         // Armed before the read, so an append between the read and the await still wakes it.
-        let notified = AUDIT_LOG.notified();
+        let notified = log.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
-        match AUDIT_LOG.list_after_store(&read).await {
+        match log.list_after_store(&read).await {
             Err(AuditReadError::Unavailable) => {
                 return err_json(&AdminError::Unavailable(
                     "the audit Store is unavailable".into(),

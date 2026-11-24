@@ -113,19 +113,20 @@ impl<'de> serde::de::Visitor<'de> for CountVisitor {
     }
 
     fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Count, E> {
-        Self::read(&value.to_string())
+        Count::from_integer(i128::from(value)).map_err(E::custom)
     }
 
     fn visit_i128<E: serde::de::Error>(self, value: i128) -> Result<Count, E> {
-        Self::read(&value.to_string())
+        Count::from_integer(value).map_err(E::custom)
     }
 
     fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Count, E> {
-        Self::read(&value.to_string())
+        Ok(Count::from(value))
     }
 
     fn visit_u128<E: serde::de::Error>(self, value: u128) -> Result<Count, E> {
-        Self::read(&value.to_string())
+        let value = i128::try_from(value).map_err(|_| E::custom(CountError::OutOfRange))?;
+        Count::from_integer(value).map_err(E::custom)
     }
 
     fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Count, E> {
@@ -381,18 +382,7 @@ impl Count {
     /// The canonical decimal spelling of this quantity.
     #[must_use]
     pub fn to_decimal_string(self) -> String {
-        let magnitude = self.0.unsigned_abs();
-        let whole = magnitude / (SCALE_FACTOR as u128);
-        let fraction = magnitude % (SCALE_FACTOR as u128);
-        let sign = if self.0 < 0 { "-" } else { "" };
-        if fraction == 0 {
-            return format!("{sign}{whole}");
-        }
-        let mut places = format!("{fraction:0width$}", width = COUNT_SCALE as usize);
-        while places.ends_with('0') {
-            places.pop();
-        }
-        format!("{sign}{whole}.{places}")
+        self.to_string()
     }
 
     /// Read decimal TEXT as an exact count.
@@ -418,6 +408,13 @@ impl Count {
     pub fn read_at(body: &[u8], pointer: &str) -> Result<Option<Count>, CountError> {
         match resolve_pointer(body, pointer) {
             Resolved::Found(span) => {
+                if pointer.is_empty()
+                    && body[span.end..]
+                        .iter()
+                        .any(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+                {
+                    return Err(CountError::Malformed);
+                }
                 let raw = span.of(body);
                 let trimmed = trim_ascii_whitespace(raw);
                 read_count_bytes(trimmed).map(Some)
@@ -500,13 +497,28 @@ impl std::error::Error for CountError {}
 
 impl fmt::Display for Count {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_decimal_string())
+        let magnitude = self.0.unsigned_abs();
+        let whole = magnitude / SCALE_FACTOR as u128;
+        let mut fraction = magnitude % SCALE_FACTOR as u128;
+        if self.is_negative() {
+            f.write_str("-")?;
+        }
+        write!(f, "{whole}")?;
+        if fraction != 0 {
+            let mut width = COUNT_SCALE as usize;
+            while fraction % 10 == 0 {
+                fraction /= 10;
+                width -= 1;
+            }
+            write!(f, ".{fraction:0width$}")?;
+        }
+        Ok(())
     }
 }
 
 impl fmt::Debug for Count {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Count({})", self.to_decimal_string())
+        write!(f, "Count({self})")
     }
 }
 
@@ -518,7 +530,7 @@ impl std::str::FromStr for Count {
     }
 }
 
-/// What the grammar found: the significant digits as written, how many of them sat after the point,
+/// Parsed significand, fractional precision, sign, and decimal exponent.
 struct Lexed<'a> {
     negative: bool,
     digits: DigitRun<'a>,
@@ -551,7 +563,7 @@ impl DigitRun<'_> {
     }
 }
 
-/// An exponent magnitude no mantissa can survive being shifted by, used when the exponent literal
+/// Saturation magnitude for an exponent too large to affect a nonzero representable count.
 const ABSURD_EXPONENT: i64 = 1 << 40;
 
 /// The byte at `i`, by value, or `None` past the end.

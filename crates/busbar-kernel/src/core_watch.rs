@@ -43,6 +43,15 @@ pub struct Verdicts {
 }
 
 impl Verdicts {
+    /// No stopped or outstanding core needs another beat until the watchdog reports a new hang.
+    pub fn is_idle(&self) -> bool {
+        self.open == 0
+            && self
+                .cores
+                .iter()
+                .all(|core| core.nudged.is_none() && !core.stopped)
+    }
+
     /// One tick: each core's beat now, and the watchdog's count of hung entries.
     pub fn check(&mut self, beats: &[u64], hung_total: u64) -> Step {
         let mut step = Step::default();
