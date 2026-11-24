@@ -1287,8 +1287,14 @@ async fn the_cold_tick_repairs_a_total_a_correction_and_a_refund_drove_below_zer
             deficits: Deficits::from([(usage_at(false, LANE, widgets_unit()), 5_000_000)]),
         }]
     );
-    g.cold_read_tick(&mut reads, ColdReadPolicy::default(), |_, _| true, NOW)
+    let tick = g
+        .cold_read_tick(&mut reads, ColdReadPolicy::default(), |_, _| true, NOW)
         .await;
+    assert_eq!(
+        tick.repaired,
+        reads.boot_deficits().to_vec(),
+        "the deficit is repaired, and reported, once"
+    );
     let repaired = read_ledger_cell(&core, &bucket, window).await.unwrap();
     assert!(repaired.reading().unwrap().deficits.is_empty(), "repaired");
     let rows: Vec<(u64, i128)> = repaired
@@ -1301,8 +1307,10 @@ async fn the_cold_tick_repairs_a_total_a_correction_and_a_refund_drove_below_zer
         vec![(2, 5_000_000), (3, -5_000_000)],
         "one +5 repair row"
     );
-    g.cold_read_tick(&mut reads, ColdReadPolicy::default(), |_, _| true, NOW)
+    let tick = g
+        .cold_read_tick(&mut reads, ColdReadPolicy::default(), |_, _| true, NOW)
         .await;
+    assert!(tick.repaired.is_empty());
     let again = read_ledger_cell(&core, &bucket, window).await.unwrap();
     assert_eq!(again.corrections.len(), 2, "repaired once");
     one.commit(&core, &[(widgets.clone(), 4_000_000)]).await;

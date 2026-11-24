@@ -8,8 +8,8 @@
 // ratchet (tests/arch/escapes.json) admits no new `expect(dead_code)`.
 #[cfg(test)]
 pub(crate) mod correction_candidate;
-// M10 cold path (step C2): corrections as their own signed row kind; test-only until SW.
-#[cfg(test)]
+// M10 cold path (step C2): corrections as their own signed row kind; the one ledger reader and
+// the below-zero repair, called by the dark hydrate facade and cold tick (dark until SW).
 pub(crate) mod correction_rows;
 // C2: C1's correction cells over the correction rows (test-only until SW, as C1).
 #[cfg(test)]
