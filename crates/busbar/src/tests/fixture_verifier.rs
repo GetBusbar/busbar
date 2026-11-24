@@ -21,8 +21,8 @@ pub fn install(plugins_dir: &Path) -> String {
 }
 
 /// The fixture's settings for a verifier of `audience` under the default issuer.
-pub fn settings(audience: &str) -> busbar_contract::json::Map {
-    busbar_contract::json::json!({ "issuer": ISSUER, "audience": audience })
+pub fn settings(audience: &str) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::json!({ "issuer": ISSUER, "audience": audience })
         .as_object()
         .expect("fixture verifier settings")
         .clone()
@@ -30,9 +30,9 @@ pub fn settings(audience: &str) -> busbar_contract::json::Map {
 
 /// Settings for a verifier that gives no verdict: it cannot reach what it judges with (KEYS_STALE for its own
 /// issuer's tokens), the way a verifier whose key source is down answers.
-pub fn settings_in_outage(audience: &str) -> busbar_contract::json::Map {
+pub fn settings_in_outage(audience: &str) -> serde_json::Map<String, serde_json::Value> {
     let mut settings = settings(audience);
-    settings.insert("outage", busbar_contract::json::json!("keys unreachable"));
+    settings.insert("outage".into(), serde_json::json!("keys unreachable"));
     settings
 }
 
@@ -48,23 +48,18 @@ fn principal_id_of(issuer: &str, sub: &str) -> String {
 
 /// A bearer credential for `sub` holding `roles` (its groups), bound to `aud`, valid for an hour.
 pub fn token_for(sub: &str, roles: &[&str], aud: &str) -> String {
-    token_with_claims(sub, roles, aud, busbar_contract::json::json!({}))
+    token_with_claims(sub, roles, aud, serde_json::json!({}))
 }
 
 /// As [`token_for`], with `extra` claims: `iss` (another issuer) and `exp` (whole seconds) are read.
-pub fn token_with_claims(
-    sub: &str,
-    roles: &[&str],
-    aud: &str,
-    extra: impl serde::Serialize,
-) -> String {
-    use busbar_contract::json::JsonValueTrait as _;
-    let extra = busbar_contract::json::to_value(&extra).expect("additional test claims serialize");
+pub fn token_with_claims(sub: &str, roles: &[&str], aud: &str, extra: serde_json::Value) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock")
         .as_secs();
-    assert!(extra.is_object(), "additional test claims are an object");
+    let extra = extra
+        .as_object()
+        .expect("additional test claims are an object");
     let issuer = extra.get("iss").and_then(|v| v.as_str()).unwrap_or(ISSUER);
     let exp = extra
         .get("exp")
@@ -98,7 +93,7 @@ pub fn cdylib_path() -> std::path::PathBuf {
 /// JWS shape (`{"typ":"fixture"}` header, JSON claims, an unchecked third segment), for tests of core's own bearer
 /// readers (the audience pre-filter, the key-binding check), which read that shape and never its signature.
 pub fn structured_token_for(sub: &str, roles: &[&str], aud: &str) -> String {
-    structured_token_with_claims(sub, roles, aud, busbar_contract::json::json!({}))
+    structured_token_with_claims(sub, roles, aud, serde_json::json!({}))
 }
 
 /// As [`structured_token_for`], with `extra` claims merged over the default ones (`iss`, `exp`, or a claim only core
@@ -107,28 +102,24 @@ pub fn structured_token_with_claims(
     sub: &str,
     roles: &[&str],
     aud: &str,
-    extra: impl serde::Serialize,
+    extra: serde_json::Value,
 ) -> String {
-    use busbar_contract::json::{JsonValueMutTrait as _, JsonValueTrait as _};
-    let extra = busbar_contract::json::to_value(&extra).expect("additional test claims serialize");
     use base64::Engine as _;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock")
         .as_secs();
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let mut claims = busbar_contract::json::json!({
+    let mut claims = serde_json::json!({
         "iss": ISSUER, "aud": aud, "sub": sub, "groups": roles, "exp": now + 3600,
     });
-    let merged = claims.as_object_mut().expect("the claims object");
-    for (name, claim) in extra
-        .as_object()
-        .expect("additional test claims are an object")
-        .iter()
-    {
-        merged.insert(name, claim.clone());
-    }
+    claims.as_object_mut().expect("the claims object").extend(
+        extra
+            .as_object()
+            .expect("additional test claims are an object")
+            .clone(),
+    );
     let header = b64.encode(br#"{"typ":"fixture"}"#);
-    let claims = b64.encode(busbar_contract::json::to_vec(&claims).expect("the claims serialize"));
+    let claims = b64.encode(serde_json::to_vec(&claims).expect("the claims serialize"));
     format!("{header}.{claims}.unsigned")
 }
