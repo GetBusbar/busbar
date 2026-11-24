@@ -2691,6 +2691,70 @@ async fn the_framer_s_close_ends_the_session_with_no_e_close() {
     assert_eq!(closes(&s.seen), 0);
 }
 
+/// GEMINI-LIVE-FIX (e2e_xdialect_streaming gemini_live->gemini_live, loops 40376 and 40394): a framer
+/// that closes the connection in the answer that also hands up the peer's last items (transport-ws
+/// on a caller's last message and its close frame read in one ingest: STREAM_BODY, STREAM_END,
+/// CLOSE) has them reach core, in order, as the items before EOF do: the close drops nothing the
+/// peer sent on a stream already open. A stream that closing answer itself opened is not served.
+#[tokio::test]
+async fn the_framer_s_close_hands_core_what_its_answer_read_before_it() {
+    let s = scripted(
+        Box::new(|call: &Seen| match call {
+            Seen::Ingest(bytes) if bytes == b"open" => vec![Out::Head(1)],
+            Seen::Ingest(bytes) if bytes == b"last" => vec![
+                Out::Body(1, b"words"),
+                Out::Head(3),
+                Out::Body(3, b"late"),
+                Out::Close(false),
+            ],
+            _ => Vec::new(),
+        }),
+        None,
+        false,
+    );
+    let Rig {
+        feeds,
+        mut inbound,
+        close,
+        counters: _,
+        wiring,
+    } = rig();
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let body = async move {
+        client.write_all(b"open").await.expect("write");
+        assert_eq!(inbound.recv().await, Some(head(1)));
+        client.write_all(b"last").await.expect("write");
+        let mut got = Vec::new();
+        tokio::time::timeout(Duration::from_secs(10), client.read_to_end(&mut got))
+            .await
+            .expect("closed in time")
+            .expect("read");
+        let last = tokio::time::timeout(Duration::from_secs(10), inbound.recv())
+            .await
+            .expect("handed up in time");
+        assert_eq!(
+            last,
+            Some(Inbound::Body {
+                stream: 1,
+                flags: 0,
+                bytes: b"words".as_slice().into(),
+            }),
+            "the peer's last message on its open stream reaches core"
+        );
+        let rest = tokio::time::timeout(Duration::from_secs(10), inbound.recv())
+            .await
+            .expect("the lane ends in time");
+        assert_eq!(
+            rest, None,
+            "a stream the closing answer opened is not served"
+        );
+        (feeds, close)
+    };
+    let (outcome, _keep) = tokio::join!(drive(s.conn, Vec::new(), server, wiring), body);
+    assert!(matches!(outcome, Outcome::Closed), "{outcome:?}");
+    assert_eq!(closes(&s.seen), 0);
+}
+
 #[tokio::test]
 async fn peer_eof_with_nothing_left_ends_the_session_with_no_e_close() {
     let s = scripted(Box::new(|_: &Seen| Vec::new()), None, false);
