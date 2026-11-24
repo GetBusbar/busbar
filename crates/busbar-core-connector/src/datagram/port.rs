@@ -10,13 +10,19 @@
 //! the description, settled lines, pieces, writable streams and the end go to the leg's waiters. Pieces the
 //! plane has not taken are bounded ([`PIECES_MAX`], [`PIECE_BYTES_MAX`]): at the bound the session closes
 //! with [`LINE_MEMORY_EXHAUSTED`], never unbounded memory.
+//!
+//! Everything else a session queues is bounded too: datagrams for the port at [`OUTBOX_MAX`] (the newest
+//! dropped, counted), and the leg's waiters read one slot each (the latest description, the latest settled
+//! lines, a writable epoch, the end), each replaced, never queued. The sessions one carrier holds at once are
+//! bounded by [`Sessions`]: a session's [`Slot`] is taken before its port is bound and given back by its task
+//! after the port is closed (or with the call, when the session never started).
 
 use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::Instant;
@@ -52,6 +58,46 @@ pub const SOCKET_FAILED: &str = "socket_failed";
 
 /// The end reason when core or the plane closed the session (the leg's `close`, or the leg dropped).
 pub const CLOSED: &str = "closed";
+
+/// The datagram sessions one carrier holds at once, against its bound ([`super::MAX_DATAGRAM_SESSIONS`]).
+pub(crate) struct Sessions {
+    held: AtomicUsize,
+    max: usize,
+}
+
+impl Sessions {
+    /// No session held yet; at most `max` at once.
+    pub(crate) fn new(max: usize) -> Arc<Sessions> {
+        Arc::new(Sessions {
+            held: AtomicUsize::new(0),
+            max,
+        })
+    }
+
+    /// One more session's slot, or `None` when `max` are held (refused as capacity).
+    pub(crate) fn admit(self: &Arc<Self>) -> Option<Slot> {
+        self.held
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                if held < self.max {
+                    held.checked_add(1)
+                } else {
+                    None
+                }
+            })
+            .ok()?;
+        Some(Slot(Arc::clone(self)))
+    }
+}
+
+/// One session's place in its carrier's [`Sessions`]: given back when dropped (the session task ended after
+/// closing the port, or the session never started).
+pub(crate) struct Slot(Arc<Sessions>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.held.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// Bind a fresh non-blocking UDP port on `ip`, port 0 (the system picks a free one). A wildcard address is
 /// refused: a session's port binds one concrete address, the one its description can state.
@@ -184,6 +230,8 @@ impl State {
             Effect::Send { to, bytes } => {
                 if self.outbox.len() < OUTBOX_MAX {
                     self.outbox.push_back((to, bytes));
+                } else {
+                    self.outbox_dropped = self.outbox_dropped.saturating_add(1);
                 }
                 false
             }
@@ -415,8 +463,8 @@ fn transient(error: &io::Error) -> bool {
 }
 
 /// The session task: owns the port; datagrams in, the session's deadline, datagrams out. Ends when the
-/// session ends; the port is closed before `task_done` is told.
-pub(crate) async fn run(shared: Arc<Shared>, socket: crate::io::Registered<UdpSocket>) {
+/// session ends; the port is closed and the session's `slot` given back before `task_done` is told.
+pub(crate) async fn run(shared: Arc<Shared>, socket: crate::io::Registered<UdpSocket>, slot: Slot) {
     let mut buf = vec![0_u8; MAX_DATAGRAM];
     let mut out: Vec<(SocketAddr, Vec<u8>)> = Vec::new();
     let mut sleep: Option<Pin<Box<tokio::time::Sleep>>> = None;
@@ -477,6 +525,18 @@ pub(crate) async fn run(shared: Arc<Shared>, socket: crate::io::Registered<UdpSo
         }
     }
     drop(socket);
-    shared.lock().task_done = true;
+    drop(slot);
+    let (route, dropped) = {
+        let mut state = shared.lock();
+        state.task_done = true;
+        (state.route, state.outbox_dropped)
+    };
+    if dropped > 0 {
+        tracing::debug!(
+            route,
+            dropped,
+            "datagram session ended; datagrams dropped at the outbox bound"
+        );
+    }
     shared.changed.notify_waiters();
 }
