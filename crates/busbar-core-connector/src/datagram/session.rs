@@ -674,7 +674,7 @@ impl DatagramSession {
             _ => false,
         };
         if secured {
-            self.steps(id, steps, fx);
+            self.steps(id, steps, now, fx);
         } else {
             self.events.push_back(Ev::Datagram {
                 path: id,
@@ -702,7 +702,7 @@ impl DatagramSession {
             if self.security[at].1.deadline().is_some_and(|d| d <= now) {
                 self.security[at].1.timeout(now, &mut steps);
             }
-            self.steps(path, steps, fx);
+            self.steps(path, steps, now, fx);
             // A failed security removed itself: the next one is now at `at`.
             if self.security.get(at).is_some_and(|(id, _)| *id == path) {
                 at += 1;
@@ -1074,7 +1074,7 @@ impl DatagramSession {
         }
     }
 
-    /// PATH_PROVEN: verified only when the proof judge accepts it (core heard from the path since it was made).
+    /// PATH_PROVEN: verified only when the proof judge accepts it (core heard from the path after it first sent to it).
     fn proven(&mut self, path: u32, now: Instant) {
         let accepted = self
             .paths
@@ -1133,16 +1133,19 @@ impl DatagramSession {
         let mut steps = Vec::new();
         sec.timeout(now, &mut steps);
         self.security.push((path, sec));
-        self.steps(path, steps, fx);
+        self.steps(path, steps, now, fx);
     }
 
     /// What a path's security produced: records to send on the path, opened data and keying for the transport,
     /// or its failure (the security is dropped, PATH_REJECTED, a certificate mismatch audited, the path closed).
-    fn steps(&mut self, path: PathId, steps: Vec<SecureStep>, fx: &mut Vec<Effect>) {
+    fn steps(&mut self, path: PathId, steps: Vec<SecureStep>, now: Instant, fx: &mut Vec<Effect>) {
         for step in steps {
             match step {
-                SecureStep::Send(bytes) => match self.paths.get(path) {
-                    Some(p) => fx.push(Effect::Send { to: p.addr, bytes }),
+                SecureStep::Send(bytes) => match self.paths.get(path).map(|p| p.addr) {
+                    Some(to) => {
+                        self.paths.sent(path, now);
+                        fx.push(Effect::Send { to, bytes });
+                    }
                     None => self.dropped += 1,
                 },
                 SecureStep::Opened(bytes) => self.events.push_back(Ev::Datagram {
@@ -1188,7 +1191,7 @@ impl DatagramSession {
                 _ => false,
             };
             if sealed {
-                self.steps(path, steps, fx);
+                self.steps(path, steps, now, fx);
             } else {
                 self.dropped += 1;
             }
@@ -1222,6 +1225,8 @@ impl DatagramSession {
             self.window.take(now);
             self.paths.count_sent_unverified(path, len);
         }
+        // The first send is what a later PATH_PROVEN is judged against (`proof::accept_proven`).
+        self.paths.sent(path, now);
         fx.push(Effect::Send { to: addr, bytes });
     }
 

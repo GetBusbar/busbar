@@ -273,9 +273,12 @@ crate::kind! {
             /// EV_PATH(PATH_DENIED) (audited `datagram_target_denied`). At most 64 live paths per session.
             PATH_TARGET = 0x011F;
             /// D-MEDIA-GENERIC-PATH, datagram answer: PathReqRec (from = 0): the session's own reachability proof
-            /// passed on `path` (its media stack's connectivity check, which core never reads). Core accepts it only
-            /// if it has itself received a datagram from that path's address on this session's port since the path
-            /// was made, and answers EV_PATH(PATH_VERIFIED); otherwise EV_PATH(PATH_REJECTED). Until a path is
+            /// passed on `path` (its media stack's connectivity check, which core never reads). What the session
+            /// owes: the far address returned a value this session sent to that address and that an off-path sender
+            /// cannot guess (return routability); receiving an authenticated request from an address is not proof.
+            /// Core accepts it only if it has itself sent a datagram to that path's address and afterwards received
+            /// one from that address on this session's port (a path core never sent to cannot be proven), and
+            /// answers EV_PATH(PATH_VERIFIED); otherwise EV_PATH(PATH_REJECTED). Until a path is
             /// verified core sends to it only within its unproven-path budget (size and rate), SECURE needs a
             /// verified path, and DG_SECURED goes only to the bound path.
             PATH_PROVEN = 0x0120;

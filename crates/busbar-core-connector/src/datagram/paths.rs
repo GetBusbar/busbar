@@ -26,6 +26,10 @@ pub struct Path {
     pub made_at: Instant,
     /// The last datagram core received from `addr` on the session's port since the path was made; `None` = never.
     pub last_heard: Option<Instant>,
+    /// The first datagram core itself sent to `addr` on this path; `None` = core never sent to it. A proof is taken
+    /// only for a path core heard from after this instant (return routability: the far address answered what core
+    /// sent it).
+    pub first_sent: Option<Instant>,
     /// Core accepted the session's PATH_PROVEN for this path.
     pub verified: bool,
     /// Made by PATH_TARGET after the egress judge admitted it (false = made by hearing from it).
@@ -121,6 +125,7 @@ impl Paths {
             addr,
             made_at: now,
             last_heard: (!targeted).then_some(now),
+            first_sent: None,
             verified: false,
             targeted,
             received: 0,
@@ -199,6 +204,15 @@ impl Paths {
         let p = self.paths.iter_mut().find(|p| p.addr == addr)?;
         p.last_heard = Some(now);
         Some(p.id)
+    }
+
+    /// Core sent a datagram to `id` at `now`: the first such instant is kept (later sends change nothing).
+    pub fn sent(&mut self, id: PathId, now: Instant) {
+        if let Some(p) = self.paths.iter_mut().find(|p| p.id == id) {
+            if p.first_sent.is_none() {
+                p.first_sent = Some(now);
+            }
+        }
     }
 
     /// Mark `id` verified (the caller has already judged the PATH_PROVEN with `proof::accept_proven`).
