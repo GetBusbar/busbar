@@ -408,7 +408,6 @@ dependencies = [
  "libc",
  "memchr",
  "percent-encoding",
- "rustix",
  "serde",
  "serde-saphyr",
  "serde_json",
@@ -419,7 +418,6 @@ dependencies = [
  "subtle",
  "time",
  "tracing",
- "windows-sys 0.61.2",
  "zeroize",
 ]
 

@@ -157,25 +157,6 @@ pub fn config_sections_from(
     out
 }
 
-pub fn validate_plane_section(
-    section: &str,
-    value: &Value,
-    trust_keys: &[busbar_contract::plane::TrustKeyDecl],
-    caller_credential_refusal: Option<&str>,
-    sections: &[&'static str],
-) -> Result<(), String> {
-    for (name, entry) in crate::trust::section::registrations(value) {
-        validate_plane_entry(section, name, entry, trust_keys, sections)?;
-        refuse_registration_forwarding_caller_credential(
-            &format!("`{section}.{name}`"),
-            entry,
-            caller_credential_refusal,
-        )?;
-    }
-    judge_upstream_credentials(section, value)?;
-    refuse_forwarded_caller_credential(value, caller_credential_refusal)
-}
-
 const UPSTREAM_CREDENTIALS: &str = "upstream_credentials";
 
 /// An `upstream_credentials` word must name a mode. The door compares the word itself, so an

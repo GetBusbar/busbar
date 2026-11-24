@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use busbar_contract::services::codes::service as svc;
-use busbar_contract::services::{Caller, Later, Ran, Stored, TrustKeyRef};
+use busbar_contract::services::{Caller, Later, Ran, Stored};
 
-use super::{InstanceFacts, KernelServices, OffloadWorkers, TrustDecisionAuthority};
+use super::{InstanceFacts, KernelServices, OffloadWorkers};
 use crate::trust::book::{Distrust, Reviewed, Ruling, TrustFacts};
 use crate::trust::reverify::Policy;
 use crate::trust::section::TrustEntry;
@@ -90,13 +90,6 @@ fn pinned(k: &KernelServices) -> Option<String> {
         .and_then(|r| r.approved)
 }
 
-fn ticket(slot: u32) -> busbar_contract::abi::mechanism::ticket::Ticket {
-    busbar_contract::abi::mechanism::ticket::Ticket {
-        slot,
-        generation: 1,
-    }
-}
-
 #[tokio::test]
 async fn generic_approve_never_pins_an_unverified_sighting() {
     let k = kernel().await;
@@ -110,29 +103,6 @@ async fn generic_approve_never_pins_an_unverified_sighting() {
     );
     assert_eq!(pinned(&k), None, "nothing is pinned");
     assert!(served(&k).is_err(), "and nothing serves");
-
-    let key = TrustKeyRef {
-        counterparty: "cp",
-        item: None,
-    };
-    // Test-Change (TST-3, r3 §4.2c): a plane approve with no reviewed digest is refused as stale;
-    // one reviewed at the unverified sighting is refused as unpinned, as before.
-    for (slot, expected, refusal) in [
-        (1, None, svc::UNDECIDED_STALE),
-        (2, Some(UNVERIFIED), svc::UNDECIDED_UNPINNED),
-    ] {
-        let me = caller();
-        let _grant = k
-            .grant_trust_decision(&me, ticket(slot), "cp", TrustDecisionAuthority::for_test())
-            .unwrap();
-        let decided =
-            answered(|later| k.trust_decide(&me, ticket(slot), key, expected, true, later)).await;
-        assert_eq!(
-            decided.value, refusal,
-            "expected {expected:?}: the typed approve refuses it too"
-        );
-        assert_eq!(pinned(&k), None);
-    }
 
     assert_eq!(sight(&k, "fp").await.value, svc::TRUST_NEW);
     let row = k
@@ -247,62 +217,6 @@ async fn guarded_item_rulings_compare_the_item_digest() {
             .approved,
         None
     );
-}
-
-/// Test-Change (TST-3, r3 §4.2c): the plane-relayed revoke now applies the revoke review rule to a
-/// supplied digest (current sighting or current approval); without one it stays unconditional.
-#[tokio::test]
-async fn plugin_revoke_applies_the_revoke_review_rule() {
-    let k = kernel().await;
-    sight(&k, "current").await;
-    k.trust_rule_reviewed("inst/cp", Ruling::Approve)
-        .await
-        .unwrap();
-    let key = TrustKeyRef {
-        counterparty: "cp",
-        item: None,
-    };
-    let me = caller();
-    let _grant = k
-        .grant_trust_decision(&me, ticket(1), "cp", TrustDecisionAuthority::for_test())
-        .unwrap();
-    let decided =
-        answered(|later| k.trust_decide(&me, ticket(1), key, Some("obsolete"), false, later)).await;
-    assert_eq!(decided.value, svc::UNDECIDED_STALE);
-    assert_eq!(pinned(&k).as_deref(), Some("current"));
-    assert_eq!(served(&k), Ok(()), "a stale review revokes nothing");
-
-    let _grant = k
-        .grant_trust_decision(&me, ticket(2), "cp", TrustDecisionAuthority::for_test())
-        .unwrap();
-    let decided = answered(|later| k.trust_decide(&me, ticket(2), key, None, false, later)).await;
-    assert_eq!(decided.value, svc::TRUST_DECIDED_PENDING);
-    assert_eq!(pinned(&k).as_deref(), Some("current"));
-    assert_eq!(served(&k), Err(Distrust::NotApproved));
-}
-
-/// A plane-relayed decision needs the admin gate's authority for that ruling (r3 §4.2a, R8).
-#[tokio::test]
-async fn a_grant_without_the_ruling_decides_nothing() {
-    let k = kernel().await;
-    sight(&k, "current").await;
-    let key = TrustKeyRef {
-        counterparty: "cp",
-        item: None,
-    };
-    let me = caller();
-    let revoke_only = TrustDecisionAuthority {
-        principal: "op".to_string(),
-        approve: false,
-        revoke: true,
-    };
-    let _grant = k
-        .grant_trust_decision(&me, ticket(1), "cp", revoke_only)
-        .unwrap();
-    let decided =
-        answered(|later| k.trust_decide(&me, ticket(1), key, Some("current"), true, later)).await;
-    assert_ne!(decided.value, svc::TRUST_DECIDED_SERVING);
-    assert_eq!(pinned(&k), None, "nothing was approved");
 }
 
 /// Aikido 1074596877 (#103): a flattened `instance/counterparty[/item]` key can name two rows

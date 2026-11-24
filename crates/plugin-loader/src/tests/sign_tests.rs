@@ -9,16 +9,42 @@ fn test_key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
 }
 
-/// The SDK's typed `statement(name, version, max_inflight)` fixture, rendered: one rendering
-/// site, so the tests that sign or extend a stated statement add no escape of their own.
-fn sdk_statement_rendering(
-    name: &'static str,
-    version: &'static str,
-    max_inflight: u32,
-) -> Vec<u8> {
-    let st = busbar_contract::abi::sdk::door::statement(name, version, max_inflight);
-    // SAFETY: the SDK's Statement names only `'static` strings and no list.
-    unsafe { busbar_contract::abi::mechanism::rendering::render(&st) }.unwrap()
+/// The canonical rendering of a statement naming `name`, `version` and `max_inflight` (kind and kind
+/// ABI zero, every list empty, every blob absent), by the writer the native renderer
+/// (`crate::native_statement::render`) renders with.
+fn sdk_statement_rendering(name: &str, version: &str, max_inflight: u32) -> Vec<u8> {
+    use busbar_artifact_metadata::rendering::{write, Read, ReadBlob};
+    let absent = || ReadBlob {
+        fmt: busbar_artifact_metadata::BLOB_ABSENT,
+        flags: 0,
+        bytes: Vec::new(),
+    };
+    write(&Read {
+        mechanism_version: busbar_artifact_metadata::versions::MECHANISM.raw(),
+        kind: 0,
+        kind_abi: 0,
+        max_inflight,
+        name: name.into(),
+        version: version.into(),
+        families: Vec::new(),
+        diag_ids: Vec::new(),
+        kind_tail_size: 0,
+        kind_tail: Vec::new(),
+        extensions: absent(),
+        secret_refs: Vec::new(),
+        settings_schema: absent(),
+        marks: 0,
+        mark_words: Vec::new(),
+        rewrites: Vec::new(),
+        sections: Vec::new(),
+        needs: Vec::new(),
+        target_from: String::new(),
+        trust_from: String::new(),
+        answers: Vec::new(),
+        claims: Vec::new(),
+        measurement_classes: Vec::new(),
+    })
+    .unwrap()
 }
 
 #[test]

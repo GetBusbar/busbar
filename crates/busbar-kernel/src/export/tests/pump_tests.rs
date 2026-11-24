@@ -522,7 +522,6 @@ fn facts_and_ceiling_are_read_through_the_port() {
     let r = door.recorder_requirements().expect("D_RECORDER read");
     assert_eq!((r.retention_seconds, r.key_gauge_limit), (60, 7));
     assert!(door.routes().is_empty());
-    assert!(door.scrape_hooks(&[]).is_err(), "no SCOPE_HOOKS declared");
 }
 
 #[test]

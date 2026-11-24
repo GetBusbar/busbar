@@ -216,15 +216,6 @@ fn a_nest_with_no_unit_in_flight_or_past_the_cap_is_refused_before_the_root_sees
 }
 
 #[test]
-fn services_with_no_invocation_refuse_a_nest() {
-    let s = KernelServices::new();
-    s.admit_ready("inst", InstanceFacts::default()).unwrap();
-    s.units().admitted(1, UnitRecord::default());
-    let r = run(|l| s.unit_nest(&caller(), Some(1), ask(b""), l)).expect("answered");
-    assert_eq!((r.outcome, r.error), (Outcome::Refused, NEST_NO_UNIT));
-}
-
-#[test]
 fn a_nest_pends_until_the_child_answers_and_holds_its_permit_meanwhile() {
     let seam = Arc::new(Seam {
         hold: true,

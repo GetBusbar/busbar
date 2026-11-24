@@ -8,7 +8,6 @@
 //! (`K0-HOMES.md`). Nothing here is part of the plugin interface.
 
 pub use crate::abi::auth::{
-    is_no_member_auth_field, is_scope_field, retry_after_of, scope_extensions, slot,
-    IDENTITY_HAS_TTL, STYLE_ENDPOINT_FROM_CREDENTIAL, STYLE_ENDPOINT_TOKEN_URL,
-    STYLE_NEEDS_HEADERS,
+    is_no_member_auth_field, is_scope_field, scope_extensions, STYLE_ENDPOINT_FROM_CREDENTIAL,
+    STYLE_ENDPOINT_TOKEN_URL, STYLE_NEEDS_HEADERS,
 };
