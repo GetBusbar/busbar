@@ -543,7 +543,8 @@ fn native_physical_head_charges_unused_descriptor_backing() {
     f.budget = crate::limits::process_admission::ProcessAdmission::with_limits(3, 256, 128);
     let conn = f.listener.connect(accepted());
     let mut original = head("/one");
-    original.fields = Vec::with_capacity(8);
+    // Room for eight lines and none used: the debt eight unused descriptors carried (8 x 48 bytes).
+    original.fields = crate::inbound::Fields::with_room(8, 320).unwrap();
     assert!(matches!(
         conn.head(
             1,
@@ -616,9 +617,10 @@ fn native_physical_snapshot_captures_original_fields_once() {
     original.query = Some(String::new());
     original.authority = "example.test".into();
     original.fields = vec![
-        ("x-order".into(), b"first".to_vec()),
-        ("x-order".into(), b"second".to_vec()),
-    ];
+        ("x-order".to_string(), b"first".to_vec()),
+        ("x-order".to_string(), b"second".to_vec()),
+    ]
+    .into();
     let (request, _owner) = conn
         .head(
             1,

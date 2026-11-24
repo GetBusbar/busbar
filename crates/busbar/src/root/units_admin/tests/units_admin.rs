@@ -2504,9 +2504,10 @@ impl RealAdmin {
                     method: "GET".into(),
                     target: PATH.into(),
                     fields: vec![
-                        ("authorization".into(), b"Bearer admin-token".to_vec()),
-                        ("accept".into(), b"application/json".to_vec()),
-                    ],
+                        ("authorization".to_string(), b"Bearer admin-token".to_vec()),
+                        ("accept".to_string(), b"application/json".to_vec()),
+                    ]
+                    .into(),
                     authority: String::new(),
                     query: None,
                 },

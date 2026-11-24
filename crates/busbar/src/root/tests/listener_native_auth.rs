@@ -659,7 +659,7 @@ impl Rig {
         let mut head = Head::default();
         head.method = "POST".into();
         head.target = path.into();
-        head.fields = fields;
+        head.fields = fields.into();
         let (request, owner) = connection
             .head(
                 stream,
@@ -836,7 +836,7 @@ impl Rig {
         let mut head = Head::default();
         head.method = method.as_str().into();
         head.target = path.into();
-        head.fields = fields;
+        head.fields = fields.into();
         let (request, owner) = self
             .connection
             .head(
@@ -1649,7 +1649,7 @@ impl Rig {
         let mut head = Head::default();
         head.method = method.into();
         head.target = path.into();
-        head.fields = fields;
+        head.fields = fields.into();
         let (request, owner) = self
             .connection
             .head(

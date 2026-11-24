@@ -31,8 +31,149 @@ pub struct Head {
     /// The query without `?`; `None` = absent.
     pub query: Option<String>,
     /// The field lines, in order: (name, value). A value may be a credential.
-    pub fields: Vec<(String, Vec<u8>)>,
+    pub fields: Fields,
 }
+
+/// Bytes ahead of each line in [`Fields`]: its name length and its value length, `u32` LE each.
+const LINE_LENGTHS: usize = 8;
+/// What one field line cost when each was its own `String` and `Vec`: the per-line charge kept.
+const FIELD_DESCRIPTOR: usize = std::mem::size_of::<(String, Vec<u8>)>();
+const _: () = assert!(FIELD_DESCRIPTOR >= LINE_LENGTHS);
+
+/// A head's field lines, in order, copied once into ONE allocation (HEADER-COPY): per line its
+/// name length and value length, then its name (text) and its value. A value may be a credential:
+/// the whole buffer is wiped when it drops.
+#[derive(Default, Clone, PartialEq, Eq)]
+pub struct Fields {
+    bytes: Vec<u8>,
+    count: usize,
+}
+
+impl Fields {
+    /// Room for exactly `count` lines holding `bytes` name and value bytes in all, taken now;
+    /// `None` when exactly that room cannot be taken.
+    pub fn with_room(count: usize, bytes: usize) -> Option<Self> {
+        let extent = count.checked_mul(LINE_LENGTHS)?.checked_add(bytes)?;
+        let mut room = Vec::new();
+        room.try_reserve_exact(extent).ok()?;
+        if room.capacity() > extent {
+            return None;
+        }
+        Some(Self {
+            bytes: room,
+            count: 0,
+        })
+    }
+    /// Append one line inside the room already taken; `None` (and nothing appended) when it
+    /// does not fit there: a line never grows the allocation.
+    pub fn push(&mut self, name: &str, value: &[u8]) -> Option<()> {
+        let lengths = (
+            u32::try_from(name.len()).ok()?,
+            u32::try_from(value.len()).ok()?,
+        );
+        let needed = LINE_LENGTHS
+            .checked_add(name.len())?
+            .checked_add(value.len())?;
+        if self.bytes.capacity() - self.bytes.len() < needed {
+            return None;
+        }
+        self.bytes.extend_from_slice(&lengths.0.to_le_bytes());
+        self.bytes.extend_from_slice(&lengths.1.to_le_bytes());
+        self.bytes.extend_from_slice(name.as_bytes());
+        self.bytes.extend_from_slice(value);
+        self.count += 1;
+        Some(())
+    }
+    /// The number of lines.
+    pub fn len(&self) -> usize {
+        self.count
+    }
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+    /// The lines in order, borrowed: (name, value).
+    pub fn iter(&self) -> FieldLines<'_> {
+        FieldLines {
+            rest: &self.bytes,
+            left: self.count,
+        }
+    }
+    /// The request bytes these lines are charged: every name and value byte, any unused room, and
+    /// one `(String, Vec<u8>)` descriptor per line, as when each line was its own allocation. Never
+    /// below this allocation's own size (a descriptor outweighs a line's lengths).
+    pub fn charge(&self) -> Option<usize> {
+        self.bytes
+            .capacity()
+            .checked_sub(self.count.checked_mul(LINE_LENGTHS)?)?
+            .checked_add(self.count.checked_mul(FIELD_DESCRIPTOR)?)
+    }
+}
+
+impl Drop for Fields {
+    fn drop(&mut self) {
+        // Values may be credentials: the buffer goes into custody, whose drop wipes it.
+        drop(busbar_contract::secure::SecureVec::from(std::mem::take(
+            &mut self.bytes,
+        )));
+    }
+}
+
+/// Lines given as owned pairs (tests, built heads): copied into one exactly sized allocation.
+impl From<Vec<(String, Vec<u8>)>> for Fields {
+    fn from(lines: Vec<(String, Vec<u8>)>) -> Self {
+        let bytes = lines
+            .iter()
+            .map(|(name, value)| name.len() + value.len())
+            .sum();
+        let mut fields = Self::with_room(lines.len(), bytes).expect("room for the field lines");
+        for (name, value) in &lines {
+            fields.push(name, value).expect("a line inside its room");
+        }
+        fields
+    }
+}
+
+impl FromIterator<(String, Vec<u8>)> for Fields {
+    fn from_iter<I: IntoIterator<Item = (String, Vec<u8>)>>(lines: I) -> Self {
+        Self::from(lines.into_iter().collect::<Vec<_>>())
+    }
+}
+
+impl<'a> IntoIterator for &'a Fields {
+    type Item = (&'a str, &'a [u8]);
+    type IntoIter = FieldLines<'a>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+/// The lines of a [`Fields`], in order.
+#[derive(Clone)]
+pub struct FieldLines<'a> {
+    rest: &'a [u8],
+    left: usize,
+}
+
+impl<'a> Iterator for FieldLines<'a> {
+    type Item = (&'a str, &'a [u8]);
+    fn next(&mut self) -> Option<Self::Item> {
+        let (lengths, rest) = self.rest.split_first_chunk::<LINE_LENGTHS>()?;
+        let (name, value) = lengths.split_at(4);
+        let name = usize::try_from(u32::from_le_bytes(name.try_into().ok()?)).ok()?;
+        let value = usize::try_from(u32::from_le_bytes(value.try_into().ok()?)).ok()?;
+        let (name, rest) = rest.split_at_checked(name)?;
+        let (value, rest) = rest.split_at_checked(value)?;
+        self.rest = rest;
+        self.left = self.left.saturating_sub(1);
+        // Only `push` writes lines and it writes names from text, so every name reads as text.
+        Some((std::str::from_utf8(name).ok()?, value))
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.left, Some(self.left))
+    }
+}
+
+impl ExactSizeIterator for FieldLines<'_> {}
 
 impl std::fmt::Debug for Head {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -52,11 +193,7 @@ impl Drop for Head {
         if let Some(query) = self.query.take() {
             drop(busbar_contract::secure::SecureString::from(query));
         }
-        for (_, value) in &mut self.fields {
-            drop(busbar_contract::secure::SecureVec::from(std::mem::take(
-                value,
-            )));
-        }
+        // The field lines wipe themselves (`Fields`'s drop).
     }
 }
 
@@ -560,7 +697,7 @@ fn build_header_map(head: &Head) -> axum::http::HeaderMap {
         if let (Ok(n), Ok(v)) = (
             axum::http::HeaderName::from_bytes(n.as_bytes()),
             axum::http::HeaderValue::from_maybe_shared(bytes::Bytes::from_owner(FieldBytes(
-                busbar_contract::secure::SecureVec::from(v.as_slice()),
+                busbar_contract::secure::SecureVec::from(v),
             ))),
         ) {
             let mut v = v;

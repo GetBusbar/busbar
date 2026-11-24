@@ -335,7 +335,7 @@ async fn operator_slot_is_built_from_actual_admin_handlers_and_preserves_head_he
                 target: busbar_kernel::auth::HEALTHZ_PATH.into(),
                 authority: String::new(),
                 query: None,
-                fields: Vec::new(),
+                fields: Default::default(),
             },
             budget.try_enter(AdmissionClass::Operator).unwrap(),
             None,
@@ -624,7 +624,7 @@ async fn an_empty_plane_set_still_stages_the_core_listener_lines() {
                 target: busbar_kernel::auth::HEALTHZ_PATH.into(),
                 authority: String::new(),
                 query: None,
-                fields: Vec::new(),
+                fields: Default::default(),
             },
             budget
                 .try_enter(AdmissionClass::Data)

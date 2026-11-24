@@ -23,7 +23,7 @@ fn native_head_preserves_empty_query_duplicates_and_charges_before_copy() {
     assert_eq!(decoded.head.query.as_deref(), Some(""));
     assert_eq!(decoded.head.target, "/one");
     assert_eq!(decoded.head.fields.len(), 2);
-    assert_eq!(decoded.head.fields[1].1, b"second");
+    assert_eq!(decoded.head.fields.iter().nth(1).unwrap().1, b"second");
     let held = decoded.credit.len();
     assert!(held >= 2 * std::mem::size_of::<(String, Vec<u8>)>());
     assert_eq!(budget.used(), (held, held));
