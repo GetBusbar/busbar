@@ -108,6 +108,8 @@ pub(crate) mod capture {
         pub(crate) anchors: String,
         pub(crate) reason: String,
         pub(crate) message: String,
+        pub(crate) trigger: String,
+        pub(crate) suppressed: String,
     }
 
     static LINES: Mutex<Vec<Line>> = Mutex::new(Vec::new());
@@ -143,6 +145,8 @@ pub(crate) mod capture {
                         "anchors" => self.0.anchors = text,
                         "reason" => self.0.reason = text,
                         "message" => self.0.message = text,
+                        "trigger" => self.0.trigger = text,
+                        "suppressed" => self.0.suppressed = text,
                         _ => {}
                     }
                 }
@@ -175,6 +179,26 @@ pub(crate) mod capture {
             .iter()
             .filter(|line| line.host == host)
             .cloned()
+            .collect()
+    }
+
+    /// The process's admin audit ring, registered over an in-memory store (once), so the rows a
+    /// test's dial writes reach it: what an operator's `/audit` read returns.
+    pub(crate) async fn ring() {
+        busbar_kernel::audit::auditlog::ensure_global_audit_stream_registered().await;
+    }
+
+    /// The durable `egress.tls_verification_failed` rows the admin audit ring holds for `host` (as a
+    /// record names it), newest first, once every row written so far is drained into it.
+    pub(crate) async fn rows(host: &str) -> Vec<busbar_kernel::audit_ring::AuditEntry> {
+        busbar_kernel::audit::auditlog::flush_pending()
+            .await
+            .expect("the audit rows drain");
+        let prefix = format!("dest:{host}:");
+        busbar_kernel::audit::auditlog::AUDIT_LOG
+            .list_filtered(0, usize::MAX, Some("egress.tls_verification_failed"), None)
+            .into_iter()
+            .filter(|row| row.resource.starts_with(&prefix))
             .collect()
     }
 }
@@ -215,5 +239,47 @@ mod tests {
         let mut read = Some(crate::clock::now());
         dial_refused("twice.test", None, "internal", None, &mut read);
         assert_eq!(reads::take(), 0, "the op's earlier reading is used");
+    }
+
+    /// The per-host minute limiter never makes the audit silently lossy (C5-TLS-5047 REVIEW, binding
+    /// test 4): two refusals of one host within the minute write ONE row; the third, past the minute,
+    /// writes a row that states the one held between them (`suppressed=1`), as its line does.
+    #[tokio::test]
+    async fn a_held_repeat_is_counted_on_the_next_row() {
+        capture::install();
+        capture::ring().await;
+        let host = "suppressed-5047.test:443";
+        let t0 = crate::clock::now();
+        tls_failed(host, "refused", &mut Some(t0));
+        tls_failed(
+            host,
+            "refused",
+            &mut Some(t0 + std::time::Duration::from_secs(1)),
+        );
+        assert_eq!(
+            capture::rows(host).await.len(),
+            1,
+            "a repeat within the minute writes no second row"
+        );
+        tls_failed(
+            host,
+            "refused",
+            &mut Some(t0 + std::time::Duration::from_secs(61)),
+        );
+        let rows = capture::rows(host).await;
+        assert_eq!(rows.len(), 2, "past the minute a row is written: {rows:?}");
+        assert!(
+            rows[1].resource.ends_with(":suppressed=0"),
+            "the first row held nothing before it: {}",
+            rows[1].resource
+        );
+        assert!(
+            rows[0].resource.ends_with(":suppressed=1"),
+            "the next row states the repeat it held: {}",
+            rows[0].resource
+        );
+        let lines = capture::of(host);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[1].suppressed, "1", "and so does its line: {lines:?}");
     }
 }

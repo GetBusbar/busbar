@@ -496,6 +496,47 @@ async fn a_need_dial_to_a_certificate_naming_another_host_writes_5047() {
     }
 }
 
+/// C5-TLS-5047 REVIEW binding test 3: the need path's refused handshake (a private CA the need does not
+/// trust) leaves exactly ONE durable `egress.tls_verification_failed` row in the admin audit ring, outcome
+/// rejected, principal system, trigger `other`, naming the dialled `host:port` and the need's own store
+/// (no matched entry, the bundled roots).
+#[tokio::test]
+async fn a_need_dial_to_an_untrusted_certificate_leaves_one_durable_5047_row() {
+    crate::conns::egress_audit::capture::install();
+    crate::conns::egress_audit::capture::ring().await;
+    let (_ca, acceptor) = tls_server(&["row-5047.test"]);
+    let (l, addr) = listener().await;
+    serve_tls_echo(l, acceptor);
+    let io = test_io();
+    let addrs = [addr];
+    let dest = "row-5047.test:443";
+    let got = io
+        .dial(Dial {
+            instance: 7,
+            dest,
+            route: super::super::judge::Route {
+                addrs: addrs.to_vec(),
+                tunnel: None,
+            },
+            unix: None,
+            tls: Some(plan("row-5047.test", None, false)),
+            timeout: BUDGET,
+        })
+        .await;
+    assert_eq!(got.err(), Some(NeedErr::Tls), "a private CA is not trusted");
+
+    let host = crate::conns::egress_audit::shown(dest);
+    let rows = crate::conns::egress_audit::capture::rows(host).await;
+    assert_eq!(rows.len(), 1, "one durable row for {host}: {rows:?}");
+    let row = &rows[0];
+    assert_eq!(row.outcome, "rejected");
+    assert_eq!(row.principal, "system");
+    assert_eq!(
+        row.resource,
+        format!("dest:{host}:trigger=other:matched=-:anchors=roots:suppressed=0")
+    );
+}
+
 #[tokio::test]
 async fn a_peer_that_does_not_speak_tls_is_a_tls_failure() {
     let (l, addr) = listener().await;
