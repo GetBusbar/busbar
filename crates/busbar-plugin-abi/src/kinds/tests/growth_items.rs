@@ -5,7 +5,7 @@
 //! its kind's range, and every item the growth replaces is on its kind's retired list. The second half stays red
 //! until the retire phase removes the old items from their blocks.
 
-use crate::{auth, export, hook, plane, store, transport};
+use crate::{auth, export, hook, plane, secret, store, transport};
 
 /// Call records: 0x0100..=0x017F and 0x0200..=0x3FFF (interface revision D.2).
 fn is_call(tag: u16) -> bool {
@@ -210,6 +210,15 @@ fn every_growth_item_has_its_frozen_number_in_its_kind_range() {
         ],
     );
     assert_eq!((transport::SCH_TLS, transport::SCH_DATAGRAM), (1, 2));
+
+    use secret::tag as s;
+    check(
+        "secret",
+        s::LIST,
+        secret::RETIRED_TAGS,
+        &[],
+        &[("D_RESOLVES_OFFLINE", s::D_RESOLVES_OFFLINE, 0x0182)],
+    );
     // The idle notice is a piece of its own, outside every other piece and flag.
     assert_eq!(transport::E_IDLE, 256);
     assert_eq!(
