@@ -593,12 +593,31 @@ async fn a_stale_flush_cannot_confirm_a_changed_ordinary_entry() {
         .request_terminal(&rig.admitted, ended(200))
         .unwrap();
     assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
-    let _ = rig.gov.flush_unit_checkpoints().await;
+    use std::sync::atomic::Ordering;
+
+    let acknowledgements = rig.sink.confirmed.load(Ordering::SeqCst);
+    let refusal = rig
+        .gov
+        .flush_unit_checkpoints()
+        .await
+        .expect_err("the sink acknowledgement must be rejected for a changed snapshot");
+    assert_eq!(
+        refusal.0.as_ref(),
+        "ordinary checkpoint R acknowledged a different original source"
+    );
+    assert_eq!(
+        rig.sink.confirmed.load(Ordering::SeqCst),
+        acknowledgements + 1
+    );
     assert!(
         !rig.slot.checkpoint_confirmed(&rig.money).unwrap(),
         "a stale R acknowledged a changed original entry"
     );
     rig.gov.flush_unit_checkpoints().await.unwrap();
+    assert_eq!(
+        rig.sink.confirmed.load(Ordering::SeqCst),
+        acknowledgements + 2
+    );
     assert!(rig.slot.checkpoint_confirmed(&rig.money).unwrap());
 }
 

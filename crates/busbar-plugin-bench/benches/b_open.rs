@@ -21,6 +21,7 @@
 //! port core calls. Its mark combines the same pair through busbar-ffi, the protections measured together
 //! on the same opener answer and instance, and the measured noise. C-ALLOC gates heap calls per pair.
 
+use busbar_plugin_bench::percentiles;
 use std::hint::black_box;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -175,13 +176,4 @@ fn worker<'table>(
 
 fn nanos(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
-}
-
-fn percentiles(mut samples: Vec<u64>) -> (u64, u64) {
-    let len = samples.len();
-    let (_, median, _) = samples.select_nth_unstable(len / 2);
-    let median = *median;
-    // floor(99 * len / 100) without multiplying the sample count.
-    let (_, p99, _) = samples.select_nth_unstable(len - len.div_ceil(100));
-    (median, *p99)
 }

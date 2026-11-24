@@ -326,12 +326,16 @@ impl Listening {
     }
 
     /// This listener's stop, to be held off its worker.
-    #[must_use]
-    pub fn stopper(&self) -> ListenStop {
-        *self.stop.socket() = self.sock.socket().try_clone().ok();
-        ListenStop {
-            state: Arc::clone(&self.stop),
+    ///
+    /// Returns an error if the listener's socket cannot be duplicated.
+    pub fn stopper(&self) -> std::io::Result<ListenStop> {
+        let mut socket = self.stop.socket();
+        if socket.is_none() {
+            *socket = Some(self.sock.socket().try_clone()?);
         }
+        Ok(ListenStop {
+            state: Arc::clone(&self.stop),
+        })
     }
 
     /// A stopped listener back in service, on its own worker: it binds a new socket at the same address, which

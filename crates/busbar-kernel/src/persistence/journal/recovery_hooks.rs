@@ -950,6 +950,7 @@ fn matches_value(expected: &ExpectedValue, value: &Option<Secret<Vec<u8>>>) -> b
 }
 
 pub(super) fn seal_record(node: u64, previous: Head, entry: Entry) -> Result<Record> {
+    JournalRecord::check_body_len(entry.body.len()).map_err(|_| Error::Overflow)?;
     let mut record = JournalRecord {
         class: entry.class,
         node,
@@ -964,5 +965,6 @@ pub(super) fn seal_record(node: u64, previous: Head, entry: Entry) -> Result<Rec
         hash: [0; 32],
     };
     record.hash = record.digest_of_chain();
-    Ok(Record::new(node, record.node_seq, record.encode()))
+    let bytes = record.try_encode().map_err(|_| Error::Overflow)?;
+    Ok(Record::new(node, record.node_seq, bytes))
 }

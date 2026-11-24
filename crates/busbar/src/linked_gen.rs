@@ -376,11 +376,12 @@ pub fn build_cfgs(manifest: &str, enabled: &dyn Fn(&str) -> bool) -> Vec<(String
     let required = required_deps(manifest);
     let plugins = metadata_map(manifest, "package.metadata.busbar.linked");
     let axes = metadata_map(manifest, "package.metadata.busbar.linked-axes");
-    let always = |key: &str| {
-        !features.iter().any(|f| f == key)
-            && plugins
-                .iter()
-                .any(|(k, krate)| k == key && required.contains(krate))
+    let row_enabled = |key: &str| {
+        enabled(key)
+            || !features.iter().any(|f| f == key)
+                && plugins
+                    .iter()
+                    .any(|(k, krate)| k == key && required.contains(krate))
     };
     let named = |axis: &str| -> Vec<&String> {
         axes.iter()
@@ -395,22 +396,22 @@ pub fn build_cfgs(manifest: &str, enabled: &dyn Fn(&str) -> bool) -> Vec<(String
     for (axis, cfg) in SEAMS {
         let rows = named(axis);
         if !rows.is_empty() {
-            let on = rows.iter().any(|row| enabled(row) || always(row));
+            let on = rows.iter().any(|row| row_enabled(row));
             out.push((cfg.to_string(), on));
         }
     }
     for axis in CFG_AXES {
-        let on = named(axis).iter().any(|row| enabled(row));
+        let on = named(axis).iter().any(|row| row_enabled(row));
         out.push((format!("linked_axis_{}", axis.replace('-', "_")), on));
     }
     for (feature, section) in metadata_map(manifest, "package.metadata.busbar.linked-section") {
         let cfg = format!("linked_section_{}", section.replace('-', "_"));
-        out.push((cfg, enabled(&feature)));
+        out.push((cfg, row_enabled(&feature)));
     }
     out.push((
         "linked_operator_auth".to_string(),
         metadata_value(manifest, "package.metadata.busbar.operator-auth", "row")
-            .is_some_and(|row| enabled(&row)),
+            .is_some_and(|row| row_enabled(&row)),
     ));
     out
 }

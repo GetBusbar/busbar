@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The layout of every method's call (core 2.0, interface revision C.3): how many bytes of `head`, how many
-//! texts and how many blobs each of the 34 methods of the seven kinds crosses with, as the kind's own packer
+//! texts and how many blobs each of the methods of the seven kinds crosses with, as the kind's own packer
 //! builds it. This is the table plugins and the engine's adapters are written against; a row that moves
 //! here is a change to that kind's contract (appending is its second number, anything else its first).
 

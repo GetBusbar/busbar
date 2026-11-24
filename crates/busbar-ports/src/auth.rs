@@ -450,7 +450,6 @@ pub fn decode_respond_ok(
                     .get(..before.len() - records.rest().len())
                     .unwrap_or_default();
                 // Only validated fields own storage; skipped metrics never size this buffer.
-                frames.reserve_exact(frame.len());
                 frames.extend_from_slice(frame);
             }
             t::RSP_STATUS if status_allowed && status.is_none() => {

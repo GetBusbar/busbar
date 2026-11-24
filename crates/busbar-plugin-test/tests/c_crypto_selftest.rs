@@ -168,32 +168,38 @@ fn one_crypto_self_test_failed_row_and_metric_within_a_tick() {
 /// through the stub backend joins with A2's `HOST` and H1's guard.
 #[test]
 fn unsupported_is_refused_unsupported_and_moves_no_counter() {
-    use std::sync::atomic::Ordering;
+    crate::arena_rig::own_process(
+        "BUSBAR_C_CRYPTO_UNSUPPORTED_OWN_PROCESS",
+        "c_crypto_selftest::unsupported_is_refused_unsupported_and_moves_no_counter",
+        || {
+            use std::sync::atomic::Ordering;
 
-    use busbar_plugin_abi::fail::refused;
-    use busbar_plugin_abi::host_side::host_vt::HOST_FAULTS;
-    use busbar_plugin_abi::host_side::scrub::Scrub;
-    use busbar_plugin_loader::adapters::auth::verify_refusal;
-    use busbar_ports::PortError;
+            use busbar_plugin_abi::fail::refused;
+            use busbar_plugin_abi::host_side::host_vt::HOST_FAULTS;
+            use busbar_plugin_abi::host_side::scrub::Scrub;
+            use busbar_plugin_loader::adapters::auth::verify_refusal;
+            use busbar_ports::PortError;
 
-    let before: Vec<u64> = HOST_FAULTS
-        .iter()
-        .map(|c| c.load(Ordering::Relaxed))
-        .collect();
-    assert!(matches!(
-        verify_refusal(
-            refused::R_UNSUPPORTED,
-            "HMAC_SHA384 unsupported",
-            &Scrub::new()
-        ),
-        Err(PortError::Refused {
-            code: refused::R_UNSUPPORTED,
-            ..
-        })
-    ));
-    let after: Vec<u64> = HOST_FAULTS
-        .iter()
-        .map(|c| c.load(Ordering::Relaxed))
-        .collect();
-    assert_eq!(before[0], after[0], "HOST_FAULTS[SELF_TEST] does not move");
+            let before: Vec<u64> = HOST_FAULTS
+                .iter()
+                .map(|c| c.load(Ordering::Relaxed))
+                .collect();
+            assert!(matches!(
+                verify_refusal(
+                    refused::R_UNSUPPORTED,
+                    "HMAC_SHA384 unsupported",
+                    &Scrub::new()
+                ),
+                Err(PortError::Refused {
+                    code: refused::R_UNSUPPORTED,
+                    ..
+                })
+            ));
+            let after: Vec<u64> = HOST_FAULTS
+                .iter()
+                .map(|c| c.load(Ordering::Relaxed))
+                .collect();
+            assert_eq!(before[0], after[0], "HOST_FAULTS[SELF_TEST] does not move");
+        },
+    );
 }

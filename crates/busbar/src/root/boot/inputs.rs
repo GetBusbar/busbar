@@ -4,7 +4,7 @@
 //! Canonical opening settings of the instances that already own the bootstrap Store.
 
 use busbar_kernel::config::{RootCfg, SecretModuleCfg, StoreCfg};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// The instance portion of the protected boot projection. Image and bootstrap network
 /// dependencies require separate admission and connector comparisons.
@@ -50,27 +50,35 @@ impl BootInstances {
         }
     }
 
-    fn differences(&self, candidate: &Self) -> Vec<String> {
+    fn differences(
+        &self,
+        store: &Option<StoreCfg>,
+        secrets: &BTreeMap<String, SecretModuleCfg>,
+    ) -> Vec<String> {
         let mut paths = Vec::new();
-        if !same_store(&self.store, &candidate.store) {
+        if !same_store(&self.store, store) {
             paths.push("store".to_owned());
         }
-        let names: BTreeSet<_> = self
-            .secrets
-            .keys()
-            .chain(candidate.secrets.keys())
-            .collect();
-        for name in names {
-            match (self.secrets.get(name), candidate.secrets.get(name)) {
-                (Some(a), Some(b)) if same_secret(a, b) => {}
-                _ => paths.push(format!("secrets.{name}")),
+        let first_secret = paths.len();
+        for (name, original) in &self.secrets {
+            if !secrets
+                .get(name)
+                .is_some_and(|next| same_secret(original, next))
+            {
+                paths.push(format!("secrets.{name}"));
             }
         }
+        for name in secrets.keys() {
+            if !self.secrets.contains_key(name) {
+                paths.push(format!("secrets.{name}"));
+            }
+        }
+        paths[first_secret..].sort_unstable();
         paths
     }
 
     pub(crate) fn check(&self, cfg: &RootCfg) -> Result<(), String> {
-        let paths = self.differences(&Self::capture(cfg));
+        let paths = self.differences(&cfg.store, &cfg.secrets);
         if paths.is_empty() {
             Ok(())
         } else {
@@ -114,10 +122,10 @@ mod tests {
             secrets: [("new".into(), secret("other", "another-secret"))].into(),
         };
         assert_eq!(
-            boot.differences(&candidate),
+            boot.differences(&candidate.store, &candidate.secrets),
             ["secrets.new", "secrets.vault"]
         );
-        assert!(boot.differences(&boot).is_empty());
+        assert!(boot.differences(&boot.store, &boot.secrets).is_empty());
     }
 
     #[test]

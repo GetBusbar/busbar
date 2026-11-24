@@ -77,18 +77,19 @@ fn conn_in() -> ConnIn<'static> {
 }
 
 fn conn_info() -> ConnInfo<'static> {
+    let conn = conn_in();
     ConnInfo {
-        role: tp::ROLE_CLIENT,
-        flags: 0,
-        alpn: Str::EMPTY,
-        sni: Str::EMPTY,
-        peer: Str::EMPTY,
-        local: Str::EMPTY,
-        tls_peer_cert: Bytes::EMPTY,
-        leftover: Bytes::EMPTY,
-        head: Bytes::EMPTY,
-        local_fingerprint: Str::EMPTY,
-        mono_ns: 1,
+        role: conn.role,
+        flags: conn.flags,
+        alpn: Str::new(conn.alpn),
+        sni: Str::new(conn.sni),
+        peer: Str::new(conn.peer),
+        local: Str::new(conn.local),
+        tls_peer_cert: Bytes::new(conn.tls_peer_cert),
+        leftover: Bytes::new(conn.leftover),
+        head: Bytes::new(conn.head),
+        local_fingerprint: Str::new(conn.local_fingerprint),
+        mono_ns: conn.mono_ns,
     }
 }
 

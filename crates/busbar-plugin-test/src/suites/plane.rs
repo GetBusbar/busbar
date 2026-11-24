@@ -509,7 +509,8 @@ pub(super) fn run(
         .map(|d| d.to_string())
         .unwrap_or_default();
 
-    // Renders (§8.8): a refusal renders RESPOND ... END with the status core gave it; a catalog renders 200.
+    // Renders (§8.8): this HTTP status arm checks refusal class and catalog success;
+    // protocol-specific refusal payload/trailer mappings belong to the plane cases.
     if let Some(first) = cases.first() {
         let req = same_req(&first.req);
         let mut arg = Reply::new();
@@ -545,9 +546,25 @@ pub(super) fn run(
         );
     }
 
-    // The cases must leave the instance live: it still opens and renders after them.
+    // The cases must leave the image live for checking, opening and rendering again.
     if let Err(error) = harness.check(NAME, config) {
         panic!("plane suite: the instance no longer checks after the cases: {error:?}");
+    }
+    let reopened = harness
+        .open_plane(NAME, config)
+        .unwrap_or_else(|error| panic!("plane suite: cannot reopen after cases: {error:?}"));
+    if let Some(first) = cases.first() {
+        let mut refusal = Reply::new();
+        encode_refusal(&mut refusal, 403, R_DENIED, "post-case liveness")
+            .expect("liveness refusal fits");
+        for instance in [&port, &reopened] {
+            render_status(
+                &**instance,
+                &same_req(&first.req),
+                p::RENDER_REFUSAL,
+                refusal.as_bytes(),
+            );
+        }
     }
     harness.assert_needs_declared("plane");
 }

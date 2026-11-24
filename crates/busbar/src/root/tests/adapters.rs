@@ -875,7 +875,13 @@ fn member_groups_share_one_list_and_lane_lookup_visits_only_serving_seats() {
     let index = SeatBreakers::new([Arc::clone(&seat), unrelated]);
     assert_eq!(index.0["alpha"].len(), 1);
     assert!(Arc::ptr_eq(&index.0["alpha"][0], &seat));
+    assert_eq!(breaker.unit.lifetime_state(group[0]), None);
     breaker.unit.count_ok(group[0]);
+    let (ok, err) = breaker.unit.lifetime(group[0]).unwrap();
+    assert_eq!(
+        breaker.unit.lifetime_state(group[0]),
+        Some((ok, err, breaker.unit.state(group[0]).unwrap()))
+    );
     use busbar_kernel::breaker_readout::BreakerReadout;
     assert_eq!(index.lane("alpha").unwrap().ok, 1);
     assert!(index.lane("other").is_none());

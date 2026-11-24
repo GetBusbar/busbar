@@ -24,6 +24,7 @@
 //!
 //! `B_SYNC_CALLS` sets the positive number of calls per thread (default 1,000,000).
 
+use busbar_plugin_bench::percentiles;
 use std::hint::black_box;
 use std::ops::Range;
 use std::sync::Mutex;
@@ -244,12 +245,6 @@ fn timed(
         start = Instant::now();
     };
     (started..finished, samples)
-}
-
-fn percentiles(mut samples: Vec<u64>) -> (u64, u64) {
-    samples.sort();
-    let len = samples.len();
-    (samples[len / 2], samples[len - len.div_ceil(100)])
 }
 
 fn report(name: &str, calls: usize, call: impl FnMut()) {

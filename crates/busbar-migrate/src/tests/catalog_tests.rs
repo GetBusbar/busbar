@@ -222,3 +222,25 @@ fn catalog_conflict_after_planning_refuses_before_record_conversion() {
     assert!(result.is_err());
     assert_eq!(std::fs::read_to_string(target).unwrap(), "another catalog");
 }
+
+#[test]
+fn a_legacy_catalog_at_the_default_destination_stays_available_for_rollback() {
+    let scratch = Scratch::new();
+    let original = scratch.file(super::FILE, CATALOG);
+    let (report, handed) = upgrade(
+        &scratch,
+        "providers_file: ./providers.busbar-1.6.yaml\nstore: {module: sqlite}\n",
+        &facts(),
+    );
+    assert_eq!(handed.as_deref(), Some(CATALOG_1_6));
+    assert_eq!(std::fs::read_to_string(original).unwrap(), CATALOG);
+    let filename = "providers.busbar-1.6.migrated.yaml";
+    assert_eq!(
+        std::fs::read_to_string(scratch.dir().join(filename)).unwrap(),
+        CATALOG_1_6
+    );
+    assert!(std::fs::read_to_string(scratch.dir().join("config.yaml"))
+        .unwrap()
+        .contains(filename));
+    assert!(report.iter().any(|line| line.contains(filename)));
+}

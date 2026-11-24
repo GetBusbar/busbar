@@ -40,7 +40,8 @@ done
 
 # RELEASE tags only (`vX.Y.Z`): a clone also carries archive/, backup/ and working tags that no user
 # was ever handed, and a bare `grep -v rc` let every one of them in as "shipped".
-tags="$(git tag --sort=v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+all_tags="$(git tag --sort=v:refname)" || exit 1
+tags="$(printf '%s\n' "$all_tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)"
 if [ -z "$tags" ]; then
   echo "no release (vX.Y.Z) git tags in this clone (shallow or --no-tags checkout?) — the shipped set cannot be" >&2
   echo "derived, so the corpus cannot be checked against it; refusing rather than passing" >&2
@@ -49,17 +50,25 @@ fi
 
 # Every (tag, path, corpus-dir, corpus-name) the tags shipped, one per line, tab-separated.
 shipped() {
-  local tag f
+  local tag f listing name
   for tag in $tags; do
-    # `.github/ISSUE_TEMPLATE/config.yml` is GitHub's, not ours.
-    for f in $(git ls-tree -r --name-only "$tag" | grep -E '(^|/)config[^/]*\.ya?ml$' | grep -vE '^(\.github|tests/migration-corpus)/'); do
-      printf '%s\t%s\tfrom-tags\t%s\n' "$tag" "$f" "$(echo "$tag/$f" | tr '/' '_')"
-    done
-    for f in $(git ls-tree -r --name-only "$tag" | grep -E 'providers[^/]*\.ya?ml$' | grep -vE '^tests/migration-corpus/'); do
-      printf '%s\t%s\tproviders\t%s\n' "$tag" "$f" "$(echo "$tag/$f" | tr '/' '_')"
-    done
+    listing="$(git ls-tree -r --name-only "$tag")" || return 1
+    while IFS= read -r f; do
+      case "$f" in .github/*|tests/migration-corpus/*) continue ;; esac
+      name="$(printf '%s' "$tag/$f" | tr '/' '_')"
+      if [[ "$f" =~ (^|/)config[^/]*\.ya?ml$ ]]; then
+        printf '%s\t%s\tfrom-tags\t%s\n' "$tag" "$f" "$name" || return 1
+      fi
+      if [[ "$f" =~ (^|/)providers[^/]*\.ya?ml$ ]]; then
+        printf '%s\t%s\tproviders\t%s\n' "$tag" "$f" "$name" || return 1
+      fi
+    done <<< "$listing"
   done
 }
+inventory="$(mktemp "${TMPDIR:-/tmp}/migration-corpus-inventory.XXXXXX")" || exit 1
+tmp=""
+trap 'rm -f "$inventory"; [ -z "$tmp" ] || rm -f "$tmp"' EXIT
+shipped > "$inventory" || { echo "could not enumerate every release tree" >&2; exit 1; }
 
 if [ "$mode" = write ]; then
   rm -rf "$corpus/from-tags"
@@ -68,7 +77,7 @@ if [ "$mode" = write ]; then
   while IFS=$'\t' read -r tag f dir name; do
     git show "$tag:$f" > "$corpus/$dir/$name"
     if [ "$dir" = from-tags ]; then n_cfg=$((n_cfg+1)); else n_prov=$((n_prov+1)); fi
-  done < <(shipped)
+  done < "$inventory"
   echo "corpus: $n_cfg config(s), $n_prov providers file(s) across $(printf '%s\n' $tags | wc -l | tr -d ' ') tags"
   echo "verify with: cargo test -p busbar --test migration_corpus && $0 --check"
   exit 0
@@ -77,7 +86,6 @@ fi
 # --check
 bad=0; want_cfg=""; seen_tags=""
 tmp="$(mktemp "${TMPDIR:-/tmp}/migration-corpus-check.XXXXXX")"
-trap 'rm -f "$tmp"' EXIT
 while IFS=$'\t' read -r tag f dir name; do
   [ "$dir" = from-tags ] && want_cfg="$want_cfg $name"
   git show "$tag:$f" > "$tmp"
@@ -87,7 +95,7 @@ while IFS=$'\t' read -r tag f dir name; do
     echo "CHANGED  $dir/$name differs from what $tag shipped as $f — the corpus is evidence; fix the migrator, not the corpus"; bad=1
   fi
   case " $seen_tags " in *" $tag "*) ;; *) seen_tags="$seen_tags $tag" ;; esac
-done < <(shipped)
+done < "$inventory"
 for p in "$corpus"/from-tags/*; do
   [ -e "$p" ] || continue
   case " $want_cfg " in *" $(basename "$p") "*) ;; *) echo "EXTRA    from-tags/$(basename "$p") — no tag shipped it"; bad=1 ;; esac

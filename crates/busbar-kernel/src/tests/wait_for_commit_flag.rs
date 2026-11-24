@@ -9,7 +9,7 @@ use std::hint::black_box;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::state::App;
+use crate::state::{App, AppHandle, InvocationId};
 
 fn generation(wait_for_commit: Option<bool>) -> Arc<App> {
     let base = crate::inbound::native::tests::app();
@@ -28,15 +28,52 @@ fn the_flag_is_the_generations_and_off_without_resolved_limits() {
     assert!(generation(Some(true)).wait_for_commit());
 }
 
-#[test]
-fn an_admitted_request_keeps_its_generations_flag_when_the_next_one_differs() {
-    let admitted = generation(Some(false));
-    let held = Arc::clone(&admitted);
-    let _next = generation(Some(true));
+#[tokio::test]
+async fn an_admitted_request_keeps_its_generations_flag_when_the_next_one_differs() {
+    const CHILD: &str = "BUSBAR_WAIT_FOR_COMMIT_FIXTURE_CHILD";
+    const WITNESS: &str = "wait-for-commit generation fixture completed";
+    if std::env::var_os(CHILD).is_none() {
+        let current = std::thread::current();
+        let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact", current.name().expect("test name"), "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .expect("run the publication fixture in its own process");
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains(WITNESS),
+            "publication fixture failed: {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    let live = AppHandle::new(generation(Some(false)));
+    let prior = live.load();
+    let admit = |app: &Arc<App>, id| {
+        let invocation = InvocationId::from_request_id(std::num::NonZeroU64::new(id).unwrap());
+        live.admit_current(app, invocation, |_| Ok::<(), std::convert::Infallible>(()))
+            .expect("admit against the serving generation")
+    };
+    let admitted = admit(&prior, 1);
+    assert!(!admitted.generation().wait_for_commit());
+
+    let mut next = (*prior).clone();
+    next.limits
+        .as_mut()
+        .expect("resolved limits")
+        .wait_for_commit = true;
+    live.swap(Arc::new(next)).await;
+
+    let after = live.load();
+    let later = admit(&after, 2);
+    assert!(later.generation().wait_for_commit());
     assert!(
-        !held.wait_for_commit(),
+        !admitted.generation().wait_for_commit(),
         "a request never sees the flag flip mid-flight"
     );
+    println!("{WITNESS}");
 }
 
 /// Prints nanoseconds per check for the flag and for a plain `bool` branch. Asserts only that the

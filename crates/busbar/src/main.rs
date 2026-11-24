@@ -1308,14 +1308,7 @@ async fn run(
             .map(|store| store.authoring(&authoring_seal)),
     )
     .unwrap_or_else(|error| die(format!("effective Store settings: {error}")));
-    let boot_store = if serde_json::to_value(
-        cfg.store
-            .as_ref()
-            .map(|store| store.authoring(&authoring_seal)),
-    )
-    .unwrap_or_else(|error| die(format!("effective Store settings: {error}")))
-        == base_store_settings
-    {
+    let boot_store = if record_bootstrap_store == base_store_settings {
         Some(anchor_store)
     } else {
         if principal_transition
@@ -1329,6 +1322,7 @@ async fn run(
         )
     };
 
+    drop(base_store_settings);
     let _boot_store_binding = boot_store;
     let native_bootstrap_sources = bootstrap_ready.sources();
     let serving_ready = root::min3_boot::prepare_serving(
@@ -1483,6 +1477,8 @@ async fn run(
             .await
             .unwrap_or_else(|error| die(format!("cold record bootstrap refused: {error}")));
     }
+
+    drop(record_bootstrap_store);
 
     let observation_reservation = export_observers
         .reserve(serving_ready.export_names())
@@ -2141,7 +2137,12 @@ fn serve_thread_per_core(
                              runtime {i}): {e}"
                             ))
                         });
-                    let stop = listener.stopper();
+                    let stop = listener.stopper().unwrap_or_else(|e| {
+                        die(format!(
+                            "cannot retain the stop handle for data listener '{listen}' \
+                             (per-core runtime {i}): {e}"
+                        ))
+                    });
                     if let Some(balance) = &balancer {
                         balance.watch_listener(stop.clone());
                     }

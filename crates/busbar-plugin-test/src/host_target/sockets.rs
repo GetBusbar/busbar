@@ -167,6 +167,7 @@ struct State {
     failures: HashMap<&'static str, usize>,
     expected: HashMap<&'static str, usize>,
     finished: bool,
+    finish_attempted: bool,
 }
 /// A finite, explicitly authorized set of loopback database endpoints.
 pub struct SocketTargets {
@@ -259,6 +260,7 @@ impl SocketTargets {
     }
     pub fn finish(&self) -> Result<(), ConfigError> {
         let mut s = lock(&self.state);
+        s.finish_attempted = true;
         if !s.slots.is_empty()
             || self.count.load(Ordering::Acquire) != s.idle.len()
             || s.failures != s.expected
@@ -653,7 +655,7 @@ impl Drop for SocketTargets {
         for slot in s.slots.values() {
             slot.entry.revoke();
         }
-        let fail = !s.finished
+        let fail = !s.finish_attempted
             && (!s.slots.is_empty()
                 || s.failures != s.expected
                 || self.count.load(Ordering::Acquire) > s.idle.len());
@@ -852,7 +854,7 @@ impl Opening<'_> {
                         SocketOutcome::Fresh
                     },
                 };
-                s.events.push(e);
+                record_event(&mut s, e);
             }
         }
         Ok(answer)
@@ -860,14 +862,26 @@ impl Opening<'_> {
 }
 
 fn event(s: &mut State, owner: Owner, slot: &Slot, outcome: SocketOutcome) {
-    s.events.push(SocketEvent {
-        instance: owner.0,
-        chain: owner.1,
-        connection: owner.2,
-        pooled: slot.pooled,
-        destination: slot.destination,
-        outcome,
-    });
+    record_event(
+        s,
+        SocketEvent {
+            instance: owner.0,
+            chain: owner.1,
+            connection: owner.2,
+            pooled: slot.pooled,
+            destination: slot.destination,
+            outcome,
+        },
+    );
+}
+
+const MAX_SOCKET_EVENTS: usize = 16_384;
+fn record_event(s: &mut State, event: SocketEvent) {
+    if s.events.len() == MAX_SOCKET_EVENTS {
+        s.failures.insert("event-history-limit", 1);
+    } else {
+        s.events.push(event);
+    }
 }
 
 #[cfg(test)]
@@ -877,3 +891,28 @@ mod session_tests;
 #[path = "socket_session.rs"]
 mod session;
 pub use session::{SocketCaller, SocketSession};
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    #[test]
+    fn event_overflow_is_bounded_and_cannot_silently_pass() {
+        let mut state = State::default();
+        for _ in 0..MAX_SOCKET_EVENTS + 10 {
+            record_event(
+                &mut state,
+                SocketEvent {
+                    instance: 1,
+                    chain: 2,
+                    connection: 3,
+                    pooled: 4,
+                    destination: "127.0.0.1:1234".parse().expect("address"),
+                    outcome: SocketOutcome::Fresh,
+                },
+            );
+        }
+        assert_eq!(state.events.len(), MAX_SOCKET_EVENTS);
+        assert_eq!(state.failures.get("event-history-limit"), Some(&1));
+        assert_ne!(state.failures, state.expected);
+    }
+}

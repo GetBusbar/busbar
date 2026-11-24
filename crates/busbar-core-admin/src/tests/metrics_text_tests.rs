@@ -205,7 +205,7 @@ fn metrics_text_appends_and_never_shrinks_the_buffer() {
     out.push_str("keep\n");
     let before = out.capacity();
     encode(&mut out, &f, Format::PlainText).unwrap();
-    assert!(out.starts_with("keep\n# HELP g \n"));
+    assert_eq!(out, "keep\n# HELP g \n# TYPE g gauge\ng 1\n");
     assert_eq!(
         out.capacity(),
         before,

@@ -68,27 +68,41 @@ mod tests {
             (
                 coded::member_set_members_invalid("convoy 'c' names no truck"),
                 3105,
+                "convoy 'c' names no truck",
             ),
             (
                 coded::member_set_failover_invalid("convoy 'c' budget"),
                 3106,
+                "convoy 'c' budget",
             ),
             (
                 coded::member_set_on_exhausted_invalid("convoy 'c' fallback"),
                 3107,
+                "convoy 'c' fallback",
             ),
             (
                 coded::member_set_affinity_invalid("convoy 'c' header"),
                 3108,
+                "convoy 'c' header",
             ),
-            (coded::member_set_fallback_cycle("c -> d -> c"), 3109),
+            (
+                coded::member_set_fallback_cycle("c -> d -> c"),
+                3109,
+                "c -> d -> c",
+            ),
             (
                 coded::member_set_breaker_invalid("convoy 'c' cooldown"),
                 3110,
+                "convoy 'c' cooldown",
             ),
-            (coded::member_set_hooks_invalid("convoy 'c' hook"), 3111),
+            (
+                coded::member_set_hooks_invalid("convoy 'c' hook"),
+                3111,
+                "convoy 'c' hook",
+            ),
         ];
-        for (message, code) in built {
+        for (message, code, detail) in built {
+            assert_eq!(message.detail(), detail);
             assert_eq!(message.code(), code);
             let text = message.to_string();
             assert!(

@@ -657,26 +657,27 @@ impl<R: UpChunks> Relay<'_, R> {
                 None => std::future::pending::<Event>().await,
             }
         };
-        let streams = async {
-            if self.prefer_far {
-                tokio::select! { biased; event=far=>event, event=caller=>event }
-            } else {
-                tokio::select! { biased; event=caller=>event, event=far=>event }
-            }
-        };
-        let event = tokio::select! {
+        tokio::select! {
             biased;
             ending = super::port_session::core_ending(self.effects) => Event::Core(ending),
             event = timer => event,
-            event = streams => event,
-        };
-        match &event {
-            Event::Client(_) => self.prefer_far = true,
-            Event::Up(_) => self.prefer_far = false,
-            _ => {}
+            event = next_stream_event(&mut self.prefer_far,caller,far) => event,
         }
-        event
     }
+}
+
+async fn next_stream_event(
+    prefer_far: &mut bool,
+    caller: impl std::future::Future<Output = Event>,
+    far: impl std::future::Future<Output = Event>,
+) -> Event {
+    let event = if *prefer_far {
+        tokio::select! {biased; event=far=>event, event=caller=>event}
+    } else {
+        tokio::select! {biased; event=caller=>event, event=far=>event}
+    };
+    *prefer_far = matches!(&event, Event::Client(_));
+    event
 }
 
 /// One REFUSAL(502) for the plane: the far end failed mid-session.

@@ -4,7 +4,7 @@ version = "1.6.0"
 publish = false            # internal workspace crate; plugins name it by git
 edition = "2024"
 rust-version = "1.97"
-description = "The MIN-3 plugin interface: the records codec, Host services, Need steps, the plugin header and the seven kind traits (ABI-MIN3-INTERFACE §2-§10). Wave 0 lands it as compiling stubs."
+description = "The MIN-3 plugin interface: the records codec, Host services, Need steps, the plugin header and the seven kind traits (ABI-MIN3-INTERFACE §2-§10)."
 license = "Apache-2.0"
 
 [lib]

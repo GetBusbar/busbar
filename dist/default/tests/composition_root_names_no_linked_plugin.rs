@@ -517,3 +517,12 @@ two = "tools"
         "a seam no row drives is not declared"
     );
 }
+
+#[test]
+fn required_min3_row_has_its_axis_and_section_without_a_cargo_feature() {
+    let manifest = "[dependencies]\nimage = { path = 'image' }\n[package.metadata.busbar.linked]\nseat = \"image\"\n[package.metadata.busbar.linked-axes]\nseat = \"min3-images\"\n[package.metadata.busbar.linked-section]\nseat = \"pools\"";
+    let cfgs = generator::build_cfgs(manifest, &|_| false);
+    for cfg in ["linked_axis_min3_images", "linked_section_pools"] {
+        assert!(cfgs.contains(&(cfg.to_owned(), true)));
+    }
+}

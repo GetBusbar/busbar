@@ -259,6 +259,11 @@ impl InstanceMetrics {
     /// a refused list changes nothing.
     pub fn declare(&self, decls: &[MetricDecl<'_>]) -> Result<(), DeclareError> {
         check(decls)?;
+        self.install_declarations(decls);
+        Ok(())
+    }
+
+    fn install_declarations(&self, decls: &[MetricDecl<'_>]) {
         let mut book = self.lock();
         let mut old = std::mem::take(&mut book.series);
         book.ids.clear();
@@ -277,7 +282,6 @@ impl InstanceMetrics {
         }
         let Book { ids, misfits, .. } = &mut *book;
         misfits.retain(|id| ids.contains_key(id));
-        Ok(())
     }
 
     /// Record a validated wire observation without allocating label references. One
@@ -589,7 +593,7 @@ impl Recorder {
     ) -> Result<Arc<InstanceMetrics>, DeclareError> {
         check(decls)?;
         let metrics = self.instance(kind, name);
-        metrics.declare(decls)?;
+        metrics.install_declarations(decls);
         Ok(metrics)
     }
 

@@ -19,11 +19,20 @@ impl JournalRecord {
     /// The bytes of this record: the fixed header, then the body, in a fresh buffer. Read-back
     /// only: a recovery hands a record back in these bytes (`busbar_kernel`'s journal recovery);
     /// a caller with a buffer of its own uses [`JournalRecord::encode_into`].
+    ///
+    /// # Panics
+    /// Panics if the record length exceeds the wire or buffer limit.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = vec![0u8; JOURNAL_HEADER_BYTES + self.body.len()];
-        self.encode_onto(&mut bytes);
-        bytes
+        self.try_encode()
+            .expect("journal record exceeds the supported encoding length")
+    }
+
+    /// Encode into a fresh buffer, returning an error if the record exceeds a length limit.
+    pub fn try_encode(&self) -> Result<Vec<u8>, crate::journal::JournalLengthError> {
+        let mut bytes = Vec::new();
+        self.try_encode_into(&mut bytes)?;
+        Ok(bytes)
     }
 
     /// Read one record back out of its bytes.

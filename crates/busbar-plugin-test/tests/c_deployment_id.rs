@@ -143,24 +143,7 @@ const OWN_PROCESS: &str = "BUSBAR_C_DEPLOYMENT_ID_OWN_PROCESS";
 /// process-wide and keep-once, so a walk that must start with no id cannot share a process with any case that
 /// publishes one. The parent passes only when that child ran exactly this one test and it passed.
 fn own_process(name: &str, arm: impl FnOnce()) {
-    if std::env::var_os(OWN_PROCESS).is_some_and(|child| child == name) {
-        arm();
-        return;
-    }
-    let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
-        .args(["--exact", name, "--test-threads=1", "--nocapture"])
-        .env(OWN_PROCESS, name)
-        .output()
-        .expect("run this test in its own process");
-    let (stdout, stderr) = (
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-    assert!(
-        out.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed"),
-        "{name} in its own process: {}\n{stdout}\n{stderr}",
-        out.status
-    );
+    crate::arena_rig::own_process(OWN_PROCESS, name, arm);
 }
 
 /// `ids`: the first half (what each instance saw), or with `handover` the bootstrap stage alone (its leases, no

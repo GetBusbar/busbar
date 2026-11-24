@@ -80,20 +80,23 @@ const _: () = assert!(!core::mem::needs_drop::<Cell<u64>>());
 const _: () = assert!(!core::mem::needs_drop::<ManuallyDrop<RefCell<Option<Mail>>>>());
 
 impl ChainKey {
-    /// A fresh key on this thread. Panics (FAULT `Exhausted`) once the image has issued 2^32 − 2 ordinals.
+    /// A fresh key on this thread. Panics (FAULT `Exhausted`) when the thread ordinal or this thread's serial is exhausted.
     fn mint() -> ChainKey {
         let mut thread = THREAD.get();
         if thread == 0 {
             thread = NEXT_THREAD
                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
-                    (next < u32::MAX).then_some(next + 1)
+                    next.checked_add(1)
                 })
                 .unwrap_or_else(|_| {
                     panic!("busbar-plugin-abi: thread ordinals exhausted (Exhausted)")
                 });
             THREAD.set(thread);
         }
-        let serial = SERIAL.get() + 1;
+        let serial = SERIAL
+            .get()
+            .checked_add(1)
+            .expect("busbar-plugin-abi: chain serial exhausted (Exhausted)");
         SERIAL.set(serial);
         ChainKey { thread, serial }
     }
@@ -350,10 +353,13 @@ mod tests {
         let mut out = Reply::new();
         RawWrite::room(&mut out, 5).ok();
         RawWrite::append(&mut out, b"stale");
-        let fail = Fail::failed_because(failed::F_UPSTREAM, "é".repeat(FAIL_TEXT_WIRE_MAX))
-            .with_fact(fact::FACT_RETRY_AFTER_S, 30)
-            .with_fact(fact::FACT_BACKEND_STATUS, 503)
-            .with_error(7071);
+        let fail = Fail::failed_because(
+            failed::F_UPSTREAM,
+            format!("x{}", "é".repeat(FAIL_TEXT_WIRE_MAX)),
+        )
+        .with_fact(fact::FACT_RETRY_AFTER_S, 30)
+        .with_fact(fact::FACT_BACKEND_STATUS, 503)
+        .with_error(7071);
         assert_eq!(write_fail(&mut out, &fail).ok(), Some(Status::FAILED));
         let recs: Vec<_> = Records::new(out.as_bytes()).map(|r| r.ok()).collect();
         let tags: Vec<_> = recs.iter().map(|r| r.map(|r| r.tag)).collect();
@@ -376,7 +382,7 @@ mod tests {
             (head.status, head.code),
             (Status::FAILED.0, failed::F_UPSTREAM)
         );
-        assert!(detail.len() <= FAIL_TEXT_WIRE_MAX && detail.len() >= FAIL_TEXT_WIRE_MAX - 1);
+        assert_eq!(detail.len(), FAIL_TEXT_WIRE_MAX - 1);
         assert!(
             core::str::from_utf8(detail).is_ok(),
             "cut at a char boundary"
