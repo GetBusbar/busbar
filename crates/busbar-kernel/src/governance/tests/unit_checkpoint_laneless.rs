@@ -842,3 +842,103 @@ async fn a_store_recovered_terminal_intent_is_never_marked_sent_here() {
     let _ = second.keep_recovery_events(&terminal, &sent).await;
     assert_unmarked("after a sent-here keep of a selected Intent");
 }
+
+/// WHO: a restarted process whose Store holds a unit whose terminal was fully durable before the
+/// crash: the first process sealed it (`sealed_here`), persisted the sealed snapshot (phase P)
+/// and kept its Intents as sent here (phase T), then died before they settled.
+/// DOES: (K4A ruling) after replay the unit's flush item is never `sealed_here`, before or after
+/// another pass, and none of its replayed Intents is marked sent here: each keeps its unknown
+/// landing and the unit stays in custody.
+/// WHY: `sealed_here` is a fact about this process. A terminal durable before the crash was
+/// sealed and possibly sent by the dead process; marking it here would resend or settle an
+/// operation whose landing this process cannot know.
+#[tokio::test]
+async fn a_terminal_durable_before_the_crash_is_never_sealed_here_after_replay() {
+    let store = crate::real_store::core().await;
+    let journal = Arc::new(Journal::default());
+    let sink = crate::governance::unit_checkpoint_store::fixture::sink().await;
+    let cm = grouped_cost();
+    let key = key("vk_k4a_durable_terminal", Some("g"));
+    store.identity().put_key(&key).await.unwrap();
+    let now = crate::store::now();
+
+    // The first process seals the terminal, persists it (P) and keeps its Intents (T), then dies.
+    let first = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    attach(&first, &journal, &sink).await;
+    let grant = first.try_admit(&cm, &key, "", now).expect("admitted");
+    let mut unit = laneless_unit(&cm, &key, now, 0x84);
+    unit.metered = true;
+    unit.provider = Some("k4a-durable".into());
+    assert!(first.finish_unit_checkpoint(unit.clone()));
+    drop(grant);
+    let item = first
+        .unit_flush_item(unit.id)
+        .unwrap()
+        .expect("the ended unit is in custody");
+    assert!(item.sealed_here, "the first process sealed the terminal");
+    let terminal = item
+        .snapshot
+        .terminal
+        .clone()
+        .expect("the terminal is sealed");
+    assert!(
+        !terminal.is_empty(),
+        "the metered unit has a terminal operation"
+    );
+    sink.persist(&item.snapshot).await.unwrap();
+    let sent = vec![true; terminal.len()];
+    for result in first.keep_recovery_events(&terminal, &sent).await {
+        result.unwrap();
+    }
+    for event in &terminal {
+        assert!(
+            first.recovery_sent_here(event.operation_id),
+            "the first process kept its Intent as sent here"
+        );
+    }
+    drop(first);
+
+    // The restart replays both the sealed snapshot and the kept Intents.
+    let second = GovState::new_with_core(store.core(), None, None)
+        .await
+        .unwrap();
+    attach(&second, &journal, &sink).await;
+    let assert_not_sealed_here = |when: &str| {
+        let item = second
+            .unit_flush_item(unit.id)
+            .unwrap()
+            .expect("the replayed unit is in custody");
+        assert!(
+            !item.sealed_here,
+            "{when}: a terminal durable before the crash is never sealed here"
+        );
+        assert_eq!(
+            item.snapshot.terminal.as_ref(),
+            Some(&terminal),
+            "{when}: the replayed terminal is the durable one, not a reseal"
+        );
+        for event in &terminal {
+            assert!(
+                !second.recovery_sent_here(event.operation_id),
+                "{when}: a replayed durable Intent is never marked sent here"
+            );
+            assert_ne!(
+                second.recovery_event(event.operation_id).map(|e| e.state),
+                Some(crate::governance::recovery::RecoveryState::Settled),
+                "{when}: an Intent of unknown landing does not settle"
+            );
+        }
+        assert!(
+            second.unit_checkpoint_pending(&unit.id),
+            "{when}: the unit stays in custody"
+        );
+    };
+    assert_not_sealed_here("after the boot flush");
+    assert!(
+        second.flush_unit_checkpoints().await.is_err(),
+        "the unit still awaits resolution"
+    );
+    assert_not_sealed_here("after another pass");
+}

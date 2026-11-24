@@ -151,21 +151,16 @@ pub fn validate_groups_in(
         }
         if let Some(parent) = &group.parent {
             if !groups.contains_key(parent) {
-                let mut detail =
-                    format!("groups.{name} names parent '{parent}', which does not exist.");
-                let example = BTreeMap::from([(
-                    parent,
-                    serde_json::json!({ "limits": [{ "requests": 0, "per": "minute" }] }),
-                )]);
-                if let Ok(yaml) = busbar_contract::yaml::to_string(&example) {
-                    detail.push_str("\nPaste this under groups and set its limits:\n\n");
-                    for line in yaml.lines() {
-                        detail.push_str("    ");
-                        detail.push_str(line);
-                        detail.push('\n');
-                    }
-                }
-                errors.push(coded::config_group_invalid(detail).into());
+                // K3: the documented flow-style stub, its key escaped (operator text pasted into YAML).
+                let key = yaml_key(parent);
+                errors.push(
+                    coded::config_group_invalid(format!(
+                        "groups.{name} names parent '{parent}', which does not exist.\n\
+                     Paste this under groups and set its limits:\n\n    \
+                     {key}:\n      limits:\n        - {{ requests: 0, per: minute }}\n"
+                    ))
+                    .into(),
+                );
                 continue;
             }
         }
@@ -188,6 +183,19 @@ pub fn validate_groups_in(
             cursor = groups.get(cur).and_then(|g| g.parent.as_deref());
         }
     }
+}
+
+/// A group name as a one-line YAML mapping key for a paste-ready stub: the YAML scalar writer's
+/// form (quoted and escaped when the name needs it), so an operator's group name cannot inject
+/// structure into the block they paste. A name the writer refuses or spreads over several lines
+/// is written as a JSON string, a valid YAML double-quoted scalar: the stub is never dropped.
+fn yaml_key(name: &str) -> String {
+    busbar_contract::yaml::to_string(name)
+        .ok()
+        .map(|text| text.trim_end_matches('\n').to_owned())
+        .filter(|text| !text.is_empty() && !text.contains('\n'))
+        .or_else(|| serde_json::to_string(name).ok())
+        .unwrap_or_else(|| String::from("\"\""))
 }
 
 pub fn resolve_child_default<'a>(
