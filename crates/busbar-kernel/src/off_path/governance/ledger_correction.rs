@@ -1663,7 +1663,9 @@ impl GovState {
                     .iter()
                     .map(|(bucket, _)| self.budget.shard_index(bucket)),
             );
-            let pending = {
+            // A capacity refusal (Unplaced, Exceeds) leaves this block with the rows it was
+            // judged on; every other outcome is the staged correction.
+            let staged = 'held: {
                 let mut guards: Vec<(usize, _)> = order
                     .iter()
                     .map(|shard| (*shard, self.budget.shard_at(*shard).write()))
@@ -1705,9 +1707,10 @@ impl GovState {
                     );
                     for (class, change) in nonzero(adj.delta) {
                         if change.is_negative() && dated_segment.is_none() && historical.is_none() {
-                            return Ok(Err(ledger_cold::ledger_correction_unplaced(
-                                bucket, *window, class,
-                            )));
+                            break 'held Err((
+                                ledger_cold::ledger_correction_unplaced(bucket, *window, class),
+                                snapshots.clone(),
+                            ));
                         }
                         let held = |segment: Option<&LaneCell>| {
                             segment
@@ -1718,12 +1721,15 @@ impl GovState {
                         let dated_count = held(dated_segment);
                         let capacity = prepare!(dated_count.checked_add(held(historical)));
                         if moved(capacity, change).is_none() {
-                            return Ok(Err(AdjustRefused::Exceeds {
-                                bucket: bucket.clone(),
-                                class: class.into(),
-                                count: capacity,
-                                delta: change,
-                            }));
+                            break 'held Err((
+                                AdjustRefused::Exceeds {
+                                    bucket: bucket.clone(),
+                                    class: class.into(),
+                                    count: capacity,
+                                    delta: change,
+                                },
+                                snapshots.clone(),
+                            ));
                         }
                         prepare!(move_unit(
                             &mut plain_after,
@@ -1849,7 +1855,36 @@ impl GovState {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .insert(adj.key_id.into(), pending.clone());
-                pending
+                Ok(pending)
+            };
+            let pending = match staged {
+                Ok(pending) => pending,
+                // The rows were read before the shards were held. A flush that captured the
+                // live debt and landed its write in between leaves neither the live cell (its
+                // watermark moved) nor these rows (read before the write) holding the counts,
+                // so a valid correction would be refused on a view that never existed. The
+                // commit's row condition catches a stale view only for a correction that is
+                // sent; a refusal is final, so it is given only on rows the store still holds.
+                Err((refused, judged)) => {
+                    let mut stale = false;
+                    for (at, row) in &judged {
+                        let mut now = prepare!(
+                            self.core_store()?
+                                .ledger()
+                                .get_usage(&at.bucket_id, at.window_start)
+                                .await
+                        );
+                        prepare!(correction::canonical_ledger(&mut now));
+                        if now != *row {
+                            stale = true;
+                            break;
+                        }
+                    }
+                    if stale {
+                        continue;
+                    }
+                    return Ok(Err(refused));
+                }
             };
             let decision = self.decide_usage_correction(&pending).await?;
             self.corrections
