@@ -24,8 +24,9 @@ use crate::records::{
     put_nested_in, put_pair_in, put_parts, put_prefixed_nested_in,
 };
 
-/// The four class sizes (§10.1): 4 KiB, 64 KiB, 1 MiB, 16 MiB.
-pub(crate) const CLASSES: [usize; 4] = [4 << 10, 64 << 10, 1 << 20, 16 << 20];
+/// The four class sizes (§10.1): 4 KiB, 64 KiB, 1 MiB, 16 MiB. One definition: busbar-ffi's, whose `grow` grows to
+/// them (HOT-3 B).
+pub(crate) use busbar_ffi::host::CLASSES;
 
 /// The class whose size is exactly `cap`, if any.
 fn class_of(cap: usize) -> Option<usize> {
@@ -395,6 +396,25 @@ pub struct BufQueues {
 
 static GLOBAL: OnceLock<BufQueues> = OnceLock::new();
 
+/// HOT-3 B, busbar-ffi `grow`'s take: a block of exactly the class `size` from the global queues (this thread's
+/// magazine first; a miss allocates it zeroed and is counted), all zero. None for a size that is no class.
+fn grow_take(size: usize) -> Option<Vec<u8>> {
+    class_of(size)?;
+    let mut buf = BufQueues::global().take(size, 0);
+    Some(core::mem::take(&mut buf.buf))
+}
+
+/// HOT-3 B, busbar-ffi `grow`'s give: the block it outgrew, which it wiped whole, back to the global queues (a
+/// block of no class, or one whose queue is full, is freed and counted in `drops`).
+fn grow_give(block: Vec<u8>) {
+    BufQueues::global().release(OutBuf {
+        buf: block,
+        len: 0,
+        high_water: 0,
+        max_out: 0,
+    });
+}
+
 /// C-CANCEL-OPEN (IF §14 round 8: queues instrumented to record acquire and release): one block leaving or coming
 /// back to the queues, as the process's [`observe_bufs`] observer sees it, on the thread that moved it.
 #[derive(Clone, Copy, Debug)]
@@ -430,7 +450,14 @@ impl BufQueues {
         }
     }
     pub fn global() -> &'static BufQueues {
-        GLOBAL.get_or_init(|| BufQueues::new(BufQueueCaps::default()))
+        GLOBAL.get_or_init(|| {
+            // HOT-3 B: busbar-ffi's `grow` takes and returns its blocks here (installed once, with the queues).
+            busbar_ffi::host::pool_blocks(busbar_ffi::host::BlockPool {
+                take: grow_take,
+                give: grow_give,
+            });
+            BufQueues::new(BufQueueCaps::default())
+        })
     }
     pub fn acquire(&'static self, max_out: usize) -> HostOut {
         HostOut {
@@ -992,6 +1019,31 @@ mod tests {
             (0, 0),
             "pops and pushes on the shared queues for {ROUNDS} steady rounds of classes 0-2"
         );
+    }
+
+    /// HOT-3 B: busbar-ffi's `grow` takes its block from this thread's magazine and gives the outgrown one back
+    /// to it: a block given back is the next one taken (no allocation), all zero; a size of no class is refused.
+    #[test]
+    fn a_grow_takes_and_gives_its_blocks_through_the_pool() {
+        std::thread::spawn(|| {
+            let _ = BufQueues::global();
+            let first = grow_take(CLASSES[1]).expect("a class-1 block");
+            assert_eq!(first.len(), CLASSES[1]);
+            assert!(all_zero(&first));
+            let at = first.as_ptr().addr();
+            grow_give(first);
+            let again = grow_take(CLASSES[1]).expect("a class-1 block");
+            assert_eq!(
+                again.as_ptr().addr(),
+                at,
+                "the block given back is taken again"
+            );
+            assert!(all_zero(&again));
+            grow_give(again);
+            assert!(grow_take(CLASSES[1] + 8).is_none(), "no class");
+        })
+        .join()
+        .expect("the thread ran");
     }
 
     /// BUFQ-REST (XRAY-ROUND2 H6): a thread gives back the blocks it holds and never uses. After a burst leaves
