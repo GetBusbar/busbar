@@ -1295,16 +1295,14 @@ impl PlaneMoney {
             let delivered = (200..=299).contains(&caller_status);
             let fold = open.usage_fold();
             let counts = fold.counts();
-            if !self.finish_checkpoint_unread(key, &open, counts, delivered, open.unread) {
-                let settling = open.settling_grant().map(Arc::as_ref);
-                self.bill(
-                    &open.money,
-                    open.provider.as_deref(),
-                    counts,
-                    settling,
-                    || delivered,
-                );
-            }
+            let settling = open.settling_grant().map(Arc::as_ref);
+            self.bill(
+                &open.money,
+                open.provider.as_deref(),
+                counts,
+                settling,
+                || delivered,
+            );
         }
         open.fee.refundable = open.money.fee.refunds(caller_status, &open.last);
         // Its participation ends here, as before: a refund it completes is in the unit's tail.
@@ -1464,55 +1462,6 @@ impl PlaneMoney {
             audit: captured_facts(self.post.as_ref(), key)
                 .or_else(|| open.checkpoint_audit.clone()),
         })
-    }
-
-    fn finish_checkpoint(
-        &self,
-        key: UnitKey,
-        open: &Open,
-        counts: &[(u32, busbar_contract::Count)],
-        metered: bool,
-    ) -> bool {
-        self.finish_checkpoint_unread(key, open, counts, metered, None)
-    }
-
-    fn finish_checkpoint_unread(
-        &self,
-        key: UnitKey,
-        open: &Open,
-        counts: &[(u32, busbar_contract::Count)],
-        metered: bool,
-        unread: Option<ReasonCode>,
-    ) -> bool {
-        if !self.gov.unit_checkpoints_enabled() {
-            // THE SWITCH (designer SWA condition 1, UNW hole 1): no custody carries the
-            // usage-unread mark any more; it rides the unit's money tail (the unit end every
-            // caller opened), and the caller bills the unit itself.
-            if let Some(reason) = unread {
-                crate::governance::batch::seam::add(|tail| tail.mark_unread(reason.as_str()));
-            }
-            return false;
-        }
-        if let Some(mut snapshot) = self.checkpoint_snapshot(key, open, counts, metered) {
-            snapshot.unread =
-                unread.map(|reason| busbar_contract::kept::Text::fixed(reason.as_str()));
-            busbar_contract::stage_probe::tick(
-                busbar_contract::stage_probe::Derive::CheckpointStage,
-            );
-            // The admission's last unit gives its hold on capped windows back in the step that
-            // publishes its counts, under the same shard guards (design d).
-            let settling = open.settling_grant();
-            self.gov.finish_unit_checkpoint_then(snapshot, || {
-                if let Some(grant) = settling {
-                    grant.give_back_units();
-                }
-            });
-        } else {
-            tracing::error!(unit = key.get(), checkpoint = %hex::encode(open.checkpoint_id),
-                "terminal unit count conversion failed; running custody remains unresolved");
-        }
-        // An invalid terminal report cannot fall back to an independently owned ordinary bill.
-        true
     }
 
     /// Post the unit's counts. `settling`: the admission's grant when this unit is its last fee
@@ -1941,23 +1890,6 @@ impl MoneySeam for PlaneMoney {
                 open.checkpoint_audit = Some(audit);
             }
         }
-        if !unchanged && self.gov.unit_checkpoints_enabled() && !open.ledgered {
-            let counts = reported(units);
-            let Some(snapshot) = self.checkpoint_snapshot(
-                ctx.key,
-                open,
-                &counts,
-                bills(usage_only(&open.money, counts.iter().copied())),
-            ) else {
-                open.snapshot_refused = true;
-                return Checkpoint::Unpriced;
-            };
-            open.snapshot_refused = false;
-            busbar_contract::stage_probe::tick(
-                busbar_contract::stage_probe::Derive::CheckpointStage,
-            );
-            self.gov.stage_unit_checkpoint(snapshot);
-        }
         if past_ceiling {
             return Checkpoint::Cut;
         }
@@ -1978,7 +1910,7 @@ impl MoneySeam for PlaneMoney {
     fn cancelled(&self, ctx: &UnitCtx, bill: &CancelBill) {
         // M10 dark seam: what this end applies is the unit's tail (off until SW).
         let tail = crate::governance::batch::seam::unit_end(ctx.key.get());
-        let (money, provider, settling, removed, durable) = {
+        let (money, provider, settling, removed) = {
             let mut all = self.shard(ctx.key);
             let Some(open) = all.get_mut(&ctx.key) else {
                 return;
@@ -1987,13 +1919,6 @@ impl MoneySeam for PlaneMoney {
                 return;
             }
             open.ledgered = true;
-            let durable = self.finish_checkpoint_unread(
-                ctx.key,
-                open,
-                &bill.billed,
-                bills(usage_only(&open.money, bill.billed.iter().copied())),
-                bill.unread.or(open.unread),
-            );
             let money = open.money.clone();
             let provider = open.provider.clone();
             // Ledgered: the unit takes no new participant, so whether it is the last is settled.
@@ -2003,17 +1928,15 @@ impl MoneySeam for PlaneMoney {
             } else {
                 None
             };
-            (money, provider, settling, removed, durable)
+            (money, provider, settling, removed)
         };
-        if !durable {
-            self.bill(
-                &money,
-                provider.as_deref(),
-                &bill.billed,
-                settling.as_deref(),
-                || bills(usage_only(&money, bill.billed.iter().copied())),
-            );
-        }
+        self.bill(
+            &money,
+            provider.as_deref(),
+            &bill.billed,
+            settling.as_deref(),
+            || bills(usage_only(&money, bill.billed.iter().copied())),
+        );
         drop(removed);
         drop(tail);
     }
@@ -2041,30 +1964,25 @@ impl MoneySeam for PlaneMoney {
         if let Some((open, owed)) = removed {
             if owed {
                 let counts = reported(&open.last);
-                if !self.finish_checkpoint_unread(
-                    ctx.key,
-                    &open,
+                let settling = open.settling_grant().map(Arc::as_ref);
+                self.bill(
+                    &open.money,
+                    open.provider.as_deref(),
                     &counts,
-                    bills(usage_only(&open.money, counts.iter().copied())),
-                    open.unread,
-                ) {
-                    let settling = open.settling_grant().map(Arc::as_ref);
-                    self.bill(
-                        &open.money,
-                        open.provider.as_deref(),
-                        &counts,
-                        settling,
-                        || bills(usage_only(&open.money, counts.iter().copied())),
-                    );
+                    settling,
+                    || bills(usage_only(&open.money, counts.iter().copied())),
+                );
+                // THE SWITCH (designer SWA condition 1, UNW hole 1): no custody carries the
+                // usage-unread mark any more; it rides the unit's money tail.
+                if let Some(reason) = open.unread {
+                    crate::governance::batch::seam::add(|tail| tail.mark_unread(reason.as_str()));
                 }
             } else if !open.ledgered {
-                // Empty abandoned units still retire their last running snapshot. THE SWITCH (B2):
-                // without a sink nothing retires it, so the unit is billed explicitly (zero counts:
-                // the fee stands, the settling grant goes back) and that applied effect is its tail.
-                if !self.finish_checkpoint(ctx.key, &open, &[], false) {
-                    let settling = open.settling_grant().map(Arc::as_ref);
-                    self.bill(&open.money, open.provider.as_deref(), &[], settling, || false);
-                }
+                // THE SWITCH (B2): an empty abandoned unit has no checkpoint to retire it, so it is
+                // billed explicitly (zero counts: the fee stands, the settling grant goes back) and
+                // that applied effect is its tail.
+                let settling = open.settling_grant().map(Arc::as_ref);
+                self.bill(&open.money, open.provider.as_deref(), &[], settling, || false);
             }
 
             drop(open);
@@ -2103,7 +2021,7 @@ impl MoneySeam for PlaneMoney {
     fn session_ended(&self, ctx: &UnitCtx) {
         // M10 dark seam: what this end applies is the unit's tail (off until SW).
         let tail = crate::governance::batch::seam::unit_end(ctx.key.get());
-        let (money, provider, counts, settling, removed, durable) = {
+        let (money, provider, counts, settling, removed) = {
             let mut all = self.shard(ctx.key);
             let Some(open) = all.get_mut(&ctx.key) else {
                 return;
@@ -2115,13 +2033,6 @@ impl MoneySeam for PlaneMoney {
             let money = open.money.clone();
             let provider = open.provider.clone();
             let counts = reported(&open.last);
-            let durable = self.finish_checkpoint_unread(
-                ctx.key,
-                open,
-                &counts,
-                bills(usage_only(&open.money, counts.iter().copied())),
-                open.unread,
-            );
             // Ledgered: the unit takes no new participant, so whether it is the last is settled.
             let settling = open.settling_grant().cloned();
             let removed = if open.abandoned {
@@ -2129,17 +2040,15 @@ impl MoneySeam for PlaneMoney {
             } else {
                 None
             };
-            (money, provider, counts, settling, removed, durable)
+            (money, provider, counts, settling, removed)
         };
-        if !durable {
-            self.bill(
-                &money,
-                provider.as_deref(),
-                &counts,
-                settling.as_deref(),
-                || bills(usage_only(&money, counts.iter().copied())),
-            );
-        }
+        self.bill(
+            &money,
+            provider.as_deref(),
+            &counts,
+            settling.as_deref(),
+            || bills(usage_only(&money, counts.iter().copied())),
+        );
         drop(removed);
         drop(tail);
     }

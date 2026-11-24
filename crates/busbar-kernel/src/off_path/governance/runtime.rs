@@ -30,23 +30,6 @@ pub(crate) fn recovery_summarize_chains(
     Ok(selections.into_values().collect())
 }
 
-/// `recovery`: whether any operation still holds custody work (shutdown check).
-pub(crate) fn recovery_any_unsettled<'a>(
-    mut entries: impl Iterator<Item = &'a crate::governance::recovery::RecoveryEntry>,
-) -> bool {
-    entries.any(crate::governance::recovery::RecoveryEntry::unsettled)
-}
-
-/// `recovery`: `(staged, selected)` custody counts at a non-retired exit (SHUTDOWN-HANG §5).
-pub(crate) fn recovery_custody_counts<'a>(
-    entries: impl Iterator<Item = &'a crate::governance::recovery::RecoveryEntry>,
-) -> (usize, usize) {
-    entries.fold((0, 0), |(staged, selected), entry| {
-        let (s, x) = entry.custody();
-        (staged + usize::from(s), selected + usize::from(x))
-    })
-}
-
 /// `raw_recovery`: whether a recovered child's payload equals its retained descriptor, both with
 /// `origin` removed (recovery selection).
 pub(crate) fn raw_recovery_same_child<E>(

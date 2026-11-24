@@ -204,9 +204,9 @@ impl GovState {
             ))
         });
         let unit_checkpoints = unit_checkpoint::UnitCheckpointBook::default();
-        let admissions = Arc::new(super::drain::AdmissionGate::over(
-            unit_checkpoints.terminal_counter(),
-        ));
+        // UNWIRE: the gate counts no custody backlog (SW-E1: the only durability gate is the
+        // flusher stall and the outbox bound), so it is built over a backlog of its own.
+        let admissions = Arc::new(super::drain::AdmissionGate::over(Arc::default()));
         Ok(Self {
             observation_claims: claims::AsyncClaimSet::new(),
             observation_view: RwLock::default(),
@@ -1670,14 +1670,6 @@ impl GovState {
         buckets.extend(chain.iter().filter(|b| b.applies_to(plane, set)));
         let groups = cost.groups();
 
-        // A recovered unit may have sent only part of its raw custody. Admit against exact
-        // hydrated rows only after that custody settles and its targets have been refreshed.
-        for bucket in &buckets {
-            let window = budget_window(bucket.window, now);
-            if self.unresolved_unit_target(bucket.bucket_id, window) {
-                return Err(bucket_refusal(bucket, "budget", None, None, None));
-            }
-        }
         #[cfg(test)]
         admit_pause::reached();
 
@@ -1857,21 +1849,6 @@ impl GovState {
             }
         }
 
-        // The marks were read above before any guard. A terminal checkpoint that failed to apply
-        // since then left its counts out of the cells and marked its targets before its unit's
-        // hold could go back (by `settle_unit_hold` under these guards, or by the grant's drop
-        // under the hold table's lock, which the reservation above took after it). So a window
-        // judged here without that hold carries the mark: read again, still under every guard
-        // and before anything is charged. A refusal drops the grant, and its hold with it.
-        for bucket in &buckets {
-            let window = budget_window(bucket.window, now);
-            if self.unresolved_unit_target(bucket.bucket_id, window) {
-                drop(guards);
-                drop(grant);
-                return Err(bucket_refusal(bucket, "budget", None, None, None));
-            }
-        }
-
         let era = BudgetEra::at(crate::rate_apply::era_at(wall_ms()), now);
 
         grant.charge.era = era;
@@ -2006,26 +1983,6 @@ impl GovState {
                 &mut named,
             ) {
                 return Err(unit_budget_refusal(bucket, unit, now));
-            }
-        }
-        // FAIL CLOSED, as admission: a window a terminal checkpoint failed to apply to is short of
-        // that unit's counts, so no hold grows on it. Read under the guards judged under; a hold
-        // kept or shrunk cannot pass a cap and is resized as before. Refused, the hold stands.
-        {
-            let held = grant.unit_hold();
-            for (at, leg) in legs.iter().enumerate() {
-                let mut asked = Ok(Count::ZERO);
-                for same in legs.iter().filter(|same| same.cell == leg.cell) {
-                    asked = asked.and_then(|sum: Count| sum.checked_add(same.estimate));
-                }
-                let holding = held
-                    .as_ref()
-                    .map_or(Count::ZERO, |hold| hold.held(&leg.cell));
-                let grows = !matches!(asked, Ok(asked) if asked <= holding);
-                let (bi, _) = named[at];
-                if grows && self.unresolved_unit_target(buckets[bi].bucket_id, leg.cell.window) {
-                    return Err(bucket_refusal(buckets[bi], "budget", None, None, None));
-                }
             }
         }
         let mut held = grant.unit_hold();

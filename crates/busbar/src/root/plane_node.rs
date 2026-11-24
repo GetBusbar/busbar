@@ -1934,11 +1934,10 @@ impl Sealing {
                 delegate: ran.delegate,
             },
         };
-        let unit = seal.key.get();
         // The line is built and its content hashed BEFORE the book's lock (SEALING-FIX §3.2): the
         // lock covers only the clock read, the link trailer, the stage and the head publish. The
         // request path never signs; the notary stamps pages off this path.
-        let (journal, run, hints) = match line {
+        let (journal, run) = match line {
             Some(id) => {
                 let mut inputs = inputs;
                 inputs.what.incarnation = id.incarnation;
@@ -1946,24 +1945,15 @@ impl Sealing {
                 let mut book = book.lock().unwrap_or_else(|poison| poison.into_inner());
                 let journal = book.journal.clone();
                 let (_, run) = book.stage_prepared(prepared, &seal.pass, token)?;
-                (journal, run, book.audit_hints.clone())
+                (journal, run)
             }
             None => {
                 let mut book = book.lock().unwrap_or_else(|poison| poison.into_inner());
                 let journal = book.journal.clone();
                 let (_, run) = book.stage_line(inputs, seal.pass, token)?;
-                (journal, run, book.audit_hints.clone())
+                (journal, run)
             }
         };
-        // The unit's checkpoint removal reads this one line by the evidence sealed here, not by a
-        // journal scan (SHUTDOWN-HANG F1a). A unit with no checkpoint entry is a counted miss.
-        if let Some(gov) = hints.as_ref().and_then(std::sync::Weak::upgrade) {
-            if gov.unit_checkpoints_enabled() {
-                if let Some(line) = run.carried().next() {
-                    gov.note_unit_audit(unit, line.seq, line.hash).ok();
-                }
-            }
-        }
         Ok(StagedAudit { journal, run })
     }
 }

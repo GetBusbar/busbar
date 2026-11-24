@@ -192,6 +192,7 @@ pub struct UnitRemoval<'a> {
 pub(crate) mod book;
 
 pub use book::UnitAuditMiss;
+#[cfg(test)]
 pub(crate) use book::UnitCustody;
 use book::{Pending, PendingBook};
 
@@ -201,13 +202,6 @@ pub(crate) struct UnitCheckpointBook {
     pub(crate) sink: OnceLock<Arc<StoreUnitCheckpoints>>,
     pub(crate) pending: PendingBook,
     flushing: tokio::sync::Mutex<()>,
-}
-
-impl UnitCheckpointBook {
-    /// The terminal-backlog mirror the admission gate reads (SHUTDOWN-HANG F4a).
-    pub(super) fn terminal_counter(&self) -> Arc<super::drain::Backlog> {
-        self.pending.terminal_counter()
-    }
 }
 
 /// A checkpoint refusal: its message is a fixed word of the program, so nothing is allocated.
@@ -675,32 +669,24 @@ impl GovState {
     }
 
     /// Admission's question, answered from the book's recovered-target index without its lock.
+    #[cfg(test)]
     pub(super) fn unresolved_unit_target(&self, bucket: &str, window: u64) -> bool {
         self.unit_checkpoints.pending.blocks(bucket, window)
     }
 
-    /// Synchronous shutdown barrier: reports and an active native flush retain
-    /// custody even when no RPC is currently being polled.
-    pub(crate) fn has_unsettled_unit_checkpoints(&self) -> bool {
-        !self.unit_checkpoints.pending.lock().is_empty()
-            || self.unit_checkpoints.flushing.try_lock().is_err()
-    }
-
     /// Every unit entry's custody facts, for a non-retired exit's classification.
+    #[cfg(test)]
     pub(crate) fn unit_checkpoint_states(&self) -> Vec<UnitCustody> {
         self.unit_checkpoints.pending.lock().custody_states()
     }
 
     /// Entries in custody, without copying them (the drain progress line).
+    #[cfg(test)]
     pub(crate) fn unit_checkpoint_count(&self) -> usize {
         self.unit_checkpoints.pending.lock().len()
     }
 
-    /// Whether a unit flush pass holds the book's flush lock right now.
-    pub(crate) fn unit_checkpoints_flushing(&self) -> bool {
-        self.unit_checkpoints.flushing.try_lock().is_err()
-    }
-
+    #[cfg(test)]
     pub(crate) fn unit_checkpoint_pending(&self, id: &[u8; 16]) -> bool {
         self.unit_checkpoints.pending.lock().get(id).is_some()
     }

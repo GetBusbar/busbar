@@ -17,18 +17,6 @@ pub(crate) fn item(kind: &'static str, detail: std::fmt::Arguments<'_>) -> Custo
     }
 }
 
-/// A persisted revision, or `none`.
-struct Revision(Option<u64>);
-
-impl std::fmt::Display for Revision {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
-            Some(n) => write!(f, "{n}"),
-            None => f.write_str("none"),
-        }
-    }
-}
-
 impl GovState {
     /// Walks the owners `has_unsettled_persistence` walks and sorts each item into one list.
     /// A completed request is never in none: before a flight captures it, it is a dirty cell or a
@@ -36,37 +24,6 @@ impl GovState {
     #[must_use]
     pub fn spend_custody(&self) -> SpendCustody {
         let mut out = SpendCustody::default();
-        for unit in self.unit_checkpoint_states() {
-            let id = hex::encode(unit.id);
-            let kind = if !unit.ended {
-                "running_unit"
-            } else if unit.persisted != Some(unit.revision) {
-                "terminal_unit"
-            } else {
-                "terminal_unit_persisted"
-            };
-            let entry = item(
-                kind,
-                format_args!(
-                    "checkpoint={id} revision={} persisted={} principal={} group={}",
-                    unit.revision,
-                    Revision(unit.persisted),
-                    unit.principal,
-                    unit.group,
-                ),
-            );
-            if kind == "terminal_unit" {
-                out.unpersisted.push(entry);
-            } else {
-                out.custody_only.push(entry);
-            }
-        }
-        if self.unit_checkpoints_flushing() {
-            out.in_doubt.push(item(
-                "unit_flush",
-                format_args!("a unit checkpoint flush is running"),
-            ));
-        }
         // THE SWITCH (E4): with the cold path on, a dirty cell, a rolled window or a pending
         // metering count is not unsaved spend: its counts left in a money tail when they were
         // applied, and the node's final batch answers for them (root `shutdown::incomplete`).
@@ -141,19 +98,6 @@ impl GovState {
                     .push(item("correction", format_args!("correction={key}")));
             }
         }
-        let (staged, selected) = self.recovery_custody_counts();
-        if staged != 0 {
-            out.in_doubt.push(item(
-                "recovery_staged",
-                format_args!("{staged} recovery original(s) staged and unconfirmed"),
-            ));
-        }
-        if selected != 0 {
-            out.custody_only.push(item(
-                "recovery_selected",
-                format_args!("{selected} recovery operation(s) selected, not yet settled"),
-            ));
-        }
         if self.has_unsettled_ticket_operations()
             || !self
                 .deleting_budget_buckets
@@ -183,20 +127,15 @@ impl GovState {
             }
         }
         let live = self.admissions().live();
-        let mut custody: std::collections::BTreeMap<[u8; 16], (u64, Option<u64>)> =
-            std::collections::BTreeMap::new();
-        for state in self.unit_checkpoint_states() {
-            custody.insert(state.id, (state.revision, state.persisted));
-        }
-        let mut units = Vec::with_capacity(evidence.len());
-        for unit in evidence {
-            let entry = custody.get(&unit.checkpoint).copied();
-            units.push(OpenAtExit {
-                persisted_revision: entry.and_then(|(_, persisted)| persisted),
-                staged_revision: entry.map(|(staged, _)| staged),
+        // No unit custody after UNWIRE: no open unit has a staged or persisted checkpoint revision.
+        let units = evidence
+            .into_iter()
+            .map(|unit| OpenAtExit {
+                persisted_revision: None,
+                staged_revision: None,
                 evidence: unit,
-            });
-        }
+            })
+            .collect::<Vec<_>>();
         ExitAdmissions {
             units,
             live,

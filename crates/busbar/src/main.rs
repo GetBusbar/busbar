@@ -1757,9 +1757,8 @@ async fn run(
         .as_ref()
         .and_then(|book| book.audit.as_ref().map(|audit| (book, audit)))
     {
-        // SEALING-FIX §3.9 floor (b), THE SWITCH: no unit checkpoint is in custody, so no line is
-        // named by one and an Ephemeral journal's cut has no custody floor. A line's money commits
-        // in the same candidate as the line (`durability::money_tails`).
+        // SEALING-FIX §3.9 floor (b) is gone with unit custody (UNWIRE): no checkpoint names a line,
+        // so the cut has no custody floor.
         let floor: Option<root::durability::notary::FloorHints> = None;
         audit.start_notary(
             audit_seal_every,

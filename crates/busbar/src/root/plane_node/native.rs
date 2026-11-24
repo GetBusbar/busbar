@@ -1358,9 +1358,6 @@ impl Node {
             {
                 return false;
             }
-            if let Some(staged) = native.staged.as_ref() {
-                staged.note_on_checkpoint(durability, key);
-            }
         }
         if !was_staged {
             if let Some(seq) = native.staged_seq() {

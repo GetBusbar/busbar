@@ -1573,7 +1573,6 @@ enum BookPhase {
     BindKeyset,
     SealAfterRestart,
     RestoreAmendments,
-    AttachRecovery,
     Hydrate,
     Ready,
 }
@@ -1901,12 +1900,7 @@ impl BookPreparation {
             self.durability.take().unwrap(),
         )));
         let shared = self.shared.as_ref().unwrap();
-        shared
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .audit_hints = Some(Arc::downgrade(&self.governance));
         // THE SWITCH (D1): no recovery sink and no unit checkpoint sink: nothing takes custody.
-        self.phase = BookPhase::AttachRecovery;
         self.phase = BookPhase::Hydrate;
         // B4: the cells come back as the frozen shared base plus every node's signed rows (plus
         // correction rows), summed through one checked total; this node is fresh.
