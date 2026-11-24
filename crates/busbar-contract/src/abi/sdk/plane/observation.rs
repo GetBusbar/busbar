@@ -148,27 +148,6 @@ pub enum ObservationResult {
     /// Definitive host refusal; never interpreted as successful zero usage.
     Refused,
 }
-/// Read the capability only from a strict complete host extension frame.
-pub fn supported(bytes: &[u8]) -> Result<bool, InvalidObservation> {
-    match extensions::unique(bytes, CAPABILITY).map_err(|_| InvalidObservation)? {
-        None => Ok(false),
-        Some(b"1") => Ok(true),
-        Some(_) => Err(InvalidObservation),
-    }
-}
-/// Read a host-issued scope without granting authority from possession alone.
-pub fn scope(bytes: &[u8]) -> Result<Option<ScopeId>, InvalidObservation> {
-    extensions::unique(bytes, SCOPE)
-        .map_err(|_| InvalidObservation)?
-        .map(|bytes| {
-            let scope: ScopeId = bytes.try_into().map_err(|_| InvalidObservation)?;
-            if scope == [0; 32] {
-                return Err(InvalidObservation);
-            }
-            Ok(scope)
-        })
-        .transpose()
-}
 /// Distinguish pending (None), durable completion and definitive refusal.
 pub fn result(bytes: &[u8]) -> Result<Option<ObservationResult>, InvalidObservation> {
     let Some(bytes) = extensions::unique(bytes, RESULT).map_err(|_| InvalidObservation)? else {
@@ -479,11 +458,6 @@ mod tests {
             result(&extensions::encode(&[(RESULT, br#"{"error":"refused"}"#)])).unwrap(),
             Some(ObservationResult::Refused)
         );
-        assert_eq!(
-            scope(&extensions::encode(&[(SCOPE, &[1; 32])])).unwrap(),
-            Some([1; 32])
-        );
-        assert!(scope(&extensions::encode(&[(SCOPE, &[1; 31])])).is_err());
     }
     #[test]
     fn malformed_and_duplicate_counts_are_refused() {
