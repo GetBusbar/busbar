@@ -296,6 +296,19 @@ pub fn bind_native_logins<'a>(
 /// bump (engine `g4/ldap-pin-held`) sets it `true` with the pin that carries the fixes.
 pub const CREDENTIAL_LOGIN_OFFERED: bool = false;
 
+/// Whether this generation serves a hosted credential (form) login: a bound method whose login
+/// kind is credential. Only then does `POST /auth/token` enter the credential-form seam; otherwise
+/// every POST is the headless exchange's, and no credential work (cookie, form body) is done for
+/// it. With [`CREDENTIAL_LOGIN_OFFERED`] false the bind refuses every credential login, so no
+/// served generation has one.
+pub(crate) fn credential_form_served(app: &App) -> bool {
+    app.login_methods.methods.values().any(|m| {
+        m.door
+            .get()
+            .is_some_and(|door| door.kind == LoginKind::Credential)
+    })
+}
+
 /// [`bind_native_logins`] with hosted credential sign-in offered, as the held LDAP pin bump will
 /// offer it: the kernel's own tests of the credential door run against it.
 #[cfg(test)]
