@@ -1305,6 +1305,7 @@ impl GovState {
                 return Err(negative());
             }
             cell.last_touch = now;
+            self.fleet.others_merged(bucket, window, None, &cell);
             crate::governance::sharded::put(&mut cells, bucket, cell);
             return Ok(Some(true));
         }
@@ -1340,6 +1341,8 @@ impl GovState {
             return Err(negative());
         }
         let changed = !change.is_empty() || cell.window_start != live.window_start;
+        self.fleet
+            .others_merged(bucket, window, Some(&*live), &cell);
         *live = cell;
         Ok(Some(changed))
     }
