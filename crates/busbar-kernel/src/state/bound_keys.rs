@@ -93,6 +93,23 @@ impl BoundKeys {
             hasher.write_usize(count);
             hasher.finish()
         };
+        self.get_hashed(hash, module, id, roles, role_bindings)
+    }
+
+    /// [`Self::get`] once the principal's hash is known. The hash only picks the bucket: the entry
+    /// served is the one whose module, id and every role (in order, and no more of them) equal the
+    /// principal's, so principals whose hashes collide never share a key.
+    fn get_hashed<'r, I>(
+        &self,
+        hash: u64,
+        module: &str,
+        id: &str,
+        roles: &impl Fn() -> I,
+        role_bindings: &crate::config::RoleBindings,
+    ) -> Option<Arc<VirtualKey>>
+    where
+        I: Iterator<Item = &'r str>,
+    {
         let epoch = crate::plane_grants::grant::described_epoch();
         let hit = {
             let table = self.table.read().unwrap_or_else(PoisonError::into_inner);

@@ -7,6 +7,9 @@
 //!   a principal's key is synthesized per request, as before the table existed: never refused,
 //!   never another principal's entry, and the table never grows past the bound, however the
 //!   principals' hashes fall.
+//! - The lookup (condition 6): the hash only picks the bucket. Principals whose hashes collide are
+//!   told apart by a full compare of module, id and every role in order, so none is ever served
+//!   another's key.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
@@ -20,6 +23,7 @@ use crate::config::RoleBindingCfg;
 const TERM: &str = "bkcap";
 const KIND: &str = "bkcap_a";
 const PROVIDER: &str = "provider-cap";
+const OTHER_PROVIDER: &str = "provider-cap-other";
 
 fn binding(group: &str, name: &str) -> RoleBindingCfg {
     RoleBindingCfg {
@@ -32,13 +36,19 @@ fn binding(group: &str, name: &str) -> RoleBindingCfg {
 
 fn bindings() -> crate::config::RoleBindings {
     crate::plane_grants::grant::declare_root_term(TERM, [KIND]);
-    BTreeMap::from([(
-        PROVIDER.into(),
-        BTreeMap::from([
-            ("reader".into(), binding("readers", "chat")),
-            ("writer".into(), binding("writers", "embed")),
-        ]),
-    )])
+    BTreeMap::from([
+        (
+            PROVIDER.into(),
+            BTreeMap::from([
+                ("reader".into(), binding("readers", "chat")),
+                ("writer".into(), binding("writers", "embed")),
+            ]),
+        ),
+        (
+            OTHER_PROVIDER.into(),
+            BTreeMap::from([("reader".into(), binding("other-readers", "chat"))]),
+        ),
+    ])
 }
 
 /// What `synthesize_bound_key` writes for the principal, the table's reference.
@@ -161,4 +171,72 @@ fn a_full_table_never_grows_through_an_occupied_bucket() {
             "a full table grew through an occupied bucket"
         );
     }
+}
+
+/// Condition 6: principals forced into ONE bucket (the same hash), chosen to defeat any partial
+/// compare: the same id under other roles, the same roles in another order, a role list that is a
+/// prefix of another, another module, a near-prefix id, and a principal the bindings grant
+/// nothing. Each is served its own key (or its own refusal), on first sight and on every hit after.
+#[test]
+fn principals_whose_hashes_collide_are_told_apart_by_a_full_compare() {
+    const HASH: u64 = 7;
+    let bindings = bindings();
+    let keys = BoundKeys::default();
+    let principals: [(&str, &str, &[&str]); 8] = [
+        (PROVIDER, "alice", &["reader"]),
+        (PROVIDER, "alice", &["reader", "writer"]),
+        (PROVIDER, "alice", &["writer", "reader"]),
+        (PROVIDER, "alice", &["writer"]),
+        (PROVIDER, "bob", &["reader"]),
+        (OTHER_PROVIDER, "alice", &["reader"]),
+        (PROVIDER, "alic", &["reader"]),
+        (PROVIDER, "alice", &[]),
+    ];
+    let lookup = |module: &str, id: &str, roles: &[&str]| {
+        keys.get_hashed(HASH, module, id, &|| roles.iter().copied(), &bindings)
+    };
+    let first: Vec<_> = principals
+        .iter()
+        .map(|&(module, id, roles)| lookup(module, id, roles))
+        .collect();
+    {
+        let table = keys.table.read().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(table.buckets.len(), 1, "every principal shares one bucket");
+    }
+    assert_eq!(entries(&keys), principals.len(), "one entry per principal");
+    for _ in 0..2 {
+        for (&(module, id, roles), first) in principals.iter().zip(&first) {
+            let served = lookup(module, id, roles);
+            let direct = synthesized(&bindings, module, id, roles);
+            assert!(
+                served.as_deref() == direct.as_deref(),
+                "{module}/{id}/{roles:?}: served another principal's key"
+            );
+            match (&served, first) {
+                (Some(served), Some(first)) => assert!(
+                    Arc::ptr_eq(served, first),
+                    "{module}/{id}/{roles:?}: a hit serves the principal's own entry"
+                ),
+                (None, None) => {}
+                _ => panic!("{module}/{id}/{roles:?}: a hit changed the outcome"),
+            }
+        }
+    }
+    // The outcomes really differ, so a shared entry could not have passed the checks above.
+    let groups: Vec<_> = first
+        .iter()
+        .map(|key| key.as_ref().map(|key| (key.id.clone(), key.group.clone())))
+        .collect();
+    let held = |id: &str, group: &str| Some((String::from(id), Some(String::from(group))));
+    assert_eq!(groups[0], held("alice", "readers"));
+    assert_eq!(groups[3], held("alice", "writers"));
+    assert_eq!(groups[4], held("bob", "readers"));
+    assert_eq!(groups[5], held("alice", "other-readers"));
+    assert_eq!(groups[6], held("alic", "readers"));
+    assert_eq!(groups[7], None, "a roleless principal earns nothing here");
+    assert_ne!(
+        first[1].as_ref().unwrap().generation_hash,
+        first[2].as_ref().unwrap().generation_hash,
+        "the same roles in another order are another principal"
+    );
 }
