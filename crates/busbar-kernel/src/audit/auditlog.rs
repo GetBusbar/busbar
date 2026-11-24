@@ -496,7 +496,6 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "recovery_list",
     "recovery_resolve",
     "self_serve.mint",
-    "session.emit",
     "shutdown.drain_incomplete",
     "store.connected",
     "store.disconnected",

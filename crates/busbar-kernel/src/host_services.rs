@@ -963,10 +963,6 @@ pub struct CoreServicesInputs {
 
 pub use crate::channels::line_carriers::CarrierSink;
 
-pub(crate) const SESSION_EMIT_ACTION: &str = "session.emit";
-
-pub(crate) const SESSION_NOT_OPEN: &str = "no such carrier session is open for this instance";
-
 /// ONE DECISION ATTEMPT, as either path builds it (r3 §4.2). Request context is captured here, at
 /// build time, because the durable write may run on the host workers (condition B-C2).
 pub(crate) struct DecisionAttempt {
@@ -3030,30 +3026,6 @@ impl KernelServices {
             answer,
             at_ms,
         )
-    }
-
-    /// `session.emit`: write `bytes`, unsolicited, on the open carrier session `session`.
-    pub fn session_emit(&self, caller: &Caller, session: u64, bytes: &[u8]) -> Stored {
-        let Some(principal) = self.sessions.emit(caller.incarnation(), session, bytes) else {
-            return Stored::refused(SESSION_NOT_OPEN);
-        };
-
-        // `session:<u64>` is at most 28 bytes: the audit subject is spelled on the stack.
-        let mut subject = [0u8; 28];
-        let subject = {
-            use std::io::Write as _;
-            let mut at = &mut subject[..];
-            let _ = write!(at, "session:{session}");
-            let len = 28 - at.len();
-            std::str::from_utf8(&subject[..len]).unwrap_or_default()
-        };
-        crate::audit::auditlog::emit_admin_hostless_now(
-            SESSION_EMIT_ACTION,
-            subject,
-            busbar_contract::vocab::OUTCOME_APPLIED,
-            &principal,
-        );
-        Stored::ready(0)
     }
 
     /// Publish, bind, revoke or prepare scoped outbound custody. READY is a nonzero scalar revision
