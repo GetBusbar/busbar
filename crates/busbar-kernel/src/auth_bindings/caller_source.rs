@@ -143,6 +143,46 @@ pub fn presented<'h>(carrier: &CallerCarrier, head: &'h http::HeaderMap) -> Opti
     crate::auth::carried_named([carrier.field()], head).filter(|value| !value.is_empty())
 }
 
+/// The head fields a data-chain position's declared carriers consume. (Red stub: header places only.)
+#[must_use]
+pub fn consumed_fields(carriers: &[DeclaredCarrier]) -> Vec<&str> {
+    carriers
+        .iter()
+        .filter(|c| c.place == CarrierPlace::Header)
+        .map(|c| &*c.field)
+        .collect()
+}
+
+/// A plane describe's caller carriers judged at load. (Red stub: nothing refused.)
+#[must_use]
+pub fn describe_refusal(
+    _instance: &str,
+    _carriers: &[busbar_ports::plane::ProtocolCallerCarrier],
+) -> Option<String> {
+    None
+}
+
+/// A plane image's declared scope kinds judged at load. (Red stub: nothing refused.)
+#[must_use]
+pub fn reserved_kind_refusal(_image: &str, _kinds: &[&str]) -> Option<String> {
+    None
+}
+
+/// The provider bindings with the Caller-source members' own. (Red stub: no name judgement.)
+///
+/// # Errors
+/// Every refusal text.
+pub fn bind_with_callers(
+    plan: &super::ProviderPlan<'_>,
+    caller: &dyn Fn(&super::MemberView<'_>) -> bool,
+) -> Result<super::ProviderBindings, Vec<String>> {
+    let mut bindings = super::bind_providers(plan)?;
+    let callers = bind_caller(plan, caller)?;
+    bindings.implicit.extend(callers.implicit);
+    bindings.by_caller = callers.by_attempt;
+    Ok(bindings)
+}
+
 /// The lines of the admitted head a Caller-source member may read (rule 5): every line of each carrier
 /// assembly fixed for the seat's Caller-source members ([`caller_fields`]), as the head holds them, in order,
 /// duplicates kept, so the one grammar ([`presented`]) gives them the gate's one reading. Captured once per

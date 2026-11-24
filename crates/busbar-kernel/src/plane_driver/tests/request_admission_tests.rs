@@ -656,3 +656,90 @@ fn command_registration_retains_the_real_definition_without_a_url_walk() {
 /// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
 /// `prompt_caching`; a pool member owns `reasoning`.
 const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
+
+/// BYOK-MODEL B1 (designer 2A-sec 15:40), the grant half: a spill is reached only under the grant a direct
+/// call of its target needs. Caller-source set `a` falls back to Caller-source set `b` (one provider, one
+/// carrier: the one fallback assembly admits); a key granted `allow_caller_credential: [a]` alone is admitted
+/// on `a` and its grants hold `a`'s walk only, so the walk never spills into `b` for it; a key granted both
+/// holds both walks.
+#[test]
+fn a_spill_is_judged_by_the_targets_own_grant() {
+    use crate::config::{self, providers};
+    use crate::plane_driver::provider_catalog::ProviderPlane;
+    let grammar = crate::tests::pools_grammar("seat");
+    let definitions = providers::catalog_from_str(
+        "provider:\n  protocol: wire\n  base_url: https://upstream.example\n",
+        &grammar,
+    )
+    .unwrap();
+    let deployment = config::deploy_from_yaml_str("providers:\n  provider: {api_key: none}\npools:\n  models:\n    m:\n      provider: provider\n      upstream_model: wire-m\n  a: {members: [m], upstream_credentials: passthrough, on_exhausted: {fallback_set: b}}\n  b: {members: [m], upstream_credentials: passthrough}\n", &grammar).unwrap();
+    let mut resolved = config::resolve_with_provider_planes(
+        &deployment,
+        &definitions,
+        &[ProviderPlane {
+            instance: "seat".into(),
+            image: "image".into(),
+            protocols: ["wire".into()].into(),
+            schema: r#"{"type":"object","additionalProperties":false}"#.into(),
+            member_paths: vec!["/models/*".into()],
+            group_paths: vec!["/*".into()],
+            words: busbar_contract::member_set::MemberSetWords {
+                set: "pool",
+                sets: "pools",
+                member: "model",
+                members: "models",
+            },
+            want_keys: vec!["context_max".into()],
+            settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+            caller_carriers: vec![busbar_ports::plane::ProtocolCallerCarrier {
+                protocol: "wire".into(),
+                carrier: busbar_ports::auth::DeclaredCarrier {
+                    place: busbar_ports::auth::CarrierPlace::Header,
+                    field: "x-api-key".into(),
+                    scheme: None,
+                    proof: false,
+                },
+            }],
+        }],
+    )
+    .unwrap();
+    let routes = RequestRoutes::new(
+        "seat",
+        Some(Arc::from("pool")),
+        Some(Arc::new(resolved.catalogs.remove("seat").unwrap())),
+        None,
+    )
+    .unwrap();
+    let granted = |sets: &[&str]| {
+        Arc::new(VirtualKey {
+            id: "byok".into(),
+            enabled: true,
+            allowed_scopes: Some(
+                sets.iter()
+                    .map(|set| {
+                        busbar_contract::records::ScopeRef::of(
+                            crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND,
+                            *set,
+                        )
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        })
+    };
+    for (unit, sets, walks) in [(90, &["a"][..], 1), (91, &["a", "b"][..], 2)] {
+        let (ctx, _lease) = context_with_key(unit, granted(sets));
+        let walk = RequestWalk::new(&ctx).unwrap();
+        let receipt = allocation(ctx)
+            .forward(&routes, &walk, Some("a"))
+            .expect("the grant of `a` admits a call of `a`");
+        assert_eq!(receipt.member_grants().len(), walks, "{sets:?}");
+        assert!(receipt
+            .member_grants()
+            .contains_key(receipt.walk_key().unwrap()));
+    }
+    // A key granted `b` alone is not admitted on `a`.
+    let (ctx, _lease) = context_with_key(92, granted(&["b"]));
+    let walk = RequestWalk::new(&ctx).unwrap();
+    assert!(allocation(ctx).forward(&routes, &walk, Some("a")).is_err());
+}
