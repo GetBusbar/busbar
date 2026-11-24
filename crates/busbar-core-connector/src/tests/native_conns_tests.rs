@@ -16,7 +16,7 @@ use busbar_contract::abi::mechanism::rendering::{ReadBlob, ReadNeed};
 use busbar_contract::conn::{
     ConnError, Conns, DeclaredConns, InstanceId, NeedId, NeedRefusal, OpenDesc, PollConns,
 };
-use busbar_ports::plane::core_carrier::{HTTP as CARRIER_HTTP, WEBSOCKET as CARRIER_WEBSOCKET};
+use busbar_ports::plane::core_carrier::{HTTP as CARRIER_HTTP, FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX};
 use busbar_ports::transport::{
     ConnIn, EmitParts, TransportEvent, TransportOut, TransportPort, TransportSession,
 };
@@ -209,7 +209,7 @@ fn a_need_no_old_entry_serves_is_declared_natively_and_framed() {
 fn an_open_whose_carrier_no_image_carries_is_refused_naming_why() {
     let connector = connector();
     connector
-        .carry_natively(vec![carrier(CARRIER_WEBSOCKET)], storage())
+        .carry_natively(vec![carrier(CARRIER_FRAMED_DUPLEX)], storage())
         .unwrap();
     DeclaredConns::declare(&connector, OWNER, NEED, &need(), None, None).unwrap();
     assert_eq!(

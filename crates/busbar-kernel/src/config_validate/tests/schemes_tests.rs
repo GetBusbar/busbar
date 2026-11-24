@@ -4,7 +4,7 @@
 use super::*;
 use busbar_plugin_abi::plane::{CARRIER_DATAGRAM, CARRIER_STDIO};
 use busbar_ports::plane::core_carrier::{
-    GRPC as CARRIER_GRPC, HTTP as CARRIER_HTTP, WEBSOCKET as CARRIER_WEBSOCKET,
+    FRAMED_MESSAGES as CARRIER_FRAMED_MESSAGES, HTTP as CARRIER_HTTP, FRAMED_DUPLEX as CARRIER_FRAMED_DUPLEX,
 };
 
 fn declared(scheme: &str, secured: bool, default_port: u16) -> DeclaredScheme {
@@ -68,7 +68,7 @@ fn a_declaration_core_cannot_dial_is_refused_whole() {
             messages: false,
         },
         DeclaredCarrier {
-            carrier: CARRIER_WEBSOCKET,
+            carrier: CARRIER_FRAMED_DUPLEX,
             schemes: &again,
             rides_streams: false,
             messages: true,
@@ -120,13 +120,13 @@ fn the_explicit_carriers_follow_the_declarations() {
             messages: false,
         },
         DeclaredCarrier {
-            carrier: CARRIER_GRPC,
+            carrier: CARRIER_FRAMED_MESSAGES,
             schemes: &[],
             rides_streams: true,
             messages: false,
         },
         DeclaredCarrier {
-            carrier: CARRIER_WEBSOCKET,
+            carrier: CARRIER_FRAMED_DUPLEX,
             schemes: &messages,
             rides_streams: false,
             messages: true,
@@ -134,14 +134,14 @@ fn the_explicit_carriers_follow_the_declarations() {
     ])
     .expect("valid");
     let on_stream = table.dial_scheme("x-stream").expect("declared");
-    assert_eq!(on_stream.carrier(CARRIER_GRPC), Ok(CARRIER_GRPC));
+    assert_eq!(on_stream.carrier(CARRIER_FRAMED_MESSAGES), Ok(CARRIER_FRAMED_MESSAGES));
     let on_messages = table.dial_scheme("x-msg").expect("declared");
-    assert_eq!(on_messages.carrier(CARRIER_DEFAULT), Ok(CARRIER_WEBSOCKET));
+    assert_eq!(on_messages.carrier(CARRIER_DEFAULT), Ok(CARRIER_FRAMED_DUPLEX));
     for (row, refused) in [
         (
             &on_stream,
             &[
-                CARRIER_WEBSOCKET,
+                CARRIER_FRAMED_DUPLEX,
                 CARRIER_DATAGRAM,
                 CARRIER_STDIO,
                 6,
@@ -152,7 +152,7 @@ fn the_explicit_carriers_follow_the_declarations() {
             &on_messages,
             &[
                 CARRIER_HTTP,
-                CARRIER_GRPC,
+                CARRIER_FRAMED_MESSAGES,
                 CARRIER_DATAGRAM,
                 CARRIER_STDIO,
                 7,
@@ -177,11 +177,11 @@ fn the_explicit_carriers_follow_the_declarations() {
         }
     }
     assert_eq!(
-        table.spelled_for("x-stream://h/p?q", CARRIER_WEBSOCKET),
+        table.spelled_for("x-stream://h/p?q", CARRIER_FRAMED_DUPLEX),
         Some("x-msg://h/p?q".to_owned())
     );
-    assert_eq!(table.spelled_for("x-msg://h/p", CARRIER_WEBSOCKET), None);
-    assert_eq!(table.spelled_for("gopher://h/p", CARRIER_WEBSOCKET), None);
+    assert_eq!(table.spelled_for("x-msg://h/p", CARRIER_FRAMED_DUPLEX), None);
+    assert_eq!(table.spelled_for("gopher://h/p", CARRIER_FRAMED_DUPLEX), None);
 }
 
 /// A destination takes its scheme from before the first `://`; none is refused naming the accepted schemes.
@@ -224,15 +224,15 @@ fn the_bridge_rows_are_the_distributions_declarations() {
     for (scheme, secured, port, default) in [
         ("http", false, 80, CARRIER_HTTP),
         ("https", true, 443, CARRIER_HTTP),
-        ("ws", false, 80, CARRIER_WEBSOCKET),
-        ("wss", true, 443, CARRIER_WEBSOCKET),
+        ("ws", false, 80, CARRIER_FRAMED_DUPLEX),
+        ("wss", true, 443, CARRIER_FRAMED_DUPLEX),
     ] {
         let row = bridge.dial_scheme(scheme).expect(scheme);
         assert_eq!((row.secured, row.default_port), (secured, port), "{scheme}");
         assert_eq!(row.carrier(CARRIER_DEFAULT), Ok(default), "{scheme}");
     }
     assert_eq!(
-        bridge.spelled_for("https://h/x", CARRIER_WEBSOCKET),
+        bridge.spelled_for("https://h/x", CARRIER_FRAMED_DUPLEX),
         Some("wss://h/x".to_owned())
     );
 }
