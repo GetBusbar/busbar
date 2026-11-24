@@ -231,7 +231,8 @@ pub const ROUTE_POLICY_SELECTIONS_TOTAL: &str = "busbar_route_policy_selections_
 
 pub const ROUTE_POLICY_REJECTIONS_TOTAL: &str = "busbar_route_policy_rejections_total";
 
-pub const HOOK_PROJECT_OVER_CAP_TOTAL: &str = "busbar_hook_project_over_cap_total";
+/// Shared with the plugin loader, which refuses and counts an over-cap projection.
+pub use busbar_contract::plane::HOOK_PROJECT_OVER_CAP_TOTAL;
 
 /// Calls made to a hook (every attempt, fallbacks included), by hook name and call point.
 pub const HOOK_CALLS_TOTAL: &str = "busbar_hook_calls_total";
