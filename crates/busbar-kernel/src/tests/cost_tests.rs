@@ -5,8 +5,9 @@ use super::*;
 use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::config::RateEntryCfg;
 use busbar_contract::json::{self, JsonValueTrait};
-use busbar_contract::records::{
-    VirtualKey, RESERVED_UNITS, UNIT_CACHE_READ, UNIT_CACHE_WRITE, UNIT_INPUT, UNIT_OUTPUT,
+use busbar_contract::records::VirtualKey;
+use busbar_contract::test_units::{
+    RESERVED_UNITS, UNIT_CACHE_READ, UNIT_CACHE_WRITE, UNIT_INPUT, UNIT_OUTPUT,
 };
 use busbar_kernel_ledger::cost::{whole, Money, MoneyError, Tally, STANDARD_TIER_BP};
 use std::collections::BTreeMap;
@@ -24,19 +25,20 @@ fn bucket_money<'a>(
     tally.money()
 }
 
-fn card(entries: &[(&str, f64, f64)]) -> BTreeMap<String, RateEntryCfg> {
+/// A card of lanes each pricing input and output at the given nano-units per unit and both cache
+/// classes at 0.
+fn card(entries: &[(&str, u64, u64)]) -> BTreeMap<String, RateEntryCfg> {
     entries
         .iter()
         .map(|(m, i, o)| {
             (
                 m.to_string(),
-                RateEntryCfg {
-                    input_utok: *i,
-                    output_utok: *o,
-                    cache_read_utok: 0.0,
-                    cache_write_utok: Some(0.0),
-                    ..Default::default()
-                },
+                RateEntryCfg::of([
+                    (UNIT_INPUT, *i),
+                    (UNIT_OUTPUT, *o),
+                    (UNIT_CACHE_READ, 0),
+                    (UNIT_CACHE_WRITE, 0),
+                ]),
             )
         })
         .collect()
@@ -70,10 +72,9 @@ fn selected_resource_limits_never_enter_request_money_buckets() {
     let group = cost.group_named("team").unwrap();
     assert_eq!(group.buckets.len(), 1);
     assert_eq!(group.buckets[0].requests_cap, Some(9));
-    assert_eq!(group.buckets[0].tokens_cap, None);
     assert_eq!(
         group.buckets[0].unit_cap(LimitMetric::Unit("tokens").as_str()),
-        group.buckets[0].tokens_cap
+        None
     );
 }
 
@@ -136,7 +137,7 @@ fn absent_rate_card_prices_tokens_at_zero() {
 
 #[test]
 fn present_rate_card_derives_integer_spend() {
-    let c = card(&[("gpt-5", 2.5, 10.0)]);
+    let c = card(&[("gpt-5", 2_500, 10_000)]);
     let cm = resolve_card_fee(Some(&c), 0);
     assert!(cm.pricing_enabled());
     let t = toks(1_000_000, 1_000_000);
@@ -155,13 +156,12 @@ fn present_rate_card_derives_integer_spend() {
 fn nano_scale_keeps_sub_micro_precision() {
     let c = BTreeMap::from([(
         "m".to_string(),
-        RateEntryCfg {
-            input_utok: 3.125,
-            output_utok: 0.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 3125),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
+        ]),
     )]);
     let cm = resolve_card_fee(Some(&c), 0);
     let t = toks(8, 0);
@@ -173,7 +173,7 @@ fn nano_scale_keeps_sub_micro_precision() {
 
 #[test]
 fn unknown_model_with_card_is_unpriced_and_refuses() {
-    let c = card(&[("gpt-5", 1.0, 1.0)]);
+    let c = card(&[("gpt-5", 1_000, 1_000)]);
     let cm = resolve_card_fee(Some(&c), 0);
     assert!(cm.lane_unpriced("mystery-model"));
     assert!(!cm.lane_unpriced("gpt-5"));
@@ -190,8 +190,8 @@ fn unknown_model_with_card_is_unpriced_and_refuses() {
 #[test]
 fn reprice_on_read_recomputes_derived_spend() {
     let t = toks(1_000_000, 0);
-    let wrong = resolve_card_fee(Some(&card(&[("m", 10.0, 0.0)])), 0);
-    let fixed = resolve_card_fee(Some(&card(&[("m", 5.0, 0.0)])), 0);
+    let wrong = resolve_card_fee(Some(&card(&[("m", 10_000, 0)])), 0);
+    let fixed = resolve_card_fee(Some(&card(&[("m", 5_000, 0)])), 0);
     assert_eq!(
         bucket_money(&wrong, [("m", &t)], 0).and_then(Money::minor_i64),
         Ok(1000)
@@ -205,7 +205,7 @@ fn reprice_on_read_recomputes_derived_spend() {
 
 #[test]
 fn canonical_money_refuses_an_overflow_never_wraps_or_pins() {
-    let cm = resolve_card_fee(Some(&card(&[("m", 1e15, 0.0)])), 0);
+    let cm = resolve_card_fee(Some(&card(&[("m", 1_000_000_000_000_000_000, 0)])), 0);
     let t = toks(u64::MAX, 0);
     assert_eq!(
         bucket_money(&cm, [("m", &t)], 0).and_then(Money::minor_i64),
@@ -220,15 +220,21 @@ fn canonical_money_refuses_an_overflow_never_wraps_or_pins() {
 
 #[test]
 fn rate_card_is_sole_cost_source_and_drives_routing_scalar() {
-    let c = card(&[("gpt-5", 2.5, 10.0)]);
-    let r = crate::cost::RateNanos::from_cfg(&c["gpt-5"]);
+    let c = card(&[("gpt-5", 2_500, 10_000)]);
+    let r = c["gpt-5"].class_rates();
     assert_eq!(
-        (r.input, r.output),
-        (2_500, 10_000),
+        (r.get(UNIT_INPUT), r.get(UNIT_OUTPUT)),
+        (Some(Some(2_500)), Some(Some(10_000))),
         "nano-unit rates come straight from the card"
     );
 
-    let scalar = crate::config::rate_entry_per_mtok(&c["gpt-5"]);
+    // Routing reads each class's price off the card (micro-units per unit); the lane's mean of
+    // its input and output is the same 6.25 the retired one-number routing scalar gave.
+    let cm = resolve_card_fee(Some(&c), 0);
+    let input = cm.routing_price("gpt-5", UNIT_INPUT).expect("priced");
+    let output = cm.routing_price("gpt-5", UNIT_OUTPUT).expect("priced");
+    assert_eq!((input, output), (2.5, 10.0));
+    let scalar = (input + output) / 2.0;
     assert!((scalar - 6.25).abs() < f64::EPSILON);
 
     let err = crate::tests::read_pool("members:\n  - model: gpt-5\n    cost_per_mtok: 4\n")
@@ -263,7 +269,10 @@ fn group_limits_resolve_to_per_window_buckets() {
     let minute = g.buckets.iter().find(|b| b.window == "minute").unwrap();
     assert_eq!(minute.bucket_id, "group:bob@minute");
     assert_eq!(minute.requests_cap, Some(10));
-    assert_eq!(minute.tokens_cap, Some(500));
+    assert_eq!(
+        minute.unit_cap(LimitMetric::Unit("tokens").as_str()),
+        Some(500)
+    );
     assert_eq!(minute.budget_cap, None);
     let day = g.buckets.iter().find(|b| b.window == "day").unwrap();
     assert_eq!(day.requests_cap, Some(1000));
@@ -272,14 +281,14 @@ fn group_limits_resolve_to_per_window_buckets() {
     for b in &g.buckets {
         assert_eq!(
             b.unit_cap(LimitMetric::Unit("tokens").as_str()),
-            b.tokens_cap
+            (b.window == "minute").then_some(500)
         );
     }
     let k = key(Some("bob"));
     for b in cm.chain_for(&k).expect("resolves").iter() {
         assert_eq!(
             b.unit_cap(LimitMetric::Unit("tokens").as_str()),
-            b.tokens_cap
+            (b.bucket_id == "group:bob@minute").then_some(500)
         );
     }
 }
@@ -378,12 +387,12 @@ fn chain_resolves_key_then_group_window_buckets() {
     assert!(b.group_name.is_none());
     assert_eq!(b.window, "total");
     assert_eq!(
-        (b.requests_cap, b.tokens_cap, b.budget_cap),
+        (
+            b.requests_cap,
+            b.unit_cap(LimitMetric::Unit("tokens").as_str()),
+            b.budget_cap
+        ),
         (None, None, None)
-    );
-    assert_eq!(
-        b.unit_cap(LimitMetric::Unit("tokens").as_str()),
-        b.tokens_cap
     );
     assert!(chain.group_indices().is_empty());
 }
@@ -407,7 +416,6 @@ fn unit_caps_keep_the_minimum_per_name_and_ride_the_chain() {
     let cm = CostBasis::resolve_parts(None, 0, &groups);
     let g = cm.group_named("widgets").unwrap();
     let minute = g.buckets.iter().find(|b| b.window == "minute").unwrap();
-    assert_eq!(minute.tokens_cap, Some(300));
     assert_eq!(minute.unit_cap(total), Some(300));
     assert_eq!(minute.unit_caps.len(), 1, "one entry per name");
     assert_eq!(minute.unit_cap("gadgets"), None);
@@ -416,20 +424,20 @@ fn unit_caps_keep_the_minimum_per_name_and_ride_the_chain() {
         day.unit_caps.is_empty(),
         "requests and budget are not count caps here"
     );
-    assert_eq!(day.unit_cap(total), day.tokens_cap);
+    assert_eq!(day.unit_cap(total), None);
 
     let k = key(Some("widgets"));
     let chain = cm.chain_for(&k).expect("resolves");
-    let got: Vec<(String, Option<u64>, Option<u64>)> = chain
+    let got: Vec<(String, Option<u64>)> = chain
         .iter()
-        .map(|b| (b.bucket_id.to_string(), b.unit_cap(total), b.tokens_cap))
+        .map(|b| (b.bucket_id.to_string(), b.unit_cap(total)))
         .collect();
     assert_eq!(
         got,
         vec![
-            ("vk_1".to_string(), None, None),
-            ("group:widgets@minute".to_string(), Some(300), Some(300)),
-            ("group:widgets@day".to_string(), None, None),
+            ("vk_1".to_string(), None),
+            ("group:widgets@minute".to_string(), Some(300)),
+            ("group:widgets@day".to_string(), None),
         ]
     );
 }
@@ -448,13 +456,12 @@ fn chain_with_missing_group_fails_closed_naming_it() {
 fn four_tier_card_prices_each_tier_against_its_own_rate() {
     let c = BTreeMap::from([(
         "quad".to_string(),
-        RateEntryCfg {
-            input_utok: 1.0,
-            output_utok: 2.0,
-            cache_read_utok: 0.5,
-            cache_write_utok: Some(4.0),
-            ..Default::default()
-        },
+        RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 1000),
+            (busbar_contract::test_units::UNIT_OUTPUT, 2000),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 500),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 4000),
+        ]),
     )]);
     let cm = resolve_card_fee(Some(&c), 0);
     let t = toks4(10_000_000, 1_000_000, 2_000_000, 500_000);
@@ -464,17 +471,22 @@ fn four_tier_card_prices_each_tier_against_its_own_rate() {
         Ok(1500),
         "each tier must bill against its own rate; a swapped cache_read/cache_write mapping changes this"
     );
-    let r = crate::cost::RateNanos::from_cfg(&c["quad"]);
+    let r = c["quad"].class_rates();
     assert_eq!(
-        (r.input, r.output, r.cache_read, r.cache_write),
-        (1_000, 2_000, 500, 4_000),
+        (
+            r.get(UNIT_INPUT).flatten(),
+            r.get(UNIT_OUTPUT).flatten(),
+            r.get(UNIT_CACHE_READ).flatten(),
+            r.get(UNIT_CACHE_WRITE).flatten()
+        ),
+        (Some(1_000), Some(2_000), Some(500), Some(4_000)),
         "nano rates carry all four tiers straight from the card"
     );
 }
 
 #[test]
 fn cent_derivation_truncates_toward_zero_never_rounds_up() {
-    let cm = resolve_card_fee(Some(&card(&[("m", 1.0, 0.0)])), 0);
+    let cm = resolve_card_fee(Some(&card(&[("m", 1_000, 0)])), 0);
     let just_under = bucket_money(&cm, [("m", &toks(19_999, 0))], 0)
         .and_then(Money::minor_i64)
         .expect("the one function prices");
@@ -494,7 +506,7 @@ fn cent_derivation_truncates_toward_zero_never_rounds_up() {
 
 #[test]
 fn sub_cent_contributions_across_models_sum_before_flooring() {
-    let cm = resolve_card_fee(Some(&card(&[("a", 5.0, 0.0), ("b", 5.0, 0.0)])), 0);
+    let cm = resolve_card_fee(Some(&card(&[("a", 5_000, 0), ("b", 5_000, 0)])), 0);
     let ta = toks(1_000, 0);
     let tb = toks(1_000, 0);
     assert_eq!(
@@ -513,13 +525,12 @@ fn sub_cent_contributions_across_models_sum_before_flooring() {
 fn explicit_zero_rate_model_is_known_and_derives_zero() {
     let c = BTreeMap::from([(
         "freebie".to_string(),
-        RateEntryCfg {
-            input_utok: 0.0,
-            output_utok: 0.0,
-            cache_read_utok: 0.0,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        RateEntryCfg::of([
+            (busbar_contract::test_units::UNIT_INPUT, 0),
+            (busbar_contract::test_units::UNIT_OUTPUT, 0),
+            (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+            (busbar_contract::test_units::UNIT_CACHE_WRITE, 0),
+        ]),
     )]);
     let cm = resolve_card_fee(Some(&c), 0);
     assert!(cm.pricing_enabled());
@@ -537,7 +548,7 @@ fn explicit_zero_rate_model_is_known_and_derives_zero() {
 
 #[test]
 fn partial_card_prices_known_models_and_refuses_the_missing_one() {
-    let c = card(&[("priced", 2.0, 0.0)]);
+    let c = card(&[("priced", 2_000, 0)]);
     let cm = resolve_card_fee(Some(&c), 0);
     assert!(!cm.lane_unpriced("priced"));
     assert!(cm.lane_unpriced("absent"));
@@ -608,7 +619,7 @@ fn micro_projection_fee_is_cents_times_ten_thousand() {
 
 #[test]
 fn derived_spend_lands_exactly_on_an_integer_budget_cap() {
-    let cm = resolve_card_fee(Some(&card(&[("m", 1.0, 0.0)])), 0);
+    let cm = resolve_card_fee(Some(&card(&[("m", 1_000, 0)])), 0);
     assert_eq!(
         bucket_money(&cm, [("m", &toks(1_000_000, 0))], 0).and_then(Money::minor_i64),
         Ok(100),
@@ -621,60 +632,78 @@ fn derived_spend_lands_exactly_on_an_integer_budget_cap() {
     );
 }
 
+/// The rate card entry's intake is exact: a rate finer than one nano-unit is refused at parse,
+/// naming its unit, never rounded; a whole nano-rate converts exactly; an explicit zero is the free
+/// row. The 1.5.5 float intake's figures (0.0015, 0.0014, 0.002, 0; and the non-finite rates) are
+/// pinned on the function the upgrade converts with: busbar-kernel-ledger
+/// `the_1_5_5_float_intake_refuses_a_rate_finer_than_one_nano_unit` and
+/// `the_1_5_5_float_intake_never_turns_an_unholdable_rate_into_a_figure`.
 #[test]
-fn rate_nanos_from_cfg_refuses_a_rate_finer_than_one_nano_unit() {
-    let sub_nano = RateEntryCfg {
-        input_utok: 0.0015,
-        output_utok: 0.0014,
-        cache_read_utok: 0.002,
-        cache_write_utok: Some(0.0),
-        ..Default::default()
-    };
-    let raw = sub_nano.raw_tier_rates();
+fn a_rate_entry_refuses_a_rate_finer_than_one_nano_unit() {
+    for sub_nano in ["0.0015", "0.0014"] {
+        let err = busbar_contract::yaml::from_str::<RateEntryCfg>(&format!(
+            "units: {{ {UNIT_INPUT}: \"{sub_nano}\" }}\n"
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains(&format!("units.{UNIT_INPUT}"))
+                && err.contains("finer than one nano-unit"),
+            "{sub_nano} is refused, never rounded: {err}"
+        );
+    }
+    let whole: RateEntryCfg = busbar_contract::yaml::from_str(&format!(
+        "units: {{ {UNIT_CACHE_READ}: \"0.002\", {UNIT_CACHE_WRITE}: 0 }}\n"
+    ))
+    .expect("exact rates");
+    let r = whole.class_rates();
     assert_eq!(
-        raw.input, None,
-        "1.5 nano-units is refused, never rounded to 2"
-    );
-    assert_eq!(
-        raw.output, None,
-        "1.4 nano-units is refused, never rounded to 1"
-    );
-    assert_eq!(
-        raw.cache_read,
-        Some(2),
+        r.get(UNIT_CACHE_READ),
+        Some(Some(2)),
         "a whole nano-rate converts exactly"
     );
-    assert_eq!(raw.cache_write, Some(0), "an explicit zero is the free row");
-}
-
-#[test]
-fn rate_nanos_from_cfg_clamps_a_non_finite_positive_rate_to_zero_not_max() {
-    let cfg = RateEntryCfg {
-        input_utok: f64::INFINITY,
-        output_utok: 0.0,
-        cache_read_utok: 0.0,
-        cache_write_utok: Some(0.0),
-        ..Default::default()
-    };
-    let rn = crate::cost::RateNanos::from_cfg(&cfg);
     assert_eq!(
-        rn.input, 0,
-        "a non-finite (but positive) rate must clamp to 0, not saturate to u64::MAX"
+        r.get(UNIT_CACHE_WRITE),
+        Some(Some(0)),
+        "an explicit zero is the free row"
     );
 }
 
-fn reserved_rate(rate: &RateNanos, unit: &str) -> u64 {
+/// One lane's four rates in nano-units per unit, the fixture the one-function tests below price.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct FourRates {
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+}
+
+impl FourRates {
+    /// The four rates a card entry prices (an unpriced class at 0, as the old fixture read it).
+    fn of(entry: &RateEntryCfg) -> Self {
+        let r = entry.class_rates();
+        let at = |class: &str| r.get(class).flatten().unwrap_or(0);
+        FourRates {
+            input: at(UNIT_INPUT),
+            output: at(UNIT_OUTPUT),
+            cache_read: at(UNIT_CACHE_READ),
+            cache_write: at(UNIT_CACHE_WRITE),
+        }
+    }
+}
+
+fn reserved_rate(rate: &FourRates, unit: &str) -> u64 {
     match unit {
-        busbar_contract::records::UNIT_INPUT => rate.input,
-        busbar_contract::records::UNIT_OUTPUT => rate.output,
-        busbar_contract::records::UNIT_CACHE_READ => rate.cache_read,
-        busbar_contract::records::UNIT_CACHE_WRITE => rate.cache_write,
+        busbar_contract::test_units::UNIT_INPUT => rate.input,
+        busbar_contract::test_units::UNIT_OUTPUT => rate.output,
+        busbar_contract::test_units::UNIT_CACHE_READ => rate.cache_read,
+        busbar_contract::test_units::UNIT_CACHE_WRITE => rate.cache_write,
         other => panic!("`{other}` is not a reserved class"),
     }
 }
 
 fn one_nanos(
-    rate: &RateNanos,
+    rate: &FourRates,
     units: &BTreeMap<String, u64>,
 ) -> Result<u128, busbar_kernel_ledger::cost::MoneyError> {
     use busbar_kernel_ledger::cost::{
@@ -708,7 +737,7 @@ fn maxed_units() -> BTreeMap<String, u64> {
         .collect()
 }
 
-const MAX_RATE: RateNanos = RateNanos {
+const MAX_RATE: FourRates = FourRates {
     input: u64::MAX,
     output: u64::MAX,
     cache_read: u64::MAX,
@@ -725,33 +754,8 @@ fn four_maximal_products_are_refused_rather_than_wrapped_or_pinned() {
 }
 
 #[test]
-fn from_raw_clamps_a_finite_but_overflowing_rate_to_zero_not_to_u64_max() {
-    let cfg = crate::config::RateEntryCfg {
-        input_utok: 1e300,
-        output_utok: f64::INFINITY,
-        cache_read_utok: -1.0,
-        cache_write_utok: Some(f64::NAN),
-        ..crate::config::RateEntryCfg::default()
-    };
-    let raw = cfg.raw_tier_rates();
-    assert_eq!(
-        (raw.input, raw.output, raw.cache_read, raw.cache_write),
-        (None, None, None, None),
-        "the intake carries every one of them as a rate the card cannot hold, never a figure"
-    );
-    let got = RateNanos::from_raw(&raw);
-    assert_eq!(
-        got.input, 0,
-        "a finite-but-overflowing rate must clamp to 0, not saturate to u64::MAX"
-    );
-    assert_eq!(got.output, 0, "an infinite rate clamps to 0");
-    assert_eq!(got.cache_read, 0, "a negative rate clamps to 0");
-    assert_eq!(got.cache_write, 0, "a NaN rate clamps to 0");
-}
-
-#[test]
 fn the_one_function_is_byte_identical_to_the_unguarded_sum_wherever_that_sum_fits() {
-    fn unguarded_reference(rate: &RateNanos, units: &BTreeMap<String, u64>) -> Option<u128> {
+    fn unguarded_reference(rate: &FourRates, units: &BTreeMap<String, u64>) -> Option<u128> {
         RESERVED_UNITS.iter().try_fold(0u128, |acc, u| {
             let n = units.get(*u).copied().unwrap_or(0);
             let product = (n as u128).checked_mul(reserved_rate(rate, u) as u128)?;
@@ -783,7 +787,7 @@ fn the_one_function_is_byte_identical_to_the_unguarded_sum_wherever_that_sum_fit
     let mut agreed_ordinary = 0usize;
     let mut refused = 0usize;
 
-    let mut check = |rate: RateNanos, units: &BTreeMap<String, u64>| {
+    let mut check = |rate: FourRates, units: &BTreeMap<String, u64>| {
         let got = one_nanos(&rate, units);
         match unguarded_reference(&rate, units) {
             Some(want) if want <= ONE_FUNCTION_MAX_NANOS => {
@@ -808,7 +812,7 @@ fn the_one_function_is_byte_identical_to_the_unguarded_sum_wherever_that_sum_fit
 
     for &n in &edges {
         for &r in &edges {
-            let rate = RateNanos {
+            let rate = FourRates {
                 input: r,
                 output: r,
                 cache_read: r,
@@ -829,7 +833,7 @@ fn the_one_function_is_byte_identical_to_the_unguarded_sum_wherever_that_sum_fit
     }
 
     for _ in 0..10_000 {
-        let rate = RateNanos {
+        let rate = FourRates {
             input: next() % 100_000_000,
             output: next() % 100_000_000,
             cache_read: next() % 100_000_000,
@@ -843,7 +847,7 @@ fn the_one_function_is_byte_identical_to_the_unguarded_sum_wherever_that_sum_fit
     }
 
     for _ in 0..10_000 {
-        let rate = RateNanos {
+        let rate = FourRates {
             input: next(),
             output: next(),
             cache_read: next(),
@@ -873,74 +877,8 @@ fn the_one_function_is_byte_identical_to_the_unguarded_sum_wherever_that_sum_fit
 }
 
 #[test]
-fn from_raw_is_byte_identical_to_the_unclamped_projection_for_every_in_range_rate() {
-    fn unclamped_reference(utok: f64) -> Option<u64> {
-        let v = (utok * 1000.0).round();
-
-        (v.is_finite() && v > 0.0 && v < 2.0_f64.powi(64)).then_some(v as u64)
-    }
-
-    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mut next = move || {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        seed
-    };
-
-    let mut agreed = 0usize;
-    let mut refused = 0usize;
-    for i in 0..10_000 {
-        let utok = match i % 4 {
-            0 => (next() % 1_000_000) as f64 / 1000.0,
-            1 => (next() % 1_000) as f64,
-            2 => (next() % 1_000_000_000) as f64 / 1_000_000.0,
-            _ => (next() % 100) as f64 / 7.0,
-        };
-        let cfg = crate::config::RateEntryCfg {
-            input_utok: utok,
-            output_utok: utok,
-            cache_read_utok: utok,
-            cache_write_utok: Some(utok),
-            ..crate::config::RateEntryCfg::default()
-        };
-        let Some(want) = unclamped_reference(utok) else {
-            continue;
-        };
-        let decimal = utok.to_string();
-        let whole_nanos = decimal
-            .split_once('.')
-            .is_none_or(|(_, frac)| frac.len() <= 3);
-        let raw = cfg.raw_tier_rates();
-        if whole_nanos {
-            assert_eq!(
-                (raw.input, RateNanos::from_cfg(&cfg).input),
-                (Some(want), want),
-                "the intake moved a rate 1.5.5 priced exactly: utok={utok}"
-            );
-            agreed += 1;
-        } else {
-            assert_eq!(
-                raw.input, None,
-                "utok={utok} is not a whole number of nano-units: REFUSED, never rounded to {want}"
-            );
-            refused += 1;
-        }
-    }
-    println!("from_raw equivalence: {agreed} rates agreed exactly, {refused} refused");
-    assert!(
-        agreed > 4_500,
-        "expected the whole-nano agreement arm to run in bulk, ran {agreed}"
-    );
-    assert!(
-        refused > 2_000,
-        "expected the refusal arm to run in bulk, ran {refused}"
-    );
-}
-
-#[test]
 fn the_one_function_does_not_wrap_an_astronomical_bill_down_to_nearly_free() {
-    let rate = RateNanos {
+    let rate = FourRates {
         input: u64::MAX,
         output: 1u64 << 32,
         cache_read: 0,
@@ -964,11 +902,23 @@ fn the_one_function_does_not_wrap_an_astronomical_bill_down_to_nearly_free() {
     );
 }
 
+/// A rate card entry of four units parsed from config text, as the live intake reads it.
+fn entry_of(units: &str) -> RateEntryCfg {
+    busbar_contract::yaml::from_str(&format!("units: {{ {units} }}\n"))
+        .unwrap_or_else(|e| panic!("`{units}` is a rate card entry: {e}"))
+}
+
 #[test]
 fn a_fractional_cent_rate_prices_exactly_through_the_live_intake() {
-    let c = card(&[("m", 0.1, 0.2)]);
+    let c = BTreeMap::from([(
+        "m".to_string(),
+        entry_of(&format!(
+            "{UNIT_INPUT}: \"0.1\", {UNIT_OUTPUT}: \"0.2\", {UNIT_CACHE_READ}: 0, \
+             {UNIT_CACHE_WRITE}: 0"
+        )),
+    )]);
     let cm = resolve_card_fee(Some(&c), 0);
-    let r = crate::cost::RateNanos::from_cfg(&c["m"]);
+    let r = FourRates::of(&c["m"]);
     assert_eq!(
         (r.input, r.output),
         (100, 200),
@@ -985,22 +935,22 @@ fn a_fractional_cent_rate_prices_exactly_through_the_live_intake() {
         Ok(300_000),
         "0.1 + 0.2 units per Mtok over a million of each is 300 000 micro-units exactly"
     );
-    let drifted = RateEntryCfg {
-        input_utok: 0.1 + 0.2,
-        ..Default::default()
-    };
-    assert_eq!(
-        drifted.raw_tier_rates().input,
-        None,
-        "the double 0.30000000000000004 is not a whole nano-rate: refused, never rounded to 300"
+    let drifted = busbar_contract::yaml::from_str::<RateEntryCfg>(&format!(
+        "units: {{ {UNIT_INPUT}: \"0.30000000000000004\" }}\n"
+    ))
+    .unwrap_err()
+    .to_string();
+    assert!(
+        drifted.contains(&format!("units.{UNIT_INPUT}")),
+        "0.30000000000000004 is not a whole nano-rate: refused, never rounded to 300: {drifted}"
     );
 }
 
 #[test]
 fn a_large_count_times_a_rate_has_no_float_drift() {
-    let c = card(&[("m", 0.3, 0.0)]);
+    let c = card(&[("m", 300, 0)]);
     let cm = resolve_card_fee(Some(&c), 0);
-    let r = crate::cost::RateNanos::from_cfg(&c["m"]);
+    let r = FourRates::of(&c["m"]);
     let count: u64 = (1 << 53) + 1;
     assert_eq!(
         one_nanos(&r, &toks(count, 0)),
@@ -1014,86 +964,89 @@ fn a_large_count_times_a_rate_has_no_float_drift() {
     );
 }
 
+/// Every money fixture rate, written as config text, enters the rate card at its 1.5.5 figure
+/// `round(rate * 1000)` nano-units and prices a count at it. (The same rates through the 1.5.5 float
+/// intake: busbar-kernel-ledger
+/// `the_1_5_5_float_intake_prices_every_money_fixture_rate_at_its_1_5_5_figure`.)
 #[test]
 fn the_intake_prices_every_money_fixture_rate_at_its_1_5_5_figure() {
-    for utok in [
+    for rate in [
         0.0, 1.0, 100_000.0, 200_000.0, 1e6, 2e6, 1e7, 2e7, 2.5, 10.0, 3.125, 15.0, 0.075, 3.75,
         0.3, 1.25, 0.001,
     ] {
-        let v155 = (utok * 1000.0_f64).round() as u64;
-        let c = card(&[("m", utok, utok)]);
-        let r = crate::cost::RateNanos::from_cfg(&c["m"]);
+        let v155 = (rate * 1000.0_f64).round() as u64;
+        let entry = entry_of(&format!(
+            "{UNIT_INPUT}: \"{rate}\", {UNIT_OUTPUT}: \"{rate}\", {UNIT_CACHE_READ}: 0, \
+             {UNIT_CACHE_WRITE}: 0"
+        ));
+        let r = FourRates::of(&entry);
         assert_eq!(
             (r.input, r.output),
             (v155, v155),
-            "{utok} converts as 1.5.5 did"
+            "{rate} converts as 1.5.5 did"
         );
         assert_eq!(
             one_nanos(&r, &toks(1_234_567, 7_654_321)),
             Ok(u128::from(v155) * (1_234_567 + 7_654_321)),
-            "{utok} prices a count as 1.5.5 did"
+            "{rate} prices a count as 1.5.5 did"
         );
     }
 }
 
-/// An omitted (or `null`) `cache_write_utok` means "no separate write tariff": cache writes price
-/// at the entry's `input_utok`, never 0 (CHANGELOG "An unpriced class never silently bills 0";
-/// some providers bill writes at or above the input rate). An explicit rate, `0` included (an admin-API or
-/// version-2-overlay free class), is used as written. Built from config, as a card is.
+/// The cache-write unit prices at exactly the rate the entry writes for it: at the input rate when
+/// the entry writes the input rate there (what a 1.5.5 entry that omitted, nulled or zeroed its
+/// write rate is converted to, by the upgrade: busbar-migrate tests/rate_card_units.rs
+/// `a_1_5_5_write_rate_converts_to_the_rate_1_5_5_billed_writes_at`), `0` as a deliberate free
+/// unit, any other rate as written. Built from config, as a card is.
 #[test]
-fn omitted_cache_write_rate_prices_at_input() {
+fn the_cache_write_unit_prices_at_the_rate_the_entry_writes() {
     // 50 input, 20 cache-write, 9 output, scaled so each figure is whole cents.
     let t = toks4(50_000_000, 9_000_000, 0, 20_000_000);
-    let price = |yaml: &str| {
-        let entry: RateEntryCfg = busbar_contract::yaml::from_str(yaml).expect("a rate entry");
+    let price = |write: &str| {
+        let entry = entry_of(&format!(
+            "{UNIT_INPUT}: \"2.5\", {UNIT_OUTPUT}: 10, {UNIT_CACHE_READ}: 0, \
+             {UNIT_CACHE_WRITE}: {write}"
+        ));
         let c = BTreeMap::from([("m".to_string(), entry)]);
         let cm = resolve_card_fee(Some(&c), 0);
         let money = bucket_money(&cm, [("m", &t)], 0)
             .and_then(Money::minor_i64)
             .expect("the one function prices");
-        (money, cm.routing_price("m", "cache_write"))
+        (money, cm.routing_price("m", UNIT_CACHE_WRITE))
     };
     // (50 + 20) x 2.5 + 9 x 10 = 265 units.
     assert_eq!(
-        price("{input_utok: 2.5, output_utok: 10}"),
+        price("\"2.5\""),
         (26_500, Some(2.5)),
-        "an omitted write rate prices the write at input_utok"
-    );
-    assert_eq!(
-        price("{input_utok: 2.5, output_utok: 10, cache_write_utok: null}"),
-        (26_500, Some(2.5)),
-        "a null write rate is omitted"
+        "a write priced at the input rate"
     );
     // 50 x 2.5 + 9 x 10 = 215 units: the configured free class.
     assert_eq!(
-        price("{input_utok: 2.5, output_utok: 10, cache_write_utok: 0}"),
+        price("0"),
         (21_500, Some(0.0)),
-        "an explicit 0 in the kernel type is a deliberate free class"
+        "an explicit 0 is a deliberate free class"
     );
     // 50 x 2.5 + 20 x 3.125 + 9 x 10 = 277.5 units.
     assert_eq!(
-        price("{input_utok: 2.5, output_utok: 10, cache_write_utok: 3.125}"),
+        price("\"3.125\""),
         (27_750, Some(3.125)),
         "an explicit write rate is used as written"
     );
 
-    // A card that omits the key serializes with the key absent, and reads back omitted.
-    let omitted: RateEntryCfg =
-        busbar_contract::yaml::from_str("{input_utok: 2.5, output_utok: 10}")
-            .expect("a rate entry");
+    // An entry that leaves the unit out serializes with it absent, and reads back without it: an
+    // unset write rate is never emitted as 0.
+    let omitted = entry_of(&format!("{UNIT_INPUT}: \"2.5\", {UNIT_OUTPUT}: 10"));
     let bytes = json::to_value(&omitted).expect("serializes");
     assert!(
-        bytes.get("cache_write_utok").is_none(),
+        bytes
+            .get("units")
+            .and_then(|units| units.get(UNIT_CACHE_WRITE))
+            .is_none(),
         "an unset write rate is not emitted as 0: {bytes}"
     );
     let back: RateEntryCfg = json::from_value(&bytes).expect("round-trips");
     assert_eq!(back, omitted);
-    assert_eq!(
-        json::to_value(&back)
-            .expect("serializes")
-            .get("cache_write_utok"),
-        None
-    );
+    assert_eq!(back.class_rates().get(UNIT_CACHE_WRITE), None);
 }
 
 // Admission against a named count cap written straight into a resolved bucket: a child of this
@@ -1101,12 +1054,13 @@ fn omitted_cache_write_rate_prices_at_input() {
 #[path = "../governance/tests/unit_cap_admission_tests.rs"]
 mod unit_cap_admission_tests;
 
-/// `routing_prices` read off each entry's generic price view equals the old reading (each fixed
-/// class by `token_micro_rate`, then every `units` class) bit for bit on every rate the rate card holds,
-/// on the existing fixtures with and without an open class `widgets`. The old reading's only extra
-/// entries are rates the rate card cannot hold, and `routing_price` answers None for those both ways.
+/// `routing_prices` read off each entry's generic price view is the entry's `units`, each class at
+/// its exact nanos as micro-units per unit, bit for bit, on the fixtures with and without an open
+/// class `widgets`; `routing_price` answers exactly for a class the rate card prices and None for one it
+/// does not. (The 1.5.5 rate-field reading this test once compared against is retired; its rates that
+/// the rate card cannot hold are pinned on the 1.5.5 float intake in busbar-kernel-ledger.)
 #[test]
-fn routing_prices_from_the_price_view_equal_the_old_reading() {
+fn routing_prices_from_the_price_view_are_the_entry_units() {
     use busbar_kernel_ledger::cost::UnitRate;
     let with_widgets = |mut entry: RateEntryCfg| {
         entry
@@ -1121,89 +1075,65 @@ fn routing_prices_from_the_price_view_equal_the_old_reading() {
             .insert((*class).into(), UnitRate::from_nanos(nanos));
     }
     let fixtures = [
-        card(&[("m", 2.5, 10.0)])
+        card(&[("m", 2_500, 10_000)])
             .remove("m")
             .expect("the fixture lane"),
-        RateEntryCfg {
-            input_utok: 3.0,
-            output_utok: 15.0,
-            cache_read_utok: 0.3,
-            cache_write_utok: None,
-            ..Default::default()
-        },
-        RateEntryCfg {
-            input_utok: 3.0,
-            output_utok: 15.0,
-            cache_read_utok: 0.3,
-            cache_write_utok: Some(3.75),
-            ..Default::default()
-        },
-        RateEntryCfg {
-            input_utok: 2.5,
-            output_utok: 10.0,
-            cache_write_utok: Some(3.125),
-            ..Default::default()
-        },
-        RateEntryCfg {
-            input_utok: 0.0015,
-            output_utok: 0.0014,
-            cache_read_utok: 0.002,
-            cache_write_utok: Some(0.0),
-            ..Default::default()
-        },
+        RateEntryCfg::of([
+            (UNIT_INPUT, 3000),
+            (UNIT_OUTPUT, 15000),
+            (UNIT_CACHE_READ, 300),
+            (UNIT_CACHE_WRITE, 3000),
+        ]),
+        RateEntryCfg::of([
+            (UNIT_INPUT, 3000),
+            (UNIT_OUTPUT, 15000),
+            (UNIT_CACHE_READ, 300),
+            (UNIT_CACHE_WRITE, 3750),
+        ]),
+        RateEntryCfg::of([
+            (UNIT_INPUT, 2500),
+            (UNIT_OUTPUT, 10000),
+            (UNIT_CACHE_READ, 0),
+            (UNIT_CACHE_WRITE, 3125),
+        ]),
+        RateEntryCfg::of([
+            (UNIT_INPUT, 2),
+            (UNIT_OUTPUT, 1),
+            (UNIT_CACHE_READ, 2),
+            (UNIT_CACHE_WRITE, 0),
+        ]),
         RateEntryCfg::default(),
         units_lane,
     ];
     for fixture in fixtures {
         for entry in [fixture.clone(), with_widgets(fixture)] {
-            let old: BTreeMap<String, f64> =
-                RESERVED_UNITS
-                    .iter()
-                    .filter_map(|class| {
-                        entry
-                            .token_micro_rate(class)
-                            .map(|price| ((*class).to_owned(), price))
-                    })
-                    .chain(entry.units.iter().map(|(class, price)| {
-                        (class.clone(), price.nanos_per_unit() as f64 / 1_000.0)
-                    }))
-                    .collect();
+            let want: BTreeMap<String, f64> = entry
+                .units
+                .iter()
+                .map(|(class, price)| (class.clone(), price.nanos_per_unit() as f64 / 1_000.0))
+                .collect();
             let rate_card = BTreeMap::from([("m".to_string(), entry.clone())]);
             let cm = resolve_card_fee(Some(&rate_card), 0);
-            let new = &cm.routing_prices["m"];
-            for (class, price) in new.iter() {
-                assert_eq!(
-                    old.get(class).map(|old| old.to_bits()),
-                    Some(price.to_bits()),
-                    "{class} of {entry:?}"
-                );
-            }
-            let priced = |class: &str| {
-                cm.rate_card()
-                    .lane_rates("m")
-                    .is_some_and(|rates| rates.class_priced(class))
-            };
-            let classes: std::collections::BTreeSet<&str> = old
+            let got = &cm.routing_prices["m"];
+            assert_eq!(
+                got.iter()
+                    .map(|(class, price)| (class.clone(), price.to_bits()))
+                    .collect::<Vec<_>>(),
+                want.iter()
+                    .map(|(class, price)| (class.clone(), price.to_bits()))
+                    .collect::<Vec<_>>(),
+                "{entry:?}"
+            );
+            let classes: std::collections::BTreeSet<&str> = want
                 .keys()
-                .chain(new.keys())
                 .map(String::as_str)
+                .chain(RESERVED_UNITS)
                 .chain(["widgets", "gadgets"])
                 .collect();
             for class in classes {
-                if old.contains_key(class) && !new.contains_key(class) {
-                    assert!(
-                        !priced(class),
-                        "only a refused rate drops: {class} of {entry:?}"
-                    );
-                }
-                let old_answer = old
-                    .get(class)
-                    .copied()
-                    .filter(|_| priced(class))
-                    .filter(|price| price.is_finite() && *price >= 0.0);
                 assert_eq!(
                     cm.routing_price("m", class).map(f64::to_bits),
-                    old_answer.map(f64::to_bits),
+                    want.get(class).map(|price| price.to_bits()),
                     "{class} of {entry:?}"
                 );
             }
