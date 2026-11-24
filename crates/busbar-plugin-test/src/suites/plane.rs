@@ -81,6 +81,7 @@ impl Told {
                 self.unserved.push("TRUST")
             }
             PlaneOut::Commit { .. } => self.unserved.push("COMMIT"),
+            PlaneOut::RunUsage(_) => self.unserved.push("RUN_USAGE"),
             PlaneOut::Work { .. } => self.unserved.push("WORK"),
             PlaneOut::Credential { .. } => self.unserved.push("CREDENTIAL"),
             PlaneOut::MemberSetHealth { .. } => self.unserved.push("MEMBER_SET_HEALTH"),
