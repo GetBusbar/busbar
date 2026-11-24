@@ -12,7 +12,12 @@ use super::*;
 type Report = (&'static str, String, HealthState, HealthCause);
 static REPORTS: Mutex<Vec<Report>> = Mutex::new(Vec::new());
 
-fn test_sink(kind: &'static str, instance: &str, state: HealthState, cause: HealthCause) {
+pub(super) fn test_sink(
+    kind: &'static str,
+    instance: &str,
+    state: HealthState,
+    cause: HealthCause,
+) {
     REPORTS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -21,7 +26,7 @@ fn test_sink(kind: &'static str, instance: &str, state: HealthState, cause: Heal
 
 /// The reports for `instance` (names are unique per test: the sink is process-wide and other
 /// tests of this crate quarantine their own instances).
-fn reports_for(instance: &str) -> Vec<(&'static str, HealthState, HealthCause)> {
+pub(super) fn reports_for(instance: &str) -> Vec<(&'static str, HealthState, HealthCause)> {
     REPORTS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

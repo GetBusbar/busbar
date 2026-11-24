@@ -3327,6 +3327,9 @@ mod health_sink_tests;
 mod breaker_tests;
 
 #[cfg(test)]
+mod fault_class_tests;
+
+#[cfg(test)]
 mod route_auth_tests;
 
 /// OPERATOR-INFRASTRUCTURE R1: private-reach CHECK endpoints against the operator-written settings.
