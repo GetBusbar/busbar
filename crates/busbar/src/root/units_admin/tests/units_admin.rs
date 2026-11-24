@@ -1695,6 +1695,116 @@ async fn a_recovery_verb_is_refused_when_current_authority_no_longer_admits_the_
     }
 }
 
+/// SW-3 (designer CHANGE 2): a store-restore body that names no `backup_ref` is refused 400 like
+/// every other refused admin write: admitted first, so it spends one unit of the CRUD budget, then
+/// validated, and sealed as one `store_restore` row with outcome `rejected`. Refused before the
+/// budget it was an unmetered audited write: a loop of empty bodies filled the audit log for free.
+#[tokio::test]
+async fn a_malformed_store_restore_spends_budget_and_writes_one_row() {
+    const WHO: &str = "operator-sw3-malformed-restore";
+
+    #[derive(Debug, Default)]
+    struct RecordingStore(Mutex<Vec<String>>);
+
+    impl busbar_kernel::persistence::recovery_api::Store for RecordingStore {
+        fn chain_break<'a>(
+            &'a self,
+            _admin: &'a busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
+        ) -> busbar_kernel::persistence::recovery_api::StoreCall<'a> {
+            Box::pin(async move {
+                self.0.lock().unwrap().push("chain_break".to_string());
+                Ok(())
+            })
+        }
+        fn store_restore<'a>(
+            &'a self,
+            _admin: &'a busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
+            backup_ref: &'a str,
+        ) -> busbar_kernel::persistence::recovery_api::StoreCall<'a> {
+            Box::pin(async move {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(format!("store_restore:{backup_ref}"));
+                Ok(())
+            })
+        }
+    }
+
+    struct NeverDispatched;
+    #[async_trait::async_trait]
+    impl AdminDispatch for NeverDispatched {
+        async fn execute(&self, verb: KernelVerb, _request: &AdminRequest) -> AdminAnswer {
+            panic!("a recovery verb reached the governance seam: {verb:?}");
+        }
+    }
+
+    let _app = an_application_whose_native_audit_owner_confirms_rows().await;
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
+    let store = Arc::new(RecordingStore::default());
+    let binding = AdminBinding::new(Arc::new(NeverDispatched), operator_door());
+    let mut request = a_request();
+    request.edit_for_test(|draft| draft.method = "POST".to_string());
+    request.edit_for_test(|draft| draft.path = "/api/v1/admin/store-restore".to_string());
+    request.edit_for_test(|draft| draft.body = b"{}".to_vec());
+    let at = request.at();
+    let mut walk = AdminWalk::new(request);
+    decode(&mut walk).expect("store-restore is a row the plane's table declares");
+    walk.granted = Some(VerbScope::Full);
+    walk.principal = Some(PrincipalId::new(WHO));
+    let resolved = walk.verb.expect("store-restore resolves");
+
+    let spent_before =
+        binding
+            .mutations
+            .used(WHO, busbar_kernel::ratelimit::MutationClass::Crud, at);
+    let rows_before = the_one_rings_rows_by(WHO).len();
+
+    let outcome = route(
+        &binding,
+        Some(Arc::clone(&store)
+            as Arc<
+                dyn busbar_kernel::persistence::recovery_api::Store + Send + Sync,
+            >),
+        &admin,
+        &mut walk,
+    )
+    .await;
+
+    assert_eq!(
+        outcome,
+        Err(ReasonCode::DecodeFailed),
+        "a body naming no backup_ref is refused 400"
+    );
+    assert!(
+        store.0.lock().unwrap().is_empty(),
+        "a malformed restore reaches no store method"
+    );
+    assert_eq!(
+        binding
+            .mutations
+            .used(WHO, busbar_kernel::ratelimit::MutationClass::Crud, at),
+        spent_before + 1,
+        "the refused restore was admitted first: it spends one CRUD unit like every refused write"
+    );
+
+    let _ = audit(
+        &walk,
+        &Outcome::Failed(
+            busbar_contract::caps::StepName::Route,
+            ReasonCode::DecodeFailed,
+        ),
+    );
+    busbar_kernel::audit::auditlog::flush_pending()
+        .await
+        .expect("native audit publication");
+    let rows = the_one_rings_rows_by(WHO);
+    assert_eq!(rows.len(), rows_before + 1, "one refusal, one row");
+    assert_eq!(rows[0].action, "store_restore");
+    assert_eq!(rows[0].action, resolved.verb);
+    assert_eq!(rows[0].outcome, busbar_kernel::audit_ring::OUTCOME_REJECTED);
+}
+
 #[test]
 fn a_restore_that_names_no_backup_is_refused_rather_than_defaulted() {
     assert_eq!(
