@@ -1962,6 +1962,7 @@ pub mod instance_ids;
 mod media_hooks;
 mod member_sets;
 pub mod private_reach;
+pub mod authorization_origin;
 pub(crate) mod scoped_units;
 pub use member_sets::judge_member_set;
 pub mod schemes;

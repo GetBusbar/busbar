@@ -49,11 +49,13 @@ use busbar_ports::store::StoreHandle;
 use busbar_ports::transport::TransportPort;
 use busbar_ports::PluginCode;
 
-/// The real native auth instance's settled limits and method table, retained at open.
+/// The real native auth instance's settled limits and method table, retained at open, and (INTERFACE-MOVE row 26)
+/// the origins its browser login may be sent to for the generation.
 pub struct AuthOpening {
     pub port: Arc<dyn AuthPort>,
     pub limits: InstanceLimits,
     pub methods: u64,
+    pub authorization: authorization::AuthorizationOrigins,
 }
 
 /// Admission and description, before any binder, Needs or instance exists (HOST M3a).
@@ -1051,6 +1053,9 @@ impl Registry {
                 .open_reserved_instance::<k::Auth, N>(prepared, &needs, &*refs)
                 .await?;
             let metrics = metric_sink(KindCode::Auth, spec.name, &opened.described.metrics)?;
+            // INTERFACE-MOVE row 26: the stated authorization endpoint, judged and pinned once, here.
+            let authorization =
+                self.pin_authorization(&spec, &opened.described, &opened.answer.answer())?;
             let proxy =
                 crate::call::kinds::auth::Proxy::bind(opened.instance).ok_or_else(not_this_kind)?;
             let limits = proxy.instance().limits;
@@ -1073,6 +1078,7 @@ impl Registry {
                 port,
                 limits,
                 methods,
+                authorization,
             })
         })
     }
@@ -3228,6 +3234,13 @@ mod operator_hosts_tests;
 
 #[cfg(test)]
 mod operator_hosts_ref_tests;
+
+/// INTERFACE-MOVE row 26: the authorization endpoint an auth plugin states at open, judged and pinned as the
+/// generation's browser-login origin; its `--validate` notes and the per-generation change the root audits.
+pub mod authorization;
+
+#[cfg(test)]
+mod authorization_tests;
 
 /// The one describe sequence (DES-443 r3 §3.3), for an admitted image (`ImagesBuilder::admit`) and an opened one
 /// under inspection alike: a slot leased on the describe row, the crossing `cross` inside `entry::guard`, the
