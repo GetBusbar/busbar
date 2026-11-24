@@ -171,24 +171,27 @@ fn io_err(e: &io::Error) -> NeedErr {
     }
 }
 
+/// The trust a need's dial is judged by: its network's store and the need's own anchor (its SHA-256),
+/// the only root the dial trusts when set. Borrowed for the dial; made a record's
+/// [`crate::egress_audit::Judge`] only when a refusal is written.
+pub(super) type Judged<'a> = (&'a Arc<crate::tls::store::TrustStore>, Option<[u8; 32]>);
+
+/// The record's name for the trust `judged` (cold: a refusal only).
+#[cold]
+fn judge_of((store, anchor): Judged<'_>) -> crate::egress_audit::Judge {
+    crate::egress_audit::Judge::Need(Arc::clone(store), anchor)
+}
+
 /// `io_err` of a handshake's error. When the cause is a verification refusal (the rustls error the
 /// connector wraps), the refusal's one BUSBAR-5047 line and durable record are written first, judged
-/// by the need's own trust store `judged`, through the native dial's classification
+/// by the need's own trust `judged`, through the native dial's classification
 /// (`crate::cold::tls::audit_refusal`); I/O errors, alerts and protocol faults write nothing.
-fn audit_verification(
-    dest: &str,
-    judged: &Arc<crate::tls::store::TrustStore>,
-    error: &io::Error,
-) -> NeedErr {
+fn audit_verification(dest: &str, judged: Judged<'_>, error: &io::Error) -> NeedErr {
     if let Some(inner) = error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<rustls::Error>())
     {
-        crate::cold::tls::audit_refusal(
-            dest,
-            &crate::egress_audit::Judge::Own(Some(Arc::clone(judged))),
-            inner,
-        );
+        crate::cold::tls::audit_refusal(dest, &judge_of(judged), inner);
     }
     io_err(error)
 }
@@ -298,7 +301,7 @@ pub(super) async fn handshake(
     config: Arc<rustls::ClientConfig>,
     name: ServerName<'static>,
     dest: &str,
-    judged: &Arc<crate::tls::store::TrustStore>,
+    judged: Judged<'_>,
 ) -> Result<Dialled<Stream>, NeedErr> {
     let tls = TlsConnector::from(config)
         .connect(name, net)
@@ -321,7 +324,7 @@ pub(super) async fn handshake(
             dest,
             "other",
             "the far end presented no certificate",
-            &crate::egress_audit::Judge::Own(Some(Arc::clone(judged))),
+            &judge_of(judged),
             &mut None,
         );
         return Err(NeedErr::Tls);
@@ -519,8 +522,14 @@ impl ConnectorIo {
         let host = net.logical_dest.clone();
         let instance = net.instance;
         let result = async {
-            let config = self.configs().get(&host, plan, offered)?;
-            handshake(net, config, name, &host, self.configs().trust()).await
+            let configs = self.configs();
+            let config = configs.get(&host, plan, offered)?;
+            // Judged by this network's store and the need's own anchor: what the record names.
+            let judged = (
+                configs.trust(),
+                plan.trust.as_ref().map(|anchor| anchor.sha256),
+            );
+            handshake(net, config, name, &host, judged).await
         };
         let result = timeout_on(self.runtime(), timeout, result)
             .await
