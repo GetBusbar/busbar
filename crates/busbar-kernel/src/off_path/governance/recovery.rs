@@ -15,6 +15,21 @@ use crate::governance::recovery::{
 };
 use crate::governance::{GovState, RecordStoreResult};
 
+/// R0b (SETTLE-THROUGHPUT): what [`RecoverySink::replay_selections`] would answer for one
+/// operation, read from that operation's own head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyedSelection {
+    /// The full replay returns no selection for it: its head is absent (never kept, or removed).
+    NoSelection,
+    /// The full replay's selection for it: its head is this node's, walked and verified by the
+    /// same calls the full replay makes per head.
+    Selected(RecoverySelection),
+    /// Only the full replay can answer, because its adoption may change this operation's head: it
+    /// is owned by another node, or this node retains an adoption of it. The caller takes the full
+    /// replay for it.
+    Replay,
+}
+
 /// Per-opened-Store persistence. A repeated operation/revision must name exactly
 #[async_trait::async_trait]
 pub trait RecoverySink: Send + Sync {
@@ -38,6 +53,33 @@ pub trait RecoverySink: Send + Sync {
     /// Return one bounded summary per operation only AFTER verifying its complete
     async fn replay_selections(&self) -> Result<Vec<RecoverySelection>, RecoveryError> {
         crate::off_path::governance::runtime::recovery_summarize_chains(self.replay().await?)
+    }
+
+    /// R0b (SETTLE-THROUGHPUT): [`Self::replay_selections`]' answer for `operations` only, one
+    /// [`KeyedSelection`] per operation, in order. A Store answers it from those operations' own
+    /// heads (keyed reads), never by scanning every head; an operation only the full replay can
+    /// answer (its adoption may move it) is [`KeyedSelection::Replay`]. The default takes the full
+    /// replay and keeps the first selection of each operation, so a sink without keyed reads
+    /// (the in-memory test sinks) answers exactly as before.
+    async fn replay_selections_of(
+        &self,
+        operations: &[[u8; 16]],
+    ) -> Result<Vec<KeyedSelection>, RecoveryError> {
+        let mut by_operation = std::collections::HashMap::new();
+        for selection in self.replay_selections().await? {
+            by_operation
+                .entry(selection.initial.operation_id)
+                .or_insert(selection);
+        }
+        Ok(operations
+            .iter()
+            .map(|operation| {
+                by_operation
+                    .get(operation)
+                    .cloned()
+                    .map_or(KeyedSelection::NoSelection, KeyedSelection::Selected)
+            })
+            .collect())
     }
 
     /// Confirm exact membership in the CURRENT selected predecessor chain. An
