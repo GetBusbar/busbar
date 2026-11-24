@@ -807,3 +807,201 @@ async fn a_journal_node_that_already_owns_rows_is_refused() {
         Err(HydrateRefusal::NodeNotFresh(0))
     ));
 }
+
+/// JOIN2b ruling: only the TOTAL (the frozen shared base plus every node's rows, per bucket,
+/// window, lane, unit and era; per metering identity and counter) may not be negative; node rows
+/// alone may sum negative. The coded error a negative total is refused with.
+const NEGATIVE_TOTAL: &str = "a ledger total (frozen base plus every node's rows) is below zero";
+
+/// A store migrated from 1.5.5 with a frozen shared base of `base` on every counter (whole,
+/// fractional, dated; and metering), then corrections whose node rows sum to -3 of each (one
+/// node's rows alone, or a positive and a larger negative). Returns the three buckets.
+async fn frozen_base_then_minus_three(core: &CoreStore, base: u64) -> [String; 3] {
+    let window = budget_window("day", NOW);
+    let day = day_era();
+    let micros = |whole: u64| i128::from(whole) * 1_000_000;
+    let [whole, fraction, dated] =
+        ["whole", "fraction", "dated"].map(|kind| format!("widgets-{kind}-{base}"));
+    // Whole counters: requests and fees, node 1 +1 and node 2 -4 (requests), node 2 -3 (fees).
+    core.ledger()
+        .put_usage(&whole, window, &ledger(base, base, Vec::new()))
+        .await
+        .unwrap();
+    submit(
+        core,
+        vec![
+            raw_row(&requests_row(&whole, window), 1, 1),
+            raw_row(&requests_row(&whole, window), 2, -4),
+            raw_row(&fee_row(&whole, window, None), 2, -3),
+        ],
+    )
+    .await;
+    // Fractional units: base + 0.25 widgets, node rows +0.5 and -3.75 (sum -3.25).
+    core.ledger()
+        .put_usage(
+            &fraction,
+            window,
+            &ledger(
+                0,
+                0,
+                vec![lane(LANE, &[("widgets", micros(base) + 250_000)])],
+            ),
+        )
+        .await
+        .unwrap();
+    let unit = unit_row(&fraction, window, LANE, "widgets", None);
+    submit(
+        core,
+        vec![raw_row(&unit, 1, 500_000), raw_row(&unit, 2, -3_750_000)],
+    )
+    .await;
+    // Dated: the base's dated row holds the era's fee base and widgets; node 2 corrects 3 of each
+    // in that era.
+    core.ledger()
+        .put_usage(
+            &dated,
+            window,
+            &ledger(0, base, vec![lane(LANE, &[("widgets", micros(base))])]),
+        )
+        .await
+        .unwrap();
+    core.ledger()
+        .put_usage(
+            &era_bucket(&dated),
+            window,
+            &ledger(
+                0,
+                0,
+                vec![
+                    lane(&cohort_tag(day), &[(ERA_FEE_UNIT, micros(base))]),
+                    lane(&cohort_lane(day, LANE), &[("widgets", micros(base))]),
+                ],
+            ),
+        )
+        .await
+        .unwrap();
+    submit(
+        core,
+        vec![
+            raw_row(&fee_row(&dated, window, Some(day)), 2, -3),
+            raw_row(
+                &unit_row(&dated, window, LANE, "widgets", Some(day)),
+                2,
+                -3_000_000,
+            ),
+        ],
+    )
+    .await;
+    // Metering: today's shared row, node 2's rows -3 requests, -3 fees, -3 widgets.
+    let metering_day = crate::governance::metering_bucket(NOW);
+    core.ledger()
+        .add_metering(&busbar_contract::records::MeteringDelta {
+            pricing: None,
+            scale: COUNT_SCALE,
+            key_id: KEY.into(),
+            bucket: metering_day,
+            lane: LANE.into(),
+            provider: "widget-works".into(),
+            requests: base,
+            billable_requests: base,
+            key_group_at_use: GROUP.into(),
+            pricing_version: String::new(),
+            priced_from_ms: 7,
+            usage_units: BTreeMap::from([("widgets".to_owned(), micros(base) + 500_000)]),
+        })
+        .await
+        .unwrap();
+    let meter = |counter: Counter| MeterCell {
+        day: metering_day,
+        key_id: KEY.into(),
+        lane: LANE.into(),
+        provider: "widget-works".into(),
+        priced_from_ms: 7,
+        key_group_at_use: GROUP.into(),
+        pricing_version: String::new(),
+        role: String::new(),
+        counter,
+    };
+    let (requests, billable, units) = (
+        meter(Counter::Requests),
+        meter(Counter::BillableRequests),
+        meter(Counter::Unit("widgets".into())),
+    );
+    let write = node_cell_puts(
+        2,
+        [(&requests, -3i128), (&billable, -3), (&units, -3_000_000)],
+        &BTreeMap::new(),
+    )
+    .expect("signed own-row puts");
+    submit(core, write.mutations).await;
+    [whole, fraction, dated]
+}
+
+#[tokio::test]
+async fn a_frozen_base_of_ten_and_node_rows_summing_to_minus_three_read_seven() {
+    let core = crate::real_store::core().await;
+    let window = budget_window("day", NOW);
+    let day = day_era();
+    let [whole, fraction, dated] = frozen_base_then_minus_three(&core, 10).await;
+
+    let totals = bucket_totals(&core, &whole, window)
+        .await
+        .expect("base 10 + node rows -3 is a total of 7, not a refusal");
+    assert_eq!(totals.plain, ledger(7, 7, Vec::new()));
+
+    let totals = bucket_totals(&core, &fraction, window)
+        .await
+        .expect("10.25 - 3.25 widgets is 7");
+    assert_eq!(
+        totals.plain.lanes,
+        vec![lane(LANE, &[("widgets", 7_000_000)])]
+    );
+
+    let totals = bucket_totals(&core, &dated, window)
+        .await
+        .expect("a dated era's base 10 - 3 is 7");
+    assert_eq!(
+        totals.plain,
+        ledger(0, 7, vec![lane(LANE, &[("widgets", 7_000_000)])])
+    );
+    assert_eq!(
+        totals.dated,
+        ledger(
+            0,
+            0,
+            vec![
+                lane(&cohort_tag(day), &[(ERA_FEE_UNIT, 7_000_000)]),
+                lane(&cohort_lane(day, LANE), &[("widgets", 7_000_000)]),
+            ]
+        )
+    );
+
+    let rows = metering_totals(&core, crate::governance::metering_bucket(NOW))
+        .await
+        .expect("metering base 10 - 3 is 7");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].requests, 7);
+    assert_eq!(rows[0].billable_requests, 7);
+    assert_eq!(
+        rows[0].usage_units,
+        BTreeMap::from([("widgets".to_owned(), 7_500_000)])
+    );
+}
+
+#[tokio::test]
+async fn a_frozen_base_of_two_and_node_rows_summing_to_minus_three_are_refused_with_the_coded_error(
+) {
+    let core = crate::real_store::core().await;
+    let window = budget_window("day", NOW);
+    let buckets = frozen_base_then_minus_three(&core, 2).await;
+    for bucket in &buckets {
+        let refused = bucket_totals(&core, bucket, window)
+            .await
+            .expect_err("a total below zero is refused, never clamped");
+        assert_eq!(refused.0, NEGATIVE_TOTAL, "{bucket}");
+    }
+    let refused = metering_totals(&core, crate::governance::metering_bucket(NOW))
+        .await
+        .expect_err("a metering total below zero is refused");
+    assert_eq!(refused.0, NEGATIVE_TOTAL);
+}
