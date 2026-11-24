@@ -2345,7 +2345,7 @@ pub fn export_loss(first: bool, instance: &str) {
 /// One disk-lane fault of an export instance, logged once per condition by its latch
 /// (`export::disk_faults`). `code` is the instance plugin's declared code for `number`; without
 /// one the line is still written, carrying only the `fault` word. `lost`: an open or append
-/// failure (request-log lines are being dropped) logs at error; a rotation fault loses nothing
+/// failure (lines of this export are being dropped) logs at error; a rotation fault loses nothing
 /// and logs at warn. Written under [`EXPORT_LOSS_TARGET`], so it never feeds an exporter.
 pub fn export_disk_fault(
     code: Option<crate::plugin_text::PluginCode>,
@@ -2358,10 +2358,10 @@ pub fn export_disk_fault(
 ) {
     match (code, lost) {
         (Some(code), true) => {
-            tracing::error!(target: EXPORT_LOSS_TARGET, diag = %code, instance, path, fault, number, error = os, "export file cannot be written; request-log lines are being dropped")
+            tracing::error!(target: EXPORT_LOSS_TARGET, diag = %code, instance, path, fault, number, error = os, "export file cannot be written; lines of this export are being dropped")
         }
         (None, true) => {
-            tracing::error!(target: EXPORT_LOSS_TARGET, instance, path, fault, number, error = os, "export file cannot be written; request-log lines are being dropped")
+            tracing::error!(target: EXPORT_LOSS_TARGET, instance, path, fault, number, error = os, "export file cannot be written; lines of this export are being dropped")
         }
         (Some(code), false) => {
             tracing::warn!(target: EXPORT_LOSS_TARGET, diag = %code, instance, path, fault, number, error = os, "export file rotation failed; no lines were lost")
