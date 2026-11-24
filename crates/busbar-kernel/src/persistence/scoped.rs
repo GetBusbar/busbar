@@ -314,9 +314,34 @@ impl ScopedStore {
         self.domain = Some(owner.call());
         Ok(self)
     }
+    pub(crate) fn for_work_settlement(mut self, reference: [u8; 16]) -> Result<Self, Error> {
+        if !self.private {
+            return Err(Error::Unauthorized);
+        }
+        self.domain = Some(
+            self.store
+                .work_domain()
+                .call()
+                .for_work(&self.instance, reference),
+        );
+        Ok(self)
+    }
+
+    pub(crate) fn work_pending(&self) -> Result<bool, Error> {
+        Ok(self
+            .domain
+            .as_ref()
+            .ok_or(Error::Unauthorized)?
+            .work_pending()?)
+    }
+
     fn key(&self, key: &[u8]) -> Vec<u8> {
         crate::host_records::record_key(&self.instance, key)
     }
+    pub(crate) fn address_key_len(&self, schema: &str, key: &[u8]) -> Result<usize, Error> {
+        Ok(self.owner()?.address(schema, &self.key(key))?.key.len())
+    }
+
     pub async fn get(&self, schema: &str, key: &[u8]) -> Result<Option<Secret<Vec<u8>>>, Error> {
         self.owner()?.get(schema, &self.key(key)).await
     }

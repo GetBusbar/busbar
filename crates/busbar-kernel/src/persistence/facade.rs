@@ -112,6 +112,8 @@ pub struct CoreStore {
     info: BackendInfo,
     limits: Limits,
     pending: Mutex<Pending>,
+    /// Shared by all native WORK generations on this attachment, including retired ones.
+    work_domain: Arc<()>,
     /// Unix ms every queue slot became held, 0 while one is free; read lock-free on arrival.
     /// Written only inside the `pending` critical section that leases or returns a slot.
     exhausted_ms: AtomicU64,
@@ -205,6 +207,7 @@ impl CoreStore {
             record_ops: super::record_ops::RecordOps::default(),
             restored_at: std::sync::atomic::AtomicU64::new(0),
             exhausted_ms: AtomicU64::new(0),
+            work_domain: Arc::new(()),
             pending: Mutex::new(Pending {
                 authority,
                 accepting: true,
@@ -261,9 +264,15 @@ impl CoreStore {
         Ok(states)
     }
 
-    /// Resubmit at most `limit` in-doubt attempts that no waiter is driving, round-robin
-    /// by slot. Entries are not removed: their owners collect the cached decision
-    /// through `retry`, which pops the entry and its slot. Returns how many were sent.
+    pub(crate) fn work_domain(self: &Arc<Self>) -> DomainOwner {
+        DomainOwner {
+            store: Arc::clone(self),
+            id: Arc::clone(&self.work_domain),
+        }
+    }
+
+    /// Drive at most `limit` slots, round-robin. This attachment collects its
+    /// abandoned WORK writes. Other owners still collect their own decisions.
     pub async fn settle_in_doubt(&self, limit: usize) -> Result<usize, AccessError> {
         let batch = {
             let mut pending = self.lock()?;
@@ -271,13 +280,26 @@ impl CoreStore {
             doubt
                 .try_reserve(pending.attempts.len())
                 .map_err(|_| AccessError::Overloaded)?;
-            doubt.extend(
-                pending
-                    .attempts
-                    .values()
-                    .filter(|entry| !entry.driving && entry.attempt.state() == State::Uncertain)
-                    .map(|entry| (entry.slot, entry.attempt.clone())),
-            );
+            for (id, entry) in &pending.attempts {
+                if entry.driving {
+                    continue;
+                }
+                let state = entry.attempt.state();
+                let eligible = match entry
+                    .domain
+                    .as_ref()
+                    .filter(|d| Arc::ptr_eq(&d.owner, &self.work_domain))
+                {
+                    Some(work) => {
+                        work.foreground.strong_count() == 0
+                            && matches!(state, State::Prepared | State::Uncertain | State::Resolved)
+                    }
+                    None => state == State::Uncertain,
+                };
+                if eligible {
+                    doubt.push((entry.slot, *id));
+                }
+            }
             doubt.sort_by_key(|(slot, _)| *slot);
             let start = doubt.partition_point(|(slot, _)| *slot < pending.settle_cursor);
             let take = limit.min(doubt.len());
@@ -285,23 +307,27 @@ impl CoreStore {
             batch
                 .try_reserve_exact(take)
                 .map_err(|_| AccessError::Overloaded)?;
-            batch.extend(
-                doubt
-                    .iter()
-                    .cycle()
-                    .skip(start)
-                    .take(take)
-                    .map(|(_, attempt)| attempt.clone()),
-            );
+            for (_, id) in doubt.iter().cycle().skip(start).take(take) {
+                let entry = pending.attempts.get_mut(id).ok_or(AccessError::Corrupt)?;
+                let foreground = entry
+                    .domain
+                    .as_mut()
+                    .filter(|d| Arc::ptr_eq(&d.owner, &self.work_domain))
+                    .map(domain::Entry::reserve_foreground);
+                batch.push((*id, entry.attempt.clone(), foreground));
+            }
             if let Some((slot, _)) = doubt.iter().cycle().skip(start).nth(take) {
                 pending.settle_cursor = *slot;
             }
             batch
         };
         let sent = batch.len();
-        for attempt in batch {
-            // Busy means a waiter took it in the meantime: skip it.
-            let _ = attempt.submit().await;
+        for (id, attempt, foreground) in batch {
+            if let Some(token) = foreground {
+                self.drive_with(id, attempt, Some(&token)).await?;
+            } else {
+                let _ = attempt.submit().await;
+            }
         }
         Ok(sent)
     }

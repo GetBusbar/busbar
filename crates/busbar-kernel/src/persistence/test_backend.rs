@@ -32,6 +32,10 @@ pub struct State {
     pub receipts: HashMap<[u8; 16], [u8; 32]>,
     pub sent: Vec<PreparedCandidate>,
     pub generations: HashMap<[u8; 16], u64>,
+    pub hang_read_namespace: Option<[u8; 16]>,
+    pub read_widths: Option<Vec<usize>>,
+    pub max_read_keys: Option<usize>,
+    pub pause_next_read: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 pub struct Backend {
     pub state: Mutex<State>,
@@ -41,6 +45,8 @@ pub struct Backend {
     /// other bytes, so a retry of that exact attempt is decided `OpIdConflict`: provably never
     /// applied (r3 §4.6, test G20).
     pub never_applies: AtomicBool,
+    /// The next commit is definitively refused before any effect.
+    pub refuse_next: AtomicBool,
     pub now: AtomicU64,
 }
 impl Default for Backend {
@@ -50,6 +56,7 @@ impl Default for Backend {
             lose_reply: AtomicBool::new(false),
             hang: AtomicBool::new(false),
             never_applies: AtomicBool::new(false),
+            refuse_next: AtomicBool::new(false),
             now: AtomicU64::new(10),
         }
     }
@@ -67,6 +74,23 @@ impl PersistenceBackend for Backend {
     }
     fn read(&self, request: Arc<Read>) -> Call<'_, ReadResult> {
         Box::pin(async move {
+            let (hang, pause) = {
+                let mut state = self.state.lock().unwrap();
+                let width = request.addresses.len();
+                if let Some(trace) = &mut state.read_widths {
+                    trace.push(width);
+                }
+                if state.max_read_keys.is_some_and(|limit| width > limit) {
+                    return Err(Failure::Refused);
+                }
+                (state.hang_read_namespace, state.pause_next_read.take())
+            };
+            if let Some(pause) = pause {
+                pause.await.expect("paused test read released");
+            }
+            if hang.is_some_and(|ns| request.addresses.iter().any(|at| at.namespace == ns)) {
+                std::future::pending::<()>().await;
+            }
             let state = self.state.lock().unwrap();
             let observed_at = ClockObservation {
                 authority: [3; 16],
@@ -178,6 +202,9 @@ impl PersistenceBackend for Backend {
             }
             let mut state = self.state.lock().unwrap();
             let candidate = prepared.candidate();
+            if self.refuse_next.swap(false, Ordering::SeqCst) {
+                return Err(Failure::Refused);
+            }
             if self.never_applies.swap(false, Ordering::SeqCst) {
                 state.receipts.insert(candidate.id.operation, [0; 32]);
                 return Err(Failure::Unknown);
