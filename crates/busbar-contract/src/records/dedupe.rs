@@ -89,7 +89,9 @@ impl Dedupe {
                 }
             }
             Values::Metering(deltas) => {
-                f.text("add_metering_batch");
+                // `/2`: the delta carries every count by class and no fixed count member, so its
+                // body is in a domain of its own; a receipt of the earlier layout conflicts.
+                f.text("add_metering_batch/2");
                 f.count(deltas.len());
                 for d in deltas {
                     f.metering(d);
@@ -195,10 +197,6 @@ impl Feed {
             bucket,
             model,
             provider,
-            tokens_input,
-            tokens_output,
-            tokens_cache_read,
-            tokens_cache_write,
             requests,
             billable_requests,
             key_group_at_use,
@@ -211,14 +209,6 @@ impl Feed {
         self.u64(*bucket);
         self.text(model);
         self.text(provider);
-        for n in [
-            tokens_input,
-            tokens_output,
-            tokens_cache_read,
-            tokens_cache_write,
-        ] {
-            self.i128(*n);
-        }
         self.u64(*requests);
         self.u64(*billable_requests);
         self.text(key_group_at_use);

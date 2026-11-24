@@ -1544,78 +1544,26 @@ pub use busbar_contract::records::ScopeRef;
 pub use busbar_kernel_ledger::cost::PLANE_LANE_SEP;
 
 /// One `pending_metering` entry: the counters `MeteringDelta` carries, accumulated in-memory across
-/// every `record_metering` (and, for [`Self::usage_units`], every `record_usage`) call that lands on
-/// this key before the next flush.
+/// every metered request and every unit accrual that lands on this key before the next flush.
+/// Every count is a class count in [`Self::usage_units`], under the class name its plane declared:
+/// the entry has no fixed count member, so no class is filed apart from any other.
 #[derive(Default, Clone)]
 pub struct MeterCounts {
     pub pricing: Option<busbar_contract::records::MeteringPricingV1>,
     pub requests: u64,
-    pub tokens_input: Count,
-    pub tokens_output: Count,
-    pub tokens_cache_read: Count,
-    pub tokens_cache_write: Count,
     pub usage_units: std::collections::BTreeMap<String, Count>,
 }
 
 impl MeterCounts {
-    /// The store row's four persisted count columns, by name, in the order the struct declares
-    /// its count members. These are the store schema's names, customer-visible in SQL; this is
-    /// the one place they are listed. The class whose count a column holds is never written here: it is the class a
-    /// plane declared the column's name as an earlier name of ([`Self::column_classes`]).
-    pub const COLUMNS: [&'static str; 4] = [
-        "tokens_input",
-        "tokens_output",
-        "tokens_cache_read",
-        "tokens_cache_write",
-    ];
-
-    /// The count each of [`Self::COLUMNS`] holds, at the same position.
+    /// One metered request and no class count. A request's class counts reach its cell through
+    /// the one unit accrual that ledgered them (`GovState::meter_classes`, or the terminal
+    /// checkpoint's own transfer), so the metered request never adds them a second time.
     #[must_use]
-    pub fn columns(&self) -> [Count; 4] {
-        [
-            self.tokens_input,
-            self.tokens_output,
-            self.tokens_cache_read,
-            self.tokens_cache_write,
-        ]
-    }
-
-    /// The count each of [`Self::COLUMNS`] holds, at the same position, to write.
-    pub fn columns_mut(&mut self) -> [&mut Count; 4] {
-        [
-            &mut self.tokens_input,
-            &mut self.tokens_output,
-            &mut self.tokens_cache_read,
-            &mut self.tokens_cache_write,
-        ]
-    }
-
-    /// The class whose count each of [`Self::COLUMNS`] holds, at the same position: the class a
-    /// plane declared the column's name for (`units::legacy_class`).
-    #[must_use]
-    pub fn column_classes() -> [&'static str; 4] {
-        std::array::from_fn(|at| {
-            // until row R-final: while no plane has declared the column's name, the column holds
-            // the class it held before, at the same position.
-            units::legacy_class(Self::COLUMNS[at])
-                .unwrap_or(busbar_contract::records::RESERVED_UNITS[at])
-        })
-    }
-
-    /// One admitted request's counts: each column holds the count of its class
-    /// ([`Self::column_classes`]); a class no column holds is not counted here (the unit path
-    /// files it under [`Self::usage_units`]).
-    pub fn request(units: &std::collections::BTreeMap<String, Count>) -> Self {
-        let [input, output, cache_read, cache_write] =
-            Self::column_classes().map(|class| units.get(class).copied().unwrap_or_default());
+    pub fn request() -> Self {
         Self {
             pricing: None,
             requests: 1,
-            tokens_input: input,
-            tokens_output: output,
-            tokens_cache_read: cache_read,
-            tokens_cache_write: cache_write,
-            usage_units: Default::default(),
+            usage_units: std::collections::BTreeMap::new(),
         }
     }
     pub(crate) fn try_merge(&mut self, other: &Self) -> Result<(), CountError> {
@@ -1631,24 +1579,12 @@ impl MeterCounts {
             .requests
             .checked_add(other.requests)
             .ok_or(CountError::Overflow)?;
-        let tokens_input = self.tokens_input.checked_add(other.tokens_input)?;
-        let tokens_output = self.tokens_output.checked_add(other.tokens_output)?;
-        let tokens_cache_read = self
-            .tokens_cache_read
-            .checked_add(other.tokens_cache_read)?;
-        let tokens_cache_write = self
-            .tokens_cache_write
-            .checked_add(other.tokens_cache_write)?;
         for (class, n) in &other.usage_units {
             let held = self.usage_units.get(class).copied().unwrap_or_default();
             held.checked_add(*n)?;
         }
         self.pricing = pricing;
         self.requests = requests;
-        self.tokens_input = tokens_input;
-        self.tokens_output = tokens_output;
-        self.tokens_cache_read = tokens_cache_read;
-        self.tokens_cache_write = tokens_cache_write;
         let checked = "unit sum checked before the counts changed";
         for (class, n) in &other.usage_units {
             match self.usage_units.get_mut(class) {
@@ -1697,26 +1633,9 @@ impl MeterCounts {
     }
     fn validate(&self) -> Result<(), CountError> {
         if let Some(pricing) = &self.pricing {
-            pricing.validate_counts(
-                self.requests,
-                self.requests,
-                !self.tokens_input.is_zero()
-                    || !self.tokens_output.is_zero()
-                    || !self.tokens_cache_read.is_zero()
-                    || !self.tokens_cache_write.is_zero()
-                    || has_units(&self.usage_units),
-            )?;
+            pricing.validate_counts(self.requests, self.requests, has_units(&self.usage_units))?;
         }
-        if [
-            self.tokens_input,
-            self.tokens_output,
-            self.tokens_cache_read,
-            self.tokens_cache_write,
-        ]
-        .iter()
-        .chain(self.usage_units.values())
-        .any(|n| n.is_negative())
-        {
+        if self.usage_units.values().any(|n| n.is_negative()) {
             Err(CountError::Negative)
         } else {
             Ok(())
@@ -1728,10 +1647,6 @@ impl MeterCounts {
                 .pricing
                 .as_ref()
                 .is_some_and(|pricing| pricing.has_fee_evidence())
-            && self.tokens_input.is_zero()
-            && self.tokens_output.is_zero()
-            && self.tokens_cache_read.is_zero()
-            && self.tokens_cache_write.is_zero()
             && !has_units(&self.usage_units)
     }
 }
@@ -2619,7 +2534,9 @@ impl TestLedgerCounts for busbar_contract::records::UsageLedger {
         Count::total(self.models.iter().flat_map(|row| {
             row.usage_units
                 .iter()
-                .filter(|(name, _)| MeterCounts::column_classes().contains(&name.as_str()))
+                .filter(|(name, _)| {
+                    busbar_contract::records::RESERVED_UNITS.contains(&name.as_str())
+                })
                 .map(|(_, n)| Count::from_stored(*n, row.scale).unwrap())
         }))
         .unwrap()
@@ -2630,4 +2547,10 @@ impl TestLedgerCounts for busbar_contract::records::UsageLedger {
 #[cfg(test)]
 fn stored_whole_for_test(raw: i128, scale: u32) -> u64 {
     Count::from_stored(raw, scale).unwrap().whole_for_test()
+}
+
+/// The whole count of `class` a metering row stores (the row carries every count by class).
+#[cfg(test)]
+fn metered_whole_for_test(row: &MeteringRow, class: &str) -> u64 {
+    stored_whole_for_test(row.usage_units.get(class).copied().unwrap_or(0), row.scale)
 }

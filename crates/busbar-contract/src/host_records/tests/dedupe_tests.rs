@@ -67,7 +67,7 @@ fn count_scale_is_part_of_operation_identity_and_never_matches_a_legacy_receipt(
     assert_eq!(legacy.seen(Some(older)), Seen::Conflict);
 }
 
-fn metering(tokens_input: i128) -> MeteringDelta {
+fn metering(widgets: i128) -> MeteringDelta {
     MeteringDelta {
         pricing: None,
         scale: 0,
@@ -75,16 +75,16 @@ fn metering(tokens_input: i128) -> MeteringDelta {
         bucket: 20_000,
         model: "m".into(),
         provider: "p".into(),
-        tokens_input,
-        tokens_output: 2,
-        tokens_cache_read: 3,
-        tokens_cache_write: 4,
         requests: 1,
         billable_requests: 1,
         key_group_at_use: String::new(),
         pricing_version: String::new(),
         priced_from_ms: 0,
-        usage_units: BTreeMap::new(),
+        usage_units: BTreeMap::from([
+            ("widgets".into(), widgets),
+            ("gadgets".into(), 2),
+            ("widget_points".into(), 3),
+        ]),
     }
 }
 

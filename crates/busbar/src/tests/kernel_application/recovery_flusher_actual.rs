@@ -233,10 +233,6 @@ async fn metered(store: &CoreStore, key_id: &str, model: &str, n: u64, now: u64)
             bucket: busbar_kernel::governance::metering_bucket(now),
             model: model.into(),
             provider: String::new(),
-            tokens_input: i128::from(n),
-            tokens_output: 0,
-            tokens_cache_read: 0,
-            tokens_cache_write: 0,
             requests: 1,
             billable_requests: 1,
             key_group_at_use: String::new(),
@@ -245,7 +241,7 @@ async fn metered(store: &CoreStore, key_id: &str, model: &str, n: u64, now: u64)
                 .map(|id| id.metering_version())
                 .unwrap_or_default(),
             priced_from_ms: era.effective_from,
-            usage_units: Default::default(),
+            usage_units: BTreeMap::from([("input".to_string(), i128::from(n))]),
         })
         .await
         .unwrap();
