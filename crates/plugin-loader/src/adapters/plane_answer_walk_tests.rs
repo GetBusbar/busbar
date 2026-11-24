@@ -304,3 +304,116 @@ fn a_refused_or_failed_answer_is_judged_whole_by_its_envelope() {
         );
     }
 }
+
+/// Binding condition 2: whole or nothing covers the side effects of the walk too. A request answer that opens with
+/// valid METRIC, USAGE (money), STORE, AUDIT and FACT records, then many good items, then a refusal at item 40 (an
+/// envelope tag, a decode tag, a broken frame, or a rule judged only after the last record) hands the sink
+/// nothing and the metric recorder nothing. The control (the same answer without the refusal) hands all of it.
+#[test]
+fn a_late_refusal_leaves_no_side_effect_of_the_earlier_items() {
+    fn effects(r: &mut Reply) {
+        r.put_metric(1, 1, 2.0, &[]).unwrap();
+        r.put_pod_tail(
+            t::USAGE,
+            &p::UsageRec {
+                amount: 1200,
+                scale: 0,
+                source: p::SRC_REPORTED,
+            },
+            b"input_tokens",
+        )
+        .unwrap();
+        r.put_pod_tail(
+            t::STORE,
+            &p::StoreRec {
+                flags: 0,
+                key_len: 6,
+                ttl_s: 0,
+            },
+            b"task/1done",
+        )
+        .unwrap();
+        r.put_pod_tail(
+            t::AUDIT,
+            &p::AuditRec {
+                verdict: p::AUDIT_APPLIED,
+                action_len: 5,
+            },
+            b"spendmember-0",
+        )
+        .unwrap();
+        r.put_fact(1, 7).unwrap();
+        r.put_metric(1, 1, 3.0, &[]).unwrap();
+    }
+    // 6 side-effect records (2 of them METRICs) then RESPOND, 31 PAIRs, BODY, END: item 40 is the next record.
+    let whole = || {
+        let mut r = Reply::new();
+        effects(&mut r);
+        let served = served(31);
+        let mut bytes = r.as_bytes().to_vec();
+        bytes.extend_from_slice(served.as_bytes());
+        bytes
+    };
+    let run_recorded = |bytes: &[u8]| {
+        let describe = PlaneDescribe::default();
+        let declaration =
+            Declaration::new(0, &describe.usage_classes, &describe.attempt_classes).unwrap();
+        let (mut items, mut metrics) = (0usize, 0usize);
+        let got = judge_recorded(
+            Status::OK,
+            bytes,
+            false,
+            Call::Request,
+            declaration,
+            None,
+            &mut |_| items += 1,
+            &mut |_| metrics += 1,
+        );
+        (got, items, metrics)
+    };
+    assert_eq!(
+        run_recorded(&whole()),
+        (Ok(()), 4 + 34, 2),
+        "the control: every item and both METRICs, once"
+    );
+    let with = |tail: &dyn Fn(&mut Reply)| {
+        let mut r = Reply::new();
+        tail(&mut r);
+        let mut bytes = whole();
+        bytes.extend_from_slice(r.as_bytes());
+        bytes
+    };
+    let cases: [(&str, Vec<u8>, Judged); 4] = [
+        (
+            "an ERROR record (envelope)",
+            with(&|r| r.put(g::ERROR, b"").unwrap()),
+            Judged::Envelope(FaultReason::UnknownTag(g::ERROR)),
+        ),
+        (
+            "an undefined kind tag (decode)",
+            with(&|r| r.put(0x4FFF, b"").unwrap()),
+            Judged::Decode(FaultReason::UnknownTag(0x4FFF)),
+        ),
+        (
+            "a late FORWARD (judged after the last record)",
+            with(&|r| forward(r)),
+            Judged::Decode(misplaced_tag(t::FORWARD)),
+        ),
+        (
+            "a broken frame",
+            {
+                let mut bytes = with(&|r| r.put(t::BODY, b"more").unwrap());
+                bytes.truncate(bytes.len() - 4);
+                bytes
+            },
+            Judged::Envelope(FaultReason::BadRecords(RecErr::Truncated)),
+        ),
+    ];
+    for (what, bytes, refusal) in cases {
+        assert_eq!(
+            run_recorded(&bytes),
+            (Err(refusal), 0, 0),
+            "{what}: nothing delivered, nothing recorded"
+        );
+    }
+}
