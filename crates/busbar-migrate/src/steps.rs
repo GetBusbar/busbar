@@ -200,7 +200,20 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
     let busbar_contract::yaml::Value::Map(root) = &mut after else {
         return Ok(text.to_owned());
     };
-    migrate_1_6::run(root, template.resolved(), work.facts, work.report)?;
+    // The lanes' 1.5.5 protocols are read (through the catalog 1.5.5 read) only when a legacy plane
+    // converts a 1.5.5 rate card by them (`migrate_1_6::convert_by_protocol`).
+    let protocols = if migrate_1_6::reads_protocols(template.resolved(), work.facts) {
+        catalog::resolved(work.path, template.resolved(), work.facts)?
+    } else {
+        busbar_contract::yaml::Value::Null
+    };
+    migrate_1_6::run(
+        root,
+        template.resolved(),
+        &protocols,
+        work.facts,
+        work.report,
+    )?;
     crate::moves::run(root, &work.facts.moves, work.report)?;
     // Core's own former key spellings, from data (formats/1.5.5/key-moves.tsv), after the planes'
     // moves: a plane's declared 1.5.5 path is matched as 1.5.5 wrote it.

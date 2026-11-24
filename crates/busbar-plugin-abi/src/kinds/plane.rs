@@ -865,7 +865,10 @@ crate::kind! {
             OUTPUT_UNREAD = 0x0177;
             /// 1.6 growth, describe: a legacy name of one of this plane's classes, for migrate. Nested, in order:
             /// LG_FROM (TEXT ≤ 64: a 1.5.5 column, rate-card field or API member name) and LG_CLASS (TEXT: one of
-            /// this plane's D_USAGE_CLASS names). At most 64. An unqualified 1.5.5 lane belongs to the one plane
+            /// this plane's D_USAGE_CLASS names). An LG_FROM `<rate-card field>.<1.5.5 protocol word>` names the
+            /// class 1.5.5 billed that field's tokens in on that protocol: migrate converts a lane's field by the
+            /// row for the lane's 1.5.5 protocol, refuses a lane whose protocol has none, and refuses an omitted
+            /// field the plane gives a class but qualifies by no protocol. At most 64. An unqualified 1.5.5 lane belongs to the one plane
             /// that declares any; two such planes are refused at registry add.
             D_LEGACY_CLASS = 0x01A8;
             LG_FROM = 0x01A9;

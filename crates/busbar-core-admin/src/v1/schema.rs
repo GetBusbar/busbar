@@ -231,7 +231,7 @@ pub struct RotatedKeyView {
 
 /// `GET /keys/{id}/usage`: the key's all-time attribution counters (a 1.5.0 key bucket accrues in
 /// the `total` window; limits live on the bound group's own windows) plus the fraction of the
-/// tightest `requests`/`tokens` limit across the group chain remaining (`null` = no such limit).
+/// tightest `requests` or unit limit across the group chain remaining (`null` = no such limit).
 #[derive(Serialize, JsonSchema)]
 pub struct KeyMeteringView {
     pub id: String,
@@ -246,9 +246,9 @@ pub struct KeyMeteringView {
     /// in force when it was earned, plus the flat per-request fee), in minor units (hundredths of
     /// the cost unit), as a JSON integer truncated toward zero from the exact sum.
     pub spend_cents: i64,
-    /// Exact scale-6 decimal quantity, serialized as a JSON number.
-    #[schemars(with = "f64", extend("x-busbar-count-scale" = 6))]
-    pub tokens: busbar_contract::count::Count,
+    /// The key's count of each sum a plane declares, in the unit list's order, under the name the
+    /// plane declares it.
+    pub units: Vec<crate::v1::contract::UnitCountView>,
     pub requests: u64,
     pub rate_headroom: Option<f64>,
 }

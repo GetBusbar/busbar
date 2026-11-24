@@ -316,9 +316,6 @@ pub struct ClassParent {
     pub parent: &'static str,
 }
 
-/// The token family: every class a plane declares in it counts toward a `tokens:` cap.
-pub const TOKEN_FAMILY: &str = "token";
-
 /// The fee unit a plane counts once per billable request (`fees.per_request`).
 pub const PER_REQUEST: &str = "per_request";
 

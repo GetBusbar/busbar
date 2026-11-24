@@ -1244,3 +1244,56 @@ fn stored_entry_authors_decode_byte_for_byte() {
         );
     }
 }
+
+/// SUMSNAP: an entry whose card records sum members is version 2 and reads back whole; an entry
+/// of a card that records none stays version 1, byte for byte; a version that does not match its
+/// card is refused.
+#[test]
+fn an_entry_recording_sum_members_is_version_two_and_round_trips() {
+    let plain = entry(5, None);
+    assert!(String::from_utf8(plain.value())
+        .unwrap()
+        .contains("\"v\":1"));
+    let mut recorded = plain.clone();
+    recorded.rate_card.sums = Some(BTreeMap::from([(
+        "m".to_string(),
+        BTreeMap::from([(
+            "widget_points".to_string(),
+            vec!["widgets".to_string(), "gadgets".to_string()],
+        )]),
+    )]));
+    let bytes = recorded.value();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    assert!(text.contains("\"v\":2"), "{text}");
+    assert!(
+        text.contains("\"sums\":{\"m\":{\"widget_points\":[\"widgets\",\"gadgets\"]}}"),
+        "{text}"
+    );
+    assert_eq!(
+        StoredEntry::from_value(recorded.key, &bytes).unwrap(),
+        recorded
+    );
+    // The stored key of the entry's rate card is `rate_card` (1.6.0 names it whole; no release
+    // stored a rate-card entry before 1.6.0, so there is no earlier key to convert).
+    assert!(text.contains("\"rate_card\":{"), "{text}");
+    assert!(!text.contains("\"card\":"), "{text}");
+    // A version that does not match what the rate card records is refused, saying so.
+    let refusal = |key: EntryKey, version: u32| {
+        format!(
+            "rate-card entry {key}: version {version} does not match its fields (recorded sum \
+             members are version 2 exactly)"
+        )
+    };
+    let relabelled = text.replace("\"v\":2", "\"v\":1");
+    assert_eq!(
+        StoredEntry::from_value(recorded.key, relabelled.as_bytes()).unwrap_err(),
+        refusal(recorded.key, 1)
+    );
+    let relabelled = String::from_utf8(plain.value())
+        .unwrap()
+        .replace("\"v\":1", "\"v\":2");
+    assert_eq!(
+        StoredEntry::from_value(plain.key, relabelled.as_bytes()).unwrap_err(),
+        refusal(plain.key, 2)
+    );
+}

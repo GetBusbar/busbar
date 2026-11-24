@@ -697,6 +697,8 @@ impl GovState {
         Ok(())
     }
 
+    /// Test and embedder-test entry only: it reads the legacy usage shape no production path builds.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn record_metering(
         &self,
         key_id: &str,
@@ -734,6 +736,7 @@ impl GovState {
         self.record_metered_request(key_id, "", lane, provider, add, now);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn record_metered_request(
         &self,
         key_id: &str,
@@ -755,6 +758,7 @@ impl GovState {
         );
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn record_metered_request_dated<E: Into<RawRateEra>>(
         &self,
         key_id: &str,
@@ -770,6 +774,7 @@ impl GovState {
         self.record_metered_request_in_era(key_id, key_group_at_use, lane, provider, add, now, era);
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn record_metered_request_in_era(
         &self,
         key_id: &str,
@@ -1030,7 +1035,7 @@ impl GovState {
         self.money_view.priced();
 
         let spend = cell.spend(cost, include_request_fee);
-        let (tokens, units) = native_runtime::sum_counts(
+        let units = native_runtime::sum_counts(
             cell,
             &crate::persistence::observations::BudgetTotal::default(),
         )?;
@@ -1038,7 +1043,6 @@ impl GovState {
             .and_then(Money::minor_i64)
             .map(|spend_cents| DerivedUsage {
                 spend_cents,
-                tokens,
                 requests: cell.requests,
                 units,
             }))
@@ -1426,7 +1430,7 @@ impl GovState {
     /// 2. `concurrent` gauges (instantaneous): each capped group's gauge is compare-and-incremented
     ///    innermost-first; on any full gauge the already-taken holds are released and the request
     ///    is rejected naming that group. The holds ride the returned [`AdmitGrant`] (RAII release).
-    /// 3. Windowed limits (`requests` / `tokens` / `budget`): every involved shard lock is
+    /// 3. Windowed limits (`requests` / a named unit / `budget`): every involved shard lock is
     ///    acquired in ASCENDING shard-index order (canonical = deadlock-free), every bucket is
     ///    CHECKED against each of its caps for its OWN current window, and only if all pass is
     ///    every bucket CHARGED one request in the SAME critical section - all-or-nothing. On any
@@ -1435,16 +1439,16 @@ impl GovState {
     ///
     /// Metric semantics per bucket:
     /// - `requests`: precise - the +1 charge is synchronous with the check.
-    /// - `tokens`: every token-family class any plane declares, not only the reserved four.
-    ///   BEST-EFFORT (the old TPM posture) - tokens land post-response, so the cap
-    ///   blocks the NEXT request once the ledgered total has crossed it; in-flight requests'
-    ///   tokens are invisible to admissions racing them.
+    /// - a named unit (`<unit>: N`): the cell's count of that unit of the one list (a class, or a
+    ///   sum over its plane's classes, as the planes declare). BEST-EFFORT - counts land
+    ///   post-response, so the cap blocks the NEXT request once the ledgered count has crossed it;
+    ///   in-flight requests' counts are invisible to admissions racing them.
     /// - `budget`: derived at check time from the cell's token ledger, each era at the rate card in
     ///   force when it was earned, PLUS the flat per-request fee x its request count per
     ///   admission era; the prospective post-charge spend
     ///   (one more fee) must stay within the cap, and a bucket already at/over cap blocks. The
     ///   fee component is hard; token overshoot past a cap is bounded by the tokens of every
-    ///   in-flight admitted request (as with TPM, a hard token cap would need admit-time
+    ///   in-flight admitted request (as with a unit-rate cap, a hard cap would need admit-time
     ///   reservation - out of scope).
     ///
     /// SYNCHRONOUS and INFALLIBLE (in-memory cells; no store round-trip, no await). The flat fee
@@ -1459,7 +1463,7 @@ impl GovState {
     /// PER-PLANE FEES (#47): a `member_set` qualified `"<plane>\u{1f}<set>"` is a request of THAT
     /// plane — the member set predicate reads the unqualified part — and it charges that plane's
     /// own `fees.per_request`, counted on the plane's fee lane (dated, durable, never the flat
-    /// fee base). An unqualified member set charges `per_request_fee:`.
+    /// fee base). An unqualified member set names no plane and charges `per_request_fee:`.
     pub fn try_admit(
         &self,
         cost: &crate::cost::CostBasis,
