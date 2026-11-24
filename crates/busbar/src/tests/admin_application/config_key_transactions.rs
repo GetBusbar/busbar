@@ -114,6 +114,117 @@ async fn slow_store_read_does_not_stall_the_executor() {
     server.abort();
     println!("{WITNESS}");
 }
+/// M4: a configuration build's synchronous validation (`config_validate::check_with`: the semantic
+/// pass, the root rules, the plugin registry build and any plugins fetch) must not hold the
+/// runtime's only worker. The root rules' `check` is the one hook inside `check_with` a test can
+/// slow down: it spends `VALIDATION_COST` of blocking work, and the assertion counts the ticks a
+/// 5 ms ticker task made WHILE that check ran (not the worst gap of the whole build, so another
+/// synchronous stretch elsewhere in the build cannot make this test flaky after a correct fix).
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn config_build_validation_runs_off_the_only_worker() {
+    const CHILD: &str = "BUSBAR_CONFIG_BUILD_VALIDATION_OFF_WORKER_CHILD";
+    const WITNESS: &str =
+        "actual root case config_build_validation_runs_off_the_only_worker completed";
+    isolated!(CHILD, WITNESS);
+    crate::dist_root_install::install();
+    let library_path = crate::root::test_plugins::application_store_library();
+    let module = crate::root::test_plugins::native_image(&library_path).name;
+    let manifest = crate::root::test_plugins::native_manifest(
+        "store",
+        &library_path,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let library = std::fs::read(library_path).expect("the actual store library reads");
+    let directory = plugins::scratch("config-build-validation-off-worker");
+    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
+    std::fs::write(directory.join("store.tar.gz"), archive)
+        .expect("stage the actual store archive");
+    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    assert!(
+        settings.is_object(),
+        "the actual store settings are an object"
+    );
+    crate::root::test_plugins::bind_operator();
+    let deploy = busbar_kernel::config::deploy_from_deserializer(
+        serde_json::json!({
+            "providers": {},
+            "auth": crate::root::test_plugins::operator_auth(), "identity-providers": crate::root::test_plugins::operator_identity_providers(),
+            "store": { "module": module, "settings": settings },
+            "advanced": {  },
+        }),
+        &crate::root::boot::axis_test_grammar(),
+    )
+    .expect("the product deployment parses");
+    let cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the product deployment resolves");
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let rules: Arc<dyn busbar_kernel::appbuild::RootRules> =
+        Arc::new(busbar_kernel::appbuild::AcceptAll);
+    let crate::root::min3_boot::fixture::Admitted {
+        core: opened,
+        rules,
+    } = crate::root::min3_boot::fixture::open(&cfg, &plugin_config, rules)
+        .await
+        .unwrap()
+        .admit()
+        .await;
+
+    let (stop, ticks, worst, ticker) = spawn_timer_ticker();
+    // Only the build's own `check` is slowed: the fixture's admission above ran unslowed.
+    let slow = Arc::new(SlowCheck {
+        inner: rules,
+        ticks: Arc::clone(&ticks),
+        checks: AtomicU64::new(0),
+        fewest_inside: AtomicU64::new(u64::MAX),
+    });
+    let rules: Arc<dyn busbar_kernel::appbuild::RootRules> = slow.clone();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    worst.store(0, Ordering::SeqCst);
+
+    // Spawned, so the build is polled on the runtime's only worker (the test body runs on the
+    // runner's own thread, which is not a worker).
+    let cfg = crate::root::test_plugins::plaintext_listeners(cfg);
+    let built = tokio::spawn(async move {
+        busbar_kernel::appbuild::build_app_from_config_with_store(
+            cfg,
+            plugin_config,
+            None,
+            Default::default(),
+            Default::default(),
+            (None, None),
+            None,
+            &rules,
+            Some(opened),
+            false,
+        )
+        .await
+        .map(|_| ())
+    })
+    .await
+    .expect("the build task joins");
+    stop.store(true, Ordering::SeqCst);
+    ticker.await.expect("the ticker joins");
+
+    built.expect("the actual product builds the deployment");
+    let checks = slow.checks.load(Ordering::SeqCst);
+    assert!(
+        checks >= 1,
+        "the build must have gone through the slowed root check it is measuring"
+    );
+    let inside = slow.fewest_inside.load(Ordering::SeqCst);
+    let worst_gap = worst.load(Ordering::SeqCst);
+    assert!(
+        inside >= MIN_TICKS_INSIDE_VALIDATION,
+        "EXECUTOR STALLED: the {}ms ticker advanced only {inside} times during the {}ms of \
+         synchronous validation (at least {MIN_TICKS_INSIDE_VALIDATION} required; {checks} \
+         check(s); worst tick gap over the whole build {worst_gap}ms). \
+         config_validate::check_with ran on the runtime's only worker: build_app_native must \
+         hand the worker off while it validates.",
+        VALIDATION_TICK.as_millis(),
+        VALIDATION_COST.as_millis(),
+    );
+    println!("{WITNESS}");
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cap_is_read_from_the_post_lock_snapshot() {
     const CHILD: &str = "BUSBAR_ADMIN_KEY_TRANSACTION_CHILD";
@@ -1035,6 +1146,140 @@ impl busbar_kernel::appbuild::RootRules for ProbedCheck {
         if probe.refuse.load(Ordering::SeqCst) {
             return Err(WIDGET_RULE_REFUSAL.to_owned());
         }
+        self.inner.check(cfg)
+    }
+    fn held_document(
+        &self,
+        path: &std::path::Path,
+    ) -> Option<busbar_contract::secure::SecureString> {
+        self.inner.held_document(path)
+    }
+    fn check_built(&self, app: &mut busbar_kernel::state::App) -> Result<(), String> {
+        self.inner.check_built(app)
+    }
+    fn check_publication(&self, app: &busbar_kernel::state::App) -> Result<(), String> {
+        self.inner.check_publication(app)
+    }
+    fn mounted_plugin_paths(
+        &self,
+        app: &busbar_kernel::state::App,
+    ) -> Option<std::collections::HashSet<String>> {
+        self.inner.mounted_plugin_paths(app)
+    }
+    fn planes_awaiting_restart(&self, cfg: &busbar_kernel::config::RootCfg) -> Vec<&'static str> {
+        self.inner.planes_awaiting_restart(cfg)
+    }
+    fn destinations_applied(&self, destinations: &busbar_kernel::config::Destinations) {
+        self.inner.destinations_applied(destinations)
+    }
+    fn claim_ticket_admission(
+        &self,
+        identity: &busbar_kernel::host_services::VerifiedTicketIdentity,
+    ) -> busbar_kernel::host_services::TicketClaimDisposition {
+        self.inner.claim_ticket_admission(identity)
+    }
+    fn unloaded_plane_refusal(&self, keys: &[&str]) -> Option<String> {
+        self.inner.unloaded_plane_refusal(keys)
+    }
+    fn fee_debt_owner(
+        &self,
+    ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
+        self.inner.fee_debt_owner()
+    }
+}
+
+/// The stand-in for a heavy configuration's validation: blocking, non-yielding work.
+const VALIDATION_COST: Duration = Duration::from_millis(150);
+/// The timer ticker's period while the build validates.
+const VALIDATION_TICK: Duration = Duration::from_millis(5);
+/// A free worker ticks about 30 times in `VALIDATION_COST`; a held one ticks 0 times. 10 leaves
+/// room for a loaded debug runner without letting a held worker pass.
+const MIN_TICKS_INSIDE_VALIDATION: u64 = 10;
+/// A task that wakes every `VALIDATION_TICK` on the runtime's timer: the live tick count (read by
+/// [`SlowCheck`] around its blocking work) and the worst interval between two wakes (reported in
+/// the failure message only).
+fn spawn_timer_ticker() -> (
+    Arc<AtomicBool>,
+    Arc<AtomicU64>,
+    Arc<AtomicU64>,
+    tokio::task::JoinHandle<()>,
+) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let ticks = Arc::new(AtomicU64::new(0));
+    let worst = Arc::new(AtomicU64::new(0));
+    let ticker = {
+        let (stop, ticks, worst) = (stop.clone(), ticks.clone(), worst.clone());
+        tokio::spawn(async move {
+            let mut last = Instant::now();
+            while !stop.load(Ordering::SeqCst) {
+                tokio::time::sleep(VALIDATION_TICK).await;
+                let now = Instant::now();
+                worst.fetch_max(
+                    now.duration_since(last).as_millis() as u64,
+                    Ordering::SeqCst,
+                );
+                last = now;
+                ticks.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+    };
+    (stop, ticks, worst, ticker)
+}
+/// The admitted fixture's rules, with `check` (called inside `config_validate::check_with`)
+/// spending `VALIDATION_COST` of blocking work first and recording how far the ticker advanced
+/// during it (the fewest over every call). Every other rule is the fixture's own.
+struct SlowCheck {
+    inner: Arc<dyn busbar_kernel::appbuild::RootRules>,
+    ticks: Arc<AtomicU64>,
+    checks: AtomicU64,
+    fewest_inside: AtomicU64,
+}
+impl busbar_kernel::appbuild::RootRules for SlowCheck {
+    fn restart_reader(&self) -> Option<&dyn busbar_kernel::appbuild::RootRules> {
+        self.inner.restart_reader()
+    }
+    fn prepare_read(
+        &self,
+        input: &busbar_kernel::config::grammar::PhaseOneIn<'_>,
+    ) -> Result<
+        busbar_kernel::config::grammar::PreparedConfigRead,
+        busbar_kernel::config::GrammarRefusal,
+    > {
+        self.inner.prepare_read(input)
+    }
+    fn prepare_candidate<'a>(
+        &'a self,
+        cfg: &'a busbar_kernel::config::RootCfg,
+        plugins: &'a busbar_kernel::config::PluginsCfg,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<Option<busbar_kernel::appbuild::CandidatePreparation>, String>,
+    > {
+        self.inner.prepare_candidate(cfg, plugins)
+    }
+    fn grammar(
+        &self,
+        input: &busbar_kernel::config::grammar::PhaseOneIn<'_>,
+    ) -> Result<busbar_kernel::config::Grammar, busbar_kernel::config::GrammarRefusal> {
+        self.inner.grammar(input)
+    }
+    fn secret_resolver<'a>(
+        &'a self,
+        cfg: &'a busbar_kernel::config::RootCfg,
+        plugins: &'a busbar_kernel::config::PluginsCfg,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        Result<Arc<busbar_kernel::config::secret::SecretResolver>, String>,
+    > {
+        self.inner.secret_resolver(cfg, plugins)
+    }
+    fn check(&self, cfg: &busbar_kernel::config::RootCfg) -> Result<(), String> {
+        self.checks.fetch_add(1, Ordering::SeqCst);
+        let before = self.ticks.load(Ordering::SeqCst);
+        std::thread::sleep(VALIDATION_COST);
+        let after = self.ticks.load(Ordering::SeqCst);
+        self.fewest_inside
+            .fetch_min(after.saturating_sub(before), Ordering::SeqCst);
         self.inner.check(cfg)
     }
     fn held_document(
