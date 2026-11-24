@@ -40,7 +40,7 @@ use busbar_plugin_abi::vocab::route1;
 
 use crate::instance::ErrorBook;
 use busbar_ports::codec::fallback_usage::Declaration;
-use busbar_ports::codec::plane::decode_provider_schema;
+use busbar_ports::codec::plane::{decode_provider_schema, decode_run_usage};
 use busbar_ports::plane::{
     core_carrier, route_who, route_who_of, HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession,
     RouteInfo, RouteMedia, TargetIn, UsageClass,
@@ -2033,7 +2033,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 resource: utf8(resource)?,
             }
         }
-        t::RUN_USAGE => run_usage(rec)?,
+        t::RUN_USAGE => PlaneOut::RunUsage(decode_run_usage(body)?),
         t::LOOKUP => {
             let (l, key) = rec.pod_tail::<p::LookupRec>()?;
             let chain = l.flags & p::LK_CHAIN != 0;
@@ -2500,16 +2500,6 @@ impl<'o> Nested<'o> {
     fn done(&self) -> Result<(), RecErr> {
         check(self.bytes.is_empty())
     }
-}
-
-/// RUN_USAGE (INTERFACE-MOVE row 2): nested WK_REF (the run id, 1..=128 bytes), then RU_EVIDENCE (32 bytes),
-/// nothing else.
-fn run_usage<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
-    let mut n = Nested::new(rec.body);
-    let run = n.bounded(t::WK_REF, 128)?;
-    let evidence = digest(n.one(t::RU_EVIDENCE)?.ok_or(RecErr::Size)?)?;
-    n.done()?;
-    Ok(PlaneOut::RunUsage { run, evidence })
 }
 
 /// TRUST: SERVES (TR_PARTY, TR_ITEM?), STATE (TR_PARTY), VERIFY (TR_PARTY, TR_PAYLOAD, TR_SIGNATURES).
