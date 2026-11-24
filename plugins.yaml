@@ -43,9 +43,8 @@
 #   extra_test     an extra Linux test command [none]
 #   lib_only       build the cdylib with --lib [false]
 #   needs_prompt / needs_user   a hook's declared intent, signed into the manifest [none]
-#   declares       the plugin's `declares` file (repo-relative), signed into the manifest; it states
-#                  the contract-ABI range the plugin supports (`contract_abi`), which the loader
-#                  refuses a plugin outside of
+#   (no `declares:` key: it is retired. A plugin's contract-ABI range comes from its signed image, which the
+#                  loader refuses a plugin outside of; `pack` refuses `--declares-file`)
 #   bundle_image / bundle_env   a runnable container bundle the consumer verification boots [none]
 #   keep           repo-specific paths the render does not own: a file under .github/, or a top-level
 #                  path (`Dockerfile`, `docker/`). Every repo is a TWIN (owner, 2026-09-30): anything
@@ -204,7 +203,6 @@ plugins:
     ci_service: "mysql"
     busbar_checkout: true
     macos_test: "cargo build --locked -p busbar-store-mysql-plugin --lib && env -u CI cargo test --locked -p busbar-store-mysql-plugin --test conformance -- --skip the_linked_and_the_dropped_in_mysql_store_are_one_store"
-    declares: "store-mysql/declares.json"
     port_crates: [mysql_common]
     gitlab_ports: [mysql_common]
     former_names: [busbar-store-mysql-plugin]
@@ -219,7 +217,6 @@ plugins:
     gate: suite
     description: "First-party signed kind:store plugin cdylib: the Postgres backend for busbar's durable governance store, exported over the store C ABI. Drop the built library into the plugins folder and set store.module: postgres to share virtual keys, budgets, and usage across a fleet of busbar nodes."
     busbar_checkout: true
-    declares: "store-postgres/declares.json"
     port_crates: [postgres-protocol]
     gitlab_ports: [postgres-protocol]
     former_names: [busbar-store-postgres-plugin]
@@ -234,7 +231,6 @@ plugins:
     gate: binary
     description: "First-party signed kind:store plugin cdylib: the SQLite governance store packaged as a droppable busbar plugin exporting the store C ABI. Drop the built library into the plugins folder and set store.module: sqlite."
     busbar_checkout: true
-    declares: "store-sqlite/declares.json"
     former_names: [busbar-store-sqlite-plugin]
     gitignore:
       - "busbar-governance.db*"
@@ -250,7 +246,6 @@ plugins:
     description: "The Valkey store as a droppable busbar plugin: a cdylib exporting the store C ABI. Drop it in the plugins folder and set store.module: valkey. One Valkey behind a fleet of busbar nodes means shared virtual keys, budgets, usage, and audit across the cluster."
     busbar_checkout: true
     extra_test: "cargo test -p busbar-store-valkey --locked -- --ignored --test-threads=1"
-    declares: "store-valkey/declares.json"
     former_names: [busbar-store-valkey-plugin]
     # The 1.5.3 rename. v1.5.5:crates/busbar/src/config/mod.rs:1057 (RETIRED_STORE_MODULES_1_5_3)
     retired: [redis, busbar-store-redis, busbar-store-redis-plugin]
@@ -265,7 +260,6 @@ plugins:
     gate: suite
     description: "The HashiCorp Vault secret backend as a droppable busbar plugin: a cdylib exporting the secret kind's memory ABI. Drop it in the plugins folder, add vault to secrets: with its addr/token settings, and reference secrets as { module: vault, settings: { path: \"kv/data/name#field\" } }."
     macos_test: "cargo test --workspace --locked --lib --test conformance -- --skip roundtrip_against_live_vault"
-    declares: "secret-vault/declares.json"
     former_names: [busbar-hashicorp-vault]
   - repo: busbar-secret-env
     kind: secret
@@ -277,7 +271,6 @@ plugins:
     gate: suite
     description: "First-party signed kind:secret plugin cdylib: the environment-variable secret source (`{ env: VAR }`), packaged as a droppable busbar plugin. busbar links it in the default build; a build without it resolves `{ env: VAR }` only when the signed tarball is dropped into plugins/."
     macos_test: "cargo test --workspace --locked --lib --test conformance"
-    declares: "secret-env/declares.json"
     # Moved out of busbar into its own repo (THE DESIGN, "Plugins": env and file secrets are ordinary
     # plugins, linked in the default build; ARCHITECT 2026-10-02 WIRE-SECRET). busbar LINKS it at a
     # pinned rev. Its first release is cut with the core version that pins it.
@@ -292,7 +285,6 @@ plugins:
     gate: suite
     description: "First-party signed kind:secret plugin cdylib: the file secret source (`{ file: /path }`), packaged as a droppable busbar plugin. busbar links it in the default build; a build without it resolves `{ file: /path }` only when the signed tarball is dropped into plugins/."
     macos_test: "cargo test --workspace --locked --lib --test conformance"
-    declares: "secret-file/declares.json"
     # Moved out of busbar into its own repo (THE DESIGN, "Plugins": env and file secrets are ordinary
     # plugins, linked in the default build; ARCHITECT 2026-10-02 WIRE-SECRET). busbar LINKS it at a
     # pinned rev. Its first release is cut with the core version that pins it.
@@ -309,7 +301,6 @@ plugins:
     description: "The OIDC auth plugin verifies bearer tokens. Define a provider with module oidc and its verification settings under identity-providers, then add the provider's name to auth.chain."
     busbar_checkout: true
     macos_test: "cargo test --workspace --locked --lib --test conformance"
-    declares: "auth-oidc/declares.json"
     former_names: [busbar-auth-oidc-plugin]
     keep:
       - .github/workflows/entra-live-check.yml
@@ -326,7 +317,6 @@ plugins:
     ci_service: "wiremock"
     busbar_checkout: true
     macos_test: "cargo test --workspace --locked --lib --test conformance"
-    declares: "auth-github/declares.json"
     former_names: [busbar-auth-github-plugin]
   - repo: busbar-auth-ldap
     kind: auth
@@ -342,7 +332,6 @@ plugins:
     busbar_checkout: true
     # The macOS fixture starts an isolated OpenLDAP directory for its governed conformance scope.
     macos_test: "bash auth-ldap-plugin/tests/support/macos-ldap.sh env -u CI cargo test --workspace --locked --lib --test conformance -- --skip the_linked_and_the_dropped_in_door_are_one_plugin --skip red_a_moved_crossing_count_is_refused"
-    declares: "auth-ldap/declares.json"
     former_names: [busbar-auth-ldap-plugin]
   - repo: busbar-auth-admin-tokens
     kind: auth
@@ -354,7 +343,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:auth plugin cdylib: the built-in admin-tokens admin-auth module (the single operator admin token, compared in constant time), packaged as a droppable busbar plugin."
-    declares: "auth-admin-tokens/declares.json"
     # The built-in operator admin-auth module, moved out of busbar (owner move-out ruling; ARCHITECT
     # 2026-09-27). busbar LINKS it at a pinned rev (busbar-kernel, row `auth-admin-tokens`); its
     # first release is cut with the core version that pins it.
@@ -372,7 +360,6 @@ plugins:
     busbar_checkout: true
     needs_prompt: "rw"
     needs_user: "ro"
-    declares: "hook-webrequest/declares.json"
     former_names: [busbar-webrequest]
   - repo: busbar-export-file
     kind: export
@@ -396,7 +383,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:export plugin cdylib: the OTLP trace export sink (module: otlp), packaged as a droppable busbar plugin. Drop the signed tarball into plugins/ and name it from an export.<name>.module: otlp block."
-    declares: "export-otlp/declares.json"
     # Moved out of busbar into its own repo (owner ruling: every plugin kind ships as its own repo);
     # busbar LINKS it at a pinned rev. Its first release is cut with the core version that pins it.
     released: false
@@ -410,7 +396,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:export plugin cdylib: the prometheus export sink (module: prometheus), packaged as a droppable busbar plugin. Drop the signed tarball into plugins/ and name it from an export.<name>.module: prometheus block."
-    declares: "export-prometheus/declares.json"
     # Moved out of busbar into its own repo (owner ruling: every plugin kind ships as its own repo);
     # busbar LINKS it at a pinned rev. Its first release is cut with the core version that pins it.
     released: false
@@ -423,7 +408,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:export plugin cdylib: the request-log WEBHOOK sink (module: request-log-webhook), packaged as a droppable busbar plugin. Drop the signed tarball into plugins/ and name it from an export.<name>.module: request-log-webhook block."
-    declares: "export-webhook/declares.json"
     # Moved out of busbar into its own repo (owner ruling: every plugin kind ships as its own repo);
     # busbar LINKS it at a pinned rev. Its first release is cut with the core version that pins it.
     released: false
@@ -449,7 +433,6 @@ plugins:
     gate: suite
     description: "First-party signed kind:plane plugin cdylib: the llm plane, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
     busbar_checkout: true
-    declares: "plane-models/declares.json"
     # A twin repo seeded by the fleet tool's `plugin sync` (owner, 2026-09-30: every plugin repo a twin);
     # its crates land in it from busbar. Its first release is cut with the core version that pins it.
     released: false
@@ -463,7 +446,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:plane plugin cdylib: the mcp plane, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "plane-tools/declares.json"
     # Moved out of busbar into its own repo (P5); busbar LINKS it at a pinned rev. Its tests read
     # busbar's own files at the pin (the conformance battery, qa/method-inventory.json), so its CI
     # checks busbar out. Its first release is cut with the core version that pins it.
@@ -479,7 +461,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:plane plugin cdylib: the a2a plane, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "plane-agents/declares.json"
     # Moved out of busbar into its own repo (row 106); busbar LINKS it at a pinned rev and compiles the
     # root cells it states under its `links` name. Its tests read busbar's tree at the pin (the method
     # inventory and the a2a supplement rig's vocabulary). Its first release is cut with the core
@@ -496,7 +477,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:plane plugin cdylib: the streaming plane, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "plane-streams/declares.json"
     # Moved out of busbar into its own repo (row 106); busbar LINKS it at a pinned rev and compiles the
     # root cells it states under its `links` name. Its tests read busbar's tree at the pin (the
     # voice-conformance battery's captured response.done). Its first release is cut with the core
@@ -513,7 +493,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:plane plugin cdylib: the decisions plane, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "plane-decisions/declares.json"
     # Moved out of busbar into its own repo (P5); busbar LINKS it at a pinned rev. Its first release
     # is cut with the core version that pins it.
     released: false
@@ -526,7 +505,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:transport plugin cdylib: the http transport, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "transport-http/declares.json"
     # A twin repo seeded by the fleet tool's `plugin sync` (owner, 2026-09-30: every plugin repo a twin);
     # its crates land in it from busbar. Its first release is cut with the core version that pins it.
     released: false
@@ -541,7 +519,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:transport plugin cdylib: the ws transport, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "transport-ws/declares.json"
     port_crates: [tungstenite]
     # THE AUTOBAHN SUITE (status row 97): the RFC 6455 conformance suite runs against THIS repo's ws
     # door on every CI run, through the repo's own harness (testing/ws-conformance, moved out of
@@ -565,7 +542,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:transport plugin cdylib: the grpc transport, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "transport-grpc/declares.json"
     # A twin repo seeded by the fleet tool's `plugin sync` (owner, 2026-09-30: every plugin repo a twin);
     # its crates land in it from busbar. Its first release is cut with the core version that pins it.
     released: false
@@ -580,7 +556,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:transport plugin cdylib: the webrtc transport, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "transport-webrtc/declares.json"
     port_crates: [str0m, str0m-proto, is, sctp-proto]
     gitlab_ports: [str0m, str0m-proto, is, sctp-proto]
     # Moved out of busbar into its own repo (P5); busbar LINKS it at a pinned rev. Its first release
@@ -596,7 +571,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "Classifies completed request text through a bounded decisions child and prioritizes eligible candidates."
-    declares: "hook-complexity/declares.json"
     port_crates: [tokenizers]
     gitlab_ports: [tokenizers]
     needs_prompt: "ro"
@@ -611,7 +585,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:hook plugin cdylib: the ranking hook, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "hook-ranking/declares.json"
     # A twin repo seeded by the fleet tool's `plugin sync` (owner, 2026-09-30: every plugin repo a twin);
     # its crates land in it from busbar. Its first release is cut with the core version that pins it.
     released: false
@@ -625,7 +598,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:store plugin cdylib: the in-memory store, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "store-memory/declares.json"
     # A twin repo seeded by the fleet tool's `plugin sync` (owner, 2026-09-30: every plugin repo a twin);
     # its crates land in it from busbar. Its first release is cut with the core version that pins it.
     released: false
@@ -640,7 +612,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:auth plugin cdylib: the webhook-signature auth module, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "auth-webhook-signature/declares.json"
     # THE DESIGN §9's auth roster; the repo is created by the fleet tool's `plugin new auth
     # webhook-signature` (PLUGIN-TEMPLATE, ARCHITECT 2026-10-02) with the template's skeleton crates;
     # its door lands in it. busbar links the logic crate on its `auths` axis at a pinned rev (feature
@@ -657,7 +628,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:auth plugin cdylib: the header auth, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "auth-header/declares.json"
     # OWNER QUESTIONS Q99 (2026-10-01): "KEEP THE SPLIT: busbar-auth-header, busbar-auth-sigv4,
     # busbar-auth-oauth, busbar-auth-webhook-signature" (BUSBAR-1.6.0.md §9: every plugin in its own
     # repo). Created by the fleet tool's `plugin new auth header`; busbar's in-tree crate moves in with its
@@ -676,7 +646,6 @@ plugins:
     gate: suite
     description: "First-party signed kind:auth plugin cdylib: the sigv4 auth, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
     busbar_checkout: true
-    declares: "auth-sigv4/declares.json"
     # OWNER QUESTIONS Q99 (2026-10-01): "KEEP THE SPLIT: busbar-auth-header, busbar-auth-sigv4,
     # busbar-auth-oauth, busbar-auth-webhook-signature" (BUSBAR-1.6.0.md §9: every plugin in its own
     # repo). Created by the fleet tool's `plugin new auth sigv4`; busbar's in-tree crate moves in with its
@@ -697,7 +666,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:auth plugin cdylib: the oauth auth, packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "auth-oauth/declares.json"
     # OWNER QUESTIONS Q99 (2026-10-01): "KEEP THE SPLIT: busbar-auth-header, busbar-auth-sigv4,
     # busbar-auth-oauth, busbar-auth-webhook-signature" (BUSBAR-1.6.0.md §9: every plugin in its own
     # repo). Created by the fleet tool's `plugin new auth oauth`; busbar's in-tree crate moves in with its
@@ -722,7 +690,6 @@ plugins:
     release_gate: optional
     gate: suite
     description: "First-party signed kind:secret plugin library, written in C from busbar_plugin.h alone: a self-contained secret source (named values in its own settings), packaged as a droppable busbar plugin. Drop the signed tarball into plugins/."
-    declares: "secret-c/declares.json"
     # Decision #84's witness (OWNER RULING 2026-10-02: "just another plugin"): a plugin built from
     # the generated C header alone, created by the fleet tool's `plugin new secret c --lang c` and
     # tested by itself through plugin-ci.yml's C path at its pin. First release with the core
