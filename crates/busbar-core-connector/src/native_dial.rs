@@ -144,7 +144,7 @@ impl std::fmt::Debug for NativeCarrier {
 /// The longest host a destination may name: a DNS name's 253 bytes (RFC 1035 2.3.4) with its
 /// trailing dot and a byte to spare, which also holds any bracketed IPv6 literal. A longer host
 /// names nothing a resolver can find, and is refused at [`locate`].
-pub const HOST_MAX: usize = 255;
+const HOST_MAX: usize = 255;
 
 /// `host:port` with a port of at most five digits.
 const AUTHORITY_MAX: usize = HOST_MAX + 1 + 5;
@@ -1763,10 +1763,7 @@ impl NativeConnection {
     #[cfg(test)]
     pub(crate) fn framed_by(
         &mut self,
-        answer: fn(
-            crate::framed_stream::session::Call<'_>,
-            &mut dyn FnMut(busbar_ports::transport::TransportOut<'_>),
-        ),
+        answer: crate::need::net::Framer,
     ) -> Result<(), NativeFailure> {
         self.session = Some(TransportConn::lean(answer, false, Instant::now()));
         self.apply_last().map(|_| ())

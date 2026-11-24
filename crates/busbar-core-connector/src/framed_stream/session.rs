@@ -850,11 +850,7 @@ impl TransportConn {
     /// A session whose framer answers by `answer` alone (no state, nothing recorded): what a test of a
     /// connection that drives a session (the native dial's) puts in place of a port's.
     #[cfg(test)]
-    pub(crate) fn lean(
-        answer: fn(Call<'_>, &mut dyn FnMut(TransportOut<'_>)),
-        multiplex: bool,
-        now: Instant,
-    ) -> Self {
+    pub(crate) fn lean(answer: crate::need::net::Framer, multiplex: bool, now: Instant) -> Self {
         Self::scripted_as(tests::lean_script(answer), None, now, multiplex)
     }
 
@@ -2304,41 +2300,13 @@ impl<S: AsyncRead + Unpin> Parked<S> {
     }
 }
 
-/// Hand a quiet connection back at a housekeeping tick. The receiver owns the live session
-/// when the hand-back succeeds; otherwise the returned outcome owns its usual terminal facts.
-pub fn drive_parking<S>(
-    conn: TransportConn,
-    io: S,
-    progress: Arc<dyn CarrierProgressReader>,
-    wiring: Wiring,
-    parked: Option<oneshot::Sender<Parked<S>>>,
-) -> impl std::future::Future<Output = Outcome<S>>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    drive_inner(conn, io, progress, wiring, parked, None)
-}
-
 /// Core's policy for closing a connection when a truncated feed has drained. It is
 /// consulted only at feed EOF, after earlier pieces and their transport output flushed.
 pub type FeedEnd = Arc<dyn Fn(u64) -> Option<u32> + Send + Sync>;
 
-/// Drive with a core-owned feed completion policy, for an adopted connection whose
-/// deadline ending must be delivered before core closes it. No plugin wire changes.
-pub fn drive_with_feed_end<S>(
-    conn: TransportConn,
-    io: S,
-    progress: Arc<dyn CarrierProgressReader>,
-    wiring: Wiring,
-    feed_end: Option<FeedEnd>,
-) -> impl std::future::Future<Output = Outcome<S>>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-{
-    drive_inner(conn, io, progress, wiring, None, feed_end)
-}
-
-/// [`drive_parking`] with a core-owned feed completion policy ([`drive_with_feed_end`]).
+/// Hand a quiet connection back at a housekeeping tick, with a core-owned feed completion policy
+/// ([`FeedEnd`]). The receiver owns the live session when the hand-back succeeds; otherwise the
+/// returned outcome owns its usual terminal facts.
 pub fn drive_parking_with_feed_end<S>(
     conn: TransportConn,
     io: S,
