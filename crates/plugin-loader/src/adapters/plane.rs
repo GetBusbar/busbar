@@ -16,13 +16,15 @@ use std::sync::Arc;
 pub mod protected_reply;
 
 use crate::call::kinds::plane::{self as session_calls, Proxy};
-use crate::call::Mono;
+use crate::call::{Envelope, Mono};
 use busbar_contract::plane::metric_labels;
 use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
 use busbar_plugin_abi::fail::refused::R_INVALID;
 use busbar_plugin_abi::fail::{failed, CallError, FaultReason};
 use busbar_plugin_abi::fallback_usage::{self as attempt_wire, SelectedResource};
-use busbar_plugin_abi::host_side::answer::Answer;
+use busbar_plugin_abi::host_side::answer::{
+    top_level, Answer, DeferredAnswer, MetricObsIn, Refusal, Unwalked,
+};
 use busbar_plugin_abi::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_abi::host_side::driver::Driver;
 use busbar_plugin_abi::host_side::needs::Needs;
@@ -1193,10 +1195,24 @@ pub fn decode_answer(
         exchange,
         recs,
         sink,
-        None,
+        &mut |_| {},
     )
 }
 
+/// One item of an answer's walk, in answer order: one for the sink, or a METRIC observation for the recorder.
+enum Held<'o> {
+    Out(PlaneOut<'o>),
+    Metric(MetricObsIn<'o>),
+}
+
+/// The items an answer may hold back on the stack while its one walk judges it (PERF-ANSWER-ONE-WALK). A longer
+/// answer is judged by the same walk, then decoded again into the sink (two walks, never three).
+const HELD: usize = 32;
+
+/// The answer judged whole in ONE walk of its records, its items held back on the stack, borrowing the answer;
+/// only a whole answer's items reach the sink and its METRICs the recorder, in answer order (whole or nothing).
+/// An answer of more than [`HELD`] items is decoded again once it passed.
+#[allow(clippy::too_many_arguments)]
 fn decode_recording(
     call: Call,
     demux: bool,
@@ -1205,35 +1221,191 @@ fn decode_recording(
     exchange: Option<u32>,
     recs: Records<'_>,
     sink: &mut dyn FnMut(PlaneOut<'_>),
-    metrics: Option<&busbar_ports::metric::InstanceMetrics>,
+    record: &mut dyn FnMut(MetricObsIn<'_>),
 ) -> Result<(), FaultReason> {
-    walk(
-        call,
-        demux,
-        declaration,
-        exchange,
-        recs,
-        &mut |_: PlaneOut<'_>| {},
-        None,
-    )?;
+    let mut held: [Option<Held<'_>>; HELD] = [const { None }; HELD];
+    let mut items = 0usize;
+    tally_walk();
+    walk(call, demux, declaration, exchange, recs, &mut |item| {
+        if let Some(slot) = held.get_mut(items) {
+            *slot = Some(item);
+        }
+        items += 1;
+    })?;
     if call == Call::Upstream
         && declaration.facts() & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0
     {
+        tally_walk();
         declaration
             .validate_preparation(selected, recs)
             .map_err(fault)?;
     }
-    walk(call, demux, declaration, exchange, recs, sink, metrics)
+    let mut hand = |item: Held<'_>| match item {
+        Held::Out(out) => sink(out),
+        Held::Metric(observation) => record(observation),
+    };
+    if items <= HELD {
+        held.iter_mut().filter_map(Option::take).for_each(&mut hand);
+        return Ok(());
+    }
+    tally_walk();
+    walk(call, demux, declaration, exchange, recs, &mut hand)
 }
 
-fn walk(
+/// One pass over a plane answer's records (`perf/work-budget.toml`: one per plane answer).
+#[inline]
+fn tally_walk() {
+    busbar_contract::work_count::tally(busbar_contract::work_count::Work::PlaneAnswerWalk);
+}
+
+/// One plane answer reached the adapter, and the envelope walk that built it, if one did (`walked`: an
+/// `Answer::parse`d answer; an unwalked one's envelope is judged by the decode's own walk).
+#[inline]
+fn tally_answer(walked: bool) {
+    busbar_contract::work_count::tally(busbar_contract::work_count::Work::PlaneAnswer);
+    if walked {
+        tally_walk();
+    }
+}
+
+/// What judging a plane answer refused: `Envelope` is the generic answer check (`Answer::parse`), which is charged
+/// to the instance (quarantine, `plugin_fault`) as the call layer charges it; `Decode` is the plane decode's own
+/// refusal, handed back as the call's FAULT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Judged {
+    Envelope(FaultReason),
+    Decode(FaultReason),
+}
+
+impl From<Refusal> for Judged {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Envelope(reason) => Judged::Envelope(reason),
+            Refusal::Decode(reason) => Judged::Decode(reason),
+        }
+    }
+}
+
+/// The one walk of an unwalked OK plane answer into the sink: `Unwalked::walk` hands the records to the decode
+/// and, on any refusal, the envelope's own judgement of the whole answer outranks the decode's, so the answer is
+/// refused exactly as the envelope-then-decode order refused it.
+#[allow(clippy::too_many_arguments)]
+fn one_walk(
     call: Call,
+    answer: Unwalked<'_>,
     demux: bool,
     declaration: Declaration<'_>,
+    selected: Option<SelectedResource<'_>>,
     exchange: Option<u32>,
-    recs: Records<'_>,
     sink: &mut dyn FnMut(PlaneOut<'_>),
-    metrics: Option<&busbar_ports::metric::InstanceMetrics>,
+    record: &mut dyn FnMut(MetricObsIn<'_>),
+) -> Result<(), Judged> {
+    answer
+        .walk(|recs| {
+            decode_recording(
+                call,
+                demux,
+                declaration,
+                selected,
+                exchange,
+                recs,
+                sink,
+                record,
+            )
+        })
+        .map_err(Judged::from)
+}
+
+/// The host's whole judgement of one plane answer, as the plane shim (`Envelope::Deferred`) and
+/// `PlaneAdapter::finish_deferred` make it: the status (and a REFUSED/FAILED answer whole), then, for an OK answer,
+/// the one walk into `sink`. A REFUSED or FAILED answer that passed the envelope is `Ok` here (its `PortError` is
+/// the adapter's).
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn judge(
+    status: Status,
+    bytes: &[u8],
+    opener: bool,
+    call: Call,
+    declaration: Declaration<'_>,
+    exchange: Option<u32>,
+    sink: &mut dyn FnMut(PlaneOut<'_>),
+) -> Result<(), Judged> {
+    judge_recorded(
+        status,
+        bytes,
+        opener,
+        call,
+        declaration,
+        exchange,
+        sink,
+        &mut |_| {},
+    )
+}
+
+/// `judge`, with the metric recorder's hook: what `PlaneAdapter::finish_deferred` hands `InstanceMetrics`.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn judge_recorded(
+    status: Status,
+    bytes: &[u8],
+    opener: bool,
+    call: Call,
+    declaration: Declaration<'_>,
+    exchange: Option<u32>,
+    sink: &mut dyn FnMut(PlaneOut<'_>),
+    record: &mut dyn FnMut(MetricObsIn<'_>),
+) -> Result<(), Judged> {
+    let answer = if opener {
+        Answer::deferred_opener(status, bytes)
+    } else {
+        Answer::deferred(status, bytes)
+    }
+    .map_err(Judged::Envelope)?;
+    match answer {
+        // Not OK: judged whole by the envelope; the adapter's `failure` answers it.
+        DeferredAnswer::Walked(answer) => {
+            tally_answer(true);
+            if !answer.is_ok() {
+                return Ok(());
+            }
+            decode_recording(
+                call,
+                false,
+                declaration,
+                None,
+                exchange,
+                answer.records(),
+                sink,
+                record,
+            )
+            .map_err(Judged::Decode)
+        }
+        DeferredAnswer::Unwalked(answer) => {
+            tally_answer(false);
+            one_walk(
+                call,
+                answer,
+                false,
+                declaration,
+                None,
+                exchange,
+                sink,
+                record,
+            )
+        }
+    }
+}
+
+/// One walk of `recs`: every record is judged (the envelope's per-record rule, `top_level`, first) as it is read
+/// and handed to `sink` only once judged; the rules across records are judged after the last. A refusal ends it.
+fn walk<'o>(
+    call: Call,
+    demux: bool,
+    declaration: Declaration<'o>,
+    exchange: Option<u32>,
+    recs: Records<'o>,
+    sink: &mut dyn FnMut(Held<'o>),
 ) -> Result<(), FaultReason> {
     let mut s = Seen {
         head: matches!(call, Call::Upstream | Call::Probe),
@@ -1241,12 +1413,11 @@ fn walk(
     };
     for rec in recs {
         let rec = rec.map_err(fault)?;
+        top_level(rec.tag)?;
         if rec.tag == g::METRIC && call != Call::Channel {
             let observation = busbar_plugin_abi::host_side::answer::decode_metric(rec.body)
                 .map_err(FaultReason::BadRecords)?;
-            if let Some(metrics) = metrics {
-                metrics.record_wire(observation);
-            }
+            sink(Held::Metric(observation));
             continue;
         }
         if rec.tag == t::CHANNEL && !demux {
@@ -1288,7 +1459,7 @@ fn walk(
                 return Err(misplaced(rec.tag));
             }
         }
-        sink(out);
+        sink(Held::Out(out));
     }
     // A raised need rides only an attempt answer that continues the walk: another member may serve the request.
     if s.raised && !s.continues_walk {
@@ -2456,7 +2627,7 @@ impl<N: Needs> PlaneAdapter<N> {
         .map_err(|r| PortError::Call(CallError::Fault(fault(r))))
     }
 
-    /// An answer of `call` into the sink, whole or not at all.
+    /// An answer of `call` the envelope judged whole into the sink, whole or not at all.
     fn finish(
         &self,
         call: Call,
@@ -2465,6 +2636,7 @@ impl<N: Needs> PlaneAdapter<N> {
         selected: Option<SelectedResource<'_>>,
         exchange: Option<u32>,
     ) -> Result<(), PortError> {
+        tally_answer(true);
         self.failure(answer)?;
         let demux = self.proxy.instance().methods & p::M_DEMUX != 0;
         decode_recording(
@@ -2475,9 +2647,78 @@ impl<N: Needs> PlaneAdapter<N> {
             exchange,
             answer.records(),
             sink,
-            self.metrics.as_deref(),
+            &mut |observation| self.record_metric(observation),
         )
         .map_err(|r| PortError::Call(CallError::Fault(r)))
+    }
+
+    /// An answer of `call` as the plane shim returned it (`Envelope`): judged whole already, or an unwalked OK
+    /// answer judged here in its one walk, the envelope's refusal first and charged, whole or not at all.
+    fn finish_deferred(
+        &self,
+        call: Call,
+        answer: DeferredAnswer<'_>,
+        sink: &mut dyn FnMut(PlaneOut<'_>),
+        selected: Option<SelectedResource<'_>>,
+        exchange: Option<u32>,
+    ) -> Result<(), PortError> {
+        let answer = match answer {
+            DeferredAnswer::Walked(answer) => {
+                return self.finish(call, &answer, sink, selected, exchange)
+            }
+            DeferredAnswer::Unwalked(answer) => answer,
+        };
+        tally_answer(false);
+        let demux = self.proxy.instance().methods & p::M_DEMUX != 0;
+        let declaration = match self.declaration() {
+            Ok(declaration) => declaration,
+            // The envelope judged the answer first in the call layer's order: its refusal outranks.
+            Err(error) => {
+                return Err(match answer.envelope_fault() {
+                    Some(envelope) => self.charged(envelope),
+                    None => error,
+                })
+            }
+        };
+        one_walk(
+            call,
+            answer,
+            demux,
+            declaration,
+            selected,
+            exchange,
+            sink,
+            &mut |observation| self.record_metric(observation),
+        )
+        .map_err(|judged| match judged {
+            Judged::Envelope(envelope) => self.charged(envelope),
+            Judged::Decode(reason) => PortError::Call(CallError::Fault(reason)),
+        })
+    }
+
+    /// One METRIC of a whole answer, into the instance's recorder (if it records). The only way a plane
+    /// answer's METRIC reaches the recorder: `decode_recording` calls it once the whole answer passed.
+    fn record_metric(&self, observation: MetricObsIn<'_>) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_wire(observation);
+        }
+    }
+
+    /// An envelope refusal of a deferred answer, charged to the instance exactly as the call layer charges the
+    /// refusals it finds (quarantine, `plugin_fault`).
+    #[cold]
+    fn charged(&self, envelope: FaultReason) -> PortError {
+        PortError::Call(self.proxy.instance().charge(envelope))
+    }
+
+    /// How the call layer judges the envelope of a call on session `s`: deferred to the one walk only when `s`
+    /// runs on this adapter's own instance, the one [`Self::charged`] charges (else whole, as before).
+    fn envelope_for(&self, s: &PlaneSession) -> Envelope {
+        if Arc::ptr_eq(self.proxy.instance(), s.instance()) {
+            Envelope::Deferred
+        } else {
+            Envelope::Whole
+        }
     }
 }
 
@@ -2757,9 +2998,9 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         sync_out(max_out, |out| {
             let (session, answer) = self
                 .proxy
-                .request(out, NOW, &req, body)
+                .request_as(out, NOW, &req, body, Envelope::Deferred)
                 .map_err(PortError::Call)?;
-            self.finish(Call::Request, &answer, sink, None, None)?;
+            self.finish_deferred(Call::Request, answer, sink, None, None)?;
             session.ok_or_else(no_token)
         })
     }
@@ -2788,8 +3029,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             ))));
         }
         sync_out(max_out, |out| {
-            let answer = session_calls::upstream(s, out, NOW, &view).map_err(PortError::Call)?;
-            self.finish(Call::Upstream, &answer, sink, selected, None)
+            let envelope = self.envelope_for(s);
+            let answer = session_calls::upstream_as(s, out, NOW, &view, envelope)
+                .map_err(PortError::Call)?;
+            self.finish_deferred(Call::Upstream, answer, sink, selected, None)
         })
     }
 
@@ -2831,9 +3074,11 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     ) -> Result<(), PortError> {
         let max_out = self.live()?;
         sync_out(max_out, |out| {
-            let answer = session_calls::piece(s, out, NOW, from, exchange, flags, bytes)
-                .map_err(PortError::Call)?;
-            self.finish(Call::Piece(from), &answer, sink, None, Some(exchange))
+            let envelope = self.envelope_for(s);
+            let answer =
+                session_calls::piece_as(s, out, NOW, from, exchange, flags, bytes, envelope)
+                    .map_err(PortError::Call)?;
+            self.finish_deferred(Call::Piece(from), answer, sink, None, Some(exchange))
         })
     }
 
@@ -2891,17 +3136,19 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     ) -> Result<(), PortError> {
         let max_out = self.live()?;
         sync_out(max_out, |out| {
-            let answer =
-                session_calls::rewrite(s, out, NOW, conversation).map_err(PortError::Call)?;
-            self.finish(Call::Rewrite, &answer, sink, None, None)
+            let envelope = self.envelope_for(s);
+            let answer = session_calls::rewrite_as(s, out, NOW, conversation, envelope)
+                .map_err(PortError::Call)?;
+            self.finish_deferred(Call::Rewrite, answer, sink, None, None)
         })
     }
 
     fn end(&self, s: PlaneSession, sink: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
         let max_out = self.live()?;
         sync_out(max_out, |out| {
-            let answer = session_calls::end(s, out, NOW).map_err(PortError::Call)?;
-            self.finish(Call::End, &answer, sink, None, None)
+            let envelope = self.envelope_for(&s);
+            let answer = session_calls::end_as(s, out, NOW, envelope).map_err(PortError::Call)?;
+            self.finish_deferred(Call::End, answer, sink, None, None)
         })
     }
 
@@ -2917,9 +3164,9 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         sync_out(max_out, |out| {
             let answer = self
                 .proxy
-                .render(out, NOW, &req, what, arg)
+                .render_as(out, NOW, &req, what, arg, Envelope::Deferred)
                 .map_err(PortError::Call)?;
-            self.finish(Call::Render, &answer, sink, None, None)
+            self.finish_deferred(Call::Render, answer, sink, None, None)
         })
     }
 
@@ -2931,8 +3178,11 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         let max_out = self.live()?;
         let view = target(tgt);
         sync_out(max_out, |out| {
-            let (session, answer) = self.proxy.probe(out, NOW, &view).map_err(PortError::Call)?;
-            self.finish(Call::Probe, &answer, sink, None, None)?;
+            let (session, answer) = self
+                .proxy
+                .probe_as(out, NOW, &view, Envelope::Deferred)
+                .map_err(PortError::Call)?;
+            self.finish_deferred(Call::Probe, answer, sink, None, None)?;
             session.ok_or_else(no_token)
         })
     }
@@ -2947,9 +3197,9 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         sync_out(max_out, |out| {
             let answer = self
                 .proxy
-                .demux(out, NOW, key, message)
+                .demux_as(out, NOW, key, message, Envelope::Deferred)
                 .map_err(PortError::Call)?;
-            self.finish(Call::Demux, &answer, sink, None, None)
+            self.finish_deferred(Call::Demux, answer, sink, None, None)
         })
     }
 
@@ -3015,15 +3265,7 @@ fn admin_answer(
     recs: Records<'_>,
 ) -> Result<(), FaultReason> {
     if op == p::ADMIN_TICK {
-        return walk(
-            Call::Tick,
-            false,
-            declaration,
-            None,
-            recs,
-            &mut |_: PlaneOut<'_>| {},
-            None,
-        );
+        return walk(Call::Tick, false, declaration, None, recs, &mut |_| {});
     }
     for rec in recs {
         let rec = rec.map_err(fault)?;
@@ -3941,7 +4183,7 @@ mod tests {
             None,
             Records::new(reply.as_bytes()),
             &mut |_| {},
-            Some(&sink),
+            &mut |m| sink.record_wire(m),
         )
         .unwrap();
         assert_eq!(
@@ -3957,7 +4199,7 @@ mod tests {
             None,
             Records::new(reply.as_bytes()),
             &mut |_| panic!("partial delivery"),
-            Some(&sink)
+            &mut |m| sink.record_wire(m)
         )
         .is_err());
         assert_eq!(
@@ -4732,6 +4974,19 @@ mod tests {
 #[cfg(test)]
 #[path = "plane_fallback_tests.rs"]
 mod fallback_tests;
+
+#[cfg(test)]
+#[path = "plane_answer_walk_tests.rs"]
+mod answer_walk_tests;
+
+/// PERF-ANSWER-ONE-WALK condition 1: the old three-walk judge, kept as the differential reference.
+#[cfg(test)]
+#[path = "plane_old_judge.rs"]
+mod old_judge;
+
+#[cfg(test)]
+#[path = "plane_answer_differential_tests.rs"]
+mod answer_differential_tests;
 
 /// The per-route describe items: the admission is required and judged by the contract's load rules and kept as
 /// written; the retired route challenge is refused.
