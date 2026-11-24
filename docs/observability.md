@@ -144,6 +144,7 @@ deliberate, and it is the signal an operator most often has nothing else to see.
 | `busbar_lane_available_permits` | gauge | `pool`, `lane` | Free concurrency permits for a bounded lane (`0` = saturated), the independent capacity axis. Unbounded lanes emit no sample. Side-effect-free. |
 | `busbar_member_set_queued` | gauge | `pool` | Requests currently parked in the `on_exhausted: queue` bounded wait, per pool. Side-effect-free. |
 | `busbar_unit_checkpoints_terminal` | gauge | none | Finished governed requests whose spend still awaits settlement in the store (the admission gate's terminal backlog). New governed admission is refused with `503 durability_unavailable` while it is at its fixed cap of 20,000. A value that keeps rising means the store is not keeping up. Side-effect-free. |
+| `busbar_unit_checkpoints_terminal_oldest_age_seconds` | gauge | none | Seconds since the oldest finished governed request still awaiting settlement arrived, as of the last settlement pass; `0` while none waits. A value that keeps rising means settlement is falling behind arrival even before the cap is reached. Each refusal at the cap is counted as `busbar_admission_denied_total{gate="custody_full"}`. Side-effect-free. |
 | `busbar_governed_admissions_live` | gauge | none | Governed admissions alive: each is released only after its unit's terminal checkpoint is staged, so a shutdown drain waits for this to reach `0`. Side-effect-free. |
 | `busbar_route_policy_selections_total` | counter | `pool`, `policy` | Requests where a routing policy produced a usable ranked order. Only incremented on a successful `Order` outcome; abstains and on-error fallbacks are not counted. |
 | `busbar_route_policy_rejections_total` | counter | `pool`, `policy`, `status` | Requests deliberately rejected by a routing hook's `reject` verb (a 4xx to the caller, no upstream dispatched). A guardrail saying no, not a failure. |
@@ -262,6 +263,7 @@ operator-chosen and not listed.
 | `busbar_telemetry_request_reserved_bytes` | gauge | none | bytes | Bytes reserved by the request telemetry store |
 | `busbar_translations_total` | counter | `from`, `to` | none | Cross-protocol translations, by source and target protocol |
 | `busbar_unit_checkpoints_terminal` | gauge | none | count | Finished governed units whose spend awaits settlement in the store (the admission gate's terminal backlog, capped at 20,000) (scrape-time) |
+| `busbar_unit_checkpoints_terminal_oldest_age_seconds` | gauge | none | seconds | Seconds since the oldest finished governed unit still awaiting settlement arrived, as of the last settlement pass (0 when none waits) (scrape-time) |
 | `busbar_unit_refusals_total` | counter | `reason`, `instance` | none | Units that did not complete, by closed reason and plane instance |
 | `busbar_upstream_attempts_total` | counter | `pool`, `lane` | none | Upstream call attempts, by pool and lane |
 | `busbar_upstream_failures_total` | counter | `pool`, `lane`, `disposition` | none | Upstream failures, by pool, lane, and breaker disposition |

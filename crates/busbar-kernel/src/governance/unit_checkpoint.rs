@@ -864,7 +864,14 @@ impl GovState {
         &self,
         halt: &(impl Fn() -> bool + Sync),
     ) -> RecordStoreResult<()> {
+        #[cfg(any(test, feature = "test-support"))]
+        let diag_lock = crate::test_hooks::diag_settle::Span::start("lock");
         let _flush = self.unit_checkpoints.flushing.lock().await;
+        #[cfg(any(test, feature = "test-support"))]
+        let diag_pass = {
+            diag_lock.phase(0, 0);
+            crate::test_hooks::diag_settle::Span::start("pass")
+        };
         let memory = self.unit_checkpoints.pending.lock().memory_order();
         let mut first_error = None;
         for batch in memory.chunks(UNIT_FLUSH_BATCH) {
@@ -902,6 +909,8 @@ impl GovState {
                 match applied {
                     Ok(()) => {
                         pending.remove(id);
+                        #[cfg(any(test, feature = "test-support"))]
+                        crate::test_hooks::diag_settle::settled(1);
                     }
                     Err(failed) => {
                         first_error.get_or_insert_with(|| {
@@ -916,6 +925,13 @@ impl GovState {
             tokio::task::yield_now().await;
         }
         let Some(sink) = self.unit_checkpoints.sink.get() else {
+            #[cfg(any(test, feature = "test-support"))]
+            {
+                diag_pass.pass();
+                crate::test_hooks::diag_settle::maybe_print(
+                    self.unit_checkpoints.pending.terminal_counter().count(),
+                );
+            }
             return first_error.map_or(Ok(()), Err);
         };
         let ids = self.unit_checkpoints.pending.lock().flush_order();
@@ -928,7 +944,18 @@ impl GovState {
                     "running money checkpoint remains unresolved and will retry");
                 first_error.get_or_insert(failed);
             }
+            #[cfg(any(test, feature = "test-support"))]
+            crate::test_hooks::diag_settle::maybe_print(
+                self.unit_checkpoints.pending.terminal_counter().count(),
+            );
             tokio::task::yield_now().await;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            diag_pass.pass();
+            crate::test_hooks::diag_settle::maybe_print(
+                self.unit_checkpoints.pending.terminal_counter().count(),
+            );
         }
         first_error.map_or(Ok(()), Err)
     }

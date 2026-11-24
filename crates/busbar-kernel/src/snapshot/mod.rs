@@ -306,6 +306,11 @@ pub const EXPORT_HELD_LINES: &str = "busbar_export_held_lines";
 /// terminal backlog, SHUTDOWN-HANG F4a); `governance::drain::MAX_PENDING_CHECKPOINTS` caps it.
 pub const UNIT_CHECKPOINTS_TERMINAL: &str = "busbar_unit_checkpoints_terminal";
 
+/// Seconds since the oldest finished governed unit still awaiting settlement arrived, as of the last
+/// settlement pass; 0 while the backlog is empty (SETTLE-THROUGHPUT).
+pub const UNIT_CHECKPOINTS_TERMINAL_OLDEST_AGE_SECONDS: &str =
+    "busbar_unit_checkpoints_terminal_oldest_age_seconds";
+
 /// Governed admissions alive (an admission grant not yet released after its unit's terminal
 /// checkpoint was staged; SHUTDOWN-HANG F4a).
 pub const GOVERNED_ADMISSIONS_LIVE: &str = "busbar_governed_admissions_live";
