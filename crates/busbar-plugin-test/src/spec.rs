@@ -2846,6 +2846,14 @@ pub fn case(name: &str, bytes: &[u8]) -> Result<Case, SpecError> {
             value,
         });
     }
+    for member in ["set", "units_by_upstream"] {
+        if !doc[member].is_null() && !doc[member].is_object() {
+            return Err(SpecError::new(format!("{name}: `{member}` is an object")));
+        }
+    }
+    if !doc["dropped"].is_null() && !doc["dropped"].is_array() {
+        return Err(SpecError::new(format!("{name}: `dropped` is a list")));
+    }
     let mut set = BTreeMap::new();
     if let Some(object) = doc["set"].as_object() {
         for (protocol, entries) in object.iter() {
@@ -3697,7 +3705,7 @@ mod tests {
 
     #[test]
     fn shapes_reader_refuses_a_path_out_of_vendor_spec_and_an_unknown_kind() {
-        let head = "protocol\top\tkind\tdocument\tsha256\treader\tpointer\n";
+        let head = "dialect\top\tkind\tdocument\tsha256\treader\tpointer\n";
         let digest = "0".repeat(64);
         assert!(shape_rows(&format!(
             "{head}a\tgenerate\trequest\td.json\t{digest}\tschema\t-\n"
@@ -3715,6 +3723,38 @@ mod tests {
             "{head}a\tgenerate\trequest\td.json\tbad\tschema\t-\n"
         ))
         .is_err());
+    }
+
+    #[test]
+    fn optional_case_collections_refuse_wrong_types_instead_of_disappearing() {
+        let base = json!({"id":"c1","op":"generate","caller":{"a":{}},
+            "upstream":{"b":{}},"facts":[],"units":{}});
+        for (member, wrong) in [
+            ("set", json!([])),
+            ("set", json!(false)),
+            ("dropped", json!({})),
+            ("dropped", json!("omitted")),
+            ("units_by_upstream", json!([])),
+            ("units_by_upstream", json!(5)),
+        ] {
+            let mut document = base.clone();
+            document[member] = wrong;
+            let bytes = json::to_vec(&document).expect("fixture JSON");
+            let error = case("c1.json", &bytes).expect_err("wrong collection type");
+            assert!(error.why().contains(member), "{error}");
+        }
+        for (member, empty) in [
+            ("set", json!({})),
+            ("dropped", json!([])),
+            ("units_by_upstream", json!({})),
+        ] {
+            for value in [empty, Value::new_null()] {
+                let mut document = base.clone();
+                document[member] = value;
+                let bytes = json::to_vec(&document).expect("fixture JSON");
+                case("c1.json", &bytes).expect("empty or absent collection");
+            }
+        }
     }
 
     #[test]
@@ -3761,7 +3801,7 @@ mod table_regressions {
             std::fs::write(fixture.0.join("plane/Cargo.toml"), "[workspace]\n").expect("workspace");
             std::fs::write(
                 table.join("shapes.tsv"),
-                "protocol\top\tkind\tdocument\tsha256\treader\tpointer\n",
+                "dialect\top\tkind\tdocument\tsha256\treader\tpointer\n",
             )
             .expect("empty shapes");
             std::fs::write(table.join("deploy.yaml"), "{}").expect("deploy");

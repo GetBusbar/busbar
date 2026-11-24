@@ -1071,13 +1071,14 @@ impl PriceTableStore {
         Ok(pending.entry.key)
     }
     pub async fn void(&self, key: EntryKey, actor: &str) -> Result<(), String> {
+        let key_hex = key.hex();
         let pending = {
             let mut state = self.lock();
             if state
                 .snapshot
                 .voids
                 .iter()
-                .any(|record| record.voided == key.hex())
+                .any(|record| record.voided == key_hex)
             {
                 return Ok(());
             }
@@ -1087,7 +1088,7 @@ impl PriceTableStore {
                 .or_insert_with(|| {
                     Arc::new(PendingVoid {
                         record: VoidRecord {
-                            voided: key.hex(),
+                            voided: key_hex,
                             voider: self.node,
                             at_ms: now_ms(),
                             actor: actor.into(),
@@ -1099,14 +1100,47 @@ impl PriceTableStore {
                 .clone()
         };
         let mut held = pending.plan.lock().await;
+        {
+            let state = self.lock();
+            if !state
+                .voiding
+                .get(&key)
+                .is_some_and(|current| Arc::ptr_eq(current, &pending))
+            {
+                // Another waiter completed this owner while we waited for its plan.
+                return if state
+                    .snapshot
+                    .voids
+                    .iter()
+                    .any(|record| record.voided == pending.record.voided)
+                {
+                    Ok(())
+                } else {
+                    Err(format!("VOID for {key} was refused"))
+                };
+            }
+        }
         if held.is_none() {
-            *held = Some(
-                self.store
-                    .prices()
-                    .void(pending.record.clone(), now_ms())
-                    .await
-                    .map_err(error)?,
-            );
+            match self
+                .store
+                .prices()
+                .void(pending.record.clone(), now_ms())
+                .await
+            {
+                Ok(plan) => *held = Some(plan),
+                Err(failure) => {
+                    if matches!(
+                        failure,
+                        super::Error::Missing
+                            | super::Error::WrongPhase
+                            | super::Error::Conflict
+                            | super::Error::Invalid
+                    ) {
+                        self.lock().voiding.remove(&key);
+                    }
+                    return Err(error(failure));
+                }
+            }
         }
         match self
             .store
@@ -1116,6 +1150,10 @@ impl PriceTableStore {
             .map_err(error)?
         {
             Outcome::Applied => {}
+            outcome @ (Outcome::Conflict | Outcome::OpIdConflict) => {
+                self.lock().voiding.remove(&key);
+                return Err(format!("VOID for {key} refused: {outcome:?}"));
+            }
             outcome => {
                 return Err(format!(
                     "VOID for {key} remains pending or refused: {outcome:?}"

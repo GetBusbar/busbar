@@ -264,7 +264,7 @@ fn a_fresh_target_captures_only_the_remaining_segments() {
         text(&plain),
         text(&dated),
     ];
-    const EMPTY_UNDATED_N: &str = r#"{"model":"n","era":{"effective_from":0,"entry_id":null},"current":{},"flushed":{},"flushed_era":{}},"#;
+    const EMPTY_UNDATED_N: &str = r#"{"lane":"n","era":{"effective_from":0,"entry_id":null},"current":{},"flushed":{},"flushed_era":{}},"#;
     let (before, after) = CAPTURED_TARGET[0].split_once(EMPTY_UNDATED_N).unwrap();
     let fresh = format!("{before}{after}");
     same_bytes(
