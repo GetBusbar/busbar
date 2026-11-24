@@ -902,7 +902,8 @@ async fn healthz_with_model_lanes_every_cell_open_stays_unready_beside_an_opened
              {pools}:\n  models:\n    {MODEL}:\n      provider: upstream\n  insecure_transport: \
              {{ accept: plaintext, reason: \"loopback refusing upstream\" }}\n  {POOL}:\n    \
              members:\n      - {{ model: {MODEL} }}\n",
-            pools = busbar_contract::section::RESERVED_POOLS_KEY,
+            // The llm plane's own root term (its D_ROOT_TERM), spelled by the test.
+            pools = "pools",
         ),
         catalog: format!(
             "upstream:\n  protocol: openai\n  base_url: \"http://127.0.0.1:{port}\"\n  \
