@@ -62,9 +62,9 @@ fn rows() -> Vec<(&'static str, Vec<ProtocolAuth>)> {
 fn styles() -> Vec<(&'static str, Vec<&'static str>)> {
     vec![
         ("hdr", vec!["bearer", "api-key"]),
-        // auth-oauth declares `oauth-token-exchange` too (busbar_contract::config::dialect_styles::TOKEN_EXCHANGE);
+        // auth-oauth declares `token-exchange` too (busbar_contract::config::dialect_styles::TOKEN_EXCHANGE);
         // 7247f5d1f1 binds an operator instance of it.
-        ("oauth", vec!["oauth-connection", "oauth-token-exchange"]),
+        ("oauth", vec!["caller-connection", "token-exchange"]),
     ]
 }
 
@@ -229,8 +229,8 @@ fn connection_form() -> UpstreamAuthCfg {
 
 fn flags(module: &str, style: &str) -> u64 {
     match (module, style) {
-        ("oauth", "oauth-connection") => STYLE_CALLER,
-        ("oauth", "oauth-token-exchange") => STYLE_SCOPE,
+        ("oauth", "caller-connection") => STYLE_CALLER,
+        ("oauth", "token-exchange") => STYLE_SCOPE,
         _ => 0,
     }
 }
@@ -303,7 +303,7 @@ fn the_operator_form_reads_its_instances_style_flags() {
     let op = [OperatorAuth {
         name: "x",
         module: "oauth",
-        style: Some("oauth-connection"),
+        style: Some("caller-connection"),
         settings_keys: Vec::new(),
     }];
     let got = bind_upstreams(&view, &styles(), &op, &flags).unwrap();
@@ -370,7 +370,7 @@ fn scoped_bindings_preserve_explicit_own_bindings_and_do_not_reserve_legacy_name
     let op = [OperatorAuth {
         name: "upstream-c-outbound",
         module: "oauth",
-        style: Some("oauth-token-exchange"),
+        style: Some("token-exchange"),
         settings_keys: Vec::new(),
     }];
     let views = [
@@ -404,7 +404,7 @@ fn scoped_bindings_refuse_operator_names_in_the_internal_namespace() {
     let operator = [OperatorAuth {
         name: "\0upstream:1:a1:b",
         module: "oauth",
-        style: Some("oauth-connection"),
+        style: Some("caller-connection"),
         settings_keys: Vec::new(),
     }];
     let refused = bind_upstreams_for("plane", &[], &styles(), &operator, &flags)
@@ -535,7 +535,7 @@ fn a_styled_login_binding_takes_the_providers_acceptance_only_with_a_token_url()
     let members = [member("models1", "p")];
     let acceptance = |token_url: Option<&'static str>| {
         let mut p = provider("p", "openai");
-        p.auth = ProviderAuth::Style("oauth-connection");
+        p.auth = ProviderAuth::Style("caller-connection");
         p.token_url = token_url;
         let providers = [p];
         let got = bind_providers(&plan(&members, &providers, &rows, &styles, &[])).unwrap();

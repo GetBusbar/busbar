@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! A caller-mode MCP server (CONNECT-EMIT, IF §12.12, E01 D7): the shipped binary serves `/mcp`
-//! over one tool server, `probe`, registered with `auth: { connection: ... }` (the `oauth-connection`
+//! over one tool server, `probe`, registered with `auth: { connection: ... }` (the `caller-connection`
 //! style, STYLE_CALLER: each caller presents their own connection to the server's upstream, never a
 //! shared credential). With no connection held for the calling key:
 //!

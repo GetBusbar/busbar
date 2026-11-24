@@ -18,20 +18,18 @@ use busbar_contract::config::dialect_styles::{
 fn style_vocabulary_core_arm() {
     assert_eq!(
         [BEARER, API_KEY, TOKEN_EXCHANGE, CONNECTION],
-        [
-            "bearer",
-            "api-key",
-            "oauth-token-exchange",
-            "oauth-connection"
-        ]
+        ["bearer", "api-key", "token-exchange", "caller-connection"]
     );
     assert_eq!(upstream_style(UpstreamForm::Bearer), "bearer");
     assert_eq!(upstream_style(UpstreamForm::ApiKey), "api-key");
     assert_eq!(
         upstream_style(UpstreamForm::TokenExchange),
-        "oauth-token-exchange"
+        "token-exchange"
     );
-    assert_eq!(upstream_style(UpstreamForm::Connection), "oauth-connection");
+    assert_eq!(
+        upstream_style(UpstreamForm::Connection),
+        "caller-connection"
+    );
 
     let known = [BEARER, API_KEY, TOKEN_EXCHANGE, CONNECTION];
     for (n, (form, word)) in CORE_UPSTREAM_STYLES.iter().enumerate() {
