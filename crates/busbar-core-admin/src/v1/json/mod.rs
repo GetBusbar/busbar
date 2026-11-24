@@ -467,12 +467,6 @@ pub(crate) const fn plane_refusal(status: u16) -> PlaneRefusal {
     }
 }
 
-/// The bidirectional format characters (U+061C, U+200E/F, U+202A-202E, U+2066-2069): an operator
-/// console prints `details.text`, and these reorder what it shows.
-const fn is_bidi_format(c: char) -> bool {
-    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-}
-
 /// The longest `Retry-After` core writes from a plane's value, in seconds.
 const PLANE_RETRY_AFTER_MAX_S: u16 = 300;
 
@@ -491,12 +485,7 @@ fn plane_retry_after(fields: &[(Vec<u8>, Vec<u8>)]) -> Option<u16> {
 /// The refusal envelope of a plane's 4xx/5xx admin answer. The only head field core takes from the
 /// plane is the value of `Retry-After` on a 429 or 503, written by core when it is in bounds.
 fn plane_admin_refusal(status: u16, fields: &[(Vec<u8>, Vec<u8>)], body: &[u8]) -> Response {
-    const MAX_CHARS: usize = 512;
-    let text: String = String::from_utf8_lossy(body)
-        .chars()
-        .filter(|c| !c.is_control() && !is_bidi_format(*c))
-        .take(MAX_CHARS)
-        .collect();
+    let text = envelope::scrubbed(&String::from_utf8_lossy(body));
     let (status, code, reason, message) = plane_refusal(status);
     let mut response = busbar_kernel::admin::gate::admin_error_envelope_with(
         status,

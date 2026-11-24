@@ -43,13 +43,22 @@ pub fn err_json_cond(e: &AdminError, cond: Cond) -> Response {
     err_json_tagged(e, Some(cond))
 }
 
-/// A plugin's own words, bounded and stripped of control characters, for `details.text`.
-fn scrubbed(text: &str) -> String {
+/// A plugin's own words, bounded and stripped of control characters and the bidirectional format
+/// characters (U+061C, U+200E/F, U+202A-202E, U+2066-2069: an operator console prints this text,
+/// and these reorder what it shows), for `details.text`. The one scrub of every plugin text.
+pub(super) fn scrubbed(text: &str) -> String {
     const MAX_CHARS: usize = 512;
     text.chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !is_bidi_format(*c))
         .take(MAX_CHARS)
         .collect()
+}
+
+const fn is_bidi_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// The typed `details` of one error (section 1.2): the scope a refusal needed, or a plugin's text
