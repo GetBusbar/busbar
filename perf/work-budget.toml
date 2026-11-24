@@ -74,3 +74,14 @@ upstream_connects = 0
 # the connection no reuse key and every request dials its own. NET-REUSE (branch
 # speed-net/n2-reuse-clear) ratchets this to 0.
 upstream_connects = 1
+
+[records]
+# Store clock reads per plugin-records operation (RECORDS-CLOCK, designer 2026-11-24 12:50 binding 3),
+# on the kernel's in-memory test store; read by work_budget::plugin_records_operations_stay_within_
+# their_clock_read_budget. A lookup and a refused claim judge on the clock their own read answered;
+# a winning claim reads one (its stamp, or a deferred claim's late check). Exact counts, no headroom.
+lookup_clock_reads = 0
+refused_claim_clock_reads = 0
+refused_claim_until_clock_reads = 0
+winning_claim_clock_reads = 1
+winning_claim_until_clock_reads = 1
