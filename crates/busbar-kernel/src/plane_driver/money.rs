@@ -58,6 +58,11 @@ pub trait EndPost: Send + Sync {
     fn audit(&self, action: &str, resource: &str, outcome: &'static str, principal: &str) {
         super::CoreAudit.record(action, resource, outcome, principal);
     }
+    /// One audit row about unit `unit` (PERF-1-AUDIT C.2): a root that keeps units holds it in the
+    /// unit's custody until its retirement; by default it is written as [`Self::audit`] writes it.
+    fn audit_unit(&self, _unit: UnitKey, row: crate::audit::auditlog::UnitAuditRow) {
+        self.audit(row.action(), row.resource(), row.outcome(), row.principal());
+    }
 }
 
 /// HOW A UNIT'S ANSWER ENDED, as the composition root hands it to [`PlaneMoney::settle_end_as`].
@@ -1790,11 +1795,14 @@ impl PlaneMoney {
         if crossed {
             let resource =
                 crate::cold::money::unit_budget_overshoot_resource(unit.get(), limit, of, over);
-            self.post.audit(
-                ACTION_BUDGET_OVERSHOOT,
-                &resource,
-                busbar_contract::vocab::OUTCOME_DEGRADED,
-                principal,
+            self.post.audit_unit(
+                unit,
+                crate::audit::auditlog::UnitAuditRow::new(
+                    ACTION_BUDGET_OVERSHOOT,
+                    &resource,
+                    busbar_contract::vocab::OUTCOME_DEGRADED,
+                    principal,
+                ),
             );
         }
     }
@@ -1858,11 +1866,14 @@ impl PlaneMoney {
         };
         if crossed {
             let resource = crate::cold::money::budget_overshoot_resource(unit.get(), limit, over);
-            self.post.audit(
-                ACTION_BUDGET_OVERSHOOT,
-                &resource,
-                busbar_contract::vocab::OUTCOME_DEGRADED,
-                principal,
+            self.post.audit_unit(
+                unit,
+                crate::audit::auditlog::UnitAuditRow::new(
+                    ACTION_BUDGET_OVERSHOOT,
+                    &resource,
+                    busbar_contract::vocab::OUTCOME_DEGRADED,
+                    principal,
+                ),
             );
         }
         if added != 0 {
