@@ -27,6 +27,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 pub mod paths;
+pub mod secure;
 
 pub use paths::{Path, Paths};
 
