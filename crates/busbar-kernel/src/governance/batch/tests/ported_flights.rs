@@ -11,15 +11,23 @@
 //! - fee_debt:512: a refund lands on exactly the legs (bucket, window, era) it was charged on;
 //! - fee_debt:45 and :365 (a fee settled once by its owner): a unit's fee is charged once, by its
 //!   end tail (net at end, M10-RT-FINDINGS B); nothing is built at its admission;
-//! - fee_debt:288: a refused change changes nothing (all or nothing);
+//! - a batch overflow is refused whole (the fold; fee_debt:288 itself, an observer of another
+//!   governance refused by identity, is dropped with the observer: no observer on the cold path);
 //! - metering_flush_custody:293: a lost acknowledgement then an unknown outcome applies the
 //!   metering rows once, before and beside fresh arrivals;
-//! - metering_flush_custody:472: a day-old metering batch resends and applies once;
+//! - metering_flush_custody:443 and :472: a day-old metering batch after eight unknown outcomes is
+//!   resent as the identical attempt and applies once, its pricing version (the fee evidence the
+//!   row key keeps, CORRECT-NOW-MONEY 4.3) stored with it;
 //! - metering_flush_custody:396: independent rows each apply; an empty flush writes nothing;
-//! - metering_flush_custody:204: rows that differ only in their priced-from time stay apart;
+//! - metering_flush_custody:204: two entries with the SAME priced-from time stay apart by their
+//!   pricing version; and the pricing version the seam takes from the rate era reaches the
+//!   stored row (the real appliers, not a hand-built tail);
+//! - metering_recovery_live_append:116: a metered request is visible to the /admin/usage reader
+//!   within 3 ticks while units keep arriving (RED until the reader sums node rows: SW);
+//! - fee_debt:512 (second half) and :559: a deleted key's id is never reissued, so a refund for
+//!   it can never reach a re-created key's cell; money committed for a deleted key stays;
 //! - fee_debt:512 across nodes: a fee given back on a node whose own rows did not charge it nets
-//!   the fleet total to zero. RED on dev: per-node rows refuse a negative own total; green once
-//!   node rows are SIGNED (binding rule; money/join3's node_cells).
+//!   the fleet total to zero (red on dev, green on money/join3: signed node rows).
 //!
 //! Not ported here (carrier named in ledger-M10-DEL.md): fee_debt:559 key delete keeps a cell a
 //! unit still owes (an UNWIRE test: key delete waits for the batch with the key's last tail);
@@ -27,15 +35,20 @@
 //! one_batch). Dropped with the flights: capture markers, deferred witnesses, owner pinning,
 //! flight unwinds and requeues (no flight exists on the cold path).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::ported_support::*;
 use crate::governance::batch::build::era_tag;
 use crate::governance::batch::seam;
-use crate::governance::batch::{fold, CellKey, MoneyBatch, MoneyTail, Segment, TailEvent};
+use crate::governance::batch::{
+    fold, metering_totals, CellKey, MoneyBatch, MoneyTail, Segment, TailEvent,
+};
+use crate::governance::metering_bucket;
 use crate::off_path::governance::persistence::node_cells::{Counter, MeterCell};
 use crate::plane_driver::MoneySeam;
+use busbar_contract::count::Count;
 use busbar_contract::UnitKey;
+use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
 
 /// Every fee cell of a tail: (bucket, window, era) -> count.
 fn fees(tail: &MoneyTail) -> BTreeMap<(String, u64, Option<String>), i128> {
@@ -146,7 +159,7 @@ async fn a_unit_s_fee_is_charged_once_by_its_end_tail_and_never_at_its_admission
 }
 
 #[test]
-fn a_refused_change_changes_nothing() {
+fn a_batch_overflow_is_refused_whole_and_changes_nothing() {
     let full = cell(BUCKET, Segment::Fee { era: era_a() });
     let other = cell(KEY, Segment::Requests);
     let mut batch = MoneyBatch::default();
@@ -223,19 +236,75 @@ async fn a_lost_ack_then_an_unknown_outcome_applies_metering_once() {
         units_of(4),
         "every unit's metering, once"
     );
+    assert_eq!(
+        versions_of(&stored_meters(&store).await, KEY),
+        BTreeSet::from([version_of(1)]),
+        "the pricing version is stored with every row"
+    );
 }
 
+/// The pricing versions the stored metering rows of `key_id` keep.
+fn versions_of(rows: &BTreeMap<MeterCell, i128>, key_id: &str) -> BTreeSet<String> {
+    rows.keys()
+        .filter(|cell| cell.key_id == key_id)
+        .map(|cell| cell.pricing_version.clone())
+        .collect()
+}
+
+/// One unit's metering row for `key_id` on `day`, priced under `version`.
+fn metered_on(key_id: &str, day: u64, version: &str) -> MoneyTail {
+    let mut tail = MoneyTail::new();
+    tail.add_meter(
+        meter_identity_at(key_id, day, 5, version),
+        meter_delta(1, "1.5"),
+    )
+    .expect("a metering row");
+    tail
+}
+
+/// The source sends one body eight times without an answer, first sent a day and a second ago.
+/// Here: yesterday's metering day, a first send applied with its answer lost, seven unknown
+/// answers, then the replay; every send the identical attempt. The attempt's own age is the wall
+/// clock's (the memory store's clock is not settable): re-pointed at the switch.
 #[tokio::test]
-async fn a_day_old_metering_batch_resends_and_applies_once() {
-    let store = crate::real_store::core().await;
+async fn a_day_old_metering_batch_after_eight_unknown_outcomes_applies_once_with_its_version() {
+    let (store, faults) = fault_store().await;
     let mut node = Node::fresh(&store, 23);
-    node.down = true;
-    assert_eq!(node.flush(&[metered(KEY, 5)]).await.unwrap(), Flushed::Down);
-    assert!(stored_meters(&store).await.is_empty(), "nothing sent");
-    node.down = false;
+    let day = metering_bucket(NOW - 86_400);
+    let version = version_of(5);
+    faults.script([Reply::Lost]);
+    faults.script(std::iter::repeat(Reply::Unknown).take(7));
+    assert_eq!(
+        node.flush(&[metered_on(KEY, day, &version)]).await.unwrap(),
+        Flushed::Unknown
+    );
+    for _ in 0..7 {
+        assert_eq!(
+            node.flush(&[metered(KEY, 5)]).await.unwrap(),
+            Flushed::Unknown
+        );
+    }
+    let decided = node.flush(&[]).await.unwrap();
+    assert!(matches!(
+        decided,
+        Flushed::Applied | Flushed::AppliedByHeadRead
+    ));
+    let sends = faults.sends.lock().unwrap().clone();
+    assert_eq!(sends.len(), 9);
+    assert!(sends.iter().all(|send| *send == sends[0]), "{sends:?}");
+    let yesterday = stored_meters_on(&store, day).await;
+    assert_eq!(rows_of(&yesterday, KEY), units_of(1), "applied once");
+    assert_eq!(
+        versions_of(&yesterday, KEY),
+        BTreeSet::from([version]),
+        "the pricing version is stored with the row"
+    );
     assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
-    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
-    assert_eq!(rows_of(&stored_meters(&store).await, KEY), units_of(1));
+    assert_eq!(
+        rows_of(&stored_meters(&store).await, KEY),
+        units_of(7),
+        "the arrivals that waited, once"
+    );
 }
 
 #[tokio::test]
@@ -261,9 +330,13 @@ async fn independent_rows_each_apply_and_an_empty_flush_writes_nothing() {
     assert_eq!(stored_meters(&store).await, rows);
 }
 
+/// metering_flush_custody:204: two rate-card entries with the SAME priced-from time are two
+/// metering identities, kept apart by their pricing version, in the fold and in the Store.
 #[tokio::test]
-async fn rows_that_differ_only_in_their_priced_from_time_stay_apart() {
-    let tails = [metered(KEY, 5), metered(KEY, 6)];
+async fn two_entries_of_one_timestamp_stay_apart_by_their_pricing_version() {
+    let day = metering_bucket(NOW);
+    let (first, second) = (version_of(1), version_of(2));
+    let tails = [metered_on(KEY, day, &first), metered_on(KEY, day, &second)];
     let batch = fold(tails.iter()).expect("folds");
     assert_eq!(batch.meters().count(), 2, "two metering identities");
 
@@ -271,27 +344,142 @@ async fn rows_that_differ_only_in_their_priced_from_time_stay_apart() {
     let mut node = Node::fresh(&store, 25);
     assert_eq!(node.flush(&tails).await.unwrap(), Flushed::Applied);
     let rows = stored_meters(&store).await;
-    for priced_from_ms in [5, 6] {
-        let one: BTreeMap<MeterCell, i128> = rows
+    assert_eq!(
+        versions_of(&rows, KEY),
+        BTreeSet::from([first.clone(), second.clone()])
+    );
+    for version in [first, second] {
+        let one: BTreeMap<Counter, i128> = rows
             .iter()
-            .filter(|(cell, _)| cell.key_id == KEY && cell.priced_from_ms == priced_from_ms)
-            .map(|(cell, n)| (cell.clone(), *n))
+            .filter(|(cell, _)| cell.key_id == KEY && cell.pricing_version == version)
+            .map(|(cell, n)| (cell.counter.clone(), *n))
             .collect();
-        assert_eq!(
-            one.values().copied().collect::<Vec<_>>().len(),
-            2,
-            "priced from {priced_from_ms}: its own requests and widgets rows"
-        );
-        assert_eq!(
-            one.into_iter()
-                .map(|(cell, n)| (cell.counter, n))
-                .collect::<BTreeMap<_, _>>(),
-            units_of(1)
-        );
+        assert_eq!(one, units_of(1), "version {version}: its own rows, once");
     }
 }
 
-/// RED until node rows are SIGNED.
+/// The fee evidence the real appliers attach (CORRECT-NOW-MONEY 4.3): counts served in a dated
+/// rate-card entry's era carry that entry's pricing version in the tail's metering identity,
+/// and the stored row keeps it (read through the metering facade the switch points readers at).
+#[tokio::test]
+async fn the_pricing_version_the_seam_takes_from_the_rate_era_reaches_the_stored_row() {
+    let r = rig().await;
+    let capture = seam::capture();
+    let era = RawRateEra::entry(7, EntryId([3; 12]));
+    r.g.record_counts_served_in_era(
+        &r.cost,
+        &r.key,
+        "",
+        LANE,
+        Some("widget-works"),
+        &BTreeMap::from([("widgets".to_string(), Count::parse("0.25").unwrap())]),
+        NOW,
+        era,
+    )
+    .expect("accrued");
+    let tail = only(capture.take(), TailEvent::Alone);
+    let versions: BTreeSet<String> = tail
+        .meters()
+        .map(|(identity, _)| identity.common.6.clone())
+        .collect();
+    assert_eq!(
+        versions,
+        BTreeSet::from([EntryId([3; 12]).metering_version()]),
+        "the tail's metering row is keyed by the entry's pricing version"
+    );
+    let mut node = Node::fresh(&r.store, 28);
+    assert_eq!(node.flush(&[tail]).await.unwrap(), Flushed::Applied);
+    let rows = metering_totals(&r.store, metering_bucket(NOW))
+        .await
+        .expect("the metering facade reads");
+    let mine: Vec<_> = rows.iter().filter(|row| row.key_id == KEY).collect();
+    assert!(!mine.is_empty(), "the key's metering row is stored");
+    assert!(
+        mine.iter()
+            .all(|row| row.pricing_version == EntryId([3; 12]).metering_version()),
+        "{mine:?}"
+    );
+}
+
+/// metering_recovery_live_append:116: a metered request is visible to /admin/usage within 3 ticks
+/// while units keep arriving. The facade sees it at once; the shipped reader
+/// (`GovState::metering_for_async`, what /admin/usage serves) must too: RED until the switch points
+/// it at the node rows.
+#[tokio::test]
+async fn a_metered_request_is_visible_to_admin_usage_within_three_ticks_while_units_arrive() {
+    const SETTLE_TICKS: u64 = 3;
+    let r = rig().await;
+    let capture = seam::capture();
+    let mut node = Node::fresh(&r.store, 29);
+    let day = metering_bucket(NOW);
+    for tick in 1..=SETTLE_TICKS {
+        // A unit served this tick, metered at its end.
+        admit(&r, tick, LANE);
+        let mut tails = vec![only(capture.take(), TailEvent::Alone)];
+        let _ = r
+            .money
+            .checkpoint(&ctx(tick), &[reported_micros(0, 1_000_000)]);
+        r.money.settle_end(UnitKey::new(tick), 200);
+        tails.push(only(capture.take(), TailEvent::UnitEnd { unit: tick }));
+        assert_eq!(node.flush(&tails).await.unwrap(), Flushed::Applied);
+        let facade: u64 = metering_totals(&r.store, day)
+            .await
+            .expect("reads")
+            .iter()
+            .filter(|row| row.key_id == KEY)
+            .map(|row| row.requests)
+            .sum();
+        assert_eq!(facade, tick, "tick {tick}: every metered request, once");
+    }
+    let served: u64 =
+        r.g.metering_for_async(day)
+            .await
+            .expect("/admin/usage reads")
+            .iter()
+            .filter(|row| row.key_id == KEY)
+            .map(|row| row.requests)
+            .sum();
+    assert_eq!(
+        served, SETTLE_TICKS,
+        "/admin/usage shows the served requests within {SETTLE_TICKS} ticks"
+    );
+}
+
+/// fee_debt:512 (second half): a deleted key's id is never reissued (the identity tombstone), so
+/// no later key can own its cells and a late refund for it can never take from a re-created
+/// key's cell. fee_debt:559 on the cold path: money committed for a key stays after the key is
+/// deleted (rows are by bucket, never by the key's existence).
+#[tokio::test]
+async fn a_deleted_key_id_is_never_reissued_and_its_committed_money_stays() {
+    let store = crate::real_store::core().await;
+    let key = busbar_contract::records::VirtualKey {
+        id: KEY.into(),
+        generation_hash: format!("h:{KEY}"),
+        name: KEY.into(),
+        enabled: true,
+        revision: 1,
+        ..Default::default()
+    };
+    store.identity().put_key(&key).await.expect("the key");
+    let mut node = Node::fresh(&store, 30);
+    let owed = tail_of(&[
+        (cell(KEY, Segment::Requests), 1),
+        (cell(KEY, unit(LANE, "widgets", None)), micros("2")),
+    ]);
+    store.identity().delete_key(KEY).await.expect("deleted");
+    assert!(
+        store.identity().put_key(&key).await.is_err(),
+        "a tombstoned key id is never reissued"
+    );
+    assert_eq!(
+        node.flush(std::slice::from_ref(&owed)).await.unwrap(),
+        Flushed::Applied,
+        "the unit's money still commits after its key is gone"
+    );
+    assert_eq!(stored(&store, KEY).await, expected(&[owed]));
+}
+
+/// Red on dev (unsigned node rows); green on money/join3 (signed node rows) and after.
 #[tokio::test]
 async fn a_fee_given_back_on_a_node_that_did_not_charge_it_nets_the_fleet_to_zero() {
     let store = crate::real_store::core().await;

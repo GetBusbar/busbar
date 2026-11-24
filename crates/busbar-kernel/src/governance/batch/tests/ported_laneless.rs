@@ -5,20 +5,24 @@
 //!
 //! Kept money assertions, each against the cold path (today's appliers with the seam's capture,
 //! the fold, the node's own rows in a real Store):
-//! - laneless.rs:117 and :191 (UPG-H2): a unit that ends before any member binds its lane leaves
+//! - laneless.rs:117 (UPG-H2): a unit that ends before any member binds its lane leaves
 //!   NO unnamed-lane row in any bucket of its chain; its request stays counted; it prices at zero
 //!   and the group keeps admitting.
 //! - laneless.rs:290 (UPG-H9): a trip, an in-cooldown refusal, then a served unit: three requests
 //!   counted, only the served unit's units billed, no unnamed-lane row.
 //! - laneless.rs:585 (PROOF-106, LEDGER F-6) and :1115 (R0 test 3): a restart charges the
 //!   committed prefix exactly once (a restart is a FRESH node; a third process adds nothing), and
-//!   two passes over the same pulled range bill once.
+//!   two passes over the same pulled range bill once; and the restarted process RELOADS those
+//!   committed cells into memory through the boot hydrate (`GovState::hydrate_node_budgets`), once.
+//! - laneless.rs:247: a Store whose frozen shared row holds a count-free unnamed-lane row loads,
+//!   leaves no unnamed-lane row in memory, and the group still admits.
+//!
+//! laneless.rs:191 (a correction cut leaves no unnamed-lane row) is a correction: ported in
+//! ported_corrections.rs.
 //!
 //! Dropped with their feature (no port, MONEY-COLD-PATH-DELETION section 4): the custody restore
-//! of :191 (b), :365 and :439 (recovery phases and journal-lane holds), :695-:952 (`sent_here`),
-//! and the R0/R0b batch-restore and round-trip tests :1013-:1651. The poisoned-store heal of :247
-//! reads the frozen shared base at hydrate: it is J3's `batch::hydrate` (not on dev), named in
-//! ledger-M10-DEL.md.
+//! of :191, :365 and :439 (recovery phases and journal-lane holds), :695-:952 (`sent_here`),
+//! and the R0/R0b batch-restore and round-trip tests :1013-:1651.
 //!
 //! RULED CHANGE in the :585 port (MONEY-COLD-PATH-BUILD section 1, designer-approved): a unit that
 //! was still OPEN when its process died is not charged after the restart (holds die with the
@@ -26,12 +30,15 @@
 //! source's "charged exactly once" of everything committed, across every later restart.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use super::ported_support::*;
 use crate::governance::batch::seam;
 use crate::governance::batch::{MoneyTail, Segment, TailEvent};
+use crate::governance::{budget_window, GovState};
 use crate::off_path::governance::persistence::node_cells::{usage_ledger, Counter, UsageCell};
 use crate::plane_driver::MoneySeam;
+use busbar_contract::records::{LaneTokens, UsageLedger};
 use busbar_contract::UnitKey;
 
 /// The fold of `tails` per usage cell (what the batch writes).
@@ -245,4 +252,115 @@ async fn two_passes_over_one_pulled_range_bill_it_once() {
         expected(&range),
         "each unit billed exactly once"
     );
+}
+
+/// The admitted requests the in-memory cell of (bucket, window) holds, if it is loaded.
+fn requests_in_memory(g: &GovState, bucket: &str, window: u64) -> Option<u64> {
+    let cells = g.budget.read(bucket);
+    cells
+        .get(bucket)
+        .filter(|cell| cell.window_start == window)
+        .map(|cell| cell.requests)
+}
+
+/// laneless.rs:585 (the source restarts AND re-hydrates): a restarted process reloads the
+/// committed cells into memory through the boot hydrate, exactly once, and a second restart the
+/// same; the reloaded book admits.
+#[tokio::test]
+async fn a_restarted_process_reloads_the_committed_cells_into_memory_once() {
+    let r = rig().await;
+    r.store.identity().put_key(&r.key).await.expect("the key");
+    let capture = seam::capture();
+    let mut tails = Vec::new();
+    let mut buckets = BTreeSet::new();
+    for unit in 1..=3u64 {
+        let charge = admit(&r, unit, LANE);
+        buckets.extend(buckets_of(&charge));
+        tails.push(only(capture.take(), TailEvent::Alone));
+        r.money.settle_end(UnitKey::new(unit), 200);
+        // A 2xx end with nothing reported keeps the fee and moves nothing more.
+        for built in capture.take() {
+            tails.push(built.tail.expect("built"));
+        }
+    }
+    drop(capture);
+    let mut node = Node::fresh(&r.store, 41);
+    assert_eq!(node.flush(&tails).await.unwrap(), Flushed::Applied);
+    drop(node);
+    for incarnation in [42u64, 43] {
+        let restarted = GovState::new_with_core(Arc::clone(&r.store), None, None)
+            .await
+            .expect("constructs");
+        restarted
+            .hydrate_node_budgets(&r.cost, incarnation, NOW)
+            .await
+            .expect("the boot hydrate loads the committed cells");
+        for (bucket, window) in &buckets {
+            assert_eq!(
+                requests_in_memory(&restarted, bucket, *window),
+                Some(3),
+                "incarnation {incarnation}: {bucket} reloaded, once"
+            );
+        }
+        restarted
+            .try_admit(&r.cost, &r.key, "", NOW)
+            .expect("the reloaded book admits");
+    }
+}
+
+/// laneless.rs:247: a Store whose frozen shared rows hold a count-free unnamed-lane row loads,
+/// leaves no unnamed-lane row in memory, and the group still admits.
+#[tokio::test]
+async fn a_store_poisoned_by_an_unnamed_lane_row_loads_and_the_group_still_admits() {
+    let r = rig().await;
+    r.store.identity().put_key(&r.key).await.expect("the key");
+    let chain: Vec<(String, u64)> = r
+        .cost
+        .chain_for(&r.key)
+        .expect("the key's chain resolves")
+        .iter()
+        .map(|bucket| {
+            (
+                bucket.bucket_id.to_string(),
+                budget_window(bucket.window, NOW),
+            )
+        })
+        .collect();
+    assert!(!chain.is_empty());
+    for (bucket, window) in &chain {
+        r.store
+            .ledger()
+            .put_usage(
+                bucket,
+                *window,
+                &UsageLedger {
+                    requests: 1,
+                    billable_requests: 0,
+                    lanes: vec![LaneTokens {
+                        scale: 0,
+                        lane: String::new(),
+                        usage_units: BTreeMap::new(),
+                    }],
+                },
+            )
+            .await
+            .expect("the poisoned shared row");
+    }
+    let g = GovState::new_with_core(Arc::clone(&r.store), None, None)
+        .await
+        .expect("constructs");
+    g.hydrate_node_budgets(&r.cost, 44, NOW)
+        .await
+        .expect("a count-free unnamed-lane row owes nothing and loads");
+    for (bucket, _) in &chain {
+        let cells = g.budget.read(bucket.as_str());
+        if let Some(cell) = cells.get(bucket.as_str()) {
+            assert!(
+                cell.lanes.iter().all(|row| !row.lane.is_empty()),
+                "bucket `{bucket}` holds an unnamed-lane row after the load"
+            );
+        }
+    }
+    g.try_admit(&r.cost, &r.key, "", NOW)
+        .expect("the healed group admits");
 }

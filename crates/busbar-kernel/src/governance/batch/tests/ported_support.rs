@@ -15,16 +15,17 @@
 //! read (equal to the target: applied). A restart is a FRESH node id. Every assertion reads the
 //! Store, never the writer's memory. Made-up units: widgets and gadgets.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex};
 
 use busbar_contract::caps::OriginKind;
 use busbar_contract::count::Count;
 use busbar_contract::measurement::UnitCount;
 use busbar_contract::measurement::{UNITS_REPORTED, UNITS_REPORTED_MICROS};
 use busbar_contract::persistence::{
-    Address, Candidate, Decision, ExpectedValue, Mutation, NamespaceId, Predicate,
-    PreparedCandidate, CANDIDATE_VERSION,
+    Address, BackendInfo, Call, Candidate, ClockObservation, CommitKey, DatasetId, Decision,
+    ExpectedValue, Failure, Mutation, NamespaceId, Page, PersistenceBackend, Predicate,
+    PreparedCandidate, Read, ReadResult, Scan, CANDIDATE_VERSION,
 };
 use busbar_contract::records::RecordStoreResult;
 use busbar_contract::{Secret, UnitKey};
@@ -40,7 +41,7 @@ use crate::off_path::governance::persistence::node_cells::{
     node_cell_puts, read_bucket, read_metering, Counter, MeterCell, UsageCell,
 };
 use crate::persistence::commit::SubmitResult;
-use crate::persistence::facade::CoreStore;
+use crate::persistence::facade::{CoreStore, PendingId, Submission};
 use crate::plane_driver::{EndPost, FeeRefund, PlaneMoney, UnitEnd, UnitMoney};
 use crate::registry::Generation;
 use crate::teller::{Ended, UnitCtx};
@@ -98,15 +99,30 @@ pub(super) fn tail_of(cells: &[(CellKey, i128)]) -> MoneyTail {
 
 /// A metering identity of `key_id` today (no pricing role: the legacy row).
 pub(super) fn meter_identity(key_id: &str, priced_from_ms: u64) -> MeterIdentity {
+    meter_identity_at(key_id, metering_bucket(NOW), priced_from_ms, &version_of(1))
+}
+
+/// The metering version a rate-card entry prices under (the fee evidence the row key keeps).
+pub(super) fn version_of(entry: u8) -> String {
+    EntryId([entry; 12]).metering_version()
+}
+
+/// A metering identity of `key_id` on `day`, priced under `version` (no selected role: rule a).
+pub(super) fn meter_identity_at(
+    key_id: &str,
+    day: u64,
+    priced_from_ms: u64,
+    version: &str,
+) -> MeterIdentity {
     MeterIdentity {
         common: (
             key_id.into(),
-            metering_bucket(NOW),
+            day,
             LANE.into(),
             "widget-works".into(),
             priced_from_ms,
             GROUP.into(),
-            String::new(),
+            version.into(),
         ),
         role: None,
     }
@@ -143,11 +159,12 @@ pub(super) fn usage_cell(key: &CellKey) -> UsageCell {
 }
 
 /// A batch metering row as the node's metering cells: one per counter (requests, each class).
-/// Fee evidence (`pricing`) has no node-row slot yet (PN open 3): not carried by this harness.
+/// The fee evidence a row keeps is its key's pricing version (CORRECT-NOW-MONEY 4.3); a
+/// `pricing` role is a selected accounting role, deleted by rule (a): never written.
 pub(super) fn meter_cells(identity: &MeterIdentity, delta: &MeterDelta) -> Vec<(MeterCell, i128)> {
     assert!(
         delta.pricing.is_none(),
-        "fee evidence has no node-row slot yet (PN open 3)"
+        "a selected accounting role (rule a: deleted) reached the money batch"
     );
     let common = &identity.common;
     let at = |counter: Counter| MeterCell {
@@ -192,7 +209,12 @@ pub(super) async fn stored_at(
 
 /// What the Store holds for today's metering day, summed across every node.
 pub(super) async fn stored_meters(store: &CoreStore) -> BTreeMap<MeterCell, i128> {
-    read_metering(store, metering_bucket(NOW))
+    stored_meters_on(store, metering_bucket(NOW)).await
+}
+
+/// What the Store holds for one metering day, summed across every node.
+pub(super) async fn stored_meters_on(store: &CoreStore, day: u64) -> BTreeMap<MeterCell, i128> {
+    read_metering(store, day)
         .await
         .expect("the store reads the day's node rows")
         .sum()
@@ -235,6 +257,8 @@ pub(super) enum Flushed {
     AppliedByHeadRead,
     /// The store refused before anything was sent (down): the tails are carried.
     Down,
+    /// Sent, no answer: the store keeps the attempt; the next flush resends it, identical.
+    Unknown,
 }
 
 /// One candidate as the writer built it: the rows, the head target, the totals it adopts.
@@ -257,7 +281,7 @@ pub(super) struct Node {
     /// conflict): driven again with the next pass.
     carried: Vec<MoneyTail>,
     /// The tails of a batch sent with no answer: re-driven first and alone (the retained rule).
-    uncertain: Option<Vec<MoneyTail>>,
+    uncertain: Option<(Vec<MoneyTail>, Option<PendingId>)>,
     /// Tails that arrived while an unknown batch was being re-driven.
     waiting: Vec<MoneyTail>,
     pub(super) down: bool,
@@ -361,18 +385,27 @@ impl Node {
     /// Submit one prepared candidate: Some(true) applied, Some(false) a definite conflict, None
     /// anything else.
     pub(super) async fn submit(&self, prepared: &Prepared) -> Option<bool> {
-        let (submission, _) = self
-            .store
-            .submit_traced(prepared.candidate.clone())
-            .await
-            .ok()?;
-        match submission.result {
-            SubmitResult::Decided(decision) => match *decision {
-                Decision::Applied(_) => Some(true),
-                Decision::ConditionConflict => Some(false),
-                _ => None,
-            },
-            _ => None,
+        match self.send(prepared).await {
+            Sent::Applied => Some(true),
+            Sent::Conflict => Some(false),
+            Sent::Uncertain(_) | Sent::Other => None,
+        }
+    }
+
+    /// One send of a fresh candidate.
+    async fn send(&self, prepared: &Prepared) -> Sent {
+        match self.store.submit_traced(prepared.candidate.clone()).await {
+            Ok((submission, _)) => sent(submission),
+            Err(_) => Sent::Other,
+        }
+    }
+
+    /// THE RETAINED-ATTEMPT RULE: an uncertain send is re-driven as the IDENTICAL attempt (same
+    /// id, same bytes) through the store's retained work, never re-planned.
+    async fn resend(&self, id: PendingId) -> Sent {
+        match self.store.retry(id).await {
+            Ok(submission) => sent(submission),
+            Err(_) => Sent::Other,
         }
     }
 
@@ -382,42 +415,53 @@ impl Node {
         self.head = Some(prepared.next);
     }
 
-    /// ONE FLUSH. A batch whose outcome is unknown (sent, no answer) is re-driven FIRST and ALONE,
-    /// the identical rows (same tails over the same own totals, so the same head target); fresh
-    /// tails wait for the next pass, so a head read equal to the target proves exactly the rows
-    /// adopted. Otherwise: the tails carried by a refusal before sending, the waiting tails, then
-    /// `tails`, folded into own rows and head in one candidate. A refusal to build the rows
-    /// (e.g. a negative own total) is returned as the error, the tails carried.
+    /// ONE FLUSH. A batch whose outcome is unknown (sent, no answer) is re-driven FIRST and ALONE:
+    /// the store's retained attempt when the store kept one (the identical candidate), else the
+    /// identical rows under a new attempt (same tails over the same own totals, so the same head
+    /// target); fresh tails wait for the next pass, so a head read equal to the target proves
+    /// exactly the rows adopted. Otherwise: the tails carried by a refusal before sending, the
+    /// waiting tails, then `tails`, folded into own rows and head in one candidate. A refusal to
+    /// build the rows (e.g. a negative own total) is returned as the error, the tails carried.
     pub(super) async fn flush(&mut self, tails: &[MoneyTail]) -> RecordStoreResult<Flushed> {
-        if let Some(retry) = self.uncertain.take() {
+        if let Some((retry, retained)) = self.uncertain.take() {
             self.waiting.extend(tails.iter().cloned());
             if self.down {
-                self.uncertain = Some(retry);
+                self.uncertain = Some((retry, retained));
                 return Ok(Flushed::Down);
             }
             let prepared = match self.prepare(&retry) {
                 Ok(prepared) => prepared,
                 Err(error) => {
-                    self.uncertain = Some(retry);
+                    self.uncertain = Some((retry, retained));
                     return Err(error);
                 }
             };
-            return Ok(match self.submit(&prepared).await {
-                Some(true) => {
+            let answer = match retained {
+                Some(id) => self.resend(id).await,
+                None => self.send(&prepared).await,
+            };
+            let read =
+                matches!(answer, Sent::Conflict) && self.stored_head().await == Some(prepared.next);
+            return Ok(match answer {
+                Sent::Applied => {
                     self.adopt(prepared);
                     Flushed::Applied
                 }
-                Some(false) if self.stored_head().await == Some(prepared.next) => {
+                Sent::Conflict if read => {
                     // The H read on conflict: our target means our batch is the one applied.
                     self.adopt(prepared);
                     Flushed::AppliedByHeadRead
                 }
-                Some(false) => {
-                    self.uncertain = Some(retry);
+                Sent::Conflict => {
+                    self.uncertain = Some((retry, retained));
                     Flushed::Conflict
                 }
-                None => {
-                    self.uncertain = Some(retry);
+                Sent::Uncertain(id) => {
+                    self.uncertain = Some((retry, Some(id)));
+                    Flushed::Unknown
+                }
+                Sent::Other => {
+                    self.uncertain = Some((retry, retained));
                     Flushed::Down
                 }
             });
@@ -439,24 +483,28 @@ impl Node {
                 return Err(error);
             }
         };
-        match self.submit(&prepared).await {
-            Some(true) if self.lose_next_ack => {
+        match self.send(&prepared).await {
+            Sent::Applied if self.lose_next_ack => {
                 // Committed, but the writer never learns it: the outcome is unknown.
                 self.lose_next_ack = false;
-                self.uncertain = Some(pulled);
+                self.uncertain = Some((pulled, None));
                 Ok(Flushed::AckLost)
             }
-            Some(true) => {
+            Sent::Applied => {
                 self.adopt(prepared);
                 Ok(Flushed::Applied)
             }
-            Some(false) => {
+            Sent::Conflict => {
                 // A definite conflict applied nothing: the tails are carried.
                 self.carried = pulled;
                 Ok(Flushed::Conflict)
             }
-            None => {
-                self.uncertain = Some(pulled);
+            Sent::Uncertain(id) => {
+                self.uncertain = Some((pulled, Some(id)));
+                Ok(Flushed::Unknown)
+            }
+            Sent::Other => {
+                self.uncertain = Some((pulled, None));
                 Ok(Flushed::Down)
             }
         }
@@ -464,8 +512,114 @@ impl Node {
 
     /// The tails this node still holds (carried, waiting, or in a batch of unknown outcome).
     pub(super) fn carried(&self) -> usize {
-        self.carried.len() + self.waiting.len() + self.uncertain.as_ref().map_or(0, Vec::len)
+        self.carried.len()
+            + self.waiting.len()
+            + self.uncertain.as_ref().map_or(0, |(tails, _)| tails.len())
     }
+}
+
+/// What one send answered.
+enum Sent {
+    Applied,
+    Conflict,
+    /// The store kept the attempt for an exact resend.
+    Uncertain(PendingId),
+    Other,
+}
+
+fn sent(submission: Submission) -> Sent {
+    match submission.result {
+        SubmitResult::Decided(decision) => match *decision {
+            Decision::Applied(_) => Sent::Applied,
+            Decision::ConditionConflict => Sent::Conflict,
+            _ => Sent::Other,
+        },
+        SubmitResult::Uncertain => Sent::Uncertain(submission.id),
+        _ => Sent::Other,
+    }
+}
+
+// ---- A STORE THAT LOSES REPLIES: only the node's money candidates (they write its head). ----
+
+/// One scripted answer to a money candidate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reply {
+    /// The candidate applies; its answer is lost (`Failure::Unknown`).
+    Lost,
+    /// Nothing applies; the answer is `Failure::Unknown`.
+    Unknown,
+}
+
+/// The script and what was sent.
+#[derive(Default)]
+pub(super) struct Faults {
+    replies: Mutex<VecDeque<Reply>>,
+    /// Each money candidate sent: its attempt id and its exact fingerprint, in order.
+    pub(super) sends: Mutex<Vec<String>>,
+}
+
+impl Faults {
+    /// Script the next answers.
+    pub(super) fn script(&self, replies: impl IntoIterator<Item = Reply>) {
+        self.replies.lock().unwrap().extend(replies);
+    }
+}
+
+struct FaultBackend {
+    inner: Arc<dyn PersistenceBackend>,
+    faults: Arc<Faults>,
+}
+
+impl PersistenceBackend for FaultBackend {
+    fn info(&self) -> BackendInfo {
+        self.inner.info()
+    }
+    fn read(&self, request: Arc<Read>) -> Call<'_, ReadResult> {
+        self.inner.read(request)
+    }
+    fn scan(&self, request: Arc<Scan>) -> Call<'_, Page> {
+        self.inner.scan(request)
+    }
+    fn clock(&self, dataset: DatasetId) -> Call<'_, ClockObservation> {
+        self.inner.clock(dataset)
+    }
+    fn max_commit_bytes(&self) -> Option<usize> {
+        self.inner.max_commit_bytes()
+    }
+    fn commit(&self, prepared: PreparedCandidate, key: CommitKey) -> Call<'_, Decision> {
+        Box::pin(async move {
+            let money = prepared.candidate().mutations.iter().any(|mutation| {
+                matches!(mutation, Mutation::Put { address, .. } if address.namespace == HEAD.0)
+            });
+            if !money {
+                return self.inner.commit(prepared, key).await;
+            }
+            self.faults.sends.lock().unwrap().push(format!(
+                "{:?} {:?}",
+                prepared.candidate().id,
+                prepared.fingerprint()
+            ));
+            let reply = self.faults.replies.lock().unwrap().pop_front();
+            match reply {
+                Some(Reply::Unknown) => Err(Failure::Unknown),
+                Some(Reply::Lost) => {
+                    self.inner.commit(prepared, key).await?;
+                    Err(Failure::Unknown)
+                }
+                None => self.inner.commit(prepared, key).await,
+            }
+        })
+    }
+}
+
+/// A fresh store whose money candidates answer as `faults` scripts (the rest pass through).
+pub(super) async fn fault_store() -> (Arc<CoreStore>, Arc<Faults>) {
+    let faults = Arc::new(Faults::default());
+    let backend = Arc::new(FaultBackend {
+        inner: crate::real_store::native_backend().await,
+        faults: Arc::clone(&faults),
+    });
+    (crate::real_store::core_over(backend).await, faults)
 }
 
 // ---- THE SEAM RIG: today's appliers with the dark seam's capture on (as seam_tests). ----
@@ -631,12 +785,26 @@ pub(super) fn buckets_of(charge: &FeeCharge) -> BTreeSet<(String, u64)> {
         .collect()
 }
 
-/// The one tail of `built`, of event `event`.
+/// The money of `event` in `built`: its tails merged into one (the seam builds one tail per
+/// unit end today; a grouped seam may build several, B2c). Every tail must be of `event`.
 pub(super) fn only(built: Vec<Built>, event: TailEvent) -> MoneyTail {
-    assert_eq!(built.len(), 1, "one tail: {built:?}");
-    let Built { event: seen, tail } = built.into_iter().next().expect("one tail");
-    assert_eq!(seen, event);
-    tail.expect("the tail was built")
+    assert!(!built.is_empty(), "no tail of {event:?}");
+    let mut money = MoneyTail::new();
+    for Built { event: seen, tail } in built {
+        assert_eq!(seen, event, "a tail of another event");
+        let tail = tail.expect("the tail was built");
+        for (key, delta) in tail.cells() {
+            money
+                .add_cell(key.clone(), *delta)
+                .expect("the unit's cells sum");
+        }
+        for (identity, delta) in tail.meters() {
+            money
+                .add_meter(identity.clone(), delta.clone())
+                .expect("the unit's metering rows sum");
+        }
+    }
+    money
 }
 
 /// Every cell a tail (or a fold) moves on a lane with no name: the poisoned row of UPG-H2.
