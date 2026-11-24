@@ -343,6 +343,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Metering cells coalesced into a per-bucket overflow sentinel because the write-behind accumulator was at its cap (sustained store outage); totals preserved, per-key attribution collapsed",
     ),
     row(
+        MONEY_RESULTS_REFUSED_TOTAL,
+        Counter,
+        &["site"],
+        None,
+        "Money steps at a unit's end that answered an error, so their money was not carried and the step is retried (BUSBAR-8034), by site",
+    ),
+    row(
         RATE_CARD_ALARMS_TOTAL,
         Counter,
         &[],

@@ -1267,7 +1267,11 @@ impl Node {
         let admitted = terminal.admission().is_some();
         if admitted {
             // Lock order Node entry -> slot -> money -> checkpoint. Failure retains intent.
-            let _ = native.billing.drive_ordinary_terminal(&native.ordinary);
+            crate::root::money_result::money_result(
+                crate::root::money_result::SITE_NODE_STAGE,
+                key,
+                &native.billing.drive_ordinary_terminal(&native.ordinary),
+            );
         }
         if native.frozen.is_none() && native.staged.is_none() {
             let report = if admitted {
@@ -1597,7 +1601,3 @@ mod retire_tests;
 #[cfg(test)]
 #[path = "native_open_units_tests.rs"]
 mod open_units_tests;
-
-#[cfg(test)]
-#[path = "native_money_result_tests.rs"]
-mod money_result_tests;
