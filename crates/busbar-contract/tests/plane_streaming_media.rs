@@ -50,7 +50,9 @@ fn streaming_media_are_signed_and_old_tail_allocations_render_an_empty_list() {
     // The historical fixture pins the old allocation's payload. Rendering uses
     // the current mechanism header even when the tail has its historical size.
     // The fixture is a BBSTMT03 rendering; BBSTMT04 (fba670826c) appends the
-    // measurement-class list, empty here, after the unchanged payload.
+    // measurement-class list, empty here, after the unchanged payload. ABI wave 2 (4be67d9a22)
+    // dropped the `dialect_auth` list before the streaming media, so the fixture's old size is 424
+    // and its facts 128 bytes.
     let mut historical = include_bytes!("fixtures/plane-before-streaming.bbstmt").to_vec();
     assert_eq!(
         &historical[..8],
