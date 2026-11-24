@@ -79,6 +79,94 @@ pub fn tls_failed(target: &str, why: &str, now: &mut Option<std::time::Instant>)
     crate::cold::egress::tls_failed(shown(target), why, now);
 }
 
+/// THE BUSBAR-5047 LINES THIS TEST PROCESS WROTE, captured by a process-wide subscriber that
+/// listens to the egress cold module only (a dial runs on the connector's own threads, so a
+/// thread-local subscriber would miss it). Tests read the lines of their own host.
+#[cfg(test)]
+pub(crate) mod capture {
+    use std::sync::{Mutex, Once};
+
+    use tracing::{field, span, Event, Metadata, Subscriber};
+
+    /// One BUSBAR-5047 line, as its fields read.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub(crate) struct Line {
+        pub(crate) host: String,
+        pub(crate) matched: String,
+        pub(crate) anchors: String,
+        pub(crate) reason: String,
+        pub(crate) message: String,
+    }
+
+    static LINES: Mutex<Vec<Line>> = Mutex::new(Vec::new());
+
+    struct Lines;
+
+    impl Subscriber for Lines {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.is_event()
+                && metadata
+                    .target()
+                    .starts_with("busbar_core_connector::cold::egress")
+        }
+
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+
+        fn event(&self, event: &Event<'_>) {
+            struct Read(Line, bool);
+            impl field::Visit for Read {
+                fn record_debug(&mut self, field: &field::Field, value: &dyn std::fmt::Debug) {
+                    let text = format!("{value:?}");
+                    match field.name() {
+                        "diag" => self.1 = text == "BUSBAR-5047",
+                        "host" => self.0.host = text,
+                        "matched" => self.0.matched = text,
+                        "anchors" => self.0.anchors = text,
+                        "reason" => self.0.reason = text,
+                        "message" => self.0.message = text,
+                        _ => {}
+                    }
+                }
+            }
+            let mut read = Read(Line::default(), false);
+            event.record(&mut read);
+            if read.1 {
+                LINES
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(read.0);
+            }
+        }
+    }
+
+    /// Install the capture (once per process).
+    pub(crate) fn install() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            tracing::subscriber::set_global_default(Lines)
+                .expect("no other global subscriber in the connector's tests");
+        });
+    }
+
+    /// The BUSBAR-5047 lines written so far naming `host` (as a record shows it).
+    pub(crate) fn of(host: &str) -> Vec<Line> {
+        LINES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|line| line.host == host)
+            .cloned()
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
