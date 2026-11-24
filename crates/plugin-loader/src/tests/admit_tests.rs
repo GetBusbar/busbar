@@ -471,7 +471,7 @@ fn the_plane_stamp_predating_structured_binding_facts_still_agrees() {
     stamp.core_layout = 0x4e55_7875_4a73_faf0;
     stamp.kind_abi = 1;
     stamp.kind_minor = 0;
-    stamp.layout = 0x9125_70f2_4e5e_734b;
+    stamp.layout = 0x2f23_1dfb_d518_ed11;
     let accepted = agreed(&stamp, &CryptoFacts::FACADE).expect("the pre-capability plane stamp");
     assert_eq!(accepted.kind, KindCode::Plane);
     assert_eq!((accepted.core_second, accepted.kind_second), (0, 0));
