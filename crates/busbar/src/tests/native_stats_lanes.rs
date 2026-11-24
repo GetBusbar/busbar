@@ -85,7 +85,7 @@ async fn stats_reports_hard_down_with_a_public_label_and_no_dead_latch() {
             .filter_map(|seat| seat.upstream.as_ref())
         {
             upstream.lane_breakers(busbar_kernel::store::now(), &mut |lane| {
-                if lane.model == MODEL && lane.pool == SERVING_POOL {
+                if lane.lane == MODEL && lane.set == SERVING_POOL {
                     operator_reason = lane.reason;
                 }
             });
