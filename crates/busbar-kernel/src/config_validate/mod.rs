@@ -2354,3 +2354,7 @@ mod plaintext_listener_scope;
 #[cfg(test)]
 #[path = "tests/output_gate_tests.rs"]
 mod output_gate_tests;
+
+#[cfg(test)]
+#[path = "tests/media_route_hooks_tests.rs"]
+mod media_route_hooks_tests;
