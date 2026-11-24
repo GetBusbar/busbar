@@ -254,6 +254,12 @@ impl RequestCore {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread took the process-wide phase state lock to record a phase sample.
+    pub(crate) static STATE_LOCK_TAKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 struct PhaseTarget {
     core: Arc<RequestCore>,
     cell: usize,
@@ -265,6 +271,8 @@ impl HistogramFn for PhaseTarget {
         if !self.core.enabled() {
             return;
         }
+        #[cfg(test)]
+        STATE_LOCK_TAKES.with(|n| n.set(n.get() + 1));
         let mut state = lock(&self.core.state);
         let error = if self.core.nonce.is_none() {
             Some(3)
