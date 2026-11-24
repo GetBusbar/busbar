@@ -452,14 +452,14 @@ impl GovState {
         &self,
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
-        pool: &str,
+        set: &str,
         lane: &str,
         provider: Option<&str>,
         units: &std::collections::BTreeMap<String, Count>,
         now: u64,
         era: RawRateEra,
     ) -> Result<(), CountError> {
-        self.record_counts_served_on(cost, key, None, pool, lane, provider, units, now, era)
+        self.record_counts_served_on(cost, key, None, set, lane, provider, units, now, era)
     }
 
     /// [`Self::record_counts_served_in_era`] over the budget chain the unit's admission resolved
@@ -469,7 +469,7 @@ impl GovState {
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         chain: Option<&crate::cost::ChainPlan>,
-        pool: &str,
+        set: &str,
         lane: &str,
         provider: Option<&str>,
         units: &std::collections::BTreeMap<String, Count>,
@@ -484,11 +484,11 @@ impl GovState {
             return Err(CountError::Negative);
         }
 
-        let (_, pool) = split_plane_lane(pool);
+        let (_, set) = split_plane_lane(set);
         // Chains are a handful of buckets deep: the borrowed targets live on the stack.
         let mut targets: ChainScratch<ChainTarget<'_>> = ChainScratch::new();
         match cost.chain_carried(key, chain) {
-            Ok(chain) => targets.extend(chain.iter().filter(|b| b.applies_to_set(pool)).map(|b| {
+            Ok(chain) => targets.extend(chain.iter().filter(|b| b.applies_to_set(set)).map(|b| {
                 ChainTarget {
                     bucket: b.bucket_id,
                     window: budget_window(b.window, now),
@@ -744,13 +744,13 @@ impl GovState {
         &self,
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
-        pool: Option<&str>,
+        set: Option<&str>,
         now: u64,
     ) -> Option<f64> {
         let chain = cost.chain_for(key).ok()?;
         self.rate_headroom_on(
-            chain.iter().copied().filter(|bucket| match pool {
-                Some(pool) => bucket.applies_to_set(pool),
+            chain.iter().copied().filter(|bucket| match set {
+                Some(set) => bucket.applies_to_set(set),
                 None => bucket.scope.is_none(),
             }),
             now,
@@ -958,10 +958,10 @@ impl GovState {
         &self,
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
-        pool: &str,
+        set: &str,
         now: u64,
     ) -> Result<(), LimitBlocked> {
-        self.check_observation_admission_on(cost, key, None, pool, now)
+        self.check_observation_admission_on(cost, key, None, set, now)
             .await
     }
 
@@ -972,7 +972,7 @@ impl GovState {
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         chain: Option<&crate::cost::ChainPlan>,
-        pool: &str,
+        set: &str,
         now: u64,
     ) -> Result<(), LimitBlocked> {
         use crate::persistence::observations::ObservationStore;
@@ -981,7 +981,7 @@ impl GovState {
             return Ok(());
         }
         let store = ObservationStore::open(self.core.clone()).expect("durability support checked");
-        let (plane, pool) = split_plane_lane(pool);
+        let (plane, set) = split_plane_lane(set);
         let chain = cost
             .chain_carried(key, chain)
             .map_err(crate::cold::governance::state::state_missing_group)?;
@@ -992,14 +992,14 @@ impl GovState {
             Ok(false) => return Ok(()),
             Ok(true) => {}
             Err(_) => {
-                return Err(chain.iter().find(|b| b.applies_to_set(pool)).map_or_else(
+                return Err(chain.iter().find(|b| b.applies_to_set(set)).map_or_else(
                     || LimitBlocked::MissingGroup(Text::fixed("accounting unavailable")),
                     |b| blocked(b, "budget"),
                 ))
             }
         }
         let ordinary = self.ordinary_budget_state_on(cost, &chain, now);
-        for bucket in chain.iter().filter(|b| b.applies_to_set(pool)) {
+        for bucket in chain.iter().filter(|b| b.applies_to_set(set)) {
             let window = budget_window(bucket.window, now);
             let total = store
                 .budget(&crate::plane_driver::observation_budget_id(
@@ -1119,7 +1119,7 @@ impl GovState {
         states
     }
 
-    /// The least budget remaining over the key's budget limits that apply to `pool` (a unit's member
+    /// The least budget remaining over the key's budget limits that apply to `set` (a unit's member
     /// set), split by what each limit running dry does to a live session or stream unit. Read like
     /// [`Self::budget_state`]: the last authoritative read plus the observation liability.
     pub(crate) fn session_budget_remaining(
@@ -1127,7 +1127,7 @@ impl GovState {
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         now: u64,
-        pool: &str,
+        set: &str,
     ) -> admitted_view::SessionRemaining {
         let Ok(chain) = cost.chain_for(key) else {
             return admitted_view::SessionRemaining::default();
@@ -1136,7 +1136,7 @@ impl GovState {
             chain
                 .iter()
                 .copied()
-                .filter(|bucket| bucket.applies_to_set(pool))
+                .filter(|bucket| bucket.applies_to_set(set))
         };
         let mut states = self.ordinary_budget_state_buckets(cost, buckets(), now);
         self.apply_observation_liability(&mut states);
@@ -1246,7 +1246,7 @@ impl GovState {
     }
 
     /// The group's in-flight gauge. A group admitted for the first time is keyed by the cost
-    /// model's shared name for it: the map keeps that text, never a copy.
+    /// basis's shared name for it: the map keeps that text, never a copy.
     fn concurrent_gauge(&self, group: &Text) -> Arc<std::sync::atomic::AtomicI64> {
         if let Some(g) = self
             .concurrent
@@ -1316,18 +1316,18 @@ impl GovState {
     /// scratch arrays; every one of these is a fresh heap allocation. What IS true: no store
     /// round-trip and no `await` anywhere on this path.
     ///
-    /// PER-PLANE FEES (#47): a `pool` qualified `"<plane>\u{1f}<pool>"` is a request of THAT plane
-    /// — the pool predicate reads the unqualified part — and it charges that plane's own
+    /// PER-PLANE FEES (#47): a `set` qualified `"<plane>\u{1f}<set>"` is a request of THAT plane
+    /// — the set predicate reads the unqualified part — and it charges that plane's own
     /// `fees.per_request`, counted on the plane's fee lane (dated, durable, never the flat fee
-    /// base). An unqualified pool is the pools plane's and charges `per_request_fee:`.
+    /// base). An unqualified set names no plane and charges `per_request_fee:`.
     pub fn try_admit(
         &self,
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
-        pool: &str,
+        set: &str,
         now: u64,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, pool, now, None, None, true)
+        self.admit_checked(cost, key, set, now, None, None, true)
     }
 
     /// Admit a unit on the budget chain its admission already resolved (SINGLE-PATH SP-AD1): it is
@@ -1336,11 +1336,11 @@ impl GovState {
         &self,
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
-        pool: &str,
+        set: &str,
         now: u64,
         chain: Option<&crate::cost::ChainPlan>,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, pool, now, chain, None, true)
+        self.admit_checked(cost, key, set, now, chain, None, true)
     }
 
     /// A counted unit (DESIGN-REFINE MONEY-DECLARED-UNITS): its route charges no money unit, so
@@ -1352,11 +1352,11 @@ impl GovState {
         &self,
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
-        pool: &str,
+        set: &str,
         now: u64,
         chain: Option<&crate::cost::ChainPlan>,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        self.admit_checked(cost, key, pool, now, chain, None, false)
+        self.admit_checked(cost, key, set, now, chain, None, false)
     }
 
     /// FEE-DEBT r1: the native ordinary admission. The funded observer reserves one target per
@@ -1366,12 +1366,12 @@ impl GovState {
         &self,
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
-        pool: &str,
+        set: &str,
         now: u64,
         chain: Option<&crate::cost::ChainPlan>,
         observer: &super::fee_debt::FeeDebtObserver,
     ) -> Result<AdmitGrant, super::fee_debt::ObservedAdmission> {
-        self.try_admit_observed_as(cost, key, pool, now, chain, observer, true)
+        self.try_admit_observed_as(cost, key, set, now, chain, observer, true)
     }
 
     /// [`Self::try_admit_observed`]; `money` false admits a counted unit
@@ -1380,13 +1380,13 @@ impl GovState {
         &self,
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
-        pool: &str,
+        set: &str,
         now: u64,
         chain: Option<&crate::cost::ChainPlan>,
         observer: &super::fee_debt::FeeDebtObserver,
         money: bool,
     ) -> Result<AdmitGrant, super::fee_debt::ObservedAdmission> {
-        let (_, lane_pool) = split_plane_lane(pool);
+        let (_, lane_set) = split_plane_lane(set);
         let resolved = cost
             .chain_carried(key, chain)
             .map_err(crate::cold::governance::state::state_missing_group)
@@ -1397,7 +1397,7 @@ impl GovState {
         // by the key's id, made shared text once, here.
         let mut applicable: smallvec::SmallVec<[Text; 16]> = smallvec::SmallVec::new();
         for bucket in resolved.iter() {
-            if bucket.applies_to_set(lane_pool) {
+            if bucket.applies_to_set(lane_set) {
                 applicable.push(match bucket.bucket_text {
                     Some(name) => name.clone(),
                     None => crate::cold::governance::state::state_key_bucket_name(bucket.bucket_id),
@@ -1407,7 +1407,7 @@ impl GovState {
         observer
             .prepare(self, applicable.iter().cloned())
             .map_err(super::fee_debt::ObservedAdmission::Observer)?;
-        self.admit_checked(cost, key, pool, now, chain, Some(observer), money)
+        self.admit_checked(cost, key, set, now, chain, Some(observer), money)
             .map_err(super::fee_debt::ObservedAdmission::Blocked)
     }
 
@@ -1417,13 +1417,13 @@ impl GovState {
         &self,
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
-        pool: &str,
+        set: &str,
         now: u64,
         carried: Option<&crate::cost::ChainPlan>,
         observer: Option<&super::fee_debt::FeeDebtObserver>,
         money: bool,
     ) -> Result<AdmitGrant, LimitBlocked> {
-        let (plane, pool) = split_plane_lane(pool);
+        let (plane, set) = split_plane_lane(set);
 
         let chain = cost
             .chain_carried(key, carried)
@@ -1431,7 +1431,7 @@ impl GovState {
 
         // Chains are a handful of buckets deep: the admission scratch lives on the stack.
         let mut buckets: ChainScratch<&crate::cost::ChainBucket<'_>> = ChainScratch::new();
-        buckets.extend(chain.iter().filter(|b| b.applies_to_set(pool)));
+        buckets.extend(chain.iter().filter(|b| b.applies_to_set(set)));
         let groups = cost.groups();
 
         // A recovered unit may have sent only part of its raw custody. Admit against exact
@@ -1638,26 +1638,26 @@ impl GovState {
     }
 
     /// THE DOWNGRADE READ (`on_exhaust: downgrade`, docs/configuration.md "Budgets that teach").
-    /// The pool a unit of plane instance `plane` routed over `pool` (the two halves of admission's
-    /// qualified `"<plane>\u{1f}<pool>"`, passed apart so no caller joins them) would be re-admitted
-    /// through: `Some(downgrade_to)` exactly when admission on `pool` would
+    /// The member set a unit of plane instance `plane` routed over `set` (the two halves of admission's
+    /// qualified `"<plane>\u{1f}<set>"`, passed apart so no caller joins them) would be re-admitted
+    /// through: `Some(downgrade_to)` exactly when admission on `set` would
     /// refuse it on a budget limit that declared a downgrade, judged by admission's own rule
     /// ([`bucket_blocked`], the first blocking bucket in chain order, fee included) in the window
     /// `now` names. It changes nothing: the unit's walk is resolved on the answer before its
-    /// hooks and its money, and its one admission (on the pool chosen) still judges every limit.
+    /// hooks and its money, and its one admission (on the set chosen) still judges every limit.
     /// A block on any other metric, a spend that cannot be derived, a missing group, or no block
-    /// at all is `None`: the unit stays on its pool and admission answers it.
+    /// at all is `None`: the unit stays on its set and admission answers it.
     pub fn budget_downgrade(
         &self,
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
         plane: &str,
-        pool: &str,
+        set: &str,
         now: u64,
     ) -> Option<Text> {
         let chain = cost.chain_carried(key, None).ok()?;
         let fee = cost.request_fee_on(plane);
-        for bucket in chain.iter().filter(|b| b.applies_to_set(pool)) {
+        for bucket in chain.iter().filter(|b| b.applies_to_set(set)) {
             if bucket.requests_cap.is_none()
                 && bucket.unit_caps.is_empty()
                 && bucket.unit_budgets.is_empty()
@@ -1686,17 +1686,17 @@ impl GovState {
         &self,
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
-        pool: &str,
+        set: &str,
         now: u64,
     ) -> Option<LimitBlocked> {
-        let (_, pool) = split_plane_lane(pool);
+        let (_, set) = split_plane_lane(set);
         let chain = match cost.chain_carried(key, None) {
             Ok(chain) => chain,
             Err(missing) => {
                 return Some(crate::cold::governance::state::state_missing_group(missing))
             }
         };
-        for bucket in chain.iter().filter(|b| b.applies_to_set(pool)) {
+        for bucket in chain.iter().filter(|b| b.applies_to_set(set)) {
             // A budget of a unit refuses a child once the unit's settled count reaches its cap,
             // by admission's rule ([`dry_unit_budget`]).
             if !bucket.unit_budgets.is_empty() {
@@ -1941,24 +1941,24 @@ impl GovState {
         &self,
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
-        pool: &str,
+        set: &str,
         now: u64,
         fee_unit: &str,
     ) {
-        self.refund_fee_unit_in_era(cost, key, pool, now, fee_unit, None);
+        self.refund_fee_unit_in_era(cost, key, set, now, fee_unit, None);
     }
 
     /// FEE-DEBT r1: an observed extra fee-unit refund on exactly the legs the original charge
     /// reached (never a recomputed chain). A leg whose cell is gone or recreated is unresolved.
     pub(crate) fn refund_fee_unit_observed(
         &self,
-        pool: &str,
+        set: &str,
         fee_unit: &str,
         era: Option<RawRateEra>,
         observer: &super::fee_debt::FeeDebtObserver,
     ) {
-        // The plane's fee lane is the qualified pool's own leading `"<plane>\u{1f}"`, borrowed.
-        let Some(fee_lane) = fee_lane_of(pool) else {
+        // The plane's fee lane is the qualified set's own leading `"<plane>\u{1f}"`, borrowed.
+        let Some(fee_lane) = fee_lane_of(set) else {
             return;
         };
         let mut leg = 0;
@@ -1998,23 +1998,23 @@ impl GovState {
         &self,
         cost: &crate::cost::CostBasis,
         key: &VirtualKey,
-        pool: &str,
+        set: &str,
         now: u64,
         fee_unit: &str,
         era: Option<RawRateEra>,
     ) {
-        // The plane's fee lane is the qualified pool's own leading `"<plane>\u{1f}"`, borrowed.
-        let Some(fee_lane) = fee_lane_of(pool) else {
+        // The plane's fee lane is the qualified set's own leading `"<plane>\u{1f}"`, borrowed.
+        let Some(fee_lane) = fee_lane_of(set) else {
             return;
         };
-        let (_, pool) = split_plane_lane(pool);
+        let (_, set) = split_plane_lane(set);
         let lane = (fee_lane, fee_unit);
         let Ok(chain) = cost.chain_for(key) else {
             self.refund_bucket(&key.id, super::WINDOW_TOTAL, now, lane, era);
             return;
         };
 
-        for bucket in chain.iter().filter(|b| b.applies_to_set(pool)) {
+        for bucket in chain.iter().filter(|b| b.applies_to_set(set)) {
             self.refund_bucket(bucket.bucket_id, bucket.window, now, lane, era);
         }
     }
@@ -2245,11 +2245,11 @@ impl GovState {
 /// Every budget shard, as a flush mask.
 const ALL_SHARDS: u64 = u64::MAX >> (64 - GOV_SHARDS);
 
-/// The metering row's `(model, provider)` columns for one unit on `lane` (split as `plane`,
-/// `subject`), served by `provider`. An unqualified lane is its own model, with its upstream
-/// provider. A plane lane served by a named provider keeps the whole lane as its model and the
+/// The metering row's `(lane, provider)` columns for one unit on `lane` (split as `plane`,
+/// `subject`), served by `provider`. An unqualified lane is its own lane column, with its upstream
+/// provider. A plane lane served by a named provider keeps the whole lane as its lane column and the
 /// serving provider as its provider, so the row holds the member AND the provider that served it
-/// (the per-member usage read totals spend by provider from it); the readers take a model that
+/// (the per-member usage read totals spend by provider from it); the readers take a lane column that
 /// holds the plane separator as the lane itself (`metering_lane`, `on_lane`). A plane lane no
 /// provider served is filed `(subject, plane)`: the plane key in the provider column names its lane.
 pub(super) fn metering_columns<'a>(
@@ -2298,8 +2298,8 @@ impl GovState {
 }
 
 /// The refusal naming the bucket that blocked, in its window: the cost scheme's shared names for
-/// its group, scope and downgrade pool. The key's own bucket has no group; it is named by the
-/// key's id, the one name here the model does not hold. `of` names the unit of a budget of a unit
+/// its group, scope and downgrade set. The key's own bucket has no group; it is named by the
+/// key's id, the one name here the cost basis does not hold. `of` names the unit of a budget of a unit
 /// (`None` for money and every other metric).
 fn bucket_refusal(
     bucket: &crate::cost::ChainBucket<'_>,
