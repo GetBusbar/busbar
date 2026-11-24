@@ -351,7 +351,7 @@ fn test_engine_helpers_emit_premigration_series() {
 
     let attempts0 = metric_sum(crate::snapshot::UPSTREAM_ATTEMPTS_TOTAL, &pool);
     upstream_attempt_in(&app, "tel-eng-pool", 0, || {
-        upstream_attempt_on("tel-eng-pool", "tel-eng-model")
+        upstream_attempt_on(model_plane_key(), "tel-eng-pool", "tel-eng-model")
     });
     assert_eq!(
         (metric_sum(crate::snapshot::UPSTREAM_ATTEMPTS_TOTAL, &pool) - attempts0).round() as u64,
@@ -373,6 +373,7 @@ fn test_engine_helpers_emit_premigration_series() {
         crate::telemetry::DISPOSITION_TRANSIENT,
         || {
             upstream_failure_on(
+                model_plane_key(),
                 "tel-eng-pool",
                 "tel-eng-model",
                 crate::telemetry::DISPOSITION_TRANSIENT,
@@ -394,7 +395,7 @@ fn test_engine_helpers_emit_premigration_series() {
 
     let trips0 = metric_sum(crate::snapshot::BREAKER_TRIPS_TOTAL, &pool);
     breaker_trip_in(&app, "tel-eng-pool", 0, || {
-        breaker_trip_on("tel-eng-pool", "tel-eng-model")
+        breaker_trip_on(model_plane_key(), "tel-eng-pool", "tel-eng-model")
     });
     assert_eq!(
         (metric_sum(crate::snapshot::BREAKER_TRIPS_TOTAL, &pool) - trips0).round() as u64,
@@ -1502,4 +1503,155 @@ fn telemetry_explicit_off_503_reason() {
         "telemetry_disabled"
     );
     assert!(busbar_contract::yaml::from_str::<crate::config::TelemetryCfg>("bogus: 1\n").is_err());
+}
+
+macro_rules! words_plane {
+    ($name:ident, $key:expr, $fallback:expr, $labels:expr) => {
+        static $name: crate::plane_driver::registry::PlaneDecl =
+            crate::plane_driver::registry::PlaneDecl {
+                declaration: crate::plane_driver::registry::PlaneDeclaration {
+                    key: $key,
+                    fallback: $fallback,
+                    config_section: $key,
+                    scope_kinds: &[],
+                    subject_noun: "member",
+                    admin_noun: "member",
+                    audit_kind: "member",
+                    signing_domain: None,
+                    signing_kid_prefix: None,
+                    owned_config_sections: &[],
+                    billable_classes: &[],
+                    class_parents: &[],
+                    fee_units: &[],
+                    metric_families: &[],
+                    record_kinds: &[],
+                    required_config_sections: &[],
+                    trust_keys: &[],
+                    served_op_classes: &[],
+                    record_attributes: &[],
+                    caller_credential_refusal: None,
+                    metric_labels: $labels,
+                    member_paths: &[],
+                    member_set_paths: &[],
+                    words: busbar_contract::member_set::MemberSetWords::CORE,
+                    want_keys: &[],
+                },
+                wire_format_names: |_| &[],
+                provider_protocols: |_| &[],
+                claims: |_| Vec::new(),
+                admission: |_| None,
+                build: |_, _| None,
+                routes: None,
+                openapi: None,
+                hydrate: None,
+                start: None,
+                config_validate: None,
+                named_def_list: None,
+                named_def_get: None,
+                registry_contains: None,
+                openapi_schemas: None,
+                on_swap: None,
+                parse_section: None,
+                parse_endpoint: None,
+                lower_endpoint: None,
+                build_runtime: None,
+                viewer: None,
+                retain_verify_gates: None,
+                default_section: None,
+                door: None,
+            };
+    };
+}
+
+words_plane!(
+    WORDS_FIRST,
+    "words-first",
+    true,
+    &[
+        (
+            busbar_contract::plane::metric_labels::MEMBER_SET_LABEL,
+            "pool"
+        ),
+        (busbar_contract::plane::metric_labels::MEMBER_LABEL, "model"),
+    ]
+);
+words_plane!(
+    WORDS_SECOND,
+    "words-second",
+    false,
+    &[
+        (
+            busbar_contract::plane::metric_labels::MEMBER_SET_LABEL,
+            "convoy"
+        ),
+        (busbar_contract::plane::metric_labels::MEMBER_LABEL, "truck"),
+    ]
+);
+words_plane!(WORDS_BARE, "words-bare", false, &[]);
+
+/// Every sample of `name` that carries `(key, value)`, as its label keys.
+fn label_keys_of(name: &str, key: &str, value: &str) -> Vec<Vec<String>> {
+    crate::snapshot::snapshot()
+        .expect("the actual recorder is installed")
+        .iter()
+        .flat_map(|family| &family.samples)
+        .filter(|sample| {
+            sample.name == name
+                && sample
+                    .labels
+                    .iter()
+                    .any(|(held_key, held_value)| held_key == key && held_value == value)
+        })
+        .map(|sample| {
+            sample
+                .labels
+                .iter()
+                .map(|(held_key, _)| held_key.clone())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn each_plane_labels_its_own_series_with_its_own_words() {
+    crate::plane_driver::registry::publish_planes(&[&WORDS_FIRST, &WORDS_SECOND, &WORDS_BARE]);
+    crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+
+    upstream_attempt_on("words-first", "wm-first-set", "wm-first-lane");
+    upstream_attempt_on("words-second", "wm-second-set", "wm-second-lane");
+    upstream_attempt_on("words-bare", "wm-bare-set", "wm-bare-lane");
+    member_set_queued_on("words-first", "wm-first-set", 3);
+    member_set_queued_on("words-second", "wm-second-set", 4);
+    member_set_queued_on("words-bare", "wm-bare-set", 5);
+
+    let attempts = crate::snapshot::UPSTREAM_ATTEMPTS_TOTAL;
+    let queued = crate::snapshot::MEMBER_SET_QUEUED;
+    let first = label_keys_of(attempts, "pool", "wm-first-set");
+    let second = label_keys_of(attempts, "convoy", "wm-second-set");
+    assert_eq!(first.len(), 1, "the first plane's attempt is under `pool`");
+    assert_eq!(
+        second.len(),
+        1,
+        "the second plane's attempt is under `convoy`"
+    );
+    assert!(
+        label_keys_of(attempts, "pool", "wm-second-set").is_empty()
+            && label_keys_of(attempts, "convoy", "wm-first-set").is_empty(),
+        "no plane's series carries another plane's label key"
+    );
+    assert_eq!(
+        label_keys_of(attempts, "lane", "wm-bare-lane"),
+        vec![vec!["lane".to_owned()]],
+        "a plane that states no word emits no member set label"
+    );
+    assert_eq!(label_keys_of(queued, "pool", "wm-first-set").len(), 1);
+    assert_eq!(label_keys_of(queued, "convoy", "wm-second-set").len(), 1);
+    assert_eq!(
+        metric_sum(queued, &[("convoy", "wm-second-set")]).round() as u64,
+        4
+    );
+    assert_eq!(
+        metric_sum(queued, &[("pool", "wm-first-set")]).round() as u64,
+        3
+    );
 }

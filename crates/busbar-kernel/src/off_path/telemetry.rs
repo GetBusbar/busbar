@@ -46,7 +46,7 @@ pub(crate) fn translation_slots() -> Vec<(&'static str, &'static str, CounterSlo
 impl AppSlots {
     /// One duration histogram per lane, keyed by the lane id alone at record time. The labels
     /// member set, `target`, member and `instance` (the member set's and the member's under the
-    /// fallback plane's words, D287) are read from the lane table here, once, so the
+    /// word of the plane that serves the lane, D287) are read from the lane table here, once, so the
     /// request path hashes no label. Lanes past `telemetry.max_lane_series` fold into
     /// `target="other"` and are counted (`dropped.lane_series`).
     pub(crate) fn attach_lane_durations<'a>(
@@ -56,7 +56,6 @@ impl AppSlots {
         cap: usize,
     ) {
         use crate::snapshot::LANE_REQUEST_DURATION_SECONDS;
-        let words = crate::telemetry::MetricWords::of_fallback();
 
         let mut lane_set: std::collections::BTreeMap<usize, &str> = Default::default();
         for (set, lanes) in &self.lane {
@@ -77,6 +76,7 @@ impl AppSlots {
             let (instance, name) = member
                 .split_once('\u{1f}')
                 .unwrap_or_else(|| (crate::plane_driver::dispatch::fallback_key(), member));
+            let words = crate::telemetry::MetricWords::of_plane(instance);
             let (target, member_label) = if n < cap {
                 (lane_provider(idx).unwrap_or(""), name)
             } else {
@@ -115,9 +115,10 @@ impl AppSlots {
         ingress_labels.sort();
         ingress_labels.dedup();
 
-        // The member set label and the producer drive's phase are the fallback plane's words (D287):
-        // no member set word, no such label; no drive word, no producer phase series.
-        let words = crate::telemetry::MetricWords::of_fallback();
+        // The member set label is the word of the plane that SERVES the series (D287), the producer
+        // drive's phase the fallback plane's: no member set word, no such label; no drive word, no
+        // producer phase series.
+        let words = crate::telemetry::MetricWords::of_plane(plane);
         let producer_drive = crate::telemetry::producer_drive();
         let mut request =
             HashMap::with_capacity_and_hasher(ingress_labels.len(), Default::default());
@@ -210,6 +211,7 @@ impl AppSlots {
         let mounted = crate::plane_driver::dispatch::plane_keys()
             .filter(|key| !crate::plane_driver::dispatch::is_fallback(key))
             .map(|key| {
+                let words = crate::telemetry::MetricWords::of_plane(key);
                 let families = declared_wire_formats(key)
                     .iter()
                     .map(|proto| MountedFamily {
