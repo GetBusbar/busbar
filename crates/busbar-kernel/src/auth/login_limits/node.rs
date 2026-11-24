@@ -120,6 +120,35 @@ impl SourceTable {
         Ok(SourceTicket { ip, id })
     }
 
+    /// Judge one redirect sign-in BEGIN from `ip` against the source's submission rate, the one
+    /// per-source budget begins share with credential submissions; when admitted it is counted.
+    /// `true` when the budget is spent (the begin is refused and not counted). `tightened` cuts the
+    /// budget to a third, as for submissions. A begin reserves no failure.
+    pub(crate) fn begin(
+        &mut self,
+        ip: IpAddr,
+        policy: &LoginLimitsPolicy,
+        tightened: bool,
+        now: u64,
+    ) -> bool {
+        let p = policy.source;
+        let submissions = if tightened {
+            (p.submissions_per_minute / 3).max(1)
+        } else {
+            p.submissions_per_minute
+        };
+        let window = p.failures.window_secs;
+        self.make_room(now, window);
+        let bucket = self.buckets.entry(SourceBucket::base(ip)).or_default();
+        bucket.prune(now, window);
+        bucket.touched = now;
+        if bucket.submissions.len() >= submissions as usize {
+            return true;
+        }
+        bucket.submissions.push_back(now);
+        false
+    }
+
     /// Return a reservation: the attempt was not a failure.
     pub(crate) fn refund(&mut self, ticket: &SourceTicket) {
         for b in SourceBucket::hierarchy(ticket.ip) {
