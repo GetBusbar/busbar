@@ -14,6 +14,7 @@
 //! witnesses build but are ignored.
 
 use super::{payload, SecureVec, Tail, WipeProof, CANARY_LEN, OFFSET, PAYLOAD_LEN};
+use busbar_contract::secure::SecureString;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// The child marker: the child runs the test whose full name this holds.
@@ -202,6 +203,87 @@ fn secure_vec_from_slice_first_unwind_leaves_no_secret_on_the_stack() {
             let value = payload(proof);
             let mut copy = None;
             interrupted(|| copy = Some(SecureVec::from(value.as_slice())));
+            drop(copy);
+            drop(value);
+        },
+    );
+}
+
+// ---- busbar-contract SecureString ----
+
+/// A [`PAYLOAD_LEN`]-character text payload (a `WipeProof::text` canary at [`OFFSET`], `.` filler
+/// around it), built one character at a time so no `memcpy` ever holds the canary.
+fn text_payload(proof: &WipeProof) -> SecureString {
+    let mut canary = SecureVec::zeroed(CANARY_LEN);
+    proof.write_canary(&mut canary);
+    let mut text = SecureString::with_capacity(PAYLOAD_LEN);
+    for at in 0..PAYLOAD_LEN {
+        let byte = match at.checked_sub(OFFSET) {
+            Some(i) if i < CANARY_LEN => canary[i],
+            _ => b'.',
+        };
+        text.push(char::from(byte));
+    }
+    drop(canary);
+    text
+}
+
+/// `push_str` appends the text into custody.
+#[test]
+#[cfg_attr(
+    not(target_arch = "aarch64"),
+    ignore = "the residue is shown on aarch64"
+)]
+fn secure_string_push_str_first_unwind_leaves_no_secret_on_the_stack() {
+    first_unwind(
+        "residue::secure_string_push_str_first_unwind_leaves_no_secret_on_the_stack",
+        "SecureString::push_str before the process's first unwind",
+        WipeProof::text,
+        |proof| {
+            let value = text_payload(proof);
+            let mut into = SecureString::new();
+            interrupted(|| into.push_str(&value));
+            drop(into);
+            drop(value);
+        },
+    );
+}
+
+/// `push_str` past the capacity moves the held text into a fresh block.
+#[test]
+#[cfg_attr(
+    not(target_arch = "aarch64"),
+    ignore = "the residue is shown on aarch64"
+)]
+fn secure_string_growth_first_unwind_leaves_no_secret_on_the_stack() {
+    first_unwind(
+        "residue::secure_string_growth_first_unwind_leaves_no_secret_on_the_stack",
+        "SecureString growth before the process's first unwind",
+        WipeProof::text,
+        |proof| {
+            let mut value = text_payload(proof);
+            assert_eq!(value.capacity(), PAYLOAD_LEN, "the next push grows");
+            interrupted(|| value.push_str("."));
+            drop(value);
+        },
+    );
+}
+
+/// `Clone` (through `From<&str>`) copies the text into a new block.
+#[test]
+#[cfg_attr(
+    not(target_arch = "aarch64"),
+    ignore = "the residue is shown on aarch64"
+)]
+fn secure_string_clone_first_unwind_leaves_no_secret_on_the_stack() {
+    first_unwind(
+        "residue::secure_string_clone_first_unwind_leaves_no_secret_on_the_stack",
+        "SecureString::clone before the process's first unwind",
+        WipeProof::text,
+        |proof| {
+            let value = text_payload(proof);
+            let mut copy = None;
+            interrupted(|| copy = Some(value.clone()));
             drop(copy);
             drop(value);
         },
