@@ -502,9 +502,7 @@
       }
     }
   ],
-  "units": {
-    "per_request": 1
-  },
+  "units": {},
   "units_by_upstream": {
     "jsonrpc-v03": {
       "a2a.request_bytes": 82,
