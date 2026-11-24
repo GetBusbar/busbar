@@ -122,3 +122,47 @@ fn a_patch_of_a_plane_grant_replaces_every_kind_it_grants() {
         .collect();
     assert_eq!(emptied, vec![ScopeRef::of("other", "kept")]);
 }
+
+/// C2: two mints stating the same scopes in a different order make the same key for every consumer:
+/// the lifted grant, the stored bytes, the ETag basis and admission.
+#[test]
+fn the_same_scopes_stated_in_another_order_make_the_same_key() {
+    bind(&[FLEET]);
+    let lifted = |names: Value| {
+        mint_body(json!({"name": "k", "allowed_fleet": names}))
+            .and_then(|(_, plane)| plane)
+            .expect("the grant lifts")
+    };
+    let key = |scopes: Vec<ScopeRef>| busbar_contract::records::VirtualKey {
+        id: "vk_c2".to_owned(),
+        name: "k".to_owned(),
+        enabled: true,
+        allowed_scopes: Some(scopes),
+        ..busbar_contract::records::VirtualKey::default()
+    };
+    let (a, b) = (
+        lifted(json!(["north", "south"])),
+        lifted(json!(["south", "north"])),
+    );
+    assert_eq!(a, b, "the lifted grant");
+    let (ka, kb) = (key(a), key(b));
+    assert_eq!(
+        serde_json::to_vec(&ka).expect("encodes"),
+        serde_json::to_vec(&kb).expect("encodes"),
+        "the stored bytes"
+    );
+    assert_eq!(etag_basis(&ka), etag_basis(&kb), "the ETag basis");
+    let (ga, gb) = (
+        busbar_kernel::plane_grants::grant::Grants::of(&ka),
+        busbar_kernel::plane_grants::grant::Grants::of(&kb),
+    );
+    for kind in ["convoy", "pool"] {
+        for item in ["north", "south", "east"] {
+            assert_eq!(
+                ga.permits(kind, item),
+                gb.permits(kind, item),
+                "admission of {kind}:{item}"
+            );
+        }
+    }
+}
