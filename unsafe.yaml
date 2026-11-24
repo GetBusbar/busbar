@@ -78,8 +78,6 @@ interim:
   crates/plugin-loader/src/stage.rs: { tokens: 8, by: "W1-L1 / W1-L2" }
   crates/plugin-loader/src/tests/stage_tests.rs: { tokens: 0, by: "W2 / W3 (old dispatch and doors)" }
   dist/default/tests/product/money_one_function_equivalence.rs: { tokens: 1, by: "W3-D-BINARY" }
-  tools/plugin-bench/src/alloc.rs: { tokens: 9, by: "W3-D-CONTRACT (deleted)" }
-  tools/plugin-bench/src/stats.rs: { tokens: 7, by: "W3-D-CONTRACT (deleted)" }
 # E2: package roots that do not yet carry both #![forbid(unsafe_code)] and
 # #![doc(test(attr(forbid(unsafe_code))))]. Rows are never added.
 interim_roots:
@@ -91,5 +89,3 @@ interim_roots:
   crates/busbar/src/main.rs: { by: "W3 (its crate holds interim rows)" }
   crates/plugin-loader/src/lib.rs: { by: "W3 (its crate holds interim rows)" }
   crates/plugin-loader/src/pack.rs: { by: "W3 (its crate holds interim rows)" }
-  tools/plugin-bench/src/lib.rs: { by: "W3 (its crate holds interim rows)" }
-  tools/plugin-bench/src/main.rs: { by: "W3 (its crate holds interim rows)" }
