@@ -272,12 +272,21 @@ pub(crate) mod capture {
     /// The durable `egress.tls_verification_failed` rows the admin audit ring holds for `host` (as a
     /// record names it), newest first, once every row written so far is drained into it.
     pub(crate) async fn rows(host: &str) -> Vec<busbar_kernel::audit_ring::AuditEntry> {
+        rows_of("egress.tls_verification_failed", host).await
+    }
+
+    /// The durable `action` rows the admin audit ring holds for `host`, newest first, once every row
+    /// written so far is drained into it.
+    pub(crate) async fn rows_of(
+        action: &str,
+        host: &str,
+    ) -> Vec<busbar_kernel::audit_ring::AuditEntry> {
         busbar_kernel::audit::auditlog::flush_pending()
             .await
             .expect("the audit rows drain");
         let prefix = format!("dest:{host}:");
         busbar_kernel::audit::auditlog::AUDIT_LOG
-            .list_filtered(0, usize::MAX, Some("egress.tls_verification_failed"), None)
+            .list_filtered(0, usize::MAX, Some(action), None)
             .into_iter()
             .filter(|row| row.resource.starts_with(&prefix))
             .collect()
@@ -362,5 +371,47 @@ mod tests {
         let lines = capture::of(host);
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(lines[1].suppressed, "1", "and so does its line: {lines:?}");
+    }
+
+    /// BUSBAR-5051 counts its held repeats exactly as 5047 does (the one limiter): two refusals of one
+    /// (host, reason) within the minute write ONE `egress.dial_refused` row; the third, past the minute,
+    /// writes a row stating the one held between them (`suppressed=1`).
+    #[tokio::test]
+    async fn a_held_dial_refusal_is_counted_on_the_next_row() {
+        capture::ring().await;
+        let host = "suppressed-5051.test:443";
+        let t0 = crate::clock::now();
+        dial_refused(host, None, "internal", None, &mut Some(t0));
+        dial_refused(
+            host,
+            None,
+            "internal",
+            None,
+            &mut Some(t0 + std::time::Duration::from_secs(1)),
+        );
+        assert_eq!(
+            capture::rows_of("egress.dial_refused", host).await.len(),
+            1,
+            "a repeat within the minute writes no second row"
+        );
+        dial_refused(
+            host,
+            None,
+            "internal",
+            None,
+            &mut Some(t0 + std::time::Duration::from_secs(61)),
+        );
+        let rows = capture::rows_of("egress.dial_refused", host).await;
+        assert_eq!(rows.len(), 2, "past the minute a row is written: {rows:?}");
+        assert_eq!(
+            rows[1].resource,
+            format!("dest:{host}:internal:suppressed=0"),
+            "the first row held nothing before it"
+        );
+        assert_eq!(
+            rows[0].resource,
+            format!("dest:{host}:internal:suppressed=1"),
+            "the next row states the repeat it held"
+        );
     }
 }
