@@ -4,25 +4,9 @@
 //! The legacy call vocabulary core still reads: [`Outcome`], the borrowed string [`AbiStr`], the
 //! byte range [`Span`] and the payload [`Blob`].
 
-/// What an op answered.
-///
-/// `Fault` is `0`, so an `out` nobody wrote — zeroed or left as the host's template — reads as a
-/// fault, never as a safe default.
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    /// The plugin broke its contract (a caught panic, a malformed `out`). Never a safe default.
-    Fault = 0,
-    /// Done; `out` holds the answer.
-    Ready = 1,
-    /// Not ready: the plugin registered interest and will `wake` the ticket; the host re-invokes
-    /// the same op with `FLAG_RESUME`.
-    Pending = 2,
-    /// The operation failed, as the kind defines failure. Distinct from any "no opinion" answer.
-    Failed = 3,
-    /// The plugin refused the operation (a gate, an undeclared need).
-    Refused = 4,
-}
+/// The op outcome's old path: its definition lives in [`crate::kinds::codes`]. This re-export
+/// goes when `abi/` does.
+pub use crate::kinds::codes::Outcome;
 
 /// Borrowed UTF-8 bytes: pointer + length. NULL = absent.
 #[repr(C)]

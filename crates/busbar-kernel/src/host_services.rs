@@ -2858,7 +2858,7 @@ impl KernelServices {
     pub fn usage_observation_input(
         &self,
         caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
+        ticket: busbar_contract::services::codes::Ticket,
         unit: Option<u64>,
     ) -> Option<Vec<u8>> {
         self.observation_input(caller, ticket, unit)
@@ -2867,7 +2867,7 @@ impl KernelServices {
     pub fn usage_observation_submit(
         &self,
         caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
+        ticket: busbar_contract::services::codes::Ticket,
         unit: Option<u64>,
         observation: busbar_contract::observation::Observation<'static>,
         done: busbar_contract::services::ObservationDone,
@@ -2878,7 +2878,7 @@ impl KernelServices {
     pub fn usage_observation_scope(
         &self,
         caller: &Caller,
-        ticket: busbar_contract::abi::mechanism::ticket::Ticket,
+        ticket: busbar_contract::services::codes::Ticket,
         unit: Option<u64>,
         request: busbar_contract::observation::ScopeRequest,
         done: busbar_contract::services::ObservationDone,
