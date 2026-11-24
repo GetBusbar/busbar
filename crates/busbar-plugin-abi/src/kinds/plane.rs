@@ -632,6 +632,14 @@ crate::kind! {
             UP_SCOPE = 0x0117;
             /// billable usage, cumulative per (class, source) (any answer; the last one counts; UsageRec).
             USAGE = 0x0118;
+            /// INTERFACE-MOVE row 11: the one form of "this usage could not be read". Body: exactly one reason
+            /// byte, UR_*; at most once per answer, in any answer that may state USAGE. A plane states only
+            /// UR_TRUNCATED (the answer was cut before its usage arrived); UR_UNPRICED, UR_REFUSED_CLASS,
+            /// UR_REFUSED_SCALE and UR_REFUSED_SOURCE are core's own judgements (BUSBAR-5046), never a plane's.
+            /// Any other byte, or a plane stating a core reason, is FAULT BadRecords. The USAGE the answer does
+            /// state stands as stated (a fee, a zero); absence of a class means zero; a gap is stated, never
+            /// inferred, never estimated.
+            USAGE_UNREAD = 0x0202;
             /// core-resolved intents and their core-built answers (delivered as FROM_CORE pieces).
             ENTITLE = 0x0119;
             ENTITLE_ANS = 0x011A;
@@ -1227,6 +1235,13 @@ crate::kind! {
         /// SRC_REPORTED; usage it could not read is stated with USAGE_UNREAD, never estimated or floored. A USAGE
         /// stating 2 or 3 is refused (BUSBAR-7115).
             SRC_REPORTED: u32 = 1;
+        /// USAGE_UNREAD reasons (a closed set; a future reason is a new number, never a reuse). UR_TRUNCATED is the
+        /// one a plane states; the other four are core's judgements, its counter label only.
+            UR_TRUNCATED: u8 = 1;
+            UR_UNPRICED: u8 = 2;
+            UR_REFUSED_CLASS: u8 = 3;
+            UR_REFUSED_SCALE: u8 = 4;
+            UR_REFUSED_SOURCE: u8 = 5;
             UNIT_COUNT: u32 = 1;
         /// 2 was UNIT_TOKENS: retired. A plane states every counted class as UNIT_COUNT and names a total of some of
         /// them with D_UNIT_SUM; a describe stating unit 2 is refused. Never reused.

@@ -1150,6 +1150,8 @@ struct Seen {
     output: bool,
     /// OUTPUT_UNREAD stated (once per answer, with its client records).
     unread: bool,
+    /// USAGE_UNREAD stated (once per answer, INTERFACE-MOVE row 11).
+    usage_unread: bool,
     selected: bool,
     prepared: bool,
     channel: bool,
@@ -1586,6 +1588,7 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::METRIC => true,
         g::FACT | g::FACT_TEXT => call != Call::Demux && call != Call::Tick,
         t::USAGE | t::AUDIT => session,
+        t::USAGE_UNREAD => session && !core::mem::replace(&mut s.usage_unread, true),
         t::SELECTED_RESOURCE | t::PREPARED_ESTIMATES => call == Call::Upstream,
         t::ATTEMPT_USAGE | t::ATTEMPT_USAGE_END => {
             call == Call::Piece(p::FROM_UPSTREAM) || call == Call::End
@@ -1840,6 +1843,14 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::PREPARED_ESTIMATES => PlaneOut::PreparedEstimates(attempt_wire::decode_prepared(*rec)?),
         t::ATTEMPT_USAGE => PlaneOut::AttemptUsage(attempt_wire::decode_attempt_usage(*rec)?),
         t::ATTEMPT_USAGE_END => PlaneOut::AttemptUsageEnd(attempt_wire::decode_attempt_end(*rec)?),
+        // INTERFACE-MOVE row 11: one reason byte, and a plane states only UR_TRUNCATED (the other reasons are
+        // core's own judgements).
+        t::USAGE_UNREAD => {
+            check(*body == [p::UR_TRUNCATED])?;
+            PlaneOut::UsageUnread {
+                reason: p::UR_TRUNCATED,
+            }
+        }
         t::USAGE | t::EXPECT => {
             let (u, tail) = rec.pod_tail::<p::UsageRec>()?;
             let class = class_text(tail)?;

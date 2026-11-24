@@ -169,6 +169,11 @@ pub enum PlaneOut<'o> {
         scale: u32,
         source: u32,
     },
+    /// USAGE_UNREAD (INTERFACE-MOVE row 11): this answer's usage could not be read, for `reason` (UR_*; from a
+    /// plane always UR_TRUNCATED).
+    UsageUnread {
+        reason: u8,
+    },
     /// EXPECT (request answer, or round 18 a deferred-FORWARD `piece(FROM_CORE)` answer).
     Expect {
         class: &'o str,
