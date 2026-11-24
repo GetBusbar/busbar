@@ -235,3 +235,56 @@ fn pool_table_preserves_shorthand_reserved_keys_and_custom_serde() {
     assert!(section.entries.is_empty());
     assert!(section.hooks.is_empty());
 }
+
+/// The member-set fallback reference is ONE key on every plane, named by ONE constant
+/// (`config::sets::FALLBACK_KEY`): the served schema and the serde reader accept and refuse the
+/// same `on_exhausted` documents, and the key is never derived from the plane's set noun.
+#[test]
+fn on_exhausted_fallback_key_is_the_shared_constant_in_schema_and_reader() {
+    use busbar_kernel::config::sets::FALLBACK_KEY;
+    let noun_key = format!("fallback_{}", LLM.words.set);
+    assert_ne!(
+        noun_key, FALLBACK_KEY,
+        "this test needs a plane whose set noun is not core's kind word"
+    );
+    let on = |body: Value| json!({ "on_exhausted": body });
+    agrees::<OneSet>(
+        "PoolDocument",
+        &[
+            on(json!({ FALLBACK_KEY: "cold" })),
+            on(json!({ FALLBACK_KEY: "" })),
+            on(json!({ FALLBACK_KEY: " " })),
+            on(json!({ FALLBACK_KEY: 7 })),
+            on(json!({ FALLBACK_KEY: null })),
+            on(json!({ FALLBACK_KEY: "cold", "queue": {"max_ms": 1} })),
+            on(json!({ FALLBACK_KEY: "cold", "other": true })),
+            on(json!({ noun_key.as_str(): "cold" })),
+            on(json!({ "fallback": "cold" })),
+            on(json!({})),
+            on(json!("cold")),
+        ],
+    );
+    // The reader takes the constant and refuses the noun-derived spelling.
+    assert!(serde_json::from_value::<OneSet>(on(json!({ FALLBACK_KEY: "cold" }))).is_ok());
+    assert!(serde_json::from_value::<OneSet>(on(json!({ noun_key.as_str(): "cold" }))).is_err());
+
+    // The generated table names the constant whatever noun the plane declares for its sets.
+    for set in ["pool", "route", "group"] {
+        let words = busbar_contract::member_set::MemberSetWords { set, ..LLM.words };
+        let mut defs = serde_json::Map::new();
+        super::member_set_definitions(&mut defs, &words);
+        let on_exhausted = defs
+            .iter()
+            .find(|(name, _)| name.ends_with("OnExhausted"))
+            .map(|(_, table)| table.to_string())
+            .expect("the member-set tables include OnExhausted");
+        assert!(
+            on_exhausted.contains(&format!("\"{FALLBACK_KEY}\"")),
+            "{set}: {on_exhausted}"
+        );
+        assert!(
+            !on_exhausted.contains(&format!("\"fallback_{set}\"")),
+            "{set}: the fallback key must not follow the set noun: {on_exhausted}"
+        );
+    }
+}
