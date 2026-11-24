@@ -56,3 +56,558 @@ async fn without_a_registered_flow_the_kernel_has_no_hosted_login_response() {
         "the kernel renders no login page"
     );
 }
+
+// ---- FINISH-g4-plugin-login (C, D): the native door over a fake auth port ----
+
+use std::sync::Mutex;
+
+use busbar_contract::redacted::Secret;
+use busbar_contract::secure::SecureVec;
+use busbar_plugin_abi::auth::{FB_LOGIN_CREDENTIAL, FB_LOGIN_REDIRECT, M_LOGIN, SECURITY_CHECK};
+use busbar_plugin_abi::fail::{CallError, FaultReason};
+use busbar_plugin_abi::host_side::caller::BoxFut;
+use busbar_ports::auth::{
+    AuthIn, AuthPort, Identity, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut,
+    UpstreamIn, Verify, VerifyAnswer,
+};
+use busbar_ports::{CallCx, PortError};
+
+use crate::auth::login_limits::CredentialDoor as _;
+use crate::auth::login_seal::{binding, LoginSeal};
+use crate::auth::native_chain::OpenedAuth;
+
+const METHOD: &str = "corp-sso";
+const REDIRECT_URI: &str = "https://busbar.example/auth/token";
+const PLUGIN_STATE: &[u8] = b"pkce-verifier=v3ry-s3cret\x00\xff";
+
+/// One login step as the fake plugin received it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Seen {
+    Begin {
+        return_to: String,
+        redirect_uri: String,
+        state_key: String,
+        nonce: String,
+        connect: Option<String>,
+        scope: Option<String>,
+    },
+    Complete {
+        callback_query: String,
+        state: Vec<u8>,
+        redirect_uri: String,
+        nonce: String,
+        connect: Option<String>,
+    },
+    Credential {
+        username: String,
+        password: Vec<u8>,
+    },
+}
+
+/// What the fake plugin answers its next step with.
+#[derive(Clone)]
+enum Script {
+    Redirect,
+    Identity,
+    Grant,
+    Refused(u32),
+    Failed(Option<u64>),
+    Fault,
+    Panic,
+}
+
+/// A fake native auth image: it records every LoginIn it is handed and answers the script.
+struct RecordingPort {
+    facts: u64,
+    seen: Mutex<Vec<Seen>>,
+    script: Mutex<Script>,
+}
+
+impl RecordingPort {
+    fn new(facts: u64) -> Arc<Self> {
+        Arc::new(Self {
+            facts,
+            seen: Mutex::new(Vec::new()),
+            script: Mutex::new(Script::Redirect),
+        })
+    }
+    fn answer(&self, script: Script) {
+        *self.script.lock().unwrap() = script;
+    }
+    fn seen(&self) -> Vec<Seen> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+fn not_declared<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
+    Box::pin(async { Err(PortError::Call(CallError::NotDeclared)) })
+}
+
+impl AuthPort for RecordingPort {
+    fn facts(&self) -> u64 {
+        self.facts
+    }
+    fn cred_headers(&self) -> &[Box<str>] {
+        &[]
+    }
+    fn issued_kind(&self) -> Option<&str> {
+        None
+    }
+    fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
+        Verify::Done(Ok(VerifyAnswer::NotMine))
+    }
+    fn login<'a>(
+        &'a self,
+        _: CallCx,
+        step: LoginIn<'a>,
+    ) -> BoxFut<'a, Result<LoginAnswer, PortError>> {
+        let seen = match step {
+            LoginIn::Begin {
+                return_to,
+                redirect_uri,
+                state_key,
+                nonce,
+                connect,
+                scope,
+            } => Seen::Begin {
+                return_to: return_to.into(),
+                redirect_uri: redirect_uri.into(),
+                state_key: state_key.into(),
+                nonce: nonce.into(),
+                connect: connect.map(String::from),
+                scope: scope.map(String::from),
+            },
+            LoginIn::Complete {
+                callback_query,
+                state,
+                redirect_uri,
+                nonce,
+                connect,
+            } => Seen::Complete {
+                callback_query: callback_query.into(),
+                state: state.into(),
+                redirect_uri: redirect_uri.into(),
+                nonce: nonce.into(),
+                connect: connect.map(String::from),
+            },
+            LoginIn::Credential { username, password } => Seen::Credential {
+                username: username.into(),
+                password: password.into(),
+            },
+        };
+        self.seen.lock().unwrap().push(seen);
+        let script = self.script.lock().unwrap().clone();
+        Box::pin(async move {
+            match script {
+                Script::Redirect => Ok(LoginAnswer::Redirect {
+                    url: "https://idp.example/authorize?client_id=c".into(),
+                    state: SecureVec::from(PLUGIN_STATE),
+                }),
+                Script::Identity => Ok(LoginAnswer::Identity(Identity::from_ticket(
+                    "alice", "openid",
+                ))),
+                Script::Grant => Ok(LoginAnswer::Grant(SecureVec::from(&b"grant"[..]))),
+                Script::Refused(code) => Err(PortError::Refused {
+                    code,
+                    text: "declined".into(),
+                    error: None,
+                }),
+                Script::Failed(retry_after_s) => Err(PortError::Failed {
+                    code: 0,
+                    text: "idp down".into(),
+                    retry_after_s,
+                    backend_status: None,
+                    error: None,
+                }),
+                Script::Fault => Err(PortError::Call(CallError::Fault(FaultReason::Panic))),
+                Script::Panic => panic!("the fake login plugin panicked"),
+            }
+        })
+    }
+    fn outbound<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a UpstreamIn<'a>,
+    ) -> BoxFut<'a, Result<OutboundAnswer, PortError>> {
+        not_declared()
+    }
+    fn refresh<'a>(&'a self, _: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>> {
+        Box::pin(async { Ok(None) })
+    }
+    fn serve<'a>(
+        &'a self,
+        _: CallCx,
+        _: &'a ServeIn<'a>,
+    ) -> BoxFut<'a, Result<ServeOut, PortError>> {
+        not_declared()
+    }
+}
+
+/// A test app whose one hosted-login method `corp-sso` is bound to `port`.
+fn bound_app(port: Arc<RecordingPort>) -> App {
+    let mut app = (*crate::inbound::native::tests::app()).clone();
+    app.public_url = Some("https://busbar.example".into());
+    let mut methods = LoginMethods::empty();
+    methods
+        .methods
+        .insert(METHOD.into(), LoginMethod::unbound());
+    app.login_methods = Arc::new(methods);
+    let opened = OpenedAuth {
+        who: crate::plane_driver::port_intents::Namespace {
+            plugin: "fake".into(),
+            name: METHOD.into(),
+            instance: 9,
+            slot: 1,
+        },
+        port,
+        methods: M_LOGIN,
+        out_of_process: false,
+        limits: Default::default(),
+    };
+    bind_native_logins(&app, std::iter::once((METHOD, &opened))).expect("the fake port binds");
+    app
+}
+
+async fn begin(app: &App) -> Result<RedirectStart, LoginOutcome> {
+    begin_redirect(app, METHOD, REDIRECT_URI, "state-key-1", "nonce-1").await
+}
+
+async fn complete(
+    app: &App,
+    sealed: &str,
+    state_key: &str,
+) -> (LoginJudged, Option<busbar_contract::auth_calls::RejectHint>) {
+    complete_redirect(
+        app,
+        METHOD,
+        "code=the-code&state=state-key-1",
+        sealed,
+        state_key,
+        "nonce-1",
+        REDIRECT_URI,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn begin_hands_the_plugin_the_cores_state_key_and_nonce_and_seals_its_state() {
+    let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+    let app = bound_app(port.clone());
+    let start = begin(&app).await.expect("a redirect begins");
+    assert_eq!(start.url, "https://idp.example/authorize?client_id=c");
+    assert_eq!(
+        port.seen(),
+        vec![Seen::Begin {
+            return_to: REDIRECT_URI.into(),
+            redirect_uri: REDIRECT_URI.into(),
+            state_key: "state-key-1".into(),
+            nonce: "nonce-1".into(),
+            connect: None,
+            scope: None,
+        }]
+    );
+    assert!(
+        !start.sealed_state.contains("pkce-verifier"),
+        "the plugin's STATE never leaves in clear"
+    );
+}
+
+#[tokio::test]
+async fn complete_hands_back_the_exact_state_the_raw_query_and_the_same_nonce() {
+    let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+    let app = bound_app(port.clone());
+    let start = begin(&app).await.expect("a redirect begins");
+    port.answer(Script::Identity);
+    let (judged, hint) = complete(&app, &start.sealed_state, "state-key-1").await;
+    assert_eq!(
+        judged,
+        LoginJudged::Plugin(LoginOutcome::Identify(Principal {
+            id: "alice".into(),
+            name: None,
+            roles: Vec::new(),
+            ttl_secs: None,
+        }))
+    );
+    assert_eq!(hint, None);
+    assert_eq!(
+        port.seen().last(),
+        Some(&Seen::Complete {
+            callback_query: "code=the-code&state=state-key-1".into(),
+            state: PLUGIN_STATE.into(),
+            redirect_uri: REDIRECT_URI.into(),
+            nonce: "nonce-1".into(),
+            connect: None,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_state_that_does_not_open_fails_the_security_check_without_a_plugin_call() {
+    let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+    let app = bound_app(port.clone());
+    let start = begin(&app).await.expect("a redirect begins");
+    port.answer(Script::Identity);
+    let mut tampered = start.sealed_state.clone().into_bytes();
+    let last = tampered.len() - 1;
+    tampered[last] = if tampered[last] == b'A' { b'B' } else { b'A' };
+    let tampered = String::from_utf8(tampered).unwrap();
+    for (sealed, state_key, why) in [
+        (tampered.as_str(), "state-key-1", "a tampered STATE"),
+        (
+            start.sealed_state.as_str(),
+            "state-key-2",
+            "another login's state key",
+        ),
+        ("", "state-key-1", "no STATE"),
+        (
+            "not base64 !",
+            "state-key-1",
+            "a STATE that is not base64url",
+        ),
+    ] {
+        assert_eq!(
+            complete(&app, sealed, state_key).await,
+            (LoginJudged::Plugin(LoginOutcome::SecurityCheckFailed), None),
+            "{why}"
+        );
+    }
+    assert_eq!(port.seen().len(), 1, "only the BEGIN reached the plugin");
+}
+
+#[tokio::test]
+async fn the_plugins_refusals_and_failures_map_through_login_failure() {
+    let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+    let app = bound_app(port.clone());
+    let start = begin(&app).await.expect("a redirect begins");
+    for (script, judged) in [
+        (
+            Script::Refused(SECURITY_CHECK),
+            LoginJudged::Plugin(LoginOutcome::SecurityCheckFailed),
+        ),
+        (
+            Script::Refused(0x101),
+            LoginJudged::Plugin(LoginOutcome::Reject),
+        ),
+        (
+            Script::Failed(Some(7)),
+            LoginJudged::Plugin(LoginOutcome::Outage {
+                retry_after_secs: Some(7),
+            }),
+        ),
+        (Script::Redirect, LoginJudged::Plugin(LoginOutcome::Reject)),
+        (Script::Grant, LoginJudged::Plugin(LoginOutcome::Reject)),
+        (Script::Fault, LoginJudged::Faulted),
+        (Script::Panic, LoginJudged::Faulted),
+    ] {
+        port.answer(script);
+        assert_eq!(
+            complete(&app, &start.sealed_state, "state-key-1").await.0,
+            judged
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_identity_or_a_grant_at_begin_is_rejected_and_a_panic_faults() {
+    let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+    let app = bound_app(port.clone());
+    for script in [Script::Identity, Script::Grant] {
+        port.answer(script);
+        assert_eq!(begin(&app).await.err(), Some(LoginOutcome::Reject));
+    }
+    port.answer(Script::Failed(Some(7)));
+    assert_eq!(
+        begin(&app).await.err(),
+        Some(LoginOutcome::Outage {
+            retry_after_secs: Some(7)
+        })
+    );
+    port.answer(Script::Panic);
+    assert_eq!(
+        begin_redirect_judged(&app, METHOD, REDIRECT_URI, "state-key-1", "nonce-1")
+            .await
+            .err(),
+        Some(LoginJudged::Faulted)
+    );
+    assert_eq!(begin(&app).await.err(), Some(LoginOutcome::Reject));
+}
+
+#[tokio::test]
+async fn a_credential_method_offers_no_redirect_step_and_a_redirect_method_no_credential() {
+    let credential = RecordingPort::new(FB_LOGIN_CREDENTIAL);
+    let app = bound_app(credential.clone());
+    assert_eq!(begin(&app).await.err(), Some(LoginOutcome::Reject));
+    assert_eq!(
+        complete(&app, "sealed", "state-key-1").await.0,
+        LoginJudged::Plugin(LoginOutcome::Reject)
+    );
+    assert!(credential.seen().is_empty(), "no redirect step was sent");
+
+    let redirect = RecordingPort::new(FB_LOGIN_REDIRECT);
+    let app = bound_app(redirect.clone());
+    assert_eq!(declared_login_form(&app, METHOD).await, None);
+    let (judged, _) = crate::auth::login_limits::AppDoor(&app)
+        .complete(
+            METHOD,
+            "state".into(),
+            vec![
+                ("username".into(), Secret::new("alice".into())),
+                ("password".into(), Secret::new("pw".into())),
+            ],
+        )
+        .await;
+    assert_eq!(judged, LoginJudged::NotRun);
+    assert!(
+        redirect.seen().is_empty(),
+        "a redirect door is never handed a credential"
+    );
+}
+
+#[tokio::test]
+async fn the_credential_form_is_cores_and_only_its_two_fields_reach_the_plugin() {
+    use busbar_contract::auth::FieldKind;
+    let port = RecordingPort::new(FB_LOGIN_CREDENTIAL);
+    let app = bound_app(port.clone());
+    let form = declared_login_form(&app, METHOD)
+        .await
+        .expect("a credential method declares a form");
+    let fields: Vec<(&str, FieldKind)> = form.fields.iter().map(|f| (&*f.name, f.kind)).collect();
+    assert_eq!(
+        fields,
+        vec![
+            ("username", FieldKind::Text),
+            ("password", FieldKind::Password)
+        ]
+    );
+    assert!(port.seen().is_empty(), "the form is core's: no plugin call");
+
+    port.answer(Script::Identity);
+    let (judged, _) = crate::auth::login_limits::AppDoor(&app)
+        .complete(
+            METHOD,
+            "state".into(),
+            vec![
+                ("username".into(), Secret::new("alice".into())),
+                ("password".into(), Secret::new("correct horse".into())),
+            ],
+        )
+        .await;
+    assert_eq!(
+        judged,
+        LoginJudged::Plugin(LoginOutcome::Identify(Principal {
+            id: "alice".into(),
+            name: None,
+            roles: Vec::new(),
+            ttl_secs: None,
+        }))
+    );
+    assert_eq!(
+        port.seen(),
+        vec![Seen::Credential {
+            username: "alice".into(),
+            password: b"correct horse".to_vec(),
+        }]
+    );
+
+    port.answer(Script::Failed(None));
+    let (judged, _) = crate::auth::login_limits::AppDoor(&app)
+        .complete(
+            METHOD,
+            "state".into(),
+            vec![
+                ("username".into(), Secret::new("alice".into())),
+                ("password".into(), Secret::new("x".into())),
+            ],
+        )
+        .await;
+    assert_eq!(
+        judged,
+        LoginJudged::Plugin(LoginOutcome::Outage {
+            retry_after_secs: None
+        })
+    );
+    port.answer(Script::Panic);
+    let (judged, _) = crate::auth::login_limits::AppDoor(&app)
+        .complete(
+            METHOD,
+            "state".into(),
+            vec![
+                ("username".into(), Secret::new("alice".into())),
+                ("password".into(), Secret::new("x".into())),
+            ],
+        )
+        .await;
+    assert_eq!(judged, LoginJudged::Faulted);
+
+    let calls = port.seen().len();
+    let (judged, _) = crate::auth::login_limits::AppDoor(&app)
+        .complete(
+            METHOD,
+            "state".into(),
+            vec![("username".into(), Secret::new("alice".into()))],
+        )
+        .await;
+    assert_eq!(
+        judged,
+        LoginJudged::Plugin(LoginOutcome::Reject),
+        "a submission without a password is declined by core"
+    );
+    assert_eq!(port.seen().len(), calls, "and never reaches the plugin");
+}
+
+// ---- the plugin-STATE seal ----
+
+fn seal_under(material: u8) -> LoginSeal {
+    LoginSeal::derive(&[material; 32]).expect("a seal key derives")
+}
+
+#[test]
+fn a_sealed_state_opens_under_its_own_key_and_binding_only() {
+    let seal = seal_under(7);
+    let bound = binding("corp-sso", "state-key-1");
+    let sealed = seal.seal(&bound, PLUGIN_STATE).expect("seals");
+    assert_eq!(
+        seal.open(&bound, &sealed).map(|p| p.as_slice().to_vec()),
+        Some(PLUGIN_STATE.to_vec()),
+        "round trip"
+    );
+    assert!(
+        !sealed.contains("pkce-verifier"),
+        "no plaintext in the sealed text"
+    );
+
+    let mut raw = sealed.clone().into_bytes();
+    for i in 0..raw.len() {
+        let was = raw[i];
+        raw[i] = if was == b'A' { b'B' } else { b'A' };
+        let flipped = String::from_utf8(raw.clone()).unwrap();
+        assert!(
+            seal.open(&bound, &flipped).is_none(),
+            "byte {i} flipped opened"
+        );
+        raw[i] = was;
+    }
+    assert!(
+        seal.open(&binding("other-sso", "state-key-1"), &sealed)
+            .is_none(),
+        "another method"
+    );
+    assert!(
+        seal.open(&binding("corp-sso", "state-key-2"), &sealed)
+            .is_none(),
+        "another login's state"
+    );
+    assert!(
+        seal.open(&binding("corp-ssos", "tate-key-1"), &sealed)
+            .is_none(),
+        "the binding is framed, not concatenated"
+    );
+    assert!(seal_under(8).open(&bound, &sealed).is_none(), "another key");
+    assert!(seal.open(&bound, "").is_none(), "nothing");
+    assert_ne!(
+        seal.seal(&bound, PLUGIN_STATE).expect("seals"),
+        sealed,
+        "a fresh IV per seal"
+    );
+    assert_eq!(format!("{seal:?}"), "LoginSeal(..)", "no key in Debug");
+}
