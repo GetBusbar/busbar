@@ -662,6 +662,12 @@ pub trait PlanePort: Send + Sync + 'static {
     fn ending(&self) -> bool {
         false
     }
+    /// D_HELD_PUSH: the plane's sessions state PUSH_TARGET and the held PUSH. Core assembles held push for the
+    /// instance (its target table and the cold-path refresh) only then. `false` (the default, and a port that
+    /// predates the item): the instance has no held push at all.
+    fn held_push(&self) -> bool {
+        false
+    }
     /// D_ADMIN_OPENAPI: the OpenAPI fragment of the plane's ROUTE_ADMIN routes (round 8), for the admin document.
     fn admin_openapi(&self) -> Option<&str>;
     /// Charges this plane's image for a once rule core found one of its answers to break (IF §8.6: handled

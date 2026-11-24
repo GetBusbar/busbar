@@ -180,6 +180,9 @@ pub struct PlaneDescribe {
     /// D_UPSTREAM_CARRIER*: the head fields the plane's upstream protocol carries a credential in, in describe
     /// order (lowercase exact names, at most 16, none twice). Core unions them into its declared carrier set.
     pub upstream_carriers: Vec<Box<str>>,
+    /// D_HELD_PUSH, at most once: the plane's sessions state PUSH_TARGET and the held PUSH; core assembles held
+    /// push for the instance only then. `false`: the plane states it not (a describe written before the item).
+    pub held_push: bool,
 }
 
 /// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
@@ -676,6 +679,11 @@ pub fn decode_describe(
             t::D_ENDING => {
                 if !rec.body.is_empty() || std::mem::replace(&mut d.ending, true) {
                     return Err(DescribeInvalid("describe.ending"));
+                }
+            }
+            t::D_HELD_PUSH => {
+                if !rec.body.is_empty() || std::mem::replace(&mut d.held_push, true) {
+                    return Err(DescribeInvalid("describe.held_push"));
                 }
             }
             t::D_METRIC_LABEL => {
@@ -2967,6 +2975,10 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
 
     fn ending(&self) -> bool {
         self.describe.ending
+    }
+
+    fn held_push(&self) -> bool {
+        self.describe.held_push
     }
 
     fn refusal_envelope(&self, route: u32) -> bool {
