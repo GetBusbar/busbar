@@ -170,7 +170,6 @@ struct EntryJson<C> {
     writer: u64,
     #[serde(default)]
     set: Vec<String>,
-    #[serde(rename = "card")]
     rate_card: C,
     #[serde(default)]
     correction: Option<String>,
