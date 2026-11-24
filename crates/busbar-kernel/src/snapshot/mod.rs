@@ -150,7 +150,28 @@ pub async fn refresh_scrape_gauges(app: &App) -> Result<(), &'static str> {
 
         emit_lane_gauges(labels, snap, &reading);
     }
+    // PLUGIN-FAULT-POLICY v3 N8: each plugin instance's breaker, beside the upstream lanes'.
+    emit_plugin_breakers(&crate::breaker_readout::plugin_breakers());
     money_result
+}
+
+/// One scrape's plugin breaker series: `busbar_plugin_breaker_state{kind,instance}` (0 closed, 1 probing,
+/// 2 open, 3 stopped) and `busbar_plugin_breaker_trips_total{kind,instance}`.
+pub(crate) fn emit_plugin_breakers(readings: &[crate::breaker_readout::PluginBreakerReading]) {
+    for reading in readings {
+        metrics::gauge!(
+            PLUGIN_BREAKER_STATE,
+            "kind" => reading.kind,
+            "instance" => reading.instance.clone()
+        )
+        .set(f64::from(reading.state));
+        metrics::counter!(
+            PLUGIN_BREAKER_TRIPS_TOTAL,
+            "kind" => reading.kind,
+            "instance" => reading.instance.clone()
+        )
+        .absolute(reading.trips);
+    }
 }
 
 /// One lane cell's breaker gauges: the state (0 closed, 1 half-open, 2 open), whether it is
@@ -397,6 +418,10 @@ pub const REQUESTS_TOTAL: &str = "busbar_requests_total";
 
 pub use crate::telemetry::{UPSTREAM_ATTEMPTS_TOTAL, UPSTREAM_FAILURES_TOTAL};
 pub const BREAKER_TRIPS_TOTAL: &str = "busbar_breaker_trips_total";
+/// PLUGIN-FAULT-POLICY v3 N8: a plugin instance's breaker state (scrape time).
+pub const PLUGIN_BREAKER_STATE: &str = "busbar_plugin_breaker_state";
+/// PLUGIN-FAULT-POLICY v3 N8: a plugin instance's breaker trips (scrape time, absolute).
+pub const PLUGIN_BREAKER_TRIPS_TOTAL: &str = "busbar_plugin_breaker_trips_total";
 pub const FAILOVERS_TOTAL: &str = "busbar_failovers_total";
 /// Upstream dials refused as not trusted (a key moved from its pin, a certificate not naming the host or chaining to no root the destination trusts), by the member
 /// set (the plane's member-set word), `lane` and `trigger`.
