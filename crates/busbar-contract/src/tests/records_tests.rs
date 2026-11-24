@@ -332,6 +332,26 @@ fn debug_redacts_secret_equivalents() {
     assert!(cred_dbg.contains("AKIA_TEST"));
 }
 
+/// A serialized `CredentialSecret` never holds the secret: the fixed marker stands in for it.
+#[test]
+fn credential_secret_serialization_never_holds_the_value() {
+    let json = crate::json::to_string(&sample_credential()).unwrap();
+    assert!(
+        !json.contains("s3cr3t-signing-key"),
+        "serialized CredentialSecret leaked the secret: {json}"
+    );
+    assert!(json.contains("<redacted>"), "the marker stands in: {json}");
+}
+
+/// A written-back marker never becomes a secret: deserializing it is refused.
+#[test]
+fn secure_string_refuses_the_serialized_marker() {
+    let refused = crate::json::parse_str::<crate::secure::SecureString>("\"<redacted>\"");
+    assert!(refused.is_err(), "the marker must not become a secret");
+    let kept = crate::json::parse_str::<crate::secure::SecureString>("\"tok-1\"").unwrap();
+    assert_eq!(kept.as_str(), "tok-1");
+}
+
 /// The `Serialize`/`Deserialize` on `VirtualKey` is a load-bearing PERSISTENCE contract (a
 #[test]
 fn serialize_roundtrip_is_faithful_for_persistence() {
