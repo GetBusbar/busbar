@@ -2183,8 +2183,9 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 The admin API limits refused admin credentials by source. Tune it with
 `auth.login_limits.admin.max_failures` and `auth.login_limits.admin.window` (1m..=24h).
 
-The other `auth.login_limits` settings apply to the hosted credential form a credential plugin
-(LDAP) serves at `/auth/token`. They do not apply to bearer-token exchange.
+The other `auth.login_limits` settings apply to hosted sign-in at `/auth/token`: the credential
+form a credential plugin (LDAP) serves and, through `per_source.max_submissions_per_minute`,
+redirect starts. They do not apply to bearer-token exchange.
 `per_account` and `per_source` take `max_failures` and `window` (1m..=24h),
 `per_source` also `max_submissions_per_minute`, and `global` takes `max_failures_per_minute`;
 `per_source.enabled: false` and `global.enabled: false` turn those two off (logged at every boot).
