@@ -151,7 +151,7 @@ impl EntryId {
     }
 
     #[cfg(test)]
-    /// The separator between an id and the model name in a pseudo-model key.
+    /// The separator between an id and the lane name in a pseudo-lane key.
     pub const SEPARATOR: char = '\u{1f}';
 
     /// The id of `key`.
@@ -601,7 +601,7 @@ impl HistoryView<'_> {
         Some(self.rate_card_after_amendments(original, wall_at))
     }
 
-    /// Resolve a legacy timestamp era. Zero looks up the card covering `wall_at`. A nonzero era
+    /// Resolve a legacy timestamp era. Zero looks up the rate card covering `wall_at`. A nonzero era
     /// must identify exactly one original entry before later amendments can apply.
     pub fn rate_card_for_config_era(
         &self,

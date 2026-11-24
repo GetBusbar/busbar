@@ -485,12 +485,12 @@ A `plugins.first_party_floors` floor is not a valid MAJOR.MINOR.PATCH version. I
 
 **What to do:** Fix or remove the named `plugins.first_party_floors` entry so the floor is a bare MAJOR.MINOR.PATCH version. Until then that first-party plugin is refused on every boot.
 
-<a id="config-pool-heterogeneous"></a>
+<a id="config-member-set-heterogeneous"></a>
 ### BUSBAR-3010 — Heterogeneous member set (cross-protocol failover may not preserve all features)
 
 - **Severity:** actionable
 - **Since:** 1.6.0
-- **Slug:** `config-pool-heterogeneous`
+- **Slug:** `config-member-set-heterogeneous`
 
 A member set's members span more than one upstream protocol, so cross-protocol failover within the set translates requests and replies via busbar's internal representation (IR) and may not preserve every provider-specific feature. Advisory: the set is valid and serves, but mixed protocols carry a fidelity caveat.
 
@@ -749,78 +749,78 @@ Member sets, providers and members share one route namespace (`/<name>/...`), so
 
 **What to do:** Rename the member set (or the provider or member) so every name is distinct, and update the references to it.
 
-<a id="config-pool-members-invalid"></a>
+<a id="config-member-set-members-invalid"></a>
 ### BUSBAR-3105 — A member set's member list is invalid
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-pool-members-invalid`
+- **Slug:** `config-member-set-members-invalid`
 
 A member set has no members, a member written as a mapping names no entry (it writes neither `name` nor the plane's own word for one member), a member's `weight` is 0, a member's `attempt_timeout_ms` is 0 or above the 30-year ceiling, or a member names a registration that is not defined (or whose provider is not). A member set with no routable member answers every request with a misleading 503.
 
 **What to do:** Fix the member the message names under `<root term>.<set>.members:`: name a member registered at the plane's declared member path, use a weight of at least 1 and a positive timeout, or remove the set.
 
-<a id="config-pool-failover-invalid"></a>
+<a id="config-member-set-failover-invalid"></a>
 ### BUSBAR-3106 — A member set's failover block is invalid
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-pool-failover-invalid`
+- **Slug:** `config-member-set-failover-invalid`
 
 `failover.timeout_secs` is 0 (every request would 503 before its first attempt) or above 24 hours, or `failover.exclusions` names something that is not a member of the set (so it benches nothing).
 
 **What to do:** Set `failover.timeout_secs` between 1 and 86400 and list only the set's own members under `failover.exclusions`.
 
-<a id="config-pool-on-exhausted-invalid"></a>
+<a id="config-member-set-on-exhausted-invalid"></a>
 ### BUSBAR-3107 — A member set's on_exhausted block is invalid
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-pool-on-exhausted-invalid`
+- **Slug:** `config-member-set-on-exhausted-invalid`
 
 `on_exhausted` names a fallback member set that does not exist or the set itself, or its `queue.max_ms` is 0 or longer than the set's whole failover budget. Such a setting never engages: the set 503s exactly as if it had no fallback.
 
 **What to do:** Point the `on_exhausted` fallback at a different, defined member set, and keep `queue.max_ms` above 0 and at or below the failover budget (or raise `failover.timeout_secs`).
 
-<a id="config-pool-affinity-invalid"></a>
+<a id="config-member-set-affinity-invalid"></a>
 ### BUSBAR-3108 — A member set's affinity header name is invalid
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-pool-affinity-invalid`
+- **Slug:** `config-member-set-affinity-invalid`
 
 `affinity.header_name` must be a valid, non-empty, ASCII HTTP field-name of at most 64 characters; anything else would silently disable session affinity.
 
 **What to do:** Set `affinity.header_name` to a plain header name such as `x-session-id`, or remove the affinity block.
 
-<a id="config-pool-fallback-cycle"></a>
+<a id="config-member-set-fallback-cycle"></a>
 ### BUSBAR-3109 — Member sets' on_exhausted fallbacks form a cycle
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-pool-fallback-cycle`
+- **Slug:** `config-member-set-fallback-cycle`
 
 Following the `on_exhausted` fallback from member set to member set leads back to a set already visited. The runtime loop guard would cut the ring on re-entry, so every set in it 503s instead of degrading.
 
 **What to do:** Break the cycle the message prints: point one member set at a set outside the ring, or remove its `on_exhausted`.
 
-<a id="config-pool-breaker-invalid"></a>
+<a id="config-member-set-breaker-invalid"></a>
 ### BUSBAR-3110 — A member set's circuit-breaker settings are invalid
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-pool-breaker-invalid`
+- **Slug:** `config-member-set-breaker-invalid`
 
 A `breaker:` value is out of range: a cooldown of 0 (which re-admits a tripped backend at once), `max_cooldown_secs` below `base_cooldown_secs`, a trip `min_requests`, `window_secs` or `consecutive_n` of 0, or an error-rate `threshold` outside (0.0, 1.0].
 
 **What to do:** Fix the field the message names under `<root term>.<set>.breaker:`; docs/circuit-breaker.md gives every default.
 
-<a id="config-pool-hooks-invalid"></a>
+<a id="config-member-set-hooks-invalid"></a>
 ### BUSBAR-3111 — A member set's hook list is invalid
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-pool-hooks-invalid`
+- **Slug:** `config-member-set-hooks-invalid`
 
 A member set's `hooks:` list names a hook that is not defined under top-level `hooks:`, names a tap (only a gate can influence routing), or names a built-in ordering strategy this binary was built without.
 
@@ -991,12 +991,12 @@ A provider's `protocol:` is not one this binary carries: it is misspelled, or th
 
 **What to do:** Use one of the protocols the message lists, or run a build that carries the plane for it.
 
-<a id="config-plane-pool-invalid"></a>
+<a id="config-plane-member-set-invalid"></a>
 ### BUSBAR-3127 — A plane section's member set is invalid
 
 - **Severity:** fatal
 - **Since:** 1.6.0
-- **Slug:** `config-plane-pool-invalid`
+- **Slug:** `config-plane-member-set-invalid`
 
 A member set in a plane section (at a set path the plane declares) is not one its walk can be built from: under a set key the plane declared, the key holds no map of named sets, a set is no map, writes no `members:` list, has a `member_granted` that is neither true nor false, or a `breaker:` block with a field the breaker does not have; a member's `tier` is neither a word nor an unsigned integer that fits u32; one set name is held by two of the plane's set paths; a set writes a key core does not read and the plane's schema does not state; a set writes `hooks:`, which no section set honours; or a set shares its name with a registration of the section, or a member is another plane's registration or no registration of the section.
 

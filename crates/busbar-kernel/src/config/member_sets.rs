@@ -477,8 +477,8 @@ fn split_hooks(
 
 /// Whether `member`, one entry of a set's `members:` list, names the registration it is: a bare
 /// name does; a mapping does when it writes `name` or the declaring plane's own word for one member
-/// (`noun.member`), and by nothing else (a key another plane names its members by, `{model: x}` on
-/// a plane whose member is no model, names nothing here).
+/// (`noun.member`), and by nothing else (a key another plane names its members by, `{<word>: x}` on
+/// a plane whose member is not that word's object, names nothing here).
 #[must_use]
 pub fn names_entry(member: &Value, words: MemberSetWords) -> bool {
     member.as_str().is_some()
