@@ -6,6 +6,10 @@
 //! without the identifier is invisible to licence scanners and a file naming another one contradicts
 //! LICENSE. In scope: every tracked `.rs` file, and the migration corpus (`tests/migration-corpus/`
 //! YAML snapshots, which once carried the pre-relicence AGPL header).
+//!
+//! Out of scope: `third_party/dimpl/`, the vendored upstream dimpl crate (`MIT OR Apache-2.0`; its own
+//! `LICENSE-MIT.txt` and `LICENSE-APACHE.txt` ship in that tree). Its files keep their upstream form; stamping our
+//! identifier on them would misstate their licence. The exemption names that one tree and nothing wider.
 
 use std::path::Path;
 use std::process::Command;
@@ -19,8 +23,14 @@ const WANT: &str = "Apache-2.0";
 /// How far down a file the header may sit (a shebang and a blank line may be above it).
 const HEAD_LINES: usize = 5;
 
+/// The one vendored third-party tree whose files carry their upstream licence, not ours.
+const VENDORED_DIMPL: &str = "third_party/dimpl/";
+
 /// Whether a repo-relative path is a source file the rule covers.
 pub(crate) fn in_scope(path: &str) -> bool {
+    if path.starts_with(VENDORED_DIMPL) {
+        return false;
+    }
     path.ends_with(".rs")
         || (path.starts_with("tests/migration-corpus/")
             && (path.ends_with(".yaml") || path.ends_with(".yml")))
