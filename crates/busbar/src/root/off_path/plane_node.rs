@@ -301,6 +301,9 @@ impl Node {
                     }
                 }
             }
+            // An admin audit row queued on a thread with no runtime (the plugin watchdog's) is
+            // drained here, within one interval of being queued, and by the stop pass.
+            busbar_kernel::audit::auditlog::drain_queued_audit();
             if stopping {
                 return;
             }
