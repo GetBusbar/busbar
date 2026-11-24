@@ -27,6 +27,7 @@ fn plane_declaring(protocols: &[&str]) -> ProviderPlane {
         },
         want_keys: vec!["context_max".into()],
         settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+        caller_carriers: Vec::new(),
     }
 }
 

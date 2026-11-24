@@ -667,6 +667,7 @@ fn catalog_plan() -> crate::plane_driver::provider_catalog::CatalogPlan {
             },
             want_keys: vec!["context_max".into()],
             settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+            caller_carriers: Vec::new(),
         }],
     )
     .unwrap();

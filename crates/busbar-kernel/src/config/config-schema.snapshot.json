@@ -1324,6 +1324,10 @@
     "RoleBindingCfg": {
       "deny_unknown_fields": true,
       "fields": {
+        "allow_caller_credential": {
+          "optional": true,
+          "type": "Vec<String>"
+        },
         "admin_scope": {
           "optional": true,
           "type": "String"
