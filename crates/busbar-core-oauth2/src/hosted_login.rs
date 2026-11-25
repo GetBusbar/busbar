@@ -159,13 +159,17 @@ async fn begin(
     let now = busbar_kernel::store::now();
     // Design-review condition (5): a redirect BEGIN calls the plugin under one of the node's few
     // offload permits, so each source begins at most `per_source.max_submissions_per_minute` a
-    // minute; the next is throttled before any plugin call.
-    if view.login_kind == LoginKind::Redirect {
-        if let Some(source) = source {
-            if let Some(retry_after_secs) = app.login_guard().begin_throttled(method, source, now) {
-                return too_many_attempts(retry_after_secs);
-            }
+    // minute; the next is throttled before any plugin call. A credential begin takes its own node
+    // ceiling and the per-source budget. Either is judged before the begin draws any OS
+    // randomness (2B-features 19:47 P1), so a refused begin draws none.
+    let throttled = match view.login_kind {
+        LoginKind::Redirect => {
+            source.and_then(|source| app.login_guard().begin_throttled(method, source, now))
         }
+        LoginKind::Credential => credential_throttled(&AppDoor(app, source), method, now),
+    };
+    if let Some(retry_after_secs) = throttled {
+        return too_many_attempts(retry_after_secs);
     }
     let redirect_uri = token_redirect_uri(&view.public_url);
     // A native door mints its own PKCE and keeps it in its STATE: core mints the state and the
@@ -207,7 +211,7 @@ async fn begin(
                 nonce: None,
                 scopes: Vec::new(),
             };
-            credential_begun(&AppDoor(app, source), method, begin, now).await
+            credential_step(&AppDoor(app, source), method, begin).await
         }
     };
     let seal = CookieSeal::at(app, now);
@@ -224,17 +228,34 @@ async fn begin(
     )
 }
 
-/// A credential login's BEGIN through `door`: the plugin's form, kept as the one the method
-/// declares, or no start at all. First the node's credential begin ceiling and then the sender's
-/// per-source budget (2B-features 16:16: as the redirect begins and callbacks take theirs); only
-/// then the begin step.
-async fn credential_begun(door: &dyn FormDoor, method: &str, begin: BeginLogin, now: u64) -> Begun {
-    if let Some(retry_after_secs) =
-        door.guard()
-            .credential_begin_throttled(method, door.source(), now)
-    {
-        return Begun::Throttled { retry_after_secs };
+/// A credential login's BEGIN through `door`, in the order [`begin`] takes it: first
+/// [`credential_throttled`] (`Err(retry_after_secs)`, answered 429 with no cookie), then
+/// [`credential_step`].
+#[cfg(test)]
+async fn credential_begun(
+    door: &dyn FormDoor,
+    method: &str,
+    begin: BeginLogin,
+    now: u64,
+) -> Result<Begun, u64> {
+    match credential_throttled(door, method, now) {
+        Some(retry_after_secs) => Err(retry_after_secs),
+        None => Ok(credential_step(door, method, begin).await),
     }
+}
+
+/// A credential login's BEGIN limit through `door`: `Some(retry_after_secs)` when the node's
+/// credential begin ceiling and then the sender's per-source budget (2B-features 16:16: as the
+/// redirect begins and callbacks take theirs) refuse it; else `None`, and it is counted. Judged
+/// before the begin draws its state and nonce.
+fn credential_throttled(door: &dyn FormDoor, method: &str, now: u64) -> Option<u64> {
+    door.guard()
+        .credential_begin_throttled(method, door.source(), now)
+}
+
+/// A credential login's begin step through `door`, once [`credential_throttled`] admitted it: the
+/// plugin's form, kept as the one the method declares, or no start at all.
+async fn credential_step(door: &dyn FormDoor, method: &str, begin: BeginLogin) -> Begun {
     match door.begin(method, begin).await {
         LoginOutcome::Prompt(form) => {
             door.remember(method, &form);
@@ -252,15 +273,14 @@ fn token_redirect_uri(public_url: &str) -> String {
 
 /// How a method's sign-in began: the identity provider's authorization URL with the plugin's
 /// STATE as the kernel sealed it, core's credential form, or no start at all: an outage (with the
-/// retry the plugin stated), a refusal (and why, as its audit row states it), or a credential
-/// begin a node ceiling or the per-source budget refused before its begin step (429, audited by
-/// the limiter).
+/// retry the plugin stated) or a refusal (and why, as its audit row states it). A begin a node
+/// ceiling or the per-source budget refused is answered 429 before any of these (audited by the
+/// limiter).
 enum Begun {
     Redirect(RedirectStart),
     Prompt(LoginForm),
     Outage { retry_after_secs: Option<u64> },
     Refused(FailReason),
-    Throttled { retry_after_secs: u64 },
 }
 
 /// The largest `Set-Cookie` value the login cookie may take: what every browser keeps for one
@@ -399,9 +419,6 @@ fn begin_answer(
         }
 
         Begun::Refused(reason) => refused(reason),
-
-        // The limiter already logged and audited it; no cookie is set.
-        Begun::Throttled { retry_after_secs } => too_many_attempts(retry_after_secs),
     }
 }
 
