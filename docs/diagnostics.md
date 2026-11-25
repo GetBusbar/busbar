@@ -910,9 +910,9 @@ A value under `limits:`, `health:`, `routing:` or `advanced:` is outside what bu
 - **Since:** 1.6.0
 - **Slug:** `config-rate-card-invalid`
 
-A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a rate card entry for a lane that is not defined, a lane the card names that leaves a price-required class unpriced, or a negative per-request fee.
+A rate card or fee cannot be priced as written: a rate that is negative, not finite or implausibly large, a unit or class the plane does not declare or count, a reserved class priced by name, a rate card entry for a lane that is not defined, a lane the rate card names that leaves a price-required class unpriced, or a negative per-request fee.
 
-**What to do:** Fix the named entry: price only the units and classes the plane declares, price each price-required class on every lane the card names (0 explicitly makes it free), keep rates finite and non-negative, and name only defined lanes.
+**What to do:** Fix the named entry: price only the units and classes the plane declares, price each price-required class on every lane the rate card names (0 explicitly makes it free), keep rates finite and non-negative, and name only defined lanes.
 
 <a id="config-group-invalid"></a>
 ### BUSBAR-3119 — A group's limits are invalid
@@ -3054,7 +3054,7 @@ A push that names its own address, method or headers is driven only on a verifie
 
 A data unit's held push named a reference that is unknown here, expired, malformed or another instance's; all are answered alike, so a reference cannot be probed. A reference another node set only minutes ago may not be learned yet (the cold path reloads held targets every 30 seconds): the plane answers it as retryable. Reported at most once a minute per instance, with the count of repeats.
 
-**What to do:** None if it is rare. Repeated refusals mean a caller or agent presents references that were never set or have expired: check the plane's push configuration lifecycle.
+**What to do:** None if it is rare. Repeated refusals mean a caller or a public callback presents references that were never set or have expired: check the plane's push configuration lifecycle.
 
 <a id="push-held-task-mismatch"></a>
 ### BUSBAR-7122 — A held push named a task its target was not set for (refused)

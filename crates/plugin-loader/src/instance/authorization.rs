@@ -3,7 +3,7 @@
 
 //! THE STATED AUTHORIZATION ORIGIN (INTERFACE-MOVE row 26). A browser login is sent only to the origin of its
 //! instance's authorization endpoint. The operator names that endpoint at one of the image's D_ENDPOINT_PATH
-//! positions of purpose `browser-redirect` (row 17); when he gave none (an OIDC issuer alone), the plugin, which
+//! positions of purpose `browser-redirect` (row 17); when he gave none (an issuer URL alone), the plugin, which
 //! found the endpoint at open in its own discovery, states it once, in its `open` answer, as the answer's last
 //! record (`auth::tag::AUTHORIZATION_ENDPOINT`). Core fetches nothing for it.
 //!
