@@ -273,10 +273,15 @@ pub const SCHEME_PORTS_TABLE: &str = "package.metadata.busbar.scheme-ports";
 /// [`SCHEME_PORTS_TABLE`], in manifest order. A row is `<identity> = "<scheme>:<port> ..."`: the plugin's identity
 /// and, for each URL scheme its entry states, the port its 1.5.5 module dialled when a URL of that scheme stated
 /// none. Refused: an empty identity or pair list, a pair that is not `<scheme>:<port>` (a scheme as RFC 3986
-/// spells one, in lower case; a port 1-65535 in decimal digits), and one scheme stated twice.
+/// spells one, in lower case; a port 1-65535 in decimal digits), and one scheme stated twice. No table, or one with no
+/// row, is zero rows (2A-sec+2A-move 23:01): allowed, never refused; the upgrade then leaves a portless URL of
+/// each scheme as written and names it in the report. The rows are read whatever the build links or enables: they
+/// are upgrade data for any 1.5.5 config.
 pub fn scheme_port_rows(manifest: &str) -> Vec<(String, String, u16)> {
     let mut out: Vec<(String, String, u16)> = Vec::new();
-    for (identity, stated) in metadata_map(manifest, SCHEME_PORTS_TABLE) {
+    // Upgrade data for any 1.5.5 config (DEFAULT-PORTS d2): read from its table alone, never filtered by what this
+    // build links or enables, and an absent or empty table is zero rows, never refused.
+    for (identity, stated) in metadata_rows(manifest, SCHEME_PORTS_TABLE).1 {
         assert!(
             !identity.is_empty(),
             "Cargo.toml: `[{SCHEME_PORTS_TABLE}]` has a row with no identity"
