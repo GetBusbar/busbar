@@ -232,7 +232,6 @@ fn original_scan_rejects_changed_horizon_and_nonprogress() {
 async fn running_notary_keeps_actual_signed_run_through_unknown_ack_and_delivery_slices() {
     use crate::root::durability::{notary, signer};
     use crate::root::plane_node::retained_fixture::Retained;
-    use std::sync::OnceLock;
     use std::time::Duration;
 
     let fixture = NativeFixture::new(7).await;
@@ -271,12 +270,7 @@ async fn running_notary_keeps_actual_signed_run_through_unknown_ack_and_delivery
     feed.register_original_receiver(Arc::downgrade(&retained.book))
         .unwrap();
     assert!(feed.original_ready().is_none(), "notary has not started");
-    let signers = signer::spawn(
-        cap,
-        busbar_kernel_audit::BootstrapSigner::new(bootstrap),
-        Arc::new(OnceLock::new()),
-    )
-    .unwrap();
+    let signers = signer::spawn(cap, busbar_kernel_audit::BootstrapSigner::new(bootstrap)).unwrap();
     fixture.faults.clear_observations();
     fixture.faults.lose_acks.store(true, Ordering::Release);
     let task = notary::spawn_with_floor(
