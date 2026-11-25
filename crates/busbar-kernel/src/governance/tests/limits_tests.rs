@@ -17,7 +17,6 @@ async fn gov() -> GovState {
 
 fn limit(metric: LimitMetric, amount: u64, per: Option<LimitWindow>) -> LimitCfg {
     LimitCfg {
-        selected: None,
         of: None,
         metric,
         amount,
@@ -744,7 +743,6 @@ fn pooled(metric: LimitMetric, amount: u64, per: LimitWindow, pool: &str) -> Lim
     // A limit scoped to a member set of core's table, the plane's whose root term is `pools`.
     crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     LimitCfg {
-        selected: None,
         of: None,
         metric,
         amount,

@@ -199,7 +199,6 @@ async fn test_scrape_gauges_uncapped_group_bucket_no_remaining() {
                 parent: None,
                 enabled: true,
                 limits: vec![crate::config::groups::LimitCfg {
-                    selected: None,
                     of: None,
                     metric: crate::config::groups::LimitMetric::Requests,
                     amount: 100,
@@ -267,7 +266,6 @@ async fn test_scrape_gauges_bucket_model_tier_and_key_labels() {
             parent: None,
             enabled: true,
             limits: vec![crate::config::groups::LimitCfg {
-                selected: None,
                 of: None,
                 metric: crate::config::groups::LimitMetric::Budget,
                 amount: 1_000,

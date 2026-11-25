@@ -79,7 +79,6 @@ fn lane() -> String {
 
 fn limit(metric: LimitMetric, amount: u64, of: Option<&'static str>) -> LimitCfg {
     LimitCfg {
-        selected: None,
         of,
         metric,
         amount,

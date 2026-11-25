@@ -33,7 +33,6 @@ fn rates() -> CostBasis {
             parent: None,
             enabled: true,
             limits: vec![LimitCfg {
-                selected: None,
                 of: None,
                 metric: LimitMetric::Requests,
                 amount: CAP,

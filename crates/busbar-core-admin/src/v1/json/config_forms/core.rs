@@ -37,16 +37,10 @@ fn unit_names() -> Vec<&'static str> {
 /// The metric keys a limit map takes, in the form's order: core's `requests`, every unit
 /// ([`unit_names`]), then core's `budget` and `concurrent`.
 fn limit_metrics() -> Vec<&'static str> {
-    let mut metrics = selected_metrics();
-    metrics.push(LimitMetric::Budget.as_str());
-    metrics.push(LimitMetric::Concurrent.as_str());
-    metrics
-}
-
-/// The metric keys a selected-resource rule takes: core's `requests` or a unit.
-fn selected_metrics() -> Vec<&'static str> {
     let mut metrics = vec![LimitMetric::Requests.as_str()];
     metrics.extend(unit_names());
+    metrics.push(LimitMetric::Budget.as_str());
+    metrics.push(LimitMetric::Concurrent.as_str());
     metrics
 }
 
@@ -103,31 +97,6 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
                 {"if":{"required":["downgrade_to"]},"then":{"required":["on_exhaust"],"properties":{"on_exhaust":{"const":"downgrade"}}}}
             ]);
         }
-        branches.push(branch);
-    }
-    for metric in selected_metrics() {
-        let mut branch = object(json!({
-            metric:unsigned(),
-            "per":{"const":"minute"},
-            "id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[^\\u0000-\\u001F\\u007F-\\u009F]+$"},
-            "upstream_resource":{"type":"string","minLength":3,"maxLength":257,"pattern":"^[^/\\u0000-\\u001F\\u007F-\\u009F]+/[^\\u0000-\\u001F\\u007F-\\u009F]+$"},
-            "per_key":{"const":true},
-            "enforcement":{"const":"process"}
-        }));
-        branch["required"] = json!([
-            metric,
-            "per",
-            "id",
-            "upstream_resource",
-            "per_key",
-            "enforcement"
-        ]);
-        branch["x-busbar-runtime-validation"] = json!([
-            "Each id, instance and resource is at most 128 UTF-8 bytes; maxLength counts characters",
-            "Instance/resource exists in this generation's actual configured targets",
-            "Rule ids are unique within each group across metrics; at most 32 applicable ancestor rows",
-            "Selected token rules require admitted attempt accounting and token declarations"
-        ]);
         branches.push(branch);
     }
     let mut limit_checks = Vec::new();
@@ -452,29 +421,6 @@ mod tests {
                     .is_ok(),
                 "deploy {case}"
             );
-        }
-    }
-
-    #[test]
-    fn selected_limit_schema_is_reachable_and_preserves_complete_scope() {
-        // `tokens` is a selected metric only once a plane declares it: install the fixture
-        // plane's sum before the form is built.
-        busbar_kernel::governance::units::install_fixture_plane_units();
-        let validator = compiled("Limit");
-        for metric in ["requests", "tokens"] {
-            let valid = json!({"id":"r","upstream_resource":"p/r","per_key":true,"enforcement":"process",metric:1,"per":"minute"});
-            assert!(validator.is_valid(&valid));
-            assert!(
-                serde_json::from_value::<busbar_kernel::config::LimitCfg>(valid.clone()).is_ok()
-            );
-            for field in ["id", "upstream_resource", "per_key", "enforcement"] {
-                let mut incomplete = valid.clone();
-                incomplete.as_object_mut().unwrap().remove(field);
-                assert!(!validator.is_valid(&incomplete), "{incomplete}");
-                assert!(
-                    serde_json::from_value::<busbar_kernel::config::LimitCfg>(incomplete).is_err()
-                );
-            }
         }
     }
 }

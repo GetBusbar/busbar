@@ -32,7 +32,6 @@ const KEY: &str = "vk_widgets";
 
 fn per_day(amount: u64) -> Vec<LimitCfg> {
     vec![LimitCfg {
-        selected: None,
         of: None,
         metric: LimitMetric::Requests,
         amount,

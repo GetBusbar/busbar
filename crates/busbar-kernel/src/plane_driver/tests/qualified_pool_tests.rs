@@ -43,7 +43,6 @@ fn rig() -> Rig {
     // Core's member set table is the plane's whose root term is `pools` (kind `pool`).
     crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let limit = |amount, pool: Option<&str>| LimitCfg {
-        selected: None,
         of: None,
         metric: LimitMetric::Budget,
         amount,

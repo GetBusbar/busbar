@@ -141,7 +141,6 @@ fn cost(input_nanos: u64, cap: u64) -> CostBasis {
         busbar_kernel::config::GroupCfg {
             enabled: true,
             limits: vec![LimitCfg {
-                selected: None,
                 of: None,
                 metric: LimitMetric::Budget,
                 amount: cap,

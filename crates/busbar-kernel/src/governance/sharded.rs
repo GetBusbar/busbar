@@ -35,8 +35,7 @@ const _: () = assert!(
 );
 
 /// One shard: a map from a cell's key to the cell. The key type is the owner's: the budget cells
-/// are keyed by shared text (a charge names its cell by sharing the key), the selected-resource
-/// scopes by their own built key.
+/// are keyed by shared text (a charge names its cell by sharing the key).
 pub(crate) struct MapShard<V, K = String> {
     map: RwLock<HashMap<K, V>>,
     maybe_dirty: AtomicBool,
