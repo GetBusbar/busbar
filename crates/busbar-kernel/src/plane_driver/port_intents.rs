@@ -731,6 +731,11 @@ pub trait IntentHost: Send + Sync {
     fn run_usage<'a>(&'a self, _statement: &'a RunStatement<'a>) -> BoxFut<'a, RunStated> {
         Box::pin(std::future::ready(RunStated::Refused))
     }
+    /// This instance's count and report window of the RUN_USAGE statements refused ([`RunRefusals`], J1b): every
+    /// miss is one outcome, counted here. None (the default): the host keeps no count, and nothing is reported.
+    fn run_refusals(&self) -> Option<&RunRefusals> {
+        None
+    }
 }
 
 /// The request's subject scope: SHA-256 of its ID_SUBJECT text (IF §12.5).
@@ -1165,6 +1170,27 @@ impl<'h> Resolver<'h> {
         Ok(RunCaller::Principal(principal.identity))
     }
 
+    /// One RUN_USAGE statement was not taken, whatever the cause (J1b: one outcome, no tail, no settle, nothing
+    /// written): counted on the instance, and reported as BUSBAR-7117 at most once per window with the repeats held.
+    /// The line names the instance, the route and the counts; never the run text, nor the cause. A host that keeps
+    /// no count (`IntentHost::run_refusals` None) reports nothing.
+    fn run_statement_refused(&self) {
+        let Some(refusals) = self.host.run_refusals() else {
+            return;
+        };
+        if let Some(repeats) = refusals.refused(crate::store::now_ms()) {
+            crate::diagnostics::diag_warn!(
+                crate::diagnostics::RUN_STATEMENT_REFUSED,
+                audit = "run_usage_refused",
+                instance = refusals.instance(),
+                route = self.route,
+                repeats,
+                refused = refusals.count(),
+                "a plane's final-usage statement for a run was refused: nothing is billed for it (reported once a minute, with its count)"
+            );
+        }
+    }
+
     /// The verified caller a PUSH_TARGET runs as: the principal's subject and the governed key its request was
     /// admitted as (its standing is re-checked by it at every delivery). None for the anonymous caller, a
     /// request with no principal, or one admitted as no key: core refuses the SET (DATA-PUSH-HELD-TARGET).
@@ -1352,19 +1378,12 @@ impl<'h> Resolver<'h> {
                     rows,
                 } => {
                     // Fire and record: the stating answer never waits on the run's tail, and gets no piece.
-                    let caller = match self.run_caller() {
-                        Ok(caller) => caller,
-                        Err(reason) => {
-                            tracing::warn!(
-                                audit = "run_usage_refused",
-                                route = self.route,
-                                run = lent.text(*run),
-                                rows = rows.len(),
-                                reason,
-                                "a run's final usage was refused by core: its caller states no run"
-                            );
-                            continue;
-                        }
+                    // J1b: every miss is ONE outcome (this arm's refusal of a caller that states no run, and the
+                    // host's refusal of a run that is not the caller's): counted on the instance, one line per
+                    // window, BUSBAR-7117. Nothing here names why, nor the run text.
+                    let Ok(caller) = self.run_caller() else {
+                        self.run_statement_refused();
+                        continue;
                     };
                     let statement = RunStatement {
                         run: lent.text(*run),
@@ -1373,13 +1392,7 @@ impl<'h> Resolver<'h> {
                         caller,
                     };
                     if self.host.run_usage(&statement).await == RunStated::Refused {
-                        tracing::warn!(
-                            audit = "run_usage_refused",
-                            route = self.route,
-                            run = statement.run,
-                            rows = statement.rows.len(),
-                            "a run's final usage was not taken: nothing is billed for it here"
-                        );
+                        self.run_statement_refused();
                     }
                 }
                 Intent::Lookup { .. }
@@ -2534,6 +2547,64 @@ pub struct KernelIntents<R: PluginRecords> {
     /// Where a checked RUN_USAGE goes ([`Self::with_run_tail`]). None (the default, and every production host
     /// until THE SWITCH): every statement is refused, with no lookup.
     run_tail: Option<Arc<dyn RunTail>>,
+    /// This instance's count of the RUN_USAGE statements refused, and their report window (J1b).
+    run_refusals: RunRefusals,
+}
+
+/// One plane instance's count of the RUN_USAGE statements core refused (J1b: every miss is one outcome: no caller,
+/// no tail, not the caller's run), and its report window: one line per instance per `push::held::REPORT_MS`,
+/// carrying the repeats it held. The same count-and-window shape as the anonymous push refusals (`push::held`).
+/// Atomics only; it lives on the instance's [`KernelIntents`]: no static, no lock, no address key.
+#[derive(Debug)]
+pub struct RunRefusals {
+    /// The plane instance's name (the line names it).
+    instance: Box<str>,
+    /// Refused, monotonic.
+    count: std::sync::atomic::AtomicU64,
+    /// Refused since the last reported one.
+    unreported: std::sync::atomic::AtomicU64,
+    /// When the last one was reported (UNIX ms; 0 = never).
+    reported_at: std::sync::atomic::AtomicU64,
+}
+
+impl RunRefusals {
+    #[must_use]
+    pub fn new(instance: &str) -> Self {
+        Self {
+            instance: instance.into(),
+            count: std::sync::atomic::AtomicU64::new(0),
+            unreported: std::sync::atomic::AtomicU64::new(0),
+            reported_at: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// The instance these refusals are counted for.
+    #[must_use]
+    pub fn instance(&self) -> &str {
+        &self.instance
+    }
+
+    /// The statements this instance had refused so far.
+    #[must_use]
+    pub fn count(&self) -> u64 {
+        self.count.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// One refusal at `now` (UNIX ms): counted; `Some(repeats)` when its line is due (the first of a window, with the
+    /// refusals held since the last line), `None` when it is held for the next one.
+    pub fn refused(&self, now: u64) -> Option<u64> {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.count.fetch_add(1, Relaxed);
+        self.unreported.fetch_add(1, Relaxed);
+        let last = self.reported_at.load(Relaxed);
+        if last != 0 && now.saturating_sub(last) < crate::push::held::REPORT_MS {
+            return None;
+        }
+        self.reported_at
+            .compare_exchange(last, now.max(1), Relaxed, Relaxed)
+            .ok()?;
+        Some(self.unreported.swap(0, Relaxed))
+    }
 }
 
 /// Decides WORK intents (§12.24).
@@ -2692,6 +2763,7 @@ impl<R: PluginRecords> KernelIntents<R> {
         who: Namespace,
     ) -> Self {
         let judge_allowance = JudgeAllowance::new(&who.name);
+        let run_refusals = RunRefusals::new(&who.name);
         Self {
             records,
             held: None,
@@ -2707,6 +2779,7 @@ impl<R: PluginRecords> KernelIntents<R> {
             judge_allowance,
             walk_refusals: super::port_session::WalkRefusals::new(),
             run_tail: None,
+            run_refusals,
         }
     }
 
@@ -3135,6 +3208,10 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         opening: &'a [u8],
     ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
         dial_on(self.services.media.as_deref(), route, opening)
+    }
+
+    fn run_refusals(&self) -> Option<&RunRefusals> {
+        Some(&self.run_refusals)
     }
 
     /// RUN_USAGE (ruling (d)): taken only for a run THIS plugin instance opened. With a caller, only when that

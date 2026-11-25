@@ -30,9 +30,38 @@ pub fn decode_provider_schema<'o>(describe: Records<'o>) -> Result<Option<&'o st
 /// RUN_USAGE: the most bytes its run id holds, the WK_REF text bound WORK_FIND and WORK_SETTLE read.
 pub const MAX_RUN_ID: usize = 128;
 
-/// RUN_USAGE (RUN-ONCE): the record's body is WK_REF (the run's work reference text, 1..=[`MAX_RUN_ID`] bytes) then
-/// RU_EVIDENCE (the plane's 32-byte evidence digest), each once, in that order, and nothing else. Anything
-/// else is RecErr (the adapter's FAULT BadRecords): a final usage that names no run cannot be billed to one.
+/// A work reference as text: 32 lowercase hex digits, the 16 bytes core's work book is keyed by. The ONE parser of
+/// it: core's WORK_FIND, WORK_SETTLE and WORK_STATUS read their references through it (`host_work::parse_reference`
+/// re-exports it), and RUN_USAGE's run is read through it at decode. It lives here because busbar-ports is below
+/// the kernel (the kernel depends on it, never the other way) and the decode must not accept what core's own
+/// reference parser would not.
+#[must_use]
+pub fn parse_work_reference(text: &[u8]) -> Option<[u8; 16]> {
+    fn nibble(digit: u8) -> Option<u8> {
+        match digit {
+            b'0'..=b'9' => Some(digit - b'0'),
+            b'a'..=b'f' => Some(digit - b'a' + 10),
+            _ => None,
+        }
+    }
+    if text.len() != 32 {
+        return None;
+    }
+    let mut reference = [0u8; 16];
+    for (byte, pair) in reference.iter_mut().zip(text.chunks_exact(2)) {
+        let &[high, low] = pair else {
+            return None;
+        };
+        *byte = (nibble(high)? << 4) | nibble(low)?;
+    }
+    Some(reference)
+}
+
+/// RUN_USAGE (RUN-ONCE): the record's body is WK_REF (the run's work reference, [`parse_work_reference`]: 32
+/// lowercase hex digits; J1a) then RU_EVIDENCE (the plane's 32-byte evidence digest), each once, in that order, and
+/// nothing else. Anything else, a run that is not a work reference included, is RecErr (the adapter's FAULT
+/// BadRecords): a final usage that names no run cannot be billed to one, and the run text reaches core's log
+/// fields only as a reference.
 pub fn decode_run_usage(body: &[u8]) -> Result<RunUsage<'_>, RecErr> {
     let mut nested = Records::new(body);
     let run = nested.next().ok_or(RecErr::Size)??;
@@ -49,6 +78,9 @@ pub fn decode_run_usage(body: &[u8]) -> Result<RunUsage<'_>, RecErr> {
     }
     let evidence = <[u8; 32]>::try_from(evidence.body).map_err(|_| RecErr::Size)?;
     if nested.next().is_some() {
+        return Err(RecErr::Size);
+    }
+    if parse_work_reference(run.as_bytes()).is_none() {
         return Err(RecErr::Size);
     }
     Ok(RunUsage { run, evidence })
@@ -919,28 +951,65 @@ mod tests {
         w
     }
 
+    /// Two work references (J1a: a RUN_USAGE's run is one), as bytes and as text.
+    const RUN_REF: &[u8] = b"00112233445566778899aabbccddeeff";
+    const RUN_REF_TEXT: &str = "00112233445566778899aabbccddeeff";
+    const RUN_REF_2: &[u8] = b"ffeeddccbbaa99887766554433221100";
+
     #[test]
     fn run_usage_reads_the_run_id_then_its_evidence_digest() {
-        let w = run_usage_body(&[(tag::WK_REF, b"wk-1"), (tag::RU_EVIDENCE, &[7; 32])]);
+        let w = run_usage_body(&[(tag::WK_REF, RUN_REF), (tag::RU_EVIDENCE, &[7; 32])]);
         let run = decode_run_usage(w.as_bytes()).expect("a well-formed RUN_USAGE");
         assert_eq!(
             run,
             RunUsage {
-                run: "wk-1",
+                run: RUN_REF_TEXT,
                 evidence: [7; 32],
             }
         );
-        let longest = "w".repeat(MAX_RUN_ID);
-        let w = run_usage_body(&[
-            (tag::WK_REF, longest.as_bytes()),
-            (tag::RU_EVIDENCE, &[0; 32]),
-        ]);
+        let w = run_usage_body(&[(tag::WK_REF, RUN_REF_2), (tag::RU_EVIDENCE, &[0; 32])]);
         assert_eq!(
             decode_run_usage(w.as_bytes())
-                .expect("a run id of the WK_REF bound")
-                .run,
-            longest
+                .expect("another work reference")
+                .run
+                .as_bytes(),
+            RUN_REF_2
         );
+    }
+
+    #[test]
+    fn a_work_reference_parses_as_core_reads_it() {
+        assert_eq!(
+            parse_work_reference(RUN_REF),
+            Some([
+                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+                0xee, 0xff
+            ])
+        );
+        assert_eq!(parse_work_reference(b""), None);
+    }
+
+    /// J1a: the run text reaches core's log fields and its WORK_FIND as the plane wrote it, so decode takes it only
+    /// as a work reference (32 lowercase hex digits), the one form WORK_FIND and WORK_SETTLE accept.
+    #[test]
+    fn run_usage_whose_run_is_not_a_work_reference_is_refused_at_decode() {
+        let not_references: [&[u8]; 7] = [
+            b"wk-1",
+            b"run\nBUSBAR-0000 forged log line",
+            b"00112233445566778899AABBCCDDEEFF",
+            b"00112233445566778899aabbccddeef",
+            b"00112233445566778899aabbccddeeff0",
+            b"00112233445566778899aabbccddeefg",
+            b"../../00112233445566778899aabbcc",
+        ];
+        for run in not_references {
+            let w = run_usage_body(&[(tag::WK_REF, run), (tag::RU_EVIDENCE, &[7; 32])]);
+            assert!(
+                decode_run_usage(w.as_bytes()).is_err(),
+                "a run that is not a work reference is refused: {:?}",
+                String::from_utf8_lossy(run)
+            );
+        }
     }
 
     #[test]
@@ -948,19 +1017,19 @@ mod tests {
         let too_long = "w".repeat(MAX_RUN_ID + 1);
         let broken: [&[(u16, &[u8])]; 8] = [
             &[],
-            &[(tag::WK_REF, b"wk-1")],
+            &[(tag::WK_REF, RUN_REF)],
             &[(tag::RU_EVIDENCE, &[7; 32])],
             &[(tag::WK_REF, b""), (tag::RU_EVIDENCE, &[7; 32])],
             &[
                 (tag::WK_REF, too_long.as_bytes()),
                 (tag::RU_EVIDENCE, &[7; 32]),
             ],
-            &[(tag::WK_REF, b"wk-1"), (tag::RU_EVIDENCE, &[7; 31])],
-            &[(tag::RU_EVIDENCE, &[7; 32]), (tag::WK_REF, b"wk-1")],
+            &[(tag::WK_REF, RUN_REF), (tag::RU_EVIDENCE, &[7; 31])],
+            &[(tag::RU_EVIDENCE, &[7; 32]), (tag::WK_REF, RUN_REF)],
             &[
-                (tag::WK_REF, b"wk-1"),
+                (tag::WK_REF, RUN_REF),
                 (tag::RU_EVIDENCE, &[7; 32]),
-                (tag::WK_REF, b"wk-2"),
+                (tag::WK_REF, RUN_REF_2),
             ],
         ];
         for records in broken {

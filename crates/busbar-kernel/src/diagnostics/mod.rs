@@ -1066,6 +1066,12 @@ diagnostics! {
     PLANE_RETIRED_WORD in busbar_contract::diagnostic;
     PLANE_RUN_LIFETIME_INVALID in busbar_contract::diagnostic;
 
+    /// J1b (INTERFACE-MOVE 15:36): a plane's RUN_USAGE statement was not taken; every miss is this one outcome.
+    RUN_STATEMENT_REFUSED = 7117, Plane, Actionable, "run-statement-refused", "1.6.0", false,
+        "A plane's final-usage statement for a run was refused (nothing is billed for it)",
+        "A plane stated a run's final usage (RUN_USAGE) and core did not take it. Every miss is one outcome, whatever the cause: the request has no verified principal (anonymous, delegated or none), the run is unknown, belongs to another instance or another principal, is settled or has expired, or the build does not take run statements at all. Nothing is billed, settled or written for it, and the plane is told nothing of which. busbar counts each refused statement per plane instance and logs this code with the instance name at most once a minute per instance, with the count of statements it held; the log never carries the run text.",
+        "None if it is rare. A plane states a run's final usage once, with the reference its own WORK_OPEN answered, on a request whose caller is the principal that opened the run, while the run is live. Repeated refusals mean the plane states runs it did not open, states them for the wrong caller or twice, or states them after they settled: check the plane's run bookkeeping. On a build that does not take run statements, every one is refused by design.";
+
     /// DATA-PUSH-HELD-TARGET: A data unit's plane stated a push with its own address (the session is refused).
     PUSH_URL_ON_DATA_UNIT = 7120, Plane, Actionable, "push-url-on-data-unit", "1.6.0", false,
         "A data unit's plane stated a push with its own address (the session is refused)",
