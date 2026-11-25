@@ -5,7 +5,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::Poll;
 
@@ -307,6 +307,9 @@ pub struct MemberSlots {
     state: std::sync::Mutex<SlotCounts>,
     queue: tokio::sync::Mutex<()>,
     changed: tokio::sync::Notify,
+    /// The free slots, published under the counts' lock by every change to the limit or the slots
+    /// in use, so a reader of them takes no lock.
+    free: AtomicUsize,
 }
 
 #[derive(Debug)]
@@ -328,6 +331,7 @@ impl MemberSlots {
             }),
             queue: tokio::sync::Mutex::new(()),
             changed: tokio::sync::Notify::new(),
+            free: AtomicUsize::new(limit),
         }
     }
 
@@ -337,17 +341,26 @@ impl MemberSlots {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Publish the free slots of `state` (held under the counts' lock).
+    fn publish(&self, state: &SlotCounts) {
+        self.free
+            .store(state.limit.saturating_sub(state.used), Ordering::Relaxed);
+    }
+
     /// Publish a new limit. Existing streams retain their slots until completion.
     pub fn set_limit(&self, limit: usize) {
-        self.counts().limit = limit;
+        {
+            let mut state = self.counts();
+            state.limit = limit;
+            self.publish(&state);
+        }
         self.changed.notify_one();
     }
 
-    /// Free slots under the published limit.
+    /// Free slots under the published limit: one atomic read, no lock.
     #[must_use]
     pub fn available_permits(&self) -> usize {
-        let state = self.counts();
-        state.limit.saturating_sub(state.used)
+        self.free.load(Ordering::Relaxed)
     }
 
     /// Acquire immediately without passing a queued waiter.
@@ -357,6 +370,7 @@ impl MemberSlots {
             return Err(tokio::sync::TryAcquireError::NoPermits);
         }
         state.used += 1;
+        self.publish(&state);
         Ok(MemberSlot(Arc::clone(self)))
     }
 
@@ -376,6 +390,7 @@ impl MemberSlots {
                 let mut state = self.counts();
                 if state.used < state.limit {
                     state.used += 1;
+                    self.publish(&state);
                     return MemberSlot(Arc::clone(&self));
                 }
             }
@@ -390,7 +405,11 @@ pub struct MemberSlot(Arc<MemberSlots>);
 
 impl Drop for MemberSlot {
     fn drop(&mut self) {
-        self.0.counts().used -= 1;
+        {
+            let mut state = self.0.counts();
+            state.used -= 1;
+            self.0.publish(&state);
+        }
         self.0.changed.notify_one();
     }
 }
@@ -459,6 +478,16 @@ impl MemberPermits {
                 .into_iter()
                 .map(|(d, slots)| (d, Slots::Shared(slots)))
                 .collect(),
+        }
+    }
+
+    /// Side-effect-free: the member's free slots now, one atomic read; `None` = the member has no
+    /// limit and is never at capacity.
+    #[must_use]
+    pub fn available(&self, destination: DestinationId) -> Option<usize> {
+        match self.limits.get(&destination)? {
+            Slots::Fixed(slots) => Some(slots.available_permits()),
+            Slots::Shared(slots) => Some(slots.available_permits()),
         }
     }
 

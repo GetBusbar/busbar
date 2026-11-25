@@ -12,7 +12,8 @@ crate::kind! {
         /// One routing candidate as core sees it. Tail = nested: C_MEMBER text, C_PROVIDER text (a config name,
         /// never a plugin), C_TIER text? (the member's configured tier, verbatim), C_TAG* text, C_COST_TERM*
         /// (CostTermRec + class text). weight = the operator's configured weight; available_concurrency = free
-        /// concurrency permits now (today's DecodedCandidate fields, busbar-contract abi/sdk/hook.rs:161-179).
+        /// concurrency permits now, u32::MAX for a member with no cap (1.5.5's unbounded lane) (today's
+        /// DecodedCandidate fields, busbar-contract abi/sdk/hook.rs:161-179).
         /// flags = C_HAS_* presence bits: a numeric field whose bit is clear has **no sample** (it is 0 and must
         /// not be read as a value; `fastest` demotes such a member, it does not rank it first). Round 6.
         pub struct CandidateRec {

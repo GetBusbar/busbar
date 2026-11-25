@@ -1188,6 +1188,12 @@ impl Drop for Reading {
     }
 }
 
+/// The free slots an uncapped member shows the ordering hooks: the candidate record's ceiling
+/// (`CandidateRec.available_concurrency` is a u32). 1.5.5 realised an uncapped lane as an unbounded
+/// one and fed its free permits (v1.5.5 crates/busbar/src/store/in_memory/availability.rs:687,
+/// crates/busbar/src/proxy/hooks.rs:1036): more than any cap, so the record's ceiling.
+const UNCAPPED_FREE: usize = u32::MAX as usize;
+
 pub struct EgressFarEnd<'e> {
     egress: &'e Egress,
 
@@ -4601,7 +4607,12 @@ impl FarEnd for EgressFarEnd<'_> {
                     route_cost: busbar_contract::signal::SignalBag::new(),
                     tags: facts.map(|f| Arc::clone(&f.tags)).unwrap_or_default(),
                     latency_ms: self.breaker.head_time_ms(m.destination),
-                    available_concurrency: 0,
+                    // An uncapped member shows the record's ceiling, as 1.5.5's unbounded lane did.
+                    available_concurrency: self
+                        .egress
+                        .capacity
+                        .available(m.destination)
+                        .unwrap_or(UNCAPPED_FREE),
                     budget_remaining: None,
                     breaker_state: None,
                     error_rate: None,
