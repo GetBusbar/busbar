@@ -400,8 +400,8 @@ pub fn constraint<'h>(
 
 /// The sender-constraint reading of a build that links no owner of core-issued credentials: it
 /// names no sender constraint and binds nothing, so every head is `Unbound` and every line it is
-/// given is stated unbound. The shipped composition root always installs its owner
-/// (`busbar-core-oauth2`), so this answers only a build or a test that installs none.
+/// given is stated unbound. The shipped composition root always installs its owner, so this
+/// answers only a build or a test that installs none.
 pub const NO_OWNER_CONSTRAINT: ConstraintFn = no_owner_constraint;
 
 fn no_owner_constraint<'h>(
