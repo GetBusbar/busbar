@@ -1245,7 +1245,6 @@ fn unpriced_required_refusal(
 struct UnpricedLane {
     lane: String,
     classes: String,
-    rate_card_present: bool,
     message: String,
 }
 
@@ -1278,7 +1277,6 @@ fn raise_unpriced(
                 section = section,
                 lane = gap.lane.as_str(),
                 classes = %gap.classes,
-                rate_card_present = gap.rate_card_present,
                 "{}",
                 gap.message
             )
@@ -1402,7 +1400,6 @@ fn judge_plane_rate_card(
             ),
             lane: lane.to_owned(),
             classes,
-            rate_card_present: false,
         });
     }
     if !unnamed.is_empty() {
@@ -1591,6 +1588,26 @@ fn validate_cost_model(cfg: &RootCfg, errors: &mut Vec<String>) {
     advisories.log();
 }
 
+/// Completeness of the PRESENT rate card `rate_card` over the configured lanes `lanes`: each
+/// installed plane's row (`decls`, [`judge_plane_rate_card`]), then what the admitted native plane
+/// images DECLARED at describe (`admitted`, [`declared_units::admitted_units`]), judged fail closed.
+fn judge_completeness(
+    decls: &[&crate::plane_driver::registry::PlaneDeclaration],
+    admitted: impl FnOnce() -> Option<Result<Vec<PlaneUnits>, String>>,
+    rate_card: &std::collections::BTreeMap<String, crate::config::RateEntryCfg>,
+    lanes: &[String],
+    errors: &mut Vec<String>,
+    advisories: &mut Advisories,
+) {
+    let flat_rate_card =
+        flat_rate_card_present(rate_card.keys().map(|key| split_plane_lane(key).0));
+    for d in decls {
+        let gaps = judge_plane_rate_card(d, rate_card, flat_rate_card, lanes, errors);
+        raise_unpriced(d, gaps, advisories);
+    }
+    declared_units::judge_declared_units(admitted(), rate_card, lanes, errors);
+}
+
 fn judge_pricing(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advisories) {
     if let Some(rate_card) = &cfg.rate_card {
         for (key, r) in rate_card {
@@ -1634,15 +1651,18 @@ fn judge_pricing(cfg: &RootCfg, errors: &mut Vec<String>, advisories: &mut Advis
     // there is no rate sheet to complete, so completeness is not judged and boot says nothing about it.
     // Once any rate sheet is present, every plane's lanes are judged against it.
     if let Some(rate_card) = cfg.rate_card.as_ref() {
-        let flat_rate_card =
-            flat_rate_card_present(rate_card.keys().map(|key| split_plane_lane(key).0));
-        for d in crate::plane_driver::registry::plane_decls() {
-            let gaps =
-                judge_plane_rate_card(&d.declaration, rate_card, flat_rate_card, &lanes, errors);
-            raise_unpriced(&d.declaration, gaps, advisories);
-        }
-        // The admitted native plane images: what each DECLARED at describe, judged fail closed.
-        declared_units::judge_declared_units(cfg, rate_card, &lanes, errors);
+        let decls: Vec<&crate::plane_driver::registry::PlaneDeclaration> =
+            (crate::plane_driver::registry::plane_decls().iter())
+                .map(|d| &d.declaration)
+                .collect();
+        judge_completeness(
+            &decls,
+            || declared_units::admitted_units(cfg),
+            rate_card,
+            &lanes,
+            errors,
+            advisories,
+        );
     }
     // After completeness, as 1.5.5 ordered it: the stub for unnamed members prints first.
     if let Some(rate_card) = cfg.rate_card.as_ref() {
