@@ -471,9 +471,80 @@ fn a_format_record_read_under_a_foreign_clock_authority_refuses_the_step() {
 /// manifest namespace.
 const DEV_MANIFEST_NS: NamespaceId = NamespaceId(*b"busbar.format1\0\0");
 
-/// The record format the dev builds wrote last (after the dev chain's 1 -> 2 step): the number the
-/// switch's own `RECORD_FORMAT` also reads, so only where the manifest lives tells them apart.
+/// The record format the dev builds wrote last (after the dev chain's 1 -> 2 step). This build
+/// writes format 1 (FORMATS) and reads no other; where the manifest lives refuses the store first.
 const DEV_FORMAT: u32 = 2;
+
+/// `persistence/custody_leftover.rs` `FLEET_CAPS_NAME`: the namespace the pre-release builds kept
+/// fleet cap records in (this build writes `busbar.fleetcaps`, FORMATS 5), one of the pre-release
+/// custody families the boot refuses (BUSBAR-9029). Not partitioned, so a root test can plant a
+/// record in it.
+const FLEET_CAPS_NS: NamespaceId = NamespaceId(*b"busbar.fleetcap1");
+
+/// A fleet cap record a pre-release (1.6.0-dev) build wrote: version 2, a count no unit name is
+/// attached to. Leftover custody: the build that wrote it must settle it.
+const PRE_RELEASE_FLEET_RECORD: &[u8] =
+    br#"{"version":2,"requests":0,"count":3,"spend":0,"units":[]}"#;
+
+/// `rows` committed raw by the old (dev) process, beside what it already holds.
+fn plant(old: &Store, rows: Vec<(NamespaceId, Vec<u8>, Vec<u8>)>) {
+    let mut c = Candidate::default();
+    for (ns, key, value) in rows {
+        c.put.push((ns, key, SecureVec::from(value)));
+    }
+    assert_eq!(old.commit(c).unwrap(), Committed::Applied);
+}
+
+/// A lease row of the boot identity's node registry (`persistence/boot_identity.rs`: instance
+/// `busbar.boot`, schema `busbar.node.v1`, `LeaseRow` = holder (16) ‖ expires_ms (8, BE)) at its
+/// raw address, as a node of the dev build writes it.
+fn lease_row(key: &[u8], expires_ms: u64) -> (NamespaceId, Vec<u8>, Vec<u8>) {
+    let address = busbar_kernel::persistence::scoped::migration_address(
+        true,
+        busbar_kernel::persistence::boot_identity::INSTANCE,
+        busbar_kernel::persistence::boot_identity::NODE_SCHEMA,
+        key,
+    )
+    .expect("a node registry address");
+    let mut value = vec![7u8; 16];
+    value.extend_from_slice(&expires_ms.to_be_bytes());
+    (NamespaceId(address.namespace), address.key, value)
+}
+
+/// The writer lease key of a dev node (`writer:` ‖ epoch (8, BE) ‖ writer (16)).
+fn writer_lease_key(epoch: u64, writer: u8) -> Vec<u8> {
+    [b"writer:".as_slice(), &epoch.to_be_bytes(), &[writer; 16]].concat()
+}
+
+/// The store's clock in ms, as every lease is stamped and judged.
+fn store_now_ms(
+    rt: &tokio::runtime::Runtime,
+    backend: &std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+) -> u64 {
+    rt.block_on(backend.clock(backend.info().dataset))
+        .expect("the store's clock")
+        .unix_seconds
+        * 1_000
+}
+
+/// `persistence/partition.rs` `namespace`, mirrored: the derived namespace of a partitioned
+/// custody family (kernel-private there). If the two ever differ, the planted record lands where
+/// no scan looks and the refusal tests below fail loudly; they never pass silently.
+fn partition(owner: &[u8; 16], parts: &[&[u8]]) -> NamespaceId {
+    let mut hash = busbar_contract::digest::Sha256Stream::new();
+    hash.update(b"busbar.persistence.partition/1\0");
+    hash.update(owner);
+    hash.update((parts.len() as u64).to_be_bytes());
+    for part in parts {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part);
+    }
+    let digest = hash.finish();
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[0] |= 0x80;
+    NamespaceId(bytes)
+}
 
 /// A store exactly as a pre-release (1.6.0 development) build at format 2 left it, with `rows`
 /// beside it: its manifest (this store's own, at [`DEV_FORMAT`], no step under way) only in
@@ -495,7 +566,7 @@ fn dev_format_two_store(
         dev_manifest[at..at + 4].copy_from_slice(&DEV_FORMAT.to_le_bytes());
     }
     assert_eq!(dev_manifest[72..76], [0; 4], "no step under way");
-    // Its first start published away (absent), as every older-format fixture above.
+    // Its first start published away (absent), as `current_store` leaves it.
     let mut moved = Candidate::default();
     moved.delete.push((ns, manifest.key.clone()));
     moved
@@ -746,7 +817,7 @@ fn a_production_record_format_step_restores_the_pre_step_guards_first() {
                 && busbar_migrate::records::initial_cursor(from).is_none(),
             "TRIPWIRE: a production record-format step from format {from} exists. Before it \
              ships, restore in crates/busbar/src/root/boot.rs `admit_format` what FORMATS2 d1 \
-             deleted (see `git show 5792a3e9e5:crates/busbar/src/root/boot.rs`, \
+             deleted (see `git show 3c3715583f:crates/busbar/src/root/boot.rs`, \
              `refuse_older_format_custody`): SW-BRICK's BUSBAR-9029 pre-release custody scan of \
              the store as it is, BEFORE the step opens \
              (`custody_leftover::leftover_custody_before_admission`, refused through \
@@ -756,7 +827,7 @@ fn a_production_record_format_step_restores_the_pre_step_guards_first() {
              (`NodeLeases::same_rows`) and its lease rows as the opening's exact predicates \
              (`Startup::with_opening_predicates`, refused when `Startup::opening_refused`); and \
              their tests, retired by name in parity rows FORMATS (`git show \
-             3f08bce042:crates/busbar/src/root/tests/format_admission.rs`). Then change this test."
+             3c3715583f:crates/busbar/src/root/tests/format_admission.rs`). Then change this test."
         );
     }
 }
