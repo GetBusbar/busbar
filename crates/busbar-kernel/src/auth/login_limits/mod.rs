@@ -63,6 +63,10 @@ pub struct LoginGuard {
     begins: Mutex<node::BeginCeiling>,
     /// The node ceiling of redirect callbacks: its own count, so a begin flood never refuses one.
     callbacks: Mutex<node::BeginCeiling>,
+    /// The node ceiling of credential sign-in begins: its own count, apart from the redirect ones.
+    credential_begins: Mutex<node::BeginCeiling>,
+    /// The node ceiling of credential form submissions: its own count, apart from every other.
+    credential_submits: Mutex<node::BeginCeiling>,
     alarm: Mutex<node::GlobalAlarm>,
     breakers: Mutex<HashMap<String, node::Breaker>>,
     admin: Mutex<node::AdminTable>,
@@ -111,6 +115,8 @@ impl LoginGuard {
             sources: Mutex::default(),
             begins: Mutex::default(),
             callbacks: Mutex::default(),
+            credential_begins: Mutex::default(),
+            credential_submits: Mutex::default(),
             alarm: Mutex::default(),
             breakers: Mutex::default(),
             admin: Mutex::default(),
@@ -476,6 +482,79 @@ impl LoginGuard {
         None
     }
 
+    /// THE CREDENTIAL BEGIN: `Some(retry_after_secs)` when this credential sign-in begin is
+    /// refused before its begin step (and the login cookie it mints), else `None` and it is
+    /// counted:
+    ///
+    /// 1. THE NODE CEILING: at most [`LoginLimitsPolicy::credential_ceiling_per_minute`] credential
+    ///    begins a minute on this node, whatever their sources (also with the per-source limiter
+    ///    disabled), counted apart from the redirect begins and callbacks and from the credential
+    ///    submissions, so no flood of one refuses another;
+    /// 2. PER SOURCE: the per-source budget every begin, callback and credential submission shares
+    ///    (`None` or an unknown source: the shared bucket).
+    ///
+    /// Logged and audited as a begin throttle: BUSBAR-4070 `limiter=credential_begin_ceiling`
+    /// under `source:node`, or BUSBAR-4033 `limiter=credential_begin` under the source.
+    #[must_use]
+    pub fn credential_begin_throttled(
+        &self,
+        method: &str,
+        source: Option<ClientSource>,
+        now: u64,
+    ) -> Option<u64> {
+        let policy = self.policy();
+        let ceiling = policy.credential_ceiling_per_minute();
+        // Held to the count, so concurrent begins never pass the ceiling together.
+        let mut begins = lock(&self.credential_begins);
+        if begins.full(ceiling, now) {
+            drop(begins);
+            return Some(self.throttled_begin(
+                &policy,
+                method,
+                "node",
+                "credential_begin_ceiling",
+                now,
+            ));
+        }
+        let ip = match source {
+            Some(ClientSource::Known(ip)) => Some(ip),
+            Some(ClientSource::Unknown(_)) | None => None,
+        };
+        if let Some(label) = self.source_spent(&policy, ip, now) {
+            drop(begins);
+            return Some(self.throttled_begin(&policy, method, &label, "credential_begin", now));
+        }
+        begins.count(now);
+        None
+    }
+
+    /// THE CREDENTIAL SUBMISSION'S NODE CEILING: `Some(retry_after_secs)` when this node already
+    /// took [`LoginLimitsPolicy::credential_ceiling_per_minute`] credential form submissions in the
+    /// minute, whatever their sources and also with the per-source limiter disabled: this one is
+    /// refused before its single-use claim (a core store call), the limiter's per-account store
+    /// calls and the plugin. Else `None`, and it is counted. Its count is the submissions' own,
+    /// apart from every begin and callback. The per-source and per-account limits follow in
+    /// [`judge`]. Logged (BUSBAR-4071, `limiter=credential_submit_ceiling`) and audited
+    /// `auth.login_throttled` under `source:node`, as the other ceilings' refusals are.
+    #[must_use]
+    pub fn credential_submit_throttled(&self, method: &str, now: u64) -> Option<u64> {
+        let policy = self.policy();
+        let ceiling = policy.credential_ceiling_per_minute();
+        let mut submits = lock(&self.credential_submits);
+        if submits.full(ceiling, now) {
+            drop(submits);
+            return Some(self.throttled_begin(
+                &policy,
+                method,
+                "node",
+                "credential_submit_ceiling",
+                now,
+            ));
+        }
+        submits.count(now);
+        None
+    }
+
     /// THE LOGIN AUDIT GATE for a row the hosted flow writes itself: `true` when one row of
     /// `action` about `subject` is to be written (the first in its minute and, for a rejection or
     /// throttle row, within the node's 60-a-minute login audit budget; a success row is never
@@ -503,12 +582,13 @@ impl LoginGuard {
         now: u64,
     ) -> u64 {
         let principal = crate::cold::auth::login::source_principal(label);
-        // The code names the limiter that refused: the node's begin ceiling (4070), the node's
-        // callback ceiling or a source's callback budget (4071) or a source's begin budget (4033).
-        // The node's two ceilings both audit under `source:node`, each with its own latch (a begin
-        // ceiling refusal never hides the callback ceiling's in the same minute) and outside every
-        // budget: their latches bound them to one row a minute each, and the node-wide refusal is
-        // the one row the operator must get. A source's row spends the shared budget.
+        // The code names the limiter that refused: a node begin ceiling, redirect or credential
+        // (4070); the node's callback or credential submission ceiling, or a source's callback
+        // budget (4071); or a source's begin budget, redirect or credential (4033). The node's
+        // ceilings all audit under `source:node`, each with its own latch (no ceiling's refusal
+        // hides another's in the same minute). The begin and callback ceilings' rows are outside
+        // every budget: their latches bound them to one row a minute each, and the node-wide
+        // refusal is the one row the operator must get. A source's row spends the shared budget.
         let (code, budget, subject) = match limiter {
             "ceiling" => (
                 LOGIN_BEGIN_CEILING,
@@ -519,6 +599,16 @@ impl LoginGuard {
                 LOGIN_CALLBACK_THROTTLED,
                 node::AuditBudget::Exempt,
                 "source:node:callback",
+            ),
+            "credential_begin_ceiling" => (
+                LOGIN_BEGIN_CEILING,
+                node::AuditBudget::Shared,
+                "source:node:credential_begin",
+            ),
+            "credential_submit_ceiling" => (
+                LOGIN_CALLBACK_THROTTLED,
+                node::AuditBudget::Shared,
+                "source:node:credential_submit",
             ),
             "callback" => (
                 LOGIN_CALLBACK_THROTTLED,

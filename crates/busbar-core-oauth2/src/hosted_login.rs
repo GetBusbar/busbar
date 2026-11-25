@@ -221,8 +221,16 @@ async fn begin(
 }
 
 /// A credential login's BEGIN through `door`: the plugin's form, kept as the one the method
-/// declares, or no start at all.
+/// declares, or no start at all. First the node's credential begin ceiling and then the sender's
+/// per-source budget (2B-features 16:16: as the redirect begins and callbacks take theirs); only
+/// then the begin step.
 async fn credential_begun(door: &dyn FormDoor, method: &str, begin: BeginLogin) -> Begun {
+    if let Some(retry_after_secs) =
+        door.guard()
+            .credential_begin_throttled(method, door.source(), door.now())
+    {
+        return Begun::Throttled { retry_after_secs };
+    }
     match door.begin(method, begin).await {
         LoginOutcome::Prompt(form) => {
             door.remember(method, &form);
@@ -240,12 +248,15 @@ fn token_redirect_uri(public_url: &str) -> String {
 
 /// How a method's sign-in began: the identity provider's authorization URL with the plugin's
 /// STATE as the kernel sealed it, core's credential form, or no start at all: an outage (with the
-/// retry the plugin stated), or a refusal (and why, as its audit row states it).
+/// retry the plugin stated), a refusal (and why, as its audit row states it), or a credential
+/// begin a node ceiling or the per-source budget refused before its begin step (429, audited by
+/// the limiter).
 enum Begun {
     Redirect(RedirectStart),
     Prompt(LoginForm),
     Outage { retry_after_secs: Option<u64> },
     Refused(FailReason),
+    Throttled { retry_after_secs: u64 },
 }
 
 /// The largest `Set-Cookie` value the login cookie may take: what every browser keeps for one
@@ -384,6 +395,9 @@ fn begin_answer(
         }
 
         Begun::Refused(reason) => refused(reason),
+
+        // The limiter already logged and audited it; no cookie is set.
+        Begun::Throttled { retry_after_secs } => too_many_attempts(retry_after_secs),
     }
 }
 
@@ -981,8 +995,9 @@ async fn credential_submit(
     .await
 }
 
-/// A credential form submission through `door`, up to the verified principal: the form's checks
-/// ([`credential_precheck`]), the single-use claim, then the limiter and the plugin
+/// A credential form submission through `door`, up to the verified principal. In this order: the
+/// form's checks ([`credential_precheck`]), the node's credential submission ceiling, the
+/// single-use claim, then the limiter's per-source and per-account steps and the plugin
 /// ([`FormDoor::attempt`]). Every refusal clears the cookie.
 async fn credential_signed_in(
     door: &dyn FormDoor,
@@ -1003,6 +1018,15 @@ async fn credential_signed_in(
         |method| door.kind_of(method),
         &|row: &LoginAudit| door.audit(row),
     )?;
+    // 2B-features 16:16: the node's credential submission ceiling, before the claim (a store
+    // call), the limiter's per-account store calls and the plugin, also with the per-source
+    // limiter off. Every submission past its checks spends one, a replayed one included.
+    if let Some(retry_after_secs) = door
+        .guard()
+        .credential_submit_throttled(&cookie.method, door.now())
+    {
+        return Err(Box::new(clear_and(too_many_attempts(retry_after_secs))));
+    }
     claim_once(door, &cookie).await?;
 
     let verdict = door
