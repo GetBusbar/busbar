@@ -2741,3 +2741,91 @@ async fn an_open_instance_reopens_by_verb_and_a_stopped_one_is_refused() {
         "one applied reopen and four refused ones, each audited once: {rows:?}"
     );
 }
+
+/// PT2 CHAIN-REOPEN-IDEMPOTENCY (2A-sec ruling 25 Nov 02:30): the reopen is replayed by the root's
+/// one replay wrapper, as the trust decisions are. A retry under the same `Idempotency-Key` and the
+/// same request is answered the first 204, marked replayed, and never runs the reopen again (run
+/// again it would answer 409: the instance is no longer open). The key binds the instance the path
+/// names and the body: another instance or other bytes under that key are refused
+/// `idempotency_mismatch`, and the other instance is not reopened.
+#[tokio::test]
+async fn a_replayed_reopen_key_reopens_once_and_answers_the_first_answer() {
+    use busbar_plugin_abi::types::KindCode;
+    let (_bare, mounted) = the_real_surface_bare_and_mounted().await;
+    let open = busbar_plugin_loader::instance::faulted_instance_for_test(
+        KindCode::Hook,
+        "pt2-replay-open",
+        false,
+    )
+    .expect("the booted node has its plugin slot table");
+    let other = busbar_plugin_loader::instance::faulted_instance_for_test(
+        KindCode::Hook,
+        "pt2-replay-other",
+        false,
+    )
+    .expect("the booted node has its plugin slot table");
+    assert!(!open.is_live() && !other.is_live());
+
+    let reopen = |name: &str| format!("/api/v1/admin/plugins/hook/{name}/reopen");
+    let ask = async |path: &str, body: &[u8]| {
+        send(
+            &mounted,
+            "POST",
+            path,
+            body.to_vec(),
+            Some(THE_OPERATORS_CREDENTIAL),
+            Some("reopen-once"),
+        )
+        .await
+    };
+
+    let (status, first, _) = ask(&reopen("pt2-replay-open"), b"").await;
+    assert_eq!(
+        status,
+        204,
+        "an open instance reopens: {}",
+        String::from_utf8_lossy(&first)
+    );
+    assert!(open.is_live(), "the reopened instance serves the next call");
+
+    let (status, again, headers) = ask(&reopen("pt2-replay-open"), b"").await;
+    assert_eq!(
+        status,
+        204,
+        "a retry is answered the first answer, not run again: {}",
+        String::from_utf8_lossy(&again)
+    );
+    assert_eq!(again, first, "a retry: the first body's bytes");
+    assert!(
+        headers
+            .iter()
+            .any(|(name, value)| name == "idempotent-replayed" && value == "true"),
+        "marked as replayed: {headers:?}"
+    );
+
+    for (path, body, why) in [
+        (
+            reopen("pt2-replay-other"),
+            &b""[..],
+            "another instance under a used key",
+        ),
+        (
+            reopen("pt2-replay-open"),
+            &br#"{"another":"body"}"#[..],
+            "other bytes under a used key",
+        ),
+    ] {
+        let (status, refused, _) = ask(&path, body).await;
+        assert_eq!(status, 409, "{why}: {}", String::from_utf8_lossy(&refused));
+        assert_eq!(
+            json_of(&refused)["error"]["reason"].as_str(),
+            Some("idempotency_mismatch"),
+            "{why}: {}",
+            String::from_utf8_lossy(&refused)
+        );
+    }
+    assert!(
+        !other.is_live(),
+        "a refused replay reopened no other instance"
+    );
+}
