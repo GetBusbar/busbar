@@ -13,7 +13,6 @@ use axum::{
 use crate::diagnostics::{
     diag_debug, diag_error, diag_warn, ADMIN_AUTH_CHAIN_EMPTY, ADMIN_CHAIN_STALLED,
     ADMIN_FORBIDDEN_SUPPRESSED, ADMIN_MODULE_UNRESOLVED, ADMIN_OFFLOAD_SATURATED,
-    KEYS_IN_CHAIN_PASSTHROUGH_CONFLICT,
 };
 use crate::state::App;
 use busbar_contract::auth_calls::{
@@ -43,7 +42,7 @@ use crate::off_path::auth::chain::{
     admin_door_from_bindings, admin_head_with, admin_keys_arm, module_scope_cap,
 };
 
-const AUTH_SCHEME_BEARER: &str = "bearer";
+pub(crate) const AUTH_SCHEME_BEARER: &str = "bearer";
 
 pub const HEALTHZ_PATH: &str = "/healthz";
 pub const LIVEZ_PATH: &str = "/livez";
@@ -784,7 +783,36 @@ pub(crate) fn carried_named<'h, 'c>(
 
 /// The credential one carrier line holds: the bearer token on `authorization`, else the value.
 fn carried_token(value: &HeaderValue, authorization: bool) -> Option<&str> {
-    let value = value.to_str().ok()?;
+    carried_line(value.as_bytes(), authorization)
+}
+
+/// The credential one line of carrier `field` holds (its value bytes as held): [`carried_line`] with the bearer
+/// grammar on `authorization`, as [`carried_named`] reads a head.
+pub(crate) fn carried_field<'v>(field: &str, value: &'v [u8]) -> Option<&'v str> {
+    carried_line(value, field.eq_ignore_ascii_case(AUTHORIZATION.as_str()))
+}
+
+/// THE ONE test of whether `value` is a header line (designer 2A-sec-B RC6): the bytes a header map holds as one
+/// field value (`http::HeaderValue`'s rule: tab or any byte from 0x20 but DEL), so what a Caller-source walk captures
+/// (`caller_source::AdmittedHead::capture`) is the line the gate's header map holds; whether that line is then READ
+/// as a credential is [`carried_line`]'s (visible ASCII only), the same reading for both.
+pub(crate) fn header_line(value: &[u8]) -> bool {
+    value
+        .iter()
+        .all(|&b| (b >= 0x20 && b != 0x7f) || b == b'\t')
+}
+
+/// [`carried_token`] over a line's value bytes as held (a header line's value): the ONE grammar, also read in
+/// place over a Caller-source walk's wiped carrier line (`caller_source::AdmittedHead::presented`). Visible
+/// ASCII only, as `HeaderValue::to_str` reads it.
+pub(crate) fn carried_line(value: &[u8], authorization: bool) -> Option<&str> {
+    if !value
+        .iter()
+        .all(|&b| b == b'\t' || (0x20..0x7f).contains(&b))
+    {
+        return None;
+    }
+    let value = std::str::from_utf8(value).ok()?;
     if authorization {
         AuthMiddleware::extract_bearer_token(value)
     } else {
@@ -2240,12 +2268,6 @@ async fn auth_middleware_held(
     };
 
     let mut consumed = gate_consumed(&app, is_admin, proof_proven);
-    consumed.caller = verified_caller_credential(
-        inbound
-            .as_ref()
-            .map(|admission| admission.inner.credential.as_ref()),
-        client_token,
-    );
 
     if is_admin {
         // THE ADMIN DOOR'S FAILURE BUDGET: a source that has presented too many refused admin
@@ -2597,19 +2619,6 @@ async fn auth_middleware_held(
         });
     }
 
-    if app.auth.keys_in_chain && app.upstream_creds() == UpstreamCreds::Passthrough {
-        static WARN_ONCE: std::sync::Once = std::sync::Once::new();
-        WARN_ONCE.call_once(|| {
-            diag_warn!(
-                KEYS_IN_CHAIN_PASSTHROUGH_CONFLICT,
-                "auth.chain names `keys` with upstream_credentials: passthrough: the keys verifier \
-                 requires a valid virtual key on every request and supersedes passthrough's \
-                 accept-and-forward-caller-credential intent. Use upstream_credentials: own (or omit \
-                 it) alongside `keys`."
-            );
-        });
-    }
-
     // BA-F-9: a request that is not an admin request is admitted by the native data chain
     // (`NativeChain`) alone, before this router sees it. One reaching this layer with no native
     // admission was admitted by nobody: it is refused, and no chain runs here for it.
@@ -2676,18 +2685,6 @@ async fn auth_middleware_held(
         } => signed_authority.clone(),
         _ => None,
     };
-    // SEC-01 LOCK 2 (fail closed): only a credential no Busbar verifier accepted as Busbar's own (no
-    // virtual key, delegated token, spent ticket or signed key, nor a provider `auth.admin_auth` also
-    // lists: an operator position) is marked foreign, the only kind the
-    // far end relays by passthrough; any other stays unmarked and is never relayed.
-    if !inbound.inner.signed
-        && !accepted_as_busbar_own(&verdict, consumed.ticket.is_some(), &app.admin_chain)
-    {
-        consumed.caller = consumed
-            .caller
-            .take()
-            .map(CallerCredential::foreign_to_busbar);
-    }
     let resolved = match resolve_identity_from_bindings(app.role_bindings(), verdict) {
         Ok(admitted) if inbound.claim_replay().await => Ok(admitted),
         Ok(_) => Err(IdentityRefusal::Denied),
@@ -2785,8 +2782,7 @@ fn admits_ungoverned_under(
 pub mod admit;
 
 pub mod caller_credential;
-use caller_credential::{accepted_as_busbar_own, verified_caller_credential};
-pub use caller_credential::{CallerCredential, ConsumedCredentials};
+pub use caller_credential::ConsumedCredentials;
 
 pub mod audience;
 

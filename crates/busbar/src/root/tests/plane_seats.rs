@@ -408,6 +408,7 @@ async fn catalog_with_cap(
             },
             want_keys: vec!["context_max".into()],
             settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+            caller_carriers: Vec::new(),
         }],
     )
     .unwrap();
@@ -494,6 +495,151 @@ async fn catalog_with_cap(
     )
 }
 
+/// BYOK-MODEL rule 6 and rule 9 at the root: a member with no credential of its own (a Caller source: the caller
+/// brings the key) is not ASSEMBLED into the probe set, and the seat captures exactly the carriers its
+/// Caller-source members read; a seat with none captures nothing. The control: every other member is probed.
+#[tokio::test]
+async fn a_caller_source_member_is_not_assembled_into_the_probe_set() {
+    let (mut catalog, _, _) = catalog().await;
+    let mut set = SeatMemberSet::of("mcp", &upstreams()).unwrap();
+    extend_catalog("mcp", &mut set, &catalog).unwrap();
+    assert!(
+        caller_fields_of(Some(&catalog)).is_none(),
+        "control: no Caller-source member, nothing captured"
+    );
+    let all = probe_targets(&set, Some(&catalog));
+    let (pair, caller) = catalog
+        .sealed
+        .associations
+        .iter_mut()
+        .next()
+        .expect("the catalog has a member");
+    let pair = pair.clone();
+    caller.source = busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Caller(
+        busbar_kernel::auth_bindings::caller_source::choose_carrier(
+            &[busbar_ports::auth::DeclaredCarrier {
+                place: busbar_ports::auth::CarrierPlace::Header,
+                field: "x-api-key".into(),
+                scheme: None,
+                proof: false,
+            }],
+            &[],
+        )
+        .unwrap(),
+    );
+    let destination = caller.destination;
+    let probes = probe_targets(&set, Some(&catalog));
+    assert!(
+        !probes.iter().any(|probe| probe.destination == destination),
+        "{pair:?}: the Caller-source member is never assembled into the probe set"
+    );
+    assert_eq!(
+        probes.len(),
+        all.iter()
+            .filter(|probe| probe.destination != destination)
+            .count(),
+        "every other member is still probed"
+    );
+    assert_eq!(
+        caller_fields_of(Some(&catalog))
+            .as_deref()
+            .and_then(|routes| routes.fields(&pair.0).map(<[Box<str>]>::to_vec)),
+        Some(vec![Box::<str>::from("x-api-key")]),
+        "a walk of the Caller-source member's set captures the one carrier it reads"
+    );
+}
+
+/// BYOK, the walks with no pending admission (designer 2A-sec-B 16:32 RC8): such a walk captures by the seat's OWN
+/// member set (the instance's registration set: `PortEgress::far_end_bound` with no receipt), and the seat's Caller
+/// routes are keyed by its catalog's walk keys alone, never by that set. So even when EVERY catalog member is a
+/// Caller source, the walk with no admission (a nested child's unit, a port-mount request with no governed key)
+/// captures nothing; every catalog set captures its carrier (the control).
+#[tokio::test]
+async fn the_seat_s_own_member_set_is_never_a_caller_route() {
+    let (mut catalog, _, _) = catalog().await;
+    let mut set = SeatMemberSet::of("mcp", &upstreams()).unwrap();
+    extend_catalog("mcp", &mut set, &catalog).unwrap();
+    let carrier = busbar_kernel::auth_bindings::caller_source::choose_carrier(
+        &[busbar_ports::auth::DeclaredCarrier {
+            place: busbar_ports::auth::CarrierPlace::Header,
+            field: "x-api-key".into(),
+            scheme: None,
+            proof: false,
+        }],
+        &[],
+    )
+    .unwrap();
+    for association in catalog.sealed.associations.values_mut() {
+        association.source =
+            busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Caller(
+                carrier.clone(),
+            );
+    }
+    let routes = caller_fields_of(Some(&catalog)).expect("every catalog member is a Caller source");
+    for (walk, _) in catalog.sealed.associations.keys() {
+        assert!(
+            routes.fields(walk).is_some(),
+            "control: the catalog set {walk:?} captures its carrier"
+        );
+    }
+    assert_eq!(
+        set.member_set, "mcp",
+        "the seat's own set is its registration set"
+    );
+    assert!(
+        routes.fields(&set.member_set).is_none(),
+        "the seat's own set is no Caller route: a walk with no pending admission captures nothing"
+    );
+}
+
+/// BYOK-MODEL rule 6 (designer 2A-sec P8): the probe set leaves out the Caller-source MEMBER, not every member at
+/// its destination. An Operator member whose destination a Caller-source association also names keeps its probe;
+/// the Caller-source member is never probed, whichever destination it names.
+#[tokio::test]
+async fn probes_leave_out_the_caller_source_member_not_its_destination() {
+    let (mut catalog, _, _) = catalog().await;
+    let mut set = SeatMemberSet::of("mcp", &upstreams()).unwrap();
+    extend_catalog("mcp", &mut set, &catalog).unwrap();
+    let pairs: Vec<(String, String)> = catalog.sealed.associations.keys().cloned().collect();
+    assert!(pairs.len() >= 2, "the catalog has two members: {pairs:?}");
+    let (caller, operator) = (pairs[0].clone(), pairs[1].clone());
+    let shared = catalog.sealed.associations[&operator].destination;
+    let probed = |probes: &[ProbeTarget], pair: &(String, String)| {
+        probes
+            .iter()
+            .any(|probe| probe.member_set == pair.0 && probe.qualified_member == pair.1)
+    };
+    assert!(
+        probed(probe_targets(&set, Some(&catalog)).as_slice(), &operator),
+        "control: the Operator member is probed"
+    );
+    let association = catalog.sealed.associations.get_mut(&caller).unwrap();
+    association.source =
+        busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Caller(
+            busbar_kernel::auth_bindings::caller_source::choose_carrier(
+                &[busbar_ports::auth::DeclaredCarrier {
+                    place: busbar_ports::auth::CarrierPlace::Header,
+                    field: "x-api-key".into(),
+                    scheme: None,
+                    proof: false,
+                }],
+                &[],
+            )
+            .unwrap(),
+        );
+    // The Caller-source association names the Operator member's destination.
+    association.destination = shared;
+    let probes = probe_targets(&set, Some(&catalog));
+    assert!(
+        probed(probes.as_slice(), &operator),
+        "{operator:?}: an Operator member sharing a destination with a Caller association is still probed"
+    );
+    assert!(
+        !probed(probes.as_slice(), &caller),
+        "{caller:?}: the Caller-source member is never assembled into the probe set"
+    );
+}
+
 #[tokio::test]
 async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() {
     let (catalog, fast, slow) = catalog().await;
@@ -547,7 +693,7 @@ async fn catalog_seat_uses_sealed_routes_policies_targets_and_shared_capacity() 
         .capacity
         .try_acquire(set.member_sets[slow.as_str()].members()[0].destination)
         .is_some());
-    let probes = probe_targets(&set);
+    let probes = probe_targets(&set, Some(&catalog));
     for (pair, association) in &catalog.sealed.associations {
         assert!(probes.iter().any(|probe| probe.member_set == pair.0
             && probe.qualified_member == pair.1
@@ -2001,10 +2147,10 @@ fn a_plane_pools_policy_reaches_its_walk() {
     );
 }
 
-/// SEC-01 LOCK 1 at the root: a section member set is read only on a plane outside the passthrough
-/// predicate (a plane that walks provider-backed members has its sets read by the provider
-/// catalog), so whatever its config says (`upstream_credentials: passthrough`), the root never
-/// marks one of its members passthrough, and the seat's egress is not admitted for it.
+/// BYOK-MODEL at the root: a section member set is read only on a plane that walks no provider-backed member (a
+/// plane that does has its sets read by the provider catalog), so whatever its config says
+/// (`upstream_credentials: passthrough`), none of its members is a Caller source and its seat captures nothing of
+/// any request's head for one.
 #[test]
 fn a_section_set_stating_passthrough_marks_no_member_passthrough() {
     // Control first: the set's other words reach its walk.
@@ -2023,16 +2169,9 @@ fn a_section_set_stating_passthrough_marks_no_member_passthrough() {
         busbar_kernel_egress::OnExhausted::LeastBad,
         "control: the set's policy reaches its walk"
     );
-    for member in search.members() {
-        assert!(
-            !member.passthrough,
-            "{}: a member of a plane outside the predicate is never marked passthrough",
-            member.name.as_str()
-        );
-    }
     assert!(
-        !admits_passthrough(None),
-        "a seat with no provider catalog is not admitted for passthrough"
+        caller_fields_of(None).is_none(),
+        "a seat with no provider catalog has no Caller-source member: it captures no carrier"
     );
 }
 
@@ -2359,6 +2498,7 @@ fn red_3g_deals_a_root_pool_named_after_a_knob_as_a_pool() {
                 words,
                 want_keys: vec!["context_max".into()],
                 settings_schema: Some(LLM_SETTINGS_SCHEMA.into()),
+                caller_carriers: Vec::new(),
             },
         ],
     )
@@ -3000,7 +3140,8 @@ async fn a_registration_auth_is_selected_by_its_bound_instance_and_never_dialled
     let lane = |member: &str| format!("mcp{}{member}", busbar_kernel::governance::PLANE_LANE_SEP);
     assert!(rows.iter().all(|row| *row.key.plane == *"mcp"
         && *row.key.member == *lane(&row.upstream)
-        && row.mode == busbar_contract::config::UpstreamCreds::Own));
+        && row.source
+            == busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Operator));
     assert_eq!(
         selected,
         [
@@ -3283,7 +3424,8 @@ mod held_http_credential {
                 auth_instance: 21,
                 credential_namespace: 1,
                 style_flags: 0,
-                mode: busbar_contract::config::UpstreamCreds::Own,
+                source:
+                    busbar_kernel::auth_bindings::caller_source::UpstreamCredentialSource::Operator,
                 cache_max_s: None,
             },
             port,

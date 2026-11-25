@@ -5,7 +5,7 @@
 //! every upstream request from the head fields core lends it (`HttpIn::each_header`, a selector's
 //! `FrozenRequest::with_selection_input`), so a field it is never lent never reaches an upstream.
 //! The upstream gets only what core seals for it; a caller's own credential reaches an upstream only
-//! through core's configured passthrough (the lent `CallerCredential`), never through the plane.
+//! through a Caller source read at its one resolution point, never through the plane.
 //! Each test sends every carrier a client credential travels in, on each data path and chain, and
 //! asserts the plane is lent none of them.
 

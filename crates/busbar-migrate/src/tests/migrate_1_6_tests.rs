@@ -889,6 +889,172 @@ fn a_login_client_that_differs_from_settings_is_refused() {
     );
 }
 
+/// BYOK-MODEL rule 3 (red): 1.5.5's open front door written `auth.chain: []` (its BYOK recipe with
+/// `upstream_credentials: passthrough`) upgrades to `auth.chain: [anonymous]`, and the anonymous
+/// binding the upgrade writes carries the caller-credential grant (`allow_caller_credential: ["*"]`)
+/// beside the 1.5.5 reach, with one BUSBAR-8014 line. Idempotent over its own output.
+#[test]
+fn a_1_5_5_empty_chain_upgrades_to_anonymous_carrying_the_caller_credential_grant() {
+    let (after, report) = passes(
+        "auth:\n  chain: []\npools:\n  fast: { upstream_credentials: passthrough, members: [] }\n",
+        &facts(),
+    )
+    .unwrap();
+    assert_eq!(after.at("auth").at("chain"), &value("[anonymous]"));
+    let binding = after.at("auth").at("role_bindings").at("anonymous").at("*");
+    assert_eq!(
+        binding.at(busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL),
+        &value("['*']"),
+        "the open relay's binding carries the grant: {binding:?}"
+    );
+    assert!(
+        report.iter().any(|line| line.starts_with("BUSBAR-8014")),
+        "{report:?}"
+    );
+    let (again, report) = passes(&yaml::to_string(&after).unwrap(), &facts()).unwrap();
+    assert!(yaml::same_tree(&again, &after));
+    assert!(report.is_empty(), "{report:?}");
+}
+
+/// Control: a chain naming any member is the operator's and is kept as written, with no grant.
+#[test]
+fn a_1_5_5_chain_naming_a_member_gains_no_caller_credential_grant() {
+    let (after, _) = passes(
+        "identity-providers:\n  corp: { module: header, settings: {} }\nauth:\n  chain: [corp]\n",
+        &facts(),
+    )
+    .unwrap();
+    assert_eq!(after.at("auth").at("chain"), &value("[corp]"));
+    assert!(after
+        .at("auth")
+        .at("role_bindings")
+        .at("corp")
+        .at("*")
+        .at(busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL)
+        .is_null());
+}
+
+/// B3 (BYOK-MODEL, designer 2A-sec 15:40; the 15:02 ruling): every 1.5.5 spelling of the empty chain
+/// (no `auth:` block, a bare `chain:`, `chain: []`) is the same open relay and upgrades by ONE
+/// predicate to `chain: [anonymous]`, and the migrator writes `allow_caller_credential: ["*"]` ONLY
+/// when the config has a passthrough member (a config with none gains no grant: a set added later
+/// would be open to anonymous callers with no decision by the operator).
+#[test]
+fn every_1_5_5_empty_chain_spelling_upgrades_alike_and_the_grant_follows_a_passthrough_member() {
+    let spellings = [
+        ("no auth block", ""),
+        ("bare chain", "auth:\n  chain:\n"),
+        ("empty chain", "auth:\n  chain: []\n"),
+    ];
+    let members = [
+        (true, "pools:\n  fast: { upstream_credentials: passthrough, members: [] }\n"),
+        (
+            true,
+            "pools:\n  upstream_credentials: passthrough\n  fast: { members: [] }\n",
+        ),
+        (false, "pools:\n  fast: { members: [] }\n"),
+        (
+            false,
+            "pools:\n  upstream_credentials: passthrough\n  fast: { upstream_credentials: own, members: [] }\n",
+        ),
+    ];
+    for (spelling, auth) in spellings {
+        for (passthrough, pools) in members {
+            let (after, report) = passes(&format!("{auth}{pools}"), &facts()).unwrap();
+            let case = format!("{spelling}, passthrough member {passthrough}");
+            assert_eq!(
+                after.at("auth").at("chain"),
+                &value("[anonymous]"),
+                "{case}"
+            );
+            let binding = after.at("auth").at("role_bindings").at("anonymous").at("*");
+            assert_eq!(
+                binding.at("allowed_pools"),
+                &value("['*']"),
+                "{case}: the 1.5.5 reach is kept: {binding:?}"
+            );
+            let grant = binding.at(busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL);
+            if passthrough {
+                assert_eq!(grant, &value("['*']"), "{case}: {binding:?}");
+            } else {
+                assert!(
+                    grant.is_null(),
+                    "{case}: no passthrough member, no grant: {binding:?}"
+                );
+            }
+            assert_eq!(
+                report
+                    .iter()
+                    .filter(|line| line.starts_with("BUSBAR-8014"))
+                    .count(),
+                1,
+                "{case}: {report:?}"
+            );
+        }
+    }
+}
+
+/// U1, U2, U4 (designer 2A-sec 15:58): an `auth:` block with no `chain:` key (the admin-token-only 1.5.5 config)
+/// is the same open relay, upgraded by the ONE predicate: with a passthrough member its binding carries the grant,
+/// without one it does not; either way exactly ONE BUSBAR-8014 line, which names the passthrough forwarding and
+/// the grant only when it wrote the grant.
+#[test]
+fn an_admin_token_only_1_5_5_config_gets_the_grant_only_with_a_passthrough_member() {
+    for (passthrough, pools) in [
+        (
+            true,
+            "pools:\n  fast: { upstream_credentials: passthrough, members: [] }\n",
+        ),
+        (false, "pools:\n  fast: { members: [] }\n"),
+    ] {
+        let (after, report) =
+            passes(&format!("auth:\n  admin_auth: [corp]\n{pools}"), &facts()).unwrap();
+        assert_eq!(after.at("auth").at("chain"), &value("[anonymous]"));
+        let grant = after
+            .at("auth")
+            .at("role_bindings")
+            .at("anonymous")
+            .at("*")
+            .at(busbar_kernel::config::auth::ALLOW_CALLER_CREDENTIAL);
+        let lines: Vec<&String> = report
+            .iter()
+            .filter(|line| line.starts_with("BUSBAR-8014"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{report:?}");
+        if passthrough {
+            assert_eq!(grant, &value("['*']"), "{after:?}");
+            assert!(lines[0].contains("allow_caller_credential"), "{}", lines[0]);
+        } else {
+            assert!(
+                grant.is_null(),
+                "no passthrough member, no grant: {after:?}"
+            );
+            assert!(
+                !lines[0].contains("allow_caller_credential"),
+                "{}",
+                lines[0]
+            );
+        }
+    }
+}
+
+/// U3 (designer 2A-sec 15:58): the all-pools default `passthrough` overridden by every real pool is no passthrough
+/// member, whatever other mapping the `pools:` block holds: only a 1.5.5 pool (a mapping stating `members`, not a
+/// section knob) is read, so no grant is written.
+#[test]
+fn a_passthrough_default_every_pool_overrides_is_no_passthrough_member() {
+    let read = |pools: &str| -> Value { yaml::from_str(pools).unwrap() };
+    assert!(!has_passthrough_member(&read(
+        "pools:\n  upstream_credentials: passthrough\n  fast: { upstream_credentials: own, members: [] }\n  stray: { weight: 1 }\n"
+    )));
+    assert!(
+        has_passthrough_member(&read(
+            "pools:\n  upstream_credentials: passthrough\n  fast: { members: [] }\n"
+        )),
+        "control: a pool inheriting the default"
+    );
+}
+
 /// U1 (designer 2A, UPGRADE-EMPTY-CHAIN 82f189d91b): the one predicate every 1.5.5 empty-chain
 /// spelling goes through. `Some` = the upgrade writes `chain: [anonymous]` and names the spelling;
 /// `None` = the document is left as written (a chain that names a member, or an `auth` shape 1.5.5
