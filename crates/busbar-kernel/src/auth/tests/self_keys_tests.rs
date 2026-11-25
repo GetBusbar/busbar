@@ -61,6 +61,7 @@ fn bindings(module: &str, role: &str, group: Option<&str>) -> RoleBindings {
             admin_scope: None,
             verbs: None,
             plane_grants: Default::default(),
+            allow_caller_credential: Vec::new(),
         },
     );
     let mut outer: RoleBindings = BTreeMap::new();
@@ -759,6 +760,7 @@ fn later_role_group_used_when_earlier_role_bound_but_groupless() {
             admin_scope: None,
             verbs: None,
             plane_grants: pools_grant(&["pool-a"]),
+            allow_caller_credential: Vec::new(),
         },
     );
     inner.insert(
@@ -768,6 +770,7 @@ fn later_role_group_used_when_earlier_role_bound_but_groupless() {
             admin_scope: None,
             verbs: None,
             plane_grants: pools_grant(&["pool-b"]),
+            allow_caller_credential: Vec::new(),
         },
     );
     let mut rb: RoleBindings = BTreeMap::new();
@@ -803,6 +806,7 @@ fn omitted_pools_on_any_granting_binding_widens_union_to_all_pools() {
             admin_scope: None,
             verbs: None,
             plane_grants: Default::default(),
+            allow_caller_credential: Vec::new(),
         },
     );
     inner.insert(
@@ -812,6 +816,7 @@ fn omitted_pools_on_any_granting_binding_widens_union_to_all_pools() {
             admin_scope: None,
             verbs: None,
             plane_grants: pools_grant(&["pool-b"]),
+            allow_caller_credential: Vec::new(),
         },
     );
     let mut rb: RoleBindings = BTreeMap::new();

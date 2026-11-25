@@ -312,27 +312,32 @@ const BUSBAR_4071_MD: &str = include_str!("../../../../docs/errors/1.6/BUSBAR-40
 /// FIX ROUND 6 (c): after binding A a source's or an account's first refusal of a window latches
 /// and warns whether or not its audit row fits its budget, so neither page may say that first
 /// refusal is "logged at warn and audited"; each says its row is written within its budget and
-/// otherwise counted in the suppressed summary.
+/// otherwise counted in the suppressed summary. An account lockout's row spends no shared count
+/// (2B-features 19:02 R2, `AuditBudget::Subject`): its latch writes one row per account and
+/// window, so the 4045 page names that rule and no suppressed summary.
 #[test]
 fn the_4033_and_4045_pages_say_the_first_refusal_warns_and_its_row_is_written_within_its_budget() {
-    for (page, text, budget) in [
-        ("BUSBAR-4033", BUSBAR_4033_MD, "60 rejection rows a minute"),
-        (
-            "BUSBAR-4045",
-            BUSBAR_4045_MD,
-            "30 account throttle rows a minute",
-        ),
+    for (page, text) in [
+        ("BUSBAR-4033", BUSBAR_4033_MD),
+        ("BUSBAR-4045", BUSBAR_4045_MD),
     ] {
-        let text = flat(text);
         assert!(
-            !text.contains("is logged at warn and audited"),
+            !flat(text).contains("is logged at warn and audited"),
             "{page} still says its first refusal is always audited: {text}"
         );
-        assert!(
-            text.contains(budget) && text.contains("`auth.login_throttled.suppressed`"),
-            "{page} names the budget its row is written within ({budget}) and the summary: {text}"
-        );
     }
+    let text = flat(BUSBAR_4033_MD);
+    assert!(
+        text.contains("60 rejection rows a minute")
+            && text.contains("`auth.login_throttled.suppressed`"),
+        "BUSBAR-4033 names the budget its row is written within (60 rejection rows a minute) and the summary: {text}"
+    );
+    let text = flat(BUSBAR_4045_MD);
+    assert!(
+        text.contains("once per account and window")
+            && text.contains("spends none of the node's budget of 60 rejection rows a minute"),
+        "BUSBAR-4045 names the rule its row is written under (once per account and window, outside the shared budget): {text}"
+    );
 }
 
 /// 2B-features 17:20 C4 and STATED: BUSBAR-4071 also answers a credential form submission, so its

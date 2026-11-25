@@ -71,6 +71,7 @@ fn issued_route(keys: bool, audience: Option<&str>, bound_read: bool) -> Fixture
                             "allowed_pools".into(),
                             vec!["chat".into()],
                         )]),
+                        allow_caller_credential: Vec::new(),
                     },
                 )]),
             );
