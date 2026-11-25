@@ -316,6 +316,13 @@ pub enum Intent {
         ttl_s: u64,
         recs: Span,
     },
+    /// A PUSH_TARGET a pending admission's screen judged and answered (2A-sec ruling (c), 25 Nov 02:30): its write,
+    /// held with the request's other writes and made at admission. `slot` = the judged target the session's
+    /// [`Resolver`] keeps until then; None: the screen refused it, and it writes nothing. Core's own: no plane
+    /// states it.
+    PushTargetJudged {
+        slot: Option<u32>,
+    },
     /// The held PUSH: `recs` = PUSH_REF (`<reference>.<task>`), BODY. Resolved in memory; answered in P_PUSH.
     PushHeld {
         recs: Span,
@@ -685,6 +692,28 @@ pub trait IntentHost: Send + Sync {
     ) -> BoxFut<'a, Result<Option<Box<str>>, u32>> {
         Box::pin(std::future::ready(Err(R_UNSUPPORTED)))
     }
+    /// PUSH_TARGET at a pending admission's screen (2A-sec ruling (c), 25 Nov 02:30): judged as
+    /// [`Self::push_target`] judges it (the setter and its admitted key, the address and its destination's trust,
+    /// the task's owner and the caps), and nothing written. Ok = the judged target, its reference (a SET) answered
+    /// to the plane now; [`Self::write_push_target`] writes it at admission. Err = the generic REFUSED code
+    /// [`Self::push_target`] would answer. The default refuses.
+    fn judge_push_target<'a>(
+        &'a self,
+        _setter: Option<crate::push::held::Setter<'a>>,
+        _flags: u32,
+        _ttl_s: u64,
+        _recs: &'a [u8],
+    ) -> BoxFut<'a, Result<crate::push::held::JudgedTarget, u32>> {
+        Box::pin(std::future::ready(Err(R_UNSUPPORTED)))
+    }
+    /// Writes a target [`Self::judge_push_target`] judged, at admission, with the request's other held writes.
+    /// Err = a generic REFUSED code: it could not be written now. The default refuses.
+    fn write_push_target(
+        &self,
+        _judged: crate::push::held::JudgedTarget,
+    ) -> BoxFut<'_, Result<(), u32>> {
+        Box::pin(std::future::ready(Err(R_UNSUPPORTED)))
+    }
     /// The held PUSH: resolved in memory, never a store call (a DATA unit's push). Err = a generic REFUSED code.
     /// The default refuses.
     fn push_held(&self, _recs: &[u8]) -> Result<(), u32> {
@@ -944,6 +973,9 @@ pub struct Resolver<'h> {
     books: Option<&'h dyn super::port_serve::Books>,
     /// A recovery poll's polled work reference ([`Self::with_recovery`]): the session has no caller.
     polled: Option<&'h str>,
+    /// The PUSH_TARGETs the pending admission's screen judged, by [`Intent::PushTargetJudged`] slot: each taken
+    /// once, when admission writes it; dropped with the session when the request is refused first.
+    judged: std::sync::Mutex<Vec<Option<crate::push::held::JudgedTarget>>>,
 }
 
 /// What the session's HANDLE intents made of the anonymous caller's caller reference.
@@ -1003,6 +1035,7 @@ impl<'h> Resolver<'h> {
             handle: std::sync::Mutex::new(Handle::Unset),
             books: None,
             polled: None,
+            judged: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -1281,6 +1314,71 @@ impl<'h> Resolver<'h> {
         })
     }
 
+    /// A pending admission's screen judges the PUSH_TARGETs of one answer (2A-sec ruling (c), 25 Nov 02:30): each
+    /// is judged now as the verified setter ([`IntentHost::judge_push_target`]) and answered now, in intent order,
+    /// into the P_PUSH records returned; nothing is written. Each is replaced in `intents` by its held write
+    /// ([`Intent::PushTargetJudged`]): a judged target's, made only at admission ([`Self::write_judged`]), or a
+    /// refused one's, which writes nothing.
+    pub(super) async fn judge_push_targets(
+        &self,
+        intents: &mut [Intent],
+        lent: &Lent,
+    ) -> Option<Reply> {
+        let mut pushed: Option<Reply> = None;
+        for intent in intents.iter_mut() {
+            let Intent::PushTarget {
+                check,
+                flags,
+                ttl_s,
+                recs,
+            } = *intent
+            else {
+                continue;
+            };
+            let judged = self
+                .host
+                .judge_push_target(self.push_setter(), flags, ttl_s, lent.bytes(recs))
+                .await;
+            let (status, reference) = match &judged {
+                Ok(judged) => (0, judged.reference().unwrap_or("")),
+                Err(status) => (*status, ""),
+            };
+            let put = encode_push_answers(
+                pushed.get_or_insert_with(Reply::new),
+                &[(PLANE_PUSH_TARGET, check, status, reference)],
+            );
+            debug_assert!(put.is_ok(), "PUSH_TARGET answers fit a Reply");
+            let slot = judged.ok().map(|judged| {
+                let mut kept = self
+                    .judged
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let slot = u32::try_from(kept.len()).unwrap_or(u32::MAX);
+                kept.push(Some(judged));
+                slot
+            });
+            *intent = Intent::PushTargetJudged { slot };
+        }
+        pushed
+    }
+
+    /// Writes the PUSH_TARGET the screen judged in `slot`, at admission, with the request's other held writes
+    /// ([`IntentHost::write_push_target`]). Err = the generic REFUSED code it could not be written with (a slot
+    /// is written once: a second ask is `R_INVALID`).
+    pub(super) async fn write_judged(&self, slot: u32) -> Result<(), u32> {
+        let slot = usize::try_from(slot).unwrap_or(usize::MAX);
+        let judged = self
+            .judged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_mut(slot)
+            .and_then(Option::take);
+        match judged {
+            Some(judged) => self.host.write_push_target(judged).await,
+            None => Err(R_INVALID),
+        }
+    }
+
     /// Applies `intents` in answer order and returns the pieces to deliver, in the IF order. `reads` is the
     /// task's read buffer: what a LOOKUP, a TRUST_STATE or a TRUST_VERIFY reads from the host lies there until
     /// it is encoded.
@@ -1291,12 +1389,26 @@ impl<'h> Resolver<'h> {
         held: &mut Channels,
         reads: &mut Reads,
     ) -> Pieces<'i> {
+        self.resolve_answered(intents, lent, held, reads, None)
+            .await
+    }
+
+    /// [`Self::resolve`], its P_PUSH piece opened by `pushed`: the PUSH_TARGETs a pending admission's screen
+    /// judged in the same answer ([`Self::judge_push_targets`]), delivered in the IF order with its reads.
+    pub(super) async fn resolve_answered<'i>(
+        &self,
+        intents: &[Intent],
+        lent: &'i Lent,
+        held: &mut Channels,
+        reads: &mut Reads,
+        mut pushed: Option<Reply>,
+    ) -> Pieces<'i> {
         // STORE, DELETE, COMMIT, PUSH and SIGNAL first, in answer order; LOOKUP and WORK read what they wrote.
         // A failed write's key is the first kind of piece, so it is delivered from here as it fails.
         let mut pieces = Pieces::new();
         let mut committed: Option<Reply> = None;
-        // P_PUSH: the PUSH_TARGET and held PUSH answers, in intent order (DATA-PUSH-HELD-TARGET).
-        let mut pushed: Option<Reply> = None;
+        // P_PUSH: the PUSH_TARGET and held PUSH answers, in intent order (DATA-PUSH-HELD-TARGET), after those
+        // the screen judged (`pushed`).
         let mut channel_pieces: smallvec::SmallVec<[Piece<'i>; 4]> = smallvec::SmallVec::new();
         let mut rendezvous_pieces: smallvec::SmallVec<[Piece<'i>; 4]> = smallvec::SmallVec::new();
         // HANDLE before everything else: it decides the anonymous caller's scope for every intent here.
@@ -1479,7 +1591,10 @@ impl<'h> Resolver<'h> {
                 | Intent::Credential { .. }
                 | Intent::MemberSetHealth { .. }
                 | Intent::Issue { .. }
-                | Intent::Handle { .. } => {}
+                | Intent::Handle { .. }
+                // Answered at the screen, and written by the session's stage before its answer is resolved
+                // (`Task::resolve_stage`, which ends the request when it cannot be): nothing here.
+                | Intent::PushTargetJudged { .. } => {}
             }
         }
         let kinds = [
@@ -2311,22 +2426,42 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             {
                 return Err(SessionError::Violation(Violation::BadRecords));
             }
-            let intents = std::mem::take(&mut answer.intents);
+            let mut intents = std::mem::take(&mut answer.intents);
             let lent = std::mem::take(&mut answer.lent);
             if screening && !intents.is_empty() {
                 // A HANDLE is neither: it names the scope the answer's own intents run in, so it
                 // is asked with the answer's reads and held with its writes.
                 let reads = intents.iter().any(prerequisite);
-                let writes = intents
-                    .iter()
-                    .any(|intent| !prerequisite(intent) && !scopes(intent));
+                // A PUSH_TARGET is answered at the screen (below), so no plane awaits it as a held write.
+                let awaited = intents.iter().any(|intent| {
+                    !prerequisite(intent)
+                        && !scopes(intent)
+                        && !matches!(intent, Intent::PushTarget { .. })
+                });
                 if screen == Screen::Hooks
-                    && writes
+                    && awaited
                     && answer.forward.is_none()
                     && answer.client.is_empty()
                 {
                     return Err(SessionError::HookPrerequisite);
                 }
+                // 2A-sec ruling (c), 25 Nov 02:30 (the a2a push deadlock): a PUSH_TARGET is judged now (the
+                // verified setter, its admitted key, the destination's trust) and its verdict answered now, with
+                // the answer's reads; its write is held with the other writes and made only at admission, so a
+                // request refused later (by a hook, by the money) leaves no target, and a refused target leaves
+                // nothing to write. The plane forwards only once it has the answer: held, it would never come.
+                // Every target judged leaves its write (`Intent::PushTargetJudged`) in the answer, so its
+                // answers (P_PUSH) are delivered below, with the reads, by the answer that holds it.
+                let mut pushed = None;
+                if intents
+                    .iter()
+                    .any(|intent| matches!(intent, Intent::PushTarget { .. }))
+                {
+                    pushed = resolver.judge_push_targets(&mut intents, &lent).await;
+                }
+                let writes = intents
+                    .iter()
+                    .any(|intent| !prerequisite(intent) && !scopes(intent));
                 // This answer's writes are held with every earlier one before its reads are
                 // weighed: the resolver applies an answer's writes before its reads, so a read
                 // here that could see a held write would read what the plane did not mean.
@@ -2346,20 +2481,31 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                     return Err(SessionError::HookPrerequisite);
                 }
                 if writes {
-                    if reads {
-                        // The reads are answered now, ahead of the writes they cannot see; the
-                        // answer is handed back holding its writes (and the HANDLE they run in).
-                        let now: Vec<Intent> = intents
-                            .iter()
-                            .filter(|intent| prerequisite(intent) || scopes(intent))
-                            .cloned()
-                            .collect();
+                    if reads || pushed.is_some() {
+                        // The reads are answered now, ahead of the writes they cannot see, with the
+                        // judged targets' answers; the answer is handed back holding its writes (and
+                        // the HANDLE they run in).
+                        let now: Vec<Intent> = if reads {
+                            intents
+                                .iter()
+                                .filter(|intent| prerequisite(intent) || scopes(intent))
+                                .cloned()
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                         rounds += 1;
                         if rounds > MAX_ROUNDS {
                             return Err(SessionError::Violation(Violation::IntentStorm));
                         }
                         let pieces = resolver
-                            .resolve(&now, &lent, &mut self.held, &mut self.reads)
+                            .resolve_answered(
+                                &now,
+                                &lent,
+                                &mut self.held,
+                                &mut self.reads,
+                                pushed.take(),
+                            )
                             .await;
                         for piece in pieces {
                             let next = self.piece(
@@ -2411,6 +2557,20 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             rounds += 1;
             if rounds > MAX_ROUNDS {
                 return Err(SessionError::Violation(Violation::IntentStorm));
+            }
+            // 2A-sec ruling (c): the admission writes the PUSH_TARGETs its screen judged, with the answer's other
+            // held writes. The plane was answered the target at the screen and forwards on it, so one that cannot
+            // be written now ends the request: nothing reaches the agent without its target.
+            for intent in &intents {
+                if let Intent::PushTargetJudged { slot: Some(slot) } = intent {
+                    if let Err(status) = resolver.write_judged(*slot).await {
+                        tracing::warn!(
+                            status,
+                            "a push target judged before admission could not be written at it: the request ends"
+                        );
+                        return Err(SessionError::CoreRefused(status));
+                    }
+                }
             }
             let pieces = resolver
                 .resolve(&intents, &lent, &mut self.held, &mut self.reads)
@@ -2520,6 +2680,9 @@ impl HeldWrites {
                 Intent::Delete { key, .. } => {
                     self.keys.insert(lent.bytes(*key).into());
                 }
+                // A judged PUSH_TARGET (2A-sec ruling (c)) writes core's own held-target table, which no read
+                // of a plane reaches (no LOOKUP, WORK or TRUST): no read sees it.
+                Intent::PushTargetJudged { .. } => {}
                 intent if prerequisite(intent) || scopes(intent) => {}
                 intent if accepts(intent) => {
                     self.accepted = true;
@@ -3227,6 +3390,55 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
                 _ => Err(Refusal::Invalid),
             };
             done.map_err(Refusal::status)
+        })
+    }
+
+    fn judge_push_target<'a>(
+        &'a self,
+        setter: Option<crate::push::held::Setter<'a>>,
+        flags: u32,
+        ttl_s: u64,
+        recs: &'a [u8],
+    ) -> BoxFut<'a, Result<crate::push::held::JudgedTarget, u32>> {
+        use crate::push::held::Refusal;
+        Box::pin(async move {
+            // Unconfigured = absent: a plane that declares no held push holds no target.
+            if self.held.is_none() {
+                return Err(R_UNSUPPORTED);
+            }
+            let who = self.who.caller();
+            // Judged as `push_target` judges it, the address resolved only once the setter stands; nothing
+            // is written until the admission writes it (`write_push_target`).
+            let judged = match flags {
+                0 => {
+                    self.push
+                        .judge_set_target(&who, setter.as_ref(), ttl_s, recs, SetJudge(self))
+                        .await
+                }
+                PT_DELETE => {
+                    self.push
+                        .judge_delete_target(&who, setter.as_ref(), recs)
+                        .await
+                }
+                _ => Err(Refusal::Invalid),
+            };
+            judged.map_err(Refusal::status)
+        })
+    }
+
+    fn write_push_target(
+        &self,
+        judged: crate::push::held::JudgedTarget,
+    ) -> BoxFut<'_, Result<(), u32>> {
+        Box::pin(async move {
+            if self.held.is_none() {
+                return Err(R_UNSUPPORTED);
+            }
+            let who = self.who.caller();
+            self.push
+                .write_judged_target(&who, judged)
+                .await
+                .map_err(crate::push::held::Refusal::status)
         })
     }
 
