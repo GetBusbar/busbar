@@ -78,27 +78,58 @@ impl Snap {
 }
 
 /// SA-10: the one leftmost-longest matcher, an index into a snapshot's needles that holds no needle byte.
-/// Every needle is ≥ `MIN_NEEDLE` bytes, so each is filed under a hash of its first `MIN_NEEDLE` bytes
-/// (multiplicative hash, `2^bits` buckets, ≥ 2 × needles so a bucket holds ~1 needle unless needles share their
-/// first bytes), longest first within a bucket. `find` hashes the `MIN_NEEDLE`-byte window at each text offset
-/// and compares that bucket's needles, longest first, against the text: the first that fits is the longest match
-/// at the leftmost offset, the semantics of the aho-corasick `LeftmostLongest` automaton it replaces (matches are
-/// non-overlapping; the next search starts at the previous match's end). Cost: build O(N log N) over N needles,
-/// `4 × (2^bits + 1 + N)` bytes; scan O(|text| × (1 + k × L)) for k needles in the window's bucket and L their
-/// length (expected k ≤ 1 + the needles that share a value's first bytes, e.g. its padded and unpadded base64),
-/// no allocation. Both arrays are wiped on drop: a bucket offset reflects a hash of a needle's first bytes.
+/// **Tiers** (1A c1): a needle of length L is filed in tier `t = min(L, WINDOW_MAX) / 4 − 1`, under a hash of its
+/// first `4 × (t + 1)` bytes (its *window*: all of it rounded down to 4 bytes when shorter than `WINDOW_MAX`, else
+/// its first `WINDOW_MAX` = 32 bytes); within a bucket, longest first. Each tier has `2^bits ≥ 2 × its needles`
+/// buckets. `find`, at each text offset, hashes the text's first 4, 8, …, 32 bytes in one pass (one mix per 4
+/// bytes, only up to the highest non-empty tier) and walks the non-empty tiers from the longest window down,
+/// comparing that bucket's needles, longest first, against the text. Tiers partition needles by length, so the
+/// first that fits is the longest match at the leftmost offset: the semantics of the aho-corasick
+/// `LeftmostLongest` automaton this replaces (non-overlapping; the next search starts at the previous match's end).
+/// **Bound.** Per text offset: ≤ 8 mixes plus, per non-empty tier, the needles in one bucket. A bucket's needles
+/// are hash collisions (expected ≤ 1/2 per tier at the load above) plus the needles whose whole window equals the
+/// text's: for needles ≥ 32 bytes, those that share their first 32 bytes; shorter, those that share all but at most
+/// 3 of their bytes. Secrets that share only a prefix (`sk-proj-…`, an issuer's key format) therefore do not
+/// share a bucket, and the work per offset does not grow with their number (C-SCRUB guard
+/// `c_scrub_matcher_work_is_bounded_under_many_shared_prefix_secrets`). What can share one is the encodings of one
+/// value (padded and unpadded base64): a constant per value. Each compare is ≤ the needle's length. Cost: build
+/// O(N log N); memory `4 × (N + Σ (2^bits_t + 1))` bytes; scan no allocation. Every array is wiped on drop: a
+/// bucket offset reflects a hash of a needle's bytes.
 struct Index {
-    /// Bucket `b`'s needles are `order[starts[b]..starts[b + 1]]`.
+    tiers: [Tier; TIERS],
+    /// One more than the highest non-empty tier: `find` hashes no further.
+    top: usize,
+}
+
+/// One tier of [`Index`]: bucket `b`'s needles are `order[starts[b]..starts[b + 1]]`. Empty when no needle has
+/// this tier's length (`order` empty, `starts` empty).
+#[derive(Default)]
+struct Tier {
     starts: Box<[u32]>,
-    /// Needle indices, grouped by bucket, longest first within one.
     order: Box<[u32]>,
-    /// `32 - bits`: a window's bucket is the top `bits` bits of its hash.
+    /// `64 - bits`: a window's bucket is the top `bits` bits of its hash.
     shift: u32,
 }
 
-/// Bucket count bounds: at least 16, at most 2^20 (4 MiB of offsets); above that, buckets just hold more needles.
+/// The longest window a needle is filed under, and the number of tiers (windows 4, 8, …, 32 bytes).
+const WINDOW_MAX: usize = 32;
+const TIERS: usize = WINDOW_MAX / MIN_NEEDLE;
+
+/// Bucket count bounds per tier: at least 16, at most 2^20 (4 MiB of offsets); above that, buckets hold more.
 const INDEX_BITS_MIN: u32 = 4;
 const INDEX_BITS_MAX: u32 = 20;
+
+/// The window hash: one multiply-mix per 4 bytes, in order, so a text's 4-, 8-, …, 32-byte hashes come from one
+/// pass. The top bits of the last multiply depend on every word.
+fn mix(hash: u64, word: &[u8]) -> u64 {
+    let word = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+    (hash.rotate_left(32) ^ u64::from(word)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// The hash of `bytes` (a multiple of 4 long, ≤ `WINDOW_MAX`).
+fn window_hash(bytes: &[u8]) -> u64 {
+    bytes.chunks_exact(MIN_NEEDLE).fold(0, mix)
+}
 
 impl Index {
     /// None (the snapshot then masks every text whole) only if a needle is shorter than `MIN_NEEDLE` or there are
@@ -107,64 +138,93 @@ impl Index {
         if u32::try_from(needles.len()).is_err() || needles.iter().any(|n| n.len() < MIN_NEEDLE) {
             return None;
         }
-        let bits = needles
-            .len()
-            .saturating_mul(2)
-            .next_power_of_two()
-            .trailing_zeros()
-            .clamp(INDEX_BITS_MIN, INDEX_BITS_MAX);
-        let buckets = 1_usize << bits;
-        let shift = 32 - bits;
-        let bucket = |needle: &[u8]| Index::bucket(&needle[..MIN_NEEDLE], shift);
-        let mut starts: Box<[u32]> = vec![0; buckets + 1].into_boxed_slice();
+        let tier_of = |needle: &[u8]| needle.len().min(WINDOW_MAX) / MIN_NEEDLE - 1;
+        let mut counts = [0_usize; TIERS];
         for needle in needles {
-            starts[bucket(&needle[..]) + 1] += 1;
+            counts[tier_of(&needle[..])] += 1;
         }
-        let mut sum = 0;
-        for start in starts.iter_mut() {
-            sum += *start;
-            *start = sum;
-        }
-        let mut fill: Box<[u32]> = Box::from(&starts[..buckets]);
-        let mut order: Box<[u32]> = vec![0; needles.len()].into_boxed_slice();
-        for (i, needle) in needles.iter().enumerate() {
-            let b = bucket(&needle[..]);
-            order[fill[b] as usize] = i as u32;
-            fill[b] += 1;
-        }
-        fill.zeroize();
-        for bounds in starts.windows(2) {
-            let group = &mut order[bounds[0] as usize..bounds[1] as usize];
-            if group.len() > 1 {
-                // Stable: equal lengths keep needle order (the buffer it may take holds indices only).
-                group.sort_by_key(|&i| core::cmp::Reverse(needles[i as usize].len()));
+        let mut tiers: [Tier; TIERS] = Default::default();
+        let mut top = 0;
+        for (t, tier) in tiers.iter_mut().enumerate() {
+            if counts[t] == 0 {
+                continue;
             }
+            top = t + 1;
+            let window = (t + 1) * MIN_NEEDLE;
+            let bits = counts[t]
+                .saturating_mul(2)
+                .next_power_of_two()
+                .trailing_zeros()
+                .clamp(INDEX_BITS_MIN, INDEX_BITS_MAX);
+            let buckets = 1_usize << bits;
+            let shift = 64 - bits;
+            let members = || {
+                needles
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, needle)| tier_of(&needle[..]) == t)
+            };
+            let bucket = |needle: &[u8]| (window_hash(&needle[..window]) >> shift) as usize;
+            let mut starts: Box<[u32]> = vec![0; buckets + 1].into_boxed_slice();
+            for (_, needle) in members() {
+                starts[bucket(&needle[..]) + 1] += 1;
+            }
+            let mut sum = 0;
+            for start in starts.iter_mut() {
+                sum += *start;
+                *start = sum;
+            }
+            let mut fill: Box<[u32]> = Box::from(&starts[..buckets]);
+            let mut order: Box<[u32]> = vec![0; counts[t]].into_boxed_slice();
+            for (i, needle) in members() {
+                let b = bucket(&needle[..]);
+                order[fill[b] as usize] = i as u32;
+                fill[b] += 1;
+            }
+            fill.zeroize();
+            for bounds in starts.windows(2) {
+                let group = &mut order[bounds[0] as usize..bounds[1] as usize];
+                if group.len() > 1 {
+                    // Stable: equal lengths keep needle order (the buffer it may take holds indices only).
+                    group.sort_by_key(|&i| core::cmp::Reverse(needles[i as usize].len()));
+                }
+            }
+            *tier = Tier {
+                starts,
+                order,
+                shift,
+            };
         }
-        Some(Index {
-            starts,
-            order,
-            shift,
-        })
-    }
-
-    /// The bucket of a `MIN_NEEDLE`-byte window (Fibonacci hashing: the top bits of `window × 2^32/φ`).
-    fn bucket(window: &[u8], shift: u32) -> usize {
-        let word = u32::from_le_bytes([window[0], window[1], window[2], window[3]]);
-        (word.wrapping_mul(0x9E37_79B1) >> shift) as usize
+        Some(Index { tiers, top })
     }
 
     /// The leftmost-longest match at or after `from`. Reads `needles` (the snapshot's own), never a copy.
     fn find(&self, needles: &[Arc<Needle>], hay: &[u8], from: usize) -> Option<(usize, usize)> {
+        let mut hashes = [0_u64; TIERS];
         let mut at = from;
         while at + MIN_NEEDLE <= hay.len() {
-            let b = Index::bucket(&hay[at..at + MIN_NEEDLE], self.shift);
             let rest = &hay[at..];
-            for &i in &self.order[self.starts[b] as usize..self.starts[b + 1] as usize] {
-                let needle: &[u8] = &needles[i as usize];
-                #[cfg(test)]
-                tests::compared();
-                if rest.starts_with(needle) {
-                    return Some((at, at + needle.len()));
+            let reach = (rest.len() / MIN_NEEDLE).min(self.top);
+            let mut hash = 0;
+            for (slot, word) in hashes[..reach]
+                .iter_mut()
+                .zip(rest.chunks_exact(MIN_NEEDLE))
+            {
+                hash = mix(hash, word);
+                *slot = hash;
+            }
+            for (tier, &hash) in self.tiers[..reach].iter().zip(&hashes[..reach]).rev() {
+                if tier.order.is_empty() {
+                    continue;
+                }
+                let b = (hash >> tier.shift) as usize;
+                for &i in &tier.order[tier.starts[b] as usize..tier.starts[b + 1] as usize] {
+                    let needle: &[u8] = &needles[i as usize];
+                    #[cfg(test)]
+                    tests::compared();
+                    if rest.starts_with(needle) {
+                        return Some((at, at + needle.len()));
+                    }
                 }
             }
             at += 1;
@@ -175,8 +235,10 @@ impl Index {
 
 impl Drop for Index {
     fn drop(&mut self) {
-        self.starts.zeroize();
-        self.order.zeroize();
+        for tier in &mut self.tiers {
+            tier.starts.zeroize();
+            tier.order.zeroize();
+        }
     }
 }
 
