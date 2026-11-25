@@ -572,20 +572,6 @@ pub trait UpSend: Send {
     where
         Self: 'a;
 
-    fn open_selected<'a>(
-        &'a mut self,
-        prepared: super::port_egress::OwnedPreparation,
-    ) -> impl Future<
-        Output = Result<
-            super::port_egress::SelectedOpen<Self::Rest<'a>>,
-            super::port_egress::SelectedSendError,
-        >,
-    > + Send
-           + 'a {
-        drop(prepared);
-        std::future::ready(Err(super::port_egress::SelectedSendError::backend()))
-    }
-
     /// The reply's head and a reader for the rest, awaited on the session's task.
     fn open<'a>(
         &'a mut self,
@@ -1161,15 +1147,11 @@ fn routed(effects: &dyn Effects, member: Option<&str>) {
 
 /// Whether a session's attempt walk may run. `data` is `None` for a session with no native DATA
 /// unit, else whether that unit carries a resource selection. The borrowed sender cannot own a
-/// selected-attempt partition or its transport reservation, so a DATA unit with a selection runs
-/// only in the selected-attempt cohort. A DATA unit with no selection (its route selects nothing)
-/// runs only the ordinary walk: its money is the ordinary unit its pending admission committed,
-/// and the selected cohort has no selection to prepare from.
-pub(crate) fn attempts_driven(data: Option<bool>, selected_attempts: bool) -> bool {
-    match data {
-        None => true,
-        Some(selected) => selected == selected_attempts,
-    }
+/// selection's transport reservation, so a DATA unit with a selection is not walked; a DATA unit
+/// with no selection (its route selects nothing) runs the ordinary walk: its money is the ordinary
+/// unit its pending admission committed.
+pub(crate) fn attempts_driven(data: Option<bool>) -> bool {
+    data != Some(true)
 }
 
 /// The attempt walk of one forwarded session (§8.6, §12.3). `resolver` is the session's own: the intents the
@@ -1186,8 +1168,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     effects: &dyn Effects,
     books: &dyn Books,
 ) -> Result<Attempted, SessionError> {
-    let data = task.data().map(|data| data.selected().is_some());
-    if !attempts_driven(data, task.selected_attempts()) {
+    if !attempts_driven(task.data().map(|data| data.selected().is_some())) {
         return Err(SessionError::NotDriven);
     }
     // An upgrade request's session (its client side takes messages, §12.27): from its first attempt on the
@@ -1198,7 +1179,6 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
         task.message_session();
     }
     let mut attempts = 0_u32;
-    let mut local_quota = false;
     // The wants the later members are walked under, once a walk-continuing failure raised a need.
     let mut raised: Option<Wants> = None;
     // The client side's core-decided end: a far end the walk waits on for its reply is let go at it.
@@ -1208,7 +1188,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
         let Some(member) = members.next(raised.as_ref().unwrap_or(wants)).await else {
             return Ok(Attempted::Exhausted {
                 attempts,
-                local_quota,
+                local_quota: false,
             });
         };
         attempts += 1;
@@ -1223,192 +1203,134 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             class: FC_SERVER,
             retry_after_s: 0,
         };
-        let mut fed = if task.selected_attempts() {
-            let Some(prepared) =
-                task.prepare_selected(&member, attempts, wire_format, wire_name, effects)?
-            else {
-                tracing::warn!(member = %member.upstream, attempt = attempts, "the plane declined the selected member before sending");
+        let mut fed = 'sent: {
+            let answer = member.with_target(attempts, wire_format, wire_name, |t| {
+                task.upstream(t, effects)
+            })?;
+            book(books, &answer);
+            if answer
+                .attempt
+                .as_ref()
+                .is_some_and(|a| a.verdict == ATT_DECLINE)
+            {
                 members.declined(&member);
-                continue;
+                continue 'attempts;
+            }
+            let exchange = exchange_zero(answer.exchanges)?;
+            // The attempt's exchange 0 a datagram leg (§12.13): it is dialled through the media rendezvous, never
+            // sent to the far end. The plane is handed its outcome and the first exchange its answer opens (the
+            // call that carries the local offer) is the attempt's send; none = nothing goes to the far end.
+            let (exchange, mut fed) = if datagram_leg(&exchange) {
+                let answer = dial_leg(task, &exchange, resolver, effects).await?;
+                let mut fed = Fed::default();
+                answered(task, &mut fed, answer, Some(resolver), books, effects).await?;
+                let next = fed.follow.pop_front();
+                if let Some(next) = next.as_ref() {
+                    fed.on = next.id;
+                }
+                (next, fed)
+            } else {
+                (Some(exchange), Fed::default())
             };
-            let owned = super::port_egress::OwnedPreparation::new(prepared, task.data().cloned());
+            let Some(exchange) = exchange.filter(|exchange| !datagram_leg(exchange)) else {
+                // Nothing for the far end: the plane answered the dial alone (a refused call, a failing verdict).
+                fed.began |= !fed.client.is_empty();
+                break 'sent fed;
+            };
             effects.dialled();
-            let opened = match crate::router::timed_upstream(send.open_selected(owned)).await {
-                Ok(opened) => opened,
-                Err(error) => {
-                    tracing::warn!(member = %member.upstream, attempt = attempts, ?error, "the selected upstream send was refused before commitment");
-                    use super::port_egress::SelectedFailure;
-                    match &error.0 {
-                        SelectedFailure::NoSend | SelectedFailure::Policy(crate::governance::selected_policy::SelectedPolicyRefusal::StalePolicyTarget) => {
-                            members.declined(&member);
-                            continue;
-                        }
-                        SelectedFailure::Quota => {
-                            local_quota = true;
-                            members.declined(&member);
-                            continue;
-                        }
-                        _ => return Err(SessionError::SelectedRefused(error)),
+            // ADMITTED-UNIT: the far end's reply is awaited against the cut, so a unit cut
+            // before its far end answered (its preparation dropped, its request ended) is not
+            // held until that far end next speaks: the far end is let go (the open is dropped)
+            // and the session ends at the cut, settled by its owner. The open's result is
+            // matched where it is produced, so no binding of it (its reply borrows `send`)
+            // outlives this statement into the follow exchanges below.
+            let Ok(reply) = (tokio::select! {
+                biased;
+                () = cut_fired(cut.as_ref()) => return Err(SessionError::Cut),
+                opened = crate::router::timed_upstream(send.open(&member, exchange)) => opened,
+            }) else {
+                tracing::warn!(member = %member.upstream, attempt = attempts, unsent = ?members.unsent(), "the upstream send ended before its first reply");
+                if let Some(url) = members.connect_required() {
+                    if let Some(client) =
+                        connect_refused(task, &url, resolver, books, effects).await?
+                    {
+                        return Ok(Attempted::Refused { client, attempts });
                     }
                 }
+                members.failed(&member, &unsent);
+                continue 'attempts;
             };
-            task.install_attempt(opened.attempt)?;
-            match opened.opened {
-                Ok(reply) => {
-                    task.answered_attempt()?;
-                    routed(effects, Some(&*member.upstream));
-                    let fed = feed(task, reply, Some(resolver), books, effects).await?;
-                    // A selected attempt owns one prepared send: a further exchange has none to ride.
-                    if !fed.follow.is_empty() {
-                        return Err(SessionError::NotDriven);
-                    }
-                    fed
+            routed(effects, Some(&*member.upstream));
+            // An upgrade session's usage is stated, and judged, inside the relay this reply may
+            // commit to: its money follows the member before any of it is read.
+            if message_session {
+                members.answered_session(&member);
+            }
+            let mut fed = feed_on(task, reply, fed, Some(resolver), books, effects).await?;
+            // The plane opened more exchanges while it read this reply (UP_NEW: the call a look cleared):
+            // each goes out once the one in hand has ended, and its reply is fed on its own id.
+            while let Some(next) = fed.follow.pop_front() {
+                if fed.broken
+                    || fed.gone
+                    || fed.blocked.is_some()
+                    || fed.window.refused
+                    || failing(fed.attempt.as_ref())
+                {
+                    break;
                 }
-                Err(_) => {
-                    task.finish_attempt()?;
-                    if let Some(url) = members.connect_required() {
-                        if let Some(client) =
-                            connect_refused(task, &url, resolver, books, effects).await?
-                        {
-                            return Ok(Attempted::Refused { client, attempts });
-                        }
-                    }
-                    members.failed(&member, &unsent);
+                // A further datagram leg (UP_NEW on CARRIER_DATAGRAM) is dialled, never sent: the plane is handed
+                // its outcome on its own exchange.
+                if datagram_leg(&next) {
+                    let answer = dial_leg(task, &next, resolver, effects).await?;
+                    answered(task, &mut fed, answer, Some(resolver), books, effects).await?;
                     continue;
                 }
-            }
-        } else {
-            'sent: {
-                let answer = member.with_target(attempts, wire_format, wire_name, |t| {
-                    task.upstream(t, effects)
-                })?;
-                book(books, &answer);
-                if answer
-                    .attempt
-                    .as_ref()
-                    .is_some_and(|a| a.verdict == ATT_DECLINE)
-                {
-                    members.declined(&member);
-                    continue 'attempts;
-                }
-                let exchange = exchange_zero(answer.exchanges)?;
-                // The attempt's exchange 0 a datagram leg (§12.13): it is dialled through the media rendezvous, never
-                // sent to the far end. The plane is handed its outcome and the first exchange its answer opens (the
-                // call that carries the local offer) is the attempt's send; none = nothing goes to the far end.
-                let (exchange, mut fed) = if datagram_leg(&exchange) {
-                    let answer = dial_leg(task, &exchange, resolver, effects).await?;
-                    let mut fed = Fed::default();
-                    answered(task, &mut fed, answer, Some(resolver), books, effects).await?;
-                    let next = fed.follow.pop_front();
-                    if let Some(next) = next.as_ref() {
-                        fed.on = next.id;
-                    }
-                    (next, fed)
-                } else {
-                    (Some(exchange), Fed::default())
-                };
-                let Some(exchange) = exchange.filter(|exchange| !datagram_leg(exchange)) else {
-                    // Nothing for the far end: the plane answered the dial alone (a refused call, a failing verdict).
-                    fed.began |= !fed.client.is_empty();
-                    break 'sent fed;
-                };
-                effects.dialled();
-                // ADMITTED-UNIT: the far end's reply is awaited against the cut, so a unit cut
-                // before its far end answered (its preparation dropped, its request ended) is not
-                // held until that far end next speaks: the far end is let go (the open is dropped)
-                // and the session ends at the cut, settled by its owner. The open's result is
-                // matched where it is produced, so no binding of it (its reply borrows `send`)
-                // outlives this statement into the follow exchanges below.
-                let Ok(reply) = (tokio::select! {
-                    biased;
-                    () = cut_fired(cut.as_ref()) => return Err(SessionError::Cut),
-                    opened = crate::router::timed_upstream(send.open(&member, exchange)) => opened,
-                }) else {
-                    tracing::warn!(member = %member.upstream, attempt = attempts, unsent = ?members.unsent(), "the upstream send ended before its first reply");
-                    if let Some(url) = members.connect_required() {
-                        if let Some(client) =
-                            connect_refused(task, &url, resolver, books, effects).await?
-                        {
-                            return Ok(Attempted::Refused { client, attempts });
-                        }
-                    }
-                    members.failed(&member, &unsent);
-                    continue 'attempts;
-                };
-                task.answered_attempt()?;
-                routed(effects, Some(&*member.upstream));
-                // An upgrade session's usage is stated, and judged, inside the relay this reply may
-                // commit to: its money follows the member before any of it is read.
-                if message_session {
-                    members.answered_session(&member);
-                }
-                let mut fed = feed_on(task, reply, fed, Some(resolver), books, effects).await?;
-                // The plane opened more exchanges while it read this reply (UP_NEW: the call a look cleared):
-                // each goes out once the one in hand has ended, and its reply is fed on its own id.
-                while let Some(next) = fed.follow.pop_front() {
-                    if fed.broken
-                        || fed.gone
-                        || fed.blocked.is_some()
-                        || fed.window.refused
-                        || failing(fed.attempt.as_ref())
-                    {
+                // OUTPUT-GATE (a window per exchange): what the reply in hand left held is screened as its
+                // own window and handed on before the further exchange opens, so the follow reply's content
+                // never rides a window whose OUTPUT was stated for the reply before it.
+                if fed.client.iter().any(super::port_session::content) {
+                    let screening =
+                        screen(task, &mut fed, Some(resolver), books, effects, true).await?;
+                    if screening == Screen::Blocked {
                         break;
                     }
-                    // A further datagram leg (UP_NEW on CARRIER_DATAGRAM) is dialled, never sent: the plane is handed
-                    // its outcome on its own exchange.
-                    if datagram_leg(&next) {
-                        let answer = dial_leg(task, &next, resolver, effects).await?;
-                        answered(task, &mut fed, answer, Some(resolver), books, effects).await?;
-                        continue;
-                    }
-                    // OUTPUT-GATE (a window per exchange): what the reply in hand left held is screened as its
-                    // own window and handed on before the further exchange opens, so the follow reply's content
-                    // never rides a window whose OUTPUT was stated for the reply before it.
-                    if fed.client.iter().any(super::port_session::content) {
-                        let screening =
-                            screen(task, &mut fed, Some(resolver), books, effects, true).await?;
-                        if screening == Screen::Blocked {
-                            break;
-                        }
-                        let releasing = effects.client().is_some() && !fed.client.is_empty();
-                        if !hand_out(effects, &mut fed.client).await {
-                            fed.gone = true;
-                            break;
-                        }
-                        fed.window.released |= releasing;
-                        fed.window.handed(&fed.client);
-                        if screening == Screen::Ended {
-                            break;
-                        }
-                    }
-                    // The reply to a follow exchange is content of the same answer: the END that closed the
-                    // reply in hand closed its window, not the unit's screening, so it opens a new one.
-                    fed.window.ended = false;
-                    effects.dialled();
-                    fed.on = next.id;
-                    // A further exchange's reply is awaited against the cut as the first one is;
-                    // what the replies before it fed stays the unit's, as for a client gone.
-                    let followed = tokio::select! {
-                        biased;
-                        () = cut_fired(cut.as_ref()) => None,
-                        followed = send.follow(&member, next) => Some(followed),
-                    };
-                    let Some(followed) = followed else {
+                    let releasing = effects.client().is_some() && !fed.client.is_empty();
+                    if !hand_out(effects, &mut fed.client).await {
                         fed.gone = true;
                         break;
-                    };
-                    let Ok(reply) = followed else {
-                        fed.broken = true;
+                    }
+                    fed.window.released |= releasing;
+                    fed.window.handed(&fed.client);
+                    if screening == Screen::Ended {
                         break;
-                    };
-                    fed = feed_on(task, reply, fed, Some(resolver), books, effects).await?;
+                    }
                 }
-                fed
+                // The reply to a follow exchange is content of the same answer: the END that closed the
+                // reply in hand closed its window, not the unit's screening, so it opens a new one.
+                fed.window.ended = false;
+                effects.dialled();
+                fed.on = next.id;
+                // A further exchange's reply is awaited against the cut as the first one is;
+                // what the replies before it fed stays the unit's, as for a client gone.
+                let followed = tokio::select! {
+                    biased;
+                    () = cut_fired(cut.as_ref()) => None,
+                    followed = send.follow(&member, next) => Some(followed),
+                };
+                let Some(followed) = followed else {
+                    fed.gone = true;
+                    break;
+                };
+                let Ok(reply) = followed else {
+                    fed.broken = true;
+                    break;
+                };
+                fed = feed_on(task, reply, fed, Some(resolver), books, effects).await?;
             }
+            fed
         };
         if fed.broken {
             routed(effects, None);
-            task.finish_attempt()?;
             members.failed(&member, &unsent);
             continue;
         }
@@ -1422,12 +1344,10 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 class: a.class,
                 retry_after_s: a.retry_after_s,
             };
-            // The plane's classification goes to the attempt's held reading now, by value: custody
-            // (`finish_attempt`) stays first, and should it end the walk, the attempt's settle still
-            // records the plane's verdict and reason.
+            // The plane's classification goes to the attempt's held reading now, by value: should it end
+            // the walk, the attempt's settle still records the plane's verdict and reason.
             members.classified(&member, &failure, &a.reason);
             routed(effects, None);
-            task.finish_attempt()?;
             members.failed_stating(&member, &failure, &a.reason);
             // An attempt answer that continues the walk may raise needs: this member failed the request and
             // the walk goes on, so the need its answer stated is the one the later members must meet, whatever
@@ -1442,7 +1362,6 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             }
             continue;
         }
-        task.served_attempt()?;
         members.served(&member);
         // An answer served without its END to the client is screened whole all the same: refused before any
         // window went out, the refusal is the unit's answer; after, what is left to hand on is the plane's

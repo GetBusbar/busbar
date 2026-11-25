@@ -567,9 +567,7 @@ impl CarrierSession {
                 queue.extend(Self::apply(task, answer, ran, resolver, effects, books).await?);
                 continue;
             }
-            let lent = follow
-                .as_mut()
-                .filter(|_| id != 0 && !exchange.cut && !task.selected_attempts());
+            let lent = follow.as_mut().filter(|_| id != 0 && !exchange.cut);
             let Some(lent) = lent else {
                 tracing::debug!(
                     exchange = id,
@@ -872,10 +870,13 @@ impl CarrierSession {
                 Event::Channel(exchange, Some(ChannelMsg::Message(bytes))) => {
                     task.piece(FROM_UPSTREAM, exchange, P_TEXT | P_FIN, &bytes, effects)?
                 }
-                // A rendezvous leg's piece, from the side its holder states. Never on exchange 0 (the client's
-                // and the walk's): a holder there is let go as one that ended.
+                // A rendezvous leg's piece, from the side its holder states. On exchange 0 only a dialled leg's
+                // (FROM_UPSTREAM): the attempt's exchange 0 IS the datagram leg core dialled (§12.13,
+                // `port_upstream`), so its pieces are its far end's, never the walk's reply (`Task::piece`). A
+                // caller's leg (FROM_CLIENT) is never delivered on exchange 0, the client request's: a holder
+                // there is let go as one that ended.
                 Event::Channel(exchange, Some(ChannelMsg::Piece { from, flags, bytes }))
-                    if exchange != 0 =>
+                    if exchange != 0 || from == FROM_UPSTREAM =>
                 {
                     // MEDIA-ANSWER-FIRST R2, the inert window: until a walk admitted a member, only the
                     // core-written stream heads of an accepted rendezvous exchange reach the plane; the

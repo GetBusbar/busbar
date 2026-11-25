@@ -366,6 +366,17 @@ struct Admitted {
     ticket_record: Option<Vec<u8>>,
 }
 
+/// What a route of this rig withholds from its plane: what its seat's gate consumes, once each
+/// (BYOK-MODEL B4/B5 as ruled, `native_data::gate_consumed`). `authorization` (the `keys`
+/// member's carrier), `cookie` (the `cors-stub` responder declares no carrier, so its position is
+/// taken to read `authorization` and `cookie`: fail closed), and the proof-of-possession field when
+/// this build links an issuer owner. Nothing else of the request.
+fn withheld_by_the_gate() -> Vec<Box<str>> {
+    let mut consumed: Vec<Box<str>> = vec!["authorization".into(), "cookie".into()];
+    consumed.extend(busbar_kernel::issuer::seam::proof_field().map(Box::<str>::from));
+    consumed
+}
+
 /// The listener's assembly over one App: the data mounts and the slot, as the plan assembles them,
 /// installed on a candidate of `base`.
 fn assemble(
@@ -865,7 +876,7 @@ impl Rig {
 /// OWED-095 G:129 (SECURITY-OWED row 28). At the native listener a key the Store minted resolves
 /// to itself; a revoked key is refused with the one 401; rotation admits the replacement and
 /// retires the old token; a revocation that lands between verification and the publication gate
-/// is refused at the gate; and the credential's carrier is withheld from the plane, alone.
+/// is refused at the gate; and what the gate consumes is withheld from the plane, alone.
 #[tokio::test]
 async fn actual_inbound_keys_preserve_resolution_revocation_rotation_and_carrier_custody() {
     let rig = Rig::new().await;
@@ -876,8 +887,8 @@ async fn actual_inbound_keys_preserve_resolution_revocation_rotation_and_carrier
     assert_eq!(admitted.key, key.id, "the minted key resolves to itself");
     assert_eq!(
         admitted.withheld,
-        vec![Box::<str>::from("authorization")],
-        "the credential's carrier, and only it, is withheld from the plane"
+        withheld_by_the_gate(),
+        "what the gate consumes, and only it, is withheld from the plane"
     );
 
     rig.gov
@@ -1215,12 +1226,12 @@ async fn actual_inbound_foreign_binding_and_session_custody() {
         "an authorization never joins another arrival"
     );
 
-    // Auth withholds its credential's carrier, and nothing else of the request.
+    // Auth withholds what its gate consumes (the cookie too: B4/B5), nothing else of the request.
     let mut fields = bearer(&token);
     fields.push(("x-trace".into(), b"keep".to_vec()));
     fields.push(("cookie".into(), b"keep".to_vec()));
     let admitted = rig.admitted(7, KEYED, fields).await;
-    assert_eq!(admitted.withheld, vec![Box::<str>::from("authorization")]);
+    assert_eq!(admitted.withheld, withheld_by_the_gate());
 }
 
 /// BA-F-9 (moved from the retired door router, `misc_router_door`): a plane's exact claim under
@@ -1256,7 +1267,7 @@ async fn a_planes_exact_claim_under_the_api_root_is_admitted_at_its_own_bar() {
 }
 
 /// BA-F-9 (moved from the retired door router, `misc_router_door`): the credential the native
-/// chain consumed on a plane's route is withheld from the plane, alone.
+/// chain consumed on a plane's route (what its gate consumes) is withheld from the plane, alone.
 #[tokio::test]
 async fn a_http_plane_receives_no_consumed_credential() {
     let rig = Rig::new().await;
@@ -1267,8 +1278,8 @@ async fn a_http_plane_receives_no_consumed_credential() {
     assert_eq!(admitted.key, key.id);
     assert_eq!(
         admitted.withheld,
-        vec![Box::<str>::from("authorization")],
-        "the consumed credential's carrier, and only it, is withheld from the plane"
+        withheld_by_the_gate(),
+        "what the gate consumes, and only it, is withheld from the plane"
     );
 }
 
@@ -2467,16 +2478,14 @@ impl Installer {
             .audit
             .as_ref()
             .expect("the application Store's money book carries its audit services");
-        let gov = Arc::downgrade(&rig.gov);
-        let floor = Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
-            as crate::root::durability::notary::FloorHints;
         assert!(
             audit.start_notary(
                 busbar_kernel::config::sections::DEFAULT_AUDIT_SEAL_EVERY_MS,
                 busbar_kernel::governance::drain::DrainClock::new(
                     busbar_kernel::governance::drain::DRAIN_TIMEOUT,
                 ),
-                Some(floor),
+                // As at boot: no custody floor (unit custody is gone, main.rs).
+                None,
                 Arc::clone(&book.durability),
             ),
             "the audit notary starts on the money book"

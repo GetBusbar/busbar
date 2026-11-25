@@ -90,8 +90,6 @@ async fn serve_recorded(
     crate::distribution::rig::native_admin::Kept,
 ) {
     // Build the groups, their scoped pool and the configured rates in one boot generation.
-    // Replacing only App.cost after publication leaves the selected policy bound to the old
-    // cost model, so publication correctly refuses before either Store read can be exercised.
     document["groups"] = serde_json::to_value(&groups).expect("usage groups serialize");
     document["pools"]["frontier"] = serde_json::json!({"members": [{"model": "m"}]});
     let recorded = Arc::clone(controls);
@@ -115,7 +113,6 @@ async fn serve_recorded(
 
 fn usage_group_cfg() -> GroupCfg {
     let limit = |metric, amount, per, pool: Option<&str>| LimitCfg {
-        selected: None,
         of: None,
         metric,
         amount,

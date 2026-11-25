@@ -301,16 +301,6 @@ pub const PLUGIN_INSPECT_CAP_REFUSALS_TOTAL: &str = "busbar_plugin_inspect_cap_r
 /// How long the one plugin inspection slot has been held, in seconds (0 when free; DES-443 r3).
 pub const PLUGIN_INSPECT_SLOT_HELD_SECONDS: &str = "busbar_plugin_inspect_slot_held_seconds";
 
-/// Usage or metering operations of a permanently retired writer that boot adoption held for an
-/// operator instead of posting: the ledger receipt is absent and every ledger cell the operation
-/// writes already holds a row (RESOLVE-EVIDENCE; no labels).
-pub const RECOVERY_ADOPTION_HELD_TOTAL: &str = "busbar_recovery_adoption_held_total";
-
-/// The usage or metering operations of permanently retired writers this node currently holds for an
-/// operator: set at each recovery adoption pass, lowered when one is handed over (RESOLVE-EVIDENCE;
-/// no labels).
-pub const RECOVERY_ADOPTION_HELD_OPERATIONS: &str = "busbar_recovery_adoption_held_operations";
-
 /// Request-log webhook deliveries shed under backpressure; a plane may carry it (DES-337).
 pub const WEBHOOK_LOGS_DROPPED_TOTAL: &str = "busbar_webhook_logs_dropped_total";
 
@@ -338,15 +328,6 @@ pub const EXPORT_DISK_FAULTS_TOTAL: &str = "busbar_export_disk_faults_total";
 pub const EXPORT_CAPTURE_REFUSALS_TOTAL: &str = "busbar_export_capture_refusals_total";
 pub const EXPORT_INTEGRITY_FAILURES_TOTAL: &str = "busbar_export_audit_integrity_failures_total";
 pub const EXPORT_HELD_LINES: &str = "busbar_export_held_lines";
-
-/// Finished governed units whose spend still awaits settlement in the store (the admission gate's
-/// terminal backlog, SHUTDOWN-HANG F4a); `governance::drain::MAX_PENDING_CHECKPOINTS` caps it.
-pub const UNIT_CHECKPOINTS_TERMINAL: &str = "busbar_unit_checkpoints_terminal";
-
-/// Seconds since the oldest finished governed unit still awaiting settlement arrived, as of the last
-/// settlement pass; 0 while the backlog is empty (SETTLE-THROUGHPUT).
-pub const UNIT_CHECKPOINTS_TERMINAL_OLDEST_AGE_SECONDS: &str =
-    "busbar_unit_checkpoints_terminal_oldest_age_seconds";
 
 /// Governed admissions alive (an admission grant not yet released after its unit's terminal
 /// checkpoint was staged; SHUTDOWN-HANG F4a).
@@ -509,6 +490,9 @@ pub const CALLER_CREDENTIAL_REFUSED_TOTAL: &str = "busbar_caller_credential_refu
 
 pub const METERING_PENDING_COALESCED_TOTAL: &str = "busbar_metering_pending_coalesced_total";
 
+/// IX-J (money shift 4): committed run-final cells the node's admission view did not take
+/// (`governance::batch::run_riders::ended`).
+pub const RUN_SPEND_UNPOSTED_TOTAL: &str = "busbar_run_spend_unposted_total";
 /// M10 SW-A4, BUSBAR-8034: money steps at a unit's end that answered an error (their money was not
 /// carried; the step is retried), by `site`.
 pub const MONEY_RESULTS_REFUSED_TOTAL: &str = "busbar_money_results_refused_total";

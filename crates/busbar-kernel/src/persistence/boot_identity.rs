@@ -1386,6 +1386,10 @@ pub struct LiveIdentity {
     deployment_id: String,
 }
 impl LiveIdentity {
+    /// This process's node number (what `node_id` names), for the node-owned money rows.
+    pub fn node(&self) -> u64 {
+        self.node
+    }
     pub fn node_id(&self) -> String {
         format!("node_{:016x}", self.node)
     }
@@ -2013,3 +2017,7 @@ mod fence_settle_tests;
 #[cfg(test)]
 #[path = "tests/record_ops_tests.rs"]
 mod record_ops_tests;
+
+#[cfg(test)]
+#[path = "tests/ported_writer_retirement.rs"]
+mod ported_writer_retirement;

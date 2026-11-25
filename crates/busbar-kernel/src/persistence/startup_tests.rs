@@ -2390,6 +2390,48 @@ async fn a_current_manifest_with_a_migration_cursor_is_refused() {
     assert!(backend.0.lock().unwrap().rows.contains_key(&cursor));
 }
 
+/// FORMATS (VERSIONS-ARE-155-PLUS-ONE): a manifest where every pre-release (1.6.0 development)
+/// build kept it (`witness::RETIRED_FORMAT_NAMESPACE`) is refused before any write: alone (the
+/// dataset is never initialized over it) and beside a current manifest, whatever its bytes.
+#[tokio::test]
+async fn a_manifest_in_the_retired_namespace_is_refused_before_any_write() {
+    let retired = Address {
+        namespace: witness::RETIRED_FORMAT_NAMESPACE.0,
+        key: b"active".to_vec(),
+    };
+    assert!(retired != manifest_address());
+    let backend = Arc::new(Backend::default());
+    backend
+        .0
+        .lock()
+        .unwrap()
+        .rows
+        .insert(retired.clone(), Secret::new(vec![0; 80]));
+    assert_eq!(
+        startup(&backend, true).advance().await,
+        Err(Error::UnsupportedFormat)
+    );
+    assert_eq!(backend.0.lock().unwrap().sends.len(), 0);
+    assert_eq!(row(&backend, &manifest_address()), None);
+
+    let backend = Arc::new(Backend::default());
+    admitted(&mut startup(&backend, true)).await;
+    let current = row(&backend, &manifest_address());
+    backend
+        .0
+        .lock()
+        .unwrap()
+        .rows
+        .insert(retired, Secret::new(current.clone().unwrap()));
+    let before = backend.0.lock().unwrap().sends.len();
+    assert_eq!(
+        startup(&backend, false).advance().await,
+        Err(Error::UnsupportedFormat)
+    );
+    assert_eq!(backend.0.lock().unwrap().sends.len(), before);
+    assert_eq!(row(&backend, &manifest_address()), current);
+}
+
 // The test chain exercises the 1 -> 2 opening, owner handoff and publication.
 struct OneToTwo;
 impl FormatChain for OneToTwo {

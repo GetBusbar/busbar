@@ -9,21 +9,20 @@
 //! - `busbar-notary-signer` owns the [`Notary`] and signs only `live` and `final` pages, one at a
 //!   time (a `sync_channel(1)` and a shared `busy` flag);
 //! - `busbar-audit-signer` owns the [`BootstrapSigner`] and signs `after_restart` pages, break
-//!   notices and unit checkpoint batches, first in first out, at most [`BOOTSTRAP_QUEUE`] queued.
+//!   notices and notary key certificates, first in first out, at most [`BOOTSTRAP_QUEUE`] queued.
 //!
 //! The only way to reach either thread is a [`SignerHandle`]: one per submitter, not `Clone`,
 //! minted only by [`spawn`]. The job types and the channel senders are private to this module.
 //! Owner-approved #392 exception (release !578, 2026-11-17): only the fixed-domain response
-//! purpose may be awaited by a request. The general Checkpoint probe remains unchanged.
+//! purpose may be awaited by a request.
 
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::time::Duration;
 
 use busbar_contract::crypto::{PublicKey, SignError};
-use busbar_kernel::governance::drain::{Cut, DrainClock};
 use busbar_kernel_audit::notary_key::NotaryKeyCertificate;
 use busbar_kernel_audit::{BootstrapSigner, BreakNotice, Notary, Stamp, StampSignError};
 use tokio::sync::oneshot;
@@ -35,29 +34,15 @@ pub(crate) const SIGN_DEADLINE: Duration = Duration::from_secs(2);
 /// How many Bootstrap jobs may wait for the Bootstrap signer thread.
 pub(crate) const BOOTSTRAP_QUEUE: usize = 64;
 
-/// One KMS round trip, as the deadlines budget it.
-const KMS_ROUND_TRIP: Duration = Duration::from_millis(20);
-
 /// The deadline on one Bootstrap job, counted from submission: the queue ahead of it at a slow KMS
 /// plus its own sign (≈ 3.3 s).
 pub(crate) const JOB_DEADLINE: Duration =
     Duration::from_millis(2_000 + BOOTSTRAP_QUEUE as u64 * 20);
 
-/// How long the checkpoint handle refuses at once after a failed checkpoint job.
-pub(crate) const CHECKPOINT_HOLDOFF: Duration = Duration::from_secs(5);
-
-/// The deadline on a checkpoint batch of `n` bodies: [`JOB_DEADLINE`] plus one KMS round trip per
-/// body.
-#[must_use]
-pub(crate) fn checkpoint_deadline(n: usize) -> Duration {
-    JOB_DEADLINE + KMS_ROUND_TRIP * u32::try_from(n).unwrap_or(u32::MAX)
-}
-
 /// Why a submitted job produced no signature. Every variant is a failure of that job only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SignFailure {
-    /// The queue is full, the one live sign is still outstanding, or the checkpoint handle is
-    /// backing off after a failure: nothing was queued.
+    /// The queue is full or the one live sign is still outstanding: nothing was queued.
     Busy,
     /// The signer thread is gone (it panicked); every later submit fails the same way.
     Gone,
@@ -107,7 +92,6 @@ struct LiveJob {
 enum Job {
     Restart(Stamp, Reply<Stamp>),
     Break(BreakNotice, Reply<BreakNotice>),
-    Checkpoint(Vec<Vec<u8>>, Reply<Vec<Vec<u8>>>),
     Certificate {
         node: u64,
         seq: u64,
@@ -121,7 +105,9 @@ enum Job {
 pub(crate) struct Live;
 /// The boot phase's and the predecessor sealer's handle: restart pages and break notices.
 pub(crate) struct Seal;
-/// The unit checkpoint adapter's handle: checkpoint batches.
+/// The retired unit checkpoint adapter's handle. It signs nothing: the switch deleted unit
+/// checkpoint custody (D1), the one submitter of checkpoint batches, and with it the batch job.
+/// Boot still takes the handle from [`spawn`] and drops it.
 pub(crate) struct Checkpoint;
 
 /// THE ONLY WAY TO A SIGNER THREAD. One per submitter, not `Clone`, minted only by [`spawn`].
@@ -138,17 +124,7 @@ enum Inner {
     Boot {
         tx: SyncSender<Job>,
     },
-    Checkpoint(CheckpointSubmit),
-}
-
-struct CheckpointSubmit {
-    tx: SyncSender<Job>,
-    /// Monotonic ms (since `epoch`) until which a submit is refused at once; `u64::MAX` after a
-    /// failure while the drain clock is armed; 0 when clear.
-    fail_until_ms: AtomicU64,
-    epoch: Instant,
-    /// SHUTDOWN-HANG's drain clock, attached once serving starts.
-    clock: Arc<std::sync::OnceLock<Arc<DrainClock>>>,
+    Checkpoint,
 }
 
 impl<K> std::fmt::Debug for SignerHandle<K> {
@@ -156,7 +132,7 @@ impl<K> std::fmt::Debug for SignerHandle<K> {
         f.write_str(match self.inner {
             Inner::Live { .. } => "SignerHandle<Live>",
             Inner::Boot { .. } => "SignerHandle<Seal>",
-            Inner::Checkpoint(_) => "SignerHandle<Checkpoint>",
+            Inner::Checkpoint => "SignerHandle<Checkpoint>",
         })
     }
 }
@@ -291,84 +267,6 @@ impl SignerHandle<Seal> {
     }
 }
 
-impl SignerHandle<Checkpoint> {
-    /// SIGN ONE BATCH OF CHECKPOINT BODIES (SEALING-FIX §3.3 "Checkpoint signing"): one job for the
-    /// whole batch, all or nothing, under [`checkpoint_deadline`]. After a failure the handle
-    /// refuses at once for [`CHECKPOINT_HOLDOFF`], so a stalled KMS costs one deadline per hold-off,
-    /// not one per unit. Once the drain clock is armed, a failure holds off until exit and every
-    /// wait is clamped to C2 (C3 for a job submitted at or after C2).
-    pub(crate) async fn sign_checkpoints(
-        &self,
-        bodies: &[&[u8]],
-    ) -> Result<Vec<Vec<u8>>, SignFailure> {
-        probe();
-        let Inner::Checkpoint(submit) = &self.inner else {
-            return Err(SignFailure::Gone);
-        };
-        submit.sign(bodies).await
-    }
-}
-
-impl CheckpointSubmit {
-    fn now_ms(epoch: Instant) -> u64 {
-        u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX - 1)
-    }
-
-    // Private shared bounded job mechanics. Only the typed entry points above reach it.
-    async fn sign(&self, bodies: &[&[u8]]) -> Result<Vec<Vec<u8>>, SignFailure> {
-        let Self {
-            tx,
-            fail_until_ms,
-            epoch,
-            clock,
-        } = self;
-        let clock = clock.get();
-        let armed = clock.and_then(|clock| clock.armed_at());
-        let now_ms = Self::now_ms(*epoch);
-        let until = fail_until_ms.load(Ordering::Acquire);
-        if until == u64::MAX || now_ms < until {
-            return Err(SignFailure::Busy);
-        }
-        let now = Instant::now();
-        let mut deadline = now + checkpoint_deadline(bodies.len());
-        if let (Some(clock), Some(at)) = (clock, armed) {
-            let c2 = clock.limit(at, Cut::Settle);
-            let cut = if now < c2 {
-                c2
-            } else {
-                clock.limit(at, Cut::Seal)
-            };
-            deadline = deadline.min(cut);
-        }
-        let (reply, rx) = oneshot::channel();
-        let job = Job::Checkpoint(bodies.iter().map(|body| body.to_vec()).collect(), reply);
-        let answer = match queue(tx, job) {
-            Ok(()) => reply_by(rx, deadline).await,
-            Err(e) => Err(e),
-        };
-        match &answer {
-            Ok(_) => fail_until_ms.store(0, Ordering::Release),
-            Err(_) => {
-                let armed_now = clock.is_some_and(|clock| clock.armed_at().is_some());
-                let hold = if armed_now {
-                    u64::MAX
-                } else {
-                    Self::now_ms(*epoch)
-                        .saturating_add(u64::try_from(CHECKPOINT_HOLDOFF.as_millis()).unwrap_or(0))
-                };
-                if fail_until_ms.swap(hold, Ordering::AcqRel) == 0 {
-                    busbar_kernel::diag_error!(
-                        busbar_kernel::diagnostics::AUDIT_STAMP_FAILED,
-                        reason = "checkpoint_signer",
-                        "unit checkpoint signer failed; checkpoints back off"
-                    );
-                }
-            }
-        }
-        answer
-    }
-}
-
 /// The two threads' join handles, for the maintenance tick's panic check.
 pub(crate) struct SignerThreads {
     live: std::thread::JoinHandle<()>,
@@ -397,7 +295,7 @@ pub(crate) struct Signers {
     pub(crate) boot: SignerHandle<Seal>,
     /// The predecessor sealer's.
     pub(crate) sealer: SignerHandle<Seal>,
-    /// The unit checkpoint adapter's.
+    /// The retired unit checkpoint adapter's (it signs nothing).
     pub(crate) checkpoint: SignerHandle<Checkpoint>,
     /// The threads, for the panic check.
     pub(crate) threads: SignerThreads,
@@ -458,12 +356,6 @@ fn bootstrap_thread(signer: BootstrapSigner, rx: Receiver<Job>) {
                     let _ = reply.send(signer.sign_break(notice).map_err(failure_of_sign));
                 }
             }
-            Job::Checkpoint(bodies, reply) => {
-                if !reply.is_closed() {
-                    let refs: Vec<&[u8]> = bodies.iter().map(Vec::as_slice).collect();
-                    let _ = reply.send(signer.sign_checkpoint(&refs).map_err(failure_of_sign));
-                }
-            }
         }
     }
 }
@@ -475,14 +367,8 @@ fn handle<K>(inner: Inner) -> SignerHandle<K> {
     }
 }
 
-/// START THE TWO SIGNER THREADS and mint the four typed handles. `clock` is the slot SHUTDOWN-HANG's drain
-/// clock is attached to once serving starts (the checkpoint handle's armed check); empty, the
-/// checkpoint handle applies only its hold-off.
-pub(crate) fn spawn(
-    notary: Notary,
-    bootstrap: BootstrapSigner,
-    clock: Arc<std::sync::OnceLock<Arc<DrainClock>>>,
-) -> std::io::Result<Signers> {
+/// START THE TWO SIGNER THREADS and mint the four typed handles.
+pub(crate) fn spawn(notary: Notary, bootstrap: BootstrapSigner) -> std::io::Result<Signers> {
     let busy = Arc::new(AtomicBool::new(false));
     let (live_tx, live_rx) = sync_channel::<LiveJob>(1);
     let (boot_tx, boot_rx) = sync_channel::<Job>(BOOTSTRAP_QUEUE);
@@ -500,15 +386,8 @@ pub(crate) fn spawn(
         boot: handle::<Seal>(Inner::Boot {
             tx: boot_tx.clone(),
         }),
-        sealer: handle::<Seal>(Inner::Boot {
-            tx: boot_tx.clone(),
-        }),
-        checkpoint: handle::<Checkpoint>(Inner::Checkpoint(CheckpointSubmit {
-            tx: boot_tx,
-            fail_until_ms: AtomicU64::new(0),
-            epoch: Instant::now(),
-            clock,
-        })),
+        sealer: handle::<Seal>(Inner::Boot { tx: boot_tx }),
+        checkpoint: handle::<Checkpoint>(Inner::Checkpoint),
         threads: SignerThreads { live, bootstrap },
     })
 }

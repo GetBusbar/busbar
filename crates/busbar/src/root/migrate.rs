@@ -1254,6 +1254,10 @@ mod migrate_plane_carry;
 #[path = "tests/migrate_admitted.rs"]
 mod migrate_admitted;
 
+#[cfg(test)]
+#[path = "tests/migrate_open_window.rs"]
+mod migrate_open_window;
+
 /// Read before canonical instances open, so normalization never overwrites a later operator edit.
 pub(crate) fn normalization_source() -> Result<Option<(PathBuf, SecureString)>, String> {
     if !stamped() {

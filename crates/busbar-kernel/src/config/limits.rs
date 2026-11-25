@@ -70,10 +70,6 @@ pub fn effective_usage_flush_interval_ms(configured: u64) -> (u64, Option<String
     }
 }
 
-/// How often the budget flush walks every shard whatever its "may be dirty" flag, as a backstop
-/// (seconds, within [10 s, 10 min]).
-pub const DEFAULT_BUDGET_FLUSH_BACKSTOP_SECS: u64 = 60;
-
 /// Longest rest of a claim retention scope after a complete sweep pass. It
 /// bounds how long a lapsed claim's row may linger; redeem refuses a lapsed
 /// claim by its own TimeGuard whatever the sweep timing.
@@ -392,6 +388,41 @@ impl LimitsResolved {
     }
 }
 
+/// The effective `advanced.usage_flush_interval_ms` of the PUBLISHED configuration, mirrored at
+/// [`publish`] (each config apply) so a hot path reads it with one load and no lock.
+static FLUSH_INTERVAL_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(DEFAULT_USAGE_FLUSH_INTERVAL_MS);
+
+/// THE ONE EFFECTIVE FLUSH INTERVAL (designer 1A-switch 15:33 points 4 and 9): decided at config
+/// apply ([`effective_usage_flush_interval_ms`], then [`publish`]), read lock-free by the money
+/// flusher and the money latch (its stall limit is `stall_limit(flush_interval())`), the same
+/// value audit's stall limit reads. No reader clamps it again. Inside a [`BuildScope`] on this
+/// thread it is the CANDIDATE's interval (as [`installed`] answers), otherwise the published one.
+#[must_use]
+pub fn flush_interval() -> std::time::Duration {
+    let candidate = BUILDING
+        .try_with(|b| b.borrow().as_ref().map(|l| l.usage_flush_interval_ms))
+        .ok()
+        .flatten();
+    std::time::Duration::from_millis(
+        candidate.unwrap_or_else(|| FLUSH_INTERVAL_MS.load(std::sync::atomic::Ordering::Relaxed)),
+    )
+}
+
+static FLUSH_INTERVAL_TX: std::sync::OnceLock<tokio::sync::watch::Sender<u64>> =
+    std::sync::OnceLock::new();
+
+fn flush_interval_tx() -> &'static tokio::sync::watch::Sender<u64> {
+    FLUSH_INTERVAL_TX.get_or_init(|| tokio::sync::watch::channel(DEFAULT_USAGE_FLUSH_INTERVAL_MS).0)
+}
+
+/// Wakes when a [`publish`] changes the published flush interval (the money flusher ticks at once
+/// and sleeps the new period). The receiver starts with the current value seen.
+#[must_use]
+pub fn flush_interval_changes() -> tokio::sync::watch::Receiver<u64> {
+    flush_interval_tx().subscribe()
+}
+
 static INSTALLED: std::sync::RwLock<Option<LimitsResolved>> = std::sync::RwLock::new(None);
 
 pub fn installed() -> Option<LimitsResolved> {
@@ -442,6 +473,22 @@ pub fn install(resolved: &LimitsResolved) {
 }
 
 fn mirror_derived_caps(slot: Option<&LimitsResolved>) {
+    FLUSH_INTERVAL_MS.store(
+        slot.map_or(DEFAULT_USAGE_FLUSH_INTERVAL_MS, |l| {
+            l.usage_flush_interval_ms
+        }),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    // Store first, then notify, so a woken flusher reads the new value.
+    let published = FLUSH_INTERVAL_MS.load(std::sync::atomic::Ordering::Relaxed);
+    flush_interval_tx().send_if_modified(|seen| {
+        if *seen == published {
+            false
+        } else {
+            *seen = published;
+            true
+        }
+    });
     let translate_cap = slot
         .map(|l| l.request_body_max_bytes)
         .unwrap_or(DEFAULT_REQUEST_BODY_MAX_BYTES);

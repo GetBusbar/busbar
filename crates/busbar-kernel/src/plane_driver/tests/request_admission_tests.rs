@@ -578,12 +578,6 @@ fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
     ));
 }
 
-#[path = "../money/selected_admission_tests.rs"]
-mod selected_money;
-
-#[path = "../money/selected_reserve_tests.rs"]
-mod selected_reserve;
-
 #[path = "../money/arrival_window_tests.rs"]
 mod arrival_window;
 
@@ -770,6 +764,7 @@ fn caller_source_routes() -> RequestRoutes {
     .expect("a header carrier no chain position reads");
     for ((at, _), target) in plan.targets.iter_mut() {
         if *at == walk {
+            target.credential_mode = busbar_contract::config::UpstreamCreds::Passthrough;
             target.caller_carrier = Some(carrier.clone());
         }
     }

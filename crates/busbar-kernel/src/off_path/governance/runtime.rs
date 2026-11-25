@@ -3,181 +3,7 @@
 
 //! `governance::runtime` off-path code (see `crate::off_path::governance`).
 
-use crate::governance::recovery::{RecoveryError, RecoveryEvent, RecoverySelection};
-use busbar_contract::json::{self, JsonValueMutTrait as _, JsonValueTrait as _};
-
-/// `recovery`: summarize a replayed recovery Store into one verified selection per operation
-/// (boot attach and recovery checks).
-pub(crate) fn recovery_summarize_chains(
-    events: Vec<RecoveryEvent>,
-) -> Result<Vec<RecoverySelection>, RecoveryError> {
-    let mut selections = std::collections::BTreeMap::<[u8; 16], RecoverySelection>::new();
-    for event in events {
-        if let Some(selection) = selections.get_mut(&event.operation_id) {
-            event.follows(Some(&selection.selected))?;
-            selection.selected = event;
-        } else {
-            event.follows(None)?;
-            selections.insert(
-                event.operation_id,
-                RecoverySelection {
-                    initial: event.clone(),
-                    selected: event,
-                },
-            );
-        }
-    }
-    Ok(selections.into_values().collect())
-}
-
-/// `recovery`: whether any operation still holds custody work (shutdown check).
-pub(crate) fn recovery_any_unsettled<'a>(
-    mut entries: impl Iterator<Item = &'a crate::governance::recovery::RecoveryEntry>,
-) -> bool {
-    entries.any(crate::governance::recovery::RecoveryEntry::unsettled)
-}
-
-/// `recovery`: `(staged, selected)` custody counts at a non-retired exit (SHUTDOWN-HANG §5).
-pub(crate) fn recovery_custody_counts<'a>(
-    entries: impl Iterator<Item = &'a crate::governance::recovery::RecoveryEntry>,
-) -> (usize, usize) {
-    entries.fold((0, 0), |(staged, selected), entry| {
-        let (s, x) = entry.custody();
-        (staged + usize::from(s), selected + usize::from(x))
-    })
-}
-
-/// `raw_recovery`: whether a recovered child's payload equals its retained descriptor, both with
-/// `origin` removed (recovery selection).
-pub(crate) fn raw_recovery_same_child<E>(
-    actual: &[u8],
-    expected: &[u8],
-    invalid: impl Fn(&dyn std::fmt::Display) -> E,
-) -> Result<bool, E> {
-    let mut actual: json::Value = json::parse_value(actual).map_err(|e| invalid(&e))?;
-    actual
-        .as_object_mut()
-        .ok_or_else(|| invalid(&"child payload is not an object"))?
-        .remove(&"origin");
-    let mut expected: json::Value = json::parse_value(expected).map_err(|e| invalid(&e))?;
-    expected
-        .as_object_mut()
-        .ok_or_else(|| invalid(&"child template is not an object"))?
-        .remove(&"origin");
-    Ok(actual == expected)
-}
-
-/// `raw_recovery`: a child Intent's raw body checked field for field against its parent's
-/// template, which must carry no origin of its own (recovery origin proof).
-pub(crate) fn raw_recovery_child_matches_template(
-    child: &[u8],
-    template: &[u8],
-) -> Result<(), RecoveryError> {
-    let invalid = |reason: &str| RecoveryError::Invalid(reason.to_owned());
-    let mut actual: json::Value = json::parse_value(child).map_err(|error| {
-        crate::governance::rendered_error(
-            RecoveryError::Invalid,
-            format_args!("invalid child payload: {error}"),
-        )
-    })?;
-    actual
-        .as_object_mut()
-        .ok_or_else(|| invalid("child payload is not an object"))?
-        .remove(&"origin");
-    let mut expected: json::Value = json::parse_value(template).map_err(|error| {
-        crate::governance::rendered_error(
-            RecoveryError::Invalid,
-            format_args!("invalid child template: {error}"),
-        )
-    })?;
-    let expected_object = expected
-        .as_object_mut()
-        .ok_or_else(|| invalid("child template is not an object"))?;
-    if expected_object
-        .get(&"origin")
-        .is_some_and(|origin| !origin.is_null())
-    {
-        return Err(invalid("child template already contains an origin"));
-    }
-    expected_object.remove(&"origin");
-    if actual != expected {
-        return Err(invalid("child raw body differs from exact parent template"));
-    }
-    Ok(())
-}
-
-/// `raw_recovery`: an operator's verdict on a migrated foreign operation rewrites its handoffs
-/// once: every child the stored custody did not already hold gets its migrated identity. The
-/// payload is rewritten as a tree so every other field keeps its exact stored form.
-pub(crate) fn raw_recovery_identify_handoffs(
-    payload: &[u8],
-    preserved: &[crate::governance::recovery::RecoveryChild],
-    mut identify: impl FnMut(
-        &mut crate::governance::recovery::RecoveryChild,
-        usize,
-    ) -> Result<(), RecoveryError>,
-) -> Result<Vec<u8>, RecoveryError> {
-    let invalid = |error: &dyn std::fmt::Display| {
-        crate::governance::rendered_error(RecoveryError::Invalid, error)
-    };
-    let mut value: json::Value = json::parse_value(payload).map_err(|e| invalid(&e))?;
-    let mut handoffs: Vec<crate::governance::recovery::RecoveryChild> = json::from_value(
-        &value
-            .get("handoffs")
-            .cloned()
-            .unwrap_or_else(|| json::json!([])),
-    )
-    .map_err(|e| invalid(&e))?;
-    for (index, child) in handoffs.iter_mut().enumerate() {
-        if !preserved
-            .iter()
-            .any(|held| held.operation_id == child.operation_id)
-        {
-            identify(child, index)?;
-        }
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    if handoffs
-        .iter()
-        .any(|child| !seen.insert(child.operation_id))
-    {
-        return Err(RecoveryError::Invalid(
-            "migrated handoff identity collision".into(),
-        ));
-    }
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| RecoveryError::Invalid("raw custody is not an object".into()))?;
-    let handoffs = json::to_value(&handoffs).map_err(|e| invalid(&e))?;
-    object.insert("handoffs", handoffs);
-    json::to_vec(&value).map_err(|e| invalid(&e))
-}
-
-/// `raw_recovery`: a child template stamped with its origin, once, when recovery selects it.
-/// The template is extended as a tree so every field keeps its exact stored form.
-pub(crate) fn raw_recovery_stamp_origin<E>(
-    template: &[u8],
-    origin: &crate::governance::recovery::RecoveryOrigin,
-    invalid: impl Fn(&dyn std::fmt::Display) -> E,
-) -> Result<Vec<u8>, E> {
-    let mut payload: json::Value = json::parse_value(template).map_err(|e| invalid(&e))?;
-    let object = payload
-        .as_object_mut()
-        .ok_or_else(|| invalid(&"child template is not an object"))?;
-    if object
-        .get(&"origin")
-        .is_some_and(|origin| !origin.is_null())
-    {
-        return Err(invalid(&"child template already has an origin"));
-    }
-    let origin = json::to_value(origin).map_err(|e| invalid(&e))?;
-    object.insert("origin", origin);
-    json::to_vec(&payload).map_err(|e| invalid(&e))
-}
-
-use crate::governance::exact_debt::{
-    BudgetFlushFlight, ExactLaneDelta, ExactUsageDelta, SegmentedUsage, UsageSegment,
-};
+use crate::governance::exact_debt::{ExactLaneDelta, ExactUsageDelta};
 use busbar_contract::count::{Count, CountError, COUNT_SCALE};
 use busbar_contract::records::UsageDelta;
 
@@ -193,54 +19,15 @@ pub(crate) fn exact_debt_lane_index(lanes: &[ExactLaneDelta], lane: &str) -> Opt
     lanes.iter().position(|row| row.lane == lane)
 }
 
-/// `exact_debt`: `ExactUsageDelta::unit` for the dated row of `lane` in `era`, whose name is
-/// `era SEP lane`: an existing row is found by comparing the three parts where they lie, and the
-/// dated name is built only for a new row, which keeps it. Off the request path: flush debt is
-/// segmented by the background flusher, operator corrections and recovery
-/// (`SegmentedUsage::deltas`).
-pub(crate) fn exact_debt_unit_in_era(
-    debt: &mut ExactUsageDelta,
-    era: &str,
-    separator: char,
-    lane: &str,
-    unit: &str,
-    change: i128,
-) {
-    if change == 0 {
-        return;
-    }
-    let position = debt.lanes.iter().position(|row| {
-        row.lane
-            .strip_prefix(era)
-            .and_then(|rest| rest.strip_prefix(separator))
-            == Some(lane)
-    });
-    let row = match position {
-        Some(position) => &mut debt.lanes[position],
-        None => {
-            debt.lanes.push(ExactLaneDelta {
-                lane: format!("{era}{separator}{lane}"),
-                scale: COUNT_SCALE,
-                usage_units: std::collections::BTreeMap::new(),
-            });
-            debt.lanes.last_mut().expect("just inserted raw lane")
-        }
-    };
-    let slot = row.usage_units.entry(unit.into()).or_default();
-    *slot = slot
-        .checked_add(change)
-        .expect("raw debt exceeds Count range");
-}
-
 impl ExactUsageDelta {
     /// `exact_debt`: an acknowledged signed chunk as exact flush debt. Off the request path: read
-    /// by raw recovery custody (quarantine of an unacknowledged chunk) and its tests.
+    /// by the cold refund of a rolled window (cold/governance/state.rs) and tests.
     pub(crate) fn from_signed(delta: &UsageDelta) -> Self {
         Self::try_from_signed(delta).expect("internally generated raw debt has a valid scale")
     }
 
     /// `exact_debt`: an acknowledged signed delta as exact flush debt, or its scale error. Off the
-    /// request path: raw recovery custody validation (`validate_raw_recovery`) and `from_signed`.
+    /// request path: `from_signed`.
     pub(crate) fn try_from_signed(delta: &UsageDelta) -> Result<Self, CountError> {
         Ok(ExactUsageDelta {
             requests: i128::from(delta.requests),
@@ -267,8 +54,9 @@ impl ExactUsageDelta {
     }
 
     /// `exact_debt`: this debt as the signed wire delta a flush chunk sends, when it fits. The
-    /// debt is handed over: each lane and unit name moves into the chunk's own rows. Off the
-    /// request path: read only by `SegmentedUsage::chunk` below (and tests).
+    /// debt is handed over: each lane and unit name moves into the chunk's own rows. Test-only
+    /// since the flush chunks that sent it are deleted (D3, D4).
+    #[cfg(test)]
     pub(crate) fn signed(self) -> Option<UsageDelta> {
         Some(UsageDelta {
             requests: i64::try_from(self.requests).ok()?,
@@ -298,153 +86,27 @@ impl ExactUsageDelta {
     }
 }
 
-impl SegmentedUsage {
-    /// `exact_debt`: the next wire chunk of this debt, plain and dated, each field clamped to what
-    /// the signed wire delta carries. Off the request path: its callers are the background budget
-    /// flusher (`drive_budget_flush_flight`) and raw recovery custody (`usage_recovery_child`).
-    pub(crate) fn chunk(&self) -> (UsageDelta, UsageDelta) {
-        let mut plain = ExactUsageDelta::default();
-        let mut dated = ExactUsageDelta::default();
-        for (segment, count) in &self.0 {
-            let current = match segment {
-                UsageSegment::Requests => plain.requests,
-                UsageSegment::Fee(_) => plain.billable_requests,
-                UsageSegment::Unit { lane, unit, .. } => plain
-                    .lanes
-                    .iter()
-                    .find(|row| row.lane == *lane)
-                    .and_then(|row| row.usage_units.get(unit))
-                    .copied()
-                    .unwrap_or(0),
-            };
-            let count = match segment {
-                UsageSegment::Requests | UsageSegment::Fee(_) => (*count).clamp(
-                    i128::from(i64::MIN) - current,
-                    i128::from(i64::MAX) - current,
-                ),
-                UsageSegment::Unit { .. } => match current.checked_add(*count) {
-                    Some(_) => *count,
-                    None if *count > 0 => i128::MAX - current,
-                    None => i128::MIN - current,
-                },
-            };
-            Self::add(&mut plain, &mut dated, segment, count);
-        }
-        (
-            plain.signed().expect("chunk aggregate bounded per field"),
-            dated
-                .signed()
-                .expect("chunk dated segments bounded per field"),
-        )
-    }
-}
-
-/// `exact_debt`: keep only the positive segments of a custody's raw usage, in place (custody
-/// capture): the map the caller owns is narrowed; nothing is copied.
+/// `exact_debt`: keep only the positive segments of a raw usage, in place: the map the caller
+/// owns is narrowed; nothing is copied. Test-only since its custody callers are deleted (D4).
+#[cfg(test)]
 pub(crate) fn exact_debt_keep_positive<K: Ord>(segments: &mut std::collections::BTreeMap<K, i128>) {
     segments.retain(|_, count| *count > 0);
 }
 
-/// `exact_debt`: whether every segment of a custody's raw usage is zero (custody capture).
+/// `exact_debt`: whether every segment of a raw usage is zero. Test-only since its custody callers
+/// are deleted (D4).
+#[cfg(test)]
 pub(crate) fn exact_debt_all_zero<K>(segments: &std::collections::BTreeMap<K, i128>) -> bool {
     segments.values().all(|count| *count == 0)
 }
 
-/// `exact_debt`: the windows a cell has debt in, ascending: its current window and every parked
-/// one (the flusher, once per cell).
-pub(crate) fn exact_debt_flush_windows(
-    current: u64,
-    rolled: impl Iterator<Item = u64>,
-    rolled_eras: impl Iterator<Item = u64>,
-) -> std::collections::BTreeSet<u64> {
-    let mut windows = std::collections::BTreeSet::from([current]);
-    windows.extend(rolled);
-    windows.extend(rolled_eras);
-    windows
-}
-
-/// `exact_debt`: drop a window's parked debt once its flight captured it (the flusher).
-pub(crate) fn exact_debt_unpark<T>(parked: &mut Vec<(u64, T)>, window: u64) {
-    parked.retain(|(at, _)| *at != window);
-}
-
-/// `exact_debt`: the budget flush flights, keyed by (bucket, window).
-pub(crate) type ExactDebtFlights = std::sync::Mutex<
-    std::collections::BTreeMap<
-        (busbar_contract::kept::Text, u64),
-        std::sync::Arc<BudgetFlushFlight>,
-    >,
->;
-
-/// `exact_debt`: drive each flush flight in turn (the flusher's resume pass): `flights`, or every
-/// in-flight flight when `None`; answers the receipts it confirmed and one rendered error per
-/// flight that failed. Off the request path: the background budget flusher and its final flush
-/// at shutdown.
-pub(crate) async fn exact_debt_resume_flights(
-    state: &crate::governance::GovState,
-    flushes: &ExactDebtFlights,
-    flights: Option<Vec<std::sync::Arc<BudgetFlushFlight>>>,
-    final_flush: bool,
-) -> (usize, Vec<String>) {
-    let flights = match flights {
-        Some(flights) => flights,
-        None => flushes
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .cloned()
-            .collect(),
-    };
-    let mut confirmed = 0;
-    let mut errors = Vec::new();
-    for flight in flights {
-        let (done, error) = state.drive_budget_flush_flight(&flight, final_flush).await;
-        confirmed += done;
-        if let Some(error) = error {
-            errors.push(format!("{}@{}: {error}", flight.bucket, flight.window));
-        }
-    }
-    (confirmed, errors)
-}
-
-/// `exact_debt`: a deleted bucket's in-flight flush flights, each driven to its outcome, then its
-/// raw usage custody confirmed. Off the request path: once per key or group deletion (control
-/// plane).
-pub(crate) async fn exact_debt_settle_bucket_flights(
-    state: &crate::governance::GovState,
-    flushes: &ExactDebtFlights,
-    bucket: &str,
-) -> RecordStoreResult<()> {
-    let flights: Vec<std::sync::Arc<BudgetFlushFlight>> = flushes
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .iter()
-        .filter(|((id, _), _)| id == bucket)
-        .map(|(_, flight)| flight.clone())
-        .collect();
-    for flight in flights {
-        if let (_, Some(error)) = state.drive_budget_flush_flight(&flight, false).await {
-            return Err(error);
-        }
-    }
-    if state.has_unsettled_raw_bucket(bucket)? {
-        return Err(RecordStoreError(
-            "deletion requires confirmed raw usage custody".into(),
-        ));
-    }
-    Ok(())
-}
-
-use crate::governance::unit_checkpoint::UnitCheckpoint;
+use crate::governance::selected::UnitCheckpoint;
 use busbar_contract::records::{RecordStoreError, RecordStoreResult};
 
-/// `unit_checkpoint`: a running-unit checkpoint's shape checked (boot replay, the flusher, the
-/// checkpoint Store).
+/// `selected`: a unit checkpoint's shape checked (`UnitCheckpoint::validate`: the host
+/// measurement's snapshot).
 pub(crate) fn unit_checkpoint_validate(snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
     let error = |message: &'static str| RecordStoreError::fixed(message);
-    if let Some(partitions) = &snapshot.partitions {
-        partitions.validate(snapshot)?;
-    }
     if let Some(evidence) = &snapshot.measurement {
         evidence
             .validate(snapshot)
@@ -466,76 +128,7 @@ pub(crate) fn unit_checkpoint_validate(snapshot: &UnitCheckpoint) -> RecordStore
     {
         return Err(error("duplicate or empty running money target"));
     }
-    if let Some(events) = &snapshot.terminal {
-        if !snapshot.ended {
-            return Err(error("running checkpoint contains terminal operations"));
-        }
-        let mut operations = std::collections::BTreeSet::new();
-        for event in events {
-            event
-                .follows(None)
-                .map_err(|e| RecordStoreError::from(e.to_string()))?;
-            if !operations.insert(event.operation_id) {
-                return Err(error("duplicate unit terminal operation"));
-            }
-        }
-    }
     Ok(())
-}
-
-/// `unit_checkpoint/book`: the flush pass's ids, every `first` entry before every `then` entry,
-/// each group in map order (SHUTDOWN-HANG F3.3: terminal before moved running entries).
-pub(crate) fn unit_checkpoint_book_flush_order<'a, T: 'a>(
-    entries: impl Iterator<Item = (&'a [u8; 16], &'a T)>,
-    first: impl Fn(&T) -> bool,
-    then: impl Fn(&T) -> bool,
-) -> Vec<[u8; 16]> {
-    let mut firsts = Vec::new();
-    let mut thens = Vec::new();
-    for (id, entry) in entries {
-        if first(entry) {
-            firsts.push(*id);
-        } else if then(entry) {
-            thens.push(*id);
-        }
-    }
-    firsts.extend(thens);
-    firsts
-}
-
-/// `unit_checkpoint/book`: whether every pending checkpoint satisfies `f` (boot only).
-pub(crate) fn unit_checkpoint_book_all<'a, T: 'a>(
-    mut entries: impl Iterator<Item = &'a T>,
-    f: impl FnMut(&'a T) -> bool,
-) -> bool {
-    entries.all(f)
-}
-
-/// `unit_checkpoint_counts`: a terminal unit's usage recovery Intents, one per target that
-/// carries debt, staged once per terminal unit (the flusher).
-pub(crate) fn unit_checkpoint_counts_events<T>(
-    staged: impl Iterator<Item = RecordStoreResult<Option<T>>>,
-) -> RecordStoreResult<Vec<T>> {
-    let mut events = Vec::new();
-    for event in staged {
-        if let Some(event) = event? {
-            events.push(event);
-        }
-    }
-    Ok(events)
-}
-
-/// `unit_checkpoint_counts`: a selected terminal unit's recovery vector, collected from the
-/// children `fill` feeds, once per sealed or measured terminal.
-pub(crate) fn unit_checkpoint_selected_events<T>(
-    fill: impl FnOnce(&mut dyn FnMut(T) -> RecordStoreResult<()>) -> RecordStoreResult<()>,
-) -> RecordStoreResult<Vec<T>> {
-    let mut events = Vec::new();
-    fill(&mut |event: T| {
-        events.push(event);
-        Ok(())
-    })?;
-    Ok(events)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -576,106 +169,6 @@ pub(crate) fn unit_checkpoint_counts_usage_units(
         .filter(|(name, count)| keep(name, count))
         .map(|(name, count)| (name.clone(), *count))
         .collect()
-}
-
-/// `unit_checkpoint_counts`: the distinct shards a recovered unit's targets live in, ascending
-/// (once per recovered-unit reload).
-pub(crate) fn unit_checkpoint_counts_shards(indices: impl Iterator<Item = usize>) -> Vec<usize> {
-    let mut shards: Vec<usize> = indices.collect();
-    shards.sort();
-    shards.dedup();
-    shards
-}
-
-/// `unit_checkpoint_counts`: whether an ordinary flush flight still holds this bucket
-/// (recovered-unit reload).
-pub(crate) fn unit_checkpoint_counts_in_flight(
-    flights: &std::collections::BTreeMap<
-        (busbar_contract::kept::Text, u64),
-        std::sync::Arc<BudgetFlushFlight>,
-    >,
-    bucket: &str,
-) -> bool {
-    flights.keys().any(|(held, _)| held == bucket)
-}
-
-/// `unit_checkpoint_store`: a recovered unit's original audit line, found by one historical
-/// journal replay once per terminal unit (A27c §8b bounds it), confirmed against the live head.
-pub(crate) async fn unit_checkpoint_store_find_audit(
-    journal: &crate::persistence::journal::runtime::RuntimeJournal,
-    unit: u64,
-    incarnation: u64,
-) -> RecordStoreResult<Option<(u64, busbar_kernel_audit::AuditRecord)>> {
-    use busbar_kernel_wal::{JournalRecord, RecordClass};
-    let error = |e: &dyn std::fmt::Debug| RecordStoreError::from(format!("unit checkpoint: {e:?}"));
-    journal.flush().await.map_err(|e| error(&e))?;
-    let history = journal.history().map_err(|e| error(&e))?;
-    // One walk from the replay base (SEALING-FIX §3.9): a cut during it restarts it, with its
-    // duplicate check; the target is above the floor by (b), so a restart still finds it. Kept
-    // copies are context, never audit lines.
-    use crate::persistence::journal::Error as WalkError;
-    type Found = (Option<(u64, busbar_kernel_audit::AuditRecord)>, bool);
-    let walked = history
-        .walk(
-            || (None, false),
-            |(found, duplicate): &mut Found, original, kept| {
-                if kept || *duplicate {
-                    return Ok(());
-                }
-                let record =
-                    JournalRecord::decode(&original.body).map_err(|_| WalkError::Corrupt)?;
-                if record.class != RecordClass::Transaction {
-                    return Ok(());
-                }
-                let audit = busbar_kernel_audit::from_journal_body(
-                    &record.body,
-                    &crate::Registration::meter_class,
-                )
-                .map_err(|_| WalkError::Corrupt)?;
-                if let Some(audit) = audit {
-                    if audit.what.unit_key.get() == unit && audit.what.incarnation == incarnation {
-                        *duplicate = found.is_some();
-                        *found = Some((original.node_seq, audit));
-                    }
-                }
-                Ok(())
-            },
-        )
-        .await;
-    let ((found, duplicate), proof) = walked.map_err(|e| error(&e))?;
-    if duplicate {
-        return Err(RecordStoreError(
-            "duplicate original audit for recovered unit".into(),
-        ));
-    }
-    // The scan ran without the driver; confirm its prefix against the live
-    // head so a concurrent append is not mistaken for lost authority.
-    journal
-        .confirm_live_owned(Some(&proof))
-        .await
-        .map_err(|e| error(&e))?;
-    Ok(found)
-}
-
-/// `unit_checkpoint_store`: the key prefix of this node's checkpoint slots.
-pub(crate) fn unit_checkpoint_store_prefix(family: &[u8], node: u64) -> Vec<u8> {
-    let mut key = family.to_vec();
-    key.extend_from_slice(&node.to_be_bytes());
-    key
-}
-
-/// `unit_checkpoint_store`: a checkpoint head or body, encoded once per persisted revision.
-pub(crate) fn unit_checkpoint_store_encode<T: serde::Serialize>(
-    value: &T,
-) -> Result<Vec<u8>, json::Error> {
-    json::to_vec(value)
-}
-
-/// `unit_checkpoint_store`: the replayed checkpoints in id order (boot, when the sink attaches).
-pub(crate) fn unit_checkpoint_store_replayed(
-    replayed: std::collections::BTreeMap<[u8; 16], UnitCheckpoint>,
-) -> Vec<UnitCheckpoint> {
-    replayed.into_values().collect()
 }
 
 use crate::governance::{CredentialIndex, CredentialSecret, VirtualKey};

@@ -2,10 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! SEALING-FIX r20 §9 test 26 (a), and the handle protocol of §3.3: live pages are signed on the
-//! notary signer thread, one at a time; checkpoint batches are one job on the Bootstrap thread,
-//! one signature per body, the same bytes as the deployment key's checkpoint signature.
+//! notary signer thread, one at a time.
 
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 
 use busbar_contract::crypto::{LocalSigner, PublicKey, SignError, Signer};
 use busbar_kernel_audit::{
@@ -147,21 +146,6 @@ async fn boot_jobs_confirm_restart_before_certifying_live_key() {
     );
 }
 
-#[tokio::test]
-#[should_panic(expected = "R24: an audit signature was requested on the request path")]
-async fn generic_checkpoint_handle_still_rejects_request_signing() {
-    let rig = rig(true);
-    crate::root::durability::signer::ON_REQUEST_PATH
-        .scope(
-            true,
-            rig.signers
-                .checkpoint
-                .sign_checkpoints(&[b"not a response purpose"]),
-        )
-        .await
-        .unwrap();
-}
-
 /// A delegated live signer that records the thread each sign runs on, and can hold a sign until
 /// released.
 struct Recording {
@@ -207,12 +191,7 @@ fn rig(open: bool) -> Rig {
     let (notary, bootstrap) = AuditSigningKey::from_seed(&SEED)
         .into_grants(LiveSigner::Delegated(Box::new(delegated)))
         .unwrap();
-    let signers = spawn(
-        Notary::new(notary),
-        BootstrapSigner::new(bootstrap),
-        Arc::new(OnceLock::new()),
-    )
-    .unwrap();
+    let signers = spawn(Notary::new(notary), BootstrapSigner::new(bootstrap)).unwrap();
     Rig {
         signers,
         threads,
@@ -327,29 +306,4 @@ async fn a_second_live_submit_while_busy_is_refused() {
         1,
         "the refused page never reached the thread"
     );
-}
-
-/// A checkpoint batch is one job on the Bootstrap thread: one signature per body, in order, the
-/// same bytes the deployment key's checkpoint signature has (a later boot verifies them as today).
-#[tokio::test]
-async fn checkpoint_batch_is_one_job_with_one_signature_per_body() {
-    let rig = rig(true);
-    let bodies: [&[u8]; 3] = [b"unit-a", b"unit-b", b"unit-c"];
-    let signatures = rig
-        .signers
-        .checkpoint
-        .sign_checkpoints(&bodies)
-        .await
-        .unwrap();
-    let key = AuditSigningKey::from_seed(&SEED);
-    assert_eq!(signatures.len(), 3);
-    for (body, signature) in bodies.iter().zip(&signatures) {
-        assert_eq!(*signature, key.sign_checkpoint_body(body));
-    }
-    assert!(
-        rig.threads.lock().unwrap().is_empty(),
-        "checkpoints never touch the live (delegated) signer"
-    );
-    assert!(!rig.signers.threads.bootstrap_finished());
-    assert!(!rig.signers.threads.live_finished());
 }

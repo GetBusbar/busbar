@@ -340,3 +340,52 @@ fn a_metering_overflow_is_refused_and_changes_nothing() {
         Err(FoldError::Meter(id, CountError::Overflow))
     );
 }
+
+/// B2E (a held session's SIGNED remainder, money/B2-dev): a metering class may be negative and may
+/// net to zero across a range. The fold keeps a negative class as it is, drops a class that nets
+/// to zero, and drops a row that then counts nothing.
+#[test]
+fn a_session_remainder_of_minus_three_widgets_folds_to_a_minus_three_row_and_a_netted_class_leaves()
+{
+    let row = |micros: i128, requests: u64| MeterDelta {
+        pricing: None,
+        requests,
+        usage_units: BTreeMap::from([("widgets".to_owned(), Count::from_micros(micros))]),
+    };
+    let id = identity("vk-session");
+    let batch = |delta: MeterDelta| MoneyBatch {
+        cells: BTreeMap::new(),
+        meters: BTreeMap::from([(id.clone(), delta)]),
+    };
+
+    // The remainder alone: a -3 widgets row.
+    let remainder = batch(row(-3_000_000, 0));
+    assert_eq!(
+        remainder.meters[&id].usage_units["widgets"],
+        Count::from_micros(-3_000_000)
+    );
+    // Running 5 widgets (1 request) and the remainder: 2 widgets, exact.
+    let mut both = batch(row(5_000_000, 1));
+    both.merge(&remainder).unwrap();
+    assert_eq!(both.meters[&id].requests, 1);
+    assert_eq!(
+        both.meters[&id].usage_units["widgets"],
+        Count::from_micros(2_000_000)
+    );
+    // A remainder returning every published widget: the class leaves, the request stays.
+    let mut returned = batch(row(5_000_000, 1));
+    returned.merge(&batch(row(-5_000_000, 0))).unwrap();
+    assert_eq!(returned.meters[&id].requests, 1);
+    assert!(
+        returned.meters[&id].usage_units.is_empty(),
+        "a class that nets to zero leaves the row"
+    );
+    // A row that then counts nothing leaves the batch.
+    let mut nothing = batch(row(5_000_000, 0));
+    nothing.merge(&batch(row(-5_000_000, 0))).unwrap();
+    assert!(
+        nothing.meters.is_empty(),
+        "a row that nets to nothing leaves"
+    );
+    assert!(nothing.is_empty());
+}

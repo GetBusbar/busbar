@@ -425,8 +425,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     // The boot's one request admission (`limits.max_inbound_concurrent`): the process node's
     // terminal book is funded from it before any plane, book or listener exists, and the
     // listener admits under it, as at boot. The node is the process's own (`plane_node::node`):
-    // every GovState the root builds hands its fee captures to it (`fee_debt_owner`), and the
-    // native dial charges its account; this process boots this one deployment ([`in_own_process`]).
+    // the native dial charges its account; this process boots this one deployment ([`in_own_process`]).
     let budget = ProcessAdmission::new(cfg.limits.max_inbound_concurrent);
     let node = root::plane_node::node();
     node.rebind_terminal_storage(&budget);
@@ -515,7 +514,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     let reservation = observers
         .reserve(serving.export_names())
         .expect("reserve the fixture's export observers");
-    let (startup, mut workers, exports, native, selected) = root::min3_boot::finish(
+    let (startup, mut workers, exports, native) = root::min3_boot::finish(
         serving,
         startup,
         services.kernel(),
@@ -535,9 +534,6 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     )
     .expect("compose the fixture's export projections");
     let mut app = Arc::unwrap_or_clone(app);
-    selected
-        .install_initial(&mut app)
-        .expect("install the selected policy");
     app.secret_resolver = Arc::clone(&native.resolver);
     // `/stats` and the admin member-set rows read the served path through the breakers these
     // seats record into (D5008), as the boot does.
@@ -641,11 +637,8 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
     });
     busbar_kernel::boot::start_planes(&handle).expect("start the fixture's planes");
     if let Some(audit) = &book.audit {
-        let floor = governance.as_ref().map(|gov| {
-            let gov = Arc::downgrade(gov);
-            Arc::new(move || gov.upgrade().and_then(|gov| gov.oldest_unit_audit_seq()))
-                as root::durability::notary::FloorHints
-        });
+        // As at boot: no custody floor (unit custody is gone, main.rs).
+        let floor: Option<root::durability::notary::FloorHints> = None;
         audit.start_notary(
             deploy.audit.seal_every,
             Arc::clone(&drain_clock),
@@ -1247,7 +1240,6 @@ pub(crate) async fn charged(
         .governance
         .as_ref()
         .expect("the App governs its money on the application Store");
-    governance.flush_budgets().await;
     let usage = governance
         .derived_bucket_usage_async(
             &app.cost,

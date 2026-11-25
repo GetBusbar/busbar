@@ -128,7 +128,9 @@ fn piece(kind: PieceKind, len: usize, status: Option<(u32, Option<u64>)>) -> Pie
 
         fault: status.and_then(|(c, _)| match c {
             401 | 403 => Some(WireFault::Hard),
-            408 | 429 | 500..=599 => Some(WireFault::Transient),
+            408 | 500..=599 => Some(WireFault::Transient),
+            // As core reads an HTTP 429 (busbar-core-connector native_dial::fault_of): a rate limit.
+            429 => Some(WireFault::RateLimit),
             400..=499 => Some(WireFault::Caller),
             _ => None,
         }),
@@ -879,7 +881,7 @@ impl ProbeEgress {
     }
 
     /// The same walk, its member answering `status` with a short body; the transport reads the status
-    /// as the rig's table does (401/403 hard, 408/429/5xx transient, any other 4xx the caller's).
+    /// as the rig's table does (401/403 hard, 429 a rate limit, 408/5xx transient, any other 4xx the caller's).
     pub(crate) fn answering(status: u32) -> Self {
         Self::of(Script::Answer(status, None, vec![b"probe answer"]))
     }

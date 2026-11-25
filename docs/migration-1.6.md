@@ -211,6 +211,9 @@ Core record format 2 adds UTC accrual days to new budget measurements. The 1→2
 advances the dataset manifest and preserves existing ledger and recovery records byte for
 byte. Historical budget aggregates retain their recorded time precision. A binary that
 writes format 1 refuses to open a dataset once conversion to format 2 begins.
+A dataset written by a pre-release (1.6.0 development) build is refused at startup
+(`PRE-RELEASE`) before any write; recreate it and import the 1.5.5 data, or run the
+development build that wrote it.
 
 The maintenance procedure for a core record-format change requires a full stop, including
 readers. A configuration stamp and a plugin's physical database migration are separate from core record-format admission.
@@ -774,7 +777,7 @@ them, except the following, which changed. Update log searches and alerts that m
 | `busbar starting version="<v>"` | `busbar starting version="<v>" crypto_backend="<backend>" crypto_module="<module>" data_workers=<n>`: the same line, with the crypto backend and module in use and the number of data workers (`BUSBAR_WORKER_THREADS`, `advanced.worker_threads`, `TOKIO_WORKER_THREADS`, in 1.5.5's order, else one per usable core). |
 | `pool exhaustion policy pool=<pool> on_exhausted=<policy>` | Not said. A pool's exhaustion policy is the setting written in its plane's section of `config.yaml`. |
 | `shutdown signal received; draining in-flight requests` | `shutdown signal received`, followed by one `shutdown drain: phase=<phase> remaining={...}` line per drain phase (`requests`, `settle`, `records`, `money`, `seal`, `journal`, `retire`). |
-| `budget shutdown flush completed flushed=<n>` and `metering shutdown flush completed flushed=<n>` | Not said. Spend and metering are flushed in the drain's `money` phase; its `shutdown drain: phase=money` line reports what remains (`budget_flights=`, `metering=`). |
+| `budget shutdown flush completed flushed=<n>` and `metering shutdown flush completed flushed=<n>` | Not said. Spend and metering are flushed in the drain's `money` phase; its `shutdown drain: phase=money` line reports what remains (`money_tails=held|none`). |
 
 ### Retired TLS upgrade flag
 

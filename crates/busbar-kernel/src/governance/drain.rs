@@ -5,7 +5,7 @@
 //! governed admission gate custody can see, and the spend-custody classification that decides a
 //! non-retired exit's code (0 clean, 75 spend saved but flows cut, 70 spend unsaved).
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,11 +17,6 @@ use super::{GovState, LimitBlocked};
 /// The shutdown drain budget, from the transition to Draining to exit: the 20 s decision 174 set.
 /// Fixed; there is no config key for it.
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// The terminal-backlog cap of governed admission: 1,000 finished units per second of drain budget
-/// (20,000 at 20 s), sized from the networked store's settlement target. Fixed; there is no config
-/// key for it.
-pub const MAX_PENDING_CHECKPOINTS: u64 = 1_000 * DRAIN_TIMEOUT.as_secs();
 
 /// The phase limits of one armed drain. Every bounded shutdown wait names one explicitly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,116 +169,45 @@ impl DrainClock {
 
 const CLOSED: u64 = 1 << 63;
 
-/// The `gate` label of `busbar_admission_denied_total` for a governed admission refused because
-/// the terminal backlog is at its cap (custody full; the client is told Retry-After 1).
-pub const CUSTODY_FULL_GATE: &str = "custody_full";
-
-/// The terminal backlog of governed admission, shared by the unit checkpoint book (which counts
-/// its `ended` entries, changed only under its lock) and the admission gate (which caps it): the
-/// count, its cap and the Unix ms the count reached the cap (0 while below it).
+/// The terminal backlog of governed admission: finished units awaiting settlement. Nothing caps
+/// it (UNWIRE SW-E1) and nothing counts into it since the unit checkpoint book is gone (DEL6 D2);
+/// the drain's progress line still reads it.
+#[derive(Default)]
 pub(crate) struct Backlog {
     count: AtomicU64,
-    cap: AtomicU64,
-    full_ms: AtomicU64,
-    /// The earliest arrival (Unix seconds) of a unit in the backlog at the last flush pass, 0 for
-    /// none: the backlog age gauge.
-    oldest_arrival: AtomicU64,
-}
-
-impl Default for Backlog {
-    fn default() -> Self {
-        Self {
-            count: AtomicU64::new(0),
-            cap: AtomicU64::new(MAX_PENDING_CHECKPOINTS),
-            full_ms: AtomicU64::new(0),
-            oldest_arrival: AtomicU64::new(0),
-        }
-    }
 }
 
 impl Backlog {
-    /// The flush pass's walk of the book names the earliest arrival still in the backlog.
-    pub(crate) fn note_oldest_arrival(&self, arrived: Option<u64>) {
-        self.oldest_arrival
-            .store(arrived.unwrap_or(0), Ordering::Relaxed);
-    }
-
-    /// Seconds since the oldest unit still awaiting settlement arrived, as of the last flush
-    /// pass; 0 while the backlog is empty.
-    pub(crate) fn oldest_age_secs(&self, now_secs: u64) -> u64 {
-        let arrived = self.oldest_arrival.load(Ordering::Relaxed);
-        if self.count() == 0 || arrived == 0 {
-            return 0;
-        }
-        now_secs.saturating_sub(arrived)
-    }
-
-    /// One more finished unit awaits settlement; reaching the cap fixes when the backlog filled.
-    pub(crate) fn rise(&self) {
-        let count = self.count.fetch_add(1, Ordering::Relaxed).saturating_add(1);
-        if count >= self.cap.load(Ordering::Relaxed) {
-            let _first = self.full_ms.compare_exchange(
-                0,
-                crate::store::now_ms().max(1),
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            );
-        }
-    }
-
-    /// One finished unit settled; falling below the cap clears when the backlog filled.
-    pub(crate) fn fall(&self) {
-        let count = self.count.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
-        if count < self.cap.load(Ordering::Relaxed) && self.full_ms.load(Ordering::Relaxed) != 0 {
-            self.full_ms.store(0, Ordering::Relaxed);
-        }
-    }
-
     pub(crate) fn count(&self) -> u64 {
         self.count.load(Ordering::Relaxed)
     }
 
-    /// Test seam: a backlog of `count`, its full edge judged as a rise to it would judge it.
+    /// Test seam: a backlog of `count`.
     #[cfg(test)]
     pub(crate) fn set(&self, count: u64) {
         self.count.store(count, Ordering::Relaxed);
-        let full = count >= self.cap.load(Ordering::Relaxed);
-        let since = if full {
-            crate::store::now_ms().max(1)
-        } else {
-            0
-        };
-        self.full_ms.store(since, Ordering::Relaxed);
     }
 }
 
 /// One governed admission gate: a live-admission count that only falls after the unit's terminal
-/// checkpoint is staged, a closed bit set at C1, and a cap on the terminal backlog (finished
-/// units not yet settled). Every `AdmitGrant` passes through `enter`.
+/// is transferred, a closed bit set at C1, and the terminal backlog (finished units not yet
+/// settled) it reports. Every `AdmitGrant` passes through `enter`.
 pub struct AdmissionGate {
     /// Bit 63 = closed; bits 0..=62 = live governed admissions.
     word: AtomicU64,
-    /// The unit checkpoint book's terminal backlog and its cap.
+    /// The terminal backlog.
     backlog: Arc<Backlog>,
-    /// Rising-edge latch for the paused diagnostic.
-    full: AtomicBool,
     /// The Unix ms the gate closed for the drain, 0 while open.
     closed_ms: AtomicU64,
-    // A per-gate synchronous observer makes terminal-before-release ordering deterministic.
-    #[cfg(test)]
-    release_observer: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl AdmissionGate {
-    /// A gate whose terminal backlog is the unit checkpoint book's own mirror.
+    /// A gate over `backlog`.
     pub(crate) fn over(backlog: Arc<Backlog>) -> Self {
         Self {
             word: AtomicU64::new(0),
             backlog,
-            full: AtomicBool::new(false),
             closed_ms: AtomicU64::new(0),
-            #[cfg(test)]
-            release_observer: std::sync::Mutex::new(None),
         }
     }
 }
@@ -294,13 +218,6 @@ pub struct GateHold(Arc<AdmissionGate>);
 impl Drop for GateHold {
     fn drop(&mut self) {
         self.0.word.fetch_sub(1, Ordering::Release);
-        #[cfg(test)]
-        {
-            let observer = self.0.release_observer.lock().unwrap().take();
-            if let Some(observer) = observer {
-                observer();
-            }
-        }
     }
 }
 
@@ -311,15 +228,8 @@ impl std::fmt::Debug for GateHold {
 }
 
 impl AdmissionGate {
-    #[cfg(test)]
-    pub(crate) fn observe_next_release(&self, observer: impl FnOnce() + Send + 'static) {
-        let mut slot = self.release_observer.lock().unwrap();
-        assert!(slot.is_none());
-        *slot = Some(Box::new(observer));
-    }
-
-    /// The closed bit first (a closing instance says "retry elsewhere"), then the cap, then the
-    /// count, which a `close` between the two checks still refuses.
+    /// The closed bit first (a closing instance says "retry elsewhere"), then the count, which a
+    /// `close` between the two checks still refuses.
     #[expect(
         clippy::result_large_err,
         reason = "LimitBlocked is a public enum matched repo-wide; boxing it is a pt2 row"
@@ -328,34 +238,8 @@ impl AdmissionGate {
         if self.word.load(Ordering::Acquire) & CLOSED != 0 {
             return Err(LimitBlocked::Draining);
         }
-        let backlog = self.terminal();
-        let cap = self.cap();
-        if backlog.saturating_mul(10) < cap.saturating_mul(9)
-            && self.full.load(Ordering::Relaxed)
-            && self.full.swap(false, Ordering::Relaxed)
-        {
-            tracing::info!(
-                backlog,
-                cap,
-                "governed admission resumed: settlement backlog below 90% of its cap"
-            );
-        }
-        if backlog >= cap {
-            if !self.full.swap(true, Ordering::Relaxed) {
-                crate::diag_warn!(
-                    crate::diagnostics::GOVERNED_ADMISSION_PAUSED,
-                    cause = "custody_full",
-                    backlog,
-                    cap,
-                    "governed admission paused: finished requests await settlement in the store"
-                );
-            }
-            // Every refusal at the cap is counted under its own gate, not only the episode's
-            // first (the diagnostic above is logged once per episode).
-            metrics::counter!(crate::snapshot::ADMISSION_DENIED_TOTAL, "gate" => CUSTODY_FULL_GATE)
-                .increment(1);
-            return Err(LimitBlocked::CustodyFull { backlog, cap });
-        }
+        // UNWIRE (SW-E1): no custody backlog gate. The durability gates are the flusher stall and
+        // the outbox bound (`refuses_money`, `refuses_staging`).
         self.word
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |w| {
                 (w & CLOSED == 0).then_some(w + 1)
@@ -378,20 +262,17 @@ impl AdmissionGate {
                 crate::diagnostics::GOVERNED_ADMISSION_PAUSED,
                 cause = "drain",
                 backlog = self.terminal(),
-                cap = self.cap(),
                 "governed admission closed: the gateway is shutting down"
             );
         }
     }
 
-    /// When governed admission paused: the drain close, else the backlog reaching its cap.
-    /// `None` while governed admission is open.
+    /// When governed admission paused: the drain close. `None` while governed admission is open
+    /// (no backlog cap pauses it: UNWIRE SW-E1, DEL6 D2).
     #[must_use]
     pub fn paused_since_ms(&self) -> Option<u64> {
-        if self.is_closed() {
-            return Some(self.closed_ms.load(Ordering::Acquire));
-        }
-        Some(self.backlog.full_ms.load(Ordering::Relaxed)).filter(|since| *since != 0)
+        self.is_closed()
+            .then(|| self.closed_ms.load(Ordering::Acquire))
     }
 
     #[must_use]
@@ -407,24 +288,6 @@ impl AdmissionGate {
     #[must_use]
     pub fn terminal(&self) -> u64 {
         self.backlog.count()
-    }
-
-    /// Seconds since the oldest unit in the terminal backlog arrived, as of the last settlement
-    /// pass; 0 while the backlog is empty.
-    #[must_use]
-    pub fn terminal_oldest_age_secs(&self, now_secs: u64) -> u64 {
-        self.backlog.oldest_age_secs(now_secs)
-    }
-
-    #[must_use]
-    pub fn cap(&self) -> u64 {
-        self.backlog.cap.load(Ordering::Relaxed)
-    }
-
-    /// Test seam: production keeps [`MAX_PENDING_CHECKPOINTS`]. At least 1.
-    #[cfg(test)]
-    pub fn set_cap(&self, cap: u64) {
-        self.backlog.cap.store(cap.max(1), Ordering::Relaxed);
     }
 }
 
@@ -482,14 +345,8 @@ impl GovState {
 /// F4 "Progress").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DrainRemaining {
-    /// Unit checkpoint entries in the book, running and terminal.
-    pub checkpoints: u64,
     /// The terminal backlog: `ended` entries the money driver must still persist and settle.
     pub terminal_checkpoints: u64,
-    /// Corrections held for persistence.
-    pub corrections: u64,
-    /// Budget flushes in flight.
-    pub budget_flights: u64,
     /// Metering cells pending or in flight.
     pub metering: u64,
 }
@@ -498,23 +355,9 @@ impl GovState {
     /// Counts only, read once per progress line; never on the request path.
     #[must_use]
     pub fn drain_remaining(&self) -> DrainRemaining {
-        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
         DrainRemaining {
-            checkpoints: count(self.unit_checkpoint_count()),
             terminal_checkpoints: self.admissions.terminal(),
-            corrections: count(
-                self.corrections
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .len(),
-            ),
-            budget_flights: count(
-                self.budget_flushes
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .len(),
-            ),
-            metering: count(self.pending_metering.pending_cells()),
+            metering: u64::try_from(self.pending_metering.pending_cells()).unwrap_or(u64::MAX),
         }
     }
 }
@@ -601,3 +444,7 @@ impl ShutdownRequest {
         self.intent.subscribe()
     }
 }
+
+#[cfg(test)]
+#[path = "tests/switch_flip_tests.rs"]
+mod switch_flip_tests;

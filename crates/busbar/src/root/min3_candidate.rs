@@ -151,6 +151,8 @@ impl Workers {
         workers: PreparedWorkers,
     ) -> Result<Arc<Self>, String> {
         let generation = generation(app)?;
+        // The boot generation is published: its run work drives the node's money tick from now.
+        super::min3_boot::attach_run_work(&generation.native, app);
         Ok(Arc::new(Self {
             state: Mutex::new(WorkerState {
                 active: Some(RunningGeneration {
@@ -224,6 +226,9 @@ impl Workers {
 
     fn activate(&self, app: &busbar_kernel::state::App) {
         let next = generation(app).expect("native publication passed complete-owner checks");
+        // Every publication decides the run work once (an in-place edit attaches the same one
+        // again): the published generation's StoreWork with the published governance.
+        super::min3_boot::attach_run_work(&next.native, app);
         // An App derived from the serving one by an in-place edit (no new configuration generation)
         // shares its generation: that generation keeps serving, nothing is handed over.
         if self
@@ -455,7 +460,7 @@ impl Candidate {
             let observations = owner.observers.reserve(ready.export_names())?;
             // N3 point 3: this generation's judged breaker source, the process's once it is published.
             let breakers = ready.breaker_cfgs();
-            let (_, mut workers, _exports, native, selected) = super::min3_boot::finish_with_store(
+            let (_, mut workers, _exports, native) = super::min3_boot::finish_with_store(
                 ready,
                 Arc::clone(&owner.core),
                 None,
@@ -471,7 +476,6 @@ impl Candidate {
             if !Arc::ptr_eq(&app.secret_resolver, &native.resolver) {
                 return Err("native completion changed its early secret resolver".into());
             }
-            app.prepare_selected_policy(selected)?;
             // TRUST-RELOAD-STAGE: this generation's trust admissions enter the shared book only when the App
             // is published; a candidate refused at any later step leaves the book as it was.
             app.stage_trust(
