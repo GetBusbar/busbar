@@ -34,7 +34,7 @@ pub enum Effect {
 }
 
 /// The most distinct items one counterparty holds sightings for. Item names come from the
-/// counterparty's own catalogue (an MCP server's tool names, say), so the set is bounded here rather
+/// counterparty's own catalogue (the names of what the far end serves), so the set is bounded here rather
 /// than by whatever the far end offers: 4096 is past any real catalogue, and a sighting of a new item
 /// past it is refused, never held.
 pub(crate) const MAX_SUBJECT_ITEMS: usize = 4096;
