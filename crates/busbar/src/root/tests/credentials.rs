@@ -511,3 +511,442 @@ async fn a_reload_removing_the_signing_key_over_sealed_state_is_refused_and_chan
         "the sealed credential still opens under the running key"
     );
 }
+
+/// The signing key a marker test boots with, then rotates away from, and the key it rotates to
+/// (each file holds the byte repeated 32 times, hex).
+const OLD_SEED: u8 = 9;
+const NEW_SEED: u8 = 10;
+
+/// One actual-store deployment for the at-rest key marker tests below (Designer 2A-sec 22:02 P1).
+struct KeyRig {
+    directory: std::path::PathBuf,
+    module: String,
+    settings: json::Value,
+    operator: &'static str,
+    plugin_config: busbar_kernel::config::PluginsCfg,
+    rules: Arc<dyn busbar_kernel::appbuild::RootRules>,
+}
+
+impl KeyRig {
+    fn new(tag: &str) -> Self {
+        use crate::root::test_plugins as plugins;
+        crate::dist_root_install::install();
+        let library_path = plugins::application_store_library();
+        let manifest = plugins::native_manifest("store", &library_path, plugins::FIXTURE_PUBLISHER);
+        let module = manifest.name.clone();
+        let library = std::fs::read(&library_path).expect("the actual store library reads");
+        let directory =
+            plugins::scratch(&format!("{tag}-{}", busbar_kernel::door::op_id().counter()));
+        let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
+        std::fs::write(directory.join("store.tar.gz"), archive)
+            .expect("stage the actual store archive");
+        Self {
+            settings: plugins::application_store_settings(&directory),
+            plugin_config: plugins::trusted_config(&directory),
+            operator: plugins::bind_operator(),
+            rules: Arc::new(crate::root::door_steps::Rules::default())
+                as Arc<dyn busbar_kernel::appbuild::RootRules>,
+            module,
+            directory,
+        }
+    }
+
+    /// A `{file}` reference to the signing key `seed`.
+    fn key_file(&self, seed: u8) -> json::Value {
+        let path = self.directory.join(format!("signing-key-{seed}"));
+        std::fs::write(&path, hex::encode([seed; 32])).expect("write a signing key");
+        let path = path.to_str().expect("the scratch path is UTF-8").to_owned();
+        json::json!({ "file": path })
+    }
+
+    /// The deployment whose `auth.signing_key` is `seed`, with `previous` first in
+    /// `auth.signing_keys_verify_only` when named.
+    fn config(&self, seed: u8, previous: Option<u8>) -> busbar_kernel::config::RootCfg {
+        let auth = match previous {
+            None => json::json!({
+                "chain": [], "admin_auth": [self.operator], "signing_key": self.key_file(seed),
+            }),
+            Some(previous) => json::json!({
+                "chain": [], "admin_auth": [self.operator], "signing_key": self.key_file(seed),
+                "signing_keys_verify_only": [self.key_file(previous)],
+            }),
+        };
+        let document = json::json!({
+            "providers": {},
+            "auth": auth,
+            "identity-providers": crate::root::test_plugins::operator_identity_providers(),
+            "store": { "module": self.module.clone(), "settings": self.settings.clone() },
+            "advanced": {},
+        });
+        let deploy = busbar_kernel::config::deploy_from_deserializer(
+            &document,
+            &crate::root::boot::axis_test_grammar(),
+        )
+        .expect("the deployment parses");
+        busbar_kernel::config::resolve(&deploy, &Default::default())
+            .expect("the deployment resolves")
+    }
+
+    /// Boot `cfg` over this rig's store as the root boot does.
+    async fn boot(
+        &self,
+        cfg: busbar_kernel::config::RootCfg,
+    ) -> Result<(busbar_kernel::state::App, crate::root::durability::NodeBook), String> {
+        let (app, rotate, limits) = crate::root::real_store::build_app(
+            cfg,
+            self.plugin_config.clone(),
+            None,
+            Default::default(),
+            Default::default(),
+            (None, None),
+            None,
+            &self.rules,
+        )
+        .await?;
+        limits.stage_boot();
+        let book = crate::root::boot::book(&app, &self.module)
+            .await
+            .expect("the actual Store binds the boot rate history before activation");
+        limits.keep().await.expect("the boot limits commit");
+        if let Some(rotate) = rotate {
+            rotate.await;
+        }
+        Ok((app, book))
+    }
+
+    /// Apply `cfg` as an admin apply runs it (one configuration reload transaction over the serving
+    /// App). Once it is published, and BEFORE its key rotation installs the keys for sealing, the
+    /// marker's ids and the installed signing key are read; then the rotation runs, as production
+    /// runs it.
+    async fn apply(
+        &self,
+        handle: &Arc<busbar_kernel::state::AppHandle>,
+        cfg: busbar_kernel::config::RootCfg,
+    ) -> Result<(Vec<String>, Option<[u8; 32]>), busbar_kernel::config::transaction::TxnError> {
+        self.apply_persisting(handle, cfg, Ok(())).await
+    }
+
+    /// [`Self::apply`], its persistence answering `persisted`: an `Err` fails the apply after its
+    /// build returned, at the transaction's commit of the built candidate (`commit_rates_async_then`).
+    async fn apply_persisting(
+        &self,
+        handle: &Arc<busbar_kernel::state::AppHandle>,
+        cfg: busbar_kernel::config::RootCfg,
+        persisted: Result<(), String>,
+    ) -> Result<(Vec<String>, Option<[u8; 32]>), busbar_kernel::config::transaction::TxnError> {
+        use busbar_kernel::config::transaction::{config_reload_transaction, Outcome, TxnError};
+        let plugin_cfg = self.plugin_config.clone();
+        let rules = self.rules.clone();
+        config_reload_transaction(handle, |txn| {
+            let current = Arc::clone(txn.app());
+            let cfg = crate::root::test_plugins::plaintext_listeners(cfg);
+            let rules = crate::root::min3_boot::fixture::carry(current.root_rules.clone(), rules);
+            Ok(txn.store_write_async(async move {
+                let gov = current
+                    .governance
+                    .clone()
+                    .ok_or_else(|| TxnError::Validation("no governance".into()))?;
+                let core = gov
+                    .core_store_handle()
+                    .map_err(|error| TxnError::Validation(error.to_string()))?;
+                let (next, rotation, limits) =
+                    busbar_kernel::appbuild::build_app_from_config_with_store(
+                        cfg,
+                        plugin_cfg,
+                        None,
+                        Default::default(),
+                        Default::default(),
+                        (None, None),
+                        Some(&*current),
+                        &rules,
+                        Some(core.clone()),
+                        false,
+                    )
+                    .await
+                    .map_err(TxnError::Validation)?;
+                Ok(Outcome::commit_rates_async_then(
+                    Arc::new(next),
+                    async move { persisted },
+                    limits,
+                    "signing-key-marker-proof".to_owned(),
+                    async move {
+                        let marked =
+                            busbar_kernel::governance::at_rest::marker::AtRestMarker::new(core)
+                                .map_err(TxnError::Validation)?
+                                .marked()
+                                .await
+                                .map_err(TxnError::Validation)?;
+                        let held = installed_key(&gov);
+                        if let Some(rotation) = rotation {
+                            rotation.await;
+                        }
+                        Ok::<_, TxnError>(Outcome::Value((marked, held)))
+                    },
+                ))
+            }))
+        })
+        .await
+    }
+
+    /// The marker's ids, read over the serving App's store.
+    async fn marked(&self, gov: &GovState) -> Vec<String> {
+        busbar_kernel::governance::at_rest::marker::AtRestMarker::new(
+            gov.core_store_handle().expect("the governance Store"),
+        )
+        .expect("the marker opens")
+        .marked()
+        .await
+        .expect("the marker reads")
+    }
+}
+
+/// The public half of the signing key `gov` has installed (the key it seals under), if any.
+fn installed_key(gov: &GovState) -> Option<[u8; 32]> {
+    gov.sign_engine_identity(b"which signing key is installed")
+        .map(|(public, _)| public)
+}
+
+fn kid_of_seed(seed: u8) -> String {
+    busbar_kernel::governance::at_rest::kid_of(&[seed; 32])
+}
+
+/// Designer 2A-sec 22:02 P1, at a reload: the marker naming the new key (and the previous one) is
+/// written BEFORE the keys are installed for sealing. Read when the apply is published and its key
+/// rotation has not yet installed the new key, the marker already names both.
+#[tokio::test]
+async fn a_reload_names_the_new_signing_key_before_it_is_installed_for_sealing() {
+    let rig = KeyRig::new("signing-key-named-first");
+    let (app, _book) = rig
+        .boot(rig.config(OLD_SEED, None))
+        .await
+        .expect("the keyed deployment boots");
+    let gov = app
+        .governance
+        .clone()
+        .expect("the deployment has governance");
+    let booted = installed_key(&gov);
+    assert!(booted.is_some(), "the boot installed its signing key");
+    let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(app)));
+    let (marked, held) = rig
+        .apply(&handle, rig.config(NEW_SEED, Some(OLD_SEED)))
+        .await
+        .expect("the rotation is admitted and applied");
+    assert_eq!(
+        held, booted,
+        "read before the rotation installed the new key: the old key still seals"
+    );
+    let (old, new) = (kid_of_seed(OLD_SEED), kid_of_seed(NEW_SEED));
+    assert!(
+        marked.contains(&new) && marked.contains(&old),
+        "before the new key is installed for sealing the marker names it and the previous key: \
+         {marked:?}"
+    );
+    assert_ne!(
+        installed_key(&gov),
+        booted,
+        "the rotation then installed the new key"
+    );
+}
+
+/// Designer 2A-sec 22:02 P1, at a reload: a marker write that fails refuses the apply. Nothing is
+/// published, the generation is unchanged, and the old key still seals.
+#[tokio::test]
+async fn a_reload_whose_marker_write_fails_is_refused_and_changes_nothing() {
+    use busbar_kernel::config::transaction::TxnError;
+    use busbar_kernel::governance::at_rest::marker::fault::REFUSE_WRITES;
+    use std::sync::atomic::Ordering;
+
+    let rig = KeyRig::new("signing-key-marker-write-fails");
+    let (app, _book) = rig
+        .boot(rig.config(OLD_SEED, None))
+        .await
+        .expect("the keyed deployment boots");
+    let gov = app
+        .governance
+        .clone()
+        .expect("the deployment has governance");
+    let booted = installed_key(&gov);
+    let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(app)));
+    let before = handle.load();
+    let generation = before.config_generation.load(Ordering::Acquire);
+
+    REFUSE_WRITES.store(true, Ordering::SeqCst);
+    let refused = rig
+        .apply(&handle, rig.config(NEW_SEED, Some(OLD_SEED)))
+        .await;
+    REFUSE_WRITES.store(false, Ordering::SeqCst);
+
+    assert!(
+        matches!(&refused, Err(TxnError::Validation(message)) if message.contains("at-rest key marker")),
+        "a marker write that fails refuses the apply: {:?}",
+        refused.as_ref().map(|_| ())
+    );
+    let live = handle.load();
+    assert!(
+        Arc::ptr_eq(&live, &before),
+        "the refused apply publishes nothing"
+    );
+    assert_eq!(
+        live.config_generation.load(Ordering::Acquire),
+        generation,
+        "the serving generation is unchanged"
+    );
+    assert_eq!(
+        installed_key(&gov),
+        booted,
+        "the old key is still the one installed for sealing"
+    );
+    assert_eq!(
+        rig.marked(&gov).await,
+        [kid_of_seed(OLD_SEED)],
+        "the marker still names the old key alone"
+    );
+}
+
+/// Designer 2A-sec 22:02 P1, at boot: a marker write that fails refuses the boot (the key is never
+/// installed for sealing unnamed).
+#[tokio::test]
+async fn a_boot_whose_marker_write_fails_is_refused() {
+    use busbar_kernel::governance::at_rest::marker::fault::REFUSE_WRITES;
+    use std::sync::atomic::Ordering;
+
+    let rig = KeyRig::new("signing-key-boot-marker-write-fails");
+    let cfg = rig.config(OLD_SEED, None);
+    REFUSE_WRITES.store(true, Ordering::SeqCst);
+    let booted = rig.boot(cfg).await;
+    REFUSE_WRITES.store(false, Ordering::SeqCst);
+    assert!(
+        matches!(&booted, Err(message) if message.contains("at-rest key marker")),
+        "a marker write that fails before the key is installed for sealing refuses the boot: {:?}",
+        booted.as_ref().map(|_| ())
+    );
+}
+
+/// Designer 2A-sec 22:17 c1: an apply that would name the new key and then fails later in the
+/// build leaves the running config bootable. Nothing is published, the marker still names the old
+/// key alone, and the judgement the next boot of the unchanged running config makes over it
+/// admits that config (no BUSBAR-8040).
+#[tokio::test]
+async fn an_apply_that_fails_later_in_the_build_leaves_the_running_config_bootable() {
+    use busbar_kernel::config::transaction::TxnError;
+    use busbar_kernel::governance::at_rest::marker::{fault::FAIL_BUILD_AFTER_GOVERNANCE, judge};
+    use std::sync::atomic::Ordering;
+
+    let rig = KeyRig::new("signing-key-failed-build");
+    let (app, _book) = rig
+        .boot(rig.config(OLD_SEED, None))
+        .await
+        .expect("the keyed deployment boots");
+    let gov = app
+        .governance
+        .clone()
+        .expect("the deployment has governance");
+    let booted = installed_key(&gov);
+    let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(app)));
+    let before = handle.load();
+    let generation = before.config_generation.load(Ordering::Acquire);
+    let running = [kid_of_seed(OLD_SEED)];
+    assert_eq!(
+        rig.marked(&gov).await,
+        running,
+        "the boot named the old key"
+    );
+
+    FAIL_BUILD_AFTER_GOVERNANCE.store(true, Ordering::SeqCst);
+    let failed = rig
+        .apply(&handle, rig.config(NEW_SEED, Some(OLD_SEED)))
+        .await;
+    FAIL_BUILD_AFTER_GOVERNANCE.store(false, Ordering::SeqCst);
+
+    assert!(
+        matches!(&failed, Err(TxnError::Validation(message)) if message.contains("test fault")),
+        "the apply fails later in its build: {:?}",
+        failed.as_ref().map(|_| ())
+    );
+    let live = handle.load();
+    assert!(
+        Arc::ptr_eq(&live, &before),
+        "the failed apply publishes nothing"
+    );
+    assert_eq!(
+        live.config_generation.load(Ordering::Acquire),
+        generation,
+        "the serving generation is unchanged"
+    );
+    assert_eq!(installed_key(&gov), booted, "the old key still seals");
+    let marked = rig.marked(&gov).await;
+    assert!(
+        judge(&marked, &running).is_ok(),
+        "the next boot of the unchanged running config is not refused BUSBAR-8040: {marked:?}"
+    );
+    assert_eq!(
+        marked, running,
+        "the failed apply leaves the marker unchanged"
+    );
+}
+
+/// Designer 2A-sec 22:34 g2: a failed apply never leaves the running config unbootable. An apply
+/// whose keys change builds, and its build names the new key, then fails after the build returned,
+/// at the transaction's commit of the built candidate (`commit_rates_async_then`: its persistence
+/// is refused). Nothing is published, the marker names what it named before, and the judgement the
+/// next boot of the unchanged running config makes over it admits that config (no BUSBAR-8040).
+#[tokio::test]
+async fn an_apply_that_fails_at_its_commit_after_the_build_leaves_the_running_config_bootable() {
+    use busbar_kernel::config::transaction::TxnError;
+    use busbar_kernel::governance::at_rest::marker::judge;
+    use std::sync::atomic::Ordering;
+
+    let rig = KeyRig::new("signing-key-failed-commit");
+    let (app, _book) = rig
+        .boot(rig.config(OLD_SEED, None))
+        .await
+        .expect("the keyed deployment boots");
+    let gov = app
+        .governance
+        .clone()
+        .expect("the deployment has governance");
+    let booted = installed_key(&gov);
+    let handle = Arc::new(busbar_kernel::state::AppHandle::new(Arc::new(app)));
+    let before = handle.load();
+    let generation = before.config_generation.load(Ordering::Acquire);
+    let running = [kid_of_seed(OLD_SEED)];
+    assert_eq!(
+        rig.marked(&gov).await,
+        running,
+        "the boot named the old key"
+    );
+
+    let failed = rig
+        .apply_persisting(
+            &handle,
+            rig.config(NEW_SEED, Some(OLD_SEED)),
+            Err("the candidate's persistence was refused (test)".to_owned()),
+        )
+        .await;
+
+    assert!(
+        matches!(&failed, Err(TxnError::Validation(message)) if message.contains("persistence was refused (test)")),
+        "the apply fails at its commit, after its build returned: {:?}",
+        failed.as_ref().map(|_| ())
+    );
+    let live = handle.load();
+    assert!(
+        Arc::ptr_eq(&live, &before),
+        "the failed apply publishes nothing"
+    );
+    assert_eq!(
+        live.config_generation.load(Ordering::Acquire),
+        generation,
+        "the serving generation is unchanged"
+    );
+    assert_eq!(installed_key(&gov), booted, "the old key still seals");
+    let marked = rig.marked(&gov).await;
+    assert!(
+        judge(&marked, &running).is_ok(),
+        "the next boot of the unchanged running config is not refused BUSBAR-8040: {marked:?}"
+    );
+    assert_eq!(
+        marked, running,
+        "the failed apply leaves the marker as it was before"
+    );
+}
