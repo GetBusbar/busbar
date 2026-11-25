@@ -1723,3 +1723,46 @@ fn an_account_lockout_row_and_warn_survive_sixty_anonymous_rows() {
         "and its warn is logged: {warns:?}"
     );
 }
+
+// ---- FIX ROUND 6 C (features doctor): the node's audit sweep writes a login count with no
+// governance ----
+//
+// Port of the round's `the_audit_upkeep_ticks_and_flushes_login_counts_without_governance`
+// (`root/off_path/serve_ticks_tests.rs`) onto dev's one writer (2B-features 20:15 P2). Its
+// "with no governance the node's audit upkeep tick is still started" assertion counts the tokio
+// task of the round's own tick, which is not ported (rule 4); the property it guarded is held by
+// dev's design: the node's guard is kept in the process refresher (`LoginGuard::kept`, called by
+// `appbuild` for every node, governance or not), whose own threads sweep it. This test drives that
+// writer through a refresher of its own; the count assertions are the round's, unchanged.
+
+static SWEPT: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn capture_swept(action: &str, resource: &str, _: &'static str, _: &str) {
+    lock(&SWEPT).push((action.into(), resource.into()));
+}
+
+#[test]
+fn the_audit_sweep_writes_login_counts_without_governance() {
+    let guard = Arc::new(LoginGuard::with_sink(capture_swept));
+    // A minute already over by the sweep's wall clock.
+    let now = crate::store::now();
+    let past = now - now % 60 - 120;
+    assert!(guard.admit_audit("auth.login_failed", "login:idp:declined:upkeep", past));
+    assert!(!guard.admit_audit("auth.login_failed", "login:idp:declined:upkeep", past + 1));
+
+    let refresher =
+        crate::refresh::Refresher::start("test-login-sweep", 1).expect("a sweep thread starts");
+    let kept = Arc::downgrade(&guard) as std::sync::Weak<dyn crate::refresh::Refreshable>;
+    refresher.keep(kept, std::time::Instant::now());
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while summaries_in(&SWEPT).is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no tick wrote the suppressed login count within 10 s"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(summaries_in(&SWEPT), ["1"], "the count is written, once");
+    drop(guard);
+}
