@@ -419,3 +419,67 @@ fn an_operator_public_url_differing_from_the_top_level_is_refused_naming_the_sec
     );
     assert!(kept.is_none(), "nothing is kept for the write-back");
 }
+
+/// PUBLIC-URL-ECHO-PERSISTED (g, 19:06 supplement R3): an export that answers CONFIG on every open with its bag as
+/// received, core's pull scopes (written at its D_SCOPES_PATH `/scopes`) included.
+mod scopes_echo {
+    use super::*;
+    use busbar_plugin_abi::export::{tag, M_RENDER, STREAM_METRICS};
+    use busbar_plugin_abi::plugin::Describe;
+    use busbar_plugin_abi::records::settled;
+
+    pub struct Fixture(Vec<u8>);
+
+    impl Open for Fixture {
+        async fn open(_: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+            Ok(Self(config.to_vec()))
+        }
+
+        fn check(_: &Host, _: &[u8], _: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+
+        fn describe(d: &mut Describe<'_>) {
+            d.schema(r#"{"type":"object"}"#)
+                .methods(M_RENDER)
+                .scopes_path("/scopes")
+                .item(tag::D_STREAMS, &[STREAM_METRICS as u8]);
+        }
+
+        fn settled(&self, out: &mut Out<'_>) -> Result<(), Full> {
+            settled::config(out, &self.0)
+        }
+    }
+
+    impl busbar_plugin_abi::Export for Fixture {}
+
+    busbar_plugin_abi::plugin!(Export, Fixture, name: "fixture-scopes-echo");
+}
+
+/// (g) The pull scopes are a fact of the BINARY: the bag written back holds what the operator wrote, never core's
+/// scopes, so the next open (a later release with another producer set included) writes its own and serves.
+#[test]
+fn echoed_pull_scopes_are_not_written_back_and_the_next_open_serves() {
+    let h = harness(scopes_echo::PLUGIN.plugin());
+    let operator = br#"{"label":"kept"}"#;
+    h.open_spec(&h.spec("prom", operator))
+        .map(drop)
+        .expect("the echoing export opens");
+    let kept = h
+        .settled("prom")
+        .map(|s| busbar_contract::json::parse_value(s.config_json.as_slice()).expect("JSON"))
+        .expect("the export's CONFIG answer is kept for the write-back");
+    assert!(
+        busbar_contract::json::pointer(&kept, "/scopes").is_none(),
+        "core's pull scopes are core's value, never written into the export's section: {kept:?}"
+    );
+    assert_eq!(
+        kept,
+        json_of(operator),
+        "the write-back is the operator's bag"
+    );
+    let reboot = busbar_contract::json::to_vec(&kept).expect("re-encode");
+    h.open_spec(&h.spec("prom", &reboot))
+        .map(drop)
+        .expect("the next open on what the write-back kept serves");
+}
