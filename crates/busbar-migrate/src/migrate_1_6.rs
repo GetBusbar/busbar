@@ -937,7 +937,7 @@ fn bind_ungoverned_principals(
         let had_roles = !table.is_empty();
         let mut every_item = Pairs::new();
         every_item.insert_key(grant, Value::Array(vec![Value::from(EVERY)]));
-        // BYOK-MODEL rule 3: the open relay a 1.5.5 `chain: []` ran ([`open_empty_chain`]) relayed the caller's
+        // BYOK-MODEL rule 3: the open relay a 1.5.5 `chain: []` ran ([`write_absent_auth`]) relayed the caller's
         // own upstream key on its passthrough pools; its anonymous binding keeps that with the caller-credential
         // grant (BUSBAR-8014 says so at every boot).
         if opened && provider == busbar_kernel::auth::native_chain::ANONYMOUS {
