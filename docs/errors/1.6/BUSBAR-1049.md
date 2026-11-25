@@ -1,7 +1,7 @@
 ---
-title: "BUSBAR-1017: The node's persisted identity does not read (boot refuses to start)"
-description: "What Busbar error BUSBAR-1017 means, why it happens, and how to fix it."
-slug: docs/1.6/errors/BUSBAR-1017
+title: "BUSBAR-1049: The node's persisted identity does not read (boot refuses to start)"
+description: "What Busbar error BUSBAR-1049 means, why it happens, and how to fix it."
+slug: docs/1.6/errors/BUSBAR-1049
 ---
 
 **Area:** Durability & write-through (1xxx) · **Severity:** fatal · **Since:** 1.6.0

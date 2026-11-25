@@ -16,7 +16,7 @@
 //! its own random fill and spelled `nid_` + hex where an incarnation is `node_` + hex, so it is
 //! never derived from, or equal to, any incarnation.
 //!
-//! A persisted identity that does not read refuses the boot (BUSBAR-1017): minting a new one in
+//! A persisted identity that does not read refuses the boot (BUSBAR-1049): minting a new one in
 //! its place would start a second chain for the same node and hide where the first one ended.
 
 /// The file the stable identity lives in, inside the node's data directory.

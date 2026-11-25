@@ -1,5 +1,3 @@
-| [BUSBAR-1017](/docs/1.6/errors/BUSBAR-1017/) | The node's persisted identity does not read (boot refuses to start) | 1.6.0 |
-| [BUSBAR-1018](/docs/1.6/errors/BUSBAR-1018/) | Another live process already runs as this node (boot refuses to start) | 1.6.0 |
 ---
 title: "Error codes"
 description: "Every Busbar 1.6 error and warning code: what it means and how to fix it."
@@ -31,6 +29,8 @@ The thousands digit is the area.
 | [BUSBAR-1015](/docs/1.6/errors/BUSBAR-1015/) | Not ready: governed admission has no durability journal | 1.6.0 |
 | [BUSBAR-1016](/docs/1.6/errors/BUSBAR-1016/) | Not ready: the durability journal refuses money-bearing work | 1.6.0 |
 | [BUSBAR-1019](/docs/1.6/errors/BUSBAR-1019/) | The store refused a journal commit with no effect; the journal waits on it | 1.6.0 |
+| [BUSBAR-1049](/docs/1.6/errors/BUSBAR-1049/) | The node's persisted identity does not read (boot refuses to start) | 1.6.0 |
+| [BUSBAR-1056](/docs/1.6/errors/BUSBAR-1056/) | Another live process already runs as this node (boot refuses to start) | 1.6.0 |
 
 ## 2xxx: Audit chain
 
