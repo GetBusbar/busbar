@@ -2603,15 +2603,19 @@ fn resolve_advised(
     }
 }
 
-/// BYOK-MODEL rule 2 with B4 and B5 (designer 2A-sec 15:48): the head fields the gate of this configuration's
-/// seats consumes, by the ONE derivation the gate itself uses ([`crate::auth::native_data::gate_consumed`]:
-/// `authorization` whatever the chain declares, the proof field) over what this configuration states: every
-/// position of `auth.chain` and of a route's explicit chain alike, an auth image's D_CARRIER items read off the
-/// admission (`read`; a cookie carrier consumes the field `cookie`,
-/// [`crate::auth_bindings::caller_source::consumed_fields`]), the `keys` member's configured carriers, nothing
-/// for `anonymous`; and the admin chain's operator carriers (`auth.admin_auth`, the carriers its positions'
-/// images declare), which the gate also consumes. A data-chain position core holds no carriers for is unjudged
-/// (fail closed: a Caller source is then refused).
+/// BYOK-MODEL rule 2 with B4 and B5 as ruled (designer 2A-sec-B and 2A-sec-A 16:12): what the gate of a data seat
+/// of this configuration consumes, by the ONE derivation the gate itself uses
+/// ([`crate::auth::native_data::gate_consumed`]) over that seat's readers as this configuration states them: every
+/// position of `auth.chain` and of a route's explicit chain alike (an auth image's D_CARRIER items read off the
+/// admission, a cookie carrier as the field `cookie`, [`crate::auth_bindings::caller_source::consumed_fields`]), the
+/// `keys` member's configured carriers, core's ticket verifier where `auth.signing_key` opens a ticket desk on the
+/// seats (it reads `authorization`), nothing for `anonymous`. `authorization` is consumed only where one of them
+/// reads it, so the 1.5.5 recipe (the caller's key on `Authorization` through an open relay) stays expressible.
+/// FAIL CLOSED: a data-chain position whose image declares no carrier, or whose carriers core cannot read, may read
+/// any field: it is unjudged (every Caller source is refused, BUSBAR-3414) and counts as reading `authorization` and
+/// `cookie`. The admin chain (`auth.admin_auth`) is no reader of a data seat: it is mounted on the admin listener's
+/// own seat (`admin_listen`), which serves no member set. Every explicit route chain is counted for every seat (a
+/// superset of any one seat's readers: closed, never open).
 fn caller_chain_carriers(
     auth: Option<&AuthCfg>,
     explicit: &min3::RouteAuthInstances,
@@ -2619,10 +2623,14 @@ fn caller_chain_carriers(
     read: Option<&grammar::PreparedConfigRead>,
 ) -> crate::auth_bindings::caller_source::ChainCarriers {
     use crate::auth::native_chain::BuiltIn;
+    use crate::auth::native_data::GateReader;
     use crate::auth_bindings::caller_source::consumed_fields;
     let mut out = crate::auth_bindings::caller_source::ChainCarriers::default();
     let mut fields: Vec<Box<str>> = Vec::new();
+    let mut undeclared = false;
+    let mut ticket = false;
     if let Some(auth) = auth {
+        ticket = auth.signing_key.is_some();
         let mut positions: Vec<(&str, &str)> = auth
             .chain
             .iter()
@@ -2640,29 +2648,32 @@ fn caller_chain_carriers(
             if module == KEYS_MODULE {
                 match auth.key_carriers() {
                     Ok(carriers) => fields.extend(carriers.names().map(Box::<str>::from)),
-                    Err(_) => out.unjudged.push(name.into()),
+                    Err(_) => {
+                        out.unjudged.push(name.into());
+                        undeclared = true;
+                    }
                 }
             } else if !BuiltIn::is(module) {
                 match read.and_then(|read| read.auth_carriers_of(module)) {
-                    Some(carriers) => {
+                    Some(carriers) if !carriers.is_empty() => {
                         fields.extend(consumed_fields(&carriers).into_iter().map(Box::<str>::from))
                     }
-                    None => out.unjudged.push(name.into()),
+                    _ => {
+                        out.unjudged.push(name.into());
+                        undeclared = true;
+                    }
                 }
             }
         }
-        for entry in &auth.admin_auth {
-            let module = entry.module.as_str();
-            if module == KEYS_MODULE || BuiltIn::is(module) {
-                continue;
-            }
-            if let Some(carriers) = read.and_then(|read| read.auth_carriers_of(module)) {
-                fields.extend(consumed_fields(&carriers).into_iter().map(Box::<str>::from));
-            }
-        }
     }
-    out.consumed =
-        crate::auth::native_data::gate_consumed(fields.iter().map(|field| &**field)).to_vec();
+    out.consumed = crate::auth::native_data::gate_consumed(
+        fields
+            .iter()
+            .map(|field| GateReader::Reads(&**field))
+            .chain(undeclared.then_some(GateReader::Undeclared))
+            .chain(ticket.then_some(GateReader::Authorization)),
+    )
+    .to_vec();
     out
 }
 

@@ -548,7 +548,11 @@ fn a_cookie_consuming_chain_refuses_a_cookie_caller_carrier() {
         scheme: None,
         proof: false,
     }];
-    let consumed = crate::auth::native_data::gate_consumed(consumed_fields(&chain));
+    let consumed = crate::auth::native_data::gate_consumed(
+        consumed_fields(&chain)
+            .into_iter()
+            .map(crate::auth::native_data::GateReader::Reads),
+    );
     let consumed: Vec<&str> = consumed.iter().map(|f| &**f).collect();
     assert_eq!(
         choose_carrier(&[header("cookie", None)], &consumed),
@@ -588,13 +592,25 @@ fn a_plane_declaring_a_withheld_field_as_caller_carrier_is_refused_at_load() {
     }
 }
 
-/// B5: what the gate of a seat consumes is ONE derivation, shared by assembly and the gate: every native route
-/// reads `authorization` (its bearer scan, core's ticket verifier) whatever the chain declares. So with the
-/// `keys` member moved to `x-busbar-key` and a ticket desk on the seat, assembly never chooses `authorization`
-/// for the caller's key while a Busbar-issued ticket rides the same field.
+/// B5: what the gate of a seat consumes is ONE derivation, shared by assembly and the gate, over the seat's readers
+/// (ruled 16:12). Core's ticket verifier reads `authorization`: so with the `keys` member moved to `x-busbar-key`
+/// and a ticket desk on the seat, assembly never chooses `authorization` for the caller's key while a
+/// Busbar-issued ticket rides the same field. The control: with no reader of it, `authorization` is free.
 #[test]
 fn a_seat_with_a_ticket_verifier_refuses_authorization_as_the_caller_carrier() {
-    let consumed = crate::auth::native_data::gate_consumed(["x-busbar-key"]);
+    use crate::auth::native_data::GateReader;
+    let free = crate::auth::native_data::gate_consumed([GateReader::Reads("x-busbar-key")]);
+    let free: Vec<&str> = free.iter().map(|f| &**f).collect();
+    assert_eq!(
+        choose_carrier(&[header("authorization", Some("Bearer"))], &free)
+            .expect("no reader of the seat reads `authorization`")
+            .field(),
+        "authorization"
+    );
+    let consumed = crate::auth::native_data::gate_consumed([
+        GateReader::Reads("x-busbar-key"),
+        GateReader::Authorization,
+    ]);
     let consumed: Vec<&str> = consumed.iter().map(|f| &**f).collect();
     assert_eq!(
         choose_carrier(&[header("authorization", Some("Bearer"))], &consumed),
