@@ -28,7 +28,7 @@ pub fn decode_provider_schema<'o>(describe: Records<'o>) -> Result<Option<&'o st
 }
 
 /// RUN_USAGE: the most bytes its run id holds, the WK_REF text bound WORK_FIND and WORK_SETTLE read.
-pub const MAX_RUN_ID: usize = 128;
+pub const MAX_RUN_ID: usize = plane::WK_REF_MAX;
 
 /// A work reference as text: 32 lowercase hex digits, the 16 bytes core's work book is keyed by. The ONE parser of
 /// it: core's WORK_FIND, WORK_SETTLE and WORK_STATUS read their references through it (`host_work::parse_reference`
