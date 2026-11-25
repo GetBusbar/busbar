@@ -1744,6 +1744,95 @@ async fn a_recovery_verb_is_refused_when_current_authority_no_longer_admits_the_
     }
 }
 
+/// PT2 CHAIN-REOPEN-IDEMPOTENCY (2A-sec ruling 25 Nov 02:30): chain-break is replayed by the
+/// root's one replay wrapper, as the trust decisions are. A retry under the same `Idempotency-Key`
+/// and the same bytes is answered the first answer, marked replayed, and breaks the chain no second
+/// time; other bytes under that key are refused `idempotency_mismatch` and reach no store.
+#[tokio::test]
+async fn a_replayed_chain_break_key_breaks_the_chain_once_and_answers_the_first_answer() {
+    #[derive(Debug, Default)]
+    struct CountingStore(std::sync::atomic::AtomicUsize);
+
+    impl busbar_kernel::persistence::recovery_api::Store for CountingStore {
+        fn chain_break<'a>(
+            &'a self,
+            _admin: &'a busbar_contract::caps::Grant<busbar_contract::caps::AdminVerb>,
+        ) -> busbar_kernel::persistence::recovery_api::StoreCall<'a> {
+            Box::pin(async move {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            })
+        }
+    }
+
+    struct NeverDispatched;
+    #[async_trait::async_trait]
+    impl AdminDispatch for NeverDispatched {
+        async fn execute(&self, verb: KernelVerb, _request: &AdminRequest) -> AdminAnswer {
+            panic!("a recovery verb reached the governance seam: {verb:?}");
+        }
+    }
+
+    let admin = crate::root::kernel::new_kernel().admin_verb_token();
+    let store = Arc::new(CountingStore::default());
+    let binding = AdminBinding::new(Arc::new(NeverDispatched), operator_door());
+    let ask = async |key: &str, body: &str| {
+        let mut request = a_request();
+        request.edit_for_test(|draft| {
+            draft.method = "POST".to_string();
+            draft.path = "/api/v1/admin/chain-break".to_string();
+            draft.headers = vec![("idempotency-key".to_string(), key.to_string())];
+            draft.body = body.as_bytes().to_vec();
+        });
+        let mut walk = AdminWalk::new(request);
+        decode(&mut walk).expect("chain-break is a row the plane's table declares");
+        walk.granted = Some(VerbScope::Full);
+        let outcome = route(
+            &binding,
+            Some(Arc::clone(&store)
+                as Arc<
+                    dyn busbar_kernel::persistence::recovery_api::Store + Send + Sync,
+                >),
+            &admin,
+            &mut walk,
+        )
+        .await;
+        assert_eq!(outcome, Ok(()), "chain-break under {key} answers");
+        walk.answer.expect("the route answered")
+    };
+    let breaks = || store.0.load(std::sync::atomic::Ordering::SeqCst);
+
+    let first = ask("break-once", "{}").await;
+    assert_eq!(first.status, 204, "the first call breaks the chain");
+    assert_eq!(breaks(), 1, "the first call reaches the store once");
+
+    let again = ask("break-once", "{}").await;
+    assert_eq!(again.status, first.status, "a retry: the first status");
+    assert_eq!(again.body, first.body, "a retry: the first body's bytes");
+    let mut marked = first.headers.clone();
+    marked.push((bound::REPLAYED_HEADER.to_string(), "true".to_string()));
+    assert_eq!(again.headers, marked, "a retry is marked as replayed");
+    assert_eq!(breaks(), 1, "a retry breaks the chain no second time");
+
+    let other = ask("break-once", r#"{"another":"body"}"#).await;
+    assert_eq!(
+        other.status,
+        409,
+        "{}",
+        String::from_utf8_lossy(&other.body)
+    );
+    assert!(
+        String::from_utf8_lossy(&other.body).contains("idempotency_mismatch"),
+        "{}",
+        String::from_utf8_lossy(&other.body)
+    );
+    assert_eq!(breaks(), 1, "other bytes under a used key reach no store");
+
+    let fresh = ask("break-twice", "{}").await;
+    assert_eq!(fresh.status, 204, "a new key is a new break");
+    assert_eq!(breaks(), 2, "a new key breaks the chain again");
+}
+
 #[test]
 fn exactly_one_verb_lands_on_the_store() {
     let landing: Vec<KernelVerb> = NEW_VERBS
