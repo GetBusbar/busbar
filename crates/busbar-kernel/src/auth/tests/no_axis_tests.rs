@@ -990,3 +990,163 @@ fn the_declared_authorize_origins_take_the_one_loopback_rule() {
         );
     }
 }
+
+/// A writer the warnings a closure raises are captured into.
+#[derive(Clone, Default)]
+struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .map_err(|_| std::io::Error::other("the capture lock is poisoned"))?
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What `f` returns, and the WARN lines it raised (each with its `diag` field).
+fn warnings_of<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::registry().with(
+        tracing_subscriber::fmt::layer()
+            .without_time()
+            .with_target(false)
+            .with_ansi(false)
+            .with_writer(move || writer.clone()),
+    );
+    let out = tracing::subscriber::with_default(subscriber, f);
+    let bytes = captured
+        .0
+        .lock()
+        .map(|bytes| bytes.clone())
+        .unwrap_or_default();
+    let lines = String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter(|line| line.contains("WARN"))
+        .map(str::to_owned)
+        .collect();
+    (out, lines)
+}
+
+/// Two hosted logins: `corp-sso` naming its `authorization_endpoint`, and `issuer-only`, an
+/// upgraded 1.5.5 OIDC provider naming only its `issuer` (no authorization origin).
+fn one_bindable_one_issuer_only() -> AuthCfg {
+    let mut cfg = native_hosted_login_with(serde_json::json!({
+        "client_id": "busbar",
+        "authorization_endpoint": "https://login.example/authorize",
+    }));
+    cfg.methods.insert(
+        "issuer-only".into(),
+        AuthMethodCfg {
+            module: "native-op".into(),
+            browser_login: Some(crate::config::BrowserLoginCfg {
+                max_failures: None,
+                failure_window: None,
+            }),
+            settings: settings_of(serde_json::json!({
+                "client_id": "busbar",
+                "issuer": "https://idp.example",
+            })),
+        },
+    );
+    cfg
+}
+
+/// FIX ROUND 6 (designer 2B-features 16:16 (ii), 2B 15:31 item 4, 2A-move R8 and R9): a hosted
+/// login that cannot be bound (here an issuer-only OIDC provider: no authorization origin, so no
+/// pin) leaves ONLY ITSELF unserved. The generation is not refused (boot and reload go on), the
+/// other login binds and is shown, the unbindable one is absent from the chooser and its begin
+/// never enters a plugin, and exactly one WARN names the instance and its published code.
+#[tokio::test]
+async fn one_unbindable_hosted_login_leaves_only_itself_unserved_and_the_generation_boots() {
+    let built = login(&one_bindable_one_issuer_only()).expect("builds");
+    let app = app_with(built, Some("https://busbar.example"));
+    let served = opened(FB_LOGIN_REDIRECT, M_VERIFY | M_LOGIN);
+    let unbindable = opened(FB_LOGIN_REDIRECT, M_VERIFY | M_LOGIN);
+    let (bound, warned) = warnings_of(|| {
+        bind_native_logins(
+            &app,
+            [("corp-sso", &served), ("issuer-only", &unbindable)].into_iter(),
+        )
+    });
+    if let Err(refusal) = bound {
+        panic!("one unbindable hosted login refused the whole generation: {refusal}");
+    }
+    let shown: Vec<String> = login_methods(&app).map(|view| view.name).collect();
+    assert_eq!(
+        shown,
+        ["corp-sso"],
+        "only the bindable login is in the chooser"
+    );
+    assert!(
+        login_method(&app, "corp-sso").is_some(),
+        "the other login serves"
+    );
+    assert!(
+        login_method(&app, "issuer-only").is_none(),
+        "the unbindable login is absent"
+    );
+    assert_eq!(
+        crate::auth::login::LoginRoutes::of(&app).browser,
+        crate::auth::login::BrowserRoute::Flow,
+        "GET /auth/token mounts the hosted flow for the served login"
+    );
+    assert_eq!(
+        begin_redirect_judged(
+            &app,
+            "issuer-only",
+            "https://busbar.example/auth/token",
+            "state-key",
+            "nonce",
+        )
+        .await
+        .err(),
+        Some(LoginJudged::NotRun),
+        "the unserved login's begin never enters a plugin"
+    );
+    let about: Vec<&String> = warned
+        .iter()
+        .filter(|line| line.contains("identity-providers.issuer-only.browser_login"))
+        .collect();
+    assert_eq!(
+        about.len(),
+        1,
+        "one warn for the unserved login: {warned:?}"
+    );
+    assert!(
+        about[0].contains("BUSBAR-3177") && about[0].contains("authorization_endpoint"),
+        "the warn carries the published code and what to set: {about:?}"
+    );
+    assert!(
+        !warned.iter().any(|line| line.contains("corp-sso")),
+        "no warn names the served login: {warned:?}"
+    );
+}
+
+/// FIX ROUND 6: `--validate` says which hosted login boot will leave unserved for want of an
+/// authorization origin, under the same published code, and names no login that has one.
+#[test]
+fn validate_names_the_hosted_login_left_unserved_for_want_of_an_authorization_origin() {
+    let cfg = one_bindable_one_issuer_only();
+    let lines = crate::auth::login::unserved_at_validate(Some(&cfg));
+    assert_eq!(
+        lines.len(),
+        1,
+        "one line, for the issuer-only login: {lines:?}"
+    );
+    assert!(
+        lines[0].starts_with("BUSBAR-3177: identity-providers.issuer-only.browser_login: ")
+            && lines[0].contains("authorization_endpoint"),
+        "the line carries the code, the instance and what to set: {lines:?}"
+    );
+    assert!(
+        crate::auth::login::unserved_at_validate(None).is_empty(),
+        "no auth block, no line"
+    );
+}

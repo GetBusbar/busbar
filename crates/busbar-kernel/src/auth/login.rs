@@ -294,6 +294,13 @@ pub fn bind_native_logins<'a>(
     )
 }
 
+/// `--validate`'s lines for the hosted logins boot will leave unserved (RED STUB: none yet).
+#[must_use]
+pub fn unserved_at_validate(auth: Option<&crate::config::AuthCfg>) -> Vec<String> {
+    let _ = auth;
+    Vec::new()
+}
+
 /// FINISH-g4 point 8 (designer 2, 13:51): whether hosted credential (form) sign-in, LDAP's, is
 /// offered. `false` while the LDAP plugin's TLS-only bind and no-enumeration fixes sit on an
 /// unmerged plugin branch: the auth ABI carries no login contract version core could require, so
