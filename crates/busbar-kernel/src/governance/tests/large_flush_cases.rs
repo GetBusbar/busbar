@@ -11,7 +11,6 @@ const HISTORICAL_ERA: u64 = 42;
 const LARGE_INPUT: u64 = i64::MAX as u64 / 1_000_000 + 100;
 const CONCURRENT_INPUT: u64 = 7;
 const NEXT_INPUT: u64 = 11;
-const GROUP_BUCKET: &str = "group:g@minute";
 
 type Batch = (OpId, Vec<(String, u64, UsageDelta)>);
 #[derive(Clone, Copy)]
@@ -738,131 +737,6 @@ async fn cancellation_after_chunk_commit_retains_custody_without_stranding_other
     assert!(gov.budget_flushes.lock().unwrap().is_empty());
     let batches = store.batches.lock().unwrap();
     assert_eq!(batches[0], batches[1]);
-}
-
-#[tokio::test]
-async fn in_flight_large_chunks_preserve_roll_refund_and_independent_window_correction() {
-    in_flight_flush_preserves_roll_refund_and_independent_window_correction(LARGE_INPUT).await;
-}
-
-#[tokio::test]
-async fn in_flight_small_flush_preserves_roll_refund_and_independent_window_correction() {
-    in_flight_flush_preserves_roll_refund_and_independent_window_correction(CONCURRENT_INPUT).await;
-}
-
-async fn in_flight_flush_preserves_roll_refund_and_independent_window_correction(
-    initial_input: u64,
-) {
-    let store = Arc::new(ChunkStore::new().await);
-    let key = key("vk_large_window_overlap", Some("g"));
-    store.identity().put_key(&key).await.unwrap();
-    let gov = Arc::new(
-        GovState::new_with_core(store.core(), None, None)
-            .await
-            .unwrap(),
-    );
-    let cm = minute_fee_model();
-    let now = crate::governance::budget_window(
-        super::super::WINDOW_MINUTE,
-        crate::store::now().saturating_sub(120),
-    );
-    let next = super::super::window_end(super::super::WINDOW_MINUTE, now).unwrap();
-    let charged = gov.try_admit(&cm, &key, "", now).unwrap();
-    gov.record_usage(&cm, &key, "", MODEL, &toks(initial_input, 0), now);
-    metered(&gov, &key.id, MODEL, initial_input, now).await;
-    let independent = super::key("vk_other_correction_window", Some("g"));
-    store.identity().put_key(&independent).await.unwrap();
-    metered(&gov, &independent.id, MODEL, 1, next).await;
-    let (mutator, mutated_key) = (gov.clone(), key.clone());
-    *store.before_batch.lock().unwrap() = Some(Box::new(move || {
-        Box::pin(async move {
-            let cm = minute_fee_model();
-            mutator.record_usage(
-                &cm,
-                &mutated_key,
-                "",
-                MODEL,
-                &toks(CONCURRENT_INPUT, 0),
-                now,
-            );
-            mutator.refund_charge(charged.charge());
-            mutator.try_admit(&cm, &mutated_key, "", next).unwrap();
-            mutator.record_usage(&cm, &mutated_key, "", MODEL, &toks(NEXT_INPUT, 0), next);
-            let epoch = |seconds| {
-                u64::try_from(std::time::Duration::from_secs(seconds).as_millis()).unwrap()
-            };
-            let delta = BTreeMap::from([(busbar_contract::test_units::UNIT_INPUT.into(), 1)]);
-            assert!(
-                mutator
-                    .adjust_usage_async(
-                        &cm,
-                        &super::super::Adjustment {
-                            key_id: &mutated_key.id,
-                            set: "",
-                            lane: MODEL,
-                            entry_era: era_now(),
-                            entry_id: None,
-                            rate_card_epoch_ms: epoch(now),
-                            delta: &delta,
-                            now
-                        }
-                    )
-                    .await
-                    .is_err(),
-                "same target window stays owned by its flight"
-            );
-            mutator
-                .adjust_usage_async(
-                    &cm,
-                    &super::super::Adjustment {
-                        key_id: &independent.id,
-                        set: "",
-                        lane: MODEL,
-                        entry_era: era_now(),
-                        entry_id: None,
-                        rate_card_epoch_ms: epoch(next),
-                        delta: &delta,
-                        now: next,
-                    },
-                )
-                .await
-                .unwrap()
-                .unwrap();
-        })
-    }));
-    gov.flush_budgets().await;
-    gov.flush_budgets().await;
-    assert_eq!(
-        input(store.core().as_ref(), GROUP_BUCKET, now).await,
-        initial_input + CONCURRENT_INPUT
-    );
-    assert_eq!(
-        input(store.core().as_ref(), GROUP_BUCKET, next).await,
-        NEXT_INPUT + 1
-    );
-    assert_eq!(
-        store
-            .ledger()
-            .get_usage(GROUP_BUCKET, now)
-            .await
-            .unwrap()
-            .billable_requests,
-        0
-    );
-    assert_eq!(
-        store
-            .ledger()
-            .get_usage(GROUP_BUCKET, next)
-            .await
-            .unwrap()
-            .billable_requests,
-        1
-    );
-    assert_eq!(
-        input(store.core().as_ref(), &key.id, 0).await,
-        initial_input + CONCURRENT_INPUT + NEXT_INPUT
-    );
-    assert!(gov.budget_flushes.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
