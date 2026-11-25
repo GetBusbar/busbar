@@ -3693,6 +3693,9 @@ fn bind_case(case: &Case, caller: &str, bindings: &BTreeMap<String, String>) -> 
 struct Matrix<'t> {
     plane: String,
     table: &'t Table,
+    /// Every row of the plane's table, before a part test keeps its own cases ([`run_part`]): an
+    /// `unheld` row's prerequisite is refused with its pair's row of another case.
+    whole_rows: &'t [Cell],
     runtime: tokio::runtime::Runtime,
     far_ends: BTreeMap<String, FarEnd>,
     node: Node,
@@ -3734,7 +3737,7 @@ struct Matrix<'t> {
 }
 
 impl<'t> Matrix<'t> {
-    fn boot(plane: &str, table: &'t Table) -> Matrix<'t> {
+    fn boot(plane: &str, table: &'t Table, whole_rows: &'t [Cell]) -> Matrix<'t> {
         let plan = deploy(&table.deploy).unwrap_or_else(|why| panic!("XDIALECT {plane}: {why}"));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -3768,6 +3771,7 @@ impl<'t> Matrix<'t> {
         let mut matrix = Matrix {
             plane: plane.to_owned(),
             table,
+            whole_rows,
             runtime,
             far_ends,
             node,
@@ -4363,6 +4367,7 @@ impl<'t> Matrix<'t> {
         run: Run,
     ) -> Vec<Fault> {
         let table: &'t Table = self.table;
+        let whole_rows: &'t [Cell] = self.whole_rows;
         let caller_transport = match transport(caller, false) {
             Ok(transport) => transport,
             Err(why) => return vec![Fault::case(1, why)],
@@ -4437,10 +4442,11 @@ impl<'t> Matrix<'t> {
                 setup_cell.mode = Mode::Whole;
                 setup_cell.unheld = false;
                 // An `unheld` row's prerequisite is refused with this pair's own (refused) row of
-                // the prerequisite's operation, exactly as that row is judged; every other
+                // the prerequisite's operation, exactly as that row is judged, looked up in the whole
+                // table (that row is another case's, so it may sit in another part); every other
                 // prerequisite is served.
                 if cell.unheld {
-                    let pinned = table.cells.iter().find(|row| {
+                    let pinned = whole_rows.iter().find(|row| {
                         row.caller == cell.caller
                             && row.upstream == cell.upstream
                             && row.op == required.op
@@ -5410,6 +5416,8 @@ pub fn run_part(plane: &str, part: usize, of: usize) {
     // The `unheld` count is pinned for the whole table, so it is counted before the cut.
     let unheld = table.cells.iter().filter(|cell| cell.unheld).count();
     let all_rows = table.cells.len();
+    // Every row, kept before the cut: an `unheld` row's prerequisite row is another case's.
+    let whole_rows: Vec<Cell> = table.cells.clone();
     let mine = partition(&table.cells, of)
         .into_iter()
         .nth(part)
@@ -5424,7 +5432,7 @@ pub fn run_part(plane: &str, part: usize, of: usize) {
         table.cells.len()
     );
     let table = table;
-    let mut matrix = Matrix::boot(plane, &table);
+    let mut matrix = Matrix::boot(plane, &table, &whole_rows);
     let mut results: Vec<(&Cell, Vec<Fault>)> =
         table.cells.iter().map(|cell| (cell, Vec::new())).collect();
     let mut ran = 0;
