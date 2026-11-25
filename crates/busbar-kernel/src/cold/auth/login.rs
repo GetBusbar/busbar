@@ -3,9 +3,12 @@
 
 //! Cold code for `auth::login` and `auth::login_limits`: refusal and audit text, the first sight of
 //! a name the limiter keys once and then shares, and the capacity sweeps of the per-node limiter
-//! tables, which run only when a table is full.
+//! tables, which run only when a table is full (the audit gate's also by the guard's sweep, once a
+//! minute, and at shutdown).
 
-use crate::auth::login_limits::node::{AdminTable, AuditGate, SourceTable, Sustained, MAX_TRACKED};
+use crate::auth::login_limits::node::{
+    AdminTable, AuditGate, Latch, SourceTable, Sustained, MAX_TRACKED,
+};
 use crate::auth::login_limits::source::SourceBucket;
 
 /// The hosted login's redirect URI, spelled only when a credential form is fetched on a cache miss.
@@ -94,26 +97,35 @@ impl AdminTable {
 }
 
 impl AuditGate {
-    /// The full gate's sweep: keep only the latches of the current window.
+    /// The gate's sweep: remove every latch whose window has passed at `now`; answer those that
+    /// owed a count, as `(action, subject, count)`.
     #[cold]
-    pub(crate) fn evict(&mut self, window: u64) {
-        for subjects in self.latches.values_mut() {
-            subjects.retain(|_, w| *w == window);
+    pub(crate) fn take_expired(&mut self, now: u64) -> Vec<(String, String, u64)> {
+        let mut owed = Vec::new();
+        for (action, subjects) in &mut self.latches {
+            subjects.retain(|subject, latch| {
+                let open = now / latch.secs <= latch.window;
+                if !open && latch.owed > 0 {
+                    owed.push((action.clone(), subject.clone(), latch.owed));
+                }
+                open
+            });
         }
         self.latches.retain(|_, subjects| !subjects.is_empty());
         self.latched = self.latches.values().map(|subjects| subjects.len()).sum();
+        owed
     }
 
     /// The first latch of `subject` under `action`.
     #[cold]
-    pub(crate) fn first_latch(&mut self, action: &str, subject: &str, window: u64) {
+    pub(crate) fn first_latch(&mut self, action: &str, subject: &str, latch: Latch) {
         match self.latches.get_mut(action) {
             Some(subjects) => {
-                subjects.insert(owned_name(subject), window);
+                subjects.insert(owned_name(subject), latch);
             }
             None => {
                 let mut subjects = foldhash::HashMap::default();
-                subjects.insert(owned_name(subject), window);
+                subjects.insert(owned_name(subject), latch);
                 self.latches.insert(owned_name(action), subjects);
             }
         }

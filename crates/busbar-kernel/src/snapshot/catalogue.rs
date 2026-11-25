@@ -492,6 +492,20 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Terminal audit originals refused before native confirmation",
     ),
     row(
+        AUDIT_LATE_ROWS_SERVED_TOTAL,
+        Counter,
+        &["view"],
+        None,
+        "Audit rows that arrived behind a reader's cursor (a fork of a read seq, a row stamped below the cursor, a chain new to the reader) and were served on the reader's next page, by view: fleet or chain",
+    ),
+    row(
+        AUDIT_CURSOR_REFUSED_TOTAL,
+        Counter,
+        &["reason"],
+        None,
+        "Audit feed cursors refused, by reason: bad_signature (the cursor's tag did not verify: edited, forged, or minted under a signing key this node does not hold)",
+    ),
+    row(
         AUDIT_QUEUE_REFUSALS_TOTAL,
         Counter,
         &["class"],
@@ -505,6 +519,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         &["instance", "reason"],
         None,
         "Terminally discarded export lines by instance and bounded reason",
+    ),
+    row(
+        EXPORT_DISK_FAULTS_TOTAL,
+        Counter,
+        &["instance", "fault"],
+        None,
+        "Export disk-lane faults by instance and fault (open, append, retention, shift, rename)",
     ),
     row(
         crate::export::delivery::EXPORT_CUSTODY_TOTAL,
@@ -591,6 +612,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         &[],
         None,
         "Plane channel messages dropped because the receiving slot's queue was full",
+    ),
+    row(
+        PLANE_JUDGE_RATE_LIMITED_TOTAL,
+        Counter,
+        &[],
+        None,
+        "Plane JUDGE lookups refused because a plane instance was past its lookup rate",
     ),
     row(
         LINE_BREAK_REFUSED_TOTAL,
