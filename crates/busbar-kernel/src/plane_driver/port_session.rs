@@ -2909,7 +2909,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
 
     /// A violation drops the session, which cancels it; the plane is told nothing.
     fn checked(&mut self, answer: Answer) -> Result<Answer, SessionError> {
-        let answer = answer.seal();
+        let mut answer = answer.seal();
         // Each refusal names the check that failed: a static why, never a value of the answer.
         let not_driven = |why: &'static str| {
             tracing::warn!(why, "a DATA unit's plane answer is not one it drives");
