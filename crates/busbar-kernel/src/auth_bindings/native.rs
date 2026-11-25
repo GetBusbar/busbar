@@ -305,14 +305,7 @@ impl NativeBinding {
     /// and the plane's TGT_CALLER_OWNED (BYOK-MODEL rule 6).
     #[must_use]
     pub fn owner(&self) -> busbar_kernel_breaker::classify::CredentialOwner {
-        match self.spec.source {
-            UpstreamCredentialSource::Operator => {
-                busbar_kernel_breaker::classify::CredentialOwner::Operator
-            }
-            UpstreamCredentialSource::Caller(_) | UpstreamCredentialSource::Connection => {
-                busbar_kernel_breaker::classify::CredentialOwner::Caller
-            }
-        }
+        self.spec.source.owner()
     }
     /// The carrier a Caller source reads, fixed at assembly; `None` for any other source.
     #[must_use]
