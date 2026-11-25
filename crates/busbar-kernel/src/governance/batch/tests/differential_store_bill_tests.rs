@@ -79,7 +79,6 @@ fn dated_era() -> RawRateEra {
 
 fn cost() -> CostBasis {
     let limits = vec![LimitCfg {
-        selected: None,
         of: None,
         metric: LimitMetric::Requests,
         amount: LIMIT,

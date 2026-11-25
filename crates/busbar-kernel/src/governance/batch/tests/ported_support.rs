@@ -420,7 +420,6 @@ pub(super) async fn restart(faults: &Arc<Faults>) -> Arc<CoreStore> {
 
 fn per_day(amount: u64) -> Vec<LimitCfg> {
     vec![LimitCfg {
-        selected: None,
         of: None,
         metric: LimitMetric::Requests,
         amount,

@@ -1489,20 +1489,19 @@ async fn run(
     let observation_reservation = export_observers
         .reserve(serving_ready.export_names())
         .unwrap_or_else(|error| die(error));
-    let (store_admission, mut generation_workers, exports, native, selected_policy) =
-        root::min3_boot::finish(
-            serving_ready,
-            store_admission,
-            services.kernel(),
-            busbar_kernel::plane_driver::port_work::governed_binder(
-                app.governance.clone(),
-                app.role_bindings().clone(),
-            ),
-            Some(root::min3_boot::ServingEnvironment::new(&app)),
-            &observation_reservation,
-        )
-        .await
-        .unwrap_or_else(|error| die(error));
+    let (store_admission, mut generation_workers, exports, native) = root::min3_boot::finish(
+        serving_ready,
+        store_admission,
+        services.kernel(),
+        busbar_kernel::plane_driver::port_work::governed_binder(
+            app.governance.clone(),
+            app.role_bindings().clone(),
+        ),
+        Some(root::min3_boot::ServingEnvironment::new(&app)),
+        &observation_reservation,
+    )
+    .await
+    .unwrap_or_else(|error| die(error));
 
     let listener_plan = Arc::new(
         root::min3_listener_plan::NativeListenerPlan::new(listener_needs, &native.framers)
@@ -1516,9 +1515,6 @@ async fn run(
     )
     .unwrap_or_else(|error| die_list("config errors", [error]));
     let mut app = Arc::unwrap_or_clone(app);
-    selected_policy
-        .install_initial(&mut app)
-        .unwrap_or_else(|error| die(error));
     app.secret_resolver = Arc::clone(&native.resolver);
     // `/stats` reads the served path through the breakers these seats record into (D5008).
     app.breaker_readout = Some(Arc::clone(&native.breakers));

@@ -98,14 +98,6 @@ fn grant_key_has_no_literal() {
             include_str!("../../governance/mint_policy.rs"),
         ),
         (
-            "governance/selected_policy.rs",
-            include_str!("../../governance/selected_policy.rs"),
-        ),
-        (
-            "governance/selected_resource.rs",
-            include_str!("../../governance/selected_resource.rs"),
-        ),
-        (
             "cold/governance/runtime.rs",
             include_str!("../../cold/governance/runtime.rs"),
         ),

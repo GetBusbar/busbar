@@ -267,7 +267,6 @@ fn budget_group_cfg(cap: i64, period: &str, parent: Option<&str>) -> crate::conf
         parent: parent.map(String::from),
         enabled: true,
         limits: vec![LimitCfg {
-            selected: None,
             of: None,
             metric: LimitMetric::Budget,
             amount: u64::try_from(cap).unwrap_or(0),
@@ -1646,7 +1645,6 @@ async fn test_rate_headroom_reports_fraction_remaining() {
                 parent: None,
                 enabled: true,
                 limits: vec![LimitCfg {
-                    selected: None,
                     of: None,
                     metric: LimitMetric::Requests,
                     amount: 0,
@@ -1676,7 +1674,6 @@ async fn test_rate_headroom_reports_fraction_remaining() {
                 enabled: true,
                 limits: vec![
                     LimitCfg {
-                        selected: None,
                         of: None,
                         metric: LimitMetric::Requests,
                         amount: 4,
@@ -1687,7 +1684,6 @@ async fn test_rate_headroom_reports_fraction_remaining() {
                         on_exhaustion: None,
                     },
                     LimitCfg {
-                        selected: None,
                         of: None,
                         metric: LimitMetric::Unit("tokens"),
                         amount: 100_000,
@@ -4861,7 +4857,6 @@ async fn test_reclaim_group_cells_drops_the_per_group_concurrent_gauge() {
     let concurrent_group = || crate::config::GroupCfg {
         enabled: true,
         limits: vec![LimitCfg {
-            selected: None,
             of: None,
             metric: LimitMetric::Concurrent,
             amount: 4,

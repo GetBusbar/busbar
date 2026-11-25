@@ -446,7 +446,7 @@ impl Candidate {
             let services =
                 super::serve::compose_next(dest, app, Arc::clone(&owner.core), &owner.trust);
             let observations = owner.observers.reserve(ready.export_names())?;
-            let (_, mut workers, _exports, native, selected) = super::min3_boot::finish_with_store(
+            let (_, mut workers, _exports, native) = super::min3_boot::finish_with_store(
                 ready,
                 Arc::clone(&owner.core),
                 None,
@@ -462,7 +462,6 @@ impl Candidate {
             if !Arc::ptr_eq(&app.secret_resolver, &native.resolver) {
                 return Err("native completion changed its early secret resolver".into());
             }
-            app.prepare_selected_policy(selected)?;
             // TRUST-RELOAD-STAGE: this generation's trust admissions enter the shared book only when the App
             // is published; a candidate refused at any later step leaves the book as it was.
             app.stage_trust(

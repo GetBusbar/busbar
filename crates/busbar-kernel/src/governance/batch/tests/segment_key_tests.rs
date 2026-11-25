@@ -68,7 +68,6 @@ const REPAIRER: u64 = 7;
 /// A group with a requests limit per `window` (large: nothing here is refused), flat fee 5.
 fn cost(window: LimitWindow) -> Arc<CostBasis> {
     let limits = vec![LimitCfg {
-        selected: None,
         of: None,
         metric: LimitMetric::Requests,
         amount: 1_000_000,

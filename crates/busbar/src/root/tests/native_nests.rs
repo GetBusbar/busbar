@@ -1526,7 +1526,6 @@ mod nest_custody {
             "g".to_string(),
             GroupCfg {
                 limits: vec![LimitCfg {
-                    selected: None,
                     of: None,
                     metric: LimitMetric::Budget,
                     amount: 5,
@@ -2071,7 +2070,6 @@ mod nest_custody {
             "g".to_string(),
             GroupCfg {
                 limits: vec![LimitCfg {
-                    selected: None,
                     of: None,
                     metric,
                     amount,

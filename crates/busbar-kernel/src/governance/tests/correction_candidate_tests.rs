@@ -691,7 +691,6 @@ async fn an_over_large_correction_is_refused_whole_and_writes_nothing() {
 async fn a_correction_on_a_plane_qualified_set_reaches_the_scoped_bucket() {
     crate::test_hooks::member_sets::declare_grant("pools", &["pool"]);
     let limit = |pool: Option<&str>| LimitCfg {
-        selected: None,
         of: None,
         metric: LimitMetric::Requests,
         amount: 1_000,

@@ -1251,7 +1251,7 @@ impl Prepared {
         let reservation = observers
             .reserve(ready.export_names())
             .expect("reserve the deployment's export observers");
-        let (startup, mut workers, exports, native, selected) = crate::root::min3_boot::finish(
+        let (startup, mut workers, exports, native) = crate::root::min3_boot::finish(
             ready,
             startup,
             services.kernel(),
@@ -1278,9 +1278,6 @@ impl Prepared {
             Arc::clone(&app.amendments),
         )
         .expect("compose the deployment's export projections");
-        selected
-            .install_initial(&mut app)
-            .expect("install the selected policy");
         app.secret_resolver = Arc::clone(&native.resolver);
         // `/stats` and the admin member-set rows read the served path through the breakers these
         // seats record into (D5008), as the boot does.

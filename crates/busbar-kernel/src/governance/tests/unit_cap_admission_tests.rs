@@ -47,7 +47,6 @@ async fn gov() -> GovState {
 /// bucket exists and is capped), plus a `widget_points` cap of `cap` written into its named caps.
 fn rates_with_sum_cap(cap: u64) -> CostBasis {
     let limit = LimitCfg {
-        selected: None,
         of: None,
         metric: LimitMetric::Requests,
         amount: 1_000_000_000,

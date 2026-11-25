@@ -38,7 +38,6 @@ async fn gov_over(core: Arc<CoreStore>) -> GovState {
 /// One group with a requests cap per day.
 fn cost(cap: u64) -> CostBasis {
     let limits = vec![LimitCfg {
-        selected: None,
         of: None,
         metric: LimitMetric::Requests,
         amount: cap,

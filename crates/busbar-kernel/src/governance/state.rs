@@ -214,7 +214,6 @@ impl GovState {
             concurrent: RwLock::default(),
             budget: Sharded::new(),
             fleet: Default::default(),
-            selected_rates: Arc::new(super::selected_resource::SelectedRates::new()),
             unit_windows: super::unit_window::UnitWindows::new(),
             recovery_book: recovery::RecoveryBook::default(),
             correction_claims: claims::AsyncClaimSet::new(),

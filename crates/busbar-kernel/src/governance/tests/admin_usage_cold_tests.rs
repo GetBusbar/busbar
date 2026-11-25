@@ -38,7 +38,6 @@ const PROVIDER: &str = "widget-works";
 /// One group with a requests cap per day.
 fn cost() -> CostBasis {
     let limits = vec![LimitCfg {
-        selected: None,
         of: None,
         metric: LimitMetric::Requests,
         amount: 1_000,
