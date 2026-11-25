@@ -17,9 +17,8 @@
 //! - ordinary_flush_unknown:73: a day-old carried batch resends and applies once;
 //! - recovery:1480 and :1701 (a refund released only once, against what was charged): on the
 //!   cold path a negative delta may land on a node whose own rows hold less than it (another
-//!   node's, or a previous incarnation's, charge); the fleet total nets it once. RED on dev:
-//!   per-node rows refuse a negative own total; green once node rows are SIGNED (binding rule;
-//!   money/join3's node_cells).
+//!   node's, or a previous incarnation's, charge); the fleet total nets it once, because node
+//!   rows are SIGNED (binding rule; node_cells): a negative own total is carried, not refused.
 //!
 //! Dropped with their feature (no port): custody chains, first-sent time, receipt-age authority,
 //! adoption and foreign reaffirmation, quiescence attestations, selected partitions (ruling (a)),
@@ -508,7 +507,7 @@ async fn units_piled_up_before_a_restart_are_charged_once_after_it() {
     }
 }
 
-/// Red on dev (unsigned node rows); green on money/join3 (signed node rows) and after.
+/// Signed node rows: a negative delta on a node whose own rows hold less nets the fleet total once.
 #[tokio::test]
 async fn a_negative_delta_on_a_node_that_holds_less_nets_the_fleet_total_once() {
     let store = crate::real_store::core().await;
