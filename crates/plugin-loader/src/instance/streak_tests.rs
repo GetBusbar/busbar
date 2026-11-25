@@ -117,8 +117,9 @@ fn an_answer_no_judge_refused_clears_the_streak_at_the_watchdogs_second_tick() {
     assert_eq!((view.state, view.err, view.trips), ("closed", 1, 0));
 }
 
-/// B1 kept under M1: a fault of the call itself (no answer let through) after an answered call is the next call's
-/// fault, so the answer before it was accepted: fault, answer, fault, answer, fault never opens the instance.
+/// B1 kept under M1: a fault of the call itself (no answer let through) after an answered call the watchdog has
+/// seen (ripe, M1a: designer 2A-sec rules the one tick between answer and fault) is the next call's fault, so the
+/// answer before it was accepted: fault, answer, fault, answer, fault never opens the instance.
 #[test]
 fn a_calls_own_fault_after_an_answered_call_starts_a_new_streak() {
     let table = Arc::new(SlotTable::new());
@@ -127,6 +128,7 @@ fn a_calls_own_fault_after_an_answered_call_starts_a_new_streak() {
     table.fault(lease.slot(), false, FaultReason::Panic);
     for _ in 0..2 {
         table.answered(lease.slot(), epoch, true);
+        table.tend(unix_now());
         table.fault(lease.slot(), false, FaultReason::Panic);
     }
     assert_eq!(
