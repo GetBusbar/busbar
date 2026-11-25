@@ -2292,3 +2292,182 @@ fn a_hook_writes_refused_candidate_names_whose_open_refused_it() {
         AdminError::Internal
     ));
 }
+
+/// R12-ZEROFEE (reviewer 1 09:18, CHANGE c2): "priced at zero" is a READ-time fact. The admission
+/// files every fee unit it keeps on its plane's fee lane (`"<plane>\u{1f}"`, member ""); the usage
+/// view omits a fee-lane class the row's own era prices at zero, and a fee row left empty.
+#[cfg(test)]
+mod zero_priced_fee_rows {
+    use super::*;
+    use busbar_kernel::cost::{CostBasis, PlaneFees, PLANE_LANE_SEP};
+    use std::collections::BTreeMap;
+
+    const KEY: &str = "vk_fee_rows";
+    /// One whole count at the metering rows' micro scale.
+    const ONE: i128 = 1_000_000;
+    /// One minor unit (a cent) of fee, in the view's micro-units.
+    const CENT_MICROS: i64 = 10_000;
+
+    /// A plane's fee-lane row as the admission's last participant files it: lane `"<plane>\u{1f}"`
+    /// (member ""), provider the plane, no request, the kept fee units as classes.
+    pub(super) fn fee_row(
+        plane: &str,
+        units: &[(&str, i128)],
+        priced_from_ms: u64,
+    ) -> busbar_kernel::governance::MeteringRow {
+        busbar_kernel::governance::MeteringRow {
+            pricing: None,
+            scale: 6,
+            key_id: KEY.into(),
+            lane: format!("{plane}{PLANE_LANE_SEP}"),
+            provider: plane.into(),
+            requests: 0,
+            billable_requests: 0,
+            key_group_at_use: String::new(),
+            pricing_version: String::new(),
+            priced_from_ms,
+            usage_units: units.iter().map(|(c, n)| ((*c).to_string(), *n)).collect(),
+        }
+    }
+
+    pub(super) fn cost(per_request: i64, per_session: i64) -> Arc<CostBasis> {
+        Arc::new(
+            CostBasis::resolve_parts(None, 0, &BTreeMap::new()).with_plane_fees(
+                &busbar_kernel::config::PlaneFeesMap::from([(
+                    "sp".to_string(),
+                    PlaneFees {
+                        per_request,
+                        per_session,
+                    },
+                )]),
+            ),
+        )
+    }
+
+    pub(super) fn class(count: i128, cost: i64) -> crate::v1::contract::ClassUsage {
+        crate::v1::contract::ClassUsage {
+            count: busbar_contract::Count::from_micros(count),
+            cost,
+        }
+    }
+
+    /// Plane `sp` prices `per_request` at 0 and `per_session` at 40; plane `zp` configures no fees.
+    /// Each files the fee units its admission kept. The view shows `sp`'s one priced class alone
+    /// (no `{per_request, cost 0}`) and no `zp` row at all: one member row, member "", spend 40.
+    /// Red on dev (e0e15122d5): two member rows, and `sp`'s carries `per_request` at cost 0.
+    #[test]
+    fn a_fee_unit_its_era_prices_at_zero_is_omitted_from_the_usage_view() {
+        let rows = vec![
+            fee_row("sp", &[("per_request", ONE), ("per_session", ONE)], 0),
+            fee_row("zp", &[("per_request", 2 * ONE), ("per_session", ONE)], 0),
+        ];
+        let view = super::operations::project_usage_rows_exact(
+            cost(0, 40),
+            None,
+            None,
+            UsageWindow {
+                start: 0,
+                end: 86_400,
+            },
+            0,
+            (rows, HashMap::new(), Vec::new()),
+        )
+        .expect("the fee rows price");
+        let want = BTreeMap::from([("per_session".to_string(), class(ONE, 40 * CENT_MICROS))]);
+        let members: Vec<_> = view
+            .by_member
+            .iter()
+            .map(|r| {
+                (
+                    r.member.as_str(),
+                    r.upstream.as_str(),
+                    r.usage.classes.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            members,
+            vec![("", "sp", want.clone())],
+            "a zero-priced fee class is no fee: never a class of the view, and a fee row left \
+             empty is no row"
+        );
+        assert_eq!(
+            view.total.classes, want,
+            "the total sums the priced fee alone"
+        );
+        assert_eq!(view.total.spend_micros, 40 * CENT_MICROS);
+    }
+
+    /// R12-ZEROFEE guard (reviewer 1 09:18): "priced at zero" is decided against the ROW's era,
+    /// at read time, never at filing. Plane `sp` files a kept `per_request` its opening era (and
+    /// the live rate card) prices at 0. An Amend then raises `per_request` to 3 over that past
+    /// day: the filed unit is repriced and appears priced, beside the session fee (3 + 40 cents),
+    /// priced by the amendment. Green on dev and with the read-side fix; red under a fix that
+    /// drops the unit at filing or omits it by the live rate card.
+    #[test]
+    fn an_amend_that_prices_a_past_eras_zero_fee_reprices_the_filed_unit() {
+        use busbar_kernel::cost::{Author, History, PriceEntryDraft, RateCard};
+        const DAY: u64 = busbar_kernel::governance::METERING_BUCKET_SECS;
+        let card = |per_request| {
+            RateCard::absent(0).with_plane_fees([(
+                "sp",
+                PlaneFees {
+                    per_request,
+                    per_session: 40,
+                },
+            )])
+        };
+        let now = busbar_kernel::store::now();
+        let day = busbar_kernel::governance::metering_bucket(now) - 2 * DAY;
+        let mut history = History::opening(card(0), 0);
+        history.append(PriceEntryDraft {
+            effective_from: day * 1_000,
+            effective_until: Some((day + DAY) * 1_000),
+            rate_card: card(3),
+            appended_at: busbar_kernel::store::now_ms(),
+            author: Author::Amend {
+                reason_hash: [9; 32],
+            },
+        });
+        let amended = history.head_key().expect("the amendment has a key");
+        let rows = vec![fee_row(
+            "sp",
+            &[("per_request", ONE), ("per_session", ONE)],
+            0,
+        )];
+        let view = super::operations::project_usage_rows_exact(
+            cost(0, 40),
+            Some(Arc::new(history)),
+            None,
+            UsageWindow {
+                start: day,
+                end: day + DAY,
+            },
+            now,
+            (rows, HashMap::new(), Vec::new()),
+        )
+        .expect("the fee row prices");
+        let want = BTreeMap::from([
+            ("per_request".to_string(), class(ONE, 3 * CENT_MICROS)),
+            ("per_session".to_string(), class(ONE, 40 * CENT_MICROS)),
+        ]);
+        let members: Vec<_> = view
+            .by_member
+            .iter()
+            .map(|r| {
+                (
+                    r.member.as_str(),
+                    r.upstream.as_str(),
+                    r.usage.classes.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            members,
+            vec![("", "sp", want.clone())],
+            "the amended era prices the filed per_request: it is a fee again"
+        );
+        assert_eq!(view.total.spend_micros, 43 * CENT_MICROS);
+        assert_eq!(view.rate_card_version, Some(amended.hex()));
+    }
+}
