@@ -20,23 +20,23 @@ use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use busbar_ffi::host::{Chain, Instance as LiveInstance, OpenAnswer, OutLease, Resumed, Started};
 use busbar_ffi::Kind;
+use busbar_ffi::host::{Chain, Instance as LiveInstance, OpenAnswer, OutLease, Resumed, Started};
 use zerocopy::FromBytes;
 
 use crate::fail::{CallError, FaultReason};
 use crate::host_side::answer::OwnedAnswer;
-use crate::host_side::caller::{next_chain, Caller, InstanceLimits};
+use crate::host_side::caller::{Caller, InstanceLimits, next_chain};
 use crate::host_side::needs::{
-    status_of, ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
-    RES_FIXED,
+    ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RES_FIXED, RecordNeed, TlsMode,
+    status_of,
 };
 use crate::host_side::out_bufs::{BufQueues, ChainBufs, HostOut};
 use crate::host_side::scrub::Scrub;
 use crate::host_side::watch::{self, ENTRY_CANCEL, ENTRY_RESUME};
-use crate::need::{dir, egress, need_flag, need_status, op, NeedRec};
+use crate::need::{NeedRec, dir, egress, need_flag, need_status, op};
 use crate::records::{
-    commit, tag, RawWrite, RecDelRec, RecErr, RecPredRec, RecPutRec, Records, TokenRec,
+    RawWrite, RecDelRec, RecErr, RecPredRec, RecPutRec, Records, TokenRec, commit, tag,
 };
 use crate::types::{KindCode, Status, Token};
 
@@ -1027,11 +1027,7 @@ const INVALID: NeedErr = NeedErr::Invalid;
 
 /// Ok when `cond` holds, else INVALID.
 fn ensure(cond: bool) -> Result<(), NeedErr> {
-    if cond {
-        Ok(())
-    } else {
-        Err(INVALID)
-    }
+    if cond { Ok(()) } else { Err(INVALID) }
 }
 
 fn text(bytes: &[u8]) -> Result<&str, NeedErr> {
@@ -1641,7 +1637,9 @@ mod tests {
         let status = fetch(class | STATUS_ONLY, 0, 9).expect("a status-only FETCH");
         assert!(!full.0 && status.0);
         assert_eq!(
-            (status.1, status.2, status.3, &status.5, &status.6, &status.7),
+            (
+                status.1, status.2, status.3, &status.5, &status.6, &status.7
+            ),
             (full.1, full.2, full.3, &full.5, &full.6, &full.7),
             "the bit changes nothing but status_only"
         );
@@ -1755,9 +1753,11 @@ mod tests {
                 );
             }
         }
-        assert!(NeedRow::of(Auth, false)
-            .with_directory()
-            .allows(op::DIRECTORY));
+        assert!(
+            NeedRow::of(Auth, false)
+                .with_directory()
+                .allows(op::DIRECTORY)
+        );
         assert!((0..32).all(|op| !NeedRow::EMPTY.allows(op)));
         assert!(!NeedRow::of(Auth, false).allows(0) && !NeedRow::of(Auth, false).allows(16));
     }
