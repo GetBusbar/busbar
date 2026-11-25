@@ -174,7 +174,7 @@ async fn openapi_serves_the_one_document_unfiltered() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn openapi_is_answered_with_1_5_5s_head() {
-    let resp = super::handlers::openapi_document_response(super::handlers::openapi_json());
+    let resp = super::handlers::committed_openapi_response(super::handlers::openapi_json());
     assert_eq!(resp.status(), StatusCode::OK);
     let names: Vec<&str> = resp.headers().keys().map(|k| k.as_str()).collect();
     assert_eq!(names, ["content-type"], "{:?}", resp.headers());
