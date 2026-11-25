@@ -149,7 +149,12 @@ impl AtRestMarker {
     /// `true` when this call dropped another key from the marker: the rotation to `current` is
     /// complete and the previous key may now be removed (the log line the rotation procedure waits
     /// for, Designer 2A-sec-A 16:17 B2).
-    pub async fn keep(&self, current: &str, completed: bool) -> Result<bool, String> {
+    pub async fn keep(
+        &self,
+        current: &str,
+        _previous: Option<&str>,
+        completed: bool,
+    ) -> Result<bool, String> {
         let _gate = self.records.gate.lock().await;
         self.records.resume().await?;
         loop {

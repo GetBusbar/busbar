@@ -1041,7 +1041,7 @@ async fn mark_sealing(
     let (Some(marker), Some(kid)) = (marker, kid) else {
         return;
     };
-    match marker.keep(kid, completed).await {
+    match marker.keep(kid, None, completed).await {
         // The line the rotation procedure waits for before it removes the previous key
         // (docs/configuration.md, Designer 2A-sec-A 16:17 B2): logged once, by the node whose pass
         // completed the re-seal.

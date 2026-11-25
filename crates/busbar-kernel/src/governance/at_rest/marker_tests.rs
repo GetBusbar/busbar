@@ -38,7 +38,7 @@ async fn removing_or_replacing_the_signing_key_with_sealed_state_is_refused() {
         .await
         .expect("a first key over an unmarked store");
     marker
-        .keep(&config_kids(Some(&old))[0], true)
+        .keep(&config_kids(Some(&old))[0], None, true)
         .await
         .unwrap();
     for (what, candidate) in [("removed", None), ("replaced", Some(keys(NEW, None)))] {
@@ -66,7 +66,7 @@ async fn rotate_then_remove_the_old_key_is_admitted() {
     let marker = marker().await;
     let old = keys(OLD, None);
     marker
-        .keep(&config_kids(Some(&old))[0], true)
+        .keep(&config_kids(Some(&old))[0], None, true)
         .await
         .unwrap();
     let rotating = keys(NEW, Some(OLD));
@@ -76,7 +76,7 @@ async fn rotate_then_remove_the_old_key_is_admitted() {
         .expect("a rotation names the old key as previous");
     // A pass that did not complete keeps the old id named: dropping OLD is still refused.
     marker
-        .keep(&config_kids(Some(&rotating))[0], false)
+        .keep(&config_kids(Some(&rotating))[0], None, false)
         .await
         .unwrap();
     assert!(marker
@@ -84,7 +84,7 @@ async fn rotate_then_remove_the_old_key_is_admitted() {
         .await
         .is_err());
     marker
-        .keep(&config_kids(Some(&rotating))[0], true)
+        .keep(&config_kids(Some(&rotating))[0], None, true)
         .await
         .unwrap();
     assert_eq!(marker.marked().await.unwrap(), [kid_of(&NEW)]);
@@ -135,7 +135,7 @@ fn capture(resource: &str, principal: &str) {
 async fn the_refusal_is_audited_naming_who_tried() {
     let marker = marker().await;
     marker
-        .keep(&config_kids(Some(&keys(OLD, None)))[0], true)
+        .keep(&config_kids(Some(&keys(OLD, None)))[0], None, true)
         .await
         .unwrap();
     marker
@@ -157,19 +157,57 @@ async fn a_completed_rotation_is_reported_once() {
     let marker = marker().await;
     let (old, new) = (kid_of(&OLD), kid_of(&NEW));
     assert!(
-        !marker.keep(&old, true).await.unwrap(),
+        !marker.keep(&old, None, true).await.unwrap(),
         "a first key drops nothing"
     );
     assert!(
-        !marker.keep(&new, false).await.unwrap(),
+        !marker.keep(&new, None, false).await.unwrap(),
         "a pass still pending drops nothing"
     );
     assert!(
-        marker.keep(&new, true).await.unwrap(),
+        marker.keep(&new, None, true).await.unwrap(),
         "the completed pass drops the previous key and says so"
     );
     assert!(
-        !marker.keep(&new, true).await.unwrap(),
+        !marker.keep(&new, None, true).await.unwrap(),
         "said once: a later pass drops nothing"
     );
+}
+
+/// Designer 2A-sec 21:45 F2: a pass still pending re-adds its previous key to the marker. Another
+/// node's completed pass left the marker naming `NEW` alone; a late node then sealed a row under
+/// `OLD`, and this node's pass finds it and cannot finish. `keep(NEW, OLD, pending)` names `OLD`
+/// again, so removing `OLD` is refused until a pass completes: else that row is lost.
+#[tokio::test]
+async fn a_pending_pass_names_its_previous_key_again() {
+    let marker = marker().await;
+    let (old, new) = (kid_of(&OLD), kid_of(&NEW));
+    marker.keep(&old, None, true).await.unwrap();
+    assert!(
+        marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
+        "another node's completed pass drops OLD"
+    );
+    assert_eq!(marker.marked().await.unwrap(), [new.clone()]);
+    assert!(
+        !marker.keep(&new, Some(old.as_str()), false).await.unwrap(),
+        "a pending pass drops nothing"
+    );
+    assert_eq!(
+        marker.marked().await.unwrap(),
+        [new.clone(), old.clone()],
+        "the pending pass names its previous key again"
+    );
+    marker
+        .admit(Some(&keys(NEW, None)), PRINCIPAL)
+        .await
+        .expect_err("removing OLD while a row may rest on it is refused");
+    marker
+        .admit(Some(&keys(NEW, Some(OLD))), PRINCIPAL)
+        .await
+        .expect("the rotation itself is still admitted");
+    assert!(
+        marker.keep(&new, Some(old.as_str()), true).await.unwrap(),
+        "the next completed pass drops OLD again and says so"
+    );
+    assert_eq!(marker.marked().await.unwrap(), [new]);
 }
