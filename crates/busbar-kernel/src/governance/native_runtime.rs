@@ -257,3 +257,7 @@ impl GovState {
 fn store_error(error: &dyn std::fmt::Display) -> RecordStoreError {
     crate::cold::governance::runtime::native_runtime_store_error(error)
 }
+
+#[cfg(test)]
+#[path = "tests/admin_usage_cold_tests.rs"]
+mod admin_usage_cold_tests;
