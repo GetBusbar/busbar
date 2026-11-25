@@ -403,6 +403,21 @@ impl Node {
         use busbar_kernel::governance::batch::final_flush::Pass;
         use busbar_kernel::persistence::journal::runtime::RuntimeError;
         let (audit, money) = tokio::join!(self.flush_cores(), self.tails.commit());
+        // IX-J CHANGE 1 (designer 1A-switch 19:07): the run work this pass's money decided (a
+        // create's committed binding: its work row; a receipted run: its settle) is done here,
+        // bounded by the stall limit, never left to the lane's server the exit does not wait for.
+        // Work rows are not money: running out of the bound changes no pass verdict.
+        if matches!(money, Pass::Applied) {
+            if let Some(limit) = self.tails.latch().map(|latch| latch.limit()) {
+                if !self.tails.run_lanes(limit).await {
+                    tracing::warn!(
+                        ?limit,
+                        "the run work of the final money pass did not finish within the stall \
+                         limit; its runs are closed by their ceilings"
+                    );
+                }
+            }
+        }
         let audit_fenced = self
             .lane
             .get()
