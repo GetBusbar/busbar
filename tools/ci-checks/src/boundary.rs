@@ -117,7 +117,7 @@ const CHAIN_HOME: &str = "crates/busbar-kernel/src/auth/native_";
 /// and every other rule still reads it.
 pub(crate) const FROZEN_TEXT_HOME: &str = "crates/busbar-kernel/src/frozen_customer_text.rs";
 /// S2 migrator scope (boundary plan G08 / PT1 F3, recommended YES by the security doctor; KEEP): the migrator's
-/// INPUT is 1.5.5 config, so its 1.5.5 key names (`pools:`, `models:`) are the words it must read and report.
+/// INPUT is 1.5.5 config, so its 1.5.5 key names (a plane's own blocks) are the words it must read and report.
 /// S2 does not read the files under exactly this crate path; every other rule still reads them, and the same
 /// word in any other crate (the binary's `root/migrate.rs` included) is still a finding.
 pub(crate) const MIGRATOR_HOME: &str = "crates/busbar-migrate/";
@@ -568,7 +568,7 @@ fn masked_line<'t>(line: &'t str, number: usize, masks: &[Mask]) -> std::borrow:
 /// The metrics macros whose label keys S2 may leave to a 1.5.5 customer contract.
 const METRIC_MACROS: [&str; 3] = ["counter", "gauge", "histogram"];
 
-/// The quoted text of a plain string literal token (`"pool"` is `pool`).
+/// The quoted text of a plain string literal token (`"key"` is `key`).
 fn unquoted(literal: &str) -> Option<&str> {
     literal.strip_prefix('"')?.strip_suffix('"')
 }
@@ -627,7 +627,7 @@ impl S2Masks<'_> {
     }
 
     /// G15: a `use` tree whose first segment is a third-party crate the file's crate depends on names that
-    /// crate's API (`windows_sys::Win32::System::Diagnostics::ToolHelp`), which core cannot rename: its
+    /// crate's API (`windows_sys::Win32::System::Threading`), which core cannot rename: its
     /// segments are not read. An `as` alias is core's own name and is still read; so is every other path.
     fn external_use(&mut self, tree: &syn::UseTree) {
         let first = match tree {
