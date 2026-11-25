@@ -254,6 +254,9 @@ pub(crate) struct TailBook {
     held_by_writer: AtomicUsize,
     /// A tick is running: its tails are neither pending here nor known committed.
     ticking: AtomicUsize,
+    /// Run finals STATED and waiting for their binding (the run book's `stated`, as of the last
+    /// tick): money no batch has committed (designer full read 23:15, area 1 CHANGE).
+    stated: AtomicUsize,
     /// Tails the seam built as refused (its own counter and alarm are the seam's): never carried.
     refused: AtomicU64,
     /// The generation the previous applied tick closed (governance's committed watermark).
@@ -352,6 +355,7 @@ impl TailBook {
             registry: Mutex::new(Registry::default()),
             held_by_writer: AtomicUsize::new(0),
             ticking: AtomicUsize::new(0),
+            stated: AtomicUsize::new(0),
             refused: AtomicU64::new(0),
             applied_generation: AtomicU64::new(0),
             runs: Mutex::new(Vec::new()),
@@ -702,6 +706,8 @@ impl TailBook {
         // The flusher sums the count; the bound is the flag it sets (designer 1A point 7).
         let held = writer.pending().saturating_add(self.waiting());
         bound.latch.publish_outbox(held);
+        // Published BEFORE the tick ends: `holds` never reads a gap between the two.
+        self.stated.store(runs.stated(), Ordering::Release);
         self.ticking.fetch_sub(1, Ordering::AcqRel);
         // The money is decided: the committed watermark moves FIRST (wiring CHANGE 1), before any
         // run work is even queued.
@@ -832,14 +838,16 @@ impl TailBook {
             .any(|run_work| run_work.lane.has_queued())
     }
 
-    /// Whether any money is not yet committed: handed and pending here, in a running tick, or
-    /// held by the writer after a tick that did not apply. Read on every exit (it walks the
+    /// Whether any money is not yet committed: handed and pending here, in a running tick, held
+    /// by the writer after a tick that did not apply, or a run final stated and waiting for its
+    /// binding (as of the last tick). Read on every exit (it walks the
     /// workers' outboxes: no shared counter on the request path).
     #[must_use]
     pub(crate) fn holds(&self) -> bool {
         self.waiting() != 0
             || self.ticking.load(Ordering::Acquire) != 0
             || self.held_by_writer.load(Ordering::Acquire) != 0
+            || self.stated.load(Ordering::Acquire) != 0
     }
 }
 
