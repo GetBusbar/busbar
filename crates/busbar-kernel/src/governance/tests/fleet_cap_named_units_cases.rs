@@ -1477,3 +1477,117 @@ fn a_renewal_answer_in_flight_across_a_cap_list_gone_and_back_is_not_adopted() {
         "the in-flight grant stays counted, unspent; the restarted lease holds none of it"
     );
 }
+
+/// FC-r5 B1, proof that it is not an over-admit: a bucket that loses EVERY cap is gone from the
+/// scheme (every windowed limit makes its bucket capped, `cost.rs` `project_groups`), so no key's
+/// chain charges it and no node's work reaches its cell while it is gone. An idle node keeps its
+/// lease and its unspent credit across the gap; once the cap returns, that credit and every other
+/// node's claim are still bounded by the one ledger record, so the window's count of the restored
+/// bucket stays within the cap. Under a widgets cap of ten node B works four units (it holds credit
+/// it has not spent); the group then has no limits and node A works four widgets; the cap returns
+/// as it was.
+#[tokio::test]
+async fn an_idle_node_s_credit_across_a_bucket_losing_every_cap_and_regaining_it_stays_within_the_cap(
+) {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let a = node(&store).await;
+    let b = Arc::new(node(&store).await);
+    let k = key("vk_bfleet_idle_every_cap");
+    const RESTORED: u64 = 10;
+    const ON_B: u64 = 4;
+    let widgets_capped = Arc::new(rates(vec![limit(
+        LimitMetric::Unit(WIDGET_POINTS),
+        RESTORED,
+        None,
+    )]));
+    let no_limits = Arc::new(rates(Vec::new()));
+    assert!(
+        no_limits.groups()[0].buckets.is_empty(),
+        "a group with no limit has no bucket"
+    );
+    let mut app = crate::inbound::native::tests::app();
+    let owned = Arc::get_mut(&mut app).expect("the fixture App is not shared yet");
+    owned.cost = Arc::clone(&widgets_capped);
+    owned.governance = Some(Arc::clone(&b));
+    let handle = crate::state::AppHandle::new(app);
+    for n in 1..=ON_B {
+        assert!(
+            work_of(&b, &widgets_capped, &k, "widgets").await,
+            "unit of widgets work {n} on node B is admitted under the cap of {RESTORED}"
+        );
+    }
+
+    // Mid-window the group loses every limit: B is idle, A works widgets with no bucket to charge.
+    handle.swap(with_cost(&handle, &no_limits)).await;
+    for n in 1..=4 {
+        assert!(
+            work_of(&a, &no_limits, &k, "widgets").await,
+            "unit of widgets work {n} on node A is admitted with no limit"
+        );
+    }
+    a.flush_budgets().await;
+    b.flush_budgets().await;
+
+    // Then the widgets cap returns, as it was.
+    handle.swap(with_cost(&handle, &widgets_capped)).await;
+    let idle: &GovState = &b;
+    let after = split_work_of([&a, idle], &widgets_capped, &k, "widgets", 4 * RESTORED).await;
+    let window = ON_B + after;
+    assert!(
+        window <= RESTORED + 1,
+        "the restored bucket counted {ON_B} widgets when its cap of {RESTORED} returned, yet the \
+         fleet admitted {after} more units of widgets work: {window} in the window"
+    );
+    assert!(
+        after >= RESTORED - ON_B,
+        "B's credit was granted under the same cap: the fleet still admits to the cap ({after} \
+         more)"
+    );
+}
+
+/// FC-r5 c1: the lease restart is part of the publication itself, not a step after it that a
+/// caller can drop. A publication whose future is dropped once the new App is stored (here: held
+/// up behind a top-up's claim in flight, then abandoned) leaves the new cap list live; the idle
+/// node's lease must already serve it.
+#[tokio::test]
+async fn a_publication_dropped_after_its_store_still_restarts_the_leases() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let b = Arc::new(node(&store).await);
+    let k = key("vk_bfleet_publication_dropped");
+    let widgets_capped = Arc::new(rates(vec![
+        limit(LimitMetric::Unit(WIDGET_POINTS), CAP, None),
+        limit(LimitMetric::Unit(GADGET_POINTS), 1_000_000, None),
+    ]));
+    let gadgets_only = Arc::new(rates(vec![limit(
+        LimitMetric::Unit(GADGET_POINTS),
+        1_000_000,
+        None,
+    )]));
+    let mut app = crate::inbound::native::tests::app();
+    let owned = Arc::get_mut(&mut app).expect("the fixture App is not shared yet");
+    owned.cost = Arc::clone(&widgets_capped);
+    owned.governance = Some(Arc::clone(&b));
+    let handle = crate::state::AppHandle::new(app);
+    assert!(work_of(&b, &widgets_capped, &k, "widgets").await);
+
+    // A top-up's claim is in flight while the operator publishes gadgets alone; the publishing
+    // future is dropped before it finishes.
+    let in_flight = Arc::clone(&b.fleet.claiming).lock_owned().await;
+    let publish = handle.swap(with_cost(&handle, &gadgets_only));
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(200), publish).await;
+    assert!(
+        Arc::ptr_eq(&handle.load().cost, &gadgets_only),
+        "the new cap list is published"
+    );
+    drop(in_flight);
+
+    let bucket = crate::cost::group_bucket_id("fleet", "day", None);
+    let leases = b.fleet.leases();
+    let lease = leases.get(bucket.as_str()).expect("B holds a lease");
+    assert_eq!(
+        lease.unit, GADGET_POINTS,
+        "the published cap list restarted the idle node's lease"
+    );
+}
