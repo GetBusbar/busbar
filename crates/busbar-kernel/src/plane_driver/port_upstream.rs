@@ -1160,6 +1160,8 @@ pub(super) async fn dial_leg<K: Calls + ?Sized>(
     // awaited against the walk's cut, as the open's wait is, so a unit cut while its leg is dialled
     // holds neither money nor place until the carrier gives up: the dial is dropped (nothing is held
     // under the exchange) and the session ends at the cut, settled once by its owner.
+    // GEMLEAK c1: every datagram dial reaches the far end: a run the session opened is never closed unsent.
+    resolver.reached();
     let piece = tokio::select! {
         biased;
         () = cut_fired(cut) => return Err(SessionError::Cut),
@@ -1282,6 +1284,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 break 'sent fed;
             };
             effects.dialled();
+            // GEMLEAK: the create may reach the far end now: a run it opened is never closed unsent.
+            resolver.reached();
             // ADMITTED-UNIT: the far end's reply is awaited against the cut, so a unit cut
             // before its far end answered (its preparation dropped, its request ended) is not
             // held until that far end next speaks: the far end is let go (the open is dropped)
@@ -1362,6 +1366,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 // reply in hand closed its window, not the unit's screening, so it opens a new one.
                 fed.window.ended = false;
                 effects.dialled();
+                resolver.reached();
                 fed.on = next.id;
                 // A further exchange's reply is awaited against the cut as the first one is;
                 // what the replies before it fed stays the unit's, as for a client gone.

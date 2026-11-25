@@ -197,6 +197,10 @@ pub trait RunUsageSink: Send + Sync + 'static {
     /// A create's binding of `run` (RunOp::Bind), pushed in the call that takes the run's live charge. `false`:
     /// not taken (no money book, or its inbox full): the create is refused, nothing dispatched.
     fn bind(&self, run: RunId, binding: RunBinding) -> bool;
+    /// GEMLEAK: `run`'s create never reached the far end (its walk not served, nothing dialled):
+    /// its unread close (RunOp::Unsent), one inbox push at the walk's end, no store call. `false`: not
+    /// taken (no money book, or its inbox full); the run then closes at its ceiling as before.
+    fn unsent(&self, run: RunId) -> bool;
     /// Hands `statement` (`who`'s, its caller found by `owned`) to the run's tail (RunOp::State): one inbox push,
     /// no store call.
     fn state<'a>(
@@ -217,6 +221,10 @@ impl RunUsageSink for RefusedRuns {
     }
 
     fn bind(&self, _run: RunId, _binding: RunBinding) -> bool {
+        false
+    }
+
+    fn unsent(&self, _run: RunId) -> bool {
         false
     }
 
@@ -828,6 +836,12 @@ pub trait IntentHost: Send + Sync {
     fn run_usage<'a>(&'a self, _statement: &'a RunStatement<'a>) -> BoxFut<'a, RunStated> {
         Box::pin(std::future::ready(RunStated::Refused))
     }
+    /// GEMLEAK: the run `run` (the WK_REF text this session's WORK_OPEN was answered) was opened by a create
+    /// whose walk was not served and never dialled the far end: close it unread (`UnreadReason::Unsent`), one
+    /// push to the run inbox, no store call. The default keeps nothing (the run closes at its ceiling).
+    fn run_unsent(&self, run: &str) {
+        let _ = run;
+    }
     /// This instance's count and report window of the RUN_USAGE statements refused ([`RunRefusals`], J1b): every
     /// miss is one outcome, counted here. None (the default): the host keeps no count, and nothing is reported.
     fn run_refusals(&self) -> Option<&RunRefusals> {
@@ -976,6 +990,10 @@ pub struct Resolver<'h> {
     /// The PUSH_TARGETs the pending admission's screen judged, by [`Intent::PushTargetJudged`] slot: each taken
     /// once, when admission writes it; dropped with the session when the request is refused first.
     judged: std::sync::Mutex<Vec<Option<crate::push::held::JudgedTarget>>>,
+    /// GEMLEAK: the run this session's WORK_OPEN opened (its WK_REF text), set once when core answered it.
+    opened_run: std::sync::OnceLock<Box<str>>,
+    /// GEMLEAK: this session's walk dialled the far end ([`Self::reached`]): its create may be running there.
+    reached: std::sync::atomic::AtomicBool,
 }
 
 /// What the session's HANDLE intents made of the anonymous caller's caller reference.
@@ -1036,6 +1054,8 @@ impl<'h> Resolver<'h> {
             books: None,
             polled: None,
             judged: std::sync::Mutex::new(Vec::new()),
+            opened_run: std::sync::OnceLock::new(),
+            reached: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -1262,6 +1282,25 @@ impl<'h> Resolver<'h> {
     /// admitted as a governed, charged unit.
     fn run_payer(&self) -> Option<RunBinding> {
         self.pending?.admitted()?.request.run_payer()
+    }
+
+    /// GEMLEAK: this session's walk is dialling the far end (an attempt past the plane's decline): a run it
+    /// opened may be running there, so it is never closed unsent.
+    pub(super) fn reached(&self) {
+        self.reached
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// GEMLEAK, decided ONCE at the session's end: `unserved` = every end but a served one (the walk exhausted,
+    /// or core ended the session: NotDriven, Cut, Violation, a plane failure). A run this session's
+    /// WORK_OPEN opened, when the session was not served AND never dialled the far end, is closed unread
+    /// (`UnreadReason::Unsent`): one push to the run inbox ([`IntentHost::run_unsent`]), no store call.
+    /// A served walk never closes a run.
+    pub(super) fn walk_ended(&self, unserved: bool) {
+        let unsent = unserved && !self.reached.load(std::sync::atomic::Ordering::Relaxed);
+        if let Some(run) = self.opened_run.get().filter(|_| unsent) {
+            self.host.run_unsent(run);
+        }
     }
 
     fn run_caller(&self) -> Result<RunCaller<'h>, &'static str> {
@@ -2184,7 +2223,13 @@ impl<'h> Resolver<'h> {
                             payer,
                             deadline: self.deadline,
                         };
-                        self.host.open_run(&asked, open).await
+                        let opened = self.host.open_run(&asked, open).await;
+                        if opened.status == 0 {
+                            // GEMLEAK: the run this walk opened, closed unread at the walk's end if its
+                            // create never reaches the far end ([`Self::walk_ended`]).
+                            let _ = self.opened_run.set(Box::from(&*opened.reference));
+                        }
+                        opened
                     }
                     None => WorkOutcome::refused(R_UNSUPPORTED),
                 }
@@ -3605,6 +3650,22 @@ impl<R: PluginRecords> IntentHost for KernelIntents<R> {
         opening: &'a [u8],
     ) -> BoxFut<'a, Result<RendezvousAnswer, RecordsDenied>> {
         dial_on(self.services.media.as_deref(), route, opening)
+    }
+
+    /// GEMLEAK: the unsent run's close, handed to the assembled sink as one inbox push (no store call). A
+    /// reference that names no run of this instance, or a sink that takes nothing, leaves it to its ceiling.
+    fn run_unsent(&self, run: &str) {
+        let Some(run) = crate::host_work::parse_reference(run.as_bytes())
+            .and_then(|reference| RunId::new(&self.who.name, reference).ok())
+        else {
+            return;
+        };
+        if !self.run_usage.unsent(run) {
+            tracing::warn!(
+                instance = %self.who.name,
+                "a run whose create never reached the far end was not closed now (no money book, or its inbox full): it closes at its ceiling"
+            );
+        }
     }
 
     fn run_refusals(&self) -> Option<&RunRefusals> {

@@ -3483,6 +3483,10 @@ impl RunUsageSink for Tail {
         false
     }
 
+    fn unsent(&self, _run: crate::governance::batch::run_tail::RunId) -> bool {
+        false
+    }
+
     fn state<'a>(
         &'a self,
         who: &'a Namespace,
