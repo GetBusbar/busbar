@@ -30,6 +30,7 @@
 # pt1/round-2330: total 427077 -> 432978, the exact count at the round tip, no headroom. (1) +3737 = the INTERFACE MOVE 73c755a2cb + fixes b53eb5e0cf/c1eac6b932, which landed without recording its count (1B RULING 00:28: as ruled). (2) +2164 = this round: BYOK-RESIT 2ab81e3e33 +1682 (1B RULING APPROVED 00:28 by name), REALTIME-R4 3d4b59126a +160, DEFAULT-PORTS-2 0e3827fa37 and ROW10-NEXT/ROW10-R5 +146, BND-G04 83fad6e5a7 +100 (2A-sec 00:51), v40654-migrate 41be469a71 +32, v40654-typecheck a7eea27002 +20, PROVIDER-APIKEY 5399a376e2 +19, M6-G3 4d2ec71325 +6, v40654-gate c1b62851cb -1; approved fixes under the 19:42 standing term.
 # pt1/round-0200 (1B RULING 01:50: inside the standing term): total 432978 -> 433187, the exact count at the round tip, no headroom; +5 = lander fix 40747 fb4f9d2ba5 (busbar-kernel auth/login_limits/mod.rs, compile fix of approved v40654-gate), +204 = RELENG-PINS-F1 9be9f08675 (plugin-loader released.rs +202, lib.rs +2: the released ABI pin lines compiled into the loader; 2A-move APPROVED 01:49).
 # pt1/round-n4: total 433187 -> 433252, the exact count at the round tip, no headroom; +65 = TRANSPORT-2 diag f59e2cb9d1 +55 (busbar-contract work_count.rs +44 / plugin-loader adapters/store.rs +6 / rest: a test-support-gated store-trip watch, no-op without the feature; 2A-sec "may land" 02:30; 1B asked), REALTIME-ROWS da720bd154 +7, BYOK-KERNEL f4bf743638 +4, STATIC-RULES 8aa1c092b1 +4 (approved fixes, 19:42 standing term).
+# pt1/round-n5: total 433252 -> 433272, the exact count at the round tip, no headroom; +20 = TRANSPORT-2 a7db0bdc8e + c5a77f553b +9 (core-connector framed_stream/session.rs), ACCEPT-BADRECORDS 516ce0c5e4 + a2 4c1db51086 +11 (kernel port_intents.rs); approved fixes, 19:42 standing term. NOTE (1B RULING 02:36): the 433252 base still holds the work-budget diag f59e2cb9d1 (dev 655e04f943; ~45 test-support-gated lines the counter cannot exclude, ~10 production); the whole diag leaves with its fix commit.
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -56,4 +57,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	433252
+total	433272
