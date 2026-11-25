@@ -417,14 +417,13 @@ impl RequestRoutes {
     /// BYOK K1: whether `key`'s caller-credential grant (`allow_caller_credential`) reaches a
     /// Caller-source walk of this seat: the grant that walk is judged by ([`Self::member_grants`]), so
     /// Approve's kind and reach halves let such a key on to the walk, which then admits it to exactly the
-    /// sets it names. A seat with no Caller-source walk answers `false` without reading the key.
+    /// sets it names. A seat with no Caller-source walk answers `false` (the scan over no set; no feature test, KC3).
     #[must_use]
     pub(crate) fn reaches_a_caller_set(&self, key: &VirtualKey) -> bool {
-        !self.caller_sets.is_empty()
-            && crate::plane_grants::grant::Grants::of(key).reaches_any(
-                crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND,
-                |item| self.caller_sets.iter().any(|set| **set == *item),
-            )
+        crate::plane_grants::grant::Grants::of(key).reaches_any(
+            crate::auth_bindings::caller_source::CALLER_CREDENTIAL_KIND,
+            |item| self.caller_sets.iter().any(|set| **set == *item),
+        )
     }
 
     /// The operator names of this seat's Caller-source member sets (BYOK K4: what a minted
