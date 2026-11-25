@@ -1676,6 +1676,7 @@ async fn an_operator_egress_reaches_only_the_one_named_member_an_operator_may_re
             scope: None,
             no_member_auth: false,
             open_body: false,
+            origin_path: false,
         }
     }
 
@@ -2118,6 +2119,7 @@ mod walked_breaker {
             scope: None,
             no_member_auth: false,
             open_body: false,
+            origin_path: false,
         }
     }
 

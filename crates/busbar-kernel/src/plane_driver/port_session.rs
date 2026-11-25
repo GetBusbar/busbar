@@ -602,6 +602,9 @@ pub struct UpExchange {
     /// UP_OPEN: the request body is opened and ended only by UP_END (exchange 0 of a message session, on a
     /// carrier without messages; `PortSession::checked` refuses it anywhere else).
     pub open: bool,
+    /// UP_ORIGIN_PATH (plane revision 2, DESIGN-RULING XD-MCP-4): `path` is origin-relative, resolved against
+    /// the member's own origin, never under its url (`far_end::origin_join_into`).
+    pub origin_path: bool,
 }
 
 /// One EX_MSG: a message on exchange `exchange`, on `stream`.
@@ -1689,7 +1692,25 @@ impl Answer {
             PlaneOut::UpPath(path) => {
                 upstream_placed(origin)?;
                 let at = self.open_exchange();
+                // A path flagged origin-relative is never replaced: the flag judged the path before it.
+                if self.exchanges[at].origin_path {
+                    return Err(Violation::BadRecords);
+                }
                 self.exchanges[at].path = Some(path.into());
+            }
+            // UP_ORIGIN_PATH (plane revision 2, DESIGN-RULING XD-MCP-4): the exchange's path is origin-relative.
+            // Once per exchange, after a path of the one form (`plane::origin_path_ok`); else a plane fault.
+            PlaneOut::UpOriginPath => {
+                upstream_placed(origin)?;
+                let at = self.open_exchange();
+                let exchange = &mut self.exchanges[at];
+                let formed = exchange
+                    .path
+                    .as_deref()
+                    .is_some_and(|path| busbar_plugin_abi::plane::origin_path_ok(path.as_bytes()));
+                if !formed || core::mem::replace(&mut exchange.origin_path, true) {
+                    return Err(Violation::BadRecords);
+                }
             }
             PlaneOut::UpScope(scope) => {
                 upstream_placed(origin)?;

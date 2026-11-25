@@ -50,7 +50,8 @@ pub const SECRET_REVISION: u32 = 1;
 pub const AUTH_REVISION: u32 = 1;
 pub const HOOK_REVISION: u32 = 1;
 pub const EXPORT_REVISION: u32 = 1;
-pub const PLANE_REVISION: u32 = 1;
+/// Plane revision 2: UP_ORIGIN_PATH (2A-sec DESIGN-RULING XD-MCP-4), the first routine ADDED item.
+pub const PLANE_REVISION: u32 = 2;
 pub const TRANSPORT_REVISION: u32 = 1;
 
 /// The interface revision of `kind`'s contract this source speaks (`<kind>::REVISION`).
@@ -792,20 +793,35 @@ mod tests {
         assert_eq!(at_2.iter().collect::<Vec<_>>(), [TABLE[0]]);
         let at_3 = Additions::for_image(BASE, TABLE, 3);
         assert!(at_3.knows(0x0300) && at_3.knows(0x0301));
-        // Today every kind is at revision 1 and every item is BASE: no image is sent an addition.
+        // Every kind but the plane is at revision 1 with every item BASE: no image is sent an addition.
         for kind in [
             KindCode::Store,
             KindCode::Secret,
             KindCode::Auth,
             KindCode::Hook,
             KindCode::Export,
-            KindCode::Plane,
             KindCode::Transport,
         ] {
             assert_eq!(revision_of(kind), 1, "{}", kind.word());
             assert!(added_of(kind).is_empty(), "{}", kind.word());
             assert!(additions_of(kind, revision_of(kind)).is_empty());
         }
+        // The plane is at revision 2 (DESIGN-RULING XD-MCP-4): its one ADDED item, UP_ORIGIN_PATH, reaches an
+        // image built at 2 and never one built at 1, which is admitted all the same (floor 1).
+        let origin = Added {
+            tag: crate::plane::tag::UP_ORIGIN_PATH,
+            since: 2,
+            absent: Absent::NotStated,
+        };
+        assert_eq!(revision_of(KindCode::Plane), 2);
+        assert_eq!(added_of(KindCode::Plane), &[origin]);
+        let at_1 = additions_of(KindCode::Plane, 1);
+        assert!(at_1.is_empty() && !at_1.knows(origin.tag));
+        let at_2 = additions_of(KindCode::Plane, 2);
+        assert_eq!(at_2.iter().collect::<Vec<_>>(), [origin]);
+        assert!(at_2.knows(origin.tag));
+        assert_eq!(at_2.when_absent(origin.tag), Absent::NotStated);
+        assert_eq!(at_2.strict_unknown().count(), 0);
     }
 
     /// d2A R2 (15:28): `knows` answers true only for a BASE tag of the image's own kind. A tag the kind
