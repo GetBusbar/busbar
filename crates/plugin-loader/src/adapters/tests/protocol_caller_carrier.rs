@@ -215,3 +215,27 @@ fn a_bare_authorization_carrier_is_refused_at_load() {
         Some(BAD)
     );
 }
+
+/// Designer 2A-sec-B TC7: the carriers one describe states are bounded in TOTAL at each item's push, not only per
+/// word: a describe stating one carrier for each of many words (declared or not, judged only once the describe is
+/// whole) is refused at the push that passes the bound, before a later record is read; at the bound it loads.
+#[test]
+fn the_carriers_of_one_describe_are_bounded_in_total_at_push() {
+    let words: Vec<String> = (0..=crate::adapters::plane::CALLER_CARRIERS_PER_DESCRIBE)
+        .map(|n| format!("word{n}"))
+        .collect();
+    let stated: Vec<Stated<'_>> = words
+        .iter()
+        .map(|word| (word.as_str(), a::CF_HEADER, 0, "x-api-key", None))
+        .collect();
+    assert_eq!(
+        describe_then(&stated, true).err(),
+        Some(BAD),
+        "one carrier past the total bound is refused at its push"
+    );
+    assert_eq!(
+        describe_then(&stated[..stated.len() - 1], true).err(),
+        Some(DescribeInvalid("describe.upstream_carrier")),
+        "at the bound the carriers are held; the later malformed record is what is refused"
+    );
+}
