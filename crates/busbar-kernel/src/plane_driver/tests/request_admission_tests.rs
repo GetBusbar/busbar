@@ -907,6 +907,31 @@ fn a_caller_source_walk_is_reached_by_the_grant_alone_and_attributed_to_the_key(
     }
 }
 
+/// Outside finding (byok-tests): a member listing shows a key exactly the names admission would let it call, so a
+/// Caller-source set is listed only under the grant that reaches it (`allow_caller_credential`), never under
+/// `["*"]` of the seat's own kind, which cannot reach it (rule 3).
+#[test]
+fn a_caller_source_set_is_listed_only_to_a_key_whose_grant_reaches_it() {
+    let routes = caller_source_routes();
+    let pools = scoped_key(
+        "vk_pools",
+        Some(vec![busbar_contract::records::ScopeRef::of(
+            "pool",
+            crate::plane_grants::grant::ALL_ITEMS,
+        )]),
+    );
+    let listed: Vec<String> = routes.listed_for(&pools).collect();
+    assert!(
+        !listed.iter().any(|name| name == "p"),
+        "`[\"*\"]` of the seat's kind does not reach the Caller-source set `p`: {listed:?}"
+    );
+    assert!(listed.iter().any(|name| name == "q"), "{listed:?}");
+    let granted = scoped_key("vk_byok", Some(vec![caller_scope("p")]));
+    let listed: Vec<String> = routes.listed_for(&granted).collect();
+    assert!(listed.iter().any(|name| name == "p"), "{listed:?}");
+    assert!(!listed.iter().any(|name| name == "q"), "{listed:?}");
+}
+
 /// BYOK-MODEL B1 (designer 2A-sec 15:40), the grant half: a spill is reached only under the grant a direct
 /// call of its target needs. Caller-source set `a` falls back to Caller-source set `b` (one provider, one
 /// carrier: the one fallback assembly admits); a key granted `allow_caller_credential: [a]` alone is admitted
