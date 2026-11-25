@@ -2008,6 +2008,77 @@ fn the_keys_member_reads_the_configured_carriers_and_withholds_them() {
     assert_eq!(without_keys.key_carriers().count(), 0);
 }
 
+/// BYOK-MODEL B5 as ruled (designer 2A-sec-B 16:12 terms 1-4): the gate of a chain consumes, and its route withholds,
+/// exactly what the ONE derivation (`gate_consumed`) answers over the chain's readers: `authorization` only where
+/// one reads it. The open relay reads none, so a caller's own `Authorization` (the 1.5.5 recipe's carrier) is no
+/// credential it judged; `keys` reads it; an instance that declares no carrier fails closed (it may read
+/// `authorization` and `cookie`).
+#[test]
+fn b5_the_gate_consumes_authorization_only_where_a_reader_of_the_chain_reads_it() {
+    use crate::auth::native_chain::BuiltIn;
+    let consumed = |chain: &NativeChain, field: &str| {
+        (
+            chain.consumes(field),
+            super::withheld_carriers(chain)
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(field)),
+        )
+    };
+    let open = NativeChain::data_with(
+        7,
+        Vec::new(),
+        chain_owners(),
+        BuiltIn {
+            anonymous: true,
+            keys: false,
+        },
+    )
+    .unwrap();
+    assert!(open.is_open());
+    assert_eq!(
+        consumed(&open, "authorization"),
+        (false, false),
+        "the open relay reads no credential: the caller's own Authorization is not consumed"
+    );
+    let keys = NativeChain::data_with(
+        7,
+        Vec::new(),
+        chain_owners(),
+        BuiltIn {
+            anonymous: true,
+            keys: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        consumed(&keys, "authorization"),
+        (true, true),
+        "`keys` reads it"
+    );
+    let port = Arc::new(Port {
+        calls: AtomicUsize::new(0),
+        not_mine: false,
+        native: true,
+    });
+    let undeclared = NativeChain::data_with(
+        7,
+        vec![instance(42, port)],
+        chain_owners(),
+        BuiltIn {
+            anonymous: true,
+            keys: false,
+        },
+    )
+    .unwrap();
+    for field in ["authorization", "cookie"] {
+        assert_eq!(
+            consumed(&undeclared, field),
+            (true, true),
+            "an instance declaring no carrier fails closed on `{field}`"
+        );
+    }
+}
+
 /// The built-in member `keys` (core's own token verifier) is a member only of a data chain that
 /// names it: the operator chain never has it, so a core-minted token is never judged on the
 /// admin listener.
