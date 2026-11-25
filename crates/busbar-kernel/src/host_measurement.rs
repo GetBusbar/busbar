@@ -3,7 +3,7 @@
 //! Host-attributed raw measurements. Plugins supply indexed cumulative quantities;
 //! identity, operation lineage, accounting targets and the rate era stay in the host.
 use crate::governance::{
-    unit_checkpoint::{UnitCheckpoint, UnitTarget},
+    selected::{UnitCheckpoint, UnitTarget},
     GovState,
 };
 use crate::hashing::Sha256;
@@ -382,7 +382,6 @@ impl MeasurementRuntime {
             targets,
             metered: false,
             ended: false,
-            terminal: None,
             audit: None,
             measurement: Some(MeasurementEvidence {
                 version: 1,

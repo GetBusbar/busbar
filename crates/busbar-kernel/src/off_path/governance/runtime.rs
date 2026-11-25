@@ -333,11 +333,11 @@ pub(crate) fn exact_debt_all_zero<K>(segments: &std::collections::BTreeMap<K, i1
     segments.values().all(|count| *count == 0)
 }
 
-use crate::governance::unit_checkpoint::UnitCheckpoint;
+use crate::governance::selected::UnitCheckpoint;
 use busbar_contract::records::{RecordStoreError, RecordStoreResult};
 
-/// `unit_checkpoint`: a running-unit checkpoint's shape checked (boot replay, the flusher, the
-/// checkpoint Store).
+/// `selected`: a unit checkpoint's shape checked (`UnitCheckpoint::validate`: the host
+/// measurement's snapshot).
 pub(crate) fn unit_checkpoint_validate(snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
     let error = |message: &'static str| RecordStoreError::fixed(message);
     if let Some(evidence) = &snapshot.measurement {
@@ -360,20 +360,6 @@ pub(crate) fn unit_checkpoint_validate(snapshot: &UnitCheckpoint) -> RecordStore
         .any(|target| target.bucket.is_empty() || !targets.insert((&target.bucket, target.window)))
     {
         return Err(error("duplicate or empty running money target"));
-    }
-    if let Some(events) = &snapshot.terminal {
-        if !snapshot.ended {
-            return Err(error("running checkpoint contains terminal operations"));
-        }
-        let mut operations = std::collections::BTreeSet::new();
-        for event in events {
-            event
-                .follows(None)
-                .map_err(|e| RecordStoreError::from(e.to_string()))?;
-            if !operations.insert(event.operation_id) {
-                return Err(error("duplicate unit terminal operation"));
-            }
-        }
     }
     Ok(())
 }

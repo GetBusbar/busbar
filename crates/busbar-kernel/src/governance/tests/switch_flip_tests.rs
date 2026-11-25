@@ -276,7 +276,7 @@ async fn ported_a_cold_host_measurement_keeps_revisions_atomic_and_its_terminal_
         5,
         "vk_widgets".into(),
         String::new(),
-        vec![crate::governance::unit_checkpoint::UnitTarget {
+        vec![crate::governance::selected::UnitTarget {
             bucket: "vk_widgets".into(),
             window: 0,
             group: None,

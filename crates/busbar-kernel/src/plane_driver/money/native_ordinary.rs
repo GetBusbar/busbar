@@ -348,7 +348,7 @@ impl NativeOrdinaryTerminalSlot {
     /// while a participant still holds it); a child riding its parent's admission charged
     /// nothing and counts 0. None before the single transfer.
     pub fn ordinary_fee(&self) -> Option<(super::FeeRefund, Option<u32>)> {
-        use crate::governance::unit_checkpoint::partitions::FeeResult;
+        use crate::governance::selected::partitions::FeeResult;
         let state = locked(&self.state);
         let owner = state.terminal.as_ref()?;
         let count = if owner.fee_owner {

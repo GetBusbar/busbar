@@ -56,7 +56,7 @@ pub mod principal_transition;
 pub mod recovery;
 use exact_debt::{BudgetFlushRunner, ExactUsageDelta};
 pub(crate) mod raw_recovery;
-pub mod unit_checkpoint;
+pub mod selected;
 mod unit_checkpoint_counts;
 pub mod unit_window;
 pub mod units;
