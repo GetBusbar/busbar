@@ -20,7 +20,7 @@ use busbar_ports::PortError;
 use foldhash::HashMap;
 use tokio::sync::oneshot;
 
-pub use crate::off_path::auth::verdicts::NativeVerdicts;
+pub use crate::off_path::auth::verdicts::{flush_stopped, NativeVerdicts};
 
 /// How long one lead stands before the `expire` sweep passes it on (VerifyBook's, kept).
 pub const LEAD_MS: u64 = 30_000;

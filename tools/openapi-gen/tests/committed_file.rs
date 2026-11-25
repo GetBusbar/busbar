@@ -7,8 +7,9 @@
 //! (reasons, plugin refusals, unit reasons, audit actions). The byte-for-byte comparison with the
 //! distribution's planes seated is dist/default's `served_openapi_equals_committed_file`.
 //!
-//! Read through the JSON facade (`busbar_contract::json`); the generator's own output is a
-//! `serde_json::Value` (schemars' type), converted once at the edge.
+//! Read through the JSON facade (`busbar_contract::json`): the generated side is
+//! `busbar_openapi_gen::openapi_doc_json()`, the generator's written text read back by the facade, so
+//! both sides hold the numbers the committed file spells.
 
 use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 
@@ -41,8 +42,7 @@ fn canon(value: &json::Value) -> String {
 
 #[test]
 fn openapi_json_matches_committed_file() {
-    let generated =
-        json::to_value(&busbar_openapi_gen::openapi_doc()).expect("the generated document is JSON");
+    let generated = busbar_openapi_gen::openapi_doc_json();
     let committed = committed();
 
     assert_eq!(canon(&generated["openapi"]), canon(&committed["openapi"]));

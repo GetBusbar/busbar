@@ -800,7 +800,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-agents"
 version = "1.6.0"
-source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a?rev=d588a550fac830e83d763d49e69d703fc197932c#d588a550fac830e83d763d49e69d703fc197932c"
+source = "git+https://git.getbusbar.dev/GetBusbar/busbar-plane-a2a?rev=4c356ee4919e0f63b4236148a0d9750e8a6e18ef#4c356ee4919e0f63b4236148a0d9750e8a6e18ef"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
@@ -913,6 +913,7 @@ dependencies = [
  "busbar-artifact-verifier",
  "busbar-contract",
  "busbar-ffi",
+ "busbar-kernel-breaker",
  "busbar-plugin-abi",
  "busbar-ports",
  "flate2",

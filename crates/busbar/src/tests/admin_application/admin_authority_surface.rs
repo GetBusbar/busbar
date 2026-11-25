@@ -143,6 +143,10 @@ fn authority_of(verb: KernelVerb) -> Authority {
             "mints a token carrying authority its principal already holds; the token is checked \
              against the store on every request, never through the role-binding key table",
         ),
+        V::PostPluginsKindNameReopen => Unchanged(
+            "lets an open plugin instance serve again: no key, grant or kind a data request is judged on \
+             changes, and no App is published",
+        ),
         V::PostRestart => Unchanged(
             "drains and exits the process: the next process boots a new App (its transaction \
              publishes nothing; see SITES)",

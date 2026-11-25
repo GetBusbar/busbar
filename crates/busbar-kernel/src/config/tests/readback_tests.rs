@@ -290,3 +290,56 @@ fn command_only_connections_report_no_base_url_in_both_views() {
         );
     }
 }
+
+/// Designer 2 on N3, point 5: the effective-config read-back shows `plugins.breakers` as resolved,
+/// so an operator sees the cooldown that is running: each written block as written, the cell
+/// configuration it resolved to (merged over its kind's default), and every kind's default (what an
+/// instance no block names runs).
+#[test]
+fn the_effective_readback_shows_each_plugin_breaker_as_resolved() {
+    use busbar_contract::plugin::Kind;
+    use busbar_kernel_breaker::cfg::plugin_cell_cfg;
+    let deploy = crate::config::deploy_from_yaml_str(
+        "providers: {}\nstore:\n  module: sqlite\n  settings: { db_path: /var/lib/busbar/busbar.db }\n\
+         plugins:\n  breakers:\n    store: { max_cooldown_secs: 60 }\n",
+        &crate::config::Grammar::empty(),
+    )
+    .expect("the document parses");
+    let root = crate::config::resolve(&deploy, &Default::default()).expect("resolves");
+    let view = ConfiguredView::from_root(&root, &deploy.plugins);
+    let breakers = &view.sections["plugins"]["breakers"];
+    let store = plugin_cell_cfg(Kind::Store);
+    assert_eq!(
+        breakers["instances"][Kind::Store.root()],
+        json!({
+            "kind": "store",
+            "written": {"base_cooldown_secs": null, "max_cooldown_secs": 60, "consecutive_n": null},
+            "resolved": {
+                "base_cooldown_secs": store.base_cooldown_secs,
+                "max_cooldown_secs": 60,
+                "consecutive_n": store.trip.consecutive_n,
+            },
+        }),
+        "{breakers}"
+    );
+    assert_eq!(store.base_cooldown_secs, 2, "a store's kind default base");
+    for kind in Kind::ALL {
+        let default = plugin_cell_cfg(kind);
+        assert_eq!(
+            breakers["kind_defaults"][kind.to_string().as_str()],
+            json!({
+                "base_cooldown_secs": default.base_cooldown_secs,
+                "max_cooldown_secs": default.max_cooldown_secs,
+                "consecutive_n": default.trip.consecutive_n,
+            }),
+            "{kind}: {breakers}"
+        );
+    }
+    assert_eq!(
+        breakers["instances"]
+            .as_object()
+            .map(|instances| instances.len()),
+        Some(1),
+        "only a written block is listed: {breakers}"
+    );
+}

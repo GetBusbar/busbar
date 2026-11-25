@@ -8,6 +8,11 @@
 // ratchet (tests/arch/escapes.json) admits no new `expect(dead_code)`.
 #[cfg(test)]
 pub(crate) mod correction_candidate;
+
+/// Candidate plans built per correction call (the first plus rebuilds after a row changed under
+/// it), and the bound on ledger_correction's re-judge of a view that kept changing (money/FL).
+pub(crate) const PLAN_ATTEMPTS: usize = 8;
+
 pub(crate) mod drain;
 pub(crate) mod ledger;
 pub(crate) mod ledger_correction;
