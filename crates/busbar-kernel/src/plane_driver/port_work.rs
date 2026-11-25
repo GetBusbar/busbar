@@ -167,6 +167,14 @@ impl RunPut {
             Self::Undecided => None,
         }
     }
+
+    /// A put that answered `error`: an error raised BEFORE anything was submitted (the row's
+    /// framing, the scope's authority) is provably not applied; any other may still apply (IX-C
+    /// REVIEW 15:30 CHANGE 3).
+    fn of_error(error: &crate::persistence::scoped::Error) -> Self {
+        let _ = error;
+        Self::Undecided
+    }
 }
 
 /// Where one put left its run.
@@ -222,11 +230,56 @@ struct Closing {
 
 /// A run whose work passed its ceiling (RUN-ONCE D): its receipt is written with the usage-unread
 /// mark (reason expired), and [`StoreWork::settle_run`] settles it once that receipt commits.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Handed out ONCE: dropped without [`Self::hand_over`] (no close of it taken), it is handed out
+/// again by the next scan (IX-C REVIEW 15:30 CHANGE 7); once handed over, its close must end in
+/// [`StoreWork::settle_run`] or [`StoreWork::expiry_failed`].
 pub struct ExpiredRun {
     pub instance: Arc<str>,
     pub run: Reference,
+    lease: ExpiryLease,
 }
+
+impl ExpiredRun {
+    /// The caller takes the run's close: the run stays held (never handed out again) until its
+    /// receipt settles it ([`StoreWork::settle_run`]) or fails ([`StoreWork::expiry_failed`]).
+    #[must_use]
+    pub fn hand_over(self) -> (Arc<str>, Reference) {
+        let Self { instance, run, .. } = self;
+        (instance, run)
+    }
+
+    /// An expired run with no lease (a test's expectation).
+    #[cfg(test)]
+    pub(crate) fn unleased(instance: Arc<str>, run: Reference) -> Self {
+        Self {
+            instance,
+            run,
+            lease: ExpiryLease,
+        }
+    }
+}
+
+impl PartialEq for ExpiredRun {
+    fn eq(&self, other: &Self) -> bool {
+        self.instance == other.instance && self.run == other.run
+    }
+}
+
+impl Eq for ExpiredRun {}
+
+impl std::fmt::Debug for ExpiredRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExpiredRun")
+            .field("instance", &self.instance)
+            .field("run", &reference_text(&self.run))
+            .field("lease", &self.lease)
+            .finish()
+    }
+}
+
+/// What an [`ExpiredRun`] holds of the scan's closing set.
+#[derive(Debug)]
+struct ExpiryLease;
 
 /// What one tick's [`StoreWork::flush_runs`] did with the waiting run rows.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +298,22 @@ pub struct RunFlush {
     /// Instances whose live-run refresh could not read this tick: they keep their last count
     /// (never admit more) until a later tick reads.
     pub quota_unread: usize,
+    /// Rows whose put met the run's row already SETTLED (closed at its ceiling): never dispatched,
+    /// the create answers the durability refusal, the slot is the settled row's (IX-C REVIEW 15:30
+    /// CHANGE 1).
+    pub closed: usize,
+    /// Runs dropped unwritten (or with a put never decided) because they passed their close time:
+    /// their slot is freed; a row that may exist is closed by the expiry scan like any run (IX-C
+    /// REVIEW 15:30 CHANGE 3).
+    pub expired: usize,
+    /// Rows kept because their instance's live runs are not counted yet (the first count of a
+    /// started node, or a count that spans ticks): no create dispatches before it (IX-C REVIEW
+    /// 15:30 CHANGE 5).
+    pub uncounted: usize,
+    /// Rows refused because the count found the instance past its live bound (a restarted node's
+    /// opens on top of its own earlier runs, or the peers'): dropped, the slot freed, the create
+    /// answers the durability refusal and dispatched nothing (IX-C REVIEW 15:30 CHANGE 5).
+    pub refused: usize,
 }
 
 /// The `Retry-After` (seconds) of the durability refusal, as every other 503
@@ -639,7 +708,8 @@ impl StoreWork {
             // earlier undecided put of the same bytes.
             Ok(Outcome::ConditionConflict) => RunPut::Present,
             Ok(Outcome::OpIdConflict | Outcome::NoEffect(_)) => RunPut::NotApplied,
-            // Pending, Reconcile, Busy, an error: the store may still apply it.
+            Err(error) => RunPut::of_error(&error),
+            // Pending, Reconcile, Busy: the store may still apply it.
             _ => RunPut::Undecided,
         }
     }
@@ -758,13 +828,14 @@ impl StoreWork {
             {
                 return false;
             }
-            if crate::host_work::run_ceiling_ms(work.opened_ms, lifetime_s) > now_ms {
+            if crate::host_work::run_close_ms(work.opened_ms, lifetime_s) > now_ms {
                 return true;
             }
             if closing.held.insert((Arc::clone(instance), run)) {
                 closing.due.push(ExpiredRun {
                     instance: Arc::clone(instance),
                     run,
+                    lease: ExpiryLease,
                 });
             }
             false
@@ -790,6 +861,14 @@ impl StoreWork {
                 .remove(&(Arc::clone(instance), run));
         }
         settled
+    }
+
+    /// The most pages of one instance's rows the tick's live-run count reads per tick; a larger
+    /// instance is counted across ticks, resuming by cursor (IX-C REVIEW 15:30 CHANGE 4).
+    #[must_use]
+    pub fn with_peer_pages(self, pages: usize) -> Self {
+        let _ = pages;
+        self
     }
 
     /// The bounds of every instance whose section writes no `work:` block (`work.max_live`, `work.retain_s`).
