@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! THE `busbar.audit.link.v2` GRAMMAR (`docs/audit-link-v2.md`, "What the billing fields hold"):
+//! THE `busbar.audit.billing_link.v1` GRAMMAR (`docs/audit-billing-link-v1.md`, "What the billing fields hold"):
 //! what a published V9 line must spell before its fingerprint is recomputed. The fingerprint binds
 //! the fields as published; these rules refuse a line the node could never have sealed, so a
 //! verified line is also one the money owner can read. Any failure refuses the whole line.
@@ -22,7 +22,9 @@ const CLASSES: usize = 64;
 const BILLING_BYTES: usize = 4 * 1024 * 1024;
 
 fn member<'a>(value: &'a Value, name: &str) -> Result<&'a Value> {
-    value.get(name).ok_or("a link.v2 billing field is absent")
+    value
+        .get(name)
+        .ok_or("a billing_link.v1 billing field is absent")
 }
 
 fn num(value: &Value, name: &str) -> Result<u64> {
@@ -33,7 +35,7 @@ fn flag(value: &Value, name: &str) -> Result<bool> {
     match num(value, name)? {
         0 => Ok(false),
         1 => Ok(true),
-        _ => Err("a link.v2 presence or boolean field is not 0 or 1"),
+        _ => Err("a billing_link.v1 presence or boolean field is not 0 or 1"),
     }
 }
 
@@ -42,14 +44,14 @@ fn one_of<'a>(value: &'a Value, name: &str, allowed: &[&str]) -> Result<&'a str>
     if allowed.contains(&got) {
         Ok(got)
     } else {
-        Err("a link.v2 billing field is not one of its frozen spellings")
+        Err("a billing_link.v1 billing field is not one of its frozen spellings")
     }
 }
 
 /// A nonempty identity within its bound.
 fn identity(raw: &str) -> Result<()> {
     if raw.is_empty() || raw.len() > ID_BYTES {
-        return Err("a link.v2 identity is empty or exceeds its bound");
+        return Err("a billing_link.v1 identity is empty or exceeds its bound");
     }
     Ok(())
 }
@@ -63,16 +65,16 @@ fn optional<'a>(value: &'a Value, present: &str, name: &str) -> Result<Option<&'
     } else if raw.is_empty() {
         Ok(None)
     } else {
-        Err("an absent link.v2 field carries text")
+        Err("an absent billing_link.v1 field carries text")
     }
 }
 
 /// A canonical nonnegative exact decimal count.
 fn count(raw: &str) -> Result<()> {
-    let parsed =
-        busbar_contract::count::read_count(raw).map_err(|_| "invalid link.v2 billing count")?;
+    let parsed = busbar_contract::count::read_count(raw)
+        .map_err(|_| "invalid billing_link.v1 billing count")?;
     if parsed.is_negative() || parsed.to_decimal_string() != raw {
-        return Err("a link.v2 billing count is negative or noncanonical");
+        return Err("a billing_link.v1 billing count is negative or noncanonical");
     }
     Ok(())
 }
@@ -86,7 +88,7 @@ fn optional_count(value: &Value, slot: &str) -> Result<bool> {
     } else if raw.is_empty() {
         Ok(false)
     } else {
-        Err("an absent link.v2 count carries text")
+        Err("an absent billing_link.v1 count carries text")
     }
 }
 
@@ -103,7 +105,7 @@ fn era(value: &Value, at: &str, present: &str, entry: &str) -> Result<()> {
         raw.is_empty()
     };
     if !valid {
-        return Err("a link.v2 era identity is not 24 lowercase hex or explicitly absent");
+        return Err("a billing_link.v1 era identity is not 24 lowercase hex or explicitly absent");
     }
     Ok(())
 }
@@ -122,12 +124,12 @@ fn lane(instance: &str, lane: &str) -> Result<()> {
     identity(lane)?;
     match lane.split_once('\u{1f}') {
         Some((head, subject)) if head == instance && !subject.contains('\u{1f}') => Ok(()),
-        _ => Err("a link.v2 lane does not qualify its instance"),
+        _ => Err("a billing_link.v1 lane does not qualify its instance"),
     }
 }
 
 /// The name of the page's field right after `anchor`: a frozen spelling the embedded table
-/// carries (`docs/audit-link-v2.md`), not one restated here.
+/// carries (`docs/audit-billing-link-v1.md`), not one restated here.
 fn field_after<'a>(
     layout: &[(&'a str, super::Kind, Option<&str>)],
     anchor: &str,
@@ -137,7 +139,7 @@ fn field_after<'a>(
         .position(|(name, _, _)| *name == anchor)
         .and_then(|at| layout.get(at + 1))
         .map(|(name, _, _)| *name)
-        .ok_or("the embedded link.v2 field table lacks a billing field")
+        .ok_or("the embedded billing_link.v1 field table lacks a billing field")
 }
 
 /// A partition row's optional member-set pair (`<name>_present`, `<name>`), read from the page's
@@ -152,7 +154,7 @@ fn member_set_pair<'a>(
         (Some(present), Some(name)) if present.strip_suffix("_present") == Some(name) => {
             Ok((present, name))
         }
-        _ => Err("the embedded link.v2 field table has no partition member-set pair"),
+        _ => Err("the embedded billing_link.v1 field table has no partition member-set pair"),
     }
 }
 
@@ -162,10 +164,10 @@ fn target_kinds() -> Result<Vec<&'static str>> {
         .split_once("Target kinds are ")
         .and_then(|(_, rest)| rest.split_once('.'))
         .map(|(list, _)| list)
-        .ok_or("the embedded link.v2 page lacks its target kinds")?;
+        .ok_or("the embedded billing_link.v1 page lacks its target kinds")?;
     let kinds: Vec<_> = list.split('`').skip(1).step_by(2).collect();
     if !kinds.contains(&"session") {
-        return Err("the embedded link.v2 target kinds lack the session origin");
+        return Err("the embedded billing_link.v1 target kinds lack the session origin");
     }
     Ok(kinds)
 }
@@ -173,7 +175,7 @@ fn target_kinds() -> Result<Vec<&'static str>> {
 fn array<'a>(value: &'a Value, name: &str) -> Result<Vec<&'a Value>> {
     Ok(member(value, name)?
         .as_array()
-        .ok_or("a link.v2 table is not an array")?
+        .ok_or("a billing_link.v1 table is not an array")?
         .iter()
         .collect())
 }
@@ -189,7 +191,7 @@ fn class_row(row: &Value) -> Result<()> {
         let source = text(row, &format!("{slot}_source"))?;
         if !present {
             if !source.is_empty() {
-                return Err("an absent link.v2 quantity names a source");
+                return Err("an absent billing_link.v1 quantity names a source");
             }
             continue;
         }
@@ -197,11 +199,11 @@ fn class_row(row: &Value) -> Result<()> {
             "reported" => (reported, "reported_count"),
             "floor" => (floor, "floor_count"),
             "estimated" if !billed => (estimated, "estimated_count"),
-            "estimated" => return Err("a link.v2 estimate is billed"),
-            _ => return Err("a link.v2 quantity source is not a frozen spelling"),
+            "estimated" => return Err("a billing_link.v1 estimate is billed"),
+            _ => return Err("a billing_link.v1 quantity source is not a frozen spelling"),
         };
         if !held || text(row, raw)? != text(row, &format!("{slot}_count"))? {
-            return Err("a link.v2 quantity differs from its source slot");
+            return Err("a billing_link.v1 quantity differs from its source slot");
         }
     }
     Ok(())
@@ -216,7 +218,7 @@ fn extension_bytes(record: &Value, layout: &[(&str, super::Kind, Option<&str>)])
             _ => {
                 4 + value
                     .as_str()
-                    .ok_or("a link.v2 text is not a string")?
+                    .ok_or("a billing_link.v1 text is not a string")?
                     .len()
             }
         })
@@ -246,34 +248,34 @@ pub(super) fn check<'a>(
     layout: &[(&'a str, super::Kind, Option<&str>)],
 ) -> Result<()> {
     if text(record, "link_recipe")? != LINK_RECIPE_V2 {
-        return Err("a link.v2 line does not frame its own recipe");
+        return Err("a billing_link.v1 line does not frame its own recipe");
     }
     if num(record, "lines_count")? != 0 || !array(record, "lines")?.is_empty() {
-        return Err("a link.v2 line carries legacy usage lines");
+        return Err("a billing_link.v1 line carries legacy usage lines");
     }
 
     // The mandatory records fields.
     let user = text(record, "user")?;
     if flag(record, "user_present")? {
         if user.len() > ID_BYTES {
-            return Err("a link.v2 user exceeds its bound");
+            return Err("a billing_link.v1 user exceeds its bound");
         }
     } else if !user.is_empty() {
-        return Err("an absent link.v2 user carries text");
+        return Err("an absent billing_link.v1 user carries text");
     }
     let labels = array(record, "labels")?;
     if labels.len() > LABEL_SLOTS {
-        return Err("a link.v2 line keeps more labels than the slots");
+        return Err("a billing_link.v1 line keeps more labels than the slots");
     }
     for label in labels {
         if text(label, "name")?.len() > ID_BYTES || text(label, "value")?.len() > ID_BYTES {
-            return Err("a link.v2 label exceeds its bound");
+            return Err("a billing_link.v1 label exceeds its bound");
         }
     }
 
     // The common billing fields.
     if num(record, "billing_version")? != 1 {
-        return Err("unsupported link.v2 billing version");
+        return Err("unsupported billing_link.v1 billing version");
     }
     num(record, "billing_revision")?;
     identity(text(record, field_after(layout, "billing_revision")?)?)?;
@@ -297,7 +299,7 @@ pub(super) fn check<'a>(
         )?
         .is_some()
     {
-        return Err("a link.v2 session origin is not the native host lane");
+        return Err("a billing_link.v1 session origin is not the native host lane");
     }
     let metered = flag(record, "billing_metered")?;
     let request = one_of(
@@ -307,7 +309,7 @@ pub(super) fn check<'a>(
     )?;
     let delivered = num(record, "billing_logical_preparation")?;
     if metered != (request != "none") || (delivered != 0) != (request == "delivered_preparation") {
-        return Err("a link.v2 logical request contradicts its ordinal");
+        return Err("a billing_link.v1 logical request contradicts its ordinal");
     }
     let fee = one_of(
         record,
@@ -315,7 +317,7 @@ pub(super) fn check<'a>(
         &["not_owner", "charged", "refunded", "unknown"],
     )?;
     if num(record, "fee_count")? != u64::from(fee == "charged") {
-        return Err("a link.v2 fee count differs from its fee state");
+        return Err("a billing_link.v1 fee count differs from its fee state");
     }
     optional(record, "billing_fee_lane_present", "billing_fee_lane")?;
     era(
@@ -333,7 +335,7 @@ pub(super) fn check<'a>(
     if disposition == "cancel" {
         identity(reason)?;
     } else if !reason.is_empty() {
-        return Err("only a cancelled link.v2 disposition carries a reason");
+        return Err("only a cancelled billing_link.v1 disposition carries a reason");
     }
     flag(record, "billing_far_end_answered")?;
     flag(record, "billing_caller_bytes_committed")?;
@@ -342,7 +344,7 @@ pub(super) fn check<'a>(
     } else if num(record, "billing_final_target")? == 0 {
         None
     } else {
-        return Err("an absent link.v2 final target carries an ordinal");
+        return Err("an absent billing_link.v1 final target carries an ordinal");
     };
     match (request, final_target) {
         ("host_origin", Some(_)) => return Err("a host-origin request names a final target"),
@@ -355,7 +357,7 @@ pub(super) fn check<'a>(
     // The partitions: an optional session first, then preparations in ascending order.
     let partitions = array(record, "billing_partitions")?;
     if partitions.len() as u64 > ATTEMPTS + 1 {
-        return Err("a link.v2 line keeps more partitions than its bound");
+        return Err("a billing_link.v1 line keeps more partitions than its bound");
     }
     let mut expected = Vec::with_capacity(partitions.len());
     let mut previous = 0u64;
@@ -369,7 +371,7 @@ pub(super) fn check<'a>(
         } else if num(row, "dispatch")? == 0 {
             None
         } else {
-            return Err("an absent link.v2 dispatch carries an ordinal");
+            return Err("an absent billing_link.v1 dispatch carries an ordinal");
         };
         let kind = one_of(row, "kind", &kinds)?;
         let instance = text(row, "instance")?;
@@ -382,7 +384,7 @@ pub(super) fn check<'a>(
         one_of(row, "finality", &["complete", "partial", "unknown"])?;
         let classes = num(row, "classes_count")?;
         if classes > CLASSES as u64 {
-            return Err("a link.v2 partition keeps more classes than its bound");
+            return Err("a billing_link.v1 partition keeps more classes than its bound");
         }
         if scope == "session" {
             if index != 0
@@ -396,7 +398,7 @@ pub(super) fn check<'a>(
                 || instance != session_instance
                 || row_lane != session_lane
             {
-                return Err("a link.v2 session partition is not the session origin");
+                return Err("a billing_link.v1 session partition is not the session origin");
             }
         } else {
             if preparation <= previous
@@ -404,17 +406,17 @@ pub(super) fn check<'a>(
                 || member_group.is_none()
                 || transport.is_empty()
             {
-                return Err("a link.v2 attempt partition is out of order or incomplete");
+                return Err("a billing_link.v1 attempt partition is out of order or incomplete");
             }
             previous = preparation;
             if transport == "committed" {
                 dispatched += 1;
                 if dispatch != Some(dispatched) {
-                    return Err("link.v2 committed dispatch ordinals are not consecutive");
+                    return Err("billing_link.v1 committed dispatch ordinals are not consecutive");
                 }
                 found_target |= final_target == Some(preparation);
             } else if dispatch.is_some() {
-                return Err("an uncommitted link.v2 preparation names a dispatch");
+                return Err("an uncommitted billing_link.v1 preparation names a dispatch");
             }
         }
         // Only a committed attempt may bill; the session's own classes are billed by the host.
@@ -425,7 +427,7 @@ pub(super) fn check<'a>(
         ));
     }
     if final_target.is_some() && !found_target {
-        return Err("the link.v2 final target is no committed preparation");
+        return Err("the billing_link.v1 final target is no committed preparation");
     }
 
     // The classes: each partition's in ascending class order, counted as the partitions declare.
@@ -433,7 +435,7 @@ pub(super) fn check<'a>(
     if num(record, "billing_classes_count")? != rows.len() as u64
         || expected.iter().map(|(n, _, _)| *n).sum::<u64>() != rows.len() as u64
     {
-        return Err("link.v2 class rows differ from the partitions' class counts");
+        return Err("billing_link.v1 class rows differ from the partitions' class counts");
     }
     let mut rows = rows.iter();
     let mut session = BTreeSet::new();
@@ -441,18 +443,18 @@ pub(super) fn check<'a>(
     for (index, &(classes, is_session, may_bill)) in expected.iter().enumerate() {
         let mut last: Option<&str> = None;
         for _ in 0..classes {
-            let row = rows.next().ok_or("link.v2 class rows are short")?;
+            let row = rows.next().ok_or("billing_link.v1 class rows are short")?;
             if num(row, "partition")? != index as u64 {
-                return Err("a link.v2 class row names another partition");
+                return Err("a billing_link.v1 class row names another partition");
             }
             let class = text(row, "class")?;
             if !valid_class(class) || last.is_some_and(|prior| prior >= class) {
-                return Err("a link.v2 class name is invalid or out of order");
+                return Err("a billing_link.v1 class name is invalid or out of order");
             }
             last = Some(class);
             class_row(row)?;
             if !may_bill && flag(row, "billed_present")? {
-                return Err("an uncommitted link.v2 partition bills a class");
+                return Err("an uncommitted billing_link.v1 partition bills a class");
             }
             if is_session {
                 session.insert(class);
@@ -462,10 +464,10 @@ pub(super) fn check<'a>(
         }
     }
     if !session.is_disjoint(&attempt) || session.len() + attempt.len() > CLASSES {
-        return Err("link.v2 classes overlap across scopes or exceed their union bound");
+        return Err("billing_link.v1 classes overlap across scopes or exceed their union bound");
     }
     if extension_bytes(record, layout)? > BILLING_BYTES {
-        return Err("the link.v2 billing extension exceeds its bound");
+        return Err("the billing_link.v1 billing extension exceeds its bound");
     }
     Ok(())
 }

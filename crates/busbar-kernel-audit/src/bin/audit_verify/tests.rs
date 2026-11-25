@@ -923,7 +923,7 @@ fn the_link_recipe_is_verified_from_its_own_page_alone() {
         "`labels[].value`",
         "`linked_ms`",
         "`prev_hash`",
-        "`busbar.audit.notary_key.record.v2`",
+        "`busbar.audit.notary_delegation.record.v1`",
     ] {
         assert!(LINK.contains(field), "the link page does not state {field}");
     }

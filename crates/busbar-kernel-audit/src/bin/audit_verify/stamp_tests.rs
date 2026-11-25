@@ -501,7 +501,7 @@ fn units_after(prev: &str, from: u64, count: u64) -> Vec<Value> {
         .collect()
 }
 
-/// A `notary_key.v2` line of node 21 at chain `seq` after `prev`, certifying [`delegate`], signed
+/// A `notary_delegation.v1` line of node 21 at chain `seq` after `prev`, certifying [`delegate`], signed
 /// by `by`.
 fn certificate(
     seq: u64,

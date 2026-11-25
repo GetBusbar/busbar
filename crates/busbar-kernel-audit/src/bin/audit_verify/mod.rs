@@ -16,7 +16,7 @@ const V5: &str = include_str!("../../../../../docs/audit-chain-digest-v5.md");
 const V6: &str = include_str!("../../../../../docs/audit-chain-digest-v6.md");
 const V7: &str = include_str!("../../../../../docs/audit-chain-digest-v7.md");
 const LINK: &str = include_str!("../../../../../docs/audit-link-v1.md");
-const LINK_V2: &str = include_str!("../../../../../docs/audit-link-v2.md");
+const LINK_V2: &str = include_str!("../../../../../docs/audit-billing-link-v1.md");
 mod link_v2;
 mod stamped;
 type Result<T> = std::result::Result<T, &'static str>;
@@ -72,7 +72,7 @@ fn recipe(name: &str) -> Result<&'static str> {
 
 fn envelope(value: &Value) -> Result<&str> {
     let name = text(value, "recipe")?;
-    // A link.v2 line travels inside a link.v1 envelope; its name never heads a body.
+    // A billing_link.v1 line travels inside a link.v1 envelope; its name never heads a body.
     if name == LINK_RECIPE_V2 {
         return Err("unsupported audit envelope recipe");
     }

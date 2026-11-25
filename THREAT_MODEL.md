@@ -70,7 +70,7 @@ audit history with the process; a successful write does not make it crash-durabl
   binding obtains it through the configured Store's identity owner and confirms its Bootstrap
   record (`crates/busbar/src/root/keyset.rs`, `bind_key`, `bind_split`). The production path
   chooses `LiveSigner::Delegated`: a fresh per-boot key that the deployment key certifies with a
-  node-bound `audit.notary_key.v2` line (see T12); there is no remote key custody. The durability builder does not open the legacy
+  node-bound `audit.notary_delegation.v1` line (see T12); there is no remote key custody. The durability builder does not open the legacy
   `data_dir` (`crates/busbar/src/root/durability/mod.rs`). Protect key custody separately from
   audit storage; control of both permits history to be re-signed.
 - **Admin credentials** (admin tokens, the admin-plane mTLS client certificates).
@@ -338,7 +338,7 @@ backwards counts as stale (`crates/busbar-kernel/src/trust/reverify.rs`). An A2A
 MCP plane coalesces concurrent tool-list refreshes per server and catalogue generation within the process. This does not coordinate refreshes across nodes or detect malicious behavior hidden behind an unchanged advertised definition.
 
 ### T12: Audit-chain tampering and loss (boundary 5, store)
-**Mechanism:** current runtime audit lines are hash-linked (`audit.v8`), with asynchronous signed
+**Mechanism:** current runtime audit lines are hash-linked (`audit.link_line.v1`), with asynchronous signed
 page stamps covering ranges. A link line has no individual signature; linked, staged, Store-applied
 and stamp-covered are different states (`crates/busbar-kernel-audit/src/link.rs`, `stamp.rs`,
 `crates/busbar/src/root/durability/audit.rs`, `notary.rs`). Older signed formats remain distinct.
@@ -355,12 +355,12 @@ independent retained anchor is necessary to detect wholesale replacement.
 **Durability and sealing:** durable audit is confirmed through Store confirmation: an operation
 whose audit record the Store has not confirmed is not reported as durably audited, and retained
 reads and external verification cover failures and shutdown. Production seals live and final
-pages under a per-boot key that the delegated audit certificate v2 binds
+pages under a per-boot key that the delegated audit certificate binds
 (`crates/busbar/src/root/keyset.rs`); the deployment key signs only Bootstrap work. The
 certificate binds the containing node, chain sequence and predecessor; verifiers derive those
 values from the containing record, never from a caller-supplied claim. Its signature domain is
-`busbar.audit.notary_key.v2`, record digest domain `busbar.audit.notary_key.record.v2`, and
-journal tag `audit.notary_key.v2`; existing `audit.v8` unit bytes stay unchanged. The certificate
+`busbar.audit.notary_delegation.v1`, record digest domain `busbar.audit.notary_delegation.record.v1`, and
+journal tag `audit.notary_delegation.v1`; existing `audit.link_line.v1` unit bytes stay unchanged. The certificate
 authorizes audit sealing only; it grants neither plugin admission nor TLS identity.
 
 ### T13: Transport downgrade or false TLS assurance (boundaries 1–4, 6)

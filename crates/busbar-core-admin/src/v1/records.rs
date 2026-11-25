@@ -14,7 +14,7 @@ use serde::Serialize;
 pub const UNIT_RECORD_SCHEMA: &str = "busbar.unit_record.v1";
 
 /// Complete selected-attempt records; legacy items retain their v1 shape.
-pub const UNIT_RECORD_SCHEMA_V2: &str = "busbar.unit_record.v2";
+pub const UNIT_RECORD_SCHEMA_V2: &str = "busbar.billing_unit_record.v1";
 
 /// At most this many sealed records are scanned per request (V6): a filtered page may be short
 /// or empty with a cursor that continues.

@@ -5,13 +5,13 @@
 
 This page is the whole contract for checking a busbar audit chain from the outside: the link
 line, its fingerprint, the page stamp and the break notice that vouch for lines, and the
-`notary_key` certificate line. The offline verifier, `busbar-audit-verify`
+`notary_delegation` certificate line. The offline verifier, `busbar-audit-verify`
 ([audit-verify.md](audit-verify.md)), embeds this page and reads its field table; nothing else
 is needed. A line that carries selected billing evidence is sealed under
-`busbar.audit.link.v2` (journal tag `audit.v9`) instead; its fields are on
-[audit-link-v2.md](audit-link-v2.md), and it is vouched for by the page stamps on this page.
+`busbar.audit.billing_link.v1` (journal tag `audit.billing_line.v1`) instead; its fields are on
+[audit-billing-link-v1.md](audit-billing-link-v1.md), and it is vouched for by the page stamps on this page.
 
-The link line (journal tag `audit.v8`) is the audit line every unit seals on a node that has a
+The link line (journal tag `audit.link_line.v1`) is the audit line every unit seals on a node that has a
 `store:` (with no store there is no audit book and no line is written). It is linked to its
 predecessor by a fingerprint and carries no signature of its own. Authorship is proven for a whole
 page of lines at once by a page stamp (`audit.stamp.v1`) over the newest line's fingerprint: a
@@ -229,7 +229,7 @@ treated as verified.
 
 ## Journal body
 
-`audit.v8`, `busbar.audit.link.v1`, `seq`, `prev_hash` (32 bytes), `hash` (32 bytes),
+`audit.link_line.v1`, `busbar.audit.link.v1`, `seq`, `prev_hash` (32 bytes), `hash` (32 bytes),
 `linked_ms`, then the line's content fields from the subject on, as the journal encodes them. There
 is no `signature` and no `key_id`.
 
@@ -251,7 +251,7 @@ Which key may sign which page:
 - An `after_restart` page is signed by the deployment (Bootstrap) key, with `key_cert` 0. Its
   `sealer` may be a successor node on the same host.
 - A `live` or `final` page is signed by the Bootstrap key with `key_cert` 0, or by the per-boot
-  notary key certified by the `notary_key` line whose WAL position is `key_cert`. That key must
+  notary key certified by the `notary_delegation` line whose WAL position is `key_cert`. That key must
   still be current at the page: a later certificate line, or a `final` or `after_restart` page
   between the certificate and the page, ends it.
 
@@ -263,10 +263,10 @@ Bootstrap key, is over `busbar.audit.break.v1`, a NUL byte, then: `node`, `seale
 `crypto`, `sig_alg`, `key_id`. A break notice vouches for no line; the lines it names are reported
 as unsealed.
 
-## Certificate line, `audit.notary_key.v2`
+## Certificate line, `audit.notary_delegation.v1`
 
-A `notary_key` line takes a chain `seq` and links like any line, but its fingerprint is SHA-256
-over these fields, each framed by its big-endian u64 length: `busbar.audit.notary_key.record.v2`,
+A `notary_delegation` line takes a chain `seq` and links like any line, but its fingerprint is SHA-256
+over these fields, each framed by its big-endian u64 length: `busbar.audit.notary_delegation.record.v1`,
 `node`, `key_id`, `sig_alg`, `public_key` (raw: 32 bytes for `ed25519`, 65 bytes uncompressed SEC 1
 for `ecdsa-p256-sha256`), `signed_by`, `signature` (64 raw bytes), `linked_ms`, `seq`, `prev_hash`
 (32 bytes). The range read publishes it with `recipe` set to that domain, the certificate's
@@ -274,6 +274,6 @@ fields as text (`public_key` and `signature` as lowercase hex) and the WAL `node
 `key_cert` names.
 
 The certificate is signed by the Bootstrap key named by `signed_by`, over
-`busbar.audit.notary_key.v2`, a NUL byte, then `node`, `seq`, `prev_hash` (taken from the line
+`busbar.audit.notary_delegation.v1`, a NUL byte, then `node`, `seq`, `prev_hash` (taken from the line
 itself), `key_id`, `sig_alg` and `public_key`, each framed by its big-endian u64 length. `key_id` is
 the first eight bytes of the SHA-256 of `public_key`, as 16 lowercase hex digits.

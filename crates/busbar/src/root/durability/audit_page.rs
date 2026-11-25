@@ -1031,7 +1031,7 @@ mod tests {
         out
     }
 
-    /// A Bootstrap-signed `audit.notary_key.v2` certificate line for `delegate`, linked after
+    /// A Bootstrap-signed `audit.notary_delegation.v1` certificate line for `delegate`, linked after
     /// `prev` at chain `seq` of `node`: its journal body and its fingerprint.
     fn certificate_line(
         node: u64,
@@ -1043,7 +1043,7 @@ mod tests {
         use busbar_contract::crypto::Signer;
         let public = delegate.public_key();
         let (key_id, sig_alg) = (public.key_id.as_bytes(), public.alg.as_str().as_bytes());
-        let mut preimage = b"busbar.audit.notary_key.v2\0".to_vec();
+        let mut preimage = b"busbar.audit.notary_delegation.v1\0".to_vec();
         preimage.extend(framed(&[
             &node.to_be_bytes(),
             &seq.to_be_bytes(),
@@ -1057,7 +1057,7 @@ mod tests {
         let signed_by = bootstrap.public_key().key_id.as_bytes();
         let chained_ms = 1_700_000_000_000u64;
         let fingerprint = busbar_contract::crypto::sha256(&framed(&[
-            b"busbar.audit.notary_key.record.v2",
+            b"busbar.audit.notary_delegation.record.v1",
             &node.to_be_bytes(),
             key_id,
             sig_alg,
@@ -1069,7 +1069,7 @@ mod tests {
             &prev,
         ]));
         let body = Body::default()
-            .bytes(b"audit.notary_key.v2")
+            .bytes(b"audit.notary_delegation.v1")
             .bytes(busbar_kernel_audit::LINK_RECIPE.as_bytes())
             .num(seq)
             .bytes(&prev)

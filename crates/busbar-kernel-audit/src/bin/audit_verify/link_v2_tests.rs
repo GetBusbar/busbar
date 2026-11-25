@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `busbar.audit.link.v2` (`Recipe::V9`) lines, as the node publishes them, checked from the outside
-//! by `docs/audit-link-v2.md` alone: the canonical hash over the billing tables, the page stamp
+//! `busbar.audit.billing_link.v1` (`Recipe::V9`) lines, as the node publishes them, checked from the outside
+//! by `docs/audit-billing-link-v1.md` alone: the canonical hash over the billing tables, the page stamp
 //! that vouches for them, and no per-line signature.
 
 use super::*;
@@ -341,7 +341,7 @@ fn a_link_v2_line_is_bound_by_its_billing_tables() {
     assert!(verify(&keys(), &tampered, None).is_err(), "relabelled line");
 }
 
-/// A link.v2 line carries no signature: it is authenticated only by a checked page, never through
+/// A billing_link.v1 line carries no signature: it is authenticated only by a checked page, never through
 /// a legacy envelope, and its recipe never names an envelope.
 #[test]
 fn link_v2_lines_need_page_authority() {
@@ -362,10 +362,13 @@ fn link_v2_lines_need_page_authority() {
 
     let mut body = range(&lines, vec![page(&lines, 1, 3)]);
     body["recipe"] = json::json!(LINK_RECIPE_V2);
-    assert!(verify(&keys(), &body, None).is_err(), "link.v2 envelope");
+    assert!(
+        verify(&keys(), &body, None).is_err(),
+        "billing_link.v1 envelope"
+    );
 }
 
-/// Every grammar rule of `docs/audit-link-v2.md` refuses the whole line before its fingerprint is
+/// Every grammar rule of `docs/audit-billing-link-v1.md` refuses the whole line before its fingerprint is
 /// compared, so a rehashed forgery the node could never seal is not accepted either.
 #[test]
 fn link_v2_grammar_refuses_lines_the_node_could_never_seal() {

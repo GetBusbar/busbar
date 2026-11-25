@@ -55,7 +55,7 @@ fn certificate_codec_refuses_truncation_trailing_data_and_corruption() {
     let (record, bootstrap) = fixture();
     let body = notary_key_body(&record).unwrap();
     // Once the complete recognized tag is present, every truncated body is malformed.
-    let tag_end = 4 + "audit.notary_key.v2".len();
+    let tag_end = 4 + "audit.notary_delegation.v1".len();
     for end in tag_end..body.len() {
         assert!(
             notary_key_from_journal_body(&body[..end]).is_err(),
@@ -66,10 +66,10 @@ fn certificate_codec_refuses_truncation_trailing_data_and_corruption() {
     trailing.push(0);
     assert!(notary_key_from_journal_body(&trailing).is_err());
     let mut unsupported = notary_key_body(&record).unwrap();
-    unsupported[tag_end - 1] = b'1';
+    unsupported[tag_end - 1] = b'2';
     assert!(
         notary_key_from_journal_body(&unsupported).is_err(),
-        "v1 certificate must not silently disappear"
+        "a certificate of another version must not silently disappear"
     );
     let mut changed = record.clone();
     changed.chained_ms += 1;
@@ -88,7 +88,7 @@ fn certificate_codec_refuses_truncation_trailing_data_and_corruption() {
 fn signature_preimage_has_literal_v2_framing() {
     let (record, _) = fixture();
     // Independent literal framing rather than calling a production frame helper.
-    let mut expected = b"busbar.audit.notary_key.v2\0".to_vec();
+    let mut expected = b"busbar.audit.notary_delegation.v1\0".to_vec();
     expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 8]);
     expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 11]);
     expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 8]);
