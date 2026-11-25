@@ -37,6 +37,17 @@ pub struct FetchPaths {
     pub pointers: Vec<String>,
 }
 
+/// One URL scheme a plugin's distribution entry states the default port of, as migration data
+/// (`[package.metadata.busbar.scheme-ports]`, as the boot hands it in): the port a 1.5.5 module dialled
+/// when a URL of that scheme stated none. Core names no scheme here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemePort {
+    /// The scheme, as the entry states it (matched in any case).
+    pub scheme: String,
+    /// Its default port.
+    pub port: u16,
+}
+
 /// The default port of each non-web URL scheme a 1.5.5 module dialled with no port written (the port
 /// its driver took when the URL stated none). busbar-migrate reads 1.5.5 configuration, so it may spell
 /// these (boundary G08, S2-exempt); core's private-reach check states a default only for http, https,
@@ -66,7 +77,13 @@ const VALUE_MAX: usize = 2048;
 
 /// Write the scheme's default port into every portless non-web URL at a declared `fetch` position of
 /// `root` (the template tree), one report line per rewrite. `declared` empty: nothing is read.
-pub(crate) fn state_ports(root: &mut Pairs, declared: &[FetchPaths], report: &mut Vec<String>) {
+pub(crate) fn state_ports(
+    root: &mut Pairs,
+    declared: &[FetchPaths],
+    ports: &[SchemePort],
+    report: &mut Vec<String>,
+) {
+    let _ = ports;
     if declared.is_empty() {
         return;
     }

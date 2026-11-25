@@ -29,12 +29,47 @@ fn declared() -> Vec<FetchPaths> {
     ]
 }
 
+fn port(scheme: &str, port: u16) -> SchemePort {
+    SchemePort {
+        scheme: scheme.to_owned(),
+        port,
+    }
+}
+
+/// The store-postgres plugin's distribution entry (`[package.metadata.busbar.scheme-ports]`).
+fn postgres_entry() -> Vec<SchemePort> {
+    vec![port("postgres", 5432), port("postgresql", 5432)]
+}
+
+/// Every first-party store and directory plugin's distribution entry (store-postgres, store-mysql,
+/// store-valkey, auth-ldap), as the boot hands them in. No first-party plugin states mongodb, amqp,
+/// amqps or nats.
+fn ports() -> Vec<SchemePort> {
+    let mut ports = postgres_entry();
+    ports.extend([
+        port("mysql", 3306),
+        port("mariadb", 3306),
+        port("redis", 6379),
+        port("rediss", 6379),
+        port("valkey", 6379),
+        port("valkeys", 6379),
+        port("ldap", 389),
+        port("ldaps", 636),
+    ]);
+    ports
+}
+
 fn upgraded(text: &str) -> (Value, Vec<String>) {
+    upgraded_with(text, &ports())
+}
+
+/// `text` upgraded with `ports` the scheme ports the distribution entries state.
+fn upgraded_with(text: &str, ports: &[SchemePort]) -> (Value, Vec<String>) {
     let Value::Map(mut root) = busbar_contract::yaml::from_str::<Value>(text).expect("yaml") else {
         panic!("a mapping");
     };
     let mut report = Vec::new();
-    state_ports(&mut root, &declared(), &mut report);
+    state_ports(&mut root, &declared(), ports, &mut report);
     (Value::Map(root), report)
 }
 
@@ -155,7 +190,7 @@ fn nothing_declared_reads_nothing() {
     };
     let before = root.clone();
     let mut report = Vec::new();
-    state_ports(&mut root, &[], &mut report);
+    state_ports(&mut root, &[], &ports(), &mut report);
     assert_eq!(root, before);
     assert!(report.is_empty());
 }
@@ -260,4 +295,151 @@ fn a_comma_host_list_gets_the_scheme_port_after_each_host_that_states_none() {
         Some("postgres://a:1,b:2/d")
     );
     assert!(report.is_empty(), "{report:?}");
+}
+
+/// DEFAULT-PORTS (2A-move 22:38, 2A-sec approved): "Each store/ldap plugin's distribution entry states its
+/// scheme and default port as migration data; the migrator reads only that, one form, no fallback table in
+/// core; no data for a scheme = URL left as written + the report line." A portless postgres URL gets 5432
+/// because the store-postgres entry states it; with that entry removed it is left as written and named.
+#[test]
+fn a_portless_postgres_url_gets_its_port_only_from_the_store_postgres_entry() {
+    let text = format!(
+        "store:\n  module: postgres\n  settings:\n    url: postgres://busbar:{PASSWORD}@db.internal/app\n"
+    );
+    let (after, report) = upgraded_with(&text, &postgres_entry());
+    assert_eq!(
+        after.at("store").at("settings").at("url").as_str(),
+        Some(format!("postgres://busbar:{PASSWORD}@db.internal:5432/app").as_str()),
+        "the store-postgres entry states the scheme's port"
+    );
+    assert_eq!(report.len(), 1, "{report:?}");
+    assert!(
+        report[0].starts_with("store.settings.url: a postgres URL with no port")
+            && report[0].contains(":5432"),
+        "{report:?}"
+    );
+    let without: Vec<SchemePort> = ports()
+        .into_iter()
+        .filter(|stated| !postgres_entry().contains(stated))
+        .collect();
+    let (after, report) = upgraded_with(&text, &without);
+    assert_eq!(
+        after.at("store").at("settings").at("url").as_str(),
+        Some(format!("postgres://busbar:{PASSWORD}@db.internal/app").as_str()),
+        "no entry states the scheme: the URL is left as written"
+    );
+    assert_eq!(report.len(), 1, "{report:?}");
+    assert!(
+        report[0].starts_with("store.settings.url: a postgres URL with no port")
+            && report[0].contains("no plugin's distribution entry states")
+            && report[0].contains("BUSBAR-3164"),
+        "{report:?}"
+    );
+    assert!(
+        !report[0].contains("://")
+            && !report[0].contains(PASSWORD)
+            && !report[0].contains("db.internal"),
+        "the URL is never printed: {report:?}"
+    );
+}
+
+/// DEFAULT-PORTS (2A-move 22:38): a scheme no plugin's distribution entry states (no first-party plugin
+/// dials mongodb, amqp, amqps or nats) is left as written, one host or a host list, and one line names
+/// the setting and the scheme, never the URL.
+#[test]
+fn a_scheme_no_entry_states_is_left_as_written_and_named() {
+    for (url, scheme) in [
+        (
+            format!("mongodb://busbar:{PASSWORD}@h1.internal/app"),
+            "mongodb",
+        ),
+        ("amqp://broker.internal/vhost".to_owned(), "amqp"),
+        ("AMQPS://[fd00::9]".to_owned(), "amqps"),
+        ("nats://bus.internal".to_owned(), "nats"),
+        (
+            format!("mongodb://busbar:{PASSWORD}@h1.internal:27017,h2.internal/app"),
+            "mongodb",
+        ),
+    ] {
+        let text = format!("store:\n  module: valkey\n  settings:\n    url: \"{url}\"\n");
+        let (after, report) = upgraded(&text);
+        assert_eq!(
+            after.at("store").at("settings").at("url").as_str(),
+            Some(url.as_str()),
+            "no entry states {scheme}: left as written"
+        );
+        assert_eq!(report.len(), 1, "{url}: {report:?}");
+        assert!(
+            report[0].starts_with(&format!("store.settings.url: a {scheme} URL"))
+                && report[0].contains("no plugin's distribution entry states")
+                && report[0].contains("BUSBAR-3164"),
+            "{report:?}"
+        );
+        assert!(
+            !report[0].contains("://")
+                && !report[0].contains(PASSWORD)
+                && !report[0].contains("internal")
+                && !report[0].contains("fd00"),
+            "the URL is never printed: {report:?}"
+        );
+    }
+}
+
+/// DEFAULT-PORTS (2A-move 22:38): "no fallback table in core". No source of busbar-migrate (tests aside)
+/// spells a scheme the former default port table named: each port is the distribution entry's data.
+#[test]
+fn busbar_migrate_names_no_plugin_url_scheme() {
+    const FORMER_TABLE: [&str; 14] = [
+        "postgres",
+        "postgresql",
+        "mysql",
+        "mariadb",
+        "redis",
+        "rediss",
+        "valkey",
+        "valkeys",
+        "mongodb",
+        "amqp",
+        "amqps",
+        "nats",
+        "ldap",
+        "ldaps",
+    ];
+    let mut named = Vec::new();
+    let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).expect("busbar-migrate/src reads") {
+            let path = entry.expect("a directory entry").path();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            if path.is_dir() {
+                if name != "tests" {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            if !name.ends_with(".rs") || name.ends_with("_tests.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("a source file reads");
+            for (line, words) in text.lines().enumerate() {
+                for word in words.split(|c: char| !c.is_ascii_alphanumeric()) {
+                    if FORMER_TABLE
+                        .iter()
+                        .any(|scheme| scheme.eq_ignore_ascii_case(word))
+                    {
+                        named.push(format!("{}:{}: {word}", path.display(), line + 1));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        named.is_empty(),
+        "busbar-migrate names a plugin's URL scheme; the port is its distribution entry's data:\n{}",
+        named.join("\n")
+    );
 }

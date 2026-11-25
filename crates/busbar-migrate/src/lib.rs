@@ -51,7 +51,7 @@ pub use moves::{
     Moves,
 };
 mod operator_url_ports;
-pub use operator_url_ports::FetchPaths;
+pub use operator_url_ports::{FetchPaths, SchemePort};
 mod outbound_1_6;
 mod provider_userinfo;
 pub use outbound_1_6::{carried_provider_audit, CARRIED_PROVIDER_REASON};
