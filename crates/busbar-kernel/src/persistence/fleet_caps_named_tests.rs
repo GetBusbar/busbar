@@ -166,11 +166,12 @@ async fn a_reordered_cap_list_reads_each_entry_by_its_unit_name() {
     );
 }
 
-/// The stored layout, version 3: requests, spend, and one `{unit, granted}` entry per capped
-/// unit, the first count cap's included; nothing positional. A member this node does not know
-/// is refused.
+/// The stored layout, version 1 (FORMATS: fleet caps are born in 1.6.0): requests, spend, and one
+/// `{unit, granted}` entry per capped unit, the first count cap's included; nothing positional. A
+/// member this node does not know, or another version, is refused; the pre-release builds' version
+/// 3 (the dev layout of this one) as a pre-release record.
 #[tokio::test]
-async fn a_version_3_record_holds_every_count_under_its_unit_name() {
+async fn a_version_1_record_holds_every_count_under_its_unit_name() {
     let store = FleetCapStore::new(crate::real_store::core().await);
     let gadgets = [(GADGETS, 10)];
     store
@@ -184,8 +185,8 @@ async fn a_version_3_record_holds_every_count_under_its_unit_name() {
         .await
         .unwrap();
     let bytes = stored(&store, BUCKET, 3).await;
-    let record = busbar_contract::json::parse::<RecordIn>(&bytes).expect("a version-3 record");
-    assert_eq!(record.version, 3);
+    let record = busbar_contract::json::parse::<RecordIn>(&bytes).expect("a version-1 record");
+    assert_eq!(record.version, 1);
     assert_eq!(
         record.units,
         vec![
@@ -201,8 +202,12 @@ async fn a_version_3_record_holds_every_count_under_its_unit_name() {
     );
     assert_eq!((record.requests, record.spend), (0, 0));
     assert!(matches!(
-        Record::decode(br#"{"version":3,"requests":0,"spend":0,"units":[],"count":9}"#),
+        Record::decode(br#"{"version":1,"requests":0,"spend":0,"units":[],"count":9}"#),
         Err(Error::Corrupt)
+    ));
+    assert!(matches!(
+        Record::decode(br#"{"version":3,"requests":0,"spend":0,"units":[]}"#),
+        Err(Error::PreRelease)
     ));
     assert!(matches!(
         Record::decode(br#"{"version":4,"requests":0,"spend":0,"units":[]}"#),
@@ -250,7 +255,7 @@ fn v2_node_reads(bytes: &[u8]) -> Option<(u64, u128, u128, usize)> {
 }
 
 #[tokio::test]
-async fn a_v2_node_grants_nothing_over_a_v3_record() {
+async fn a_v2_node_grants_nothing_over_a_current_record() {
     // The replica reads what a version-2 node wrote, so its refusal below is not vacuous.
     assert_eq!(
         v2_node_reads(
@@ -280,7 +285,7 @@ async fn a_v2_node_grants_nothing_over_a_v3_record() {
         assert_eq!(
             v2_node_reads(&stored(&store, BUCKET, window).await),
             None,
-            "a version-2 node cannot decode a version-3 record, so it grants nothing over it"
+            "a version-2 node cannot decode a current (version-1) record, so it grants nothing over it"
         );
     }
 }
