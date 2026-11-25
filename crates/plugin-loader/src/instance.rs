@@ -3144,12 +3144,18 @@ pub fn set_health_sink(sink: HealthSink) {
     let _ = HEALTH_SINK.set(sink);
 }
 
-/// The call gate's report of a recovery probe it let in (`call::Probe`), settled on the process's slot table.
-/// Cold: only a call that won a probe reaches it.
-pub(crate) fn settle_probe(slot: u32, epoch: u32, probed: Probed) {
+/// The call gate's report of a recovery probe it let in (`call::Probe`, holding the probe generation `won` it won),
+/// settled on the process's slot table. Cold: only a call that won a probe reaches it.
+pub(crate) fn settle_probe(slot: u32, epoch: u32, won: u64, probed: Probed) {
     if let Some(table) = ACTIVE.get() {
-        table.settle_probe(slot, epoch, probed);
+        table.settle_probe_won(slot, epoch, won, probed);
     }
+}
+
+/// The probe generation a call that just won the recovery probe of the instance leasing `slot` holds
+/// ([`SlotTable::probe_won`], designer 2A-sec-B M3). Cold: only a call that won a probe reaches it.
+pub(crate) fn probe_won(slot: u32) -> u64 {
+    ACTIVE.get().map_or(0, |table| table.probe_won(slot))
 }
 
 /// The call gate's report that a call it let through on its cold side (a FAULTED instance's call, `streak`, or the

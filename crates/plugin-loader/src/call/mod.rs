@@ -147,6 +147,8 @@ impl Judge for Envelope {
 struct Probe {
     slot: u32,
     epoch: u32,
+    /// The probe generation this call won (designer 2A-sec-B M3): its outcome settles that probe and no later one.
+    won: u64,
     settled: bool,
     /// The call entered a FAULTED instance, not a recovery probe: only its answer is reported.
     streak: bool,
@@ -160,6 +162,11 @@ impl Probe {
             Ok(Probe {
                 slot: inst.slot,
                 epoch: inst.epoch(),
+                won: if streak {
+                    0
+                } else {
+                    crate::instance::probe_won(inst.slot)
+                },
                 settled: false,
                 streak,
             })
@@ -189,7 +196,7 @@ impl Probe {
             Err(CallError::Fault(_)) => crate::instance::Probed::Faulted,
             Err(_) => crate::instance::Probed::NoVerdict,
         };
-        crate::instance::settle_probe(self.slot, self.epoch, probed);
+        crate::instance::settle_probe(self.slot, self.epoch, self.won, probed);
         result
     }
 }
@@ -200,6 +207,7 @@ impl Drop for Probe {
             crate::instance::settle_probe(
                 self.slot,
                 self.epoch,
+                self.won,
                 crate::instance::Probed::NoVerdict,
             );
         }
