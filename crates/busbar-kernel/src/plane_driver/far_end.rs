@@ -4574,12 +4574,19 @@ impl FarEnd for EgressFarEnd<'_> {
     fn candidates(
         &self,
         _token: &Pass<Route>,
-        _signals: crate::hooks::RequestedSignals,
+        signals: crate::hooks::RequestedSignals,
         each: &mut dyn FnMut(CandidateFacts, &Text),
     ) -> bool {
+        use busbar_contract::signal::Signal;
         let Some(member_set) = self.egress.member_sets.get(&self.route.member_set) else {
             return false;
         };
+        // The opt-in signals are read only for a hook that declared them (§E, #459), and the
+        // clock only for a reading of the breaker.
+        let state = signals.wants(Signal::CandidateBreakerState);
+        let error_rate = signals.wants(Signal::CandidateErrorRate);
+        let p95 = signals.wants(Signal::CandidateLatencyP95Ms);
+        let now = (state || error_rate).then(|| secs_of(self.egress.clock.now()));
         let needs = self.held_needs();
         // Indexes are stable positions in this exact admissible member set, including filtered gaps.
         for (idx, m) in member_set.admissible_members().iter().enumerate() {
@@ -4587,6 +4594,10 @@ impl FarEnd for EgressFarEnd<'_> {
                 continue;
             }
             let facts = self.facts_of(m);
+            let reading = now.map_or_else(Default::default, |now| {
+                self.breaker
+                    .member_reading(&member_set.name, m.destination, now, state, error_rate)
+            });
             // Every text is shared: the operator's facts, the member's name, its route's provider.
             each(
                 CandidateFacts {
@@ -4615,9 +4626,11 @@ impl FarEnd for EgressFarEnd<'_> {
                         .available(m.destination)
                         .unwrap_or(UNCAPPED_FREE),
                     budget_remaining: None,
-                    breaker_state: None,
-                    error_rate: None,
-                    latency_p95_ms: None,
+                    breaker_state: reading.state,
+                    error_rate: reading.error_rate,
+                    latency_p95_ms: p95
+                        .then(|| self.breaker.head_time_p95_ms(m.destination))
+                        .flatten(),
                 },
                 &m.name,
             );
