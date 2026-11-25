@@ -801,6 +801,257 @@ async fn a_native_record_write_waits_for_the_money_and_is_never_made_without_it(
     );
 }
 
+/// A plane that sets a task's push target as plane-a2a does (2A-sec RULING 02:30 (c)): its request answer states
+/// the PUSH_TARGET beside the TRUST check on the agent and nothing more; it answers its caller itself once the
+/// trust word came (the target's answer ahead of it). Every piece it is handed is kept.
+#[derive(Default)]
+struct SettingPush {
+    pieces: Mutex<Vec<(u32, Vec<u8>)>>,
+}
+
+impl SettingPush {
+    /// The flags of the pieces core handed the plane, in order.
+    fn handed(&self) -> Vec<u32> {
+        self.pieces
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(flags, _)| *flags)
+            .collect()
+    }
+}
+
+impl Calls for SettingPush {
+    type Session = Live;
+
+    fn request(
+        &self,
+        _: &PlaneIn<'_>,
+        _: &[u8],
+        sink: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<Live, PortError> {
+        use busbar_plugin_abi::plane::tag as plane;
+        use busbar_plugin_abi::records::{tag as g, Records, Reply, Writer as _};
+        let mut recs = Reply::new();
+        recs.put_text(g::H_METHOD, "POST").unwrap();
+        recs.put_text(plane::PUSH_URL, "https://hook.example/cb")
+            .unwrap();
+        recs.put_text(plane::PUSH_REF, "task-1").unwrap();
+        sink(PlaneOut::PushTarget {
+            check: 6,
+            flags: 0,
+            ttl_s: 60,
+            recs: Records::new(recs.as_bytes()),
+        });
+        sink(PlaneOut::Trust {
+            check: 8,
+            op: busbar_plugin_abi::plane::TRUST_SERVES,
+            party: "agent",
+            item: None,
+        });
+        Ok(Live)
+    }
+
+    fn piece(
+        &self,
+        _: &mut Live,
+        _: u32,
+        _: u32,
+        flags: u32,
+        bytes: &[u8],
+        sink: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        self.pieces.lock().unwrap().push((flags, bytes.to_vec()));
+        if flags & busbar_plugin_abi::plane::P_TRUST != 0 {
+            play(&[It::Respond(200), It::End], sink);
+        }
+        Ok(())
+    }
+
+    fn rewrite(
+        &self,
+        _: &mut Live,
+        _: &[u8],
+        _: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    fn end(&self, _: Live, _: &mut dyn FnMut(PlaneOut<'_>)) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    fn probe(&self, _: &TargetIn<'_>, _: &mut dyn FnMut(PlaneOut<'_>)) -> Result<Live, PortError> {
+        Err(nope())
+    }
+
+    fn render(
+        &self,
+        _: &PlaneIn<'_>,
+        _: u32,
+        _: &[u8],
+        _: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        Err(nope())
+    }
+
+    fn upstream(
+        &self,
+        _: &mut Live,
+        _: &TargetIn<'_>,
+        _: &mut dyn FnMut(PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        Err(nope())
+    }
+}
+
+/// The intent host of [`a_request_refused_at_its_admission_leaves_no_push_target`]: the trust book serves the
+/// agent, and each push target it is asked to write goes into the order, as "push_target set".
+struct TargetHost(Order);
+impl IntentHost for TargetHost {
+    fn lookup<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u32,
+        _: &'a [u8],
+        _: &'a mut Looked,
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn store<'a>(
+        &'a self,
+        _: Scope,
+        _: u32,
+        _: u64,
+        _: &'a [u8],
+        _: &'a [u8],
+    ) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn delete<'a>(&'a self, _: Scope, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn commit<'a>(
+        &'a self,
+        _: Scope,
+        _: &'a [CommitOp<'a>],
+    ) -> BoxFut<'a, Result<CommitOutcome, RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(CommitOutcome::Applied)))
+    }
+    fn push<'a>(&'a self, _: u64, _: &'a [u8]) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+    fn signal(&self, _: &[u8], _: Option<[u8; 32]>) {}
+    fn trust_serves(&self, _: &str, _: Option<(&str, Option<[u8; 32]>)>) -> u32 {
+        busbar_plugin_abi::plane::DISTRUST_NONE
+    }
+    fn push_target<'a>(
+        &'a self,
+        _: Option<crate::push::held::Setter<'a>>,
+        _: u32,
+        _: u64,
+        _: &'a [u8],
+    ) -> BoxFut<'a, Result<Option<Box<str>>, u32>> {
+        self.0.lock().unwrap().push("push_target set".into());
+        Box::pin(std::future::ready(Ok(Some("ref-1".into()))))
+    }
+}
+
+/// [`SettingPush`] served on `request` against [`TargetHost`], under `binder`'s hooks (`None`: the route has none).
+async fn serve_setting_push(
+    plane: &SettingPush,
+    request: &Request,
+    order: &Order,
+    binder: Option<Arc<Bindings>>,
+) -> Result<Ran, SessionError> {
+    let effects = Admitting {
+        pending: &request.pending,
+        hooks: binder.map(|binder| Invocation {
+            binder,
+            principal: None,
+            now_s: 1,
+            classes: Arc::default(),
+            journal: None,
+            unit: UnitKey::new(41),
+            records: None,
+        }),
+    };
+    let host = TargetHost(Arc::clone(order));
+    let resolver = Resolver::new(&host, None).with_principal("payer", &[]);
+    let refusals = CoreRefusals::new();
+    let drive: Drive<'_> = Drive {
+        resolver: &resolver,
+        members: None,
+        send: None,
+        protocol: "test",
+        refusals: &refusals,
+        effects: &effects,
+        books: &request.pending,
+        carrier: None,
+    };
+    Box::pin(crate::plane_driver::port_serve::run_session(
+        plane,
+        &req(),
+        b"{}",
+        drive,
+    ))
+    .await
+}
+
+/// 2A-sec RULING 02:30 (c): the push target a plane states beside its trust check is judged at the screen and
+/// answered there (P_PUSH, then P_TRUST), but written only at admission, with the request's other held writes. A
+/// request refused at its admission, by the money (402) or by a hook (409), leaves no target: nothing was
+/// written. Before, the screen refused the request (`HookPrerequisite`, 502), the a2a push deadlock of loop 40752.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_refused_at_its_admission_leaves_no_push_target() {
+    use busbar_plugin_abi::plane::{P_PUSH, P_TRUST};
+    // The money refuses.
+    let order = Order::default();
+    let paid = request(&order);
+    let plane = SettingPush::default();
+    let result = Box::pin(serve_setting_push(&plane, &paid, &order, None)).await;
+    assert!(
+        matches!(&result, Err(SessionError::AdmissionRefused(refusal)) if refusal.status == 402),
+        "{result:?}"
+    );
+    assert_eq!(plane.handed(), [P_PUSH, P_TRUST], "answered at the screen");
+    assert_eq!(
+        ordered(&order),
+        ["money"],
+        "the money was asked, and the refused request wrote no target"
+    );
+
+    // A hook refuses, before the money.
+    let order = Order::default();
+    let hooked = request(&order);
+    let plane = SettingPush::default();
+    let refusing = gate(Hook::answering(
+        "gate",
+        &order,
+        Ok(verdict(abi::VERB_REJECT, Some(409))),
+    ));
+    let selected = selecting(Vec::new(), vec![refusing], Vec::new());
+    let result = Box::pin(serve_setting_push(
+        &plane,
+        &hooked,
+        &order,
+        Some(bindings(&selected, gov_state().await)),
+    ))
+    .await;
+    assert!(
+        matches!(&result, Err(SessionError::HookRefused(refusal)) if refusal.status == 409),
+        "{result:?}"
+    );
+    assert_eq!(plane.handed(), [P_PUSH, P_TRUST], "answered at the screen");
+    assert_eq!(
+        ordered(&order),
+        ["gate"],
+        "the hook refused, the money was never asked, and no target was written"
+    );
+    assert!(hooked.pending.admitted().is_none(), "no unit was opened");
+}
+
 /// What a refusal's custody was handed: each record's hook, its head, and whether it failed.
 fn kept(records: &HookRecords) -> Vec<(String, busbar_kernel_audit::HookHead, bool)> {
     records
