@@ -175,6 +175,7 @@ fn counted_denial(
         DataRefused::NotAnUpgrade => (StepName::Decode, ReasonCode::MethodNotAllowed),
         DataRefused::Replay => (StepName::Authenticate, ReasonCode::Replayed),
         DataRefused::Capacity => (StepName::Arrival, ReasonCode::InFlightCap),
+        DataRefused::UnpaidCredentials => (StepName::Authenticate, ReasonCode::CredentialBudget),
         DataRefused::Unavailable => (StepName::Arrival, ReasonCode::DurabilityUnavailable),
         DataRefused::Unsupported
         | DataRefused::Trailers

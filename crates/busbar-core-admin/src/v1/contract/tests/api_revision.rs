@@ -1,116 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `ADMIN_API_REVISION` moves with the shape of the committed admin API document, and only with it.
+//! `ADMIN_API_REVISION` is one number per release, and the unreleased release's row holds the
+//! current shape of the committed admin API document.
 
 use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _, Value};
 
-/// Every admin API revision and the structure digest of the committed `openapi.json` at it, oldest
-/// first. When `api_revision_moves_with_the_document_shape` fails because the document changed
-/// shape, raise `ADMIN_API_REVISION` by one and append one row with the digest the failure prints.
-/// Never edit or remove a row: an old row is what an older engine reported.
-const API_REVISION_DIGESTS: &[(u32, &str)] = &[
-    (
-        1,
-        "1056059904688f1624efd1f074355e51a5d2c63c89d15e32feb2cc4ab9d25800",
-    ),
-    (
-        2,
-        "80315de24685e1fa65363fc5f0a77d48145c733bf83bd4d30de0be50e3719366",
-    ),
-    (
-        3,
-        "e7f2a92b5204a3d6c3b939e48360e5b472b428ea863ae0d6b851d9660309cdc6",
-    ),
-    (
-        4,
-        "16ec517e2e4da3818d653cd6a2cc9e808c3cf58a8d849afcf3f87fca5da5c87e",
-    ),
-    (
-        5,
-        "1f1ad6db7ea7620430363f0f47f2c007c825015297c4c7263700c89503452a24",
-    ),
-    (
-        6,
-        "8101d0794e1915f5a348ac3d1b4e5075fa8aede3748e73af4cbe36e005853c67",
-    ),
-    (
-        7,
-        "6eedd67293cb53e3b7a0347dadaf21dbafc8db840aea30f9ed6e14004ca743c4",
-    ),
-    (
-        8,
-        "2794b7639115089a62f25c7a3780ac9f02db01838ab50f0574046b55055c5846",
-    ),
-    (
-        9,
-        "5bc2e6e5b95671a1673418f85f41250c345734ab60c4b7f425a001932fb03372",
-    ),
-    (
-        10,
-        "51a868ff59c8de7e4ad98f575f128cda07aa15c2f5021d03fb31f28b2dd0a52b",
-    ),
-    (
-        11,
-        "4527854605a60948d457e02d89acb9f9eba59b4f9eb0062b3536966993def0a6",
-    ),
-    (
-        12,
-        "91ff28b6d18141c19bce3ed64755af6552a8df50936241bc69cb529c4d3011f3",
-    ),
-    (
-        13,
-        "26501233f2bc55ebefb1382177b6b86929ae7d386122f65cd1965bd7aa81c6a7",
-    ),
-    (
-        14,
-        "55a1d017db3d5c7b345e3da2dd906ba01c193d1abf2ba96084fcfec43880a2c2",
-    ),
-    (
-        15,
-        "a4ac5dcc5f9f1e458281aa7daefd0ccc2704391ee0376a58316a714557f58425",
-    ),
-    (
-        16,
-        "44db33669292109dc255fd61e465a25892a3926c1c301a5dd2676f95931744f7",
-    ),
-    (
-        17,
-        "fec6473fefe1a2dbaf62a2dcc7c28659312f060add0579b3afcfc582a9bf1f7f",
-    ),
-    (
-        18,
-        "8bcc627e9675ea55b7bd7a04cb3d6752fc8d8e815c9a707e636320cb1225727a",
-    ),
-    (
-        19,
-        "90fc9c556514cdff950decb7b451c5a07278e65a4271dcce33e3449e57506f66",
-    ),
-    (
-        20,
-        "375aaf17540531bebadd708b13b3bb4bf32737d67a95bd24c8c0f848a40c6ff8",
-    ),
-    (
-        21,
-        "081477071a2c47465e7010ecea8392224dcc6565135cc25b33e866220b97f14c",
-    ),
-    (
-        22,
-        "2bbe7bc18365bfb7bff91fcbf2551500a6aa2e339def55dfa9b9acac82b6c68e",
-    ),
-    (
-        23,
-        "06a0c0eca9eb4c8195a1273b26a4e06617efcb352e3f7a4a93c082506babf81a",
-    ),
-    (
-        24,
-        "cffc1177c7ab6c7bfd2a2cb168edf44ff584982630d2681282d7b71ac8d9e27a",
-    ),
-    (
-        25,
-        "e29b6f8b3f8920827cc2aeda0cd423568d42576ccac30345c68e4388af155497",
-    ),
-];
+/// The release this source was last cut from and the admin API revision that release served.
+/// 1.5.5 served no `api_revision` (a client reads its absence as revision 0).
+const LAST_RELEASE: (&str, u32) = ("1.5.5", 0);
+
+/// Every RELEASED admin API revision and the structure digest of the document it served, oldest
+/// first. Frozen: a released row is what a shipped engine reported, never edited or removed. A
+/// release appends the unreleased row here when it is cut and moves [`LAST_RELEASE`] with it.
+const RELEASED: &[(u32, &str)] = &[];
+
+/// The one UNRELEASED revision (1.6.0): the last release's revision plus one, and the structure
+/// digest of the committed `openapi.json` now. The number never moves during development (owner
+/// ruling VERSIONS-ARE-155-PLUS-ONE): a change that moves the document's shape edits this digest
+/// in the same commit, so an unrecorded shape change is still red.
+const UNRELEASED: (u32, &str) = (
+    1,
+    "95e7d4212068b40e6f96c5162af37a27409f349d0672869e1f3f91c375dc1c7c",
+);
 
 /// The committed document, published by the default distribution, which embeds and installs it
 /// (dist/default/Cargo.toml `[package.metadata.busbar.admin-openapi]`).
@@ -197,38 +109,55 @@ fn committed_shape_digest() -> String {
 }
 
 #[test]
-fn api_revision_moves_with_the_document_shape() {
-    for (index, (revision, _)) in API_REVISION_DIGESTS.iter().enumerate() {
+fn released_revisions_are_frozen_and_end_at_the_last_release() {
+    for (index, (revision, _)) in RELEASED.iter().enumerate() {
         assert_eq!(
             *revision as usize,
             index + 1,
-            "revisions are consecutive from 1, one row each"
+            "released revisions are consecutive from 1, one row per release"
         );
     }
-    for (index, (_, digest)) in API_REVISION_DIGESTS.iter().enumerate() {
+    for (index, (_, digest)) in RELEASED.iter().enumerate() {
         assert!(
-            API_REVISION_DIGESTS[..index]
+            RELEASED[..index]
                 .iter()
                 .all(|(_, earlier)| earlier != digest),
-            "two revisions cannot share one document shape ({digest})"
+            "two released revisions cannot share one document shape ({digest})"
         );
     }
-    let (revision, pinned) = API_REVISION_DIGESTS
-        .last()
-        .expect("at least revision 1 is pinned");
+    let (release, served) = LAST_RELEASE;
     assert_eq!(
-        *revision,
+        RELEASED.last().map_or(0, |(revision, _)| *revision),
+        served,
+        "the newest released row is the revision {release} served"
+    );
+}
+
+#[test]
+fn the_unreleased_revision_is_the_last_release_plus_one_and_holds_the_current_shape() {
+    let (revision, pinned) = UNRELEASED;
+    let (release, served) = LAST_RELEASE;
+    assert_eq!(
+        revision,
+        served + 1,
+        "the unreleased revision is {release}'s revision ({served}) plus one, however many \
+         changes the release carries"
+    );
+    assert_eq!(
         super::ADMIN_API_REVISION,
-        "ADMIN_API_REVISION is the newest pinned revision"
+        revision,
+        "ADMIN_API_REVISION is the unreleased revision; it does not move per change"
+    );
+    assert!(
+        RELEASED.iter().all(|(_, released)| *released != pinned),
+        "the unreleased revision cannot share a released document shape ({pinned})"
     );
     let digest = committed_shape_digest();
     assert_eq!(
-        digest,
-        *pinned,
-        "API_REVISION_DIGESTS: the committed openapi.json changed shape since revision {revision}. \
-         Raise ADMIN_API_REVISION to {next} and append ({next}, \"{digest}\") to \
-         API_REVISION_DIGESTS (description-only changes never land here)",
-        next = revision + 1,
+        digest, pinned,
+        "UNRELEASED: the committed openapi.json changed shape. Edit UNRELEASED's digest to \
+         \"{digest}\" in the same commit; do not raise ADMIN_API_REVISION (description-only \
+         changes never land here)"
     );
 }
 

@@ -34,11 +34,10 @@
 //!    [`crate::idempotency::IdempotencyCache`]; [`Verbs::execute`] refuses both verbs.
 //!
 //! Only once all of that has admitted the call does anything reach [`crate::governance::Governance`]
-//! or [`busbar_kernel::persistence::recovery_api::Store`]. That holds for the two disaster-recovery verbs too: their effect
-//! lands on the store rather than on governance, but they are new verbs like any other, so they
-//! reach the store only through [`Verbs::chain_break`] and [`Verbs::store_restore`], each of which
-//! runs the same admission first. The bound store is
-//! not handed out — a caller holding it could have run either with none of the checks,
+//! or [`busbar_kernel::persistence::recovery_api::Store`]. That holds for the disaster-recovery verb too: its effect
+//! lands on the store rather than on governance, but it is a new verb like any other, so it
+//! reaches the store only through [`Verbs::chain_break`], which runs the same admission first. The
+//! bound store is not handed out — a caller holding it could have run it with none of the checks,
 //! and nothing in the type system would have asked it not to.
 
 use crate::governance::{Governance, GovernanceError};
@@ -164,28 +163,6 @@ impl<G: Governance, S: Store + ?Sized> Verbs<G, S> {
         self.bound_store()
             .map_err(store_error_into_refusal)?
             .chain_break(admin)
-            .await
-            .map_err(store_error_into_refusal)
-    }
-
-    /// `backup_ref` is the reference the request body names, `None` when it names no usable one.
-    /// The call is admitted first and only then validated, so a malformed body is refused
-    /// (`Validation`) after it has spent its budget unit, like every other refused write: refused
-    /// before admission it would be an audited write that spends nothing.
-    pub async fn store_restore(
-        &self,
-        admin: &Grant<AdminVerb>,
-        actor: &str,
-        granted: VerbScope,
-        now: u64,
-        backup_ref: Option<&str>,
-    ) -> Result<(), Refusal> {
-        self.admit(KernelVerb::StoreRestore, actor, granted, now)?;
-        let backup_ref =
-            backup_ref.ok_or(Refusal::new(RefusalStep::Verify, ReasonCode::Validation))?;
-        self.bound_store()
-            .map_err(store_error_into_refusal)?
-            .store_restore(admin, backup_ref)
             .await
             .map_err(store_error_into_refusal)
     }
