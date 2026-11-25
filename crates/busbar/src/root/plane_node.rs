@@ -1087,7 +1087,7 @@ impl busbar_kernel::plane_driver::HookJournal for NodeEndPost {
 }
 
 /// A unit's captured checkpoint facts, borrowed from the open unit: the fields of
-/// [`crate::root::durability::RunningAudit`], in its order and its shapes, so they serialize to the
+/// `RunningAudit` (the deleted custody record), in its order and its shapes, so they serialize to the
 /// very bytes that record reads back.
 #[derive(serde::Serialize)]
 struct RunningAuditFacts<'a> {
@@ -1107,7 +1107,7 @@ struct RunningAuditFacts<'a> {
 }
 
 /// The selected identity a checkpoint captures, borrowed from the open unit: the fields of
-/// [`crate::root::durability::SelectedAuditIdentity`], in its order and its shapes, so they
+/// `SelectedAuditIdentity` (the deleted custody record), in its order and its shapes, so they
 /// serialize to the very bytes that record reads back. Capturing it copies nothing.
 #[derive(serde::Serialize)]
 struct SelectedIdentityFacts<'a> {
@@ -1122,7 +1122,7 @@ struct SelectedIdentityFacts<'a> {
 }
 
 /// The delegated token a checkpoint captures, borrowed from the open unit: the fields of
-/// [`crate::root::durability::CapturedDelegate`], in its order and its shapes.
+/// `CapturedDelegate` (the deleted custody record), in its order and its shapes.
 #[derive(serde::Serialize)]
 struct DelegateIdentityFacts<'a> {
     id: &'a str,
@@ -1690,80 +1690,6 @@ fn a_native_unit_that_dialled_nothing_seals_its_admitted_walk() {
     );
 }
 
-/// The selected identity a checkpoint captures is borrowed from the open unit; what it writes
-/// is byte for byte what the owned record ([`crate::root::durability::SelectedAuditIdentity`])
-/// writes and reads back, with a user and without, with labels and without, with a delegated
-/// token and without (A2 v2 section 9).
-#[cfg(test)]
-#[test]
-fn the_captured_selected_identity_is_the_bytes_its_record_reads_back() {
-    let kept: Vec<(Arc<str>, String)> = vec![
-        (Arc::from("x-team"), "blue".to_owned()),
-        (Arc::from("x-env"), "prod \"quoted\"".to_owned()),
-    ];
-    let none: &[(Arc<str>, String)] = &[];
-    let token = busbar_kernel_audit::DelegateFacts {
-        id: "dt_child".to_owned(),
-        chain: vec!["dt_parent".to_owned()],
-        exp: 1_700_000_900,
-        audience: Some("urn:test:example".to_owned()),
-        ceiling: Some(5_000_000),
-        scope_digest: [0x5c; 32],
-    };
-    for labels in [&kept[..], none] {
-        for user in [None, Some("user-1")] {
-            for delegate in [None, Some(&token)] {
-                let borrowed = SelectedIdentityFacts {
-                    node: 7,
-                    boot_nonce: [0xab; 16],
-                    user,
-                    labels: LabelFacts(labels),
-                    minted_via: None,
-                    delegate: delegate.map(DelegateIdentityFacts::of),
-                };
-                let owned = crate::root::durability::SelectedAuditIdentity {
-                    node: 7,
-                    boot_nonce: [0xab; 16],
-                    user: user.map(str::to_owned),
-                    labels: labels
-                        .iter()
-                        .map(|(name, value)| (name.to_string(), value.clone()))
-                        .collect(),
-                    minted_via: None,
-                    delegate: delegate.map(|delegate| crate::root::durability::CapturedDelegate {
-                        id: delegate.id.clone(),
-                        chain: delegate.chain.clone(),
-                        exp: delegate.exp,
-                        audience: delegate.audience.clone(),
-                        ceiling: delegate.ceiling,
-                        scope_digest: delegate.scope_digest,
-                    }),
-                };
-                let written = busbar_contract::json::to_vec(&borrowed).expect("it serializes");
-                assert_eq!(
-                    Some(&written),
-                    busbar_contract::json::to_vec(&owned).ok().as_ref()
-                );
-                let back: crate::root::durability::SelectedAuditIdentity =
-                    busbar_contract::json::parse(&written).expect("it reads back");
-                assert_eq!(
-                    back.delegate.map(|captured| (
-                        captured.id,
-                        captured.chain,
-                        captured.scope_digest
-                    )),
-                    delegate.map(|token| (
-                        token.id.clone(),
-                        token.chain.clone(),
-                        token.scope_digest
-                    )),
-                    "the captured delegate reads back"
-                );
-            }
-        }
-    }
-}
-
 /// RED (ADMIN-API-1.6 §9): a walk that failed over seals one attempt per dial, the earlier ones
 /// `failover` and the last by how the unit ended; dials beyond the slots are only counted.
 #[cfg(test)]
@@ -2072,73 +1998,3 @@ mod node_money_tests;
 #[cfg(test)]
 #[path = "tests/plane_node_record.rs"]
 mod record_tests;
-
-#[cfg(test)]
-#[test]
-fn checkpoint_facts_serialize_to_the_running_audit_record_bytes() {
-    let hooks = [
-        HookApplied {
-            hook: Text::fixed("guard"),
-            head: busbar_kernel_audit::HookHead::Modify,
-            failed: false,
-        },
-        HookApplied {
-            hook: Text::fixed("late"),
-            head: busbar_kernel_audit::HookHead::Veto,
-            failed: true,
-        },
-    ];
-    let borrowed = RunningAuditFacts {
-        selected_identity: None,
-        incarnation: 7,
-        principal: "key-1",
-        op_class: "call",
-        origin: "direct",
-        parent: Some(3),
-        wall: 1_700_000_000,
-        mono: 42,
-        destination: Some("plane\u{1f}upstream"),
-        rate_card: Some([9; 20]),
-        policy_epoch: 5,
-        hooks: HookFacts(&hooks),
-    };
-    let owned = crate::root::durability::RunningAudit {
-        selected_identity: None,
-        incarnation: 7,
-        principal: "key-1".to_owned(),
-        op_class: "call".to_owned(),
-        origin: "direct".to_owned(),
-        parent: Some(3),
-        wall: 1_700_000_000,
-        mono: 42,
-        destination: Some("plane\u{1f}upstream".to_owned()),
-        rate_card: Some([9; 20]),
-        policy_epoch: 5,
-        hooks: vec![
-            ("guard".to_owned(), "modify".to_owned(), false),
-            ("late".to_owned(), "veto".to_owned(), true),
-        ],
-    };
-    assert_eq!(
-        busbar_contract::json::to_vec(&borrowed).unwrap(),
-        busbar_contract::json::to_vec(&owned).unwrap()
-    );
-    let empty = RunningAuditFacts {
-        destination: None,
-        parent: None,
-        rate_card: None,
-        hooks: HookFacts(&[]),
-        ..borrowed
-    };
-    let empty_owned = crate::root::durability::RunningAudit {
-        destination: None,
-        parent: None,
-        rate_card: None,
-        hooks: Vec::new(),
-        ..owned
-    };
-    assert_eq!(
-        busbar_contract::json::to_vec(&empty).unwrap(),
-        busbar_contract::json::to_vec(&empty_owned).unwrap()
-    );
-}

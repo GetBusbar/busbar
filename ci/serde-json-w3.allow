@@ -132,7 +132,6 @@ crates/busbar-kernel/tests/removed_w2g_keys.rs                                  
 crates/busbar-kernel/tests/resource_ownership.rs                                           # D
 crates/busbar/Cargo.toml                                                                   # D
 crates/busbar/src/root/boot.rs                                                             # D
-crates/busbar/src/root/durability/unit_checkpoint_tests.rs                                 # D
 crates/busbar/src/root/min3_boot.rs                                                        # D
 crates/busbar/src/root/min3_provider_plan.rs                                               # D
 crates/busbar/src/root/off_path/door_steps.rs                                              # D
@@ -198,7 +197,6 @@ crates/busbar/src/tests/kernel_application/misc_ingress_terminal.rs             
 crates/busbar/src/tests/kernel_application/misc_snapshot_fields.rs                         # D
 crates/busbar/src/tests/kernel_application/plane_driver_health.rs                          # D
 crates/busbar/src/tests/kernel_application/plane_driver_host.rs                            # D
-crates/busbar/src/tests/kernel_application/recovery_flusher_actual.rs                      # D
 crates/busbar/src/tests/kernel_application/router.rs                                       # D
 crates/busbar/src/tests/kernel_application/state.rs                                        # D
 crates/busbar/src/tests/oauth2_application/consent_tests.rs                                # D
