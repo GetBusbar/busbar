@@ -1731,6 +1731,7 @@ fn carry_cut_mid_flight(body_held: bool) -> (Carried, Vec<u32>, bool, Handed) {
             &NoBooks,
             &mut follow,
             vec![further(2), further(3)],
+            Some(&cut),
         ),
     ));
     drop(follow);
