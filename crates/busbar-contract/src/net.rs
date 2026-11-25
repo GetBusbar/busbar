@@ -351,9 +351,7 @@ pub fn host_ip(host: &str) -> Option<IpAddr> {
 pub fn ip_is_loopback(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback(),
-        IpAddr::V6(v6) => {
-            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
-        }
+        IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4().is_some_and(|v4| v4.is_loopback()),
     }
 }
 
@@ -369,7 +367,14 @@ pub fn host_is_loopback(host: &str) -> bool {
     let name = bare.strip_suffix('.').unwrap_or(bare);
     match host_ip(name) {
         Some(ip) => ip_is_loopback(ip),
-        None => name.eq_ignore_ascii_case("localhost"),
+        None => {
+            const UNDER: &str = ".localhost";
+            name.eq_ignore_ascii_case("localhost")
+                || (name.len() > UNDER.len()
+                    && name
+                        .get(name.len() - UNDER.len()..)
+                        .is_some_and(|tail| tail.eq_ignore_ascii_case(UNDER)))
+        }
     }
 }
 
