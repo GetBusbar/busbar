@@ -13,6 +13,7 @@ use std::path::Path;
 use crate::Outcome;
 
 mod binary_size;
+mod fleet_pins;
 mod forks;
 
 pub(crate) fn size(root: &Path, rest: &[String]) -> Outcome {
@@ -24,8 +25,7 @@ pub(crate) fn fork_pins(root: &Path, rest: &[String]) -> Outcome {
 }
 
 pub(crate) fn fleet_compile(root: &Path, rest: &[String]) -> Outcome {
-    let _ = (root, rest);
-    Err("fleet-compile: not implemented yet".to_owned())
+    fleet_pins::run(root, rest)
 }
 
 #[cfg(test)]
