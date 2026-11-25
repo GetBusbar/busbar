@@ -1612,7 +1612,6 @@ async fn test_budget_sweep_is_window_agnostic_across_cotenants() {
 
     let seeded = |window_start: u64, requests: u64, dirty: bool| BudgetCell {
         flushing_windows: Default::default(),
-        correction: None,
         group_owners: Default::default(),
         flushing: 0,
         window_start,
@@ -1688,7 +1687,6 @@ async fn test_budget_sweep_staleness_boundary_is_exact() {
 
     let seeded = |window_start: u64, last_touch: u64| BudgetCell {
         flushing_windows: Default::default(),
-        correction: None,
         group_owners: Default::default(),
         flushing: 0,
         window_start,
@@ -3388,7 +3386,6 @@ async fn test_budget_sweep_evicts_idle_attribution_cells_but_never_group_caps() 
 
     let all_time = |requests: u64, dirty: bool, last_touch: u64| BudgetCell {
         flushing_windows: Default::default(),
-        correction: None,
         group_owners: Default::default(),
         flushing: 0,
         window_start: 0,
@@ -4493,7 +4490,6 @@ async fn test_budget_sweep_only_exempts_group_cells_that_still_enforce_a_cap() {
 
     let idle = || BudgetCell {
         flushing_windows: Default::default(),
-        correction: None,
         group_owners: Default::default(),
         flushing: 0,
         window_start: 0,
@@ -4559,7 +4555,6 @@ async fn test_reclaim_group_cells_drops_every_window_and_scope_of_that_group() {
     let now = 1_700_000_040u64;
     let cell = BudgetCell {
         flushing_windows: Default::default(),
-        correction: None,
         group_owners: Default::default(),
         flushing: 0,
         window_start: 0,
@@ -4716,7 +4711,6 @@ async fn test_sweep_exemption_survives_a_group_name_containing_the_id_delimiters
 
     let idle = || BudgetCell {
         flushing_windows: Default::default(),
-        correction: None,
         group_owners: Default::default(),
         flushing: 0,
         window_start: 0,
@@ -4768,7 +4762,6 @@ async fn test_reclaim_group_cells_never_takes_a_longer_name_that_shares_the_at_p
     let now = 1_700_000_040u64;
     let cell = BudgetCell {
         flushing_windows: Default::default(),
-        correction: None,
         group_owners: Default::default(),
         flushing: 0,
         window_start: 0,
