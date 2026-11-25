@@ -2350,7 +2350,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
                 .as_ref()
                 .is_some_and(|context| context.same_unit(request.context()))
             || !request.accepts_forward(routes, wants.member.as_deref(), wants.upstream.as_deref())
-            || !super::port_upstream::attempts_driven(data, false)
+            || !super::port_upstream::attempts_driven(data)
         {
             return Err(SessionError::NotDriven);
         }
