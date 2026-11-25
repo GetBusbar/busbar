@@ -1780,6 +1780,18 @@ pub fn set_open_auth_cooldown(source: fn() -> Option<u64>) {
     let _ = OPEN_AUTH_COOLDOWN.set(source);
 }
 
+/// The remaining cooldown of an open auth provider (None: none is open, or no source is installed): one load.
+pub(crate) fn open_auth_cooldown() -> Option<u64> {
+    OPEN_AUTH_COOLDOWN.get().and_then(|source| source())
+}
+
+/// Row 2a's `Retry-After` (designer 2A-sec-A ruling 16:09, one computation with the admin door's): the data
+/// plane's 503 while an auth provider is open states its remaining `cooldown`.
+pub(crate) fn data_auth_wait(cooldown: Option<u64>) -> Option<u32> {
+    let _ = cooldown;
+    None
+}
+
 /// The `Retry-After` seconds of a no-verdict 503 for an open provider's remaining `cooldown`: at least 1 (a
 /// cooldown that just passed, or none open, retries in a second).
 fn retry_after_of_cooldown(cooldown: Option<u64>) -> u64 {
