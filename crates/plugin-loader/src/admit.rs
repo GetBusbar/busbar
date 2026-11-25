@@ -101,8 +101,7 @@ impl Signer {
     /// statements (boundary ruling, designer 2A-sec-A 16:07 item 2). No ABI fact states it.
     #[must_use]
     pub fn may_name_operator_reach(&self) -> bool {
-        // RED STUB: fails open until the fix.
-        true
+        self.compiled_in()
     }
 
     /// Who vouched for the image, as an audit row names it: `linked` for an image this build compiles in,
