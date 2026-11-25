@@ -599,13 +599,6 @@ const DYNAMIC: &[Dynamic] = &[
               else; each `UnitAuditRow::new(` caller is an emitter site)",
     },
     Dynamic {
-        file: "busbar-kernel/src/audit/auditlog.rs",
-        expr: "OperatorAudit::RefusedChanged.action()",
-        feeds: &[],
-        listed: &["auth.operator.refused"],
-        why: "OperatorAudit::action",
-    },
-    Dynamic {
         file: "busbar-kernel/src/audit/events.rs",
         expr: "event.action",
         feeds: &[],

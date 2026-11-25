@@ -2167,14 +2167,19 @@ async fn build_app_native(
         read.check_plugins(&plugins_cfg)?;
     }
     config::security_policy::check_candidate(prior, &cfg, &plugins_cfg)?;
-    // The operator credential is bound at process start: a rebuild that changes it is refused here,
-    // before any of its instances open (only a restart changes it, and boot audits it).
-    if let Some(running) = prior {
-        config::operator_file::operator_credential_unchanged(
-            &cfg.identity_providers,
-            &running.identity_providers,
-        )?;
-    }
+    // A rebuild that changes the operator credential is applied (owner's rule Q4-RELOAD-CRED): the
+    // candidate's admin chain is installed over its own definitions, and each changed definition
+    // is audited once, when the candidate goes live.
+    let operator_change = prior
+        .map(|running| {
+            config::operator_file::operator_credential_changes(
+                &cfg.identity_providers,
+                &running.identity_providers,
+            )
+        })
+        .unwrap_or_default();
+    // Removing it is refused as a restart finding (j1), before any of the candidate opens.
+    config::operator_file::operator_credential_not_removed(&operator_change)?;
     // The operator file-policy reference (§3.6.1): a disk read sets it on the candidate; every
     // other build carries the running generation's unchanged.
     let operator_file_defs = cfg
@@ -3117,6 +3122,10 @@ async fn build_app_native(
             held.carry_named(marker, named);
         }
     }
+    // The reload's operator rows (Q4-RELOAD-CRED): one per changed definition, naming it and what
+    // changed, never its settings. Carried with the built candidate and written when it goes live
+    // (`AppHandle`'s publication), so a build or publication refused after this point writes none.
+    app.operator_reload_rows = Arc::new(std::sync::Mutex::new(operator_change));
     Ok((
         app,
         rotate_gov_credentials,
