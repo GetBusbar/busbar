@@ -351,7 +351,7 @@ async fn a_stored_pre_release_record_refuses_its_bucket_for_the_window() {
 #[tokio::test]
 async fn a_record_of_an_unknown_version_grants_nothing() {
     let store = FleetCapStore::new(crate::real_store::core().await);
-    let future = br#"{"version":3,"requests":0,"count":0,"spend":0,"units":[]}"#.to_vec();
+    let future = br#"{"version":4,"requests":0,"count":0,"spend":0,"units":[]}"#.to_vec();
     assert!(store
         .put_bytes(address("group:bf-new@day", 1), None, future)
         .await
