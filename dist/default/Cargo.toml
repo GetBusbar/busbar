@@ -784,7 +784,7 @@ busbar-store-memory = { git = "https://github.com/GetBusbar/busbar-store-memory"
 # by the github URL, which the [patch] below resolves to this tree's crates. The instance name stays `mcp`.
 # Pinned at 8a03a12 (tag engine-pin-8a03a12): 28e3f87 without 570f306/6d87cdf, the /*/env/* secret
 # declaration for a 1.5.x tools: shape that 1.5.5 never had (V155-TRUTH).
-busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "b2cbe5ee9776460af4319614494f1f1f222d247f" }
+busbar-plane-tools = { git = "https://github.com/GetBusbar/busbar-plane-mcp", rev = "cc781a7ced1b7ebae1689f1cd3f8859535ce425e" }
 # Published MIN-3 decisions implementation, linked through its PLUGIN header. 096aaef states its members
 # at D_UPSTREAM_PATH /models/* (ROOT-TERM-CUT G4, CM-1): `decisions.models` routes through the provider catalog.
 # 580aefa (integration head) refuses an unknown section member by name and renders the unverified 401 in the
