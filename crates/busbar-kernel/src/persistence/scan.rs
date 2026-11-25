@@ -59,7 +59,29 @@ impl CoreStore {
         &self,
         namespace: NamespaceId,
         prefix: Vec<u8>,
+        after: Option<Vec<u8>>,
+    ) -> Result<Collection, Failure> {
+        self.pages(namespace, prefix, after, false).await
+    }
+
+    /// A live, forward-only read of every row under `prefix`: each page is read at the generation
+    /// it observes, so a write between pages never refuses the read (no snapshot claim). Only for
+    /// a namespace whose rows are never removed or rewritten, where every row a write adds is
+    /// either read whole or not at all: a history's partition index and its append partitions.
+    pub(crate) async fn scan_live(
+        &self,
+        namespace: NamespaceId,
+        prefix: Vec<u8>,
+    ) -> Result<Vec<(Address, Secret<Vec<u8>>)>, Failure> {
+        Ok(self.pages(namespace, prefix, None, true).await?.rows)
+    }
+
+    async fn pages(
+        &self,
+        namespace: NamespaceId,
+        prefix: Vec<u8>,
         mut after: Option<Vec<u8>>,
+        live: bool,
     ) -> Result<Collection, Failure> {
         let limits = self.limits();
         let mut rows = Vec::new();
@@ -72,16 +94,16 @@ impl CoreStore {
                     namespace,
                     prefix: prefix.clone(),
                     after: after.clone(),
-                    generation,
+                    generation: generation.filter(|_| !live),
                     // An initial seek is a lower bound, not a continuation from
                     // an observed generation. Admit that first page explicitly;
-                    // every later page pins the generation it returns.
-                    allow_change: generation.is_none() && after.is_some(),
+                    // every later page pins the generation it returns (a live read pins none).
+                    allow_change: live || generation.is_none() && after.is_some(),
                     max_items: limits.scan_items,
                     max_bytes: limits.scan_bytes,
                 }))
                 .await?;
-            if generation.is_some_and(|expected| expected != page.generation) {
+            if !live && generation.is_some_and(|expected| expected != page.generation) {
                 return Err(Failure::StaleScan);
             }
             generation = Some(page.generation);
