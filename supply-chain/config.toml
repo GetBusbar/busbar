@@ -61,6 +61,10 @@ notes = "Exact-revision Git fork of sonic-rs 0.5.11; see its exemption."
 audit-as-crates-io = true
 notes = "Unchanged sonic-simd 0.1.4 from the sonic-rs fork repository; see the sonic-rs exemption."
 
+[policy.tikv-jemalloc-ctl]
+audit-as-crates-io = true
+notes = "In-tree at third_party/tikv-jemalloc-ctl ([patch.crates-io] at the root): the exact tikv-jemalloc-ctl 0.6.1 crates.io source (checksum 661f1f6a) plus one change, its paste dependency renamed to the maintained drop-in pastey 0.2.3 (paste is unmaintained, RUSTSEC-2024-0436; busbar#474). Upstream dropped paste in tikv/jemallocator#189, unreleased. Test-only (dev-dependencies of busbar and busbar-kernel)."
+
 [policy.tungstenite]
 audit-as-crates-io = true
 
@@ -552,8 +556,8 @@ criteria = "safe-to-deploy"
 version = "0.9.12"
 criteria = "safe-to-deploy"
 
-[[exemptions.paste]]
-version = "1.0.15"
+[[exemptions.pastey]]
+version = "0.2.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.pem]]
