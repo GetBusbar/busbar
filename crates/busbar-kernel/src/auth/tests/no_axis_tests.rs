@@ -1040,6 +1040,39 @@ fn the_declared_authorize_origins_take_the_one_loopback_rule() {
     }
 }
 
+/// 2B-features 19:02 J2: the pin is decided by the ONE origin function the begin's `Location`
+/// check reads: an authorization endpoint spelled with four slashes, a %-encoded host or an
+/// upper-case scheme pins the origin that parser reads, and one carrying user info pins none.
+#[test]
+fn the_pin_reads_the_spellings_the_location_check_reads() {
+    for (endpoint, origin) in [
+        (
+            "https:////idp.example/authorize",
+            Some("https://idp.example"),
+        ),
+        (
+            "https://idp%2Eexample/authorize",
+            Some("https://idp.example"),
+        ),
+        (
+            "HTTPS://IDP.example:443/authorize",
+            Some("https://idp.example"),
+        ),
+        ("https://user@idp.example/authorize", None),
+        ("https://:pass@idp.example/authorize", None),
+    ] {
+        let cfg = native_hosted_login_with(serde_json::json!({ "authorize_url": endpoint }));
+        let methods = login(&cfg).expect("builds");
+        let method = methods.methods.get("corp-sso").expect("a login method");
+        let declared: Vec<&str> = method.authorize_origins.iter().map(|o| &**o).collect();
+        assert_eq!(
+            declared,
+            origin.into_iter().collect::<Vec<_>>(),
+            "{endpoint} pins the one origin function's reading"
+        );
+    }
+}
+
 /// A writer the warnings a closure raises are captured into.
 #[derive(Clone, Default)]
 struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
