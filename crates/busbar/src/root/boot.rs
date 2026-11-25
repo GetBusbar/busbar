@@ -241,6 +241,34 @@ async fn refuse_older_format_custody(
     if !older {
         return Ok(());
     }
+    // THE SWITCH, freeze bar 1 (designer 1A-switch, SW-BRICK CHANGE): the scan below is bound to
+    // the step only if no node of the build that wrote the store still runs: such a node could
+    // commit custody after the scan and before the opening, which then fences it, strands its
+    // custody at the new format and loses its unsaved counts. So the one-way step is refused while
+    // another node's lease is live in the node registry: the ONE function the principal
+    // transition's apply uses too. Nothing was written.
+    let leases = busbar_kernel::governance::principal_transition::node_leases_before_admission(
+        Arc::clone(backend),
+        limits,
+    )
+    .await
+    .map_err(|error| {
+        format!(
+            "Store format admission refused: the node registry could not be read, so no \
+                 node of the older build can be proven stopped ({error}); nothing was written"
+        )
+    })?;
+    if let Some(refusal) = leases.refusal("Store format admission") {
+        return Err(format!(
+            "{}: {refusal}",
+            busbar_kernel::diagnostics::FORMAT_MIGRATION_WAITING.banner()
+        ));
+    }
+    // NOT YET BOUND TO THE OPENING (BAR13 NEEDS, kernel `persistence/startup.rs`): the lease rows
+    // observed here (`leases.observed`, exact predicates) belong in the opening's own predicates,
+    // so a node that renews between this read and the opening fails it. Until the Startup takes
+    // them, the refusal above is a read before the step, as the custody scan is.
+    drop(leases);
     super::boot_app::refuse_leftover_custody(
         busbar_kernel::governance::persistence::custody_leftover::leftover_custody_before_admission(
             Arc::clone(backend),
