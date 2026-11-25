@@ -11,7 +11,7 @@
 //! Every state change is one transition: the word moves, the cell moves, and one `plugin.health` row (the
 //! health sink) and one log line name the kind, the instance, the new state and its cause.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use busbar_kernel_breaker::cell::{
@@ -55,13 +55,14 @@ pub(crate) struct PluginBreaker {
     /// return applies only while nothing reopened the instance since that hang. Cold mutex only.
     opened: AtomicU64,
     /// Designer 2A-sec-B M1: answers the gate let through on its cold side (a FAULTED instance's calls, the
-    /// recovery probe) that no judge has refused yet. Raised without a lock by the gate's report
-    /// ([`SlotTable::answered`]); lowered by a judge's refusal and emptied when the answers are taken as accepted,
-    /// both under the cold mutex. Not a fault count: the breaker cell keeps the only one.
+    /// recovery probe) that no judge has refused yet and no watchdog tick has seen yet (unripe). Raised without a
+    /// lock by the gate's report ([`SlotTable::answered`]); lowered by a judge's refusal and moved to `ripe` by the
+    /// watchdog's tick, both under the cold mutex. Not a fault count: the breaker cell keeps the only one.
     answered: AtomicU32,
-    /// The watchdog saw `answered` non-zero on its last tick (cold mutex only): on the next tick still with no
-    /// refusal emptying it, the answers are accepted.
-    ripe: AtomicBool,
+    /// Designer 2A-sec M1a: the answered calls a watchdog tick has already seen, with no refusal taking them since
+    /// (cold mutex only). Only these are accepted: at the next tick, or by a call's own fault. Never another call's
+    /// unripe answer.
+    ripe: AtomicU32,
 }
 
 impl PluginBreaker {
@@ -74,7 +75,7 @@ impl PluginBreaker {
             trips: AtomicU64::new(0),
             opened: AtomicU64::new(0),
             answered: AtomicU32::new(0),
-            ripe: AtomicBool::new(false),
+            ripe: AtomicU32::new(0),
         }
     }
 
@@ -927,8 +928,11 @@ impl SlotTable {
     }
 
     /// Under the cold mutex, before a fault of the instance is charged. A judge's refusal (`refused`) is the
-    /// verdict on one answered call. Any other fault is a call's own (no answer was let through): the answered
-    /// calls before it were taken, so they are accepted first and the fault starts a new streak (B1).
+    /// verdict on one answered call: it leaves the count, the oldest first (a ripe answer before an unripe one).
+    /// Any other fault is a call's own (no answer was let through): the RIPE answers before it (seen on a watchdog
+    /// tick with no refusal since) are accepted first and the fault starts a new streak (B1). An answer the watchdog
+    /// has not seen yet may still be refused by its judge: it stays counted, never accepted by another call's fault
+    /// (designer 2A-sec M1a: else "X answered, Y's own fault, X refused" clears the streak every round).
     pub(crate) fn before_fault_locked(
         &self,
         epoch: u32,
@@ -938,24 +942,27 @@ impl SlotTable {
         refused: bool,
         now: u64,
     ) {
-        if breaker.answered.load(Ordering::Relaxed) == 0 {
-            return;
-        }
         if !refused {
-            self.accept_locked(epoch, cell, rec, breaker, now);
+            if breaker.ripe.load(Ordering::Relaxed) != 0 {
+                self.accept_locked(epoch, cell, rec, breaker, now);
+            }
             return;
         }
-        let left = breaker
-            .answered
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
-            .map_or(0, |n| n - 1);
-        if left == 0 {
-            breaker.ripe.store(false, Ordering::Relaxed);
+        let one_less = |n: u32| n.checked_sub(1);
+        if breaker
+            .ripe
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, one_less)
+            .is_err()
+        {
+            let _ = breaker
+                .answered
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, one_less);
         }
     }
 
-    /// Under the cold mutex, at the watchdog's tick: answered calls the last tick already saw, with no refusal
-    /// emptying them since, are accepted; answered calls seen for the first time wait one more tick for a judge.
+    /// Under the cold mutex, at the watchdog's tick: the ripe answers (the last tick already saw them, no refusal
+    /// took them since) are accepted; the answers seen for the first time ripen and wait one more tick for a
+    /// judge. An instance an acceptance returned to LIVE (the streak cleared, the probe closed) keeps no count.
     fn ripen_locked(
         &self,
         epoch: u32,
@@ -964,17 +971,17 @@ impl SlotTable {
         breaker: &PluginBreaker,
         now: u64,
     ) {
-        if breaker.answered.load(Ordering::Relaxed) == 0 {
-            breaker.ripe.store(false, Ordering::Relaxed);
-            return;
-        }
-        if breaker.ripe.swap(true, Ordering::Relaxed) {
+        if breaker.ripe.load(Ordering::Relaxed) != 0 {
             self.accept_locked(epoch, cell, rec, breaker, now);
+        }
+        let fresh = breaker.answered.swap(0, Ordering::Relaxed);
+        if cell.state(epoch) != Some(SlotCell::LIVE) {
+            breaker.ripe.fetch_add(fresh, Ordering::Relaxed);
         }
     }
 
-    /// Under the cold mutex: the answered calls are accepted. A FAULTED instance's streak clears; an instance whose
-    /// recovery probe was answered closes (a served answer).
+    /// Under the cold mutex: the ripe answers are accepted (the unripe ones stay counted). A FAULTED instance's
+    /// streak clears; an instance whose recovery probe was answered closes (a served answer).
     fn accept_locked(
         &self,
         epoch: u32,
@@ -983,8 +990,7 @@ impl SlotTable {
         breaker: &PluginBreaker,
         now: u64,
     ) {
-        breaker.answered.store(0, Ordering::Relaxed);
-        breaker.ripe.store(false, Ordering::Relaxed);
+        breaker.ripe.store(0, Ordering::Relaxed);
         match cell.state(epoch) {
             Some(SlotCell::FAULTED) => Self::streak_cleared_locked(epoch, cell, breaker, now),
             Some(SlotCell::OPEN) if breaker.cell.state() == BreakerState::HalfOpen => {
