@@ -910,9 +910,13 @@ async fn a_cancelled_stream_meters_only_a_reported_bill() {
             .collect(),
         unread: None,
     };
+    // ONE TAIL PER ORDINARY UNIT (designer ruling, M10 net at end, finding 1): the cancel bills in
+    // memory and its tail is held until the unit's settlement carries it, so each unit is settled
+    // (the client went: 499) before its committed metering is read.
     let r = rig(None, 0).await;
     r.money.served(&ctx(1), "m", "acme");
     r.money.cancelled(&ctx(1), &bill(vec![(INPUT, 0)]));
+    r.money.settle_end(UnitKey::new(1), 499);
     assert!(
         metering_rows(&r).await.is_empty(),
         "a zero bill meters nothing"
@@ -920,6 +924,7 @@ async fn a_cancelled_stream_meters_only_a_reported_bill() {
     let r = rig(None, 0).await;
     r.money.served(&ctx(1), "m", "acme");
     r.money.cancelled(&ctx(1), &bill(vec![(INPUT, 30)]));
+    r.money.settle_end(UnitKey::new(1), 499);
     let rows = metering_rows(&r).await;
     assert_eq!((rows.len(), metered(&rows[0], "input")), (1, 30_000_000));
 }
@@ -1361,8 +1366,12 @@ async fn a_delayed_session_refunds_only_the_fee_its_admission_charged() {
     let next = 1_701_388_800;
     let arrived = next - 1;
     for answered in [false, true] {
+        // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch): the rolled month
+        // is read from the store's committed rows, so this thread's tails are committed first.
+        let store = crate::real_store::core().await;
+        let mut cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
         let gov = Arc::new(
-            GovState::new_with_core(crate::real_store::core().await, None, None)
+            GovState::new_with_core(store, None, None)
                 .await
                 .expect("gov"),
         );
@@ -1398,6 +1407,7 @@ async fn a_delayed_session_refunds_only_the_fee_its_admission_charged() {
         }
         money.session_ended(&ctx(1));
         money.settle_end(UnitKey::new(1), 101);
+        cold.commit().await;
         let old_spend = if answered { 43 } else { 40 };
         for (bucket, period, at, expected) in [
             ("k", WINDOW_TOTAL, next, old_spend + 40),
@@ -1706,8 +1716,9 @@ async fn admitted_child_prices_nonzero_usage_under_exactly_one_real_fee() {
     r.money.settle_end(UnitKey::new(1), 503);
     assert_eq!(
         usage(&r).await.1,
-        5,
-        "parent refund waits for the actual child"
+        priced + 5,
+        "parent refund waits for the actual child; the held child session's accepted report is in \
+         the cells at once (B2b)"
     );
     r.money.session_ended(&ctx(2));
     r.money.settle_end(UnitKey::new(2), 200);

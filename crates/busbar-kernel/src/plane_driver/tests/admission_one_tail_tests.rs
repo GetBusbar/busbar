@@ -231,7 +231,11 @@ async fn a_reservation_dropped_as_the_last_holder_hands_one_tail() {
 
 /// BLOCKER (a child as the last participant outside a unit end): the owner ended refundable, its
 /// child is still open when the money table goes (no unit end open). The child's end settles the
-/// admission: its charge and the refund leave in ONE tail.
+/// admission: its charge, and any give-back, leave in ONE tail. An activated child that never
+/// reached an end incurred its parent's fee (`install_child_with` marks it so once activation
+/// succeeds; no refund is invented for it, as
+/// `abandoned_child_closes_fee_participation_once_without_inventing_a_refund` pins): the request
+/// and the fee stand, in that one tail.
 #[tokio::test]
 async fn a_child_ending_last_outside_a_unit_end_hands_one_tail() {
     let r = rig().await;
@@ -260,8 +264,16 @@ async fn a_child_ending_last_outside_a_unit_end_hands_one_tail() {
     let built = capture.take();
     assert_eq!(built.len(), 1, "ONE tail for the admission: {built:?}");
     assert_eq!(built[0].event, TailEvent::Alone, "{built:?}");
-    assert_eq!(sum(&built, &id, false), 1, "{built:?}");
-    assert_eq!(sum(&built, &id, true), 0, "{built:?}");
+    assert_eq!(
+        sum(&built, &id, false),
+        1,
+        "the request charged once: {built:?}"
+    );
+    assert_eq!(
+        sum(&built, &id, true),
+        1,
+        "the activated child incurred the fee: charged once, never refunded: {built:?}"
+    );
     drop(capture);
 }
 
