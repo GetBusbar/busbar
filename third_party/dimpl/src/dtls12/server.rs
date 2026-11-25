@@ -57,8 +57,8 @@ pub struct Server {
     /// SessionId we provide to the client (unused/resumption not implemented).
     session_id: Option<SessionId>,
 
-    /// Cookie secret for HMAC, generated per-server instance
-    cookie_secret: [u8; 32],
+    /// Cookie secret for HMAC, drawn per-server instance from the provider on first use
+    cookie_secret: Option<[u8; 32]>,
 
     /// Storage for extension data
     extension_data: Buf,
@@ -153,10 +153,19 @@ impl Server {
         Self::new_with_engine(engine, now)
     }
 
+    /// The cookie secret: drawn from the provider's SecureRandom the first time, then kept.
+    fn cookie_secret(&mut self) -> Result<[u8; 32], Error> {
+        if let Some(secret) = self.cookie_secret {
+            return Ok(secret);
+        }
+        let secret = self.engine.rng.random()?;
+        self.cookie_secret = Some(secret);
+        Ok(secret)
+    }
+
     pub(crate) fn new_with_engine(mut engine: Engine, now: Instant) -> Server {
         engine.set_client(false);
 
-        let cookie_secret: [u8; 32] = engine.rng.random();
         let extension_data = engine.pop_buffer();
         let defragment_buffer = engine.pop_buffer();
 
@@ -165,7 +174,7 @@ impl Server {
             engine,
             random: None,
             session_id: None,
-            cookie_secret,
+            cookie_secret: None,
             extension_data,
             negotiated_srtp_profile: None,
             client_supported_groups: None,
@@ -230,7 +239,7 @@ impl Server {
     pub fn handle_timeout(&mut self, now: Instant) -> Result<(), Error> {
         self.last_now = now;
         if self.random.is_none() {
-            self.random = Some(Random::new_with_time(now, &mut self.engine.rng));
+            self.random = Some(Random::new_with_time(now, &mut self.engine.rng)?);
         }
         self.engine.handle_timeout(now)?;
         match self.make_progress() {
@@ -346,6 +355,10 @@ impl State {
             return Ok(self);
         };
 
+        // Drawn from the provider when the first ClientHello arrives, not when the server starts
+        // (handle_timeout runs this state with no hello yet); kept for every later hello.
+        let cookie_secret = server.cookie_secret()?;
+
         let Body::ClientHello(ch) = handshake.body else {
             unreachable!()
         };
@@ -378,17 +391,12 @@ impl State {
         let client_random = ch.random;
         let hmac_provider = server.engine.config().crypto_provider().hmac_provider;
         let need_cookie = server.engine.config().use_server_cookie();
-        let cookie_valid = !need_cookie
-            || verify_cookie(
-                hmac_provider,
-                &server.cookie_secret,
-                client_random,
-                ch.cookie,
-            );
+        let cookie_valid =
+            !need_cookie || verify_cookie(hmac_provider, &cookie_secret, client_random, ch.cookie);
         if !cookie_valid {
             debug!("Invalid/missing cookie; sending HelloVerifyRequest");
 
-            let cookie = compute_cookie(hmac_provider, &server.cookie_secret, client_random)?;
+            let cookie = compute_cookie(hmac_provider, &cookie_secret, client_random)?;
             // Start/restart flight timer for server Flight 2 (HelloVerifyRequest)
             server.engine.flight_begin(2);
             server
@@ -787,7 +795,8 @@ impl State {
             let (psk, psk_valid) = match resolved {
                 Some(key) => (key, true),
                 None => {
-                    let dummy: [u8; DUMMY_PSK_LEN] = server.engine.rng.random();
+                    let dummy: [u8; DUMMY_PSK_LEN] =
+                        server.engine.rng.random().map_err(Error::from)?;
                     (dummy.to_vec(), false)
                 }
             };

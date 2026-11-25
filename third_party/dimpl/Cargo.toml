@@ -38,6 +38,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/algesten/dimpl"
 
 [features]
+_seeded-rng = ["dep:rand"]
 _crypto-common = [
     "dep:der",
     "dep:pkcs8",
@@ -62,6 +63,7 @@ rcgen = [
 ]
 rust-crypto = [
     "dep:aes-gcm",
+    "dep:rand",
     "dep:chacha20poly1305",
     "dep:chacha20",
     "dep:p256",
@@ -197,6 +199,7 @@ optional = true
 
 [dependencies.rand]
 version = "0.10"
+optional = true
 
 [dependencies.rcgen]
 version = "0.14.7"
