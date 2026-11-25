@@ -56,6 +56,15 @@ COPY docker/config.yaml /etc/busbar/config.yaml
 # Apache-2.0 LICENSE, NOTICE and THIRD-PARTY-LICENSES, taken from the release archive.
 COPY licenses/ /licenses/
 
+# The durable-store directory. distroless has no shell, so no `RUN mkdir`: a BuildKit inline-file COPY
+# with --chown creates /var/lib/busbar (and the file) owned by 65532:65532, the uid this image runs as.
+# Without it a named volume mounted at /var/lib/busbar (see the header recipe) first-mounts root-owned
+# and the nonroot process cannot write its store or signing key. Docker seeds a new named volume from
+# this directory, ownership included. No VOLUME and no WORKDIR change: the operator chooses the mount,
+# and WORKDIR stays / as documented above.
+COPY --chown=65532:65532 <<EOF_KEEP /var/lib/busbar/.keep
+EOF_KEEP
+
 # The distroless base sets WORKDIR /home/nonroot. Reset it to / so every relative path in a config
 # (the default `plugins.dir: plugins` above all) resolves exactly as it did on the scratch image:
 # /plugins, as documented in the header.
