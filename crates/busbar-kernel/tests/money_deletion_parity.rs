@@ -4,11 +4,12 @@
 //! Test parity of the money deletion (designer 1A-SWITCH, DEL-2 BLOCKER A; freeze bar 8).
 //!
 //! `tools/money-deletion/d1-d5.sh` deletes the custody pipeline's files whole (every `rm_file`
-//! line), and DEL-SELECTED step 2 deletes `unit_checkpoint_selected_tests.rs`. Every test fn in
-//! those files has ONE row in `tools/money-deletion/parity.tsv`: `ported <file>::<fn>` (a test
+//! line), and DEL-SELECTED step 2 deletes `unit_checkpoint_{selected,cost,size}_tests.rs`. Every test
+//! fn in those files has ONE row in `tools/money-deletion/parity.tsv`: `ported <file>::<fn>` (a test
 //! that exists outside the deleted files) or `retired: mechanism <the deleted mechanism>`. A row
 //! still marked `PORT?` is an open question and fails here. The script runs the same check and
-//! refuses to delete while it fails.
+//! refuses to delete while it fails. A test deleted from a file that stays (DEL-SELECTED step 2,
+//! the script's MANUAL cuts) has its row in `tools/money-deletion/parity-partial.tsv`.
 //!
 //! The second test keeps the switch's red markers out of the money tests: a test the switch
 //! turned green is green on the frozen branch, and its comment must say what it proves, not
@@ -23,8 +24,14 @@ const TABLE: &str = "tools/money-deletion/parity.tsv";
 /// The deletion script whose `rm_file` lines name the deleted files.
 const SCRIPT: &str = "tools/money-deletion/d1-d5.sh";
 /// Deleted by DEL-SELECTED step 2, not by the script: in the table all the same.
-const EXTRA: &[&str] =
-    &["crates/busbar-kernel/src/governance/tests/unit_checkpoint_selected_tests.rs"];
+const EXTRA: &[&str] = &[
+    "crates/busbar-kernel/src/governance/tests/unit_checkpoint_selected_tests.rs",
+    "crates/busbar-kernel/src/governance/tests/unit_checkpoint_cost_tests.rs",
+    "crates/busbar-kernel/src/governance/tests/unit_checkpoint_size_tests.rs",
+];
+/// Tests deleted outside the whole-file set (DEL-SELECTED step 2's from kept files, the script's
+/// MANUAL cuts inside kept files): one row each, the same verdicts.
+const PARTIAL: &str = "tools/money-deletion/parity-partial.tsv";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -198,6 +205,88 @@ fn every_test_the_deletion_removes_has_a_row_and_every_port_exists() {
     );
 }
 
+#[test]
+fn every_test_deleted_from_a_kept_file_has_a_row_and_every_port_exists() {
+    let deleted = deleted_paths();
+    let deleted_set: BTreeSet<&str> = deleted.iter().map(String::as_str).collect();
+    let whole = table();
+    let text = read(PARTIAL).expect("tools/money-deletion/parity-partial.tsv is in the tree");
+    let mut faults = String::new();
+    let mut seen = BTreeSet::new();
+    let mut port_tests: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut rows = 0;
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        rows += 1;
+        let cols: Vec<&str> = line.split('\t').collect();
+        if cols.len() < 4 {
+            writeln!(
+                faults,
+                "{PARTIAL}:{}: want <old file> <line> <fn> <verdict> [note]",
+                n + 1
+            )
+            .unwrap();
+            continue;
+        }
+        let (old, name, verdict) = (cols[0], cols[2], cols[3]);
+        if !seen.insert((old, name)) {
+            writeln!(
+                faults,
+                "{PARTIAL}:{}: a second row for {old}::{name}",
+                n + 1
+            )
+            .unwrap();
+        }
+        if whole.contains_key(&(String::from(old), String::from(name))) {
+            writeln!(faults, "{old}::{name}: also a row of {TABLE}").unwrap();
+        }
+        if let Some(rest) = verdict.strip_prefix("ported ") {
+            let target = rest.split_whitespace().next().unwrap_or("");
+            let Some((file, port)) = target.rsplit_once("::") else {
+                writeln!(
+                    faults,
+                    "{old}::{name}: ported names no <file>::<fn>: {verdict}"
+                )
+                .unwrap();
+                continue;
+            };
+            if deleted_set.contains(file) {
+                writeln!(faults, "{old}::{name}: its port {file} is deleted too").unwrap();
+                continue;
+            }
+            let fns = port_tests.entry(String::from(file)).or_insert_with(|| {
+                read(file)
+                    .map(|t| test_fns(&t).into_iter().collect())
+                    .unwrap_or_default()
+            });
+            if !fns.contains(port) {
+                writeln!(
+                    faults,
+                    "{old}::{name}: port {file}::{port} is not a test in the tree"
+                )
+                .unwrap();
+            }
+        } else if let Some(why) = verdict.strip_prefix("retired: mechanism ") {
+            if why.trim().is_empty() {
+                writeln!(
+                    faults,
+                    "{old}::{name}: retired without the mechanism it tested"
+                )
+                .unwrap();
+            }
+        } else {
+            writeln!(faults, "{old}::{name}: not ported nor retired: {verdict}").unwrap();
+        }
+    }
+    assert!(rows > 60, "read {rows} rows from {PARTIAL}");
+    assert!(
+        faults.is_empty(),
+        "money deletion parity ({PARTIAL}):\n{faults}"
+    );
+}
+
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -232,7 +321,7 @@ fn no_money_test_still_carries_a_red_marker() {
         let text = std::fs::read_to_string(&f).unwrap_or_default();
         for (n, line) in text.lines().enumerate() {
             let lower = line.to_ascii_lowercase();
-            if markers.iter().any(|m| lower.contains(m.as_str())) {
+            if markers.iter().any(|m| starts_a_word(&lower, m)) {
                 writeln!(hits, "{}:{}: {}", f.display(), n + 1, line.trim()).unwrap();
             }
         }
@@ -241,4 +330,14 @@ fn no_money_test_still_carries_a_red_marker() {
         hits.is_empty(),
         "a test the switch turned green still says it is red; say what it proves instead:\n{hits}"
     );
+}
+
+/// Whether `marker` occurs in `line` at the start of a word ("red on dev", not "retired on dev").
+fn starts_a_word(line: &str, marker: &str) -> bool {
+    line.match_indices(marker).any(|(at, _)| {
+        !line[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
 }

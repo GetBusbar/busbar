@@ -3,36 +3,105 @@
 # section 2, MONEY-COLD-PATH-BUILD.md section 2). PREPARED, NOT RUN. Run by the PM after the SWITCH
 # and UNWIRE have landed, one step per commit, in the order UNWIRE -> {D1 || D3} -> D2 -> D5 -> D4.
 #
-# What it does per step: `git rm` of whole files, removal of the `mod` lines (with their attributes)
-# and `use` re-exports that name them, line-pattern removals in ci allow lists, and, where a step
-# removes the last emitter of a diagnostic, the catalogue entry flipped to RETIRED (number kept,
-# never reused). What it does NOT do: the hunk edits inside kept files (it prints them as MANUAL),
-# any build, any commit. Afterwards: `cargo fmt --all`, the MANUAL list, commit, push; CI proves
-# "same results minus the deleted tests" (rustc -D warnings names cascade-dead private items).
+# Usage: tools/money-deletion/d1-d5.sh <engine worktree> <D1|D2|D3|D4|D5|CHECK> [--check]
+#   CHECK      the test-parity guard alone (read-only): every test fn of every file this script
+#              deletes whole (+ DEL-SEL2's unit_checkpoint_{selected,cost,size}_tests.rs) has a row in parity.tsv, every
+#              named port is a test in the tree, no row is still PORT?. Every step runs it first.
+#              Tests cut from kept files (MANUAL, DEL-SEL2) are rows of parity-partial.tsv, checked by
+#              crates/busbar-kernel/tests/money_deletion_parity.rs in CI.
+#   --check    run every check of the step and change nothing (a dry run).
 #
-# Usage: tools/money-deletion/d1-d5.sh <engine worktree> <D1|D2|D3|D4|D5>
-# Paths and the patterns it removes were checked against origin/dev a6bf788039 (every whole file,
-# every `mod`/`use` line, the ci allow line and the three catalogue entries exist there). The MANUAL
-# line ranges are the manifest's (origin/dev cd2d046b9d): re-read each at the run.
-# Files owned by the deletion doctor's manifest (triage/DEL-SELECTED-SESSION.md) are never removed
-# here: a step that would orphan one refuses until that manifest's step 2 has landed.
+# What a step does: `git rm` of whole files, removal of the `mod` lines (with their attributes) and
+# `use` re-exports that name them, line-pattern removals in ci allow lists, and, where a step removes
+# the last emitter of a diagnostic, the catalogue entry flipped to RETIRED (number kept, never
+# reused). It does NOT do the hunk edits inside kept files: it prints them as MANUAL, each anchored by
+# the NAME of the fn / item / field (or a fixed text for non-Rust files), never by a line range.
+# Afterwards: `cargo fmt --all`, the MANUAL list, commit, push; CI proves "same results minus the
+# deleted tests" (rustc -D warnings names the cascade-dead private items and unused imports).
+#
+# Refusals (nothing is written): a dirty worktree; the parity guard failing; a step out of order or
+# not yet dead (a production caller of the step's root symbol outside the files it removes); a file
+# of the selected-session manifest (triage/DEL-SELECTED-SESSION.md) it would orphan; any edit that
+# would not apply exactly; a MANUAL item named for deletion that is absent or that still has a
+# NON-TEST caller outside what the step removes (the files it deletes, the items it names, and the
+# items it cuts inside); a MANUAL item named KEEP that is absent or inside an item named for deletion;
+# an item named GONE (another manifest's) that is still present; a MANUAL text anchor that is absent;
+# a retired diagnostic that is still emitted outside the step's files.
+# All or nothing: every check runs before the first write, and a failure after it puts the worktree
+# back to HEAD (`git reset --hard` + `git clean -fd`: safe, the worktree was clean when it started).
 set -euo pipefail
 
-WT=${1:?usage: d1-d5.sh <engine worktree> <D1..D5>}
-STEP=${2:?usage: d1-d5.sh <engine worktree> <D1..D5>}
+WT=${1:?usage: d1-d5.sh <engine worktree> <D1..D5|CHECK> [--check]}
+STEP=${2:?usage: d1-d5.sh <engine worktree> <D1..D5|CHECK> [--check]}
+DRY=0
+[ "${3:-}" = "--check" ] && DRY=1
+SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 K=crates/busbar-kernel/src
 R=crates/busbar/src/root
+TABLE=tools/money-deletion/parity.tsv
+# Deleted whole by DEL-SELECTED step 2 (money/DEL-SEL2), not here: their tests need a row all the same.
+PARITY_EXTRA="$K/governance/tests/unit_checkpoint_selected_tests.rs $K/governance/tests/unit_checkpoint_cost_tests.rs $K/governance/tests/unit_checkpoint_size_tests.rs"
+PHASE=check
 MANUAL=()
+SPEC=""
 REMOVED=0
 
 die() { echo "d1-d5: $*" >&2; exit 1; }
-manual() { MANUAL+=("$*"); }
 have() { [ -e "$WT/$1" ]; }
+
+# ---- the test-parity guard (designer 1A-SWITCH DEL-2 BLOCKER A) ---------------------------------
+# The same check as crates/busbar-kernel/tests/money_deletion_parity.rs.
+parity() {
+    [ -f "$WT/$TABLE" ] || die "parity: $TABLE is not in the worktree"
+    SELF="$SELF" WT="$WT" TABLE="$TABLE" EXTRA="$PARITY_EXTRA" perl -e '
+        use strict; use warnings;
+        my ($wt, $self) = ($ENV{WT}, $ENV{SELF});
+        sub slurp { my $f = shift; open(my $h, "<", $f) or return undef; local $/; my $t = <$h>; return $t }
+        sub tests { my $t = shift; my @out; my $armed = 0;
+            for my $l (split /\n/, $t) { my $s = $l; $s =~ s/^\s+//;
+                if ($s =~ /^#\[test\]/ || $s =~ /^#\[tokio::test/) { $armed = 1; next }
+                next unless $armed; next if $s eq "" || $s =~ /^#\[/ || $s =~ m{^//};
+                push @out, $1 if $s =~ /\bfn ([A-Za-z0-9_]+)/; $armed = 0 }
+            return @out }
+        my @deleted;
+        for my $l (split /\n/, slurp($self)) { next unless $l =~ /^\s*rm_file\s+(\S+)/; my $p = $1; $p =~ s/"//g;
+            $p =~ s{^\$K/}{crates/busbar-kernel/src/}; $p =~ s{^\$R/}{crates/busbar/src/root/};
+            next if $p eq "" || $p =~ /\$/; push @deleted, $p }
+        die "parity: read ".scalar(@deleted)." rm_file paths from the script\n" if @deleted < 30;
+        for my $x (split / /, $ENV{EXTRA}) { $x =~ s{^\$K/}{crates/busbar-kernel/src/}; push @deleted, $x } my %deleted = map { $_ => 1 } @deleted;
+        my (%rows, @faults, $n);
+        for my $l (split /\n/, slurp("$wt/$ENV{TABLE}")) { $n++;
+            next if $l =~ /^\s*$/ || $l =~ /^#/; my @c = split /\t/, $l;
+            if (@c < 4) { push @faults, "$ENV{TABLE}:$n: want <old file> <line> <fn> <verdict> [note]"; next }
+            push @faults, "$ENV{TABLE}:$n: a second row for $c[0]::$c[2]" if exists $rows{"$c[0]\t$c[2]"};
+            $rows{"$c[0]\t$c[2]"} = $c[3] }
+        my %present;
+        for my $p (@deleted) { my $t = slurp("$wt/$p"); next unless defined $t;
+            for my $f (tests($t)) { $present{"$p\t$f"} = 1; push @faults, "no row: ${p}::$f" unless exists $rows{"$p\t$f"} } }
+        my %ports;
+        for my $k (sort keys %rows) { my ($old, $name) = split /\t/, $k; my $v = $rows{$k};
+            if (!$deleted{$old}) { push @faults, "row for a file the deletion does not remove: ${old}::$name" }
+            elsif (-e "$wt/$old" && !$present{$k}) { push @faults, "row for a test that is not in $old: $name" }
+            if ($v =~ /^ported (\S+)/) { my $t = $1;
+                my ($file, $port) = $t =~ /^(.*)::([A-Za-z0-9_]+)$/ or do { push @faults, "${old}::$name: ported names no <file>::<fn>"; next };
+                if ($deleted{$file}) { push @faults, "${old}::$name: its port $file is deleted too"; next }
+                $ports{$file} //= { map { $_ => 1 } tests(slurp("$wt/$file") // "") };
+                push @faults, "${old}::$name: port ${file}::$port is not a test in the tree ($v)" unless $ports{$file}{$port};
+            } elsif ($v =~ /^retired: mechanism (.*)$/) {
+                push @faults, "${old}::$name: retired without the mechanism it tested" unless $1 =~ /\S/;
+            } else { push @faults, "${old}::$name: not ported nor retired: $v" } }
+        if (@faults) { print STDERR "d1-d5: parity ($ENV{TABLE}): ".scalar(@faults)." fault(s):\n"; print STDERR "  $_\n" for @faults; exit 1 }
+        print "parity: ".scalar(keys %rows)." rows, every deleted test has one, every port exists\n";
+    ' || die "parity guard failed: the deletion is refused until every deleted test is ported or retired by name"
+}
+
+# ---- mechanical edits: each checks first (PHASE=check), then writes (PHASE=apply) -----------------
 
 # Remove one whole file; count its lines.
 rm_file() {
     local path=$1
     have "$path" || die "$STEP: $path is not there (already removed, or moved: re-read the manifest)"
+    if [ "$PHASE" = check ]; then printf 'RM\t%s\n' "$path" >> "$SPEC"; return 0; fi
     local n
     n=$(wc -l < "$WT/$path" | tr -d ' ')
     REMOVED=$((REMOVED + n))
@@ -40,33 +109,49 @@ rm_file() {
     git -C "$WT" rm -q -- "$path"
 }
 
+# Run a perl substitution over FILE: count only in the check phase, in place in the apply phase.
+# The perl text sets $n to the number of matches and dies unless it is what it wants.
+edit() {
+    local file=$1 prog=$2
+    have "$file" || die "$STEP: $file is not there"
+    if [ "$PHASE" = check ]; then
+        perl -0ne "$prog" "$WT/$file" > /dev/null
+    else
+        perl -0pi -e "$prog" "$WT/$file"
+    fi
+}
+
 # Remove `mod NAME;` from FILE with the doc comments and attributes directly above it. Exactly one.
 drop_mod() {
     local file=$1 name=$2
-    have "$file" || die "$STEP: $file is not there"
-    MOD="$name" perl -0pi -e '
+    MOD="$name" edit "$file" '
         my $n = s/(?:^[ \t]*\/\/\/[^\n]*\n)*(?:^[ \t]*#\[[^\n]*\]\n)*^[ \t]*(?:pub(?:\([a-z]+\))? )?mod \Q$ENV{MOD}\E;\n//mg;
         $n == 1 or die "expected one `mod $ENV{MOD};`, found $n\n";
-    ' "$WT/$file" || die "$STEP: $file: mod $name"
-    printf '  mod      %s: mod %s\n' "$file" "$name"
+    ' || die "$STEP: $file: mod $name"
+    [ "$PHASE" = apply ] && printf '  mod      %s: mod %s\n' "$file" "$name"
+    return 0
 }
 
 # Remove every `use NAME::..;` re-export from FILE with the comments and attributes directly above.
 drop_use() {
     local file=$1 name=$2
-    MOD="$name" perl -0pi -e '
+    MOD="$name" edit "$file" '
         my $n = s/(?:^[ \t]*\/\/[^\n]*\n)*(?:^[ \t]*#\[[^\n]*\]\n)*^[ \t]*(?:pub(?:\([a-z]+\))? )?use \Q$ENV{MOD}\E::[^;]*;\n//mg;
         $n >= 1 or die "expected a `use $ENV{MOD}::..`, found none\n";
-    ' "$WT/$file" || die "$STEP: $file: use $name"
-    printf '  use      %s: use %s::..\n' "$file" "$name"
+    ' || die "$STEP: $file: use $name"
+    [ "$PHASE" = apply ] && printf '  use      %s: use %s::..\n' "$file" "$name"
+    return 0
 }
 
 # Remove the lines of FILE that contain TEXT (a fixed string). At least one.
 drop_lines() {
     local file=$1 text=$2
-    TEXT="$text" perl -ni -e 'BEGIN{$n=0} if (index($_, $ENV{TEXT}) >= 0) { $n++; next } print; END{ $n >= 1 or die "no line names $ENV{TEXT}\n" }' "$WT/$file" \
-        || die "$STEP: $file: no line names $text"
-    printf '  line     %s: %s\n' "$file" "$text"
+    TEXT="$text" edit "$file" '
+        my $n = s/^[^\n]*\Q$ENV{TEXT}\E[^\n]*\n//mg;
+        $n >= 1 or die "no line names $ENV{TEXT}\n";
+    ' || die "$STEP: $file: no line names $text"
+    [ "$PHASE" = apply ] && printf '  line     %s: %s\n' "$file" "$text"
+    return 0
 }
 
 # A file of the selected-session manifest must be gone before a step orphans it.
@@ -79,6 +164,7 @@ selected_gone() {
 
 # A production caller of NAME left outside the given paths: the step is not dead code yet.
 dead() {
+    [ "$PHASE" = check ] || return 0
     local name=$1; shift
     local excludes=()
     for path in "$@"; do excludes+=(":(exclude)$path"); done
@@ -88,27 +174,155 @@ dead() {
 $hits"
 }
 
-# Flip one catalogue entry to RETIRED: number kept, never reused (designer ruling (4)).
+# Flip one catalogue entry to RETIRED: number kept, never reused (designer ruling (4)). Refused while
+# NAME is still emitted outside the files this step removes (the emitters go in the same commit).
 retire() {
     local name=$1 code=$2 title=$3 body=$4 remedy=$5
-    NAME="$name" CODE="$code" TITLE="$title" BODY="$body" REMEDY="$remedy" perl -0pi -e '
+    if [ "$PHASE" = check ]; then printf 'EMIT\t%s\n' "$name" >> "$SPEC"; fi
+    NAME="$name" CODE="$code" TITLE="$title" BODY="$body" REMEDY="$remedy" edit "$K/diagnostics/mod.rs" '
         my $doc = "    /// RETIRED before 1.6.0 shipped: nothing emits it. The number is kept so a log line from a pre-release build still resolves to an entry that says what happened.\n";
         my $n = s{(?:^[ \t]*///[^\n]*\n)+(^[ \t]*\Q$ENV{NAME}\E = \Q$ENV{CODE}\E, [^\n]*?)false,\n[ \t]*"[^"]*",\n[ \t]*"[^"]*",\n[ \t]*"[^"]*";}
                  {$doc${1}true,\n        "$ENV{TITLE} — RETIRED",\n        "RETIRED. $ENV{BODY}",\n        "$ENV{REMEDY}";}m;
         $n == 1 or die "entry $ENV{NAME} = $ENV{CODE} (live) not found\n";
-    ' "$WT/$K/diagnostics/mod.rs" || die "$STEP: retire $code"
-    printf '  retire   BUSBAR-%s %s\n' "$code" "$name"
-    manual "regenerate docs/errors/1.6/BUSBAR-$code.md, docs/diagnostics.json, docs/diagnostics.md (UPDATE_DIAGNOSTICS=1 catalogue_tests, in CI)"
+    ' || die "$STEP: retire $code"
+    if [ "$PHASE" = apply ]; then
+        printf '  retire   BUSBAR-%s %s\n' "$code" "$name"
+        MANUAL+=("regenerate docs/errors/1.6/BUSBAR-$code.md, docs/diagnostics.json, docs/diagnostics.md (UPDATE_DIAGNOSTICS=1 catalogue_tests, in CI)")
+    fi
 }
 
+# ---- MANUAL entries, anchored by NAME (checked in the check phase, printed in the apply phase) -----
+# del FILE NAME..             delete these items (fn/const/static/struct/enum/type/trait/mod) of FILE.
+#                             Each is defined exactly once in FILE and has no non-test caller left.
+# cut FILE ITEM "what" [NAME..]  an edit inside the kept item ITEM of FILE (a field, an arm, a call);
+#                             the NAMEs it removes are not callers of a `del` item.
+# keep FILE NAME "why"        a live item the step must not touch (present; inside no `del` item).
+# keep_text FILE "text" "why" the same for an anchor that has no name (an impl header).
+# gone FILE NAME "owner"      another manifest's item: must already be absent.
+# at FILE "text" "what"       an edit in a file anchored by a fixed text that must be present.
+# note "what"                 an instruction with no anchor (regenerations).
+spec() { [ "$PHASE" = check ] && printf '%s\n' "$1" >> "$SPEC"; return 0; }
+del() {
+    local file=$1; shift
+    for name in "$@"; do spec "DEL	$file	$name"; done
+    MANUAL+=("delete in $file: $*")
+}
+cut() {
+    local file=$1 item=$2 what=$3; shift 3
+    spec "CUT	$file	$item	$*"
+    MANUAL+=("in $file, inside \`$item\`: $what")
+}
+keep() { spec "KEEP	$1	$2"; MANUAL+=("KEEP $1 \`$2\`: $3"); }
+keep_text() { spec "KEEPTEXT	$1	$2"; MANUAL+=("KEEP $1 \`$2\`: $3"); }
+gone() { spec "GONE	$1	$2"; MANUAL+=("(already gone: $1 \`$2\`, $3)"); }
+at() { spec "AT	$1	$2"; MANUAL+=("$1 [at \"$2\"]: $3"); }
+note() { MANUAL+=("$1"); }
+
+# The check of every MANUAL entry and every retired diagnostic, against the worktree as it is.
+check_spec() {
+    WT="$WT" SPEC="$SPEC" STEP="$STEP" perl -e '
+        use strict; use warnings;
+        my ($wt, $step) = ($ENV{WT}, $ENV{STEP});
+        my (%rm, @del, @cut, @keep, @keeptext, @gone, @at, @emit, @faults, %text);
+        open(my $s, "<", $ENV{SPEC}) or die; while (my $l = <$s>) { chomp $l; my @c = split /\t/, $l;
+            if ($c[0] eq "RM") { $rm{$c[1]} = 1 } elsif ($c[0] eq "DEL") { push @del, [@c[1,2]] }
+            elsif ($c[0] eq "CUT") { push @cut, [$c[1], $c[2], [split / /, $c[3] // ""]] }
+            elsif ($c[0] eq "KEEP") { push @keep, [@c[1,2]] } elsif ($c[0] eq "KEEPTEXT") { push @keeptext, [@c[1,2]] }
+            elsif ($c[0] eq "GONE") { push @gone, [@c[1,2]] } elsif ($c[0] eq "AT") { push @at, [@c[1,2]] }
+            elsif ($c[0] eq "EMIT") { push @emit, $c[1] } }
+        sub lines { my $f = shift; return $text{$f} if exists $text{$f};
+            open(my $h, "<", "$wt/$f") or return $text{$f} = undef; my @l = <$h>; chomp @l; return $text{$f} = \@l }
+        # The definition lines of item NAME in FILE (0-based).
+        sub defs { my ($f, $name) = @_; my $l = lines($f) or return ();
+            my $re = qr/^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:default|async|const|unsafe|extern\s+"[^"]*")\s+)*(?:fn|struct|enum|const|static|type|trait|mod|union)\s+\Q$name\E\b/;
+            return grep { $l->[$_] =~ $re } 0..$#$l }
+        # The span of the item defined at line I: its doc comments and attributes, to its closing brace
+        # or its semicolon (strings, chars and comments skipped).
+        sub span { my ($f, $i) = @_; my $L = lines($f); my $s = $i;
+            $s-- while $s > 0 && $L->[$s-1] =~ m{^\s*(?:///|//[^!]|//$|#\[)};
+            my ($depth, $paren, $opened, $in, $raw, $blk) = (0, 0, 0, 0, -1, 0);
+            for my $j ($i .. $#$L) { my @c = split //, $L->[$j]; my $n = @c;
+                for (my $k = 0; $k < $n; $k++) { my $ch = $c[$k]; my $nx = $k + 1 < $n ? $c[$k+1] : "";
+                    if ($blk) { if ($ch eq "*" && $nx eq "/") { $blk--; $k++ } elsif ($ch eq "/" && $nx eq "*") { $blk++; $k++ } next }
+                    if ($in) {
+                        if ($raw >= 0) { if ($ch eq "\"") { my $h = 0; $h++ while $k+1+$h < $n && $c[$k+1+$h] eq "#";
+                                if ($h >= $raw) { $in = 0; $k += $raw; $raw = -1 } } next }
+                        if ($ch eq "\\") { $k++; next } $in = 0 if $ch eq "\""; next }
+                    last if $ch eq "/" && $nx eq "/";
+                    if ($ch eq "/" && $nx eq "*") { $blk = 1; $k++; next }
+                    if ($ch eq "r" && ($nx eq "\"" || $nx eq "#") && ($k == 0 || $c[$k-1] !~ /\w/)) {
+                        my $h = 0; $h++ while $k+1+$h < $n && $c[$k+1+$h] eq "#";
+                        if ($k+1+$h < $n && $c[$k+1+$h] eq "\"") { $in = 1; $raw = $h; $k += 1 + $h; next } }
+                    if ($ch eq "\"") { $in = 1; $raw = -1; next }
+                    if ($ch eq "\x27") { if ($nx eq "\\") { my $e = index($L->[$j], "\x27", $k + 3); $k = $e if $e > 0; next }
+                        $k += 2 if $k + 2 < $n && $c[$k+2] eq "\x27"; next }
+                    if ($ch eq "(" || $ch eq "[") { $paren++ } elsif ($ch eq ")" || $ch eq "]") { $paren-- }
+                    elsif ($ch eq "{") { $depth++; $opened = 1 }
+                    elsif ($ch eq "}") { $depth--; return ($s, $j) if $opened && $depth == 0 }
+                    elsif ($ch eq ";" && !$opened && $depth == 0 && $paren == 0) { return ($s, $j) } } }
+            return ($s, $#$L) }
+        sub is_test_path { my $f = shift; return $f =~ m{/tests/|_tests?\.rs$|/tests\.rs$|/test_support|/benches/|^fuzz/} }
+        # Lines of FILE inside a #[cfg(test)] item.
+        my %testspans;
+        sub in_cfg_test { my ($f, $line) = @_;
+            $testspans{$f} //= do { my $L = lines($f) // []; my @sp;
+                for my $i (0..$#$L) { next unless $L->[$i] =~ /^\s*#\[cfg\(test\)\]/; my $j = $i + 1;
+                    $j++ while $j <= $#$L && $L->[$j] =~ m{^\s*(?:#\[|//)}; push @sp, [span($f, $j)] if $j <= $#$L }
+                \@sp };
+            for my $sp (@{$testspans{$f}}) { return 1 if $line >= $sp->[0] && $line <= $sp->[1] } return 0 }
+        my (@spans, %delname);
+        for my $d (@del) { my ($f, $name) = @$d; $delname{$name} = 1;
+            if (!lines($f)) { push @faults, "del: $f is not there"; next }
+            my @d = defs($f, $name);
+            if (@d != 1) { push @faults, "del: `$name` is defined ".scalar(@d)." times in $f (want exactly one: re-read the manifest)"; next }
+            push @spans, [$f, span($f, $d[0]), $name] }
+        my %cutspan;
+        for my $c (@cut) { my ($f, $item, $names) = @$c;
+            if (!lines($f)) { push @faults, "cut: $f is not there"; next }
+            my @d = defs($f, $item);
+            if (@d != 1) { push @faults, "cut: `$item` is defined ".scalar(@d)." times in $f (want exactly one)"; next }
+            my @sp = span($f, $d[0]); push @{$cutspan{$_}}, [$f, @sp] for @$names }
+        for my $k (@keep) { my ($f, $name) = @$k; my @d = defs($f, $name);
+            if (@d < 1) { push @faults, "keep: `$name` is not in $f (re-read: a live item went missing)"; next }
+            for my $sp (@spans) { push @faults, "keep: `$name` ($f) lies inside `$sp->[3]`, named for deletion" if $sp->[0] eq $f && $d[0] >= $sp->[1] && $d[0] <= $sp->[2] }
+            push @faults, "keep: `$name` is also named for deletion" if $delname{$name} }
+        for my $k (@keeptext) { my ($f, $t) = @$k; my $L = lines($f);
+            push @faults, "keep: \"$t\" is not in $f" unless $L && grep { index($_, $t) >= 0 } @$L }
+        for my $g (@gone) { my ($f, $name) = @$g; my @d = defs($f, $name);
+            push @faults, "gone: `$name` is still in $f (its owner has not landed: land it first)" if @d }
+        for my $a (@at) { my ($f, $t) = @$a; my $L = lines($f);
+            if (!$L) { push @faults, "at: $f is not there"; next }
+            push @faults, "at: \"$t\" is not in $f (done already, or moved: re-read and re-anchor)" unless grep { index($_, $t) >= 0 } @$L }
+        # Callers: every non-test use of a `del` name outside the files this step removes, the items it
+        # deletes, and the items it cuts inside.
+        for my $d (@del) { my ($f0, $name) = @$d;
+            my @hits = `git -C "$wt" grep -n -w -F -e "$name" -- "*.rs"`;
+            for my $h (@hits) { chomp $h; my ($f, $n, $body) = $h =~ /^([^:]+):(\d+):(.*)$/ or next; my $i = $n - 1;
+                next if $rm{$f} || is_test_path($f) || $body =~ m{^\s*//};
+                next if grep { $_->[0] eq $f && $i >= $_->[1] && $i <= $_->[2] } @spans;
+                next if grep { $_->[0] eq $f && $i >= $_->[1] && $i <= $_->[2] } @{$cutspan{$name} // []};
+                next if in_cfg_test($f, $i);
+                push @faults, "del: `$name` ($f0) still has a non-test caller: $f:$n: ".substr($body =~ s/^\s+//r, 0, 120) } }
+        for my $name (@emit) {
+            my @hits = `git -C "$wt" grep -n -w -F -e "$name" -- "*.rs"`;
+            for my $h (@hits) { chomp $h; my ($f, $n, $body) = $h =~ /^([^:]+):(\d+):(.*)$/ or next;
+                next if $rm{$f} || is_test_path($f) || $f =~ m{/diagnostics/mod\.rs$} || $body =~ m{^\s*//};
+                push @faults, "retire: $name is still emitted at $f:$n" } }
+        if (@faults) { print STDERR "d1-d5: $step: ".scalar(@faults)." MANUAL/retire fault(s):\n"; print STDERR "  $_\n" for @faults; exit 1 }
+    ' || die "$STEP: refused (nothing written)"
+}
+
+# ---- the steps -----------------------------------------------------------------------------------
+
 step_d1() {
-    echo "D1: operator verbs + root wiring"
+    echo "D1: root custody sinks + the recovery route's tests"
     have "$R/boot.rs" && grep -q 'attach_unit_checkpoint_sink\|attach_recovery_sink' "$WT/$R/boot.rs" \
         && die "D1: boot.rs still attaches a custody sink (SW/UNWIRE first)"
     dead unit_checkpoint_sink "$R/durability/"
     dead usage_recovery_sink "$R/durability/"
-    rm_file crates/busbar-core-admin/src/recovery.rs
-    drop_mod crates/busbar-core-admin/src/lib.rs recovery
+    # crates/busbar-core-admin/src/recovery.rs, its `mod recovery;`, the RecoveryList/Resolve verbs,
+    # routes, taxonomy rows, audit action names, openapi and ADMIN_API_REVISION 24 went with THE
+    # SWITCH (ba4a30325f, E5): nothing of them is left for D1.
     rm_file "$R/durability/unit_checkpoint_tests.rs"
     rm_file "$R/durability/unit_checkpoint.rs"
     rm_file "$R/durability/unit_checkpoint_audit.rs"
@@ -122,17 +336,24 @@ step_d1() {
     rm_file "$R/units_admin/tests/ledger_recovery_actual.rs"
     drop_mod "$R/units_admin/mod.rs" ledger_recovery_actual
     drop_lines ci/serde-json-w3.allow "crates/busbar/src/root/durability/unit_checkpoint_tests.rs"
-    manual "core-admin verb.rs: RecoveryList/RecoveryResolve (verb.rs:116-117, 388-389); v1/json/mod.rs:104-105 routes; v1/json/kernel_verbs.rs:1088-1123 two VerbDoc arms; v1/contract/taxonomy.rs:94,170,225-227,363-366 (Cond::RecoveryConflict + two route rows); v1/json/contract_metadata.rs:106 ends_with(\"/ledger/recovery\")"
-    manual "kernel audit/auditlog.rs:485-486 recovery action names; root boot.rs:1880-1894 attach calls if UNWIRE left any"
-    manual "crates/busbar-kernel/tests/arch/lints.json:44 UnitCheckpointAudit (loses its only impl)"
-    manual "admin API revision 23 -> 24 (core-admin v1/contract/mod.rs:302, contract/tests/api_revision.rs:12 digest row, docs/admin-api.md:366-385 row 'Only in 1.6 pre-release builds'); regenerate dist/default/openapi.json(.gz); docs/admin-api.md 455-456, 465-651 recovery section"
-    manual "tests that name the routes: tests/admin_application/{admin_served_surface.rs:659-660,1264, every_write_audited.rs:124-128, admin_response_consistency.rs:218}; testing/shadow-oracle cells.json PostLedgerRecovery*; fixtures/admin-bodies.json:26,2060-2110; fixtures/ledger-recovery-positive-proof.json (whole)"
-    manual "mixed root tests: tests/shutdown.rs:228-501, shutdown_drain.rs, plane_node.rs, listener_native_auth.rs (re-pointed at the flip; drop the custody hunks only)"
+    at crates/busbar/src/tests/admin_application/admin_response_consistency.rs '/ledger/recovery/list' \
+        "drop the probe of the removed route (removed by THE SWITCH E5)"
+    at testing/shadow-oracle/cells.json 'PostLedgerRecoveryList' "drop the six admin.ops|PostLedgerRecovery{List,Resolve}|* cells"
+    at testing/shadow-oracle/fixtures/admin-bodies.json 'PostLedgerRecoveryResolve' \
+        "drop the op name and its body entry (its notes name fixtures/ledger-recovery-positive-proof.json, already absent)"
+    cut "$R/tests/shutdown.rs" attach_sinks "drop the custody sinks (usage_recovery_sink, unit_checkpoint_sink: deleted here)"
+    cut "$R/tests/shutdown.rs" checkpoint_sink "drop it with unit_checkpoint_sink (and its callers in the file: rustc names them)"
+    cut "$R/tests/shutdown.rs" unit "drop the RunningAudit capture (unit_checkpoint_audit.rs is deleted here)"
+    cut "$R/plane_node.rs" checkpoint_facts_serialize_to_the_running_audit_record_bytes \
+        "a test that compares with RunningAudit (deleted here): delete it, or DEL-SELECTED's step 2 already did"
+    cut "$R/plane_node.rs" the_captured_selected_identity_is_the_bytes_its_record_reads_back \
+        "a test that compares with SelectedAuditIdentity (deleted here): delete it"
+    selected_gone "$R/selected_report.rs" "$R/selected_report_tests.rs"
 }
 
 step_d2() {
     echo "D2: off-path driver + unit book"
-    have crates/busbar-core-admin/src/recovery.rs && die "D2: D1 first"
+    have "$R/durability/unit_checkpoint.rs" && die "D2: D1 first"
     selected_gone "$K/governance/tests/unit_checkpoint_selected_tests.rs"
     dead StoreUnitCheckpoints "$K/off_path/governance/unit_checkpoint_store.rs" "$K/off_path/governance/unit_checkpoint_fixture.rs"
     rm_file "$K/off_path/governance/unit_checkpoint_fixture.rs"
@@ -144,19 +365,85 @@ step_d2() {
     drop_mod "$K/governance/unit_checkpoint.rs" ordinary_completion
     rm_file "$K/governance/tests/unit_checkpoint_book_tests.rs"
     drop_mod "$K/governance/unit_checkpoint.rs" book_tests
-    rm_file "$K/governance/tests/unit_checkpoint_cost_tests.rs"
     rm_file "$K/governance/tests/unit_checkpoint_race_tests.rs"
     drop_mod "$K/governance/mod.rs" unit_checkpoint_race_tests
     rm_file "$K/governance/tests/unit_checkpoint_laneless.rs"
     drop_mod "$K/governance/tests/limits_tests.rs" unit_checkpoint_laneless
-    manual "governance/unit_checkpoint/terminal_completion.rs is DEL-SELECTED's (whole file there)"
-    manual "off_path/governance/unit_checkpoint.rs: delete 21-539, 574-605 (540-573 die with book.rs); governance/unit_checkpoint.rs: 14-15, 19-27, 29-35, 37-61, 192-232, 234-1049, 1050-1062, 1064-1102 (KEEP 1-13, 30, 63-185)"
-    manual "governance/unit_checkpoint_counts.rs: 10-22, 24-236, 237-270, 662-673 (KEEP 271-294, 349-556, 644-661, 674-713; 295-348 + 557-643 per UNWIRE's selected settle / DEL-SELECTED)"
-    manual "governance/mod.rs:62-63, 66, 974, 2467-2469; state.rs:206-208, 231; off_path/governance/mod.rs:20-21; off_path/governance/runtime.rs:443-683 (KEEP legacy_usage_counts/whole); cold/governance/runtime.rs:47-55; cold/governance/selected_policy.rs:47-51; crates/busbar-kernel/tests/arch/lints.json:97"
-    manual "drain.rs: MAX_PENDING_CHECKPOINTS (:24), CUSTODY_FULL_GATE (:179), cap branch 340-360, set_cap 424-430; mod.rs:787 CustodyFull; ingress/mod.rs:147-150, 205-208; root port_mount.rs:630; drain_tests.rs:60-75, 280-350"
-    manual "ci/owed/LEDGER.tsv:70 F-6: re-point to busbar-kernel governance::batch::ported::ported_laneless::a_restart_charges_the_committed_prefix_exactly_once_as_a_fresh_node (+ C3 crash tests); ci/owed/cut/RESIDUE.tsv:210 (book.rs); ci/size baseline rows naming unit_checkpoint.rs (doctor's ratchet)"
-    manual "gauges busbar_unit_checkpoints_terminal{,_oldest_age_seconds}: snapshot/mod.rs:307-312, snapshot/money.rs:98-100, catalogue.rs:433,440, golden metric_catalogue_tests.rs:122-123, metrics_tests.rs:1421, docs/observability.md:146-147,266-267 (designer: gate = flusher stall; delete with the book)"
-    manual "partly: governance/tests/tests.rs (checkpoint refs), unit_reserve_tests, limits_tests:1842, large_flush_cases.rs:1087, plane_driver/tests/{request_registration_tests,money_tests,checkpoint_change_tests}, host_measurement/tests.rs:42-111, persistence/tests/journal_cut_tests.rs:555-577, persistence/journal_tests.rs:553,1875"
+
+    gone "$K/governance/unit_checkpoint.rs" SelectedTransfer "DEL-SELECTED step 2"
+    gone "$K/governance/unit_checkpoint.rs" activate_selected_checkpoint "DEL-SELECTED step 2"
+    gone "$K/governance/unit_checkpoint.rs" commit_selected_checkpoint "DEL-SELECTED step 2"
+    gone "$K/governance/unit_checkpoint.rs" stage_selected_checkpoint "DEL-SELECTED step 2"
+    gone "$K/governance/unit_checkpoint.rs" finish_selected_checkpoint "DEL-SELECTED step 2"
+    gone "$K/governance/unit_checkpoint.rs" take_selected_terminal_snapshot "DEL-SELECTED step 2"
+    gone "$K/governance/unit_checkpoint_counts.rs" validate_selected_terminal "DEL-SELECTED step 2"
+    gone "$K/governance/unit_checkpoint_counts.rs" apply_selected_checkpoint_counts "DEL-SELECTED step 2"
+    gone "$K/governance/unit_checkpoint_counts.rs" selected_meter_counts "DEL-SELECTED step 2"
+    gone "$K/governance/unit_checkpoint.rs" InitialActivation "DEL-SELECTED step 2"
+    gone "$K/governance/unit_checkpoint.rs" give_back_entry_hold "DEL-SELECTED step 2"
+    gone "$K/governance/unit_checkpoint.rs" unit_checkpoint_count "DEL-SELECTED step 2 (its only callers were the selected suite's)"
+    selected_gone "$K/governance/tests/unit_checkpoint_cost_tests.rs" "$K/governance/unit_checkpoint/terminal_completion.rs"
+    del "$K/off_path/governance/unit_checkpoint.rs" replay_unit_checkpoints flush_unit_batch unselected_unit_terminal \
+        refresh_recovered_unit_targets same_checkpoint_cell
+    note "off_path/governance/unit_checkpoint.rs then holds imports and the PendingGuard impl that dies with book.rs: git rm it and its \`mod unit_checkpoint;\` in off_path/governance/mod.rs"
+    del "$K/governance/unit_checkpoint.rs" UNIT_FLUSH_BATCH LAST_RUNNING_REVISION UnitCheckpointBook \
+        attach_unit_checkpoint_sink unresolved_unit_target unit_checkpoint_states \
+        unit_checkpoint_pending note_unit_audit unit_checkpoint_audit_hint unit_checkpoint_audit_seq oldest_unit_audit_seq \
+        unit_audit_misses unit_checkpoints_enabled stage_unit_checkpoint finish_unit_checkpoint finish_unit_checkpoint_then \
+        flush_unit_checkpoints flush_unit_checkpoints_until unit_flush_item UnitFlushItem hold_unit_checkpoint_book \
+        reference_unresolved_unit_target unit_checkpoint_visits unit_checkpoint_book check_unit_checkpoint_book
+    note "governance/unit_checkpoint.rs cascade (rustc names it): fn error, UnitRemoval, the book re-exports (UnitAuditMiss, UnitCustody)"
+    keep "$K/governance/unit_checkpoint.rs" UnitTarget "kept type: D5 moves it to governance/selected/"
+    keep "$K/governance/unit_checkpoint.rs" UnitCheckpoint "kept type (validate, budget_era, era): D5 moves it to governance/selected/"
+    keep "$K/governance/unit_checkpoint.rs" UnitCheckpointRecord "UnitCheckpoint's reader (refuses a stored selected \`partitions\` by name): moves with it"
+    keep "$K/governance/unit_checkpoint.rs" AuditFacts "kept type: D5 moves it to governance/selected/"
+    keep "$K/governance/unit_checkpoint.rs" partitions "kept module: D5 moves it to governance/selected/"
+    del "$K/governance/unit_checkpoint_counts.rs" unit_terminal_events apply_unit_checkpoint_live apply_unit_checkpoint_live_then
+    note "governance/unit_checkpoint_counts.rs cascade (rustc names it): fn initial, the recovery imports"
+    keep "$K/governance/unit_checkpoint_counts.rs" accrue_measured_terminal \
+        "THE COLD PATH'S HOST-MEASUREMENT BILLING (host_measurement.rs released): never delete it here"
+    keep "$K/governance/unit_checkpoint_counts.rs" measured_meter "the host measurement's metering row (accrue_measured_terminal)"
+    keep "$K/governance/unit_checkpoint_counts.rs" accrue_lanes_targets "every accrual's cells and seam report"
+    keep "$K/governance/unit_checkpoint_counts.rs" accrue_count_targets_then "the ordinary accrual"
+    keep "$K/governance/unit_checkpoint_counts.rs" CountTarget "the accrual's target trait"
+    keep_text "$K/governance/unit_checkpoint_counts.rs" "impl CountTarget for super::unit_checkpoint::UnitTarget" \
+        "accrue_measured_terminal accrues to snapshot.targets (Vec<UnitTarget>): the impl is live"
+    del "$K/off_path/governance/runtime.rs" unit_checkpoint_validate unit_checkpoint_book_flush_order unit_checkpoint_book_all \
+        unit_checkpoint_counts_events unit_checkpoint_counts_shards unit_checkpoint_counts_in_flight \
+        unit_checkpoint_store_find_audit unit_checkpoint_store_prefix unit_checkpoint_store_encode unit_checkpoint_store_replayed
+    keep "$K/off_path/governance/runtime.rs" unit_checkpoint_counts_usage_units "measured_meter (the host measurement's metering row) calls it"
+    keep "$K/off_path/governance/runtime.rs" legacy_usage_counts "manifest KEEP"
+    keep "$K/off_path/governance/runtime.rs" legacy_usage_whole "manifest KEEP"
+    gone "$K/off_path/governance/runtime.rs" unit_checkpoint_selected_events "DEL-SELECTED step 2"
+    del "$K/cold/governance/runtime.rs" unit_checkpoint_store_error
+    cut "$K/governance/mod.rs" GovState "drop the field \`unit_checkpoints\` (UnitCheckpointBook)"
+    cut "$K/governance/state.rs" from_identity_cache "drop \`unit_checkpoints\` (the book and its field init); AdmissionGate::over(unit_checkpoints.terminal_counter()) takes its counter from what UNWIRE left (drain.rs)"
+    at "$K/governance/mod.rs" "pub use crate::off_path::governance::unit_checkpoint_store;" "drop the re-export (the module is deleted here)"
+    at crates/busbar-kernel/tests/arch/lints.json '"crates/busbar-kernel/src/governance/unit_checkpoint.rs": {"attach"' \
+        "drop the row: attach_unit_checkpoint_sink is deleted here"
+    del "$K/governance/drain.rs" MAX_PENDING_CHECKPOINTS CUSTODY_FULL_GATE set_cap
+    cut "$K/governance/drain.rs" default "drop the cap field's init (MAX_PENDING_CHECKPOINTS) and the cap field" MAX_PENDING_CHECKPOINTS
+    cut "$K/governance/mod.rs" LimitBlocked "drop the variant CustodyFull (no custody backlog gate after UNWIRE SW-E1)"
+    cut "$K/ingress/mod.rs" fmt "drop the LimitBlocked::CustodyFull arm"
+    cut "$K/ingress/mod.rs" limit_refusal "drop the LimitBlocked::CustodyFull arm"
+    cut "$R/port_mount.rs" blocked_client "drop the LimitBlocked::CustodyFull arm"
+    cut "$K/governance/tests/drain_tests.rs" the_terminal_backlog_cap_refuses_and_clears "delete the test (the cap is gone)"
+    cut "$K/governance/tests/drain_tests.rs" the_cap_is_at_least_one "delete the test (the cap is gone)"
+    cut "$K/governance/tests/drain_tests.rs" every_refusal_at_the_custody_cap_is_counted_under_its_own_gate \
+        "delete the test and its CustodyFullCount recorder (the gate is gone)"
+    at crates/busbar-kernel/tests/arch/no_custody_callers.rs '"MAX_PENDING_CHECKPOINTS"' \
+        "the arch list names MAX_PENDING_CHECKPOINTS / CUSTODY_FULL_GATE (deleted here): drop them from it"
+    at ci/owed/LEDGER.tsv "book_tests::a_replayed_unit_is_counted_once_across_flush_passes_and_its" \
+        "F-6: re-point to the port parity.tsv names for unit_checkpoint_book_tests a_replayed_unit_is_counted_once_across_flush_passes_and_its_settlement"
+    at ci/owed/cut/RESIDUE.tsv "crates/busbar-kernel/src/governance/unit_checkpoint/book.rs" "drop the row (book.rs is deleted here)"
+    at ci/size/baseline-aarch64.tsv "off_path/governance/unit_checkpoint.rs::unselected_unit_terminal" \
+        "rows naming deleted fns (unselected_unit_terminal, persist_rows): the doctor's ratchet, re-baselined by the doctor"
+    at "$K/snapshot/mod.rs" 'UNIT_CHECKPOINTS_TERMINAL' \
+        "gauges busbar_unit_checkpoints_terminal{,_oldest_age_seconds} (designer: gate = flusher stall; delete with the book): here, snapshot/money.rs, catalogue.rs, metrics_tests.rs"
+    at "$K/tests/metric_catalogue_tests.rs" 'busbar_unit_checkpoints_terminal' "drop the two golden rows"
+    at docs/observability.md 'busbar_unit_checkpoints_terminal' "drop the gauge rows (both tables)"
+    at docs/configuration.md 'busbar_unit_checkpoints_terminal' "drop the sentence naming the gauge"
+    note "tests that call the deleted book API (rustc names them): governance/tests/tests.rs, unit_reserve_tests, limits_tests, large_flush_cases.rs, plane_driver/tests/{request_registration_tests,money_tests,checkpoint_change_tests}, host_measurement/tests.rs, persistence/tests/journal_cut_tests.rs, persistence/journal_tests.rs, root tests/shutdown_drain.rs (finish_unit_checkpoint)"
 }
 
 step_d3() {
@@ -185,9 +472,28 @@ step_d3() {
         "Budget flush: some buckets failed to persist this tick (re-marked dirty for retry)" \
         "Nothing emits this code: budget counts are committed by the cold-path batch as each node's own rows, in the same candidate as the audit lines that carry them; there is no separate budget flush that can partly fail." \
         "Nothing emits this code. See BUSBAR-2060."
-    manual "exact_debt.rs: delete 541-570, 576-579, 632-1180 (KEEP 1-539 delta types, 571-631 BudgetFlushRunner -> governance/flush_runner.rs); runtime.rs:355-442 (exact_debt_flush_* helpers; KEEP 185-354)"
-    manual "governance/mod.rs:51, 57, 222-262 (BudgetCell flight fields: rustc names the dead set), 985-991, 1897; state.rs:227, 2551-2680 (the 8011 emitters: flush body), 1575-1626 (observer admission, after UNWIRE); mod.rs:2405 (8011 emitter)"
-    manual "fee_debt pub items: crates/busbar-kernel/tests/arch/lints.json:39 (ASSOCIATION_CANDIDATES/FeeDebtAssociate), appbuild.rs, root boot_app.rs, door_steps.rs; budget_cell_tests.rs:234 (metering_chunk)"
+    del "$K/governance/exact_debt.rs" FlightDebt BudgetFlushFlight BudgetDeleteGuard hold_budget_flush_deletion \
+        budget_bucket_deleting capture_budget_flushes capture_budget_flush capture_fee_no_write drive_budget_flush_flight \
+        resume_budget_flushes resume_budget_flush_list settle_budget_flights_for_delete_async budget_fee_obligated \
+        settle_budget_flush_for_delete_async
+    note "governance/exact_debt.rs cascade (rustc names it): Chunk, debt_has_negative, ACTIVE_FLUSH_RUNNERS if BudgetFlushRun no longer needs it"
+    keep "$K/governance/exact_debt.rs" BudgetFlushRunner "kept (manifest: -> governance/flush_runner.rs)"
+    keep "$K/governance/exact_debt.rs" ExactUsageDelta "kept delta type"
+    del "$K/off_path/governance/runtime.rs" exact_debt_flush_windows exact_debt_unpark ExactDebtFlights \
+        exact_debt_resume_flights exact_debt_settle_bucket_flights
+    keep "$K/off_path/governance/runtime.rs" exact_debt_lanes_zero "manifest KEEP (the delta helpers)"
+    cut "$K/governance/mod.rs" BudgetCell "drop the flight fields (fee_incarnation, fee_sequence, fee_captured, fee_obligations, fee_deferred; rustc names the dead set)"
+    cut "$K/governance/mod.rs" GovState "drop the fields budget_flushes and fee_debt (FeeDebtProducer); keep budget_flush_runner"
+    cut "$K/governance/mod.rs" PendingMetering "drop the field \`flight\` (metering_flush::MeteringWrite)"
+    cut "$K/governance/state.rs" from_identity_cache "drop the budget_flushes and fee_debt field inits"
+    del "$K/governance/state.rs" try_admit_observed try_admit_observed_as
+    at crates/busbar-kernel/tests/arch/lints.json '"FeeDebtAssociate"' "drop the fee_debt.rs row (ASSOCIATION_CANDIDATES/FeeDebtAssociate)"
+    at "$K/appbuild.rs" 'FeeDebtAssociate' "drop the fee_debt association wiring"
+    at "$R/boot_app.rs" 'FeeDebtAssociate' "drop the fee_debt association wiring"
+    at "$R/off_path/door_steps.rs" 'FeeDebtAssociate' "drop the fee_debt association wiring"
+    at "$R/plane_node/native.rs" 'FeeDebtAssociate' "drop the fee_debt association wiring"
+    at "$K/governance/batch/tail.rs" 'metering_chunk' "the doc names metering_chunk (metering_flush.rs, deleted here): re-word"
+    note "tests that call fee_debt / the flights (rustc names them): plane_driver/tests/request_registration_tests.rs, root tests admin_application/config_document_patch.rs, config_key_transactions.rs, governance/tests/budget_cell_tests.rs (metering_chunk), crates/busbar-kernel/tests/arch/no_custody_callers.rs"
 }
 
 step_d5() {
@@ -195,17 +501,26 @@ step_d5() {
     have "$K/off_path/governance/unit_checkpoint_store.rs" && die "D5: D2 first"
     selected_gone "$K/governance/tests/unit_checkpoint_selected_tests.rs" "$K/governance/unit_checkpoint/terminal_completion.rs"
     have "$K/governance/selected" && die "D5: governance/selected/ already exists"
-    mkdir -p "$WT/$K/governance/selected/partitions"
-    git -C "$WT" mv "$K/governance/unit_checkpoint/partitions.rs" "$K/governance/selected/partitions.rs"
-    git -C "$WT" mv "$K/governance/unit_checkpoint/partitions/decode.rs" "$K/governance/selected/partitions/decode.rs"
-    git -C "$WT" mv "$K/governance/unit_checkpoint/partitions/fee.rs" "$K/governance/selected/partitions/fee.rs"
-    echo "  mv       governance/unit_checkpoint/partitions{,/decode,/fee}.rs -> governance/selected/"
-    rm_file "$K/governance/tests/unit_checkpoint_size_tests.rs"
-    manual "unit_checkpoint_size_tests.rs was declared by the selected suite (gone); keep its non-selected size checks only if DEL-SELECTED ported them"
-    manual "write governance/selected/mod.rs from governance/unit_checkpoint.rs 1-185 (UnitCheckpoint, UnitTarget, AuditFacts, validate, budget_era, era) + 'pub mod partitions;'; then git rm governance/unit_checkpoint.rs; governance/mod.rs: 'pub mod unit_checkpoint;' -> 'pub mod selected;'"
-    manual "drop UnitCheckpoint.terminal (RecoveryEvent) and partitions.rs:14, sealed_size/check_sealed_size (keep check_size); D5 precedes or joins D4"
-    manual "rewrite UnitTarget's path in governance/batch/tests/ported_host.rs too"
-    manual "rewrite paths: plane_driver/money.rs:18,486,501, money/native_*.rs, selected_view.rs:5, host_measurement.rs:6, root selected_report.rs:5 (whichever DEL-SELECTED left)"
+    have "$K/governance/unit_checkpoint/partitions.rs" || die "D5: governance/unit_checkpoint/partitions.rs is not there"
+    selected_gone "$K/governance/unit_checkpoint/partitions/decode.rs" "$K/governance/tests/unit_checkpoint_size_tests.rs"
+    have "$K/governance/unit_checkpoint/partitions/fee.rs" || die "D5: partitions/fee.rs is not there"
+    if [ "$PHASE" = apply ]; then
+        mkdir -p "$WT/$K/governance/selected/partitions"
+        git -C "$WT" mv "$K/governance/unit_checkpoint/partitions.rs" "$K/governance/selected/partitions.rs"
+        git -C "$WT" mv "$K/governance/unit_checkpoint/partitions/fee.rs" "$K/governance/selected/partitions/fee.rs"
+        echo "  mv       governance/unit_checkpoint/partitions{,/fee}.rs -> governance/selected/"
+    fi
+    note "partitions.rs keeps its record_tests mod (#[path = \"../tests/unit_checkpoint_record_tests.rs\"], relative to its own directory: unchanged from governance/selected/)"
+    keep "$K/governance/unit_checkpoint.rs" UnitTarget "write governance/selected/mod.rs from it"
+    keep "$K/governance/unit_checkpoint.rs" UnitCheckpoint "write governance/selected/mod.rs from it (with validate, budget_era, era)"
+    keep "$K/governance/unit_checkpoint.rs" UnitCheckpointRecord "move it and UnitCheckpoint's Deserialize impl with UnitCheckpoint"
+    keep "$K/governance/unit_checkpoint.rs" AuditFacts "write governance/selected/mod.rs from it"
+    note "write governance/selected/mod.rs from governance/unit_checkpoint.rs's UnitTarget, AuditFacts, UnitCheckpoint (validate, budget_era, era) + 'pub mod partitions;'; then git rm governance/unit_checkpoint.rs; governance/mod.rs: 'pub mod unit_checkpoint;' -> 'pub mod selected;'"
+    cut "$K/governance/unit_checkpoint.rs" UnitCheckpoint "drop the field \`terminal\` (RecoveryEvent); D5 precedes or joins D4"
+    gone "$K/governance/unit_checkpoint/partitions.rs" sealed_size "DEL-SELECTED step 2"
+    gone "$K/governance/unit_checkpoint/partitions.rs" check_sealed_size "DEL-SELECTED step 2"
+    at "$K/governance/batch/tests/ported_host.rs" 'unit_checkpoint::UnitTarget' "rewrite UnitTarget's path to governance::selected"
+    note "rewrite paths governance::unit_checkpoint -> governance::selected: plane_driver/money.rs, money/native_admission.rs, money/native_ordinary.rs, host_measurement.rs, the tests that build a UnitCheckpoint (rustc names them)"
 }
 
 step_d4() {
@@ -247,23 +562,73 @@ step_d4() {
         "A unit checkpoint flush batch was refused whole; smaller batches were used" \
         "Nothing emits this code: the unit checkpoint and recovery custody pipeline was removed before 1.6.0 shipped; a finished unit's money rides the cold-path batch beside its audit line, which splits a large tick into consecutive appends by the store's declared bound." \
         "Nothing emits this code. See BUSBAR-2060."
-    manual "correction_candidate_tests.rs the_candidate_matches_todays_path_for_a_table_of_cases calls adjust_usage_exact_async: delete it with its comparison target (C2X's file); its expected rows, refusal variants and metering stay frozen in governance/batch/tests/ported_corrections.rs the_c1_table_s_rows_are_frozen; delete ported_corrections.rs todays_path_produces_the_frozen_table (it calls GovState::correct_usage, deleted here)"
-    manual "ledger_correction.rs delete: designer (3) condition: C1/C2X carry retry-once, reused-id refused, key-delete settles corrections, with tests; freeze the C1 equivalence golden from the OLD path first (designer (5))"
-    manual "governance/mod.rs:56, 59, 972, 2385-2410; state.rs:221, 2561-2570; off_path/governance/mod.rs:9, 12-13; off_path/governance/ledger.rs:5-33; runtime.rs:6-184; persistence/journal/foreign.rs confirm_original, replay_after; recovery_hooks.rs historical_replay_after, confirm_original_record (cascade: rustc names them)"
-    manual "crates/busbar-kernel/tests/arch/lints.json:43, 96 (recovery.rs once_dyn/attach); keep :48 recovery_api::Store; snapshot/mod.rs:281-286, catalogue.rs:468,475, golden metric_catalogue_tests.rs:102-103, docs/observability.md:168-169,246-247, admin-api.md:518 (busbar_recovery_adoption_held_*)"
-    manual "diagnostics texts (not retired, rewritten): 8030 drops custody_full (2088-2089), 9019/9020 (2076, 2082), 1011 'recovery adoption'; docs/migration-1.6.md:92, 100-102 -> the 9029 remedy; configuration.md 2196-2206"
+    cut "$K/governance/tests/correction_candidate_tests.rs" the_candidate_matches_todays_path_for_a_table_of_cases \
+        "delete the test: it compares with GovState::adjust_usage_exact_async's custody path (C2X's file); its rows stay frozen in ported_corrections::the_c1_table_s_rows_are_frozen"
+    cut "$K/governance/batch/tests/ported_corrections.rs" todays_path_produces_the_frozen_table \
+        "delete the test (it calls GovState::correct_usage, deleted here); the_c1_table_s_rows_are_frozen keeps the table"
+    note "ledger_correction.rs delete: designer (3) condition: C1/C2X carry retry-once, reused-id refused, key-delete settles corrections, with tests; freeze the C1 equivalence golden from the OLD path first (designer (5))"
+    cut "$K/governance/mod.rs" GovState "drop the field \`recovery_book\` (recovery::RecoveryBook)"
+    cut "$K/governance/state.rs" from_identity_cache "drop the recovery_book field init"
+    at "$K/off_path/governance/ledger.rs" "use crate::governance::recovery::RecoveryChild;" \
+        "drop the import (governance/recovery.rs is deleted here) and what used RecoveryChild in ledger.rs (rustc names it)"
+    keep "$K/off_path/governance/ledger.rs" adjustment_slot "the cold correction (correction_candidate.rs) and ported_corrections.rs use it (designer CHANGE 8)"
+    keep "$K/off_path/governance/ledger.rs" metering_lane "the admin usage view and the corrections read it"
+    del "$K/off_path/governance/runtime.rs" recovery_summarize_chains recovery_any_unsettled recovery_custody_counts \
+        raw_recovery_same_child raw_recovery_child_matches_template raw_recovery_identify_handoffs raw_recovery_stamp_origin
+    at "$K/persistence/journal/foreign.rs" "fn confirm_original" \
+        "confirm_original / replay_after: only the deleted recovery calls them (rustc names the dead set, with recovery_hooks.rs historical_replay_after, confirm_original_record)"
+    at crates/busbar-kernel/tests/arch/lints.json '"RecoverySink"' "drop the off_path/governance/recovery.rs row (keep persistence/recovery_api.rs Store)"
+    at crates/busbar-kernel/tests/arch/lints.json '"crates/busbar-kernel/src/governance/recovery.rs": {"once_dyn"' "drop the row"
+    at "$K/snapshot/mod.rs" 'RECOVERY_ADOPTION_HELD_OPERATIONS' \
+        "busbar_recovery_adoption_held_{total,operations}: drop here, catalogue.rs, the golden metric_catalogue_tests.rs rows, docs/observability.md, docs/admin-api.md"
+    at "$K/diagnostics/mod.rs" 'For custody_full' "8030 GOVERNED_ADMISSION_PAUSED: rewrite without custody_full (the gate is gone)"
+    at "$K/diagnostics/mod.rs" 'SHUTDOWN_DRAIN_INCOMPLETE = 9019' "rewrite 9019's text (no recovery custody at stop)"
+    at "$K/diagnostics/mod.rs" 'SHUTDOWN_SPEND_UNPERSISTED = 9020' "rewrite 9020's text (no recovery custody at stop)"
+    at "$K/diagnostics/mod.rs" 'STORE_COMMIT_FENCED_IN_DOUBT = 1011' "rewrite 1011's text (no recovery adoption)"
+    note "docs/migration-1.6.md (the recovery paragraphs) -> the 9029 remedy; docs/configuration.md recovery settings"
+    note "tests that attach a recovery sink (rustc names them): root units_admin/tests/adjust_staging_tests.rs (attach_recovery_sink), root tests/shutdown.rs"
 }
 
+# ---- main ----------------------------------------------------------------------------------------
+
 [ -d "$WT/.git" ] || [ -f "$WT/.git" ] || die "$WT is not a git worktree"
-case "$STEP" in
-    D1) step_d1 ;;
-    D2) step_d2 ;;
-    D3) step_d3 ;;
-    D4) step_d4 ;;
-    D5) step_d5 ;;
-    *) die "unknown step $STEP (D1..D5)" ;;
-esac
+case "$STEP" in D1|D2|D3|D4|D5|CHECK) ;; *) die "unknown step $STEP (D1..D5, CHECK)" ;; esac
+parity
+[ "$STEP" = CHECK ] && exit 0
+if [ "$DRY" = 0 ] && [ -n "$(git -C "$WT" status --porcelain)" ]; then
+    die "$STEP: the worktree is not clean (commit or stash first: a failed step is rolled back to HEAD)"
+fi
+
+run_step() {
+    case "$STEP" in
+        D1) step_d1 ;; D2) step_d2 ;; D3) step_d3 ;; D4) step_d4 ;; D5) step_d5 ;;
+    esac
+}
+
+# Phase 1: every check, nothing written.
+SPEC=$(mktemp "${TMPDIR:-/tmp}/d1-d5-spec.XXXXXX")
+trap 'rm -f "$SPEC"' EXIT
+PHASE=check
+run_step
+check_spec
+echo "$STEP: every check passed"
+if [ "$DRY" = 1 ]; then
+    echo "$STEP: --check: nothing written. MANUAL (by name):"
+    for line in "${MANUAL[@]}"; do echo "  - $line"; done
+    exit 0
+fi
+
+# Phase 2: write. A failure after the first write puts the worktree back to HEAD.
+rollback() {
+    echo "d1-d5: $STEP failed after its first write: putting $WT back to HEAD" >&2
+    git -C "$WT" reset -q --hard HEAD
+    git -C "$WT" clean -fdq
+}
+trap 'status=$?; rm -f "$SPEC"; if [ $status -ne 0 ]; then rollback; fi' EXIT
+MANUAL=()
+PHASE=apply
+run_step
 echo "$STEP: $REMOVED lines in whole files removed"
-echo "$STEP: MANUAL (hunks in kept files; the manifest gives each line range at origin/dev 23acf32501):"
+echo "$STEP: MANUAL (hunks in kept files, each anchored by name; re-read each before editing):"
 for line in "${MANUAL[@]}"; do echo "  - $line"; done
 echo "$STEP: next: cargo fmt --all; do the MANUAL edits; commit; push; CI."

@@ -4,8 +4,8 @@
 //! THE SWITCH, red first (MONEY-COLD-PATH-SWITCH "seven ways the flip loses or doubles money" and
 //! the doctor's RT F3). Each test turns the cold path on for its own thread (`seam::capture`, the
 //! kernel test's stand-in for the node's installed tail sink) and asserts what the flip must hold.
-//! Red on dev: the old flushes still write the shared cells, a dirty cell alone fails every
-//! graceful stop, and nothing releases a cell once its tail committed.
+//! They prove the old flushes write no shared cell, a dirty cell alone fails no graceful stop, and
+//! a cell is released once its tail committed.
 
 use std::collections::BTreeMap;
 

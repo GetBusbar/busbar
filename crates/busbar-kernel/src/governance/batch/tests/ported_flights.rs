@@ -27,7 +27,7 @@
 //! - fee_debt:512 (second half) and :559: a deleted key's id is never reissued, so a refund for
 //!   it can never reach a re-created key's cell; money committed for a deleted key stays;
 //! - fee_debt:512 across nodes: a fee given back on a node whose own rows did not charge it nets
-//!   the fleet total to zero (red on dev, green on money/join3: signed node rows).
+//!   the fleet total to zero (node rows are signed, so a negative own total is carried).
 //!
 //! Not ported here (carrier named in ledger-M10-DEL.md): fee_debt:559 key delete keeps a cell a
 //! unit still owes (an UNWIRE test: key delete waits for the batch with the key's last tail);
@@ -503,7 +503,7 @@ async fn a_deleted_key_id_is_never_reissued_and_its_committed_money_stays() {
     assert_eq!(stored(&store, KEY).await, expected(&[owed]));
 }
 
-/// Red on dev (unsigned node rows); green on money/join3 (signed node rows) and after.
+/// Signed node rows: a negative delta on a node whose own rows hold less nets the fleet total once.
 #[tokio::test]
 async fn a_fee_given_back_on_a_node_that_did_not_charge_it_nets_the_fleet_to_zero() {
     let store = crate::real_store::core().await;
