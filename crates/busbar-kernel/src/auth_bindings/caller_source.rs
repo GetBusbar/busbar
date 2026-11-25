@@ -74,19 +74,11 @@ pub enum CarrierRefusal {
     Consumed(Vec<Box<str>>),
 }
 
-/// Whether core's carrier parser (`auth::carried_named`, the gate's) reads `carrier` as declared: a
-/// head field; on `authorization` the `Bearer` token, so that field must state that scheme; on any
-/// other field the whole value, so it states none. Any other declaration is not one core can read.
+/// Whether core's carrier parser (`auth::carried_named`, the gate's) reads `carrier` as declared: THE ONE rule
+/// ([`busbar_ports::plane::caller_carrier_readable`], designer 2A-sec-B TC3), the one the plugin loader refuses a
+/// describe by, so a loaded plane's carriers all pass it.
 fn readable(carrier: &DeclaredCarrier) -> bool {
-    let bearer_field = *carrier.field == *http::header::AUTHORIZATION.as_str();
-    carrier.place == CarrierPlace::Header
-        && !carrier.proof
-        && match carrier.scheme.as_deref() {
-            Some(scheme) => {
-                bearer_field && scheme.eq_ignore_ascii_case(crate::auth::AUTH_SCHEME_BEARER)
-            }
-            None => !bearer_field,
-        }
+    busbar_ports::plane::caller_carrier_readable(carrier)
 }
 
 /// Rules 1 and 2: the ONE carrier of a Caller-source member, the first `declared` one (preference

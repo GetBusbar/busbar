@@ -1148,7 +1148,8 @@ fn protocol_auth<'a>(body: &'a [u8]) -> Result<&'a str, DescribeInvalid> {
 
 /// One D_PROTOCOL_CALLER_CARRIER: Pod `auth::CarrierRec`, then nested TEXT protocol word (`[A-Za-z0-9._-]{1,128}`) and
 /// the auth kind's carrier grammar ([`super::auth::decode_carrier`], the one function), a head field with no proof
-/// flag, a scheme only `Bearer` on `authorization`. The per-word bound is judged at the item's push; whether the
+/// flag, on `authorization` the `Bearer` scheme stated and on any other field none
+/// ([`busbar_ports::plane::caller_carrier_readable`], the rule assembly reads). The per-word bound is judged at the item's push; whether the
 /// word is declared, once the describe is whole (a D_PROVIDER_PROTOCOL may follow).
 fn caller_carrier(
     rec: Rec<'_>,
@@ -1163,16 +1164,9 @@ fn caller_carrier(
         _ => return Err(bad),
     };
     let carrier = super::auth::decode_carrier(&head, &mut parts).map_err(|_| bad)?;
-    // DC_SCHEME only `Bearer` and only on `authorization` (the tag's promise): the reading core's carrier
-    // parser gives that field; on any other field it reads the whole value.
-    let scheme_ok = carrier.scheme.as_deref().is_none_or(|scheme| {
-        &*carrier.field == "authorization" && scheme.eq_ignore_ascii_case("bearer")
-    });
-    if !word_ok(word, 128)
-        || carrier.place != busbar_ports::auth::CarrierPlace::Header
-        || carrier.proof
-        || !scheme_ok
-    {
+    // The one carrier rule (designer 2A-sec-B TC3), the one assembly reads: a head field, no proof flag; on
+    // `authorization` the `Bearer` scheme stated, on any other field none.
+    if !word_ok(word, 128) || !busbar_ports::plane::caller_carrier_readable(&carrier) {
         return Err(bad);
     }
     Ok(busbar_ports::plane::ProtocolCallerCarrier {
