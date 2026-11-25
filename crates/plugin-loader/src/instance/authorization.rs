@@ -19,7 +19,7 @@
 //!
 //! `--validate` (which opens nothing) notes per instance where its authorization origin comes from
 //! ([`take_origin_notes`]); the composition root writes one audit row per instance when the stated origin changes
-//! between generations ([`generation_origin`]). The refusal texts never repeat the stated URL (a URL with user
+//! between installed generations ([`StagedOrigins`], published at install). The refusal texts never repeat the stated URL (a URL with user
 //! info may carry a password).
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -150,17 +150,15 @@ fn stated_beside(name: &str, module: &str, setting: &str) -> OpenError {
     }
 }
 
-/// Gate 3's refusal: the stated text is not a usable authorization URL. Never repeats it.
-fn unusable(name: &str, module: &str, why: &str) -> OpenError {
-    OpenError::Config {
-        code: refused::R_CONFIG,
-        text: format!(
+/// Gate 3: the stated text is not a usable authorization URL; only this instance's browser login is unserved
+/// (designer 2B 16:08). Never repeats the URL.
+fn unusable(name: &str, module: &str, why: &str) -> String {
+    format!(
             "{name} (module {module}): the authorization endpoint the plugin stated at open {why}; a browser login \
              is sent only to an absolute https URL (http only on a loopback host) with no user info, at most \
-             {STATEMENT_MAX} bytes. Set the endpoint in the instance's settings, or fix the provider's metadata"
-        ),
-        error: None,
-    }
+             {STATEMENT_MAX} bytes. The instance opens and verifies; its browser login is not served. Set the \
+             endpoint in the instance's settings, or fix the provider's metadata"
+    )
 }
 
 impl Registry {
@@ -202,7 +200,18 @@ impl Registry {
         if let Some((setting, _)) = held.first() {
             return Err(stated_beside(s.name, module, setting));
         }
-        let origin = pinned_origin(text).map_err(|why| unusable(s.name, module, why))?;
+        let origin = match pinned_origin(text) {
+            Ok(origin) => origin,
+            Err(why) => {
+                let unserved = unusable(s.name, module, why);
+                tracing::warn!("{unserved}");
+                return Ok(AuthorizationOrigins {
+                    stated: None,
+                    redirect: Arc::from(Vec::new()),
+                    unserved: Some(unserved.into()),
+                });
+            }
+        };
         Ok(AuthorizationOrigins {
             redirect: Arc::from(vec![origin.clone()]),
             stated: Some(origin),
@@ -293,17 +302,11 @@ pub struct OriginChange {
 
 static GENERATIONS: Mutex<Vec<(Box<str>, Option<Box<str>>)>> = Mutex::new(Vec::new());
 
-/// The serving open of `instance` stated `stated`: the change from the last serving open of the same instance,
-/// None the first time and when nothing changed. Kept per process, at most [`REMEMBERED`] instances.
-pub fn generation_origin(instance: &str, stated: Option<&str>) -> Option<OriginChange> {
-    let mut remembered = GENERATIONS.lock().unwrap_or_else(PoisonError::into_inner);
-    remember(&mut remembered, instance, stated)
-}
-
-/// The most instances [`generation_origin`] remembers; past it the oldest are forgotten.
+/// The most instances [`StagedOrigins`] remembers; past it the oldest are forgotten.
 pub const REMEMBERED: usize = 4096;
 
-/// [`generation_origin`] over its memory, as the unit tests drive it.
+/// One installed generation's `stated` for `instance` against `remembered`: the change from the last installed
+/// generation of the same instance, None the first time and when nothing changed.
 pub(crate) fn remember(
     remembered: &mut Vec<(Box<str>, Option<Box<str>>)>,
     instance: &str,
@@ -333,7 +336,6 @@ pub(crate) type OriginMemory = Mutex<Vec<(Box<str>, Option<Box<str>>)>>;
 pub struct StagedOrigins {
     memory: &'static OriginMemory,
     staged: Mutex<Vec<(Box<str>, Box<str>, Option<Box<str>>)>>,
-    early: Mutex<Vec<(Box<str>, Box<str>, OriginChange)>>,
 }
 
 impl Default for StagedOrigins {
@@ -348,29 +350,27 @@ impl StagedOrigins {
         StagedOrigins {
             memory,
             staged: Mutex::new(Vec::new()),
-            early: Mutex::new(Vec::new()),
         }
     }
 
     /// At open: instance `instance` of module `module` stated `stated` (None: it stated none).
     pub fn stage(&self, instance: &str, module: &str, stated: Option<&str>) {
-        let mut memory = self.memory.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(change) = remember(&mut memory, instance, stated) {
-            self.early
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((instance.into(), module.into(), change));
-        }
-        let _ = &self.staged;
+        self.staged
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((instance.into(), module.into(), stated.map(Box::from)));
     }
 
     /// At install, once: every staged instance whose stated origin differs from its last installed generation's
     /// is handed to `sink` (instance, module, change) and remembered. A second call publishes nothing.
     pub fn publish(&self, sink: &mut dyn FnMut(&str, &str, &OriginChange)) {
-        let early =
-            core::mem::take(&mut *self.early.lock().unwrap_or_else(PoisonError::into_inner));
-        for (instance, module, change) in early {
-            sink(&instance, &module, &change);
+        let staged =
+            core::mem::take(&mut *self.staged.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut memory = self.memory.lock().unwrap_or_else(PoisonError::into_inner);
+        for (instance, module, stated) in staged {
+            if let Some(change) = remember(&mut memory, &instance, stated.as_deref()) {
+                sink(&instance, &module, &change);
+            }
         }
     }
 }
