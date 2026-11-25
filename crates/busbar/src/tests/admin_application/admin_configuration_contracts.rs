@@ -496,3 +496,105 @@ async fn test_admin_v1_overlay_reset_unknown_section_400() {
     handle.abort();
     println!("{WITNESS}");
 }
+
+/// PLUGIN-FAULT-POLICY N3 point 3 (charter rule 8: dropped-in and compiled-in are the same to core): a deployment
+/// with a transport DROPPED INTO its plugin folder boots, and `POST /config/apply` takes a `plugins.breakers`
+/// block naming that transport (its instance is its admitted image: a transport has no config section), judged by
+/// the walk's one enumerator of configured plugin instances, as boot and `--validate` judge it. A block naming no
+/// configured instance is still refused, naming it, under BUSBAR-3110.
+#[tokio::test]
+async fn test_admin_v1_config_apply_takes_a_breaker_block_naming_a_dropped_in_transport() {
+    const CHILD: &str = "BUSBAR_ADMIN_BOOT_3110B4EAC0DE";
+    const WITNESS: &str = "actual root case test_admin_v1_config_apply_takes_a_breaker_block_naming_a_dropped_in_transport completed";
+    isolated!(CHILD, WITNESS);
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (module, directory, settings) = crate::distribution::rig::actual_store(
+        "test_admin_v1_config_apply_takes_a_breaker_block_naming_a_dropped_in_transport-actual-store",
+    );
+    assert!(
+        settings.is_object(),
+        "the actual Store settings are an object"
+    );
+    // The transport is a separately installed plugin, staged beside the Store as the fixture publisher.
+    let transport = crate::root::test_plugins::stage_dropped_in(
+        &directory,
+        "transport",
+        "BUSBAR_TEST_TRANSPORT_WS_CDYLIB",
+    );
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let plugin_document = crate::root::test_plugins::config_document(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": crate::distribution::rig::native_admin::operator_auth(operator, &signing_key),
+        "store": { "module": module, "settings": settings },
+        "plugins": plugin_document,
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let auth = document["auth"].clone();
+    let identity_providers = document["identity-providers"].clone();
+    let (app, prepared) = crate::distribution::rig::native_admin::prepare(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        ),
+    )
+    .await;
+    let served = prepared.serve(app).await;
+    let (addr, handle, _book) = served.into_parts();
+    let client = reqwest::Client::new();
+    let url = format!("http://{addr}/api/v1/admin/config/apply");
+    let apply = |instance: &str| {
+        let mut plugins = plugin_document.clone();
+        plugins["breakers"] = json::json!({});
+        plugins["breakers"][instance] = json::json!({ "base_cooldown_secs": 4 });
+        let config = json::json!({
+            "providers": {},
+            "listen_insecure_transport": {"accept": ["plaintext"], "reason": "test fixture data listener"},
+            "auth": auth,
+            "identity-providers": identity_providers,
+            "store": {"module": module, "settings": settings},
+            "plugins": plugins,
+        });
+        client
+            .post(&url)
+            .header("authorization", "Bearer admintok")
+            .header("content-type", "application/json")
+            .body(json::json!({"config": config, "providers": {}}).to_string())
+            .send()
+    };
+
+    let dropped_in = apply(&transport).await.unwrap();
+    let status = dropped_in.status().as_u16();
+    let body = dropped_in.text().await.unwrap();
+    assert_eq!(
+        status, 200,
+        "a block naming the dropped-in transport `{transport}` applies: {body}"
+    );
+
+    let unknown = apply("nosuch").await.unwrap();
+    let status = unknown.status().as_u16();
+    let body = unknown.text().await.unwrap();
+    assert_ne!(
+        status, 200,
+        "a block naming no configured instance is refused: {body}"
+    );
+    assert!(
+        body.contains("plugins.breakers.nosuch") && body.contains("BUSBAR-3110"),
+        "{body}"
+    );
+
+    handle.abort();
+    println!("{WITNESS}");
+}

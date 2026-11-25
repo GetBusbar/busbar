@@ -950,6 +950,21 @@ fn configured_after_store(
     Ok(out)
 }
 
+/// PLUGIN-FAULT-POLICY N3 point 3: every `plugins.breakers.<instance>` block of `cfg` judged against the plugin
+/// instances the walk opens (`planes`: the admitted plane images; `transports`: every admitted transport
+/// image's identity), and resolved over each instance's kind default.
+// RED (N3 point 3): the stub keeps the old behaviour (the resolve step's judgement); the fix makes it the one
+// judge and wires it into boot, every apply and `--validate`.
+#[allow(dead_code)]
+pub(crate) fn plugin_breakers(
+    cfg: &RootCfg,
+    planes: &[PlaneImage],
+    transports: &[String],
+) -> Result<busbar_kernel::config::PluginBreakers, Vec<String>> {
+    let _ = (planes, transports);
+    Ok(cfg.plugin_breakers.clone())
+}
+
 /// The boot's configured upstreams (IF §12.1): one table, shared by every plane seat's egress walk and carrier,
 /// typed over the config's `upstreams:` section and each entry's parsed binding (`cfg.min3`, W1-K7). The load
 /// already typed the same section once (`config::resolve`), so a refusal here means the config changed shape
