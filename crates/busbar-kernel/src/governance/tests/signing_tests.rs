@@ -435,3 +435,25 @@ fn signing_and_verify_only_secrets_are_held_wiped() {
         "verify-only secrets are held as SecureArray, not {element}"
     );
 }
+
+/// SA-5 P1: the seeds derived from the root signing secret (a plane's subkey seed, the engine
+/// identity seed) are returned in the wiping type, never as a plain array a caller can keep.
+#[test]
+fn derived_subkey_and_engine_identity_seeds_are_returned_wiped() {
+    let s = signer();
+    assert!(
+        held_wiped(&s.derived_subkey_seed("example-plane/artifact-signing/v1")),
+        "derived_subkey_seed returns SecureArray"
+    );
+    assert!(
+        held_wiped(&subkey_seed(
+            &[7u8; 32],
+            "example-plane/artifact-signing/v1"
+        )),
+        "subkey_seed returns SecureArray"
+    );
+    assert!(
+        held_wiped(&engine_identity_seed(&[7u8; 32])),
+        "engine_identity_seed returns SecureArray"
+    );
+}
