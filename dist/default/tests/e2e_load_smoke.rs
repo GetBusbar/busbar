@@ -49,8 +49,6 @@
 
 mod common;
 mod e2e_support;
-// DIAGNOSTIC (LOADSMOKE-DIAG): remove in the round that fixes the cause of the memory growth.
-mod load_smoke_heap;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -456,13 +454,7 @@ fn e2e_load_smoke_sixty_seconds_at_c8_is_served_whole_and_memory_is_given_back()
     let upstream = kept_alive_upstream();
     // The 60 s windows read BUSBAR_LOOP_WINDOW_S (unset = the full 60 s).
     let load = common::loop_window();
-    // DIAGNOSTIC (LOADSMOKE-DIAG): remove in the round that fixes the cause. The node records its
-    // heap (jemalloc profiler, test-built binary only), so a failing memory bound names its sites.
-    let mut heap = load_smoke_heap::HeapDiag::start();
-    let (allocator, allocator_conf) = heap.conf();
-    let node = deployment("load-smoke", upstream)
-        .env(allocator, &allocator_conf)
-        .boot();
+    let node = deployment("load-smoke", upstream).boot();
     // Key access is deny by default: the key is granted every pool.
     let key = node.mint(&json!({ "name": "load-smoke", "allowed_pools": ["*"] }));
     let plain_call = Arc::new(request(
@@ -510,24 +502,12 @@ fn e2e_load_smoke_sixty_seconds_at_c8_is_served_whole_and_memory_is_given_back()
     );
     std::thread::sleep(REST);
     let warm = resident(node.pid());
-    heap.mark_warm();
 
     // 2. A minute of sustained load.
     let started = Instant::now();
     let tallies = run(load, None);
     let loaded_for = started.elapsed();
     let end = resident(node.pid());
-    heap.mark_end();
-    // DIAGNOSTIC (LOADSMOKE-DIAG): when the growth bound below fails, its sites are read beside the
-    // after-load watch. Remove in the round that fixes the cause.
-    let heap_report = (end >= warm + LOAD_GROWTH_BOUND).then(|| {
-        heap.report(
-            node.pid(),
-            common::boot::exe(),
-            end.saturating_sub(warm),
-            node.log(),
-        )
-    });
     let Summary {
         calls,
         streamed,
@@ -570,16 +550,11 @@ fn e2e_load_smoke_sixty_seconds_at_c8_is_served_whole_and_memory_is_given_back()
         cut, 0,
         "every streamed 200 answer reaches `data: [DONE]` ({streamed} streamed)"
     );
-    let heap_report = heap_report.map_or_else(String::new, |report| {
-        report
-            .join()
-            .unwrap_or_else(|_| "\nHEAP DIAG: the report panicked".to_owned())
-    });
     assert!(
         end < warm + LOAD_GROWTH_BOUND,
         "the node's resident memory grew {:.1} MiB under {load:?} of load ({:.1} MiB warm, {:.1} MiB \
          at the end), not under {:.1} MiB (1.5.5's 13.6 MiB growth from idle to sustained load, \
-         times {HEADROOM}){heap_report}",
+         times {HEADROOM})",
         mib(end.saturating_sub(warm)),
         mib(warm),
         mib(end),
