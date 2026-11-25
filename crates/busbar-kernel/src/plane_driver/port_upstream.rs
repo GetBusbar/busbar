@@ -930,14 +930,28 @@ async fn feed<K: Calls + ?Sized, R: UpChunks>(
     books: &dyn Books,
     effects: &dyn Effects,
 ) -> Result<Fed, SessionError> {
-    feed_on(task, reply, Fed::default(), resolver, books, effects).await
+    // A probe is its own walk: it reads its client side's cut once, here, as the walk does.
+    let cut = client_cut(effects);
+    feed_on(
+        task,
+        reply,
+        Fed::default(),
+        cut.as_ref(),
+        resolver,
+        books,
+        effects,
+    )
+    .await
 }
 
 /// [`feed`] for the reply to exchange `fed.on`: its answers are added to what `fed` already holds.
+/// `cut` is the walk's own read of the client side's core-decided end ([`client_cut`]): decided once
+/// per request and passed down, never read again here.
 async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
     task: &mut Task<'_, K>,
     mut reply: UpOpen<R>,
     mut fed: Fed,
+    cut: Option<&tokio_util::sync::CancellationToken>,
     resolver: Option<&Resolver<'_>>,
     books: &dyn Books,
     effects: &dyn Effects,
@@ -977,7 +991,6 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
     // The client side's core-decided end (its key revoked, disabled, rotated or expired, a drain):
     // a far end that holds its reply open is let go at the cut, as for a client gone, and not only
     // when it next speaks; the unit then settles once, billed what its plane stated before it.
-    let cut = client_cut(effects);
     loop {
         let next = tokio::select! {
             biased;
@@ -994,7 +1007,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                 fed.gone = true;
                 return Ok(fed);
             }
-            () = cut_fired(cut.as_ref()) => {
+            () = cut_fired(cut) => {
                 fed.gone = true;
                 return Ok(fed);
             }
@@ -1074,8 +1087,8 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
     }
 }
 
-/// The client side's core-decided end ([`ClientSink::cut`]), where it has one: read once per walk
-/// or reply, as the session's client side states it.
+/// The client side's core-decided end ([`ClientSink::cut`]), where it has one: read once per request,
+/// by the walk (or the probe) that owns it, and passed down to every wait on a far end.
 fn client_cut(effects: &dyn Effects) -> Option<tokio_util::sync::CancellationToken> {
     effects
         .client()
@@ -1289,7 +1302,16 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             if message_session {
                 members.answered_session(&member);
             }
-            let mut fed = feed_on(task, reply, fed, Some(resolver), books, effects).await?;
+            let mut fed = feed_on(
+                task,
+                reply,
+                fed,
+                cut.as_ref(),
+                Some(resolver),
+                books,
+                effects,
+            )
+            .await?;
             // The plane opened more exchanges while it read this reply (UP_NEW: the call a look cleared):
             // each goes out once the one in hand has ended, and its reply is fed on its own id.
             while let Some(next) = fed.follow.pop_front() {
@@ -1348,7 +1370,16 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                     fed.broken = true;
                     break;
                 };
-                fed = feed_on(task, reply, fed, Some(resolver), books, effects).await?;
+                fed = feed_on(
+                    task,
+                    reply,
+                    fed,
+                    cut.as_ref(),
+                    Some(resolver),
+                    books,
+                    effects,
+                )
+                .await?;
             }
             fed
         };
