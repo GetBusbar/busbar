@@ -403,8 +403,11 @@ const AUDIT_BUDGET_PER_MINUTE: u32 = 60;
 pub(crate) enum AuditBudget {
     /// None, and a full gate never holds it under a subject-less latch. A node-wide row (a node
     /// ceiling's refusal under `source:node`, the global alarm): its latch alone bounds it to one a
-    /// minute, its subjects are a fixed set, and it is the one row the operator must get.
-    Exempt,
+    /// minute, its subjects are a fixed set ([`ExemptSubject`]), and it is the one row the operator
+    /// must get. Only for the subject it names: the gate judges an exempt record about any other
+    /// subject as [`AuditBudget::Shared`], so its latches can never grow with caller-derived
+    /// subjects.
+    Exempt(ExemptSubject),
     /// None: one row per subject per window by its latch, no count shared with other subjects
     /// (2B-features 19:02 R2). An account lockout's row (no number of made-up usernames hides a
     /// real account's) and a success (`auth.login_succeeded`, a real sign-in that already passed
@@ -413,6 +416,37 @@ pub(crate) enum AuditBudget {
     Subject,
     /// The shared budget of every other rejection ([`AUDIT_BUDGET_PER_MINUTE`]).
     Shared,
+}
+
+/// THE EXEMPT SUBJECTS: the one fixed set of subjects a node-wide login audit row is latched
+/// under ([`AuditBudget::Exempt`]). No caller-derived text can name one, so the latches exempt
+/// rows take are bounded by this set times the fixed actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExemptSubject {
+    /// The global failure alarm (`auth.login_alarm`).
+    Global,
+    /// The node's redirect begin ceiling: `source:node`, the principal its row names
+    /// (`cold::auth::login::source_principal("node")`).
+    Node,
+    /// The node's redirect callback ceiling.
+    NodeCallback,
+    /// The node's credential begin ceiling.
+    NodeCredentialBegin,
+    /// The node's credential submission ceiling.
+    NodeCredentialSubmit,
+}
+
+impl ExemptSubject {
+    /// The subject this row is latched under.
+    pub(crate) const fn subject(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Node => "source:node",
+            Self::NodeCallback => "source:node:callback",
+            Self::NodeCredentialBegin => "source:node:credential_begin",
+            Self::NodeCredentialSubmit => "source:node:credential_submit",
+        }
+    }
 }
 
 /// The longest subject a latch owns; a longer one is counted on its action's subject-less latch.
@@ -533,6 +567,12 @@ impl AuditGate {
         let secs = window_secs.max(1);
         let window = now / secs;
         let end = window_end(window, secs);
+        // The exemption holds for its own fixed subject only: an exempt record about any other
+        // subject is judged as a shared rejection, budgeted and bucketed (2A-sec 21:44 g1).
+        let budget = match budget {
+            AuditBudget::Exempt(exempt) if exempt.subject() != subject => AuditBudget::Shared,
+            budget => budget,
+        };
         let mut subject = subject;
         if subject.len() > MAX_SUBJECT {
             // Never truncated into a key (two long subjects must not share a prefix key).
@@ -542,7 +582,7 @@ impl AuditGate {
         // A node-wide row's subjects are a fixed set: it always latches, so a full gate never
         // holds it under a subject-less latch another row already spent (2B-features 19:02 R1).
         if self.latched >= MAX_TRACKED
-            && budget != AuditBudget::Exempt
+            && !matches!(budget, AuditBudget::Exempt(_))
             && !self.holds(action, subject)
         {
             // Full: the expired latches go (their counts owed) until the action's subject-less

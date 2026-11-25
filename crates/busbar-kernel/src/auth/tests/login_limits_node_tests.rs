@@ -696,7 +696,7 @@ fn the_shared_budget_hides_no_exempt_or_account_row_and_the_first_still_latches(
         "auth.login_throttled",
         "source:node",
         60,
-        AuditBudget::Exempt,
+        AuditBudget::Exempt(ExemptSubject::Node),
         now,
     );
     assert_eq!(
@@ -776,7 +776,7 @@ fn seventy_thousand_failing_subjects_in_one_window_keep_the_latch_table_bounded(
         "auth.login_throttled",
         "source:node",
         60,
-        AuditBudget::Exempt,
+        AuditBudget::Exempt(ExemptSubject::Node),
         now + 1,
     );
     assert!(node.record && node.first, "the node row is written");
@@ -784,7 +784,7 @@ fn seventy_thousand_failing_subjects_in_one_window_keep_the_latch_table_bounded(
         "auth.login_throttled",
         "source:node",
         60,
-        AuditBudget::Exempt,
+        AuditBudget::Exempt(ExemptSubject::Node),
         now + 2,
     );
     assert!(!again.record, "and once a minute");
@@ -834,7 +834,7 @@ fn a_full_gate_holds_back_no_node_row_and_no_account_row() {
         "auth.login_throttled",
         "source:node",
         60,
-        AuditBudget::Exempt,
+        AuditBudget::Exempt(ExemptSubject::Node),
         now,
     );
     assert_eq!(
@@ -889,7 +889,7 @@ fn an_exempt_record_with_a_made_up_subject_is_bucketed_and_grows_no_latch() {
             "auth.login_throttled",
             &format!("source:198.51.100.{i}"),
             60,
-            AuditBudget::Exempt,
+            AuditBudget::Exempt(ExemptSubject::Node),
             now,
         );
         assert!(
@@ -900,5 +900,15 @@ fn an_exempt_record_with_a_made_up_subject_is_bucketed_and_grows_no_latch() {
     assert_eq!(
         g.latched, latched,
         "exempt records about made-up subjects grew the latch table"
+    );
+}
+
+/// 2A-sec 21:44 g1: the node begin ceiling's row names `source_principal("node")` and is latched
+/// under its exempt subject: the two are one text, so the exemption holds for that row.
+#[test]
+fn the_node_ceiling_principal_is_its_exempt_subject() {
+    assert_eq!(
+        crate::cold::auth::login::source_principal("node"),
+        ExemptSubject::Node.subject()
     );
 }
