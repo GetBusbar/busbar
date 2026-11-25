@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! BYOK-MODEL (pm/designs/BYOK-MODEL.md): every member has ONE upstream credential SOURCE, a value fixed
+//! CALLER-KEY (the caller-credential design): every member has ONE upstream credential SOURCE, a value fixed
 //! when configuration is applied ([`UpstreamCredentialSource`]). `upstream_credentials: passthrough` is the
 //! config spelling of [`UpstreamCredentialSource::Caller`]. Everything here runs at config assembly (boot,
 //! `--validate`, every admin apply: all resolve through `config::resolve_advised`), except [`AdmittedHead`]:
@@ -52,7 +52,7 @@ impl CallerCarrier {
     }
 }
 
-/// A member's upstream credential source, fixed at assembly (BYOK-MODEL "the one concept").
+/// A member's upstream credential source, fixed at assembly (CALLER-KEY "the one concept").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpstreamCredentialSource {
     /// The configured credential of the binding's own outbound auth instance (today's `own`): the
@@ -66,7 +66,7 @@ pub enum UpstreamCredentialSource {
 }
 
 impl UpstreamCredentialSource {
-    /// Whose credential a member of this source presents: the breaker table's owner column (BYOK-MODEL rule 6,
+    /// Whose credential a member of this source presents: the breaker table's owner column (CALLER-KEY rule 6,
     /// RC4). The caller's for a Caller source (its own key) and for a Connection source (its own stored grant);
     /// the operator's for an Operator source.
     #[must_use]
@@ -909,7 +909,7 @@ pub fn bind_caller(
     }
 }
 
-/// The audit action of the row a Caller-source unit writes (BYOK-MODEL rule 8, audit half).
+/// The audit action of the row a Caller-source unit writes (CALLER-KEY rule 8, audit half).
 pub const CALLER_CREDENTIAL_USED: &str = "egress.caller_credential_used";
 
 /// The fingerprint key and the generation of the deployment key it was derived from.

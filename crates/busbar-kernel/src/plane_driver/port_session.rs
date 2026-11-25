@@ -602,7 +602,7 @@ pub struct UpExchange {
     /// UP_OPEN: the request body is opened and ended only by UP_END (exchange 0 of a message session, on a
     /// carrier without messages; `PortSession::checked` refuses it anywhere else).
     pub open: bool,
-    /// UP_ORIGIN_PATH (plane revision 2, DESIGN-RULING XD-MCP-4): `path` is origin-relative, resolved against
+    /// UP_ORIGIN_PATH (plane revision 2, the UP_ORIGIN_PATH ruling): `path` is origin-relative, resolved against
     /// the member's own origin, never under its url (`far_end::origin_join_into`).
     pub origin_path: bool,
 }
@@ -1698,7 +1698,7 @@ impl Answer {
                 }
                 self.exchanges[at].path = Some(path.into());
             }
-            // UP_ORIGIN_PATH (plane revision 2, DESIGN-RULING XD-MCP-4): the exchange's path is origin-relative.
+            // UP_ORIGIN_PATH (plane revision 2, the UP_ORIGIN_PATH ruling): the exchange's path is origin-relative.
             // Once per exchange, after a path of the one form (`plane::origin_path_ok`); else a plane fault.
             PlaneOut::UpOriginPath => {
                 upstream_placed(origin)?;
@@ -3235,7 +3235,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         }
         self.usage = usage;
         self.session_class_refused = session_class_refused;
-        // MEDIA-OWNED (REALTIME-CALLS-CORE): an answer that ends the client response of a session
+        // MEDIA-OWNED: an answer that ends the client response of a session
         // that holds an accepted media session and has not forwarded (MEDIA-ANSWER-FIRST: its walk
         // follows the answer) hands the call's life to that media session: from here neither the
         // caller's connection's end nor the request's deadline cuts it; a cancel (revocation,
