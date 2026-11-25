@@ -243,3 +243,173 @@ async fn a_stalled_incarnation_whose_claim_was_taken_is_refused_at_renewal() {
     // The clone that holds the claim keeps renewing.
     assert!(b.lease.as_ref().unwrap().refresh().await.unwrap());
 }
+
+/// The refusal `operator_id` gives `id`, or a panic naming the id it admitted.
+fn refused_id(id: &str) -> String {
+    match operator_id(id) {
+        Ok(admitted) => panic!("`{id:?}` must be refused as a node.id, admitted as {admitted}"),
+        Err(refused) => refused,
+    }
+}
+
+/// node.id (designer 2A-sec 25 Nov 11:18 (a)): 1..=63 characters of `[a-z0-9-]`, alphanumeric
+/// first and last; anything else is refused, coded BUSBAR-1058.
+#[test]
+fn an_operator_node_id_is_1_to_63_lowercase_alphanumerics_or_hyphens_with_alphanumeric_ends() {
+    let longest = "a".repeat(63);
+    for admitted in [
+        "a",
+        "7",
+        "edge-1",
+        "eu-west-2a",
+        "a--b",
+        "0-0",
+        longest.as_str(),
+    ] {
+        let id = operator_id(admitted)
+            .unwrap_or_else(|refused| panic!("`{admitted}` is a node.id: {refused}"));
+        assert_eq!(id.as_str(), admitted, "the id is kept as written");
+    }
+    let too_long = "a".repeat(64);
+    for refused in [
+        "",
+        too_long.as_str(),
+        "Edge",
+        "EDGE-1",
+        "-edge",
+        "edge-",
+        "-",
+        "edge_1",
+        "edge.1",
+        "edge 1",
+        "edge/1",
+        " edge",
+        "edge\n",
+        "\u{e9}dge",
+        "edge\u{0}",
+    ] {
+        let why = refused_id(refused);
+        assert!(why.contains("BUSBAR-1058"), "{refused:?}: {why}");
+        assert!(why.contains("node.id"), "the refusal names the key: {why}");
+    }
+}
+
+/// node.id (a): the `node_` and `nid_` prefixes are the generated spellings (an incarnation, a
+/// minted stable identity) and are refused as an operator id; generated ids keep them.
+#[test]
+fn an_operator_node_id_may_not_take_a_generated_prefix() {
+    let generated = ephemeral().unwrap();
+    assert!(
+        generated.as_str().starts_with("nid_"),
+        "a generated identity keeps its prefix: {generated}"
+    );
+    for refused in [
+        "node_edge",
+        "nid_edge",
+        "node_0000000000000001",
+        "nid_",
+        "node_",
+        generated.as_str(),
+    ] {
+        let why = refused_id(refused);
+        assert!(why.contains("BUSBAR-1058"), "{refused:?}: {why}");
+        assert!(
+            why.contains("reserved"),
+            "the refusal says the prefix is reserved: {why}"
+        );
+    }
+}
+
+/// node.id (b): node.id is set and the data directory holds a different persisted identity: the
+/// boot is refused, coded, the remedy named. The configuration never wins and the file is never
+/// rewritten; with node.id unset the persisted identity is the node's.
+#[test]
+fn a_configured_node_id_over_a_data_dir_holding_another_identity_refuses_boot_and_never_rewrites() {
+    let dir = DataDir::new();
+    let minted = keep(&dir.0).expect("the first boot mints and keeps the identity");
+    let kept = std::fs::read(dir.file()).unwrap();
+
+    let configured = operator_id("edge-1").unwrap();
+    let refused = keep_as(&dir.0, Some(&configured))
+        .expect_err("a configured id over another persisted identity is refused");
+    assert!(refused.contains("BUSBAR-1059"), "{refused}");
+    assert!(
+        refused.contains(minted.as_str()) && refused.contains("edge-1"),
+        "the refusal names the persisted and the configured identity: {refused}"
+    );
+    assert!(
+        refused.contains("node.id") && refused.contains("BUSBAR_DATA_DIR"),
+        "the refusal names the remedy: {refused}"
+    );
+    assert_eq!(
+        std::fs::read(dir.file()).unwrap(),
+        kept,
+        "the persisted identity is never rewritten"
+    );
+
+    assert_eq!(
+        keep_as(&dir.0, None).unwrap(),
+        minted,
+        "node.id unset: the persisted identity"
+    );
+}
+
+/// node.id (c): a node.id changed between boots is (b). The first boot keeps the configured id in
+/// the data directory; the same id boots again; another id is refused and the file is left as
+/// found; unset, the persisted (configured) id is used; a kept id that does not read is BUSBAR-1049.
+#[test]
+fn a_node_id_changed_between_boots_is_refused_like_a_mismatch() {
+    let dir = DataDir::new();
+    let first = operator_id("edge-1").unwrap();
+    assert_eq!(
+        keep_as(&dir.0, Some(&first)).unwrap(),
+        first,
+        "the first boot is the configured id"
+    );
+    assert!(
+        dir.file().is_file(),
+        "the configured id is kept in the data dir"
+    );
+    let kept = std::fs::read(dir.file()).unwrap();
+    assert_eq!(
+        keep_as(&dir.0, Some(&first)).unwrap(),
+        first,
+        "the same id boots again"
+    );
+
+    let changed = operator_id("edge-2").unwrap();
+    let refused = keep_as(&dir.0, Some(&changed)).expect_err("a changed node.id is refused");
+    assert!(refused.contains("BUSBAR-1059"), "{refused}");
+    assert!(
+        refused.contains("edge-1") && refused.contains("edge-2"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read(dir.file()).unwrap(), kept, "never rewritten");
+
+    assert_eq!(
+        keep_as(&dir.0, None).unwrap(),
+        first,
+        "node.id unset: the persisted id"
+    );
+    assert_eq!(keep(&dir.0).unwrap(), first);
+
+    let mut bytes = kept.clone();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
+    std::fs::write(dir.file(), &bytes).unwrap();
+    for configured in [None, Some(&first)] {
+        let refused = keep_as(&dir.0, configured).expect_err("a changed file is refused");
+        assert!(refused.contains("BUSBAR-1049"), "{refused}");
+    }
+    assert_eq!(std::fs::read(dir.file()).unwrap(), bytes, "left as found");
+}
+
+/// Unset with a persisted id: the persisted one, boot after boot.
+#[test]
+fn an_unset_node_id_boots_as_the_persisted_identity() {
+    let dir = DataDir::new();
+    let minted = keep_as(&dir.0, None).unwrap();
+    assert!(minted.as_str().starts_with("nid_"), "{minted}");
+    assert_eq!(keep_as(&dir.0, None).unwrap(), minted);
+    assert_eq!(keep(&dir.0).unwrap(), minted);
+}

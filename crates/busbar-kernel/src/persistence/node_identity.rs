@@ -113,6 +113,21 @@ pub fn keep(dir: &std::path::Path) -> Result<StableNodeId, String> {
     mint(dir, &path)
 }
 
+/// The operator's `node.id` as a stable identity. (Red scaffolding: no grammar is checked yet.)
+pub fn operator_id(id: &str) -> Result<StableNodeId, String> {
+    Ok(StableNodeId(id.into()))
+}
+
+/// The stable identity kept in `dir` for a node whose configuration states `configured`.
+/// (Red scaffolding: the configured identity is not read yet.)
+pub fn keep_as(
+    dir: &std::path::Path,
+    configured: Option<&StableNodeId>,
+) -> Result<StableNodeId, String> {
+    let _ = configured;
+    keep(dir)
+}
+
 fn random_id() -> Result<[u8; 16], String> {
     loop {
         let mut id = [0; 16];
