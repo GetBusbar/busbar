@@ -6,9 +6,12 @@
 
 use super::*;
 use crate::datagram::SILENCE_LIMIT;
+use crate::guard::{Entry, Guard, Metadata};
+use busbar_contract::conn::codes::EGRESS_DEFAULT;
+use busbar_contract::net::IpNet;
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::audit::auditlog::AuditRowInput;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 const ROUTE: u32 = 7;
 const FP: &str = "sha-256 AA:BB:CC";
@@ -266,22 +269,28 @@ impl Live for FakeLive {
     }
 }
 
-/// An egress judge that refuses the addresses it was given and records every question.
-#[derive(Default)]
-struct Judge {
-    refuse: Vec<SocketAddr>,
-    asked: Mutex<Vec<(u32, SocketAddr)>>,
+/// The real egress guard (the connector's own `Guard`, open private-range policy so the documentation addresses
+/// these tests use are admitted) with `refused` on its blocked list: an address on it is refused by the guard
+/// itself, and the real judge writes the `datagram_target_denied` row.
+fn guard_refusing(refused: &[SocketAddr]) -> Guard {
+    let guard = Guard {
+        block_private: false,
+        ..Guard::default()
+    };
+    refuse(&guard, refused);
+    guard
 }
 
-impl TargetJudge for Judge {
-    fn judge(&self, route: u32, addr: SocketAddr) -> Result<(), PathRefusal> {
-        self.asked.lock().unwrap().push((route, addr));
-        if self.refuse.contains(&addr) {
-            Err(PathRefusal::Denied)
-        } else {
-            Ok(())
-        }
-    }
+/// Replace the guard's blocked list with `refused` (by address; the port is not part of the guard's rule).
+fn refuse(guard: &Guard, refused: &[SocketAddr]) {
+    let blocked = refused
+        .iter()
+        .map(|a| Entry::Net(IpNet::host(a.ip())))
+        .collect();
+    *guard
+        .metadata
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(Metadata { blocked });
 }
 
 /// The audit rows the session wrote, each as `<row> <route> <values>`: the action without its `datagram_` or
@@ -385,7 +394,8 @@ struct Setup {
 struct Rig {
     s: DatagramSession,
     script: Shared,
-    judge: Arc<Judge>,
+    /// The egress guard the session's judge asks (shared: [`refuse`] changes what it blocks).
+    guard: Guard,
     audit: Arc<Audit>,
     cert: Arc<Cert>,
     t0: Instant,
@@ -399,18 +409,21 @@ fn rig(setup: Setup) -> Rig {
         paced: setup.paced,
         ..Script::default()
     }));
-    let judge = Arc::new(Judge {
-        refuse: setup.refuse,
-        ..Judge::default()
-    });
+    let guard = guard_refusing(&setup.refuse);
     let audit = Arc::new(Audit::default());
+    let session_audit = Audit::writer(&audit);
+    let targets = Arc::new(EgressTargets::new(
+        Arc::new(guard.clone()),
+        Arc::new(|_: u32| EGRESS_DEFAULT),
+        Arc::clone(&session_audit),
+    ));
     let cert = Arc::new(Cert::default());
     let rules = Rules {
         opener: Arc::new(Fake(Arc::clone(&script))),
         route: ROUTE,
-        targets: Arc::clone(&judge) as Arc<dyn TargetJudge>,
+        targets,
         cert: Arc::clone(&cert) as Arc<dyn HostCertificate>,
-        audit: Audit::writer(&audit),
+        audit: session_audit,
         accept_proven: setup.proof.unwrap_or(proven),
     };
     let side = if setup.dial { Side::Dial } else { Side::Accept };
@@ -423,7 +436,7 @@ fn rig(setup: Setup) -> Rig {
     Rig {
         s,
         script,
-        judge,
+        guard,
         audit,
         cert,
         t0,
@@ -606,8 +619,6 @@ fn a_denied_target_never_gets_a_byte_and_is_audited() {
     });
     r.offer();
 
-    // The judge was asked once, for the address, under the route (it writes the egress audit row itself).
-    assert_eq!(*r.judge.asked.lock().unwrap(), vec![(ROUTE, far(9))]);
     assert_eq!(
         r.told(wire::PATH_DENIED),
         vec![
@@ -615,8 +626,15 @@ fn a_denied_target_never_gets_a_byte_and_is_audited() {
             (0, String::from("not an address"))
         ]
     );
-    // A target with no address the judge could see is refused and audited by the session.
-    assert_eq!(r.audited(), vec![String::from("target_denied 7 0.0.0.0:0")]);
+    // The real judge wrote the refusal's own row for the address (route and address); a target with no address
+    // the judge could see is refused and audited by the session.
+    assert_eq!(
+        r.audited(),
+        vec![
+            String::from("target_denied 7 192.0.2.9:40000"),
+            String::from("target_denied 7 0.0.0.0:0")
+        ]
+    );
     assert!(r.told(wire::PATH_NEW).is_empty());
     assert!(
         r.sends().is_empty(),
@@ -1329,15 +1347,19 @@ fn denied_then_heard_writes_its_audit() {
         ..Setup::default()
     });
     r.offer();
-    assert!(
-        r.audited().is_empty(),
+    assert_eq!(
+        r.audited(),
+        vec![String::from("target_denied 7 192.0.2.9:40000")],
         "the judge writes the refusal's own row"
     );
     r.hear(far(9), b"a", 1);
     r.hear(far(9), b"b", 2);
     assert_eq!(
         r.audited(),
-        vec![String::from("denied_then_heard 7 192.0.2.9:40000")],
+        vec![
+            String::from("target_denied 7 192.0.2.9:40000"),
+            String::from("denied_then_heard 7 192.0.2.9:40000")
+        ],
         "once, when the path is made"
     );
 }
@@ -1365,25 +1387,33 @@ fn a_thousand_denied_targets_write_64_rows_and_one_closing_count() {
     });
     r.offer();
 
-    // The judge writes one `datagram_target_denied` row per refusal: it is asked 64 times, never again.
-    let asked = r.judge.asked.lock().unwrap().clone();
-    assert_eq!(asked.len(), 64, "64 judged refusals = 64 rows");
-    assert_eq!(asked, (0..64).map(|n| (ROUTE, many(n))).collect::<Vec<_>>());
-    assert!(!asked.contains(&(ROUTE, far(5))));
+    // The real judge writes one `datagram_target_denied` row per refusal: it refused 64 times (one row each, the
+    // first 64 addresses, in order), never again, and the admitted address was never judged.
+    let denied_rows: Vec<String> = (0..64)
+        .map(|n| format!("target_denied {ROUTE} {}", many(n)))
+        .collect();
+    assert_eq!(r.audited(), denied_rows, "64 judged refusals = 64 rows");
+    assert!(!r
+        .audited()
+        .iter()
+        .any(|row| row.contains(&far(5).to_string())));
     // Every one of them is still answered PATH_DENIED, and none is a path or gets a byte.
     assert_eq!(r.told(wire::PATH_DENIED).len(), 1_001);
     assert!(r.told(wire::PATH_NEW).is_empty());
     assert!(r.sends().is_empty());
-    assert!(
-        r.audited().is_empty(),
+    assert_eq!(
+        r.audited(),
+        denied_rows,
         "no closing row before the session ends"
     );
 
     let t0 = r.t0;
     r.s.close(t0, 1, &mut r.fx);
+    let mut closed_rows = denied_rows;
+    closed_rows.push(String::from("targets_refused_unjudged 7 937"));
     assert_eq!(
         r.audited(),
-        vec![String::from("targets_refused_unjudged 7 937")],
+        closed_rows,
         "one closing row states the count refused unjudged"
     );
 }
@@ -1401,15 +1431,31 @@ fn a_denied_then_heard_address_is_audited_once_per_session() {
     });
     r.offer();
     r.hear(far(9), b"a", 1);
-    assert_eq!(r.judge.asked.lock().unwrap().len(), 2, "denied twice");
+    let denials = |r: &Rig| {
+        r.audited()
+            .into_iter()
+            .filter(|row| row.starts_with("target_denied"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        denials(&r),
+        vec![String::from("target_denied 7 192.0.2.9:40000"); 2],
+        "denied twice"
+    );
     // The path is forgotten (PATH_GONE, or evicted for a newer heard address), then heard again.
     let at = r.at(1);
     let id = r.s.paths.heard(far(9), at).unwrap();
     r.s.paths.remove(id);
     r.hear(far(9), b"b", 2);
     assert_eq!(r.told(wire::PATH_NEW).len(), 2, "heard again: a new path");
+    assert_eq!(denials(&r).len(), 2, "no third judgement");
+    let others: Vec<String> = r
+        .audited()
+        .into_iter()
+        .filter(|row| !row.starts_with("target_denied"))
+        .collect();
     assert_eq!(
-        r.audited(),
+        others,
         vec![String::from("denied_then_heard 7 192.0.2.9:40000")],
         "one denied-then-heard row per address per session"
     );
@@ -1835,7 +1881,11 @@ fn a_far_side_naming_heard_spoofed_sources_as_targets_cannot_fill_the_table() {
         r.hear(*addr, b"x", u64::try_from(n / 32).unwrap());
     }
     // Every naming went through the judge, was refused and audited (64 rows, S4's cap), and made no target.
-    assert_eq!(r.judge.asked.lock().unwrap().len(), 64);
+    let refusals = r.audited();
+    assert_eq!(refusals.len(), 64);
+    assert!(refusals
+        .iter()
+        .all(|row| row.starts_with("target_denied 7 198.51.100.1:")));
     assert_eq!(r.told(wire::PATH_DENIED).len(), 64);
     assert_eq!(r.s.paths.targeted_made(), 0);
     // The heard paths stayed heard-only: they gave way to each other and never hold more than their slots.
@@ -1870,8 +1920,13 @@ fn heard_addresses_named_as_targets_count_toward_the_lifetime_cap() {
     assert!(named.targeted);
     assert_eq!(named.grant, 0);
     assert_eq!(r.s.paths.targeted_made(), MAX_TARGETED_PATHS);
-    assert_eq!(*r.judge.asked.lock().unwrap(), vec![(ROUTE, spoof(0))]);
-    // The 257th naming, of another heard source: refused before it is judged, and the path stays heard-only.
+    assert!(
+        r.audited().is_empty(),
+        "the judge admitted the naming: no refusal row"
+    );
+    // The 257th naming, of another heard source: refused before it is judged, and the path stays heard-only. The
+    // guard now blocks that address, so a judgement would write a refusal row.
+    refuse(&r.guard, &[spoof(1)]);
     r.reply(When::Datagram, vec![Out::Target("198.51.100.1:20001")]);
     r.hear(spoof(1), b"x", 0);
     assert!(r
@@ -1879,6 +1934,6 @@ fn heard_addresses_named_as_targets_count_toward_the_lifetime_cap() {
         .iter()
         .any(|(_, a)| a == "198.51.100.1:20001"));
     assert!(!r.s.paths.by_addr(spoof(1)).unwrap().targeted);
-    assert_eq!(r.judge.asked.lock().unwrap().len(), 1, "not judged");
+    assert!(r.audited().is_empty(), "not judged: no refusal row");
     assert_eq!(r.s.paths.targeted_made(), MAX_TARGETED_PATHS);
 }

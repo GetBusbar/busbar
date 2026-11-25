@@ -47,7 +47,7 @@ use crate::governance::drain::{EXIT_SPEND_SAVED_STREAMS_CUT, EXIT_SPEND_UNSAVED}
 /// What one pass of the core flush decided: the classification the caller makes of its flush
 /// (at SW, `Node::flush_cores` with B3's money attach).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Pass {
+pub enum FlushPass {
     /// Every line and money tail the pass pulled, and everything carried before it, is committed
     /// (also when nothing was held).
     Applied,
@@ -178,8 +178,8 @@ impl FinalFlush {
     }
 
     /// THE FINAL FLUSH. Once per process: seal (`seal` runs once, before the first pass, and
-    /// [`Self::admits_flush`] turns false), then drive `pass` until it answers [`Pass::Applied`]
-    /// or [`Pass::Fenced`], or answers [`Pass::Unavailable`] at or after `until` (one pass is
+    /// [`Self::admits_flush`] turns false), then drive `pass` until it answers [`FlushPass::Applied`]
+    /// or [`FlushPass::Fenced`], or answers [`FlushPass::Unavailable`] at or after `until` (one pass is
     /// always driven; between unavailable passes it waits `retry`, never past `until`). After an
     /// applied batch, and only then, `retire` runs once. Any later call drives nothing and
     /// answers the first call's outcome.
@@ -194,7 +194,7 @@ impl FinalFlush {
     where
         S: FnOnce(),
         P: FnMut() -> PF,
-        PF: Future<Output = Pass>,
+        PF: Future<Output = FlushPass>,
         R: FnOnce() -> RF,
         RF: Future<Output = Result<(), String>>,
     {
@@ -211,14 +211,14 @@ impl FinalFlush {
         let ended = loop {
             passes = passes.saturating_add(1);
             match pass().await {
-                Pass::Applied => {
+                FlushPass::Applied => {
                     break match retire().await {
                         Ok(()) => Ended::Retired { passes },
                         Err(reason) => Ended::NotRetired { passes, reason },
                     };
                 }
-                Pass::Fenced(reason) => break Ended::Fenced { passes, reason },
-                Pass::Unavailable(reason) => {
+                FlushPass::Fenced(reason) => break Ended::Fenced { passes, reason },
+                FlushPass::Unavailable(reason) => {
                     let now = Instant::now();
                     if now >= until {
                         break Ended::Unavailable { passes, reason };
