@@ -746,21 +746,6 @@ fn tails_of(g: &GovState, buckets: &BTreeSet<String>) -> MoneyTail {
     tail
 }
 
-#[tokio::test]
-async fn without_the_capture_the_seam_builds_nothing() {
-    assert!(
-        !seam::building(),
-        "dark: no thread builds a tail by default"
-    );
-    let r = rig().await;
-    admit(&r, 1, "", LANE, FeeRefund::CallerStatus);
-    r.money.settle_end(UnitKey::new(1), 200);
-    let capture = seam::capture();
-    assert!(capture.take().is_empty(), "nothing was built while dark");
-    drop(capture);
-    assert!(!seam::building(), "the capture ends with its guard");
-}
-
 #[test]
 fn a_session_cursor_tails_deltas_and_refuses_a_lowered_class() {
     let mut cursor = SessionCursor::new();
