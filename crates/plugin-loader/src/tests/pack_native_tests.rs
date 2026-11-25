@@ -147,21 +147,23 @@ fn incompatible_native_stamps_never_reach_staging_or_an_initializer() {
         crypto: "host",
     })
     .0;
-    // The stamp format returned byte 64 (dev format 2's duplicate semantic word) to reserve: setting it is no
-    // longer an incompatible stamp but a malformed one, refused by the scan itself.
+    // The stamp format returned bytes 68..72 (the rest of dev format 2's duplicate semantic word; row 24 put
+    // kind_revision in its first half, at 64) to reserve: setting one is no longer an incompatible stamp but a
+    // malformed one, refused by the scan itself.
     let mut reserved = good;
-    reserved[64] ^= 1;
+    reserved[68] ^= 1;
     assert!(matches!(
         crate::scan::stamp(&reserved),
-        Err(crate::scan::StampScanErr::Malformed { byte: 64, .. })
+        Err(crate::scan::StampScanErr::Malformed { byte: 68, .. })
     ));
     let before = crate::stage::STAGED_HERE.with(std::cell::Cell::get);
     assert!(
         complete(&reserved, assertions(), None).is_err(),
-        "offset 64"
+        "offset 68"
     );
     assert_eq!(crate::stage::STAGED_HERE.with(std::cell::Cell::get), before);
-    for at in [28usize, 32, 40, 48, 56, 72, 184, 248, 36] {
+    // 64: kind_revision 1 -> 0, below the kind's floor (row 24 binding c): a valid stamp, refused at admission.
+    for at in [28usize, 32, 40, 48, 56, 64, 72, 184, 248, 36] {
         let mut bytes = good;
         match at {
             28 | 32 => bytes[at..at + 4].copy_from_slice(&999u32.to_le_bytes()),

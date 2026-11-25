@@ -141,12 +141,31 @@ fn a_lent_buffer_holds_no_earlier_answer_and_core_reads_only_what_was_written() 
 
     // Another session, an empty answer: none of the first session's records come back.
     let mut second = begin();
-    items = 0;
-    port.ingest(&mut second, b"bytes", &mut |_o: TransportOut<'_>| {
-        items += 1
+    // Since move row 18 every ingest answer states TAKEN: the empty answer is exactly [Taken(5)].
+    #[derive(Debug, PartialEq)]
+    enum Item {
+        Taken(u32),
+        Other(&'static str),
+    }
+    fn item(o: TransportOut<'_>) -> Item {
+        match o {
+            TransportOut::Taken(n) => Item::Taken(n),
+            TransportOut::WirePart { .. } => Item::Other("WirePart"),
+            TransportOut::WireSealed { .. } => Item::Other("WireSealed"),
+            TransportOut::WireEnd { .. } => Item::Other("WireEnd"),
+            _ => Item::Other("other (STREAM_OPENED or another record)"),
+        }
+    }
+    let mut answer: Vec<Item> = Vec::new();
+    port.ingest(&mut second, b"bytes", &mut |o: TransportOut<'_>| {
+        answer.push(item(o))
     })
     .expect("ingest");
-    assert_eq!(items, 0, "an empty answer after a full one reads as empty");
+    assert_eq!(
+        answer,
+        [Item::Taken(5)],
+        "an empty answer after a full one is exactly Taken(5), none of the first session's records"
+    );
     next_lend_is_clean("another session's empty answer");
 
     // An answer larger than the first block: the block grows for it, then is wiped and released.
@@ -168,12 +187,15 @@ fn a_lent_buffer_holds_no_earlier_answer_and_core_reads_only_what_was_written() 
     .expect("the large head opens the stream");
     assert_eq!(items, 2, "the large answer arrived whole");
     next_lend_is_clean("an answer larger than the first block");
-    items = 0;
-    port.ingest(&mut third, b"bytes", &mut |_o: TransportOut<'_>| items += 1)
-        .expect("ingest");
+    let mut answer: Vec<Item> = Vec::new();
+    port.ingest(&mut third, b"bytes", &mut |o: TransportOut<'_>| {
+        answer.push(item(o))
+    })
+    .expect("ingest");
     assert_eq!(
-        items, 0,
-        "an empty answer after a larger one reads as empty"
+        answer,
+        [Item::Taken(5)],
+        "an empty answer after a larger one is exactly Taken(5), none of the larger answer's records"
     );
 
     // Another plugin on the same thread: its answer is gone before the transport's next entry.
@@ -205,13 +227,14 @@ fn a_lent_buffer_holds_no_earlier_answer_and_core_reads_only_what_was_written() 
         Verify::Io(_) => panic!("a sync verify answers at once"),
     }
     next_lend_is_clean("another plugin's answer");
-    items = 0;
-    port.ingest(&mut second, b"bytes", &mut |_o: TransportOut<'_>| {
-        items += 1
+    let mut answer: Vec<Item> = Vec::new();
+    port.ingest(&mut second, b"bytes", &mut |o: TransportOut<'_>| {
+        answer.push(item(o))
     })
     .expect("ingest");
     assert_eq!(
-        items, 0,
-        "the auth plugin's subject does not reach the transport's answer"
+        answer,
+        [Item::Taken(5)],
+        "the auth plugin's subject does not reach the transport's answer: exactly Taken(5)"
     );
 }
