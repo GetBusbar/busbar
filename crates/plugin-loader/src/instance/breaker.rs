@@ -51,6 +51,9 @@ pub(crate) struct PluginBreaker {
     last: AtomicU8,
     /// Times the instance left LIVE for OPEN (a trip or a hang), since the lease began.
     trips: AtomicU64,
+    /// Designer 2A-sec-B M4: every open or reopen of the instance (one per `open` transition), so a hang's close on
+    /// return applies only while nothing reopened the instance since that hang. Cold mutex only.
+    opened: AtomicU64,
     /// Designer 2A-sec-B M1: answers the gate let through on its cold side (a FAULTED instance's calls, the
     /// recovery probe) that no judge has refused yet. Raised without a lock by the gate's report
     /// ([`SlotTable::answered`]); lowered by a judge's refusal and emptied when the answers are taken as accepted,
@@ -69,6 +72,7 @@ impl PluginBreaker {
             since: AtomicU64::new(0),
             last: AtomicU8::new(0),
             trips: AtomicU64::new(0),
+            opened: AtomicU64::new(0),
             answered: AtomicU32::new(0),
             ripe: AtomicBool::new(false),
         }
@@ -87,12 +91,14 @@ impl PluginBreaker {
 }
 
 /// An open instance the watchdog tends: the watch words of its calls that were reported hung and have not
-/// returned, and whether a hang opened it (then the last of those calls returning closes it at once).
+/// returned, and the opening a hang made (then the last of those calls returning closes it at once, unless the
+/// instance opened again since: designer 2A-sec-B M4).
 pub(crate) struct Tended {
     slot: u32,
     epoch: u32,
     stuck: Vec<(u32, u64)>,
-    closes: bool,
+    /// The breaker's `opened` count right after the hang that opened it; None = no hang opened it.
+    closes: Option<u64>,
 }
 
 /// What the operator view reads of one instance's breaker (`/stats`, the metric families, the transition
@@ -133,8 +139,9 @@ impl BreakerView {
     }
 }
 
-/// Whether a FAULT is integrity evidence (an answer outside its buffer, a forged or foreign token, a stale
-/// handle) rather than a malformed answer or a panic. An answer outside its buffer is the lease reporting more
+/// Whether a FAULT is integrity evidence (an answer outside its buffer, a forged or foreign token) rather than a
+/// malformed answer or a panic. A stale handle is no such evidence (designer 2A-sec-B M8): production never builds
+/// `StaleHandle` (a stale read is the plugin's own caught panic), so it is a transient fault like any other. An answer outside its buffer is the lease reporting more
 /// bytes than the block it was lent: the shims charge it `BadInstance` (call::on_fixed, the abi's
 /// proxy::sync_fixed). An answer too long or malformed inside its buffer (`BadRecords`) is Transient. Integrity evidence is not a statistic: it latches the
 /// instance STOPPED. Everything else is a `Transient` failure of the one call that met it.
@@ -142,7 +149,6 @@ pub(crate) fn integrity(reason: FaultReason) -> bool {
     matches!(
         reason,
         FaultReason::BadToken
-            | FaultReason::StaleHandle
             | FaultReason::BadInstance
             | FaultReason::UnknownTag(busbar_plugin_abi::records::tag::TOKEN)
     )
@@ -244,6 +250,12 @@ impl SlotTable {
                     if !cell.shift(epoch, st, SlotCell::OPEN) {
                         continue;
                     }
+                    if word.is_none() {
+                        // Designer 2A-sec-B M7: the image still owns the slot, so no instance exists: the word
+                        // refuses the open (the registry's check) and nothing else moves: no breaker, no trip,
+                        // no plugin.health row (no row before adopt).
+                        return;
+                    }
                     tripped = st != SlotCell::PROBE;
                     breaker.force_open(now);
                     moved = true;
@@ -251,7 +263,7 @@ impl SlotTable {
                 Some(SlotCell::OPEN) => {
                     // A probe that hung: it failed, one rung up. Another call stuck on an open instance changes
                     // nothing.
-                    if breaker.cell.state() == BreakerState::HalfOpen {
+                    if word.is_some() && breaker.cell.state() == BreakerState::HalfOpen {
                         breaker.force_open(now);
                         moved = true;
                     }
@@ -259,10 +271,6 @@ impl SlotTable {
                 _ => return,
             }
             break;
-        }
-        if let Some(word) = word {
-            let value = watch::word(word);
-            self.tend_locked(slot, epoch, (value != 0).then_some((word, value)), moved);
         }
         if moved {
             self.moved(
@@ -274,16 +282,23 @@ impl SlotTable {
                 now,
             );
         }
+        if let Some(word) = word {
+            let value = watch::word(word);
+            // The opening this hang made (counted by the transition above): its stuck call's return closes it
+            // only while nothing reopened the instance since (designer 2A-sec-B M4).
+            let closes = moved.then(|| breaker.opened.load(Ordering::Relaxed));
+            self.tend_locked(slot, epoch, (value != 0).then_some((word, value)), closes);
+        }
     }
 
     /// Under the cold mutex: tend `slot` (add it, or add to it) with an optional stuck call; `closes` = a hang
-    /// opened it now.
+    /// opened it now (the breaker's `opened` count after that opening).
     pub(crate) fn tend_locked(
         &self,
         slot: u32,
         epoch: u32,
         stuck: Option<(u32, u64)>,
-        closes: bool,
+        closes: Option<u64>,
     ) {
         let mut tended = self.tended.lock().unwrap_or_else(PoisonError::into_inner);
         let at = tended
@@ -296,14 +311,16 @@ impl SlotTable {
                     slot,
                     epoch,
                     stuck: Vec::new(),
-                    closes: false,
+                    closes: None,
                 });
                 let last = tended.len() - 1;
                 &mut tended[last]
             }
         };
         one.stuck.extend(stuck);
-        one.closes |= closes;
+        if closes.is_some() {
+            one.closes = closes;
+        }
     }
 
     /// One watchdog tick over the open instances, at Unix second `now`: an instance a hang opened closes at once
@@ -336,7 +353,15 @@ impl SlotTable {
         }
         one.stuck
             .retain(|&(word, value)| watch::word(word) == value);
-        if one.closes && one.stuck.is_empty() {
+        // A hang's opening is closed by its stuck calls' return only while it is still the last opening: a probe
+        // that failed (or hung) since reopened the instance, and that opening waits out its own cooldown (M4).
+        if one
+            .closes
+            .is_some_and(|at| at != breaker.opened.load(Ordering::Relaxed))
+        {
+            one.closes = None;
+        }
+        if one.closes.is_some() && one.stuck.is_empty() {
             breaker.cell.close();
             if cell.shift(one.epoch, SlotCell::OPEN, SlotCell::LIVE)
                 || cell.shift(one.epoch, SlotCell::PROBE, SlotCell::LIVE)
@@ -393,6 +418,9 @@ impl SlotTable {
         }
         if tripped {
             breaker.trips.fetch_add(1, Ordering::Relaxed);
+        }
+        if state == HealthState::Open {
+            breaker.opened.fetch_add(1, Ordering::Relaxed);
         }
         let cooldown_until = breaker.cell.cooldown_until();
         match state {
@@ -538,7 +566,7 @@ impl SlotTable {
                 if cell.state(epoch) != Some(SlotCell::OPEN) {
                     return;
                 }
-                self.tend_locked(slot, epoch, None, false);
+                self.tend_locked(slot, epoch, None, None);
                 self.moved(
                     rec,
                     breaker,
@@ -553,7 +581,7 @@ impl SlotTable {
             FailureEffect::Benched | FailureEffect::Nothing => {
                 if cell.shift(epoch, SlotCell::LIVE, SlotCell::FAULTED) {
                     // Tended, so the watchdog takes the streak's accepted answers (M1).
-                    self.tend_locked(slot, epoch, None, false);
+                    self.tend_locked(slot, epoch, None, None);
                 }
             }
         }
@@ -695,21 +723,24 @@ impl SlotTable {
 
     /// The single-flight probe generation of the instance leasing `slot` now: what a call that just won its
     /// recovery probe holds as the probe it won (designer 2A-sec-B M3). Cold: read only by that call; 0 = no lease.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn probe_won(&self, slot: u32) -> u64 {
         self.entry(slot)
             .and_then(|e| e.breaker.load_full())
             .map_or(0, |breaker| breaker.cell.probe_epoch())
     }
 
-    /// RED STUB (M3): the probe `won` is not consulted yet.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn settle_probe_won(&self, slot: u32, epoch: u32, _won: u64, probed: Probed) {
-        self.settle_probe(slot, epoch, probed);
+    /// A recovery probe of the instance leasing `slot` in `epoch`, the one the cell holds now, came to `probed`: the
+    /// store's background probe (it wins its probe on this same lock, `store_probes_due`). Cold.
+    pub(crate) fn settle_probe(&self, slot: u32, epoch: u32, probed: Probed) {
+        let won = self.probe_won(slot);
+        self.settle_probe_won(slot, epoch, won, probed);
     }
 
-    /// A recovery probe of the instance leasing `slot` in `epoch` came to `probed`. Cold: takes the table's mutex.
-    pub(crate) fn settle_probe(&self, slot: u32, epoch: u32, probed: Probed) {
+    /// The recovery probe `won` (the generation its call won, [`Self::probe_won`]) of the instance leasing `slot` in
+    /// `epoch` came to `probed`. A probe the cell no longer holds (it reopened and armed a later one since) settles
+    /// nothing: its outcome is stale, and a release would let a second call in beside the current probe (designer
+    /// 2A-sec-B M3). Cold: takes the table's mutex.
+    pub(crate) fn settle_probe_won(&self, slot: u32, epoch: u32, won: u64, probed: Probed) {
         let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(e) = self.entry(slot) else { return };
         let (Some(cell), Some(rec), Some(breaker)) = (
@@ -719,7 +750,7 @@ impl SlotTable {
         ) else {
             return;
         };
-        if cell.state(epoch).is_none() {
+        if cell.state(epoch).is_none() || breaker.cell.probe_epoch() != won {
             return;
         }
         let now = unix_now();
@@ -734,10 +765,10 @@ impl SlotTable {
                 if cell.state(epoch) == Some(SlotCell::OPEN)
                     && breaker.cell.state() == BreakerState::HalfOpen
                 {
-                    breaker.cell.release_probe_owned(breaker.cell.probe_epoch());
+                    breaker.cell.release_probe_owned(won);
                 }
             }
-            Probed::NoVerdict => breaker.cell.release_probe_owned(breaker.cell.probe_epoch()),
+            Probed::NoVerdict => breaker.cell.release_probe_owned(won),
             Probed::Failed => {
                 if breaker.cell.state() != BreakerState::HalfOpen {
                     return;
