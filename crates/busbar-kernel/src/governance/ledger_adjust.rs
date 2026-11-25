@@ -356,6 +356,12 @@ impl GovState {
         {
             Ok(CorrectionOutcome::Applied(deltas)) => {
                 tracing::debug!(node, deltas = deltas.len(), "usage correction applied");
+                // SW-CORR round 2: this node's cells take the correction at once (admission is
+                // judged on the corrected count). It is committed whatever happens here; a cell
+                // that cannot take it keeps counting more (conservative) until a restart.
+                if let Err(error) = cells.apply_to_memory(&deltas) {
+                    tracing::warn!(node, %error, "usage correction applied; this node's in-memory cells were not moved");
+                }
                 Ok(Ok(()))
             }
             Ok(CorrectionOutcome::AlreadyApplied) => Ok(Ok(())),
