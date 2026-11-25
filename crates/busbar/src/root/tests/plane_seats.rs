@@ -2707,6 +2707,41 @@ mod breaker_across_applies {
         );
     }
 
+    /// The remaining lifetime budget each candidate of `set` shows the ordering hooks.
+    fn budgets_shown(egress: &busbar_kernel::plane_driver::Egress, set: &str) -> Vec<Option<i64>> {
+        let far = egress.unit(UnitRoute {
+            member_set: set.into(),
+            ..UnitRoute::default()
+        });
+        let token = busbar_kernel::test_hooks::tokens::pass::<Route>();
+        let mut shown = Vec::new();
+        assert!(far.candidates(&token, Default::default(), &mut |facts, _| {
+            shown.push(facts.budget_remaining)
+        }));
+        shown
+    }
+
+    /// N1 (MEMBER-SIGNALS, 1B 11:45): a capped member's remaining lifetime budget reaches the
+    /// ordering hooks' candidates (`C_HAS_BUDGET`), read from the in-memory budget the walk spends,
+    /// as 1.5.5 fed every candidate `budget_remaining` (v1.5.5 crates/busbar/src/proxy/hooks.rs:1037);
+    /// an unlimited member shows none.
+    #[tokio::test]
+    async fn a_capped_members_remaining_budget_reaches_the_hooks_candidates() {
+        let retained = RetainedBreaker::new();
+        let (capped, fast, _) = catalog_with_cap(false, false, 3).await;
+        let pool = seat(&upstreams(), Some(&capped));
+        let fast_dest = pool.member_sets[fast.as_str()].members()[0].destination;
+        let egress = generation(&pool, Some(&capped), &retained);
+        assert_eq!(budgets_shown(&egress, &fast)[0], Some(3));
+        assert!((egress.breaker)().spend_budget(fast_dest));
+        assert_eq!(budgets_shown(&egress, &fast)[0], Some(2), "one spent");
+
+        let (unlimited, fast, _) = catalog().await;
+        let pool = seat(&upstreams(), Some(&unlimited));
+        let egress = generation(&pool, Some(&unlimited), &retained);
+        assert_eq!(budgets_shown(&egress, &fast)[0], None, "no cap: no budget");
+    }
+
     fn destination_of(set: &SeatMemberSet, upstream: &str) -> DestinationId {
         set.members
             .iter()
