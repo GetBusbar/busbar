@@ -44,7 +44,11 @@ use crate::trust::book::{Distrust, TrustBook};
 use crate::trust::plane_book::TrustAudit;
 use crate::upstreams::Upstreams;
 
-/// Audit action: a routed destination was not verified; the detail is [`Unverified::word`].
+/// Audit action: a routed destination was not verified; the detail is [`Unverified::word`]. Logged
+/// (`busbar::audit`); a refusal of a subject the trust book holds ([`Unverified::Distrusted`]) is
+/// also written as one row on the kernel's audit chain the operator reads
+/// (`GET /api/v1/admin/audit?action=destination_unverified`). An unregistered subject is caller
+/// text and stays the log line.
 pub const AUDIT_DESTINATION_UNVERIFIED: &str = "destination_unverified";
 
 /// Which approval verified a destination.
@@ -142,6 +146,9 @@ fn judged(
     };
     if let Err(why) = verdict {
         audit.record(AUDIT_DESTINATION_UNVERIFIED, plane, subject, why.word());
+        // The durable row: only for a subject the trust book holds (2A-sec a1), one per (plane,
+        // subject, why) per window with its repeat count (a2).
+        crate::off_path::plane_verify_step::unverified_row(plane, subject, why);
     }
     verdict
 }
