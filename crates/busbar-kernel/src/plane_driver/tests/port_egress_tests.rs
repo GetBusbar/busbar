@@ -1590,6 +1590,216 @@ async fn first_member_under_the_card(
     (picked, asked, sent)
 }
 
+/// A far end scoped to the request's resolved walk that shows one candidate, the seat's member `m`, served by
+/// the configured provider `provider`; it counts every pick and send it is asked for.
+struct ShownFar {
+    scope: Option<busbar_contract::kept::Text>,
+    picks: AtomicUsize,
+    sent: AtomicUsize,
+}
+
+impl FarEnd for ShownFar {
+    fn scope(&self, _: &Pass<Route>) -> Option<crate::plane_driver::RoutedScope> {
+        self.scope
+            .clone()
+            .map(|member_set| crate::plane_driver::RoutedScope {
+                member_set,
+                container: busbar_contract::kept::Text::EMPTY,
+            })
+    }
+
+    fn candidates(
+        &self,
+        _: &Pass<Route>,
+        each: &mut dyn FnMut(crate::plane_driver::CandidateFacts, &busbar_contract::kept::Text),
+    ) -> bool {
+        let name = busbar_contract::kept::Text::from("m");
+        each(
+            crate::plane_driver::CandidateFacts {
+                wire_name: name.clone(),
+                provider: "provider".into(),
+                ..Default::default()
+            },
+            &name,
+        );
+        true
+    }
+
+    async fn member(&self, _: &Pass<Route>, _: u32) -> Pick {
+        self.picks.fetch_add(1, Ordering::SeqCst);
+        spent()
+    }
+
+    async fn send(&self, _: &Pass<Route>, _: OutboundRequest) -> bool {
+        self.sent.fetch_add(1, Ordering::SeqCst);
+        false
+    }
+
+    async fn next(&self, _: &Pass<Route>) -> Option<FarPiece> {
+        None
+    }
+
+    async fn write(&self, _: &Pass<Route>, _: OutboundRequest) -> bool {
+        false
+    }
+}
+
+/// S-LLM-PROVIDER-MISMATCH, 1A RULING (m): a request whose W_PROVIDER no member of its resolved walk is served
+/// by is refused AT WALK RESOLUTION, before its money is asked: the 404 `no_destination` (`R_NOT_FOUND`), as a
+/// name no route serves is, with the request's one admission callback never run (no unit opened, no budget
+/// held or spent, no fee counted, no usage unit), nothing picked or sent, one `provider_unserved` audit row.
+/// The control: a provider that serves the walk's member reaches the money as before.
+#[tokio::test]
+async fn an_unserved_provider_is_refused_at_walk_resolution_before_any_money() {
+    use crate::host_services::{InvocationContext, KernelServices, ServingGeneration};
+    use crate::plane_driver::port_admission::Pending;
+    use crate::plane_driver::port_session::{SessionError, Task};
+    use crate::plane_driver::request_admission::RequestAllocation;
+    use std::sync::Arc;
+
+    for (unit, word, money_asked) in [(4_201, "elsewhere", false), (4_202, "provider", true)] {
+        let key = Arc::new(busbar_contract::records::VirtualKey {
+            id: "unserved-provider".into(),
+            generation_hash: "h:unserved-provider".into(),
+            name: "unserved-provider".into(),
+            enabled: true,
+            group: Some("g".into()),
+            allowed_scopes: Some(vec![busbar_contract::records::ScopeRef::of(
+                "pool",
+                crate::plane_grants::grant::ALL_ITEMS,
+            )]),
+            revision: 1,
+            ..Default::default()
+        });
+        let core = Arc::new(KernelServices::new());
+        let caller = busbar_contract::services::Caller::for_test(
+            Arc::from(PRICED_SEAT),
+            busbar_contract::kinds::codes::KindCode::Plane,
+        );
+        let _lease = core.admit_native_invocation(&caller).unwrap();
+        assert!(core.units().pre_admitted_for(
+            unit,
+            &caller,
+            crate::host_units::UnitRecord {
+                principal: Some(key),
+                depth: 0,
+                delegate: None,
+            }
+        ));
+        let context = InvocationContext::new(
+            Arc::new(ServingGeneration::new(core, Arc::new(NoNest))),
+            caller,
+            unit,
+        )
+        .unwrap();
+        let groups = std::collections::BTreeMap::from([(
+            "g".to_string(),
+            crate::config::groups::GroupCfg {
+                enabled: true,
+                ..Default::default()
+            },
+        )]);
+        let cost = Arc::new(crate::cost::CostBasis::resolve_parts(None, 0, &groups));
+        let allocation = RequestAllocation::new(context.clone(), cost, 100).unwrap();
+        // The request's one admission callback: it opens the unit and asks the money. Counted, then refused
+        // with a status no path here answers, so a run is seen and nothing is held.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&asked);
+        let pending = Arc::new(Pending::new(
+            allocation,
+            Arc::new(priced_seat_routes()),
+            None,
+            move |_receipt| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Err(crate::refusal::ClientRefusal {
+                    status: 599,
+                    code: 0,
+                    text: "the money was asked".into(),
+                })
+            },
+        ));
+        let calls = Declares;
+        let effects = Invoked(context.clone());
+        let declaration = {
+            let input = busbar_ports::plane::PlaneIn {
+                route: 1,
+                flags: 0,
+                auth: 0,
+                method: "POST",
+                path: "/",
+                query: "",
+                headers: &[],
+                identity: &[],
+                request_id: context.unit(),
+                carrier: 0,
+                work: "",
+                ticket_record: &[],
+            };
+            let (task, _) =
+                Task::begin(&calls, &input, &[], &effects).expect("the plane's request begins");
+            task.request_declaration()
+                .expect("the request states its declaration")
+        };
+        let tok = token();
+        let make = |_: &Wants, receipt: Option<&super::RequestMemberSetReceipt>| ShownFar {
+            scope: receipt
+                .and_then(|receipt| receipt.walk_key())
+                .map(|key| key.into()),
+            picks: AtomicUsize::new(0),
+            sent: AtomicUsize::new(0),
+        };
+        let audit = Arc::new(crate::trust::plane_book::TrustAudit::recording());
+        let verify = crate::plane_driver::verify_step::SeatVerify {
+            book: None,
+            audit: Arc::clone(&audit),
+            plane: Arc::from(PRICED_SEAT),
+        };
+        let walk = EgressWalk::new(&make, &tok, &target_for, &verify)
+            .pending(Arc::clone(&pending))
+            .expect("the walk is the request's own");
+        let wants = Wants {
+            member: Some("m".into()),
+            provider: Some(word.into()),
+            ..Wants::default()
+        };
+        let mut members = walk.members();
+        let admitted = pending.admit(Some(&mut members), Some(&wants), declaration);
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            usize::from(money_asked),
+            "{word}: the money is asked only for a provider the walk serves"
+        );
+        assert!(pending.admitted().is_none(), "{word}: no unit is opened");
+        let far = walk
+            .far()
+            .expect("the walk's far end was built from its receipt");
+        assert_eq!(
+            far.picks.load(Ordering::SeqCst),
+            0,
+            "{word}: nothing picked"
+        );
+        assert_eq!(far.sent.load(Ordering::SeqCst), 0, "{word}: nothing sent");
+        if money_asked {
+            assert!(
+                matches!(&admitted, Err(SessionError::AdmissionRefused(r)) if r.status == 599),
+                "{word}: {admitted:?}"
+            );
+            assert!(audit.actions().is_empty(), "{:?}", audit.actions());
+        } else {
+            assert!(
+                matches!(
+                    &admitted,
+                    Err(SessionError::AdmissionRefused(r))
+                        if r.status == 404
+                            && r.code == busbar_plugin_abi::fail::refused::R_NOT_FOUND
+                ),
+                "{word}: {admitted:?}"
+            );
+            assert_eq!(audit.actions(), ["provider_unserved".to_owned()]);
+        }
+    }
+}
+
 /// MONEY (#42, FWD-GAP-4): through the live walk, with the request's real admission attached
 /// (`EgressWalk::pending`), a member whose lane the rate card in force cannot price is never handed
 /// out to be dialled: the walk passes it over and hands out the next member, which the card prices;

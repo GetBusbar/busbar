@@ -27,8 +27,8 @@ use busbar_kernel_egress::ports::Outcome;
 use busbar_plugin_abi::fail::refused::{R_CONNECT_REQUIRED, R_NO_ROUTE};
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RETRY, FC_SERVER, FROM_UPSTREAM, F_PROBE_OK, P_BODY, P_END, P_ERROR,
-    P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY, W_MEMBER, W_NEEDS, W_SIGHT,
-    W_STICKY, W_STREAM, W_UPSTREAM,
+    P_HEAD, P_TRAILERS, TGT_CALLER_OWNED, W_AFFINITY, W_CAPABILITY, W_MEMBER, W_NEEDS, W_PROVIDER,
+    W_SIGHT, W_STICKY, W_STREAM, W_UPSTREAM,
 };
 use busbar_plugin_abi::records::{self, Reply, Writer};
 use busbar_plugin_abi::types::{Bytes, Pair, Str};
@@ -72,6 +72,10 @@ pub struct Wants {
     pub sight: bool,
     /// W_NEEDS: the capacities a member must carry to be walked, one per name, in the order first stated.
     pub needs: Needs,
+    /// W_PROVIDER (plane revision 3): the configured provider the request names. A member-selection constraint:
+    /// the walk takes only the members that provider serves, and refuses the request before any dial when none
+    /// of its member set is (2A-sec RULING S-LLM-PROVIDER-MISMATCH).
+    pub provider: Option<Box<str>>,
 }
 
 /// One need of a request (W_NEEDS `<want-key>=<decimal u64>`): the member must carry the tag
@@ -192,6 +196,7 @@ impl Wants {
                 (W_CAPABILITY, FactVal::Text(t)) => wants.capability = Some(t.clone()),
                 (W_UPSTREAM, FactVal::Text(t)) => wants.upstream = Some(t.clone()),
                 (W_SIGHT, FactVal::U(n)) => wants.sight = *n != 0,
+                (W_PROVIDER, FactVal::Text(t)) => wants.provider = Some(t.clone()),
                 (W_NEEDS, FactVal::Text(t)) => {
                     if let Some(need) = Need::read(t) {
                         wants.raise(need);
@@ -359,6 +364,13 @@ pub trait Members: Send {
         false
     }
     fn admit_request(&mut self, _request: &super::request_admission::AdmittedRequest) -> bool {
+        false
+    }
+    /// Asked once the request's walk is selected ([`Self::select_request`]), before its money: whether the
+    /// provider the request names (W_PROVIDER) serves no member of that walk. `true` = the request is refused
+    /// there as a name no route serves, audited once, nothing billed (2A-sec RULING S-LLM-PROVIDER-MISMATCH,
+    /// 1A RULING (m)). Default: `false` (a walk with no candidates to show is confined by its own grants).
+    fn provider_unserved(&mut self, _wants: &Wants) -> bool {
         false
     }
     fn hook_remaining(&self) -> Option<usize> {
