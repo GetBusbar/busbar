@@ -248,3 +248,82 @@ async fn an_unledgered_request_writes_exactly_one_audit_line_and_no_count() {
     })
     .await;
 }
+
+/// Q7 CHANGE c1 (2A-sec): the one line of an unledgered verified request answered with a refusal
+/// is sealed as that refusal, never as Completed. The listing with a malformed catalog selector
+/// (`?catalog=other`) is refused 400 by the plane's render: exactly one line, its outcome a
+/// refusal, its finish an error, and the status answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unledgered_request_answered_with_a_refusal_seals_the_refusal_not_completed() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let (url, _reached) = upstream();
+    with_native_fixture_serving(card(), MODEL, &url, |fixture| async move {
+        let (key, bearer) = fixture.mint_key("q7-refused-line", &[SERVING_POOL]).await;
+        let (shutdown_tx, shutdown_rx) = tokio::sync::broadcast::channel::<()>(1);
+        let (addr, serving) = fixture.spawn(recv_shutdown(shutdown_rx));
+        let before = sealed(&fixture).len();
+
+        let listing = reqwest::Client::new()
+            .get(format!("http://{addr}/v1/models?catalog=other"))
+            .bearer_auth(&bearer)
+            .send()
+            .await
+            .expect("the native listener answers the listing");
+        let status = listing.status().as_u16();
+        let body = listing.text().await.expect("the listing reads");
+        assert!(
+            (400..600).contains(&status),
+            "a malformed catalog selector is refused: {status} {body}"
+        );
+        retired(&fixture.node).await;
+
+        let _ = tokio::time::timeout(SEALED_WITHIN, async {
+            while sealed(&fixture).len() <= before {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        tokio::time::sleep(NO_SECOND_LINE).await;
+        let lines: Vec<_> = sealed(&fixture).into_iter().skip(before).collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "a refused request no plane ledgers writes exactly one audit line: {lines:#?}"
+        );
+        let line = &lines[0];
+        assert_eq!(
+            line.subject,
+            busbar_kernel_audit::Subject::PrincipalId(busbar_contract::kept::Text::from(
+                Arc::<str>::from(key.id.as_str())
+            )),
+            "the line names the verified principal"
+        );
+        assert_eq!(
+            line.unit.status, status,
+            "the line states the status answered"
+        );
+        assert!(
+            matches!(
+                line.outcome.unit_end,
+                busbar_contract::caps::Outcome::Refused(..)
+                    | busbar_contract::caps::Outcome::Failed(..)
+            ),
+            "a refused answer is never sealed Completed: {:?}",
+            line.outcome.unit_end
+        );
+        assert_eq!(
+            line.outcome.finish,
+            busbar_kernel_audit::FinishClass::Error,
+            "a refused answer finishes in error"
+        );
+        assert!(line.usage.lines.is_empty(), "no usage");
+        assert_eq!(line.usage.fee_count, 0, "no fee");
+
+        shutdown_tx.send(()).expect("signal the listener to stop");
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the listener stops once shutdown fires")
+            .expect("the listener task joins");
+    })
+    .await;
+}
