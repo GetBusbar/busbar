@@ -18,6 +18,15 @@ pub fn validate_public_url(url: &str, blocked: &[String]) -> Result<(), Vec<Stri
 }
 
 fn collect_public_url_errors(url: &str, blocked: &[String], errors: &mut Vec<String>) {
+    // Userinfo first, and alone: every later error quotes the URL, which would echo the credential.
+    if authority_has_userinfo(url) {
+        errors.push(
+            "public_url must not carry userinfo (a name or password before '@') in its authority; \
+             it is handed to clients verbatim as their base URL"
+                .to_string(),
+        );
+        return;
+    }
     let is_https = scheme_is(url, "https");
     let is_http = scheme_is(url, "http");
     if !is_https && !is_http {
@@ -58,6 +67,16 @@ fn collect_public_url_errors(url: &str, blocked: &[String], errors: &mut Vec<Str
     }
 }
 
+/// Whether the authority (between `://` and the first `/`, `\`, `?` or `#`) holds an `@`: a
+/// username, a password, or an empty userinfo.
+fn authority_has_userinfo(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    rest[..end].contains('@')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,6 +99,28 @@ mod tests {
             "https://0xa9fea9fe",
         ] {
             assert!(validate_public_url(url, &[]).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn operator_origin_with_userinfo_is_refused_without_echoing_it() {
+        for url in [
+            "https://u:p@host.example",
+            "https://u@host.example",
+            "https://:p@host.example",
+            "http://u:p@127.0.0.1:8080",
+        ] {
+            let errors = validate_public_url(url, &[]).expect_err(url);
+            assert!(
+                errors.iter().any(|e| e.contains("userinfo")),
+                "{url}: the refusal names the userinfo: {errors:?}"
+            );
+            for e in &errors {
+                assert!(
+                    !e.contains("u:p") && !e.contains("u@") && !e.contains(":p@"),
+                    "{url}: the refusal echoes no credential: {e}"
+                );
+            }
         }
     }
 }
