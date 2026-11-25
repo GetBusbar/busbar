@@ -41,19 +41,29 @@ pub(crate) fn install_initial(
     Ok(())
 }
 
-/// Runtime preparation retains inert work until the existing publication callback.
+/// Runtime preparation retains inert work until the existing publication callback. The generation's judged
+/// breaker source (`breakers`, N3 point 3) becomes the process's in that same callback: only when this
+/// generation is published, never from a candidate refused before.
 pub(crate) fn install_prepared(
     app: &mut busbar_kernel::state::App,
     native: Arc<super::min3_boot::Booted>,
     services: Arc<super::serve::Services>,
     workers: PreparedWorkers,
+    breakers: (
+        Arc<busbar_plugin_loader::process::ProcessResources>,
+        busbar_plugin_loader::instance::BreakerCfgs,
+    ),
 ) -> Result<(), String> {
     if app.prepared_generation().is_none() {
         return Err("native workers have no reserved publication generation".into());
     }
     let budgets = Arc::clone(&native);
     install(app, native, services, Some(workers))?;
-    app.stage_request_budgets(Arc::new(move || budgets.publish_request_budgets()))
+    let (process, cfgs) = breakers;
+    app.stage_request_budgets(Arc::new(move || {
+        budgets.publish_request_budgets();
+        super::min3_boot::install_plugin_breakers(&process, Arc::clone(&cfgs));
+    }))
 }
 
 fn install(
@@ -441,6 +451,8 @@ impl Candidate {
             let services =
                 super::serve::compose_next(dest, app, Arc::clone(&owner.core), &owner.trust);
             let observations = owner.observers.reserve(ready.export_names())?;
+            // N3 point 3: this generation's judged breaker source, the process's once it is published.
+            let breakers = ready.breaker_cfgs();
             let (_, mut workers, _exports, native, selected) = super::min3_boot::finish_with_store(
                 ready,
                 Arc::clone(&owner.core),
@@ -476,7 +488,13 @@ impl Candidate {
             };
             super::door_steps::prepare_native_candidate(&owner.listeners, app, &served, &owners)?;
             services.prepare_workers(&mut workers);
-            install_prepared(app, native, services, workers)
+            install_prepared(
+                app,
+                native,
+                services,
+                workers,
+                (Arc::clone(&owner.process), breakers),
+            )
         })
     }
 }

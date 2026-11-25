@@ -101,9 +101,42 @@ pub async fn stats(
             axum::http::header::CONTENT_TYPE,
             busbar_contract::protocol::APPLICATION_JSON,
         )],
-        json!({ (sets_key): sets, "lanes": lanes }).to_string(),
+        // PLUGIN-FAULT-POLICY v3 N8: each plugin instance's breaker cell beside the upstream lanes.
+        json!({
+            (sets_key): sets,
+            "lanes": lanes,
+            "plugins": plugin_cells(&crate::breaker_readout::plugin_breakers(), !restricted),
+        })
+        .to_string(),
     )
         .into_response()
+}
+
+/// PLUGIN-FAULT-POLICY v3 N8: the plugin instances' breaker cells as `/stats` shows them, one record per instance
+/// with the facts an upstream lane states of its breaker. `visible`: only a caller that sees the whole topology
+/// (it carries no key) sees plugin instances; a key, whatever it grants, sees none.
+pub(crate) fn plugin_cells(
+    readings: &[crate::breaker_readout::PluginBreakerReading],
+    visible: bool,
+) -> Vec<Value> {
+    if !visible {
+        return Vec::new();
+    }
+    readings
+        .iter()
+        .map(|reading| {
+            json!({
+                "kind": reading.kind,
+                "instance": reading.instance.as_str(),
+                "state": reading.state_word(),
+                "since": reading.since,
+                "cooldown_until": reading.cooldown_until,
+                "ok": reading.ok,
+                "err": reading.err,
+                "last_reason": reading.last_reason,
+            })
+        })
+        .collect()
 }
 
 /// One lane's `/stats` record.

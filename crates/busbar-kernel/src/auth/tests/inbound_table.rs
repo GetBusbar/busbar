@@ -1434,3 +1434,49 @@ fn a_governance_refusal_is_answered_by_its_row() {
         "no retry is invited"
     );
 }
+
+/// Row 2a while an auth provider is open (designer 2A-sec-A ruling 16:09): the data plane's 503 states the wait,
+/// the open provider's remaining cooldown, at least 1 s and never above the configured ceiling, whole seconds;
+/// still 503, never 401, no challenge. With no provider open (a stopped one does not recover by itself, K2) it
+/// states none.
+#[test]
+fn a_data_request_while_its_auth_provider_is_open_states_the_wait() {
+    let refusal = Refusal::VerifierUnavailable;
+    let row = refusal.row(false);
+    let retry_after = |wait: Option<u32>| {
+        let answer = crate::cold::auth::answer::core_answer_after(refusal, &row, "", None, wait);
+        assert_eq!(answer.status, 503, "row 2a stays 503");
+        assert!(
+            !answer
+                .fields
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(b"www-authenticate")),
+            "no challenge"
+        );
+        answer
+            .fields
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(b"retry-after"))
+            .map(|(_, value)| value.clone())
+    };
+    assert_eq!(
+        retry_after(crate::auth::data_auth_wait(Some(7))),
+        Some(b"7".to_vec()),
+        "the open provider's remaining cooldown"
+    );
+    assert_eq!(
+        retry_after(crate::auth::data_auth_wait(Some(0))),
+        Some(b"1".to_vec()),
+        "a cooldown that just passed: one second"
+    );
+    assert_eq!(
+        retry_after(crate::auth::data_auth_wait(Some(1_000_000))),
+        Some(b"3600".to_vec()),
+        "never above the configured ceiling"
+    );
+    assert_eq!(
+        retry_after(crate::auth::data_auth_wait(None)),
+        None,
+        "no provider open (a stopped one): no wait stated"
+    );
+}

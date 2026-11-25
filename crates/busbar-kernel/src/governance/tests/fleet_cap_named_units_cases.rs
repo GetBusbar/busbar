@@ -1591,3 +1591,269 @@ async fn a_publication_dropped_after_its_store_still_restarts_the_leases() {
         "the published cap list restarted the idle node's lease"
     );
 }
+
+// FC-r6: credit a lease gives up in its window (a restart that keeps less than it was granted, a
+// cap list that drops a metric, an answer that reaches a lease restarted since) goes back to the
+// fleet ledger on the tick's next store trip, and at shutdown, by the one floored return: each
+// entry becomes max(entry - owed, floor), so the fleet admits to its cap again and no return ever
+// lowers what the ledger holds below what the window has counted.
+
+/// The fleet ledger's granted requests on the group's day bucket.
+async fn requests_held(store: &Arc<CoreStore>) -> u64 {
+    let bucket = crate::cost::group_bucket_id("fleet", "day", None);
+    crate::persistence::fleet_caps::FleetCapStore::new(store.clone())
+        .granted(&bucket, budget_window("day", NOW))
+        .await
+        .expect("the fleet record reads")
+        .expect("the fleet record exists")
+        .requests
+}
+
+/// What `node`'s lease on the group's day bucket holds in requests and has not spent, the node
+/// having admitted `consumed` requests in the window.
+fn unspent_requests(node: &GovState, consumed: u64) -> u64 {
+    let bucket = crate::cost::group_bucket_id("fleet", "day", None);
+    let leases = node.fleet.leases();
+    let lease = leases.get(bucket.as_str()).expect("the node holds a lease");
+    lease
+        .granted
+        .requests
+        .saturating_sub(consumed.saturating_sub(lease.base.requests))
+}
+
+/// FC-r6: a lease RESTARTED by a cap change keeps no more than its node consumed (FC designer 1A
+/// change 1), and the credit it drops was counted against the fleet when it was granted. Unless
+/// it is given back, the fleet refuses under its cap for the rest of the window. Under a requests
+/// cap of ten node A admits four requests (its top-ups claim ahead: it holds credit it has not
+/// spent). The operator raises the cap to twelve. Both nodes work and the tick runs on each: the
+/// fleet admits twelve requests in the window, not twelve less what A's restart dropped.
+#[tokio::test]
+async fn after_a_cap_change_the_fleet_still_admits_to_its_cap() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let k = key("vk_bfleet_cap_change_returns");
+    const BEFORE: u64 = 10;
+    const RAISED: u64 = 12;
+    const ON_A: u64 = 4;
+    let before = rates(vec![limit(LimitMetric::Requests, BEFORE, None)]);
+    let raised = rates(vec![limit(LimitMetric::Requests, RAISED, None)]);
+    for n in 1..=ON_A {
+        assert!(
+            work_of(&a, &before, &k, "widgets").await,
+            "request {n} on node A is admitted under the cap of {BEFORE}"
+        );
+    }
+    let held = requests_held(&store).await;
+    assert!(
+        held > ON_A,
+        "A's top-ups claimed ahead: it holds credit it has not spent ({held} granted)"
+    );
+
+    // Mid-window the operator raises the cap; both nodes work and the tick runs on each.
+    let mut admitted = ON_A;
+    for _ in 0..4 * RAISED {
+        for n in [&a, &b] {
+            tick(n, &raised, NOW).await;
+            if work_of(n, &raised, &k, "widgets").await {
+                admitted += 1;
+            }
+        }
+    }
+    assert_eq!(
+        admitted, RAISED,
+        "the fleet admits to its raised cap of {RAISED} in the window: what A's restart dropped \
+         went back to the fleet"
+    );
+}
+
+/// The requests cap of [`owed_across_a_floor_raise`].
+const FLOOR_RAISE_CAP: u64 = 20;
+/// The requests node A admits in [`owed_across_a_floor_raise`].
+const FLOOR_RAISE_ON_A: u64 = 10;
+
+/// FC-r6, a return after a FLOOR RAISE. Under (requests 20, gadgets) node A admits four requests:
+/// the ledger holds seven, A has spent four. The requests cap is removed (gadgets alone): A's lease
+/// drops requests into its carry, A admits one more request and B one, uncapped; both flush, the
+/// window has counted six. The requests cap is restored: A's lease takes requests back from its
+/// carry trimmed to what A consumed (five; the two it held unspent are owed back), and its first
+/// claim reads the fleet's floor and is granted six more (the ledger holds thirteen). A spends
+/// five of them; both flush. The window has counted eleven requests and A holds one unspent, so
+/// the ledger must hold at least twelve: one of the two A owes is already absorbed by B's request
+/// made while requests were uncapped. Answers the cap list and the requests admitted.
+async fn owed_across_a_floor_raise(a: &GovState, b: &GovState, k: &VirtualKey) -> (CostBasis, u64) {
+    let capped = rates(vec![
+        limit(LimitMetric::Requests, FLOOR_RAISE_CAP, None),
+        limit(LimitMetric::Unit(GADGET_POINTS), 1_000_000, None),
+    ]);
+    let gadgets_only = rates(vec![limit(
+        LimitMetric::Unit(GADGET_POINTS),
+        1_000_000,
+        None,
+    )]);
+    let mut admitted = 0;
+    for n in 1..=4 {
+        assert!(
+            work_of(a, &capped, k, "widgets").await,
+            "request {n} on node A is admitted under the cap of {FLOOR_RAISE_CAP}"
+        );
+        admitted += 1;
+    }
+    // Mid-window the requests cap is removed: one request on each node, uncapped.
+    for n in [a, b] {
+        assert!(
+            work_of(n, &gadgets_only, k, "widgets").await,
+            "a request is admitted while requests are uncapped"
+        );
+        admitted += 1;
+    }
+    a.flush_budgets().await;
+    b.flush_budgets().await;
+    // Then the requests cap is restored, as it was.
+    for n in 1..=FLOOR_RAISE_ON_A - 5 {
+        assert!(
+            work_of(a, &capped, k, "widgets").await,
+            "request {n} on node A is admitted under the restored cap"
+        );
+        admitted += 1;
+    }
+    a.flush_budgets().await;
+    b.flush_budgets().await;
+    (capped, admitted)
+}
+
+/// FC-r6: the TICK's return of what A owes after a floor raise never lowers the ledger below what
+/// the window has counted plus what A still holds unspent, and the fleet then admits to its cap
+/// exactly: neither past it (a plain return takes off credit the floor already absorbed) nor short
+/// of it (credit A owes left counted).
+#[tokio::test]
+async fn a_return_after_a_floor_raise_never_lowers_held_below_the_window_s_count() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let k = key("vk_bfleet_floored_return_tick");
+    let (capped, admitted) = owed_across_a_floor_raise(&a, &b, &k).await;
+
+    tick(&a, &capped, NOW).await;
+    let held = requests_held(&store).await;
+    let unspent = unspent_requests(&a, FLOOR_RAISE_ON_A);
+    assert!(
+        held >= admitted + unspent,
+        "the window counted {admitted} requests and A holds {unspent} unspent, yet the ledger \
+         holds {held} after the tick's return"
+    );
+
+    let mut total = admitted;
+    for _ in 0..4 * FLOOR_RAISE_CAP {
+        for n in [&a, &b] {
+            tick(n, &capped, NOW).await;
+            if work_of(n, &capped, &k, "widgets").await {
+                total += 1;
+            }
+        }
+    }
+    assert_eq!(
+        total, FLOOR_RAISE_CAP,
+        "the fleet admits to its cap of {FLOOR_RAISE_CAP} in the window, and no more"
+    );
+}
+
+/// FC-r6, the shutdown twin: A shuts down after the floor raise. Its release gives back what it
+/// owes and what its lease holds unspent by the same floored return, so the ledger never holds
+/// less than the window has counted, and node B then admits exactly up to the cap.
+#[tokio::test]
+async fn a_shutdown_return_after_a_floor_raise_never_lowers_held_below_the_window_s_count() {
+    install_fixture();
+    let store = crate::real_store::core().await;
+    let (a, b) = (node(&store).await, node(&store).await);
+    let k = key("vk_bfleet_floored_return_shutdown");
+    let (capped, admitted) = owed_across_a_floor_raise(&a, &b, &k).await;
+
+    a.release_fleet_caps(&capped).await;
+    let held = requests_held(&store).await;
+    assert!(
+        held >= admitted,
+        "the window counted {admitted} requests, yet the ledger holds {held} after A's shutdown \
+         return"
+    );
+
+    let mut total = admitted;
+    for _ in 0..4 * FLOOR_RAISE_CAP {
+        if work_of(&b, &capped, &k, "widgets").await {
+            total += 1;
+        }
+    }
+    assert_eq!(
+        total, FLOOR_RAISE_CAP,
+        "node B spends what the stopped node gave back up to the cap of {FLOOR_RAISE_CAP}, and no \
+         more"
+    );
+}
+
+/// FC-r6: a renewal answer that reaches a lease restarted since (the generation it was asked for
+/// is gone) is not adopted, and what it granted is owed back in the window, for the tick to return:
+/// the ledger counted it for this node, and no lease of the node will spend it.
+#[test]
+fn a_grant_answered_for_a_restarted_lease_is_owed_back() {
+    let unit = unit_micros();
+    let window = budget_window("day", NOW);
+    let both = [(WIDGET_POINTS, CAP), (GADGET_POINTS, 1_000_000)];
+    let bucket = capped_bucket(&both);
+    let caps = caps_of(&bucket).expect("the list caps the bucket");
+    let one = |figure: u128| UnitFigures::from_elem(figure, extras_of(&bucket).len());
+    let lease = Lease::open_with(
+        window,
+        "day",
+        caps,
+        unit_of(&bucket),
+        extras_of(&bucket),
+        Figures {
+            units: one(0),
+            ..Figures::default()
+        },
+    );
+    let held = lease.clone();
+    // A publication restarts the lease while the answer is in flight.
+    let restarted = lease.reopened(
+        window,
+        "day",
+        caps,
+        unit_of(&bucket),
+        extras_of(&bucket),
+        held.base.clone(),
+    );
+    assert!(
+        restarted.owed.is_empty(),
+        "a lease holding nothing owes nothing"
+    );
+    let mut leases = HashMap::default();
+    leases.insert(String::from(bucket.bucket_id), restarted);
+    let adopted = adopt(
+        &mut leases,
+        bucket.bucket_id,
+        &held,
+        &Ask {
+            need: Figures::default(),
+            want: Figures::default(),
+        },
+        Ok((
+            Claimed::Granted(Figures {
+                tokens_micros: 2 * unit,
+                units: one(0),
+                ..Figures::default()
+            }),
+            Figures::default(),
+        )),
+    );
+    let lease = &leases[bucket.bucket_id];
+    assert_eq!(adopted, 0, "the answer is not adopted");
+    assert_eq!(
+        lease.granted.tokens_micros, 0,
+        "the restarted lease holds none of it"
+    );
+    assert_eq!(
+        lease.owed.as_slice(),
+        &[(WIDGET_POINTS, 2 * unit)],
+        "what it granted is owed back under its unit's name"
+    );
+}
