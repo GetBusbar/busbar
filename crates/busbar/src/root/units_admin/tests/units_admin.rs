@@ -491,7 +491,6 @@ async fn the_formerly_irreducible_verbs_are_authorized_by_the_grant_alone() {
     for path in [
         "/api/v1/admin/chain-break",
         "/api/v1/admin/commit-upgrade",
-        "/api/v1/admin/adjust",
         "/api/v1/admin/ledger/amend-rate-history",
     ] {
         assert_ne!(
@@ -2859,15 +2858,15 @@ async fn a_view_never_reaches_the_dispatch_and_answers_a_read_only_grant() {
             Arc::new(CountingDispatch(Arc::clone(&calls))),
             Arc::new(SeededLedger),
             None,
-            KernelVerb::Adjust,
-            a_ledger_request("/api/v1/admin/adjust"),
+            KernelVerb::AmendRateHistory,
+            a_ledger_request("/api/v1/admin/ledger/amend-rate-history"),
         ),
         None::<Arc<dyn busbar_kernel::persistence::recovery_api::Store + Send + Sync>>,
         Arc::new(busbar_kernel::ratelimit::MutationLimiter::new()),
     );
     assert!(verbs
         .execute(
-            KernelVerb::Adjust,
+            KernelVerb::AmendRateHistory,
             &admin,
             "admin",
             VerbScope::ReadOnly,

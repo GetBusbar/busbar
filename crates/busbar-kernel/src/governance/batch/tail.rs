@@ -27,7 +27,7 @@
 //! the one exception is a held session's SIGNED remainder (M10 B2b,
 //! `MoneyTail::add_session_meter`).
 //!
-//! Corrections (`POST /admin/adjust`) do NOT share this type: they are admin changes with their own
+//! Operator usage corrections do NOT share this type: they are admin changes with their own
 //! receipt-deduped candidate (plan step C1). They may reuse [`CellKey`] for their targets.
 
 use std::collections::BTreeMap;

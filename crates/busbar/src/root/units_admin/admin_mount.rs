@@ -1066,7 +1066,7 @@ async fn root_admin_answers_are_never_stored() {
             let body = format!("{{\"effect\":\"{effect}\"}}").into_bytes();
             let mut headers = vec![
                 ("content-type".into(), "application/json".into()),
-                ("x-busbar-adjust-effect".into(), effect.into()),
+                ("x-busbar-effect".into(), effect.into()),
             ];
             if let Some(value) = existing {
                 headers.push(("cache-control".into(), value.into()));
@@ -1082,7 +1082,7 @@ async fn root_admin_answers_are_never_stored() {
                 response.headers().get_all("cache-control").iter().count(),
                 1
             );
-            assert_eq!(response.headers()["x-busbar-adjust-effect"], effect);
+            assert_eq!(response.headers()["x-busbar-effect"], effect);
             assert_eq!(
                 axum::body::to_bytes(response.into_body(), usize::MAX)
                     .await
@@ -1495,13 +1495,7 @@ pub(crate) fn mount_node(
                     .await
                 })
             }));
-            let live = Arc::clone(app);
-            units.admin.groups = Arc::new(move |group: &str| {
-                busbar_kernel::governance::group_provision::member_set_known(&live.load(), group)
-            });
-
             units.admin.ledger = Arc::new(super::CountsLedger::new(Arc::clone(app)));
-            units.admin.adjuster = super::live_adjuster(Arc::clone(app));
 
             units.admin.planes = live_planes(Arc::clone(app));
 

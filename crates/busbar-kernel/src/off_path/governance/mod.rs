@@ -4,7 +4,7 @@
 //! `governance` off-path code, one section per governance area: what runs once per boot,
 //! recovery, configuration or operator-issued control-plane operation, never per request.
 
-// M10 cold path (plan step C1), wired at THE SWITCH: `POST /admin/adjust` applies one candidate.
+// M10 cold path (plan step C1): one operator usage correction applies one candidate.
 pub(crate) mod correction_candidate;
 // M10 cold path (step C2): corrections as their own signed row kind; the one ledger reader and
 // the below-zero repair, called by the hydrate facade and cold tick.

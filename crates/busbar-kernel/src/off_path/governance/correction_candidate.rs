@@ -3,7 +3,7 @@
 
 //! M10 cold path, plan step C1 (dark: test-only until the SWITCH wires the admin verb to it).
 //!
-//! An operator usage correction (`POST /admin/adjust`) as ONE deduped store candidate: its signed
+//! An operator usage correction as ONE deduped store candidate: its signed
 //! cell changes and its receipt commit atomically, the caller is acknowledged only after that
 //! commit, and a retry under the same operation id finds the receipt and applies nothing more.
 //! It keeps no recovery-book custody: no recovery event, no `sent_here`, no in-memory branch.

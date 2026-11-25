@@ -387,7 +387,6 @@ fn entry_of(
 /// verb's `<audit_kind>.<verb>` and a plane-owned named map's `<admin_noun>.<verb>`, whose nouns the
 /// plane declares.
 pub const AUDIT_ACTIONS: &[&str] = &[
-    "adjust",
     "admin.audit_cursor_refused",
     "admin.auth_throttled",
     "admin.egress",

@@ -574,3 +574,47 @@ async fn held_bare_successor_never_resurrects_an_ordinary_binding() {
         Err(Refused::InFlight)
     );
 }
+
+/// A-33c (POST /admin/adjust deleted; reviewer condition): a store that holds a receipt the
+/// deleted adjust action wrote under its retired kind (`busbar.admin-adjust-action.v1`, kept in
+/// the admin scope for exactly this) still binds the admin scope, reads the receipt back byte
+/// for byte, and serves the replay kind beside it. The scope a later binding builds is the one
+/// the deleted action wrote through, so nothing it left behind turns the admin store away.
+#[tokio::test]
+async fn a_receipt_the_deleted_adjust_action_wrote_still_opens_and_reads_unchanged() {
+    const RETIRED_ADJUST_KIND: &str = "busbar.admin-adjust-action.v1";
+    let core = crate::root::real_store::core().await;
+    let writer = durable::scoped_store(Arc::clone(&core)).expect("the admin scope binds");
+    let receipt = br#"{"operation_id":"op-adjust-1","operation":"adjust","effect":"applied"}"#;
+    assert_eq!(
+        writer
+            .put(
+                RETIRED_ADJUST_KIND,
+                b"op-adjust-1",
+                busbar_contract::Secret::new(receipt.to_vec()),
+            )
+            .await
+            .expect("the receipt writes as the deleted action wrote it"),
+        busbar_kernel::persistence::scoped::Outcome::Applied
+    );
+    drop(writer);
+
+    let reader = durable::scoped_store(Arc::clone(&core))
+        .expect("a store holding a deleted-adjust receipt still binds the admin scope");
+    let held = reader
+        .get(RETIRED_ADJUST_KIND, b"op-adjust-1")
+        .await
+        .expect("the retired kind still reads")
+        .expect("the receipt is still held");
+    assert_eq!(
+        held.expose(&busbar_kernel::seal::lend()).as_slice(),
+        receipt.as_slice(),
+        "the receipt reads back unchanged"
+    );
+
+    let now = busbar_kernel::store::now();
+    let k = key("alice", "beside-a-deleted-adjust-receipt");
+    durable::claim(&reader, &k, now)
+        .await
+        .expect("the replay kind still claims beside the retired one");
+}
