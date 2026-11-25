@@ -8,9 +8,11 @@
 //! Kept money assertions, against today's appliers with the seam's capture, the fold, the tail
 //! and the node's own rows in a real Store:
 //! - fee_debt:89: a neutral capture (a fee charged and given back) writes nothing;
-//! - fee_debt:512: a refund lands on exactly the legs (bucket, window, era) it was charged on;
+//! - fee_debt:512: a refund lands on exactly the legs (bucket, window, era) it was charged on, and
+//!   the Store then holds the request and no fee on every leg;
 //! - fee_debt:45 and :365 (a fee settled once by its owner): a unit's fee is charged once, by its
-//!   end tail (net at end, M10-RT-FINDINGS B); nothing is built at its admission;
+//!   end tail (net at end, M10-RT-FINDINGS B); nothing is built at its admission; the Store holds
+//!   one fee per leg, and later ticks charge nothing again;
 //! - a batch overflow is refused whole (the fold; fee_debt:288 itself, an observer of another
 //!   governance refused by identity, is dropped with the observer: no observer on the cold path);
 //! - metering_flush_custody:293: a lost acknowledgement then an unknown outcome applies the
@@ -44,7 +46,7 @@ use crate::governance::batch::{
     fold, metering_totals, CellKey, MoneyBatch, MoneyTail, Segment, TailEvent,
 };
 use crate::governance::metering_bucket;
-use crate::off_path::governance::persistence::node_cells::{Counter, MeterCell};
+use crate::off_path::governance::persistence::node_cells::{Counter, MeterCell, UsageCell};
 use crate::plane_driver::MoneySeam;
 use busbar_contract::count::Count;
 use busbar_contract::UnitKey;
@@ -102,6 +104,10 @@ async fn a_refund_lands_on_exactly_the_legs_it_was_charged_on() {
             .collect::<Vec<_>>(),
         "the admission charged every cell of its charge, in its cohort"
     );
+    assert!(
+        !charged.is_empty() && charged.values().all(|n| *n == 1),
+        "the admission charged one fee on every leg: {charged:?}"
+    );
 
     // Answered 502: the fee is given back, on the same legs, nothing else, in the same tail.
     r.money.settle_end_as(UnitKey::new(1), end(502, false));
@@ -122,6 +128,38 @@ async fn a_refund_lands_on_exactly_the_legs_it_was_charged_on() {
             "{bucket}: the admission rode its end tail (its request is kept)"
         );
     }
+
+    // THE STORE: the end tail commits through the real writer; every leg keeps its request and
+    // holds no fee (charged and given back on the same leg), and a later tick moves nothing.
+    let mut node = Node::fresh(&r.store, 42).await;
+    assert_eq!(
+        node.flush(std::slice::from_ref(&ended)).await.unwrap(),
+        Flushed::Applied
+    );
+    assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+    assert_eq!(node.chunks(), 0, "nothing more to send");
+    for (bucket, window) in buckets_of(&charge) {
+        let held = stored_at(&r.store, &bucket, window).await;
+        assert_eq!(
+            counted(&held, &Counter::Requests),
+            1,
+            "{bucket}: the request, stored once"
+        );
+        assert_eq!(
+            counted(&held, &Counter::BillableRequests),
+            0,
+            "{bucket}: the fee given back on its own leg: no fee stored"
+        );
+    }
+}
+
+/// The sum of one counter over `cells`.
+fn counted(cells: &BTreeMap<UsageCell, i128>, counter: &Counter) -> i128 {
+    cells
+        .iter()
+        .filter(|(cell, _)| &cell.counter == counter)
+        .map(|(_, n)| *n)
+        .sum()
 }
 
 /// NET AT END (designer ruling M10-RT-FINDINGS B; doctor RULING SW-NET): a unit's fee is charged
@@ -155,6 +193,28 @@ async fn a_unit_s_fee_is_charged_once_by_its_end_tail_and_never_at_its_admission
             .map(|(_, n)| n)
             .sum();
         assert_eq!(fee, 1, "bucket {bucket}: one fee for one unit");
+    }
+
+    // THE STORE: the end tail commits through the real writer; every leg holds one fee and one
+    // request, and later ticks charge nothing again.
+    let mut node = Node::fresh(&r.store, 43).await;
+    assert_eq!(node.flush(&tails).await.unwrap(), Flushed::Applied);
+    for pass in 0..2 {
+        for (bucket, window) in buckets_of(&charge) {
+            let held = stored_at(&r.store, &bucket, window).await;
+            assert_eq!(
+                counted(&held, &Counter::BillableRequests),
+                1,
+                "pass {pass}: {bucket}: the fee, stored once"
+            );
+            assert_eq!(
+                counted(&held, &Counter::Requests),
+                1,
+                "pass {pass}: {bucket}: the request, stored once"
+            );
+        }
+        assert_eq!(node.flush(&[]).await.unwrap(), Flushed::Applied);
+        assert_eq!(node.chunks(), 0, "pass {pass}: nothing more to send");
     }
 }
 
