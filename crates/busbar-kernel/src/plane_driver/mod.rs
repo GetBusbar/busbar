@@ -51,6 +51,7 @@ pub mod route_identity;
 pub mod route_input;
 pub mod route_tables;
 pub mod slots;
+pub mod stated_audit;
 pub(crate) mod timing;
 pub mod usage;
 pub mod verify_step;

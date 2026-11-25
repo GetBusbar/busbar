@@ -507,6 +507,9 @@ impl Books for Pending {
             books.audit(row);
         }
     }
+    fn holds_audit(&self) -> bool {
+        self.admitted.get().is_some()
+    }
     fn end_user(&self, user: &str) {
         if let Some(books) = self.books() {
             books.end_user(user);
