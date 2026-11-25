@@ -6,6 +6,7 @@
 # the openapi-out re-hand tip (dev 4da10ff257 + ratchets-keep + migrator-flat + openapi-out): total 421777 -> 417415;
 # the crate rows are informational (only the total gates) and read that tip's counts.
 # Lower a row when the check says so; never raise one without justifying it in CORE-SIZE-PLAN.md.
+# pt1/batch-01 (designer 1B RULING CORE-LINES-COMBO-10 (a), 19:10; batch-01 is a subset of combo-10): total 421041 -> 421109, the exact count at the batch tip, no headroom; +68 approved PT1 fixes, no feature: FRAMED-FLAKE 83d30064a3 (+66), export-lifecycle 1a0840252f (+2). Repaid under 421041 by row CORE-LINES-REPAY (PT2).
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -32,4 +33,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	421041
+total	421109
