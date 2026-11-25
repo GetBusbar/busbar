@@ -17,7 +17,8 @@
 //! with the first line after it, or, when no line follows it in the pull, with the range that
 //! reaches the pull's last line.
 //!
-//! DARK until the switch: nothing in production builds an item yet.
+//! Not yet used by the production money writer, which rides tails on its own riders; today only the
+//! tests build an item, and the items are `pub` on the lib seam.
 
 use std::ops::Range;
 
