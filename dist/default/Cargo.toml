@@ -1037,7 +1037,6 @@ rustls = { git = "https://github.com/MattJackson/rustls", rev = "2530617844d4417
 http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }
 h2 = { git = "https://github.com/MattJackson/h2", rev = "345627cc8d7616135be7662cb02dbe020053a0cb" }
 hyper = { git = "https://github.com/MattJackson/hyper", rev = "9847bcc20dd22134cbc288d783ed4844b57a2078" }
-hyper-util = { git = "https://github.com/MattJackson/hyper-util", rev = "6008c6a4a06490b18a8c057d3944739d4a51424e" }
 tungstenite = { git = "https://github.com/MattJackson/tungstenite-rs", rev = "357a1896b7bb87f4c446262d0cb48272de8c0c46" }
 # YAML: serde-saphyr and granit-parser carry busbar's opt-in serde_yaml-compatibility options
 # (null_scalars_as_text, lowercase_radix_prefixes_only, bom_inside_document_as_content), offered
