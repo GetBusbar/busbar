@@ -3439,3 +3439,65 @@ fn j1_the_production_host_with_no_run_tail_refuses_every_run_usage_with_no_looku
         assert!(runs.asked.lock().unwrap().is_empty());
     });
 }
+
+/// J1b: every refused RUN_USAGE statement of one instance is counted on that instance, and the instance's window
+/// reports one line (BUSBAR-7117) however many it held; a new window reports the repeats it held.
+#[test]
+fn j1b_the_run_refusals_window_reports_one_line_per_window_with_the_count_of_repeats() {
+    let refusals = super::RunRefusals::new("widgets-a");
+    assert_eq!(refusals.instance(), "widgets-a");
+    let reports: Vec<Option<u64>> = (0..5).map(|i| refusals.refused(1_000 + i)).collect();
+    assert_eq!(
+        reports,
+        [Some(1), None, None, None, None],
+        "one line for five refusals in one window"
+    );
+    assert_eq!(refusals.count(), 5, "all five are counted");
+    assert_eq!(
+        refusals.refused(1_000 + crate::push::held::REPORT_MS),
+        Some(5),
+        "the next window's line carries the repeats it held (4 held, and this one)"
+    );
+    assert_eq!(refusals.count(), 6);
+}
+
+/// J1b: N refused statements from one instance in one window produce one line and a count of N, whichever way each
+/// was refused (no verified principal, or the production host with no run tail); another instance counts its own.
+#[test]
+fn j1b_n_refused_run_statements_from_one_instance_in_one_window_log_one_line_and_count_n() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let warns = DiagWarns::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(warns.clone()));
+    finish(async {
+        let runs = Arc::new(Runs::default());
+        let a = production("widgets-a", &runs, None).await;
+        let b = production("widgets-b", &runs, None).await;
+        let with_principal = Resolver::new(&a, None).with_principal("alice", b"ID");
+        let without_principal = Resolver::new(&a, None);
+        for _ in 0..3 {
+            resolve_in(&states_wk1(), &with_principal).await;
+        }
+        for _ in 0..2 {
+            resolve_in(&states_wk1(), &without_principal).await;
+        }
+        assert_eq!(
+            a.run_refusals().map(super::RunRefusals::count),
+            Some(5),
+            "five refused statements from one instance, counted on it"
+        );
+        assert_eq!(
+            b.run_refusals().map(super::RunRefusals::count),
+            Some(0),
+            "another instance's count is its own"
+        );
+    });
+    let lines = warns
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|diag| *diag == "BUSBAR-7117")
+        .count();
+    assert_eq!(lines, 1, "one line for the window, not one per statement");
+}
