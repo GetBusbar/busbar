@@ -351,3 +351,140 @@ fn a_call_outlives_its_callers_connection_and_its_requests_deadline() {
         "the call was cut with its request (its connection's end or its deadline); log:\n{log}"
     );
 }
+
+// ---- MEDIA-OWNED: what ends a call whose caller closed its line --------------------------------
+
+/// How soon core ends a live call for a revocation or a drain: well inside the carrier's silence
+/// bound (30 s), so the end read is core's and not the media's own.
+const CORE_ENDS_WITHIN: Duration = Duration::from_secs(10);
+
+/// Place a call as a caller that closes its line once it has the answer (`Connection: close`).
+fn closed_line_call(node: &Node, ticket: &str, caller: &Caller) -> e2e_support::Reply {
+    let authorization = e2e_support::bearer(ticket);
+    let offer = caller.offer();
+    e2e_support::send(
+        node.data,
+        "POST",
+        CALLS,
+        &[
+            ("Content-Type", "application/sdp"),
+            ("Authorization", authorization.as_str()),
+        ],
+        offer.as_bytes(),
+    )
+}
+
+/// The node log's `media_session_closed` lines.
+fn closed_lines(node: &Node) -> Vec<String> {
+    node.log()
+        .lines()
+        .filter(|line| line.contains("media_session_closed"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A connected closed-line call on a new key: the key, and its caller (driven by the test).
+fn connected_closed_line_call(
+    node: &Node,
+    provider: &Provider,
+    name: &str,
+) -> (e2e_support::Key, Caller) {
+    let key = node.mint(&json!({ "name": name, "allowed_streams": ["test-model"] }));
+    let ticket = mint_ticket_for(node, &key.token);
+    let mut caller = Caller::new(CHANNEL);
+    let placed = closed_line_call(node, &ticket, &caller);
+    assert!(
+        placed.admitted(),
+        "the call: answered {} {}",
+        placed.status,
+        placed.text()
+    );
+    connect(&placed, &mut caller, provider, 1);
+    (key, caller)
+}
+
+/// r2 (2A-sec REALTIME-CALLS-CORE): a closed-line call whose caller never connects is not kept by
+/// being media-owned: the carrier's own bound reaps it, its media port is released, and its unit
+/// is sealed once.
+#[test]
+fn a_closed_line_call_that_never_connects_is_reaped_its_port_released_and_sealed_once() {
+    let provider = Provider::start();
+    let node = calls_deployment(Deployment::new("media-never-connected"), &provider, "").boot();
+    let key = node.mint(&json!({ "name": "e2e-media-never", "allowed_streams": ["test-model"] }));
+    let ticket = mint_ticket_for(&node, &key.token);
+    std::thread::sleep(SETTLE);
+    let records = node.records_of(&key).len();
+    let before = udp_sockets(node.pid());
+
+    let caller = Caller::new(CHANNEL);
+    let placed = closed_line_call(&node, &ticket, &caller);
+    assert!(
+        placed.admitted(),
+        "the call: answered {} {}",
+        placed.status,
+        placed.text()
+    );
+    assert!(
+        wait_until(WAIT, || !new_udp(&node, &before).is_empty()),
+        "the placed call holds no media port"
+    );
+    // Its caller never applies the answer: nothing ever connects.
+    drop(caller);
+
+    audited(&node, "media_session_closed", ENDED_WITHIN);
+    assert!(
+        wait_until(WAIT, || new_udp(&node, &before).is_empty()),
+        "the reaped call's media port is still held: {:?}",
+        new_udp(&node, &before)
+    );
+    assert!(
+        wait_until(WAIT, || node.records_of(&key).len() > records),
+        "the reaped call was never sealed; log:\n{}",
+        node.log()
+    );
+    std::thread::sleep(SETTLE);
+    assert_eq!(
+        node.records_of(&key).len(),
+        records + 1,
+        "the reaped call is sealed once"
+    );
+}
+
+/// r2: revoking the key a closed-line call's ticket was minted by ends the live call at once.
+#[test]
+fn a_revoked_key_closes_its_closed_line_call() {
+    let provider = Provider::start();
+    let node = calls_deployment(Deployment::new("media-revoked"), &provider, "").boot();
+    let (key, mut caller) = connected_closed_line_call(&node, &provider, "e2e-media-revoked");
+    audited(&node, "media_session_opened", WAIT);
+
+    let revoked = node.operator(
+        "POST",
+        &format!("/api/v1/admin/keys/{}/revoke", key.id),
+        None,
+    );
+    assert_eq!(revoked.status, 200, "the revoke: {}", revoked.text());
+
+    assert!(
+        caller.run_until(CORE_ENDS_WITHIN, || !closed_lines(&node).is_empty()),
+        "the revoked key's call was not closed; log:\n{}",
+        node.log()
+    );
+}
+
+/// r2: a drain (SIGTERM) ends a live closed-line call at once.
+#[test]
+fn a_drain_closes_a_closed_line_call() {
+    let provider = Provider::start();
+    let node = calls_deployment(Deployment::new("media-drained"), &provider, "").boot();
+    let (_key, mut caller) = connected_closed_line_call(&node, &provider, "e2e-media-drained");
+    audited(&node, "media_session_opened", WAIT);
+
+    node.terminate();
+
+    assert!(
+        caller.run_until(CORE_ENDS_WITHIN, || !closed_lines(&node).is_empty()),
+        "the drained node's call was not closed; log:\n{}",
+        node.log()
+    );
+}
