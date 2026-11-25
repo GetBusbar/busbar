@@ -141,12 +141,28 @@ fn a_lent_buffer_holds_no_earlier_answer_and_core_reads_only_what_was_written() 
 
     // Another session, an empty answer: none of the first session's records come back.
     let mut second = begin();
-    items = 0;
-    port.ingest(&mut second, b"bytes", &mut |_o: TransportOut<'_>| {
-        items += 1
+    // Since move row 18 every ingest answer states TAKEN: the empty answer is exactly [Taken(5)].
+    #[derive(Debug, PartialEq)]
+    enum Item {
+        Taken(u32),
+        Other(&'static str),
+    }
+    let mut answer: Vec<Item> = Vec::new();
+    port.ingest(&mut second, b"bytes", &mut |o: TransportOut<'_>| {
+        answer.push(match o {
+            TransportOut::Taken(n) => Item::Taken(n),
+            TransportOut::WirePart { .. } => Item::Other("WirePart"),
+            TransportOut::WireSealed { .. } => Item::Other("WireSealed"),
+            TransportOut::WireEnd { .. } => Item::Other("WireEnd"),
+            _ => Item::Other("other (STREAM_OPENED or another record)"),
+        })
     })
     .expect("ingest");
-    assert_eq!(items, 0, "an empty answer after a full one reads as empty");
+    assert_eq!(
+        answer,
+        [Item::Taken(5)],
+        "an empty answer after a full one is exactly Taken(5), none of the first session's records"
+    );
     next_lend_is_clean("another session's empty answer");
 
     // An answer larger than the first block: the block grows for it, then is wiped and released.
