@@ -270,6 +270,7 @@ where
     plane_grants_beside(
         de,
         "`group`, `admin_scope`, `verbs`, `allow_caller_credential`",
+        None,
     )
 }
 
@@ -280,16 +281,22 @@ fn ceiling_grant_fields<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    plane_grants_beside(de, "`max_ttl`, `binding_modes`")
+    plane_grants_beside(
+        de,
+        "`max_ttl`, `binding_modes`, `allow_caller_credential`",
+        Some(ALLOW_CALLER_CREDENTIAL),
+    )
 }
 
 /// The plane grants (`allowed_<root term>`, each a list of names) among the keys a struct leaves
 /// beyond its named fields `own`. Any other key is refused, naming `own`, as `deny_unknown_fields`
 /// refused it: a typo'd key must fail the parse, never sit inert. A grant field written `null`
 /// states no list, exactly as the field left out does (the three-state a typed optional field read).
+/// `also`: one more grant key, held in the same map (a mint ceiling's `allow_caller_credential`).
 fn plane_grants_beside<'de, D>(
     de: D,
     own: &str,
+    also: Option<&str>,
 ) -> Result<std::collections::BTreeMap<String, Vec<String>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -298,7 +305,7 @@ where
     let raw = std::collections::BTreeMap::<String, busbar_contract::json::Value>::deserialize(de)?;
     let mut grants = std::collections::BTreeMap::new();
     for (field, value) in raw {
-        if !crate::governance::is_plane_grant_field(&field) {
+        if !crate::governance::is_plane_grant_field(&field) && also != Some(field.as_str()) {
             return Err(D::Error::custom(format!(
                 "unknown field `{field}`, expected one of {own}, or a plane grant \
                  `allowed_<root term>`"
@@ -468,7 +475,10 @@ pub struct MintCeilingCfg {
     /// The plane grants this role may mint against, each under its plane's grant name
     /// `allowed_<root term>` exactly as a role binding writes it ([`RoleBindingCfg::plane_grants`]).
     /// Whether a loaded plane declares that root term is validation's to say (`config_validate`).
-    /// Empty on every 1.5.5 ceiling, and then serialized as nothing.
+    /// Beside them, `allow_caller_credential` (the role binding's own word, held in this map): the
+    /// Caller-source member sets this role may mint the caller-credential grant of. A ceiling that
+    /// does not state it allows none of that grant (BYOK K3). Empty on every 1.5.5 ceiling, and then
+    /// serialized as nothing.
     #[serde(flatten, deserialize_with = "ceiling_grant_fields")]
     pub plane_grants: std::collections::BTreeMap<String, Vec<String>>,
 }
