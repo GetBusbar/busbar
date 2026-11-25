@@ -90,6 +90,7 @@ busbar_plane_channel_slot_full_total counter [] - -\n\
 busbar_plane_channel_unattributed_total counter [] - -\n\
 busbar_plane_request_duration_seconds histogram [ingress_protocol,plane,pool] seconds -\n\
 busbar_plane_requests_total counter [ingress_protocol,outcome,plane,pool] - -\n\
+busbar_plane_retired_word_refusals_total counter [] - -\n\
 busbar_plugin_inspect_cap_refusals_total counter [] - -\n\
 busbar_plugin_inspect_slot_held_seconds gauge [] seconds -\n\
 busbar_plugin_label_refused_total counter [] - -\n\

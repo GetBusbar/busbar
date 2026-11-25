@@ -579,6 +579,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Request answers refused because the plane's projection passed a host cap, by part: conversation (a second document: a CONVERSATION beside another CONVERSATION or a CONTENT; its size is held by the request body limit), content (over 4 MiB, or a second document), fields (a declared key stated twice; at most 64 keys of at most 1,024 bytes), facts (a projection fact id stated twice)",
     ),
     row(
+        PLANE_RETIRED_WORD_REFUSALS_TOTAL,
+        Counter,
+        &[],
+        None,
+        "Plane answers refused because they stated a word the plugin interface retired (BUSBAR-7115) or opened work without a valid run lifetime (BUSBAR-7116); each is a plane fault and nothing in it takes effect",
+    ),
+    row(
         PLANE_CHANNEL_UNATTRIBUTED_TOTAL,
         Counter,
         &[],
