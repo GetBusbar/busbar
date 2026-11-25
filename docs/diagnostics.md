@@ -1874,13 +1874,13 @@ The per-account limiter keeps its counts in the core store so they hold fleet-wi
 **What to do:** Restore the core store (`store:`). Sign-ins resume on their own once it answers.
 
 <a id="login-client-address-unknown"></a>
-### BUSBAR-4036 — Client address unknown: per-source login limits skipped
+### BUSBAR-4036 — Client address unknown: one shared per-source login budget
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `login-client-address-unknown`
 
-busbar could not tell who sent a request: the server has no socket peer (an embedded server), a trusted proxy forwarded an unparseable hop, or a private or loopback peer sent `X-Forwarded-For` or `Forwarded` while `client_address.trusted_proxies` is empty, which means an ingress sits in front of busbar and every user would otherwise share one bucket. Per-source limits are skipped for such requests; the per-account limiter still applies. Warned once, then at debug.
+busbar could not tell who sent a request: the server has no socket peer (an embedded server), a trusted proxy forwarded an unparseable hop, or a private or loopback peer sent `X-Forwarded-For` or `Forwarded` while `client_address.trusted_proxies` is empty, which means an ingress sits in front of busbar and every user would otherwise share one bucket. Every such request is judged in one shared per-source bucket (sign-in begins, callbacks and credential form submissions of every unknown client together), so behind an ingress all users share one budget; the per-account limiter still applies. Warned once, then at debug.
 
 **What to do:** List the ingress or load balancer addresses in `client_address.trusted_proxies` (and set `client_address.header` if it sends `Forwarded`).
 
