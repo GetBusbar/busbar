@@ -628,7 +628,7 @@ fn set_name<'p>(plan: &'p CatalogPlan, walk: &'p str) -> &'p str {
 
 /// B1 (designer 2A-sec 15:40): rule 4 holds across `on_exhausted`. Rule 4 judges one member set at a time; a
 /// fallback spills the walk into another set, so every set's fallback is followed transitively (each set once:
-/// a cycle or a missing set is the member-set grammar's refusal, BUSBAR-3109/3107) and each set reached must have
+/// a cycle is the member-set grammar's refusal, BUSBAR-3109; a missing target of a passthrough set is refused here too, AC4) and each set reached must have
 /// the source the walk started with: a Caller-source set falls back only to Caller-source sets of the SAME provider
 /// read on the SAME carrier (a caller's key is never sent to another provider, a caller without a key or whose
 /// members fail is never served on the operator's key), and a set of any other source never falls back into a
@@ -642,10 +642,20 @@ fn fallback_refusals(plan: &CatalogPlan, refused: &mut Vec<String>) {
         while let Some(crate::config::OnExhaustedCfg::FallbackMemberSet(next)) =
             &at.config.on_exhausted
         {
-            let Some(next_walk) = plan.select(next) else {
-                break;
-            };
-            let Some(next_set) = plan.member_sets.get(next_walk) else {
+            // AC4: a passthrough set's fallback that resolves to no set is refused here, never a silent stop.
+            let Some((next_walk, next_set)) = plan
+                .select(next)
+                .and_then(|walk| plan.member_sets.get(walk).map(|set| (walk, set)))
+            else {
+                if from.is_some() {
+                    refused.push(String::from(CONFIG_CALLER_FALLBACK_CROSSES_SOURCE.coded(format_args!(
+                        "member set `{instance}.{from_name}` is `upstream_credentials: passthrough` and falls back \
+                         (`on_exhausted`) to `{next}`, which is no member set of `{instance}`: a caller's key never \
+                         follows a fallback that cannot be judged",
+                        instance = plan.instance,
+                        from_name = set_name(plan, walk),
+                    ))));
+                }
                 break;
             };
             if !visited.insert(next_walk) {
