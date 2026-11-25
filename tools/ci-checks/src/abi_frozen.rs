@@ -6,8 +6,9 @@
 //! `busbar-plugin-abi/tests/abi_frozen.rs` keeps `ci/abi.pin` byte-equal to it). A commit in the pushed range
 //! `<from>..<to>` that changes any [`GUARDED`] path is a finding unless its message carries an
 //! `Owner-Ruling: <inbox id>` trailer naming the owner's ruling for that change. The guarded paths are the
-//! frozen file, the pin, the tests that compare them to the code, the fingerprint code, the C header asserts,
-//! this rule and its tests (a test there holds the abi-frozen arm in main.rs, which is not guarded whole: Z1a),
+//! frozen file, the pin, the tests that compare them to the code, the fingerprint code, versions.rs (the
+//! revision floors and second numbers the pin states: Z1b), the C header asserts, this rule and its tests (a
+//! test there holds the abi-frozen arm in main.rs, which is not guarded whole: Z1a),
 //! and the released lines under `pins/` (designer 2A-move Z1: a rule that guarded only the frozen file let one
 //! push delete the test that compares it, and pass).
 //!
@@ -28,7 +29,7 @@ use crate::Outcome;
 pub(crate) const FROZEN: &str = "ci/abi.frozen";
 /// Every path a commit may change only with the owner's ruling, the frozen file first. A directory entry
 /// (`pins`) is judged by its tree: any file added, edited or deleted under it.
-pub(crate) const GUARDED: [&str; 12] = [
+pub(crate) const GUARDED: [&str; 13] = [
     FROZEN,
     "ci/abi.pin",
     "crates/busbar-plugin-abi/tests/abi_frozen.rs",
@@ -37,6 +38,7 @@ pub(crate) const GUARDED: [&str; 12] = [
     "crates/busbar-plugin-abi/tests/kind_additions.rs",
     "crates/busbar-plugin-abi/src/fp.rs",
     "crates/busbar-plugin-abi/src/kind.rs",
+    "crates/busbar-plugin-abi/src/versions.rs",
     "crates/busbar-plugin-abi/tests/c_header/asserts.rs",
     "tools/ci-checks/src/abi_frozen.rs",
     "tools/ci-checks/src/abi_frozen_tests.rs",
