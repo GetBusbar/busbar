@@ -53,8 +53,13 @@
 //! batch, and a second close of a run already riding is judged against it, never boarded beside
 //! it (one candidate never names a row twice). Every refusal is coded BUSBAR-8035 once.
 //!
-//! DARK: no production caller until the switch. The items are `pub` on the lib seam (as B1's fold
-//! and MW's writer), so the dark code needs no `dead_code` escape.
+//! PRODUCTION CALLERS (RUN-ONCE-WIRE): the node's money book (root `durability::money_tails`,
+//! `TailBook`) owns the [`RunBook`] beside MW's writer and drives it every tick: the run inbox
+//! ([`RunOp`]: a create's binding pushed by `StoreWork::open_billed_run`, a final pushed by the
+//! node's run sink `MoneyRuns`) applied with [`RunBook::apply`], the finals resolved with
+//! [`RunBook::resolve_with`] (the binding read beside the tick, [`read_bindings`]), and the entries
+//! boarded, told back and settled through `run_riders`. The items are `pub` on the lib seam because
+//! that caller is in the root crate.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -79,8 +84,12 @@ use crate::persistence::keys;
 pub const RUN_MONEY: NamespaceId = NamespaceId(*b"busbar.moneyrun1");
 const BINDING_TAG: u8 = b'B';
 const RECEIPT_TAG: u8 = b'R';
-/// Version 2: the binding carries its run's ceiling (IX-C REVIEW 15:30 CHANGE 2). No version-1 row was
-/// ever written outside tests (dark until the switch).
+/// Version 2: the binding carries its run's ceiling (IX-C REVIEW 15:30 CHANGE 2). Before RUN-ONCE-WIRE
+/// nothing in production wrote a binding row (no production caller): version 1 was written by tests
+/// only, and RUN-ONCE-WIRE edited the version-2 layout in place (the payer's group, provider and
+/// window kinds; VERSIONS-ARE-155-PLUS-ONE) before any production write. From RUN-ONCE-WIRE on the
+/// node's money book writes version-2 rows in production, so a later layout change is a new
+/// version, never an edit in place.
 const BINDING_VERSION: u8 = 2;
 const RECEIPT_VERSION: u8 = 1;
 /// version | mark | reason | digest 32 | evidence 32 | node be8.
@@ -259,7 +268,13 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// THE BILLING BINDING of one run: who pays for it, fixed at create.
+/// THE BILLING BINDING of one run: who pays for it, fixed at create (decided once, RUN-ONCE-WIRE
+/// ruling (b)): the payer's chain and lane and member, and the facts of the payer decided at the
+/// create from the ADMITTED chain itself (never parsed from a bucket id): the payer's group (the
+/// creator's `key_group` at create: whoever opened the run pays), the metering provider, and each
+/// bucket's window kind (`budget_window` period), in chain order. The facts of the SPEND (the
+/// window position, the era and its pricing version) are derived at the tick from the statement's
+/// time ([`Self::reading_at`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunBinding {
     chain: Vec<String>,
@@ -269,6 +284,13 @@ pub struct RunBinding {
     /// the money writer closes a binding whose work row was never written at it (IX-C REVIEW 15:30
     /// CHANGE 2), so an orphan binding never stays in the book.
     ceiling_ms: u64,
+    /// The payer's group at create (`""`: the key has none).
+    group: String,
+    /// The metering provider of the run's usage (`""`: none).
+    provider: String,
+    /// Each chain bucket's window kind, in chain order (empty: no facts stated; such a binding
+    /// bills no final stated by time, [`Self::reading_at`]).
+    periods: Vec<String>,
 }
 
 impl RunBinding {
@@ -291,7 +313,34 @@ impl RunBinding {
             lane: String::from(lane),
             member: String::from(member),
             ceiling_ms: u64::MAX,
+            group: String::new(),
+            provider: String::new(),
+            periods: Vec::new(),
         })
+    }
+
+    /// This binding with the payer's facts decided at create (RUN-ONCE-WIRE ruling (b)): `group`
+    /// (`""`: none), the metering `provider` (`""`: none) and one window kind per chain bucket,
+    /// in chain order. Refused: a period count other than the chain's, or a name past its bound.
+    pub fn billed(
+        mut self,
+        group: &str,
+        provider: &str,
+        periods: Vec<String>,
+    ) -> Result<Self, RunError> {
+        if periods.len() != self.chain.len() {
+            return Err(RunError::Chain);
+        }
+        for period in &periods {
+            check_text(period)?;
+        }
+        if group.len() > MAX_TAIL_TEXT || provider.len() > MAX_TAIL_TEXT {
+            return Err(RunError::Text);
+        }
+        self.group = String::from(group);
+        self.provider = String::from(provider);
+        self.periods = periods;
+        Ok(self)
     }
 
     /// This binding, for a run whose ceiling is `ceiling_ms` (wall ms: opened + lifetime).
@@ -318,8 +367,64 @@ impl RunBinding {
         &self.member
     }
 
+    pub fn group(&self) -> &str {
+        &self.group
+    }
+
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    pub fn periods(&self) -> &[String] {
+        &self.periods
+    }
+
+    /// THE READING OF A FINAL STATED AT `stated_ms` (RUN-ONCE-WIRE ruling (b)), derived at the
+    /// tick, never on the request: each bucket's window at that instant (its stored window kind),
+    /// the era in force then (`BudgetEra::at(era_at(stated_ms))`) and its pricing version, the
+    /// metering row under the member on the binding's lane with the stored provider and group.
+    /// Refused ([`RunError::Window`]): a binding with no window kinds stated.
+    pub fn reading_at(&self, stated_ms: u64) -> Result<RunReading, RunError> {
+        if self.periods.len() != self.chain.len() {
+            return Err(RunError::Window(
+                self.chain.first().cloned().unwrap_or_default(),
+            ));
+        }
+        let stated_s = stated_ms / 1000;
+        let windows = self
+            .chain
+            .iter()
+            .zip(&self.periods)
+            .map(|(bucket, period)| {
+                (
+                    bucket.clone(),
+                    crate::governance::budget_window(period, stated_s),
+                )
+            })
+            .collect();
+        let raw = crate::rate_apply::era_at(stated_ms);
+        let era = crate::governance::BudgetEra::at(raw, stated_s);
+        let meter: MeterKey = (
+            self.member.clone(),
+            crate::governance::metering_bucket(stated_s),
+            self.lane.clone(),
+            self.provider.clone(),
+            raw.effective_from,
+            self.group.clone(),
+            raw.entry_id
+                .map(|id| id.metering_version())
+                .unwrap_or_default(),
+        );
+        Ok(RunReading {
+            windows,
+            era: super::build::era_tag(era),
+            meter,
+        })
+    }
+
     /// The row value: version, the chain count and buckets, the lane, the member, the ceiling
-    /// (be8 wall ms; `u64::MAX` = none stated).
+    /// (be8 wall ms; `u64::MAX` = none stated), the group, the provider, the period count and
+    /// the periods.
     pub fn encode(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.push(BINDING_VERSION);
@@ -334,6 +439,16 @@ impl RunBinding {
         push_part(&mut bytes, self.lane.as_bytes());
         push_part(&mut bytes, self.member.as_bytes());
         bytes.extend_from_slice(&self.ceiling_ms.to_be_bytes());
+        push_part(&mut bytes, self.group.as_bytes());
+        push_part(&mut bytes, self.provider.as_bytes());
+        bytes.extend_from_slice(
+            &u16::try_from(self.periods.len())
+                .unwrap_or(u16::MAX)
+                .to_be_bytes(),
+        );
+        for period in &self.periods {
+            push_part(&mut bytes, period.as_bytes());
+        }
         bytes
     }
 
@@ -356,10 +471,27 @@ impl RunBinding {
         let member = cursor.text()?;
         let ceiling_ms =
             u64::from_be_bytes(cursor.take(8)?.try_into().map_err(|_| RunError::Corrupt)?);
+        let group = cursor.text()?;
+        let provider = cursor.text()?;
+        let stated = u16::from_be_bytes(cursor.take(2)?.try_into().map_err(|_| RunError::Corrupt)?);
+        let stated = usize::from(stated);
+        if stated > MAX_RUN_CHAIN {
+            return Err(RunError::Corrupt);
+        }
+        let mut periods = Vec::with_capacity(stated);
+        for _ in 0..stated {
+            periods.push(cursor.text()?);
+        }
         cursor.end()?;
-        Self::new(chain, &lane, &member)
-            .map(|binding| binding.until(ceiling_ms))
-            .map_err(|_| RunError::Corrupt)
+        let binding = Self::new(chain, &lane, &member).map_err(|_| RunError::Corrupt)?;
+        let binding = if periods.is_empty() && group.is_empty() && provider.is_empty() {
+            binding
+        } else {
+            binding
+                .billed(&group, &provider, periods)
+                .map_err(|_| RunError::Corrupt)?
+        };
+        Ok(binding.until(ceiling_ms))
     }
 }
 
@@ -477,6 +609,37 @@ pub struct RunReading {
     /// ruling Q5: the metering row KEY keeps the pricing version). Its key id and lane must be the
     /// binding's member and lane.
     pub meter: MeterKey,
+}
+
+/// How a held final names the time of its spend: the reading its caller built (the IX-D book's
+/// own form), or the instant it was stated, whose reading the tick derives from the binding
+/// ([`RunBinding::reading_at`]; the request path's form, RUN-ONCE-WIRE).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StatedAt {
+    Reading(RunReading),
+    Ms(u64),
+}
+
+/// ONE REQUEST-SIDE RUN OP (RUN-ONCE-WIRE ruling (c)): what a request hands the node's money book
+/// through its bounded inbox, with no store call and no lock the tick holds. Drained by the tick
+/// ([`RunBook::apply`]) after its lock, before the binding lookup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunOp {
+    /// A create's binding, pushed by `StoreWork::open_billed_run` in the call that takes the run's
+    /// live charge.
+    Bind { run: RunId, binding: RunBinding },
+    /// A run's final usage, stated at `stated_ms` (the statement's one wall-clock reading).
+    State { usage: RunUsage, stated_ms: u64 },
+}
+
+impl RunOp {
+    /// The run the op names.
+    pub fn run(&self) -> &RunId {
+        match self {
+            Self::Bind { run, .. } => run,
+            Self::State { usage, .. } => &usage.run,
+        }
+    }
 }
 
 /// THE RUN TAIL: the money one run's final (or its unread close) moves, addressed to its binding's
@@ -890,7 +1053,7 @@ pub struct RunBook {
     /// The next rider id, below [`RUN_RIDER_IDS`] (the id handed out is `RUN_RIDER_IDS | next`).
     next_ride: u64,
     /// Finals waiting for their binding to be looked up ([`RunBook::resolve`]).
-    stated: Vec<(RunUsage, RunReading)>,
+    stated: Vec<(RunUsage, StatedAt)>,
     /// Bindings known COMMITTED (by this book's own commit, or read back equal) of runs not yet
     /// receipted: the `bound` answer.
     bound: BTreeMap<RunId, RunBinding>,
@@ -1042,11 +1205,31 @@ impl RunBook {
     /// book is full ([`MAX_BOOK_RUNS`]); the final is NOT billed and NOT settled (the stating
     /// request settles nothing; the next GET or poll states it again), counted [`RunStats::full`].
     pub fn state(&mut self, usage: RunUsage, reading: RunReading) -> bool {
+        self.hold_final(usage, StatedAt::Reading(reading))
+    }
+
+    /// Hold a run's FINAL stated at `stated_ms` (RUN-ONCE-WIRE: the request path takes no reading;
+    /// [`RunBinding::reading_at`] derives it from the binding at the tick). As [`Self::state`].
+    pub fn state_at(&mut self, usage: RunUsage, stated_ms: u64) -> bool {
+        self.hold_final(usage, StatedAt::Ms(stated_ms))
+    }
+
+    /// THE BOOK'S INBOX STEP (RUN-ONCE-WIRE ruling (c)): one request-side op, drained by the node's
+    /// money tick after its lock and before [`Self::resolve_with`]. `false`: the book is full
+    /// ([`MAX_BOOK_RUNS`]), refused and counted.
+    pub fn apply(&mut self, op: RunOp) -> bool {
+        match op {
+            RunOp::Bind { run, binding } => self.bind(run, binding),
+            RunOp::State { usage, stated_ms } => self.state_at(usage, stated_ms),
+        }
+    }
+
+    fn hold_final(&mut self, usage: RunUsage, at: StatedAt) -> bool {
         if self.is_full() {
             self.refuse_full(&usage.run, "final");
             return false;
         }
-        self.stated.push((usage, reading));
+        self.stated.push((usage, at));
         true
     }
 
@@ -1120,12 +1303,12 @@ impl RunBook {
     /// was sent, or no read answered yet) stays stated for a later lookup.
     pub fn resolve_with(&mut self, read: &BTreeMap<RunId, Option<Vec<u8>>>, node: u64) {
         let mut waiting = Vec::new();
-        for (usage, reading) in std::mem::take(&mut self.stated) {
+        for (usage, at) in std::mem::take(&mut self.stated) {
             let binding = match self.bound.get(&usage.run) {
                 Some(binding) => Ok(binding.clone()),
                 None => match read.get(&usage.run) {
                     None => {
-                        waiting.push((usage, reading));
+                        waiting.push((usage, at));
                         continue;
                     }
                     Some(None) => Err(RunConflict::Unbound),
@@ -1135,10 +1318,16 @@ impl RunBook {
                 },
             };
             let tail = binding.and_then(|binding| {
-                RunTail::stated(&binding, &usage, &reading, node).map_err(|error| {
-                    refused_report(&usage.run, format_args!("{error}"));
-                    RunConflict::Unstatable
-                })
+                let reading = match at {
+                    StatedAt::Reading(reading) => Ok(reading),
+                    StatedAt::Ms(stated_ms) => binding.reading_at(stated_ms),
+                };
+                reading
+                    .and_then(|reading| RunTail::stated(&binding, &usage, &reading, node))
+                    .map_err(|error| {
+                        refused_report(&usage.run, format_args!("{error}"));
+                        RunConflict::Unstatable
+                    })
             });
             match tail {
                 Ok(tail) => self.close(tail),

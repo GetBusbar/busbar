@@ -38,7 +38,7 @@ use std::time::Duration;
 use busbar_kernel::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, TailId};
 use busbar_kernel::governance::batch::final_flush::FlushPass;
 use busbar_kernel::governance::batch::run_riders::{self, GovSpend, RunWorkLane};
-use busbar_kernel::governance::batch::run_tail::{self, RunBook, RunId};
+use busbar_kernel::governance::batch::run_tail::{self, RunBinding, RunBook, RunId, RunOp};
 use busbar_kernel::governance::batch::seam::{self, Built, TailEvent};
 use busbar_kernel::governance::batch::MoneyTail;
 use busbar_kernel::governance::GovState;
@@ -159,6 +159,23 @@ thread_local! {
     static OUTBOX: RefCell<Mine> = const { RefCell::new(Mine(Vec::new())) };
 }
 
+/// A cut hook: called with an outbox's place in the cut.
+#[cfg(test)]
+type CutHook = Box<dyn FnMut(usize)>;
+
+#[cfg(test)]
+thread_local! {
+    /// TEST ONLY (row c3): run by [`TailBook::take`] on the taking thread BETWEEN the cut's locks
+    /// and each outbox's swap, with that outbox's place in the cut. Not compiled in production.
+    static CUT_HOOK: RefCell<Option<CutHook>> = const { RefCell::new(None) };
+}
+
+/// TEST ONLY (row c3): set (or clear, `None`) this thread's cut hook (see `CUT_HOOK`).
+#[cfg(test)]
+pub(crate) fn on_cut(hook: Option<CutHook>) {
+    CUT_HOOK.with(|slot| *slot.borrow_mut() = hook);
+}
+
 /// The node's money writer and its RUN BOOK (IX-J): the run book's entries ride the writer's
 /// candidate, so both are held together for one tick.
 struct Ticker {
@@ -268,6 +285,10 @@ pub(crate) struct TailBook {
     /// THE BINDING READ beside the tick (designer 1A-switch 19:40, W2): one read of the unknown
     /// binding rows out at a time, its answer applied by the next tick.
     lookup: Arc<Mutex<Lookup>>,
+    /// THE RUN INBOX (RUN-ONCE-WIRE ruling (c)): the run ops requests push (a create's binding, a
+    /// run's final), bounded by [`run_tail::MAX_BOOK_RUNS`] (refused when full, never waited on),
+    /// drained by the tick after its lock and before the binding lookup. No lock the tick holds.
+    inbox: Mutex<Vec<RunOp>>,
 }
 
 /// The binding read beside the money tick (W2).
@@ -360,6 +381,7 @@ impl TailBook {
             applied_generation: AtomicU64::new(0),
             runs: Mutex::new(Vec::new()),
             lookup: Arc::default(),
+            inbox: Mutex::new(Vec::new()),
         }
     }
 
@@ -562,7 +584,19 @@ impl TailBook {
                 .iter()
                 .map(|outbox| outbox.held.lock().unwrap_or_else(PoisonError::into_inner))
                 .collect();
+            #[cfg(test)]
+            let mut at = 0;
             for held in &mut held {
+                // TEST ONLY (row c3): every outbox locked, this one not yet swapped.
+                #[cfg(test)]
+                {
+                    CUT_HOOK.with(|hook| {
+                        if let Some(hook) = hook.borrow_mut().as_mut() {
+                            hook(at);
+                        }
+                    });
+                    at += 1;
+                }
                 taken.push(std::mem::take(&mut held.tails));
                 reached.push(held.next);
             }
@@ -639,6 +673,14 @@ impl TailBook {
         let mut ticker = bound.writer.lock().await;
         let Ticker { writer, runs } = &mut *ticker;
         self.ticking.fetch_add(1, Ordering::AcqRel);
+        // THE RUN INBOX (RUN-ONCE-WIRE ruling (c)), after the tick lock and before the binding
+        // lookup: every op a request pushed since the last tick is applied to the run book, in push
+        // order (a create's binding before a final of its run stated after it). A book that is full
+        // refuses an op, counted (`RunStats::full`): a refused binding never commits, so its create
+        // is refused and nothing is dispatched; a refused final is stated again by the next read.
+        for op in self.take_inbox() {
+            runs.apply(op);
+        }
         let closed = seam::advance_generation();
         // The outbox stamp moves to the writer BEFORE the outbox is taken: a tail handed after
         // this re-stamps the outbox, so no unsaved tail is ever unstamped.
@@ -749,6 +791,29 @@ impl TailBook {
         pass
     }
 
+    /// ONE REQUEST-SIDE PUSH (RUN-ONCE-WIRE ruling (c)): `op` joins the run inbox, unless it holds
+    /// [`run_tail::MAX_BOOK_RUNS`] ops already (refused, logged once per op, never waited on). No
+    /// store call, no clock read, no lock the tick holds.
+    fn push_run(&self, op: RunOp) -> bool {
+        let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
+        if inbox.len() >= run_tail::MAX_BOOK_RUNS {
+            drop(inbox);
+            tracing::warn!(
+                run = %op.run(),
+                "the run inbox is full ({} ops): this run op is refused; nothing is billed or settled by it",
+                run_tail::MAX_BOOK_RUNS
+            );
+            return false;
+        }
+        inbox.push(op);
+        true
+    }
+
+    /// The run inbox, taken whole by the tick.
+    fn take_inbox(&self) -> Vec<RunOp> {
+        std::mem::take(&mut *self.inbox.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// Send ONE read of the binding rows of `unknown` on its own task (none while one is out): its
     /// answer is applied by the next tick (W2). Bounded by `wait`.
     fn read_bindings(&self, unknown: Vec<RunId>, gov: &Arc<GovState>, wait: Duration) {
@@ -848,6 +913,71 @@ impl TailBook {
             || self.ticking.load(Ordering::Acquire) != 0
             || self.held_by_writer.load(Ordering::Acquire) != 0
             || self.stated.load(Ordering::Acquire) != 0
+            // A run op pushed and not yet drained by a tick (RUN-ONCE-WIRE).
+            || !self
+                .inbox
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty()
+    }
+}
+
+/// THE NODE'S RUN MONEY SINK (RUN-ONCE-WIRE ruling (c), (d), (e)): assembled where the node's money
+/// book is bound ([`run_usage_sink`]). A create's binding and a run's final each become ONE push to
+/// the book's bounded run inbox: no store call, no lock the tick holds; a final takes the one
+/// wall-clock reading of its statement.
+pub(crate) struct MoneyRuns {
+    book: Arc<TailBook>,
+}
+
+impl busbar_kernel::plane_driver::port_intents::RunUsageSink for MoneyRuns {
+    fn bills(&self) -> bool {
+        true
+    }
+
+    fn bind(&self, run: RunId, binding: RunBinding) -> bool {
+        self.book.push_run(RunOp::Bind { run, binding })
+    }
+
+    fn state<'a>(
+        &'a self,
+        who: &'a busbar_kernel::plane_driver::port_intents::Namespace,
+        statement: &'a busbar_kernel::plane_driver::port_intents::RunStatement<'a>,
+        owned: busbar_kernel::plane_driver::port_intents::RunOwned<'a>,
+    ) -> busbar_plugin_abi::host_side::caller::BoxFut<
+        'a,
+        busbar_kernel::plane_driver::port_intents::RunStated,
+    > {
+        use busbar_kernel::plane_driver::port_intents::RunStated;
+        Box::pin(async move {
+            if !owned.await {
+                return RunStated::Refused;
+            }
+            let Some(usage) = statement.usage(who) else {
+                return RunStated::Refused;
+            };
+            let stated_ms = busbar_kernel::store::now_ms();
+            if self.book.push_run(RunOp::State { usage, stated_ms }) {
+                RunStated::Stated
+            } else {
+                RunStated::Refused
+            }
+        })
+    }
+}
+
+/// THE ASSEMBLY'S ONE DECISION (RUN-ONCE-WIRE ruling (e)): the node's money sink when its money book
+/// is bound, else the refusing sink (which also leaves recovery not ready, ruling (a)). Decided
+/// once per generation where its seats are composed; never checked per statement.
+pub(crate) fn run_usage_sink(
+    book: &Arc<TailBook>,
+) -> Arc<dyn busbar_kernel::plane_driver::port_intents::RunUsageSink> {
+    if book.attached() {
+        Arc::new(MoneyRuns {
+            book: Arc::clone(book),
+        })
+    } else {
+        Arc::new(busbar_kernel::plane_driver::port_intents::RefusedRuns)
     }
 }
 
@@ -856,9 +986,17 @@ impl TailBook {
 mod tests;
 
 #[cfg(test)]
+#[path = "../tests/run_once_wire.rs"]
+mod run_once_wire_tests;
+
+#[cfg(test)]
 #[path = "../tests/money_tails_binding_read.rs"]
 mod binding_read_tests;
 
 #[cfg(test)]
 #[path = "../tests/money_tails_unit_order.rs"]
 mod unit_order_tests;
+
+#[cfg(test)]
+#[path = "../tests/money_tails_one_cut.rs"]
+mod one_cut_tests;

@@ -2178,6 +2178,10 @@ enum Write {
     PushHeldTwice,
     /// Two PUSH_TARGETs in one answer (at most one).
     PushTargetTwice,
+    /// One WORK(WORK_OPEN) naming its poll target and the run's lifetime: the caller's durable work for a run.
+    WorkOpen,
+    /// One RUN_USAGE of no row naming a run and its evidence digest: the caller's final usage for a run.
+    RunUsage,
 }
 
 /// The fixture plane, answering its request with one record write, on a route whose media rule is the third.
@@ -2291,6 +2295,17 @@ impl crate::plane_driver::port_session::Calls for WritingCalls {
                     });
                 }
             }
+            Write::WorkOpen => sink(PlaneOut::Work {
+                check: 1,
+                op: busbar_plugin_abi::plane::WORK_OPEN,
+                target: Some("/_busbar/run/intent"),
+                reference: None,
+                lifetime_s: Some(3600),
+            }),
+            Write::RunUsage => sink(PlaneOut::RunUsage(busbar_ports::plane::RunUsage {
+                run: "0123456789abcdef0123456789abcdef",
+                evidence: [7; 32],
+            })),
         }
         sink(PlaneOut::Respond { status: 200 });
         sink(PlaneOut::End);
@@ -2532,6 +2547,51 @@ async fn written_on_a_data_unit_under(
     // One fixture per request: a replayed request would be refused before the plane is asked.
     // `anonymous`: the open chain (`auth.chain: []`) admits the request as the anonymous principal.
     let f = fixture_of(true, false, Vec::new(), anonymous);
+    written_on_a_data_unit_of(f, write, anonymous, outcome, media).await;
+}
+
+/// The fixture's route, its record stating that it keeps state per caller (CALLERS_DISTINCT).
+fn per_caller(mut f: Fixture) -> Fixture {
+    Arc::get_mut(&mut f.route)
+        .expect("the fixture's route is not shared yet")
+        .record
+        .caller_state = crate::auth::route_record::CallerState::Distinct;
+    f
+}
+
+/// A DATA request's run custody (WORK, RUN_USAGE) is driven only where it is the caller's own: on
+/// a route whose record keeps state per caller (CALLERS_DISTINCT) and for a verified subject. Each
+/// is taken there, and held by the pending screen until admission; the resolver binds it to the
+/// verified principal (`port_intents::works`, `run_caller`). The same
+/// answer on a shared route, or for the anonymous caller (whose scope is a session handle shared
+/// by whoever presents it) on a per-caller route, ends the session before anything is admitted.
+#[tokio::test]
+async fn native_data_run_custody_is_driven_only_for_a_verified_caller_on_a_per_caller_route() {
+    use crate::plane_driver::port_session::MediaRule;
+    const VERIFIED: bool = false;
+    const ANONYMOUS: bool = true;
+    for write in [Write::WorkOpen, Write::RunUsage] {
+        for (distinct, anonymous, outcome) in [
+            (true, VERIFIED, DataOutcome::Taken),
+            (true, ANONYMOUS, DataOutcome::NotDriven),
+            (false, VERIFIED, DataOutcome::NotDriven),
+            (false, ANONYMOUS, DataOutcome::NotDriven),
+        ] {
+            let f = fixture_of(true, false, Vec::new(), anonymous);
+            let f = if distinct { per_caller(f) } else { f };
+            written_on_a_data_unit_of(f, write, anonymous, outcome, MediaRule::Closed).await;
+        }
+    }
+}
+
+/// [`written_on_a_data_unit_under`] on the fixture `f`.
+async fn written_on_a_data_unit_of(
+    f: Fixture,
+    write: Write,
+    anonymous: bool,
+    outcome: DataOutcome,
+    media: crate::plane_driver::port_session::MediaRule,
+) {
     let (request, wire, cx, _owner) = arrival(&f, 1);
     let authorized = f
         .route

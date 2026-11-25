@@ -57,6 +57,13 @@ pub trait Books: Sync {
     /// ([`Self::stated`]), or one core states about the session.
     fn audit(&self, row: &AuditRow);
 
+    /// One AUDIT row core states about the session that the audit chain takes AT ONCE, never kept
+    /// in the unit's custody until it retires: a held media session's open (and a refusal of one),
+    /// which the operator reads while the session lasts. Default: [`Self::audit`].
+    fn audit_now(&self, row: &AuditRow) {
+        self.audit(row);
+    }
+
     /// One AUDIT row the plane stated in an answer (the session loop's `absorb`). The books every driven session is wrapped in
     /// ([`super::stated_audit::Stated`]) pass it through the instance's stated-audit limiter first. Default:
     /// [`Self::audit`].
@@ -159,6 +166,16 @@ impl Books for UnitBooks<'_> {
         if self
             .money
             .audit_for(self.ctx.key, row, self.principal)
+            .is_err()
+        {
+            tracing::warn!(action = &*row.action, "a plane audit row was not accepted");
+        }
+    }
+
+    fn audit_now(&self, row: &AuditRow) {
+        if self
+            .money
+            .audit_now_for(self.ctx.key, row, self.principal)
             .is_err()
         {
             tracing::warn!(action = &*row.action, "a plane audit row was not accepted");
@@ -1008,9 +1025,15 @@ async fn answer_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                         member,
                         attempts,
                         target,
+                        wake_at,
                         ..
                     } => {
                         served = Some(target);
+                        // A wake its plane asked for on the served reply (a placed call's checkpoint wake) is
+                        // the held session's, as `absorb` keeps a request answer's.
+                        if wake_at.is_some() {
+                            ran.wake_at = wake_at;
+                        }
                         // MEDIA-ANSWER-FIRST R2: a member is admitted; the inert window is over.
                         task.admit_member();
                         // Screened window by window as the reply was fed (`port_upstream`).
