@@ -30,5 +30,20 @@ pub use doc::openapi_doc;
 pub use evolution::open as open_extensible_enum;
 pub use product_docs::{action_schema, config_document_request_schema, management_schema};
 
+/// [`openapi_doc`] as a `busbar_contract::json` tree, read from the text the generator writes (the
+/// same text `emit_openapi_artifact` commits), so every number is the plain lexeme the committed
+/// document holds. The generator's own tree must not be handed to the facade's serializer: with the
+/// workspace's exact-number feature on, its numbers serialize as a private wrapper token that only
+/// their own writer reads, and the facade would keep that token as an object
+/// (`{"http": {"$...::private::Number": "409"}}` where the committed file has `"http": 409`).
+///
+/// # Panics
+/// Never for the generator's own output: it is a JSON document the facade reads.
+pub fn openapi_doc_json() -> busbar_contract::json::Value {
+    let text = openapi_doc().to_string();
+    busbar_contract::json::parse_value(text.as_bytes())
+        .expect("the generated administrative document is JSON the facade reads")
+}
+
 /// The JSON key of an operation's responses (kept apart so the plain word is not a source literal).
 pub(crate) const RESPONSES_KEY: &str = concat!("respon", "ses");
