@@ -915,6 +915,7 @@ impl PortDriver {
                 pending_admission,
                 hook_binder,
                 classes: Arc::clone(&self.classes),
+                fee_units: self.fee_units(),
                 now_s: arrived,
                 deadline,
                 root_term: self.root_term.clone(),
@@ -1280,6 +1281,8 @@ struct Seated<'s> {
     intents: &'s dyn IntentHost,
     upstream: Option<&'s Arc<dyn PortUpstream>>,
     carrier: Option<&'s Arc<PortCarrier>>,
+    /// The driver's declared fee units ([`PortDriver::fee_units`]): a RUN_USAGE answer keeps their rows.
+    fee_units: &'s [u32],
 }
 
 impl Seated<'_> {
@@ -1322,6 +1325,7 @@ impl Seated<'_> {
             intents: self.intents,
             upstream: self.upstream,
             carrier: self.carrier,
+            fee_units: self.fee_units,
         }
     }
 }
@@ -1348,6 +1352,7 @@ impl PortSeat {
             intents: &*self.intents,
             upstream: self.upstream.as_ref(),
             carrier: self.carrier.as_ref(),
+            fee_units: &self.driver.fee_units,
         }
     }
 
@@ -2242,6 +2247,8 @@ struct Serving {
     pending_admission: Option<Arc<super::port_admission::Pending>>,
     hook_binder: Option<Arc<super::native_hook_bindings::Bindings>>,
     classes: Arc<[busbar_ports::plane::UsageClass]>,
+    /// The driver's declared fee units ([`PortDriver::fee_units`]), by their indices in `classes`.
+    fee_units: Arc<[u32]>,
     now_s: u64,
     /// [`ServeIn::deadline`].
     deadline: Option<std::time::Instant>,
@@ -2278,6 +2285,7 @@ async fn serve_session(
         pending_admission,
         hook_binder,
         classes,
+        fee_units,
         now_s,
         deadline,
         root_term,
@@ -2480,6 +2488,7 @@ async fn serve_session(
             intents: &*intents,
             upstream: upstream.as_ref(),
             carrier: carrier.as_ref(),
+            fee_units: &fee_units,
         },
         route.route,
         &req,
@@ -2505,6 +2514,8 @@ struct Driving<'a> {
     intents: &'a dyn IntentHost,
     upstream: Option<&'a Arc<dyn PortUpstream>>,
     carrier: Option<&'a Arc<PortCarrier>>,
+    /// The driver's declared fee units ([`PortDriver::fee_units`]): the session's resolver routes by them.
+    fee_units: &'a [u32],
 }
 
 /// One admitted request's whole session, on the caller's task, for every origin (a mounted route, a line, a
@@ -2530,6 +2541,7 @@ async fn drive_session(
         intents,
         upstream,
         carrier,
+        fee_units,
     } = *on;
     let resolver = match principal {
         Some(subject) => Resolver::new(intents, None).with_principal(subject, req.identity),
@@ -2539,6 +2551,9 @@ async fn drive_session(
     // A recovery poll (core-built, RQ_RECOVERY) has no caller: a RUN_USAGE it states is checked by
     // instance alone, against the work reference core polled (INTERFACE-MOVE J1, ruling (d)).
     .with_recovery((req.flags & busbar_plugin_abi::plane::RQ_RECOVERY != 0).then_some(req.work))
+    // R13-RUNBILL: the instance's declared fee units, the list its units' fee refunds are drawn from: a
+    // RUN_USAGE answer keeps their rows as the request's fee report; a recovery poll states none.
+    .with_fee_units(fee_units)
     .with_credential(effects.data.as_deref(), port)
     .with_admission(effects.admission.as_deref())
     // A LOOKUP never waits past the request's own deadline, whatever admitted it.
@@ -3228,6 +3243,7 @@ mod forward_span {
             intents: &NoIntents,
             upstream: None,
             carrier: None,
+            fee_units: &driver.fee_units,
         };
         let result =
             super::recover_session(&seated, &driver.mounted[&1], "work", "owner", "/work", 7).await;
@@ -3260,6 +3276,7 @@ mod forward_span {
             intents: &NoIntents,
             upstream: None,
             carrier: None,
+            fee_units: &driver.fee_units,
         };
         let mut effects = seated.effects();
         effects.request = Some(&request);
