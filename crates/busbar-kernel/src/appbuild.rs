@@ -974,26 +974,29 @@ impl DiskRead {
         } = self;
         let mut patch = doc.as_ref().and_then(|doc| doc.document_patch.clone());
         let mut providers_patch = doc.as_ref().and_then(|doc| doc.providers_patch.clone());
-        let raw = read_config_documents(
-            config_path,
-            providers_override,
-            false,
-            env_mode,
-            rules,
-            DocumentPatchLoad {
-                patch: patch.as_mut(),
-                providers_patch: providers_patch.as_mut(),
-                admission: None,
-            },
-        )?;
-        let mut loaded = match read {
-            Some(read) => {
-                let none = std::collections::BTreeMap::new();
-                let pins = doc.as_ref().map_or(&none, |doc| &doc.plugin_versions);
-                raw.typed_prepared_pinned(read, pins)?
+        // Off the runtime worker (M4): the documents' synchronous re-read and typed parse.
+        let mut loaded = off_worker(|| {
+            let raw = read_config_documents(
+                config_path,
+                providers_override,
+                false,
+                env_mode,
+                rules,
+                DocumentPatchLoad {
+                    patch: patch.as_mut(),
+                    providers_patch: providers_patch.as_mut(),
+                    admission: None,
+                },
+            )?;
+            match read {
+                Some(read) => {
+                    let none = std::collections::BTreeMap::new();
+                    let pins = doc.as_ref().map_or(&none, |doc| &doc.plugin_versions);
+                    raw.typed_prepared_pinned(read, pins)
+                }
+                None => raw.typed(grammar),
             }
-            None => raw.typed(grammar)?,
-        };
+        })?;
         // A stored patch from an earlier binary that moves the operator credential is refused at
         // every re-read, as at boot: never applied or dropped silently.
         if let Some(patch) = doc.as_ref().and_then(|doc| doc.document_patch.as_ref()) {
