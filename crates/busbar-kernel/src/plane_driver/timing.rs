@@ -847,7 +847,7 @@ struct Watched {
 }
 
 impl ClientSink for Watched {
-    // The end core decided (REALTIME-CLOSE-REASON): a held session reads its reason here, as it reads the cut.
+    // The end core decided (CLOSE-REASON): a held session reads its reason here, as it reads the cut.
     fn ending(
         &self,
     ) -> Option<tokio::sync::watch::Receiver<Option<super::port_session::SessionEnding>>> {
