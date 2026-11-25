@@ -506,3 +506,24 @@ fn every_live_catalog_code_has_an_emitter() {
         unemitted.join("\n")
     );
 }
+
+/// RC3 (designer 2A-sec 19:43): the two caller-key refusals are runtime 401s, filed Auth in the auth range
+/// (key refused BUSBAR-4070, key absent BUSBAR-4071); their config-range numbers 3187 and 3190 stay in the
+/// catalogue retired, never reused.
+#[test]
+fn the_caller_key_refusals_are_filed_auth_and_their_config_numbers_are_retired() {
+    assert_eq!(
+        (CALLER_KEY_REFUSED.code, CALLER_KEY_REFUSED.class),
+        (4070, Class::Auth)
+    );
+    assert_eq!(
+        (CALLER_KEY_ABSENT.code, CALLER_KEY_ABSENT.class),
+        (4071, Class::Auth)
+    );
+    for old in [3187, 3190] {
+        assert!(
+            Catalogue::NEUTRAL.by_code(old).is_some_and(|d| d.retired),
+            "BUSBAR-{old} stays catalogued, retired"
+        );
+    }
+}

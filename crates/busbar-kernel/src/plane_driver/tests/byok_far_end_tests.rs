@@ -258,7 +258,7 @@ async fn phase_b_no_key_on_the_carrier_is_refused_401_naming_the_carrier() {
     }
     let text = crate::cold::far_end::caller_key_refusal_text("x-api-key");
     assert!(
-        text.contains("`x-api-key`") && text.contains("BUSBAR-3190"),
+        text.contains("`x-api-key`") && text.contains("BUSBAR-4071"),
         "{text}"
     );
     assert_eq!(
