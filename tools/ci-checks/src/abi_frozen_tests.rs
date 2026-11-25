@@ -291,3 +291,28 @@ guarded! {
     guards_the_rules_wiring: "tools/ci-checks/src/main.rs", "tools/ci-checks/src/main.rs";
     guards_the_released_lines: "pins", "pins/core.pin";
 }
+
+/// Z1a (designer 2A-move 19:02): main.rs is not guarded whole (every unrelated check's wiring would need an
+/// owner ruling); this test, in the guarded tests file, holds the abi-frozen arm in place instead: the module,
+/// the argument-check name and the dispatch line, each on a line of its own and not commented out.
+#[test]
+fn main_rs_is_not_guarded_and_the_abi_frozen_arm_is_wired_in_it() {
+    assert!(
+        !GUARDED.contains(&"tools/ci-checks/src/main.rs"),
+        "main.rs is off the guarded list; its abi-frozen arm is held by this test"
+    );
+    assert!(
+        crate::ARG_CHECKS.contains(&"abi-frozen"),
+        "abi-frozen is an argument check"
+    );
+    let main = include_str!("main.rs");
+    for wired in [
+        "mod abi_frozen;",
+        "\"abi-frozen\" => abi_frozen::abi_frozen(&root, rest),",
+    ] {
+        assert!(
+            main.lines().any(|line| line.trim() == wired),
+            "main.rs wires abi-frozen: `{wired}` is not a line of it"
+        );
+    }
+}
