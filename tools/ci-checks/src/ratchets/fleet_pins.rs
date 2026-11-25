@@ -343,7 +343,10 @@ pub(crate) fn run_fleet(pins: &[PluginPin], fleet: &mut dyn Fleet) -> (Vec<Strin
             }
         }
         let result = if problems.is_empty() { "OK" } else { "FAIL" };
-        println!("fleet-compile: {label} {result}");
+        println!(
+            "fleet-compile: {label} {result} (the engine links {})",
+            pin.crates.join(", ")
+        );
         let first = problems
             .first()
             .map_or_else(|| "-".to_owned(), |problem| problem.replace('\t', " "));
@@ -589,12 +592,13 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Outcome {
         );
     let reports = root.join("ci-reports").join("fleet-compile");
     std::fs::create_dir_all(&reports).map_err(|error| format!("{}: {error}", reports.display()))?;
-    let work = root.join("target").join("fleet-compile").join("work");
+    // Outside the engine's tree: cargo would take a checkout beneath it for a member of the engine workspace.
+    let work = std::env::temp_dir().join(format!("busbar-fleet-compile-{}", std::process::id()));
     std::fs::create_dir_all(&work).map_err(|error| format!("{}: {error}", work.display()))?;
     let mut forge = Forge {
         root,
         work: work.clone(),
-        reports: reports.clone(),
+        reports,
         target_dir,
         each: Duration::from_secs(each),
         crates: None,
