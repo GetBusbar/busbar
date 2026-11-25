@@ -1,33 +1,50 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The per-kind additions pin (INTERFACE-MOVE row 24, designer 2A R1, 15:28). Beside each kind's
-//! `<kind> <ABI> 0x<FP>` line, `ci/abi.pin` carries one `<kind>.added <REVISION> 0x<ADDITIONS_FP>` line:
-//! the kind's interface revision and the hash of its ADDED items (names, numbers, `since` and `absent`). So
-//! an accidental addition, a moved `since`, or a flip of `absent = strict` to `not_stated` fails here until
-//! the pin moves with it, exactly as a change to a BASE item fails `kind_fingerprints.rs`.
+//! The per-kind additions pin (INTERFACE-MOVE row 24, designer 2A R1, 15:28; designer 2A-move Z6). Beside each
+//! kind's `<kind> <ABI> 0x<FP>` line, `ci/abi.pin` carries one
+//! `<kind>.added revision=<REVISION> floor=<MIN_REVISION> minor=<MINOR> 0x<ADDITIONS_FP>` line: the kind's
+//! interface revision, the lowest revision the engine admits, the contract's second number, and the hash of its
+//! ADDED items (names, numbers, `since` and `absent`). So an accidental addition, a moved `since`, a flip of
+//! `absent = strict` to `not_stated`, a raised floor or a moved second number fails here until the pin moves
+//! with it, exactly as a change to a BASE item fails `kind_fingerprints.rs`.
 
 use busbar_plugin_abi::types::KindCode;
 use busbar_plugin_abi::{auth, export, hook, plane, secret, store, transport, versions};
 
-/// The one form of an additions pin line: `<kind>.added <REVISION> 0x<ADDITIONS_FP>`, the revision in
+/// One pinned additions line: (kind word, revision, floor, second number, additions hash).
+type Pinned<'a> = (&'a str, u32, u32, u32, u64);
+
+/// The one form of an additions pin line:
+/// `<kind>.added revision=<REVISION> floor=<MIN_REVISION> minor=<MINOR> 0x<ADDITIONS_FP>`, each number in
 /// decimal, the hash as 16 lower-case hex digits, one space between fields.
-fn additions_line(word: &str, revision: u32, fp: u64) -> String {
-    format!("{word}.added {revision} 0x{fp:016x}")
+fn additions_line(word: &str, revision: u32, floor: u32, minor: u32, fp: u64) -> String {
+    format!("{word}.added revision={revision} floor={floor} minor={minor} 0x{fp:016x}")
 }
 
-/// Reads one additions pin line into (kind word, revision, additions hash). Any other line, and any other
-/// form of this one (a sign, a leading zero, upper-case or short hex, an extra field), is `None`.
-fn parse_additions_line(line: &str) -> Option<(&str, u32, u64)> {
+/// One decimal field `<key>=<digits>`: no sign, no leading zero.
+fn number(field: &str, key: &str) -> Option<u32> {
+    let digits = field.strip_prefix(key)?.strip_prefix('=')?;
+    if digits.is_empty()
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+        || (digits.len() > 1 && digits.starts_with('0'))
+    {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Reads one additions pin line. Any other line, and any other form of this one (a sign, a leading zero, a
+/// missing or reordered field, upper-case or short hex, an extra field), is `None`.
+fn parse_additions_line(line: &str) -> Option<Pinned<'_>> {
     let mut fields = line.split(' ');
     let word = fields.next()?.strip_suffix(".added")?;
-    let revision = fields.next()?;
+    let revision = number(fields.next()?, "revision")?;
+    let floor = number(fields.next()?, "floor")?;
+    let minor = number(fields.next()?, "minor")?;
     let hex = fields.next()?.strip_prefix("0x")?;
     if fields.next().is_some()
         || word.is_empty()
-        || revision.is_empty()
-        || !revision.bytes().all(|b| b.is_ascii_digit())
-        || (revision.len() > 1 && revision.starts_with('0'))
         || hex.len() != 16
         || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
@@ -35,13 +52,15 @@ fn parse_additions_line(line: &str) -> Option<(&str, u32, u64)> {
     }
     Some((
         word,
-        revision.parse().ok()?,
+        revision,
+        floor,
+        minor,
         u64::from_str_radix(hex, 16).ok()?,
     ))
 }
 
 /// Every additions line of `ci/abi.pin`: a line whose first field ends in `.added` must parse.
-fn pinned_additions() -> Vec<(String, u32, u64)> {
+fn pinned_additions() -> Vec<(String, u32, u32, u32, u64)> {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/abi.pin");
     let pin = std::fs::read_to_string(path).expect("ci/abi.pin is readable");
     pin.lines()
@@ -51,10 +70,13 @@ fn pinned_additions() -> Vec<(String, u32, u64)> {
                 .is_some_and(|first| first.ends_with(".added"))
         })
         .map(|line| {
-            let (word, revision, fp) = parse_additions_line(line).unwrap_or_else(|| {
-                panic!("ci/abi.pin: {line:?} is not `<kind>.added <REVISION> 0x<16 hex>`")
-            });
-            (word.to_owned(), revision, fp)
+            let (word, revision, floor, minor, fp) =
+                parse_additions_line(line).unwrap_or_else(|| {
+                    panic!(
+                        "ci/abi.pin: {line:?} is not `<kind>.added revision=<n> floor=<n> minor=<n> 0x<16 hex>`"
+                    )
+                });
+            (word.to_owned(), revision, floor, minor, fp)
         })
         .collect()
 }
@@ -78,32 +100,42 @@ fn code_additions() -> [(KindCode, u32, u64); 7] {
 
 #[test]
 fn the_additions_pin_line_has_one_form() {
-    let line = additions_line("plane", 3, 0x00ab_cdef_0123_4567);
-    assert_eq!(line, "plane.added 3 0x00abcdef01234567");
+    let line = additions_line("plane", 3, 2, 1, 0x00ab_cdef_0123_4567);
+    assert_eq!(
+        line,
+        "plane.added revision=3 floor=2 minor=1 0x00abcdef01234567"
+    );
     assert_eq!(
         parse_additions_line(&line),
-        Some(("plane", 3, 0x00ab_cdef_0123_4567))
+        Some(("plane", 3, 2, 1, 0x00ab_cdef_0123_4567))
     );
     for other in [
         "plane 1 0x2f231dfbd518ed11",
         "mechanism 2 0x4e5578754a73faf0",
+        "mechanism.minor 0",
         "rustc 1.98.0",
-        ".added 1 0x00abcdef01234567",
-        "plane.added +1 0x00abcdef01234567",
-        "plane.added 01 0x00abcdef01234567",
-        "plane.added 1 0x00ABCDEF01234567",
-        "plane.added 1 0xabcdef01234567",
-        "plane.added 1 00abcdef01234567",
-        "plane.added 1 0x00abcdef01234567 x",
-        "plane.added  1 0x00abcdef01234567",
-        "plane.added 1",
+        "plane.added 1 0x00abcdef01234567",
+        ".added revision=1 floor=1 minor=0 0x00abcdef01234567",
+        "plane.added revision=+1 floor=1 minor=0 0x00abcdef01234567",
+        "plane.added revision=01 floor=1 minor=0 0x00abcdef01234567",
+        "plane.added revision= floor=1 minor=0 0x00abcdef01234567",
+        "plane.added floor=1 revision=1 minor=0 0x00abcdef01234567",
+        "plane.added revision=1 minor=0 0x00abcdef01234567",
+        "plane.added revision=1 floor=1 0x00abcdef01234567",
+        "plane.added revision=1 floor=1 minor=0 0x00ABCDEF01234567",
+        "plane.added revision=1 floor=1 minor=0 0xabcdef01234567",
+        "plane.added revision=1 floor=1 minor=0 00abcdef01234567",
+        "plane.added revision=1 floor=1 minor=0 0x00abcdef01234567 x",
+        "plane.added  revision=1 floor=1 minor=0 0x00abcdef01234567",
+        "plane.added revision=1 floor=1 minor=0",
     ] {
         assert_eq!(parse_additions_line(other), None, "{other:?}");
     }
 }
 
-/// d2A R1: each kind's REVISION and ADDITIONS_FP equal its `.added` line in `ci/abi.pin`, exactly one line
-/// per kind, and no line names a kind this source does not have.
+/// d2A R1, Z6: each kind's REVISION, floor (`versions::min_revision_of`), second number (`MINOR`) and
+/// ADDITIONS_FP equal its `.added` line in `ci/abi.pin`, exactly one line per kind, and no line names a kind
+/// this source does not have.
 #[test]
 fn every_kinds_revision_and_additions_hash_are_pinned() {
     let pinned = pinned_additions();
@@ -114,21 +146,23 @@ fn every_kinds_revision_and_additions_hash_are_pinned() {
             versions::revision_of(kind),
             "{word}::REVISION is versions::revision_of"
         );
+        let floor = versions::min_revision_of(kind);
+        let minor = versions::minor_of(kind);
+        let want = additions_line(word, revision, floor, minor, fp);
         let lines: Vec<_> = pinned.iter().filter(|p| p.0 == word).collect();
         assert_eq!(
             lines.len(),
             1,
-            "ci/abi.pin must hold exactly one line: {}",
-            additions_line(word, revision, fp)
+            "ci/abi.pin must hold exactly one line: {want}"
         );
         assert_eq!(
-            (lines[0].1, lines[0].2),
-            (revision, fp),
-            "ci/abi.pin must pin {word}'s revision and additions hash; set the line to: {}",
-            additions_line(word, revision, fp)
+            (lines[0].1, lines[0].2, lines[0].3, lines[0].4),
+            (revision, floor, minor, fp),
+            "ci/abi.pin must pin {word}'s revision, floor, second number and additions hash; set the line to: \
+             {want}"
         );
     }
-    for (word, _, _) in &pinned {
+    for (word, _, _, _, _) in &pinned {
         assert!(
             code_additions().iter().any(|c| c.0.word() == word.as_str()),
             "ci/abi.pin names an additions line for {word:?}, which is not a kind"

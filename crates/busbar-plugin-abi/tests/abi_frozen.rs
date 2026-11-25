@@ -9,8 +9,9 @@
 //! changes `ci/abi.frozen` without an `Owner-Ruling: <inbox id>` trailer.
 //!
 //! Row 24 (designer 2A, join gate R1): the pin also carries, per kind, its interface REVISION and its ADDITIONS
-//! hash (`<kind>.added <REVISION> 0x<ADDITIONS_FP>`), so an accidental addition, or an absence reading flipped
-//! from strict to not-stated, moves a pinned value and fails here.
+//! hash (`<kind>.added revision=<REVISION> floor=<MIN_REVISION> minor=<MINOR> 0x<ADDITIONS_FP>`; Z6 added the
+//! floor and the second number), so an accidental addition, an absence reading flipped from strict to
+//! not-stated, a raised floor or a moved second number moves a pinned value and fails here.
 
 use busbar_plugin_abi as abi;
 
@@ -84,24 +85,32 @@ const KINDS: [(&str, KindCode, u32, u64, u32, u64); 7] = [
     ),
 ];
 
-/// The pin the code computes, line for line: the mechanism, every kind's fingerprint, every kind's revision and
-/// additions hash, every vocabulary's fingerprint (Z2), then the pin's own rustc line (a toolchain pin, not
-/// computed).
-fn computed(pin: &str) -> String {
+/// One kind's `.added` line (row 24, Z6): its interface revision, its floor (the lowest revision the engine
+/// admits), its contract's second number, and its additions hash.
+fn added_line(word: &str, kind: KindCode, revision: u32, additions: u64) -> String {
+    let floor = versions::min_revision_of(kind);
+    let minor = versions::minor_of(kind);
+    format!("{word}.added revision={revision} floor={floor} minor={minor} 0x{additions:016x}")
+}
+
+/// The pin the code computes, line for line: the mechanism and the core's second number, every kind's
+/// fingerprint, every kind's `.added` line (revision, floor, second number, additions hash), every vocabulary's
+/// fingerprint (Z2), then the toolchain line: rust-toolchain.toml's channel (Z6: checked, never copied from the
+/// pin; `stringify!` spelling, and so every fingerprint, is the toolchain's).
+fn computed() -> String {
     let mut want = format!("mechanism {CORE} 0x{CORE_FP:016x}\n");
+    want.push_str(&format!("mechanism.minor {}\n", versions::CORE_MINOR));
     for (word, _, abi, fp, _, _) in KINDS {
         want.push_str(&format!("{word} {abi} 0x{fp:016x}\n"));
     }
-    for (word, _, _, _, revision, additions) in KINDS {
-        want.push_str(&format!("{word}.added {revision} 0x{additions:016x}\n"));
+    for (word, kind, _, _, revision, additions) in KINDS {
+        want.push_str(&added_line(word, kind, revision, additions));
+        want.push('\n');
     }
     for (name, fp) in abi::vocab::PINNED {
         want.push_str(&format!("vocab.{name} 0x{fp:016x}\n"));
     }
-    if let Some(rustc) = pin.lines().find(|line| line.starts_with("rustc ")) {
-        want.push_str(rustc);
-        want.push('\n');
-    }
+    want.push_str(&format!("rustc {}\n", toolchain()));
     want
 }
 
@@ -121,7 +130,7 @@ fn the_pin_is_the_frozen_interface() {
 #[test]
 fn the_pin_states_every_fingerprint_revision_and_additions_hash() {
     let pin = read("abi.pin");
-    let want = computed(&pin);
+    let want = computed();
     assert_eq!(
         pin, want,
         "ci/abi.pin must be the computed pin; write the right-hand side into ci/abi.pin and ci/abi.frozen \
@@ -133,12 +142,12 @@ fn the_pin_states_every_fingerprint_revision_and_additions_hash() {
 #[test]
 fn every_kind_is_at_revision_one_with_its_additions_hash_pinned() {
     let pin = read("abi.pin");
-    for (word, _, _, _, revision, additions) in KINDS {
+    for (word, kind, _, _, revision, additions) in KINDS {
         assert_eq!(
             revision, 1,
             "{word}: every kind's revision is 1 after the move"
         );
-        let line = format!("{word}.added {revision} 0x{additions:016x}");
+        let line = added_line(word, kind, revision, additions);
         assert!(
             pin.lines().any(|have| have == line),
             "ci/abi.pin has no `{line}` line"
