@@ -37,3 +37,6 @@ mod segment_key_tests;
 
 #[path = "differential_tick_bill_tests.rs"]
 mod differential_tick_bill_tests;
+
+#[path = "ported_exactly_once.rs"]
+mod ported_exactly_once;
