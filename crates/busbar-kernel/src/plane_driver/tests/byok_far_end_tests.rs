@@ -950,3 +950,53 @@ fn rc2_an_egress_with_a_caller_set_it_holds_no_route_for_is_refused_at_assembly(
         "a route of another set does not cover it"
     );
 }
+
+/// RC4 (designer 2A-sec-B 16:32), the (Caller, 429) row on a Connection-source member, proven intended: its credential
+/// is the verified caller's own stored grant (`upstream_credentials: connection`), so a 429 throttles that caller's
+/// grant, never the member every other caller shares; the breaker reads it as the caller's (no member fault), as it
+/// reads a Caller source's. The control: the same 429 on an Operator source is the member's transient fault.
+#[test]
+fn rc4_a_connection_source_429_is_its_callers_never_a_member_fault() {
+    use busbar_kernel_breaker::classify::{classify, owned_fault, Disposition, Reading};
+    let cache = Arc::new(CredCache::new(
+        CredPolicy::DEFAULT,
+        |_, _| crate::retry::Retry::Stop,
+        |_, _| {},
+    ));
+    let binding = NativeBinding::new(
+        NativeBindingSpec {
+            key: SelectedRouteKey {
+                plane: "plane".into(),
+                member_set: POOL.into(),
+                member: "m0".into(),
+            },
+            destination: DestinationId::new(1),
+            upstream: "provider".into(),
+            auth_instance: 31,
+            credential_namespace: 1,
+            style_flags: busbar_plugin_abi::auth::STYLE_PER_REQUEST,
+            source: crate::auth_bindings::caller_source::UpstreamCredentialSource::Connection,
+            cache_max_s: None,
+        },
+        Arc::new(NativePort::caller_lending()),
+        cache,
+    )
+    .unwrap();
+    assert_eq!(binding.owner(), CredentialOwner::Caller);
+    assert_eq!(
+        classify(Reading::Answered(owned_fault(
+            Some(WireFault::RateLimit),
+            binding.owner()
+        ))),
+        Disposition::ClientFault,
+        "a Connection-source 429 is its caller's grant's throttle"
+    );
+    assert_eq!(
+        classify(Reading::Answered(owned_fault(
+            Some(WireFault::RateLimit),
+            CredentialOwner::Operator
+        ))),
+        Disposition::TransientUpstream,
+        "control: on the operator's own key it is the member's"
+    );
+}
