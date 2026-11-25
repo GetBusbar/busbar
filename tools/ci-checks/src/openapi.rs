@@ -10,7 +10,7 @@
 //!   `retryable`; no `x-busbar-extensible-enum` is dropped and no response enum value removed; no
 //!   response schema gains `additionalProperties: false`; no `x-busbar-recipe-bound` mark is
 //!   removed; a `RateLimit-Policy` or `RateLimit` header is byte-frozen.
-//! - `openapi-breaking --since-tag`: the generic leg, `tools/openapi-diff`'s additive-only diff
+//! - `openapi-breaking --since-tag`: the generic leg, the sibling `openapi-diff` crate's additive-only diff
 //!   (its `diff.rs`, compiled here file for file): no removed path, operation, status, parameter or
 //!   property, no narrowed type, no removed enum value, nothing newly required in a request and
 //!   nothing no longer guaranteed in a response.
@@ -35,7 +35,7 @@ use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 
 use crate::Outcome;
 
-/// The generic additive-only diff, `tools/openapi-diff`'s own source.
+/// The generic additive-only diff, the sibling `openapi-diff` crate's own source.
 #[path = "../../openapi-diff/src/diff.rs"]
 mod diff;
 
