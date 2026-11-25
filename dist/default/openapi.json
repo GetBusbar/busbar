@@ -13255,6 +13255,13 @@
         },
         "noun": "datagram_targets_refused_unjudged"
       },
+      "destination_unverified": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "destination_unverified"
+      },
       "diagnostic.raised": {
         "data_schema": {
           "additionalProperties": true,
