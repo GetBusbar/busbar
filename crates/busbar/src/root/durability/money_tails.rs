@@ -606,6 +606,33 @@ impl TailBook {
         pass
     }
 
+    /// THE STOP'S RUN WORK (designer 1A-switch 19:07, IX-J CHANGE 1): after the graceful stop's
+    /// final money pass, every live generation's lane is stepped HERE until nothing is queued, so
+    /// a create whose binding the last batch committed gets its work row written (its waiting
+    /// create answers) and a receipted run is settled, rather than left to the lane's server, a
+    /// spawned task the exit never waits for. Bounded by `bound` (a hung work store never holds the
+    /// stop); `false` when it ran out, the rest left to the run ceilings and the next process.
+    pub(crate) async fn run_lanes(&self, bound: Duration) -> bool {
+        let lanes: Vec<Arc<RunWorkLane>> = self
+            .runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|run_work| Arc::clone(&run_work.lane))
+            .collect();
+        let steps = async {
+            for lane in &lanes {
+                loop {
+                    let _ = lane.run().await;
+                    if !lane.has_queued() {
+                        break;
+                    }
+                }
+            }
+        };
+        tokio::time::timeout(bound, steps).await.is_ok()
+    }
+
     /// TEST ONLY: whether any live generation's run work lane still has work queued (a committed
     /// binding whose work row is unwritten, or a receipted run unsettled).
     #[cfg(test)]
