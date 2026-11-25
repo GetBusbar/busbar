@@ -218,16 +218,26 @@ fn config_apply_accepts_a_plane_section_and_moves_that_planes_own_fee() {
             per_session: 11
         })
     );
-    assert_eq!(running_cost.request_fee_on(MOVED), 3);
     assert_eq!(
-        next_cost.request_fee_on(MOVED),
+        running_cost.request_fee_on(MOVED, busbar_kernel_ledger::cost::FeeUnits::REQUEST),
+        3
+    );
+    assert_eq!(
+        next_cost.request_fee_on(MOVED, busbar_kernel_ledger::cost::FeeUnits::REQUEST),
         7,
         "the applied App charges the plane its own applied fee"
     );
     for cost in [&running_cost, &next_cost] {
-        assert_eq!(cost.request_fee_on(KEPT), 2, "no other plane's fee moves");
         assert_eq!(
-            cost.request_fee_on(crate::tests::LLM),
+            cost.request_fee_on(KEPT, busbar_kernel_ledger::cost::FeeUnits::REQUEST),
+            2,
+            "no other plane's fee moves"
+        );
+        assert_eq!(
+            cost.request_fee_on(
+                crate::tests::LLM,
+                busbar_kernel_ledger::cost::FeeUnits::REQUEST
+            ),
             FLAT,
             "the pools plane's (the 1.5.5 flat) fee does not move"
         );
