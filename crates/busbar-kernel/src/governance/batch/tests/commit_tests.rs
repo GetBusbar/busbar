@@ -470,7 +470,7 @@ async fn a_lost_ack_applies_the_money_batch_once() {
         doubt.committed.is_empty(),
         "no tail learns of a commit in doubt"
     );
-    assert!(matches!(doubt.pass(), Pass::Unavailable(_)));
+    assert!(matches!(doubt.pass(), FlushPass::Unavailable(_)));
     assert_eq!(
         money.own(),
         &OwnTotals::default(),
@@ -481,7 +481,7 @@ async fn a_lost_ack_applies_the_money_batch_once() {
     let later = unit(2_000_000);
     let settled = money.tick(ids(&[later.clone()])).await;
     assert_eq!(settled.end, TickEnd::Applied, "{settled:?}");
-    assert_eq!(settled.pass(), Pass::Applied);
+    assert_eq!(settled.pass(), FlushPass::Applied);
     assert_eq!(
         settled.chunks, 2,
         "the retained batch, then the new tail's batch"
@@ -547,7 +547,7 @@ async fn a_kill_after_commit_before_ack_bills_once() {
 }
 
 /// A writer taken over by a successor is fenced by the store's writer fence: its batch applies
-/// nothing, it reports Fenced (B6 `Pass::Fenced`) and never sends again.
+/// nothing, it reports Fenced (B6 `FlushPass::Fenced`) and never sends again.
 #[tokio::test]
 async fn a_zombie_writer_is_fenced() {
     let faults = Faults::new(None);
@@ -567,7 +567,7 @@ async fn a_zombie_writer_is_fenced() {
         matches!(fenced.end, TickEnd::Fenced(_)),
         "the zombie is fenced: {fenced:?}"
     );
-    assert!(matches!(fenced.pass(), Pass::Fenced(_)));
+    assert!(matches!(fenced.pass(), FlushPass::Fenced(_)));
     assert!(fenced.terminal());
     assert_eq!(fenced.chunks, 0);
     let from = faults.attempts();
@@ -895,7 +895,7 @@ async fn a_send_that_applied_nothing_is_rebuilt_only_after_the_watermark_read_un
 }
 
 /// A watermark that is not this node's own (written behind its back) refuses the writer: TERMINAL
-/// (B6 `Pass::Fenced`, never `Unavailable`), paged, and never sent again. Replaces the
+/// (B6 `FlushPass::Fenced`, never `Unavailable`), paged, and never sent again. Replaces the
 /// three-writers-of-one-id fixture, which the fresh-node take now refuses at open.
 #[tokio::test]
 async fn a_foreign_watermark_refuses_the_writer_terminally_and_it_never_sends_again() {
@@ -924,7 +924,7 @@ async fn a_foreign_watermark_refuses_the_writer_terminally_and_it_never_sends_ag
     assert!(matches!(refused.end, TickEnd::Refused(_)), "{refused:?}");
     assert!(refused.terminal());
     assert!(
-        matches!(refused.pass(), Pass::Fenced(_)),
+        matches!(refused.pass(), FlushPass::Fenced(_)),
         "a refused writer is terminal, never Unavailable"
     );
     let sends = money.stats().sends;
@@ -2297,7 +2297,10 @@ async fn a_terminal_writer_keeps_its_held_tails_their_places_and_the_stall_until
             "none reported refused: {outcome:?}"
         );
         assert!(outcome.committed.is_empty(), "none committed: {outcome:?}");
-        assert!(matches!(outcome.pass(), Pass::Fenced(_)), "{outcome:?}");
+        assert!(
+            matches!(outcome.pass(), FlushPass::Fenced(_)),
+            "{outcome:?}"
+        );
     }
     assert_eq!(money.pending(), 2, "every held tail is kept");
     assert_eq!(money.stats().refused_tails, 0);

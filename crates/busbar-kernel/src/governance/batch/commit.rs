@@ -104,7 +104,7 @@ use busbar_contract::records::{MeteringPricingV1, RecordStoreError};
 use busbar_contract::Secret;
 use tokio::time::Instant;
 
-use super::Pass;
+use super::FlushPass;
 use crate::governance::batch::{CellKey, FoldError, MeterDelta, MoneyBatch, MoneyTail, Segment};
 use crate::governance::persistence::node_cells::{node_cell_puts, Counter, MeterCell, UsageCell};
 use crate::governance::MeterIdentity;
@@ -647,17 +647,17 @@ pub struct TickOutcome {
 }
 
 impl TickOutcome {
-    /// The B6 final-flush classification of this tick ([`Pass`]): applied; fenced or refused are
-    /// TERMINAL (`Pass::Fenced`: nothing of the batch will ever apply from this process);
-    /// uncertain is `Pass::Unavailable` (driven again).
-    pub fn pass(&self) -> Pass {
+    /// The B6 final-flush classification of this tick ([`FlushPass`]): applied; fenced or refused are
+    /// TERMINAL (`FlushPass::Fenced`: nothing of the batch will ever apply from this process);
+    /// uncertain is `FlushPass::Unavailable` (driven again).
+    pub fn pass(&self) -> FlushPass {
         match &self.end {
-            TickEnd::Applied => Pass::Applied,
-            TickEnd::Fenced(reason) => Pass::Fenced(reason.clone()),
+            TickEnd::Applied => FlushPass::Applied,
+            TickEnd::Fenced(reason) => FlushPass::Fenced(reason.clone()),
             TickEnd::Refused(reason) => {
-                Pass::Fenced(format!("refused (terminal, paged): {reason}"))
+                FlushPass::Fenced(format!("refused (terminal, paged): {reason}"))
             }
-            TickEnd::Uncertain(reason) => Pass::Unavailable(reason.clone()),
+            TickEnd::Uncertain(reason) => FlushPass::Unavailable(reason.clone()),
         }
     }
 
@@ -1070,14 +1070,14 @@ impl MoneyWriter {
     ///   `writer_holds` every tick: past [`stall_limit`] the latch stalls (BUSBAR-2060 once) and
     ///   every request that would create a money tail is refused; nothing clears it;
     /// - the node's money commit watermark (`seam::mark_committed`, raised by `TailBook::commit`
-    ///   only on `Pass::Applied`; a terminal tick is `Pass::Fenced`) never moves again: every
+    ///   only on `FlushPass::Applied`; a terminal tick is `FlushPass::Fenced`) never moves again: every
     ///   in-memory budget cell changed since keeps its unsaved counts (`release_tailed_budgets`
     ///   skips it, `LiveAdmissions::idle` keeps it from every removal) and every native unit whose
     ///   tail was handed since stays unretired in the terminal book (`join_native`): counts the
     ///   store never saw, held in memory only, never written;
     /// - a held run rider's entry stays boarded in its run book (`RunBook::rode` is never called
     ///   for it): its receipt or binding row is not written by this process;
-    /// - the stop exits 70 (spend unsaved): the final pass is `Pass::Fenced` and
+    /// - the stop exits 70 (spend unsaved): the final pass is `FlushPass::Fenced` and
     ///   `TailBook::holds` reads these pending tails.
     ///
     /// WHY NOT REFUSED. (1) A unit retires by the commit watermark, which only an applied tick

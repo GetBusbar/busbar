@@ -248,9 +248,6 @@ fn secret_ref_validate_resolves_documented_env_and_file_references_as_boot_does(
 fn validate_accepts_a_breaker_block_naming_a_dropped_in_transport_and_refuses_an_unknown_name() {
     use crate::root::test_plugins as plugins;
     use busbar_contract::json;
-    crate::dist_root_install::install();
-    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
-    crate::root::native_secrets::linked_for_tests();
     let library_path = plugins::application_store_library();
     let module = plugins::native_image(&library_path).name;
     let manifest = plugins::native_manifest("store", &library_path, plugins::FIXTURE_PUBLISHER);
@@ -263,6 +260,13 @@ fn validate_accepts_a_breaker_block_naming_a_dropped_in_transport_and_refuses_an
     .expect("stage the signed application Store");
     let transport =
         plugins::stage_dropped_in(&directory, "transport", "BUSBAR_TEST_TRANSPORT_WS_CDYLIB");
+    // `--validate`'s process starts over the configured folder (`main`'s start stage reads config.yaml's
+    // `plugins:` block), so its start prepare admits the dropped-in transport and fixes the scheme table
+    // every read of the same folder builds.
+    plugins::start_with_plugins(plugins::trusted_config(&directory));
+    crate::dist_root_install::install();
+    busbar_kernel::preflight::install_operator(crate::root::auth_bindings::operator_binding());
+    crate::root::native_secrets::linked_for_tests();
     let key = directory.join("signing.key");
     std::fs::write(&key, "5a".repeat(32)).expect("write the signing key file");
     let providers = directory.join("providers.yaml");

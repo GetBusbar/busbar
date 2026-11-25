@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use busbar_kernel::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, TailId};
-use busbar_kernel::governance::batch::final_flush::Pass;
+use busbar_kernel::governance::batch::final_flush::FlushPass;
 use busbar_kernel::governance::batch::run_riders::{self, GovSpend, RunWorkLane};
 use busbar_kernel::governance::batch::run_tail::{self, RunBook, RunId};
 use busbar_kernel::governance::batch::seam::{self, Built, TailEvent};
@@ -574,9 +574,9 @@ impl TailBook {
     /// tail goes to the writer. While the tick is pending the latch is observed every tenth of
     /// its limit, so a commit that never answers trips it as a refusal does; the tick itself is
     /// never cancelled (its retained attempt goes on when the store answers). Never awaits audit.
-    pub(crate) async fn commit(&self) -> Pass {
+    pub(crate) async fn commit(&self) -> FlushPass {
         let Some(bound) = self.bound.get() else {
-            return Pass::Applied;
+            return FlushPass::Applied;
         };
         let mut ticker = bound.writer.lock().await;
         let Ticker { writer, runs } = &mut *ticker;
@@ -652,7 +652,7 @@ impl TailBook {
         // The money is decided: the committed watermark moves FIRST (wiring CHANGE 1), before any
         // run work is even queued.
         let pass = outcome.pass();
-        if matches!(pass, Pass::Applied) {
+        if matches!(pass, FlushPass::Applied) {
             let committed = self.applied_generation.swap(closed, Ordering::AcqRel);
             seam::mark_committed(committed);
         } else {

@@ -1440,6 +1440,18 @@
     "retired": false
   },
   {
+    "code": "BUSBAR-3181",
+    "number": 3181,
+    "class": "config",
+    "slug": "config-auth-carrier-proof-field",
+    "title": "A credential carrier is named as the proof-of-possession field",
+    "severity": "fatal",
+    "summary": "A data chain would read a credential from the head field that carries a proof of possession (`DPoP`, RFC 9449): the `keys` entry's `settings.carriers` names it, or a chain member declares it as a credential header (declared as the member's proof carrier it is legal). A proof is not a credential, and a proof field read as a credential could never be judged, so every request carrying one would be refused. The configuration is refused where it is applied rather than refusing those requests one by one.",
+    "action": "Remove the proof field from the `keys` entry's `settings.carriers`, or use a chain member that reads its credential from another header.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
     "code": "BUSBAR-3401",
     "number": 3401,
     "class": "config",
@@ -2956,7 +2968,7 @@
     "number": 6020,
     "class": "plugins",
     "slug": "plugin-settled-host-refused",
-    "title": "A plugin's settled configuration names a host the operator did not write",
+    "title": "A plugin's settled configuration names a host or port the operator did not write",
     "severity": "fatal",
     "summary": "A plugin instance's open answered a settled configuration (the bag busbar writes back to config.yaml) that names a host, at the JSON pointer shown, which the instance's own settings do not write. The settled bag becomes the operator's bag on the next start, where a host it names grants the instance private reach, so a plugin could grant itself reach to an address the operator never chose. Nothing is written back and the instance does not open. A conversion may rewrite the operator's own host, for example join a host and a port setting into one URL; it may not introduce a host.",
     "action": "Write the host the instance must reach in its own settings, or report the plugin to its author with the instance name and the pointer shown: its settled configuration introduced a host.",
@@ -3656,6 +3668,18 @@
     "severity": "actionable",
     "summary": "One segment of a ledger total (a bucket window's requests, its fee base in one era, or one unit on one lane in one era; or one counter of a metering row) was read below zero: the frozen base plus every node's signed rows plus the corrections summed below zero. That segment reads as zero; every other segment and every whole counter (the sum of its segments) reads as stored. A usage segment is repaired ONCE by a signed correction row (reason \"below-zero repair\") written on the cold tick by the node whose repair lands, and reported once then. A metering total has no correction rows: it reads as zero for that counter, and every read of it is counted and reported with the day, the metering identity and the deficit.",
     "action": "For a usage segment, nothing to do: the repair is already made; the log line names the bucket, the window, the segment and the deficit. For a metering total, the invoice row of that identity and day reads zero for the counter named: keep the store and the log lines as evidence and report it, since a signed remainder is written under its session's day and this is not expected.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
+    "code": "BUSBAR-8040",
+    "number": 8040,
+    "class": "governance",
+    "slug": "signing-key-in-use",
+    "title": "auth.signing_key cannot be removed or replaced while state is sealed under it (refused)",
+    "severity": "actionable",
+    "summary": "A configuration (a reload, an admin apply, or a boot) removes auth.signing_key, or replaces it without naming the old key as previous, while the store records that state is sealed under the at-rest key derived from the key in use (recoverable credentials and the other rows core seals under that key). Applying it would leave that state unopenable, so it is refused: on a reload or an admin apply the running configuration and its keys are unchanged, and at boot the node refuses to start rather than serving requests that would each fail. The decision is made once, from one marker row the store keeps, never by reading the sealed rows. The refusal is audited as config.signing_key_refused. Audit cursors alone never cause it.",
+    "action": "Rotate instead of removing or replacing: set the new key as auth.signing_key and list the old key first in auth.signing_keys_verify_only, apply it, wait until a node logs 'auth.signing_key rotation complete' (the sealed state is re-sealed under the new key), then remove the old key from auth.signing_keys_verify_only. A store whose state was sealed under a key keeps needing a signing key: it cannot go back to running with none. A lost key has no bypass: state sealed under a lost key cannot be recovered. The node boots again only with that key restored (as auth.signing_key, or first in auth.signing_keys_verify_only to rotate away from it), or over a store that holds no sealed state, which in 1.6.0 means a new, empty store: everything the old store kept starts over. There is no supported way to remove only the sealed rows from a store.",
     "since": "1.6.0",
     "retired": false
   },

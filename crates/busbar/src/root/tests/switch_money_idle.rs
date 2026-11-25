@@ -145,7 +145,7 @@ async fn idle_then_dead(stop: tokio::sync::watch::Sender<bool>) {
 /// latch trips, and further empty takes leave it stalled; only an applied commit clears it.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_stalled_writer_with_unsaved_tails_is_not_cleared_by_an_empty_take() {
-    use busbar_kernel::governance::batch::final_flush::Pass;
+    use busbar_kernel::governance::batch::final_flush::FlushPass;
     use std::sync::atomic::Ordering;
 
     let faults = NativeFaults::open().await;
@@ -166,7 +166,7 @@ async fn a_stalled_writer_with_unsaved_tails_is_not_cleared_by_an_empty_take() {
     // One billable unit's tail, taken by a tick the store refuses: the writer holds it unsaved.
     node.tails.hand(tail());
     assert!(
-        !matches!(node.tails.commit().await, Pass::Applied),
+        !matches!(node.tails.commit().await, FlushPass::Applied),
         "the store refuses the commit"
     );
     assert!(node.tails.holds(), "the writer holds the tail unsaved");
@@ -176,7 +176,7 @@ async fn a_stalled_writer_with_unsaved_tails_is_not_cleared_by_an_empty_take() {
     while tokio::time::Instant::now() < started + limit + interval * 2 {
         tokio::time::sleep(interval).await;
         assert!(
-            !matches!(node.tails.commit().await, Pass::Applied),
+            !matches!(node.tails.commit().await, FlushPass::Applied),
             "an empty take over a held, refused tail is not applied"
         );
     }
@@ -191,7 +191,7 @@ async fn a_stalled_writer_with_unsaved_tails_is_not_cleared_by_an_empty_take() {
     for _ in 0..(3 * limit.as_millis() / interval.as_millis().max(1)) {
         tokio::time::sleep(interval).await;
         assert!(
-            !matches!(node.tails.commit().await, Pass::Applied),
+            !matches!(node.tails.commit().await, FlushPass::Applied),
             "still not applied"
         );
         assert!(
@@ -214,7 +214,7 @@ async fn a_stalled_writer_with_unsaved_tails_is_not_cleared_by_an_empty_take() {
     faults.refusing.store(false, Ordering::SeqCst);
     let mut applied = false;
     for _ in 0..3 {
-        if matches!(node.tails.commit().await, Pass::Applied) {
+        if matches!(node.tails.commit().await, FlushPass::Applied) {
             applied = true;
             break;
         }

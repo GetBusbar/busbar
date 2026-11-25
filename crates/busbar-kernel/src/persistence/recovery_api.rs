@@ -27,11 +27,4 @@ pub type StoreCall<'a> =
 pub trait Store {
     /// `// contract:` deliberately break the journal chain (disaster recovery). Off-node CLI also
     fn chain_break<'a>(&'a self, admin: &'a Grant<AdminVerb>) -> StoreCall<'a>;
-
-    /// `// contract:` restore the store from a named backup. An integrator whose store has no restore
-    fn store_restore<'a>(
-        &'a self,
-        admin: &'a Grant<AdminVerb>,
-        backup_ref: &'a str,
-    ) -> StoreCall<'a>;
 }

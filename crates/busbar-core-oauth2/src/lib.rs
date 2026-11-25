@@ -142,6 +142,7 @@ pub fn install<C: Connections>() {
         proof_field: sender::PROOF_FIELD,
         constraint_texts: sender::TEXTS,
         serves: issuer::seam_serves,
+        rewrap: issuer::seam_rewrap,
     });
     // The RFC 9728 section 3.1 well-known name this issuer publishes protected-resource metadata
     // under: its own protocol word, declared once to core, which spells none.
