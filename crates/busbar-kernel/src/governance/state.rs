@@ -560,6 +560,10 @@ impl GovState {
         if units.values().any(|n| n.is_negative()) {
             return Err(CountError::Negative);
         }
+        // The counts and their metering are ONE tail: the open unit end's (or running report's),
+        // else one of their own. Without this scope an accrual outside a unit end hands its
+        // metering row and its cells as two tails, which may commit apart.
+        let _tail = super::batch::seam::grouped();
 
         let (set_plane, set) = split_plane_lane(member_set);
         // Chains are a handful of buckets deep: the borrowed targets live on the stack.
