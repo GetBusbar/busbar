@@ -5658,6 +5658,72 @@ async fn a_planes_session_fee_charges_one_per_session() {
     );
 }
 
+/// A plane whose route charges both of core's fee units: `per_request` 3 and `per_session` 40.
+fn both_fees_cost(cap: i64) -> crate::cost::CostBasis {
+    use busbar_kernel_ledger::cost::PlaneFees;
+    let fees = crate::config::PlaneFeesMap::from([(
+        "bp".to_string(),
+        PlaneFees {
+            per_request: 3,
+            per_session: 40,
+        },
+    )]);
+    group_cost(5, &[("team", cap, "total", None)]).with_plane_fees(&fees)
+}
+
+/// R11-FEE (designer 1A, DESIGN-RULING per_session fee): the admission fee of a unit is the sum of
+/// `fee_of(unit)` over the fee units its route charges, charged at admission against a hard budget
+/// exactly as `per_request` alone was. A route charging `per_session` and `per_request` is
+/// admitted on a budget of exactly their sum and takes the whole sum from it (the session fee is
+/// not a lost bill); a budget one minor unit below the sum refuses at admission and charges
+/// nothing; the refund hands back the whole sum.
+#[tokio::test]
+async fn a_route_charging_a_session_and_a_request_fee_is_admitted_at_their_sum_on_a_hard_budget() {
+    let pool = plane_pool("bp", "call");
+
+    let (_store, gov, k) = team_gov().await;
+    let cost = both_fees_cost(43);
+    assert_eq!(
+        cost.request_fee_on("bp"),
+        43,
+        "the admission fee is per_request + per_session"
+    );
+    let grant = gov
+        .try_admit(&cost, &k, &pool, AT)
+        .expect("a hard budget of exactly the sum admits");
+    assert_eq!(
+        spend(&gov, &cost).await,
+        43,
+        "the admission takes the whole fee from the budget: 3 + 40"
+    );
+    match gov.try_admit(&cost, &k, &pool, AT).unwrap_err() {
+        LimitBlocked::Limit {
+            group,
+            metric: "budget",
+            ..
+        } => assert_eq!(group, "team"),
+        other => panic!("expected the dried budget to block, got {other:?}"),
+    }
+    gov.refund_charge(grant.charge());
+    assert_eq!(
+        spend(&gov, &cost).await,
+        0,
+        "the refund hands back the whole fee charged"
+    );
+
+    let (_store, gov, k) = team_gov().await;
+    let cost = both_fees_cost(42);
+    match gov.try_admit(&cost, &k, &pool, AT).unwrap_err() {
+        LimitBlocked::Limit {
+            group,
+            metric: "budget",
+            ..
+        } => assert_eq!(group, "team"),
+        other => panic!("expected a budget below the sum to refuse at admission, got {other:?}"),
+    }
+    assert_eq!(spend(&gov, &cost).await, 0, "a refusal charges nothing");
+}
+
 #[tokio::test]
 async fn a_planes_refund_returns_its_own_fee_unit_never_the_flat_base() {
     let (store, gov, k) = team_gov().await;
