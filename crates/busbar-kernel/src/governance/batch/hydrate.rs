@@ -5,8 +5,9 @@
 //! the boot hydrate that seeds the in-memory budget cells from it, and the per-tick cold read that
 //! merges other nodes' spend into those cells.
 //!
-//! LIVE since the switch: the governance readers (`stored_cell_async`, `metering_for_async`) read
-//! through [`bucket_totals`] / [`metering_totals`], root boot hydrates with
+//! LIVE since the switch: the governance readers read through the one reader (`stored_cell_async`
+//! through `read_ledger_cells` and the shaping [`bucket_totals`] uses, without its observation
+//! total; `metering_for_async` through [`metering_totals`]), root boot hydrates with
 //! [`GovState::hydrate_node_budgets`], and root's cold-read loop (`root/durability`
 //! `run_cold_reads`) runs [`GovState::cold_read_tick`] on every tick.
 //!

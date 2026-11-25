@@ -67,6 +67,9 @@ pub(crate) fn corrupt() -> RecordStoreError {
 fn overflow() -> RecordStoreError {
     RecordStoreError::fixed("a ledger cell's summed count leaves the exact count range")
 }
+fn twice() -> RecordStoreError {
+    RecordStoreError::fixed("a ledger read named one bucket twice")
+}
 pub(crate) fn changing() -> RecordStoreError {
     RecordStoreError::fixed("a ledger cell kept changing while it was read; retry")
 }
@@ -194,14 +197,35 @@ pub(crate) struct Reading {
     pub(crate) deficits: Deficits,
 }
 
-/// Every row of one usage-layout `family` of one bucket-window (a bucket-prefixed scan).
+/// Every row of one usage-layout `family` of each of `buckets` (distinct) at `window`, in
+/// `buckets` order: ONE bucket-prefixed scan for one bucket, else ONE scan of the window's
+/// partition split per bucket (a row of a bucket not asked for is not kept).
 async fn bucket_rows(
     store: &CoreStore,
     family: NamespaceId,
-    bucket: &str,
+    buckets: &[&str],
     window: u64,
-) -> RecordStoreResult<Vec<StoredRow<UsageCell>>> {
-    node_cells::family_bucket_rows(store, family, bucket, window).await
+) -> RecordStoreResult<Vec<Vec<StoredRow<UsageCell>>>> {
+    if let [bucket] = buckets {
+        return Ok(vec![
+            node_cells::family_bucket_rows(store, family, bucket, window).await?,
+        ]);
+    }
+    let mut by_bucket: BTreeMap<&str, Vec<StoredRow<UsageCell>>> = BTreeMap::new();
+    for bucket in buckets {
+        if by_bucket.insert(*bucket, Vec::new()).is_some() {
+            return Err(twice());
+        }
+    }
+    for row in node_cells::family_rows::<UsageCell>(store, family, window).await? {
+        if let Some(rows) = by_bucket.get_mut(row.cell.bucket.as_str()) {
+            rows.push(row);
+        }
+    }
+    buckets
+        .iter()
+        .map(|bucket| by_bucket.remove(bucket).ok_or_else(twice))
+        .collect()
 }
 
 /// THE ONE READER of a bucket-window (base + node usage rows + node correction rows), read as one
@@ -211,46 +235,75 @@ pub(crate) async fn read_ledger_cell(
     bucket: &str,
     window: u64,
 ) -> RecordStoreResult<LedgerCell> {
+    read_ledger_cells(store, &[bucket], window)
+        .await?
+        .pop()
+        .ok_or_else(corrupt)
+}
+
+/// THE ONE READER of many distinct buckets of one window (the /metrics scrape), each cell exactly
+/// as [`read_ledger_cell`] reads it alone, all in ONE observation: both generations are pinned
+/// once, the base rows are read in point reads of at most `scan_items` addresses, each node-row
+/// family is one scan of the window's partition (all buckets at once), and one `guards_hold`
+/// proves the whole read unchanged. Retried while the sources change under it.
+pub(crate) async fn read_ledger_cells(
+    store: &CoreStore,
+    buckets: &[&str],
+    window: u64,
+) -> RecordStoreResult<Vec<LedgerCell>> {
+    if buckets.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut addresses = Vec::with_capacity(buckets.len() * 2);
+    for bucket in buckets {
+        addresses.push(shared::usage_row_address(bucket, window)?);
+        addresses.push(shared::usage_row_address(&era_bucket(bucket), window)?);
+    }
     for _ in 0..=store.limits().conflict_retries {
         let corrections_seen = generation(store, time_partition(NODE_CORRECTION, window)).await?;
         // The base partition's generation (join3 designer 1A BINDING): a value re-check alone
         // passes a base rewritten to the same bytes while the node rows moved under it.
         let base_seen = generation(store, time_partition(shared::USAGE, window)).await?;
-        let base = read_points(
-            store,
-            vec![
-                shared::usage_row_address(bucket, window)?,
-                shared::usage_row_address(&era_bucket(bucket), window)?,
-            ],
-        )
-        .await?;
-        let [plain_seen, dated_seen] = <[Expect; 2]>::try_from(base).map_err(|_| corrupt())?;
-        let usage = bucket_rows(store, NODE_USAGE, bucket, window).await?;
-        let corrections = bucket_rows(store, NODE_CORRECTION, bucket, window).await?;
-        let mut expects = vec![
-            corrections_seen,
-            base_seen,
-            plain_seen.clone(),
-            dated_seen.clone(),
-        ];
-        expects.extend(usage.iter().map(|row| Expect {
-            address: row.address.clone(),
-            value: Some(row.value.clone()),
-        }));
-        if !store
-            .guards_hold(&predicates(&expects))
-            .await
-            .map_err(failure)?
-        {
+        let mut base = Vec::with_capacity(addresses.len());
+        for chunk in addresses.chunks(store.limits().scan_items.max(1)) {
+            base.extend(read_points(store, chunk.to_vec()).await?);
+        }
+        if base.len() != addresses.len() {
+            return Err(corrupt());
+        }
+        let usage = bucket_rows(store, NODE_USAGE, buckets, window).await?;
+        let corrections = bucket_rows(store, NODE_CORRECTION, buckets, window).await?;
+        let mut cells = Vec::with_capacity(buckets.len());
+        let mut guards = vec![corrections_seen.predicate(), base_seen.predicate()];
+        for ((pair, usage), corrections) in base.chunks(2).zip(usage).zip(corrections) {
+            let [plain_seen, dated_seen] =
+                <[Expect; 2]>::try_from(pair.to_vec()).map_err(|_| corrupt())?;
+            let mut expects = vec![
+                corrections_seen.clone(),
+                base_seen.clone(),
+                plain_seen.clone(),
+                dated_seen.clone(),
+            ];
+            expects.extend(usage.iter().map(|row| Expect {
+                address: row.address.clone(),
+                value: Some(row.value.clone()),
+            }));
+            guards.extend(predicates(&expects[2..]));
+            cells.push(LedgerCell {
+                base_plain: usage_of(&plain_seen)?,
+                base_dated: usage_of(&dated_seen)?,
+                usage,
+                corrections,
+                expects,
+            });
+        }
+        if cells.len() != buckets.len() {
+            return Err(corrupt());
+        }
+        if !store.guards_hold(&guards).await.map_err(failure)? {
             continue;
         }
-        return Ok(LedgerCell {
-            base_plain: usage_of(&plain_seen)?,
-            base_dated: usage_of(&dated_seen)?,
-            usage,
-            corrections,
-            expects,
-        });
+        return Ok(cells);
     }
     Err(changing())
 }
