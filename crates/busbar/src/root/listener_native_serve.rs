@@ -167,11 +167,21 @@ fn clock_passed(clock: Pin<&mut Option<Sleep>>, cx: &mut Context<'_>) -> Poll<()
 }
 
 /// Observation of this original carrier's completed driver and retired actual writer.
-/// Only the supervisor below constructs this; a dropped waiter or stream number cannot.
+/// The supervisor below constructs this for every slot holding a unit's node handle; the one
+/// other maker is [`Self::never_handed`].
 pub(crate) struct NativeCarrierRetired {
     owner: Arc<StreamOwner>,
 }
 impl NativeCarrierRetired {
+    /// SETTLE-ON-DROP-2: the carrier of an answer whose unit's node handle never reached its
+    /// connection's slot (its preparation ended before the supervisor was handed it, a panic
+    /// included). Nothing of that answer was fed to a writer, and the supervisor, which sends a
+    /// receipt only for a slot holding a node handle, never sends one for it: this is its only
+    /// receipt. Made only by the unit's settlement when it is dropped un-handed
+    /// (`listener_native_data::DataSettlement`).
+    pub(super) fn never_handed(owner: Arc<StreamOwner>) -> Self {
+        Self { owner }
+    }
     pub(crate) fn owner(&self) -> &Arc<StreamOwner> {
         &self.owner
     }

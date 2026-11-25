@@ -89,6 +89,13 @@ pub(super) struct DataSettlement {
     /// unit dropped before its terminal retires on (its carrier is then already retired and its
     /// slot gone, so no carrier receipt follows).
     verdict: Option<DeliverySnapshot>,
+    /// The request's original stream owner, the one its unit's entry holds: what the carrier receipt of
+    /// an answer never handed to its connection names (SETTLE-ON-DROP-2).
+    stream: Arc<StreamOwner>,
+    /// The unit's node handle was handed out ([`Self::native_node_handle`]): to its connection's slot,
+    /// whose supervisor then sends the carrier receipt. Never handed, only a dropped settlement's own
+    /// receipt retires the carrier (`NativeCarrierRetired::never_handed`).
+    handed: std::sync::atomic::AtomicBool,
 }
 
 /// The generation a unit's request-log record is delivered on, and the id it carries.
@@ -140,7 +147,8 @@ fn refused_outcome(
 impl DataSettlement {
     /// A settlement after its head, as [`prepare_for`] makes one: of the installed unit `node`
     /// (its terminal slot `ordinary`) whose executing authority is `authority`, whose session is
-    /// `work` and whose unit's cut is `cut`; answered 200 on `app`, its session not yet joined.
+    /// `work` and whose unit's cut is `cut`, of the request whose stream owner is `stream`; answered
+    /// 200 on its request's App, its session not yet joined, its node handle not yet handed out.
     pub(super) fn after_head(
         authority: Arc<NativeDataPending>,
         billing: PortBilling,
@@ -148,8 +156,9 @@ impl DataSettlement {
         cut: tokio_util::sync::CancellationToken,
         node: NativeNodeHandle,
         ordinary: Arc<NativeOrdinaryTerminalSlot>,
-        app: Arc<busbar_kernel::state::App>,
+        stream: Arc<StreamOwner>,
     ) -> Self {
+        let app = Arc::clone(authority.binding().app());
         Self {
             authority,
             billing,
@@ -170,12 +179,17 @@ impl DataSettlement {
             plane: Arc::from("plane-keyed"),
             armed: true,
             verdict: None,
+            stream,
+            handed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
 
 /// The end a unit cut short is billed with, the one form every cut of this owner states: answered
-/// 502 by core, ran only if the plane reported a ran end (nothing is estimated), and cut.
+/// 502 by core, ran only if the plane reported a ran end (nothing is estimated), and cut. A
+/// settlement dropped before its terminal bills this cut also when its answer had gone out whole:
+/// its finish's checks never passed, so no fee is charged on an end nobody verified, while the usage
+/// the far end reported is charged (designer 1A-reds, 16:03).
 fn cut_end(ran: bool) -> busbar_kernel::plane_driver::UnitEnd {
     let mut end = end_of(502, ran);
     end.cut = true;
@@ -226,6 +240,8 @@ impl Drop for DataSettlement {
             // The task's own value settles by running, never by being dropped again.
             armed: false,
             verdict: self.verdict,
+            stream: Arc::clone(&self.stream),
+            handed: std::sync::atomic::AtomicBool::new(*self.handed.get_mut()),
         };
         busbar_contract::work_count::tally(busbar_contract::work_count::Work::TaskSpawn);
         drop(busbar_kernel::detached::spawn_detached(
@@ -235,7 +251,11 @@ impl Drop for DataSettlement {
 }
 
 impl DataSettlement {
+    /// The unit's node handle, for its connection's slot: the supervisor sends the carrier receipt
+    /// of every slot holding one, so a settlement whose handle went out never sends its own.
     pub(super) fn native_node_handle(&self) -> Option<NativeNodeHandle> {
+        self.handed
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         Some(self.node.clone())
     }
 
@@ -380,7 +400,27 @@ impl DataSettlement {
                 self.node
                     .delivered(&verdict, None, answered, self.attempts, self.ran, failed)
             }
-            None => self.node.unregistered(self.ran, failed),
+            None => {
+                let elected = self.node.unregistered(self.ran, failed);
+                // SETTLE-ON-DROP-2: its node handle never reached its connection's slot, so no
+                // supervisor receipt will ever come and nothing of the answer was fed to a writer:
+                // this is its carrier's one receipt (a receipt already held stays, first wins).
+                if !self.handed.load(std::sync::atomic::Ordering::Relaxed) {
+                    if let Err(error) =
+                        self.node
+                            .carrier_retired(super::NativeCarrierRetired::never_handed(Arc::clone(
+                                &self.stream,
+                            )))
+                    {
+                        tracing::warn!(
+                            plane = %self.plane,
+                            error = %error,
+                            "a dropped DATA settlement found no entry to retire its carrier on"
+                        );
+                    }
+                }
+                elected
+            }
         };
         if let Err(error) = elected {
             tracing::warn!(
@@ -390,10 +430,13 @@ impl DataSettlement {
             );
         }
         let settled = match self.authority.admitted() {
-            Some(admitted) => self
+            // A selected unit's money is not the ordinary callback's (its finish refuses it, above):
+            // its line is sealed only, until the selected admission is deleted
+            // (CORRECT-NOW-MONEY section 1; no production path admits one today).
+            Some(admitted) if admitted.selected.is_none() => self
                 .ordinary_terminal(&admitted.request, cut_end(self.ran))
                 .map(drop),
-            None => self.node.seal_ended().map(drop),
+            _ => self.node.seal_ended().map(drop),
         };
         if let Err(error) = settled {
             tracing::warn!(
@@ -406,7 +449,21 @@ impl DataSettlement {
 
     /// Registration never exposed a response feed. The caller first drops the unpublished
     /// body so its blocked producer can stop, then retains this join through actual retirement.
-    pub(super) async fn registration_failed(mut self) -> Result<(), InputError> {
+    /// Ended (not cut short), the unit's node handle is handed out with its result, for the
+    /// connection's slot, whose supervisor then sends the carrier receipt: a registration end cut
+    /// short (a panic, its future dropped) never handed it, so its drop retires the carrier
+    /// itself, and exactly one receipt is ever sent (SETTLE-ON-DROP-2).
+    pub(super) async fn registration_failed(
+        mut self,
+    ) -> (Result<(), InputError>, NativeNodeHandle) {
+        let ended = self.end_unregistered().await;
+        *self.handed.get_mut() = true;
+        (ended, self.node.clone())
+    }
+
+    /// [`Self::registration_failed`]'s end of the unit: its session joined, its end elected as
+    /// unregistered, its money settled as the cut it is.
+    async fn end_unregistered(&mut self) -> Result<(), InputError> {
         let failed = self.join_work().await;
         // Never registered: W04's carrier receipt is the physical half of this terminal.
         self.node.unregistered(self.ran, failed)?;
@@ -1236,7 +1293,7 @@ pub(super) async fn prepare_for(
     let (native_node, mut unit, ordinary) = node
         .install_native(
             &mut allocation,
-            stream_owner,
+            Arc::clone(&stream_owner),
             routes.post.clone(),
             &billing,
             classes.clone(),
@@ -1605,6 +1662,8 @@ pub(super) async fn prepare_for(
                 plane: serving_plane,
                 armed: true,
                 verdict: None,
+                stream: stream_owner,
+                handed: std::sync::atomic::AtomicBool::new(false),
             }),
         })
     }
