@@ -188,10 +188,10 @@ fn an_issuer_only_open_that_states_its_endpoint_pins_that_origin_for_the_generat
     }
 }
 
-/// Designer 2B 16:08: a bad statement leaves only that login unserved: the instance opens (its verifier serves),
-/// pins no origin, and says why in core's words, never the URL.
+/// Designer 2A R8 (with 2B 16:08): an unusable statement is IdP data: the instance opens (its verifier serves) and
+/// pins no origin; the reason core warns with is its own fixed words, never the URL.
 #[test]
-fn a_stated_http_or_user_info_endpoint_leaves_only_that_login_unserved() {
+fn a_stated_http_or_user_info_endpoint_opens_with_no_pin() {
     let long = format!("https://idp.example.com/{}", "a".repeat(2048));
     for bad in [
         "http://idp.example.com/authorize",
@@ -208,13 +208,8 @@ fn a_stated_http_or_user_info_endpoint_leaves_only_that_login_unserved() {
         let pinned = opened(&config).unwrap_or_else(|e| panic!("{bad}: the instance opens: {e:?}"));
         assert_eq!(pinned.stated, None, "{bad}");
         assert!(pinned.redirect.is_empty(), "{bad}: no login origin");
-        let text = pinned.unserved.unwrap_or_else(|| panic!("{bad}: says why"));
-        assert!(
-            text.starts_with(
-                "auth.row26 (module row26-stating): the authorization endpoint the plugin stated"
-            ),
-            "{bad}: {text}"
-        );
+        assert_eq!(pinned, AuthorizationOrigins::default(), "{bad}");
+        let text = pinned_origin(bad).expect_err("pins nothing");
         assert!(
             !text.contains("CANARY") && !text.contains("user:") && !text.contains("user@"),
             "{bad}: the URL is never repeated: {text}"
