@@ -1721,11 +1721,15 @@ retired key AND its new home. the first-boot migration rewrites all of them.
 | `auth.modules:` | the top-level `identity-providers:` map |
 | `auth.upstream_credentials:` | `pools.upstream_credentials:` (the all-pools default) + a per-pool override |
 | the whole `observability:` block, incl. `otlp_url` / `otlp_endpoint` | an `export:` instance with `module: otlp` and `settings.url` |
-| `observability.request_log_webhook_url` (and its `max_inflight_*` / `*_timeout_secs` siblings) | an `export:` instance with `module: request-log-webhook` and `settings.url` |
+| `observability.request_log_webhook_url`, `max_inflight_webhook_deliveries`, `webhook_delivery_timeout_secs` | an `export:` instance with `module: request-log-webhook` and `settings.url`, `settings.max_inflight_deliveries`, `settings.delivery_timeout_secs` |
 | `observability.emit_server_timing` | `advanced.response_headers.server_timing` |
-| the top-level `metrics:` block | an `export:` instance with `module: prometheus` and `settings.buffer_seconds` |
+| the top-level `metrics:` block (`buffer_seconds`, `key_gauge_limit`) | an `export:` instance with `module: prometheus`, the same names under `settings` |
+| a type-keyed `export:` block (`export.prometheus: { settings: … }`) | a named instance (`export.metrics: { module: prometheus, settings: … }`) |
+| the `generic-webhook` exporter | `request-log-webhook` |
 | `admin_insecure: true` | `admin_require_mtls: false`. **INVERTED**, so the safe posture is what an omitted key gives you |
 | a tap's single-valued `at: route` / `attempt` / `completion` | a hook's `phase:` **LIST**: `candidate` / `routing` / `response` (plus `request`) |
+
+`observability.otlp_url: null` was how the shipped example spelled "tracing off". Drop it rather than creating an `otlp` instance without a URL: `settings.url` is required.
 
 **Before (1.5.2):**
 
