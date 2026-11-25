@@ -111,7 +111,10 @@ fn overlaps(
 /// the plane pattern's leading literal segments, letter case folded. The router prefers a literal,
 /// so such a plane route would take requests on a path that instance owns, whatever the methods.
 /// A parameter in the plane pattern there takes nothing from the instance's own routes (their
-/// literal wins), so it is not counted as inside.
+/// literal wins), so it is not counted as inside; nor can it be: a shipped plane may lead with a
+/// parameter (`/{name}/v1/messages`), and counting it would refuse that plane beside any hook or
+/// export. An unmatched path in the namespace reaches such a plane as a parameter value, and its
+/// own admission answers it.
 fn intrudes(plane: &PathClaim<'_>, kind: Claimant, plugin: &PathClaim<'_>) -> bool {
     kind == Claimant::Plane
         && namespace(plugin.pattern).is_some_and(|root| {

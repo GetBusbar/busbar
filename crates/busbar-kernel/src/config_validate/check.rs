@@ -102,14 +102,17 @@ fn check_past_semantic(cfg: &RootCfg, c: Check<'_>) -> Result<Arc<dyn PluginRows
         fetch().map_err(Refusal::Plugins)?;
     }
     // The serving boot's full judgement: its registry build says `plugins: disabled`, in the boot
-    // lines' 1.5.5 slot (after metadata protection), once per process.
-    let registry = crate::preflight::plugins_preflight(
+    // lines' 1.5.5 slot (after metadata protection), once per process. The plugin routes are
+    // judged beside the routes of the planes this configuration seats, as the boot judges them.
+    let seated = crate::preflight::seated_planes(cfg);
+    let registry = crate::preflight::plugins_preflight_seating(
         cfg.store.as_ref(),
         cfg.auth.as_ref(),
         &cfg.identity_providers,
         &cfg.hooks,
         c.plugins,
         &cfg.export,
+        &|instance| seated.contains(instance),
     )
     .map_err(Refusal::Plugins)?;
     super::validate_provider_destinations(cfg, c.unset_env_vars, &|target| {
