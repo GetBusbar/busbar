@@ -152,3 +152,68 @@ fn a_pending_admissions_held_store_is_applied_before_its_emit_leaves() {
     }
     assert_eq!(host.seen(), [STORED, ELICIT]);
 }
+
+/// A = [STORE requestState, LOOKUP other, EMIT a] on the pending screen, which answers A's read
+/// now and holds its STORE; B = [EMIT b] is the plane's answer to that read, so it came after A.
+fn a_then_b() -> Script {
+    Script {
+        request: vec![
+            store(),
+            It::Lookup {
+                flags: 0,
+                limit: 1,
+                key: b"other".to_vec(),
+            },
+            It::Emit {
+                carrier: 7,
+                bytes: b"a",
+            },
+        ],
+        ..Script::default()
+    }
+    .answering(vec![vec![It::Emit {
+        carrier: 7,
+        bytes: b"b",
+    }]])
+}
+
+/// `a_then_b` through the pending admission as `run_pending_session` takes it (screen, release,
+/// then the held writes applied): the log of everything that happened, in order.
+fn pending(host: &Host) -> Vec<String> {
+    let lines = Lines(Arc::clone(&host.calls));
+    let script = a_then_b();
+    let resolver = Resolver::new(host, None);
+    let buffered = Buffered::new(&lines);
+    let (mut task, first) = Task::begin(&script, &req(), b"", &buffered).unwrap();
+    let mut held = Vec::new();
+    finish(task.resolve_before_admission(first, &mut held, &resolver, &buffered)).unwrap();
+    buffered.release();
+    for answer in held {
+        finish(task.resolve(answer, &mut Vec::new(), &resolver, &lines)).unwrap();
+    }
+    host.seen()
+}
+
+/// Strict order (reviewers 2A-move + 2A-sec, 07:30, c1): once an answer holds its EMITs behind its
+/// writes, every later EMIT of the session queues behind them, in answer order (a line protocol
+/// such as JSON-RPC reads them in the order the plane wrote them).
+#[test]
+fn a_later_answers_emit_queues_behind_an_earlier_answers_held_emit() {
+    assert_eq!(
+        pending(&Host::default()),
+        ["lookup other subject=false", STORED, "emit 7 a", "emit 7 b"]
+    );
+}
+
+/// The held EMITs of a failed write are dropped, and those queued behind them still leave after it.
+#[test]
+fn a_dropped_emit_lets_the_emits_queued_behind_it_go_in_order() {
+    let denied = Host {
+        store_denied: true,
+        ..Host::default()
+    };
+    assert_eq!(
+        pending(&denied),
+        ["lookup other subject=false", STORED, "emit 7 b"]
+    );
+}
