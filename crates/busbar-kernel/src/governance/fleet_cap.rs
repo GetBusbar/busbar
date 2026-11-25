@@ -434,23 +434,17 @@ impl GovState {
                 want: need.plus(&used),
                 need,
             };
-            // A lease's first claim since it opened or restarted reads the fleet's floor, whatever
-            // it already holds: a restarted lease may keep one metric's grant and judge another
-            // newly, and an entry the record lacks opens at this floor, so it must be the FLEET's
-            // count, never this node's own (FC-r1). Later claims of the lease pass its base: the
-            // record already holds an entry for every metric the lease judges.
-            let floor = if !floored {
-                match self.stored_cell_async(bucket_id, window).await {
-                    Ok(stored) => figures_with(&caps, unit, &extras, Some(&stored), window, cost)
-                        .unwrap_or_else(|| current.clone())
-                        .max(&base),
-                    Err(error) => {
-                        tracing::warn!(bucket = %bucket_id, %error, "fleet cap: the store's spend for this window could not be read; no credit claimed");
-                        continue;
-                    }
+            let floor = match self
+                .claim_floor(
+                    bucket_id, window, &caps, unit, &extras, floored, base, &current, cost,
+                )
+                .await
+            {
+                Ok(floor) => floor,
+                Err(error) => {
+                    tracing::warn!(bucket = %bucket_id, %error, "fleet cap: the store's spend for this window could not be read; no credit claimed");
+                    continue;
                 }
-            } else {
-                base
             };
             let claimed = ledger
                 .claim_named(
@@ -495,6 +489,38 @@ impl GovState {
             }
         }
         Some(claiming)
+    }
+
+    /// THE FLEET FLOOR a lease's next claim passes the ledger, one rule for a top-up
+    /// ([`Self::prepare_fleet_admission`]) and the tick's renewal ([`Self::renew_fleet_grants`]).
+    /// A lease's first claim since it opened or restarted (`floored` false) reads the fleet's
+    /// floor, whatever it already holds: a restarted lease may keep one metric's grant and judge
+    /// another newly, and an entry the record lacks opens at this floor, so it must be the FLEET's
+    /// count, never this node's own (FC-r1): the store's figures for the window, `current` when
+    /// they cannot be derived, never below `base`. Later claims of the lease pass its `base`: the
+    /// record already holds an entry for every metric the lease judges. `Err`: the store could not
+    /// be read, and the caller claims nothing.
+    async fn claim_floor(
+        &self,
+        bucket_id: &str,
+        window: u64,
+        caps: &Caps,
+        unit: &str,
+        extras: &[(&'static str, u128)],
+        floored: bool,
+        base: Figures,
+        current: &Figures,
+        cost: &crate::cost::CostBasis,
+    ) -> busbar_contract::records::RecordStoreResult<Figures> {
+        if floored {
+            return Ok(base);
+        }
+        let stored = self.stored_cell_async(bucket_id, window).await?;
+        Ok(
+            figures_with(caps, unit, extras, Some(&stored), window, cost)
+                .unwrap_or_else(|| current.clone())
+                .max(&base),
+        )
     }
 
     /// Return every lease's unspent credit to the fleet ledger (graceful shutdown), so the other
@@ -660,26 +686,25 @@ impl GovState {
             else {
                 continue;
             };
-            // A lease's first claim since it opened or restarted reads its floor, as a top-up does.
-            let floor = if !lease.floored {
-                match self.stored_cell_async(&bucket_id, lease.window).await {
-                    Ok(stored) => figures_with(
-                        &lease.caps,
-                        lease.unit,
-                        &lease.extras,
-                        Some(&stored),
-                        lease.window,
-                        cost,
-                    )
-                    .unwrap_or_else(|| current.clone())
-                    .max(&lease.base),
-                    Err(error) => {
-                        tracing::warn!(bucket = %bucket_id, %error, "fleet cap: the store's spend for this window could not be read; no credit renewed");
-                        continue;
-                    }
+            let floor = match self
+                .claim_floor(
+                    &bucket_id,
+                    lease.window,
+                    &lease.caps,
+                    lease.unit,
+                    &lease.extras,
+                    lease.floored,
+                    lease.base.clone(),
+                    &current,
+                    cost,
+                )
+                .await
+            {
+                Ok(floor) => floor,
+                Err(error) => {
+                    tracing::warn!(bucket = %bucket_id, %error, "fleet cap: the store's spend for this window could not be read; no credit renewed");
+                    continue;
                 }
-            } else {
-                lease.base.clone()
             };
             asks.push((bucket_id, lease, ask, floor));
         }
