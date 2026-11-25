@@ -1059,8 +1059,7 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
         let node = Arc::clone(drain.node());
         let journal = runtime.clone();
         let until = drain.until(Cut::Deadline).unwrap_or_else(Instant::now);
-        let retry =
-            Duration::from_millis(busbar_kernel::limits::usage_flush_interval_ms().clamp(1, 1_000));
+        let retry = busbar_kernel::config::limits::flush_interval();
         match drain
             .bounded(
                 Phase::Journal,
