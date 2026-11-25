@@ -152,7 +152,6 @@ fn authority_of(verb: KernelVerb) -> Authority {
         V::PlaneRecordWrite
         | V::ChainBreak
         | V::CommitUpgrade
-        | V::Adjust
         | V::AmendRateHistory => LEDGER,
         V::GetConfig
         | V::GetConfigDiff

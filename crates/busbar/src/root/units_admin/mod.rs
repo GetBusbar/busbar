@@ -649,12 +649,6 @@ async fn render_audit_view(
     }
 }
 
-pub(crate) type GroupKnown = Arc<dyn Fn(&str) -> bool + Send + Sync>;
-
-fn no_groups() -> GroupKnown {
-    Arc::new(|_| false)
-}
-
 pub(crate) struct CoreGovernance {
     dispatch: Arc<dyn AdminDispatch>,
 
@@ -670,12 +664,6 @@ pub(crate) struct CoreGovernance {
     node_amendments: Option<Arc<busbar_kernel_audit::amend::NodeAmendments>>,
 
     attribution: AmendAttribution,
-
-    granted: VerbScope,
-
-    groups: GroupKnown,
-
-    adjuster: adjust::UsageAdjuster,
 
     planes: PlaneLookup,
 
@@ -718,9 +706,6 @@ impl CoreGovernance {
             attribution: AmendAttribution {
                 principal: String::new(),
             },
-            granted: VerbScope::ReadOnly,
-            groups: no_groups(),
-            adjuster: adjust::no_ledger(),
             planes: no_planes(),
             records: None,
             replays: Arc::new(bound::ReplayCache::new()),
@@ -787,24 +772,6 @@ impl CoreGovernance {
     pub(crate) fn planed(mut self, planes: PlaneLookup, records: Option<PlaneRecordSink>) -> Self {
         self.planes = planes;
         self.records = records;
-        self
-    }
-
-    #[must_use]
-    pub(crate) fn grouped(mut self, groups: GroupKnown) -> Self {
-        self.groups = groups;
-        self
-    }
-
-    #[must_use]
-    pub(crate) fn adjusting(mut self, adjuster: adjust::UsageAdjuster) -> Self {
-        self.adjuster = adjuster;
-        self
-    }
-
-    #[must_use]
-    pub(crate) fn granted(mut self, granted: VerbScope) -> Self {
-        self.granted = granted;
         self
     }
 
@@ -903,32 +870,6 @@ impl busbar_core_admin::governance::Governance for CoreGovernance {
             )
             .await;
         }
-        let _effect = if verb == KernelVerb::Adjust {
-            match self.admit_effect().await {
-                Ok(guard) => guard,
-                Err(answer) => return Ok(answer),
-            }
-        } else {
-            None
-        };
-
-        if verb == KernelVerb::Adjust {
-            let scope = match self.granted {
-                VerbScope::Full => busbar_contract::authz::Scope::Full,
-                VerbScope::ReadOnly => busbar_contract::authz::Scope::ReadOnly,
-            };
-            return adjust::adjust_request(
-                &self.request,
-                request,
-                scope,
-                &self.attribution.principal,
-                self.replay_store.as_ref(),
-                &*self.groups,
-                &self.adjuster,
-            )
-            .await;
-        }
-
         match verb {
             KernelVerb::Verify => {
                 return bound::verify_effect(
@@ -2184,10 +2125,6 @@ pub(crate) struct AdminBinding {
 
     pub replay_store: Option<bound::ReplayStore>,
 
-    pub groups: GroupKnown,
-
-    pub adjuster: adjust::UsageAdjuster,
-
     pub planes: PlaneLookup,
 
     pub records: Option<PlaneRecordSink>,
@@ -2218,21 +2155,12 @@ impl AdminBinding {
             amendments: None,
             node_amendments: None,
             replay_store: None,
-            groups: no_groups(),
-            adjuster: adjust::no_ledger(),
             planes: no_planes(),
             records: None,
             trust: None,
             replays: Arc::new(std::sync::OnceLock::new()),
             mutations: Arc::new(busbar_kernel::ratelimit::MutationLimiter::new()),
         }
-    }
-
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn with_groups(mut self, groups: GroupKnown) -> Self {
-        self.groups = groups;
-        self
     }
 
     #[cfg(test)]
@@ -2617,9 +2545,6 @@ pub(crate) async fn route(
             },
         )
         .noting(binding.node_amendments.clone())
-        .granted(granted)
-        .grouped(Arc::clone(&binding.groups))
-        .adjusting(Arc::clone(&binding.adjuster))
         .planed(Arc::clone(&binding.planes), binding.records.clone())
         .trusting(binding.trust.clone())
         .attributed(resolved_actor(walk), Arc::clone(&walk.kernel_audited))
@@ -2818,34 +2743,12 @@ fn seal_root_only(walk: &AdminWalk, resolved: &ResolvedVerb, applied: bool) {
         return;
     }
     if let (true, Some(actor)) = (root_only, resolved_actor(walk)) {
-        let outcome = if kernel_verb(resolved) == Some(KernelVerb::Adjust) {
-            // Only the host-owned adjustment handler constructs this response. Never consult
-            // incoming request headers or a plugin's response to classify another operation.
-            adjustment_audit_outcome(walk.answer.as_ref(), applied)
-        } else if applied {
+        let outcome = if applied {
             busbar_kernel::audit_ring::OUTCOME_APPLIED
         } else {
             busbar_kernel::audit_ring::OUTCOME_REJECTED
         };
         busbar_kernel::audit_ring::AUDIT.record_by(action, resolved.template, outcome, &actor);
-    }
-}
-
-/// The audit outcome of an adjustment, read from the action body's host-written `effect`
-/// (the single-shape admin API 1.6 design §10.2: the outcome is in the body, not in a header).
-fn adjustment_audit_outcome(answer: Option<&AdminAnswer>, applied: bool) -> &'static str {
-    use busbar_contract::json::JsonValueTrait as _;
-    let body = answer.and_then(|answer| busbar_contract::json::parse_value(&answer.body).ok());
-    let effect = body
-        .as_ref()
-        .and_then(|body| body.get("effect"))
-        .and_then(|effect| effect.as_str());
-    match effect {
-        Some("unknown") => busbar_kernel::audit_ring::OUTCOME_DEGRADED,
-        Some("applied") => busbar_kernel::audit_ring::OUTCOME_APPLIED,
-        Some("not_applied") => busbar_kernel::audit_ring::OUTCOME_REJECTED,
-        _ if applied => busbar_kernel::audit_ring::OUTCOME_APPLIED,
-        _ => busbar_kernel::audit_ring::OUTCOME_REJECTED,
     }
 }
 
@@ -2880,8 +2783,6 @@ fn finish_of(outcome: &Outcome) -> busbar_contract::unit::FinishClass {
 mod admin_mount;
 pub(crate) use admin_mount::*;
 
-mod adjust;
-pub(crate) use adjust::live_adjuster;
 pub(crate) mod bound;
 pub(crate) mod live;
 pub(crate) mod records;

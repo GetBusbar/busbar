@@ -8,7 +8,7 @@
 //! GREEN TODAY AND MUST STAY GREEN: it guards the admin batch, which generates these names from the declaring
 //! plane's nouns. This crate's tests cannot seat the default image's planes, so the assertion reads the committed
 //! `openapi.json` (the document `api_revision.rs` pins and the drift tests hold the served one to). The hook attach
-//! targets `pools` / `pools.<pool>` and the `POST /adjust` body key are runtime surfaces, proven on the real binary
+//! targets `pools` / `pools.<pool>` are runtime surfaces, proven on the real binary
 //! by `dist/default`'s tests, not here.
 //!
 //! A member is served on a component when the component declares it: by name under `properties`, or by a

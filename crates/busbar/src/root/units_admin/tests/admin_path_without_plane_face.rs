@@ -1112,13 +1112,10 @@ async fn every_root_only_mutating_verb_seals_one_durable_row_and_a_read_seals_no
         );
     }
 
-    let rejected = [
-        ("/api/v1/admin/adjust", "adjust"),
-        (
-            "/api/v1/admin/ledger/amend-rate-history",
-            "amend_rate_history",
-        ),
-    ];
+    let rejected = [(
+        "/api/v1/admin/ledger/amend-rate-history",
+        "amend_rate_history",
+    )];
     for (path, verb) in rejected {
         let (status, _, _) = over(&mounted, "POST", path, b"{}".to_vec()).await;
         assert!(

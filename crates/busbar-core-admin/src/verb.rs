@@ -64,7 +64,7 @@ pub struct VerbRow {
     /// stateless dry-run POSTs are `ReadOnly`, everything else `Full`.
     pub scope: VerbScope,
     /// The verb keeps its own `Idempotency-Key` semantics (ADMIN-API-1.6 6.3), so the router layer
-    /// leaves the header to it: key mint and rotate, `adjust`, `plane-record-write`, `commit-upgrade`,
+    /// leaves the header to it: key mint and rotate, `plane-record-write`, `commit-upgrade`,
     /// `ledger/amend-rate-history`.
     pub self_idempotent: bool,
     /// The admin audit action the verb records, accepted or refused, one row per request
@@ -107,7 +107,6 @@ const fn audit_action_of(verb: KernelVerb) -> Option<&'static str> {
         V::PlaneRecordWrite => "plane_record_write",
         V::ChainBreak => "chain_break",
         V::CommitUpgrade => "commit_upgrade",
-        V::Adjust => "adjust",
         V::AmendRateHistory => "amend_rate_history",
         V::PutHooksNameAttachmentsTarget => "hook.attach",
         V::DeleteHooksNameAttachmentsTarget => "hook.detach",
@@ -197,7 +196,6 @@ const fn row(
             verb,
             KernelVerb::PostKeys
                 | KernelVerb::PostKeysIdRotate
-                | KernelVerb::Adjust
                 | KernelVerb::PlaneRecordWrite
                 | KernelVerb::CommitUpgrade
                 | KernelVerb::AmendRateHistory
@@ -286,7 +284,6 @@ pub enum KernelVerb {
     PlaneRecordWrite,
     ChainBreak,
     CommitUpgrade,
-    Adjust,
     AmendRateHistory,
     GetTrust,
     TrustApprove,
@@ -374,7 +371,6 @@ pub const TABLE: &[VerbRow] = table! {
     New PlaneRecordWrite "POST" "/api/v1/admin/plane-record-write" "plane_record_write";
     New ChainBreak "POST" "/api/v1/admin/chain-break" "chain_break";
     New CommitUpgrade "POST" "/api/v1/admin/commit-upgrade" "commit_upgrade";
-    New Adjust "POST" "/api/v1/admin/adjust" "adjust";
     New AmendRateHistory "POST" "/api/v1/admin/ledger/amend-rate-history" "amend_rate_history";
     New GetOperationsKey "GET" "/api/v1/admin/operations/{key}" "get_operations_key";
     New GetWhoami "GET" "/api/v1/admin/whoami" "get_whoami";
@@ -519,7 +515,6 @@ const fn answered_by_root(verb: KernelVerb) -> bool {
             | KernelVerb::MemberApprove
             | KernelVerb::PlaneRecordWrite
             | KernelVerb::CommitUpgrade
-            | KernelVerb::Adjust
             | KernelVerb::AmendRateHistory
             | KernelVerb::ChainBreak
             | KernelVerb::PostPluginsKindNameReopen
