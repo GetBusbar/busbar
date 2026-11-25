@@ -120,6 +120,13 @@ enum Inner {
     Live {
         tx: SyncSender<LiveJob>,
         busy: Arc<AtomicBool>,
+        /// The Bootstrap thread kept open for as long as the notary runs: it ends only when every
+        /// sender is gone, and the boot and sealer handles drop after their phases. Before the
+        /// switch the unit checkpoint sink held this sender for the process; with that sink and
+        /// its batch job deleted nothing did, and the thread exited once boot ended (BUSBAR-2049
+        /// `bootstrap_signer_panic` on a healthy node). Both threads now end together, when the
+        /// notary stops.
+        _bootstrap: SyncSender<Job>,
     },
     Boot {
         tx: SyncSender<Job>,
@@ -171,7 +178,7 @@ impl SignerHandle<Live> {
         stamp: Stamp,
     ) -> Result<oneshot::Receiver<Result<Stamp, SignFailure>>, SignFailure> {
         probe();
-        let Inner::Live { tx, busy } = &self.inner else {
+        let Inner::Live { tx, busy, .. } = &self.inner else {
             return Err(SignFailure::Gone);
         };
         if busy.swap(true, Ordering::AcqRel) {
@@ -382,7 +389,11 @@ pub(crate) fn spawn(notary: Notary, bootstrap: BootstrapSigner) -> std::io::Resu
         .name("busbar-audit-signer".into())
         .spawn(move || bootstrap_thread(bootstrap, boot_rx))?;
     Ok(Signers {
-        live: handle::<Live>(Inner::Live { tx: live_tx, busy }),
+        live: handle::<Live>(Inner::Live {
+            tx: live_tx,
+            busy,
+            _bootstrap: boot_tx.clone(),
+        }),
         boot: handle::<Seal>(Inner::Boot {
             tx: boot_tx.clone(),
         }),
