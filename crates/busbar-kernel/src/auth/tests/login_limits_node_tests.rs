@@ -686,8 +686,9 @@ fn the_shared_budget_hides_no_exempt_or_account_row_and_the_first_still_latches(
         AuditBudget::Shared,
         now,
     );
-    assert!(
-        !again.record && !again.first,
+    assert_eq!(
+        (again.record, again.first),
+        (false, false),
         "latched: counted, no second warn"
     );
 
@@ -698,8 +699,9 @@ fn the_shared_budget_hides_no_exempt_or_account_row_and_the_first_still_latches(
         AuditBudget::Exempt,
         now,
     );
-    assert!(
-        node.record && node.first,
+    assert_eq!(
+        (node.record, node.first),
+        (true, true),
         "a node ceiling's row is outside every budget"
     );
     for i in 0..ACCOUNT_AUDIT_BUDGET_PER_MINUTE {
@@ -722,8 +724,9 @@ fn the_shared_budget_hides_no_exempt_or_account_row_and_the_first_still_latches(
         AuditBudget::Account,
         now,
     );
-    assert!(
-        !spent.record && spent.first,
+    assert_eq!(
+        (spent.record, spent.first),
+        (false, true),
         "the accounts' own budget is spent in its turn"
     );
     let next = g.admit(
