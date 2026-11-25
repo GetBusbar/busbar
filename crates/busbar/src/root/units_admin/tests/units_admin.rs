@@ -4014,6 +4014,48 @@ async fn a_correction_that_would_cut_inside_a_stored_row_is_refused() {
     }
 }
 
+/// A March correction whose `rates` are `rows`, each a JSON object's text.
+#[cfg(test)]
+fn a_rates_correction(rows: &[String]) -> Vec<u8> {
+    format!(
+        r#"{{"effective_from":0,"effective_until":86400000,"rates":[{}],"reason":"vendor corrected the March price sheet"}}"#,
+        rows.join(",")
+    )
+    .into_bytes()
+}
+
+#[cfg(test)]
+fn a_rate_row(micro: u32) -> String {
+    format!(r#"{{"lane":"gpt","class":"input","micro_per_unit":{micro}.0}}"#)
+}
+
+#[tokio::test]
+async fn a_correction_with_more_rate_rows_than_the_cap_is_refused_and_records_nothing() {
+    let history = a_seeded_history();
+    let rows: Vec<String> = (0..=MAX_AMEND_RATES).map(|_| a_rate_row(1)).collect();
+    let (result, records) = amend_at(&history, &a_rates_correction(&rows), ARRIVED * 1_000).await;
+    assert!(
+        matches!(result, Err(GovernanceError::Validation)),
+        "{} rows is past the cap and must be refused: {result:?}",
+        MAX_AMEND_RATES + 1
+    );
+    assert_eq!(history.len(), 1, "nothing appended");
+    assert_eq!(records, 0, "nothing recorded in the journal");
+}
+
+#[tokio::test]
+async fn a_correction_naming_one_lane_and_class_twice_is_refused_and_records_nothing() {
+    let history = a_seeded_history();
+    let rows = [a_rate_row(1), a_rate_row(3)];
+    let (result, records) = amend_at(&history, &a_rates_correction(&rows), ARRIVED * 1_000).await;
+    assert!(
+        matches!(result, Err(GovernanceError::Validation)),
+        "a duplicate (lane, class) row must be refused: {result:?}"
+    );
+    assert_eq!(history.len(), 1, "nothing appended");
+    assert_eq!(records, 0, "nothing recorded in the journal");
+}
+
 #[tokio::test]
 async fn a_correction_on_row_boundaries_applies() {
     let arrival = 2 * DAY_MS + 10 * HOUR_MS;

@@ -2569,6 +2569,10 @@ pub const NO_STORE: &str = "no store is bound";
 
 pub const NOT_A_COUNTERPARTY: &str = "not a counterparty the instance declares";
 
+/// A sighting of an item whose name is over the name cap, or a new item past the per-counterparty
+/// item cap.
+pub const ITEM_REFUSED: &str = "the item name is too long or the counterparty holds too many items";
+
 pub const NO_WORKERS: &str = "no workers are bound";
 
 pub const WORKERS_REFUSED: &str = "the workers refused the store call";
@@ -2887,6 +2891,7 @@ impl KernelServices {
             Err(Unjudged::UnknownCounterparty) => {
                 return Ran::Now(Stored::refused(NOT_A_COUNTERPARTY));
             }
+            Err(Unjudged::ItemRefused) => return Ran::Now(Stored::refused(ITEM_REFUSED)),
         };
         let answer = Stored::ready(sight_code(sight));
         let Some((d, workers)) = durable.filter(|_| effect != Effect::None) else {
@@ -2982,6 +2987,7 @@ impl KernelServices {
             Ok(sight) => Stored::ready(sight_code(sight)),
             Err(Unjudged::UnknownInstance) => Stored::refused(NOT_ADMITTED),
             Err(Unjudged::UnknownCounterparty) => Stored::refused(NOT_A_COUNTERPARTY),
+            Err(Unjudged::ItemRefused) => Stored::refused(ITEM_REFUSED),
         }
     }
 
@@ -3064,6 +3070,7 @@ impl KernelServices {
             }
             Err(Unjudged::UnknownInstance) => Ran::Now(Stored::refused(NOT_ADMITTED)),
             Err(Unjudged::UnknownCounterparty) => Ran::Now(Stored::refused(NOT_A_COUNTERPARTY)),
+            Err(Unjudged::ItemRefused) => Ran::Now(Stored::refused(ITEM_REFUSED)),
         }
     }
 
