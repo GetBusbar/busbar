@@ -495,6 +495,49 @@ pub fn admin_grant_rows() -> impl Iterator<Item = &'static VerbRow> {
     })
 }
 
+/// THE ROUTER'S `Idempotency-Key` RULE, in one place: the admin router's preconditions layer
+/// (`v1::json::generation::preconditions`) retains and replays a keyed request when its method
+/// writes (anything but `GET`/`HEAD`) and the verb it matched, if any, does not keep its own key
+/// semantics ([`VerbRow::self_idempotent`]). The OpenAPI generator declares the header from the
+/// same rule ([`VerbRow::layer_idempotent`]).
+#[must_use]
+pub fn layer_replays(method: &str, matched: Option<&VerbRow>) -> bool {
+    !matches!(method, "GET" | "HEAD") && !matched.is_some_and(|row| row.self_idempotent)
+}
+
+/// The verbs the composition root answers itself (busbar `root/units_admin`: the
+/// `execute_new_verb` arms and the recovery verb), never handing the request to the admin
+/// router, so its preconditions layer never sees them. A key such a verb honours, it honours on
+/// its own: the self-idempotent verbs, and the trust decisions through the root's replay wrapper.
+const fn answered_by_root(verb: KernelVerb) -> bool {
+    matches!(
+        verb,
+        KernelVerb::Verify
+            | KernelVerb::GetTrust
+            | KernelVerb::TrustApprove
+            | KernelVerb::TrustRevoke
+            | KernelVerb::MemberApprove
+            | KernelVerb::PlaneRecordWrite
+            | KernelVerb::CommitUpgrade
+            | KernelVerb::Adjust
+            | KernelVerb::AmendRateHistory
+            | KernelVerb::ChainBreak
+            | KernelVerb::PostPluginsKindNameReopen
+    )
+}
+
+impl VerbRow {
+    /// Whether the admin router's preconditions layer retains and replays this verb's request
+    /// sent with `Idempotency-Key`: [`layer_replays`] on a verb the router serves. Every such
+    /// operation declares the header in the OpenAPI document.
+    #[must_use]
+    pub fn layer_idempotent(&self) -> bool {
+        self.class != Class::Named
+            && !answered_by_root(self.verb)
+            && layer_replays(self.method, Some(self))
+    }
+}
+
 #[must_use]
 pub fn verb_for(method: &str, path: &str) -> Option<KernelVerb> {
     admin_rows()
