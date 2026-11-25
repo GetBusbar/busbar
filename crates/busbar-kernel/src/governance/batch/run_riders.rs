@@ -37,6 +37,7 @@ use super::final_flush::commit::{
 use super::run_tail::{
     Rode, RunBook, RunEnd, RunEntry, RunId, RunMark, RunTail, UnreadReason, RUN_RIDER_IDS,
 };
+use super::{CellKey, MoneyTail, Segment};
 use crate::host_work::Reference;
 use crate::plane_driver::port_work::{RunFlush, StoreWork};
 
@@ -60,7 +61,8 @@ pub fn ride(book: &mut RunBook, writer: &mut MoneyWriter) {
 /// AFTER THE TICK: each rider end told back to the book by id. Ids below [`RUN_RIDER_IDS`]
 /// belong to another owner (C2X's corrections) and are never told to the book. A committed final
 /// is told to `spend` (the node's admission view) once, before the book ends it.
-pub fn ended(book: &mut RunBook, outcome: &TickOutcome, spend: Option<&dyn RunSpend>) {
+pub fn ended(book: &mut RunBook, outcome: &TickOutcome, spend: Option<&dyn RunSpend>) -> usize {
+    let mut unposted = 0;
     for end in &outcome.riders {
         let (id, rode) = match end {
             RiderEnd::Committed(RiderId(id)) => (*id, Rode::Committed),
@@ -78,22 +80,26 @@ pub fn ended(book: &mut RunBook, outcome: &TickOutcome, spend: Option<&dyn RunSp
         }
         if matches!(rode, Rode::Committed) {
             if let (Some(spend), Some(RunEntry::Close(tail))) = (spend, book.boarded(id)) {
-                spent(spend, tail);
+                unposted += spent(spend, tail);
             }
         }
         book.rode(id, rode);
     }
+    if unposted > 0 {
+        tracing::warn!(
+            unposted,
+            "committed run cells this node's admission view did not take; the cold read brings them in from the store"
+        );
+    }
+    unposted
 }
 
-/// A committed final's usage, told to the admission view: one call per metering row (the payer
-/// member, the binding's lane, the stated classes).
-fn spent(spend: &dyn RunSpend, tail: &RunTail) {
+/// A committed final's money, told to the admission view: exactly the cells its run tail wrote.
+fn spent(spend: &dyn RunSpend, tail: &RunTail) -> usize {
     if !matches!(tail.receipt().mark, RunMark::Billed) {
-        return;
+        return 0;
     }
-    for (identity, delta) in tail.tail().meters() {
-        spend.spent(&identity.common.0, &identity.common.2, &delta.usage_units);
-    }
+    spend.spent(tail.tail())
 }
 
 /// Every run StoreWork found past its close time (its ceiling and the margin), closed ONCE with
@@ -156,41 +162,100 @@ pub async fn after_commit(book: &mut RunBook, work: &StoreWork) -> RunFlush {
 
 /// The node's ADMISSION VIEW of a committed run final (design rule 7): the usage is real spend,
 /// posted in full even past a cap; the cap then refuses the next create. The committed rows are
-/// this node's own rows, never merged back as another node's, so the view is told here, once.
+/// this node's own rows, which the cold read never merges into a cell it already holds, so the
+/// view is told here, once.
+///
+/// NO SECOND BILL (IX-J REVIEW 15:53 BLOCKER): the spend is already in the store, in the same
+/// candidate as its receipt. The view is raised with NO money tail and NO metering row, never
+/// through the seam, and on exactly the cells the run tail wrote (CHANGE 2: the binding's chain,
+/// the statement's window and era; nothing re-derived from the key at commit time).
 pub trait RunSpend {
-    fn spent(&self, member: &str, lane: &str, units: &BTreeMap<String, Count>);
+    /// `tail` committed: raise the view by its cells. Returns the cells the view did not take (no
+    /// cell held here yet, a cell on another window, an unresolved correction, a segment a run
+    /// never writes): counted by [`ended`]; the cold read installs a bucket's whole committed
+    /// total (own rows included) when it first holds the bucket.
+    fn spent(&self, tail: &MoneyTail) -> usize;
 }
 
-/// [`RunSpend`] over the node's governance: the payer member's key, its chain at `now`.
+/// [`RunSpend`] over the node's governance (IX-J REVIEW 15:53 CHANGE 3): per cell, the bucket's
+/// budget shard WRITE lock, the lock the cold-read merge (`hydrate::merge_others`) takes; no
+/// metering lock (no metering row is written).
 pub struct GovSpend<'a> {
     pub gov: &'a crate::governance::GovState,
-    pub cost: &'a crate::cost::CostBasis,
-    /// The key of a member id (production: `GovState::lookup_by_sub`).
-    pub key_of: &'a (dyn Fn(&str) -> Option<Arc<crate::governance::VirtualKey>> + Sync),
-    pub now: u64,
 }
 
 impl RunSpend for GovSpend<'_> {
-    fn spent(&self, member: &str, lane: &str, units: &BTreeMap<String, Count>) {
-        let Some(key) = (self.key_of)(member) else {
-            tracing::warn!(
-                member,
-                "a run final's payer has no key here; its spend is in the store only"
-            );
-            return;
-        };
-        let era = crate::rate_apply::era_at(self.now.saturating_mul(1000));
-        if let Err(error) = self
-            .gov
-            .record_counts_served_in_era(self.cost, &key, "", lane, None, units, self.now, era)
-        {
-            tracing::warn!(
-                member,
-                ?error,
-                "a run final's spend was not counted in the admission view"
-            );
+    fn spent(&self, tail: &MoneyTail) -> usize {
+        tail.cells()
+            .filter(|(key, delta)| !raise(self.gov, key, **delta))
+            .count()
+    }
+}
+
+/// Raise one in-memory budget cell by a committed run tail's `delta` on `key`: its count AND its
+/// flushed watermark together, so the cell's own debt (`cur - flushed`) is unchanged and no tail
+/// is ever built from it (the cold-read merge's rule). `false`: not taken (see [`RunSpend`]).
+fn raise(gov: &crate::governance::GovState, key: &CellKey, delta: i128) -> bool {
+    use crate::governance::{parse_cohort_tag, BudgetEra, LaneCell};
+    let Segment::Unit { lane, unit, era } = &key.segment else {
+        return false;
+    };
+    if delta < 0 {
+        return false;
+    }
+    let cohort = match era {
+        None => BudgetEra::from(0),
+        Some(tag) => match parse_cohort_tag(tag) {
+            Ok(Some(cohort)) if cohort != BudgetEra::from(0) => cohort,
+            _ => return false,
+        },
+    };
+    let mut cells = gov.budget.write(&key.bucket);
+    let Some(cell) = cells.get_mut(key.bucket.as_str()) else {
+        return false;
+    };
+    if cell.correction.is_some() || cell.window_start != key.window {
+        return false;
+    }
+    let at = cell
+        .lanes
+        .iter()
+        .position(|row| *row.lane == **lane && row.cohort() == cohort);
+    match at {
+        Some(at) => {
+            let row = &mut cell.lanes[at];
+            let next = |counts: &BTreeMap<String, Count>| {
+                counts
+                    .get(unit.as_str())
+                    .map_or(0, |count| count.micros())
+                    .checked_add(delta)
+            };
+            let (Some(cur), Some(flushed), Some(flushed_era)) =
+                (next(&row.cur), next(&row.flushed), next(&row.flushed_era))
+            else {
+                return false;
+            };
+            row.cur.insert(unit.clone(), Count::from_micros(cur));
+            row.flushed
+                .insert(unit.clone(), Count::from_micros(flushed));
+            row.flushed_era
+                .insert(unit.clone(), Count::from_micros(flushed_era));
+        }
+        None => {
+            let counts = BTreeMap::from([(unit.clone(), Count::from_micros(delta))]);
+            let Some(row) = LaneCell::in_cohort(
+                Arc::from(lane.as_str()),
+                cohort,
+                counts.clone(),
+                counts.clone(),
+                counts,
+            ) else {
+                return false;
+            };
+            cell.lanes.push(row);
         }
     }
+    true
 }
 
 #[cfg(test)]
