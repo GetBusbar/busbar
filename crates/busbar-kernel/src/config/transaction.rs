@@ -341,17 +341,26 @@ where
     let joined = tokio::spawn(crate::audit::auditlog::scope_request(
         audit_request,
         crate::auth::effect::scope(context.clone(), async move {
-            let result = super::generation::scoped_async(
-                Some(generation),
-                apply(&handle, outcome, mode, context.as_ref(), guard.authority),
-            )
+            // Designer 2A-sec 22:49 g3: a panic in the apply is caught here so it cannot skip the
+            // restore below; it is resumed right after, so it still propagates (the join fails).
+            let result = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+                super::generation::scoped_async(
+                    Some(generation),
+                    apply(&handle, outcome, mode, context.as_ref(), guard.authority),
+                ),
+            ))
             .await;
             // Designer 2A-sec 22:34 g2: every path from the build to publication ends here, so a
             // candidate that was not published (a failed persist, rate commit, conflict or swap
-            // refusal; a step after the build that failed; an answer without a commit) is dropped
-            // here, and what its build named in the at-rest key marker is restored by
+            // refusal; a step after the build that failed or panicked; an answer without a commit)
+            // is dropped here, and what its build named in the at-rest key marker is restored by
             // compare-and-set, under the config guard, before the next transaction may begin.
             unpublished.restore_unpublished().await;
+            // The guard is still held: a resumed panic releases it as it unwinds, after the restore.
+            let result = match result {
+                Ok(result) => result,
+                Err(panic) => std::panic::resume_unwind(panic),
+            };
             #[cfg(any(test, feature = "test-support"))]
             crate::test_hooks::diag_stall::mark("txn.release");
             drop(guard);
