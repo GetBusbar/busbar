@@ -895,8 +895,8 @@ async fn plugin_records_operations_stay_within_their_clock_read_budget() {
 /// `RunOpening::dispatch_after` once the node's money tick (MW's real writer on this Store, the run
 /// work lane beside it) recorded the run. The tick's store work is counted apart, to prove the
 /// counter sees this Store (the tick does store work; the request does none). LIMIT: the
-/// DurableDecider WORK_OPEN arm that composes these pieces is not wired at this tip (IX-B / J1);
-/// when it is, this entry measures that arm.
+/// DurableDecider WORK_OPEN arm composes these pieces as `StoreWork::open_billed_run` (RUN-ONCE-WIRE);
+/// this entry still composes them by hand (`open_run` + the book's `bind`), not through that arm.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_run_create_makes_no_store_call_on_its_request() {
     use crate::native_listener_fixture::{with_native_fixture, Deployment};
