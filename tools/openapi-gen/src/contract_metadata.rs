@@ -330,7 +330,8 @@ fn exact_metadata(value: &mut Value) {
 /// closed body is read (`keys::lift_plane_grants`); every key view serves them back.
 pub(super) const PLANE_GRANT_PATTERN: &str = "^allowed_[a-z][a-z0-9_]*$";
 
-/// Declare the plane grants on the key mint and on every key view (CONSOLE-API-GAPS #2).
+/// Declare the plane grants on the key mint, the key PATCH and every key view (CONSOLE-API-GAPS #2):
+/// `update_key` lifts them before its closed body is read, as `create_key` does.
 pub(super) fn plane_grants(schemas: &mut Map<String, Value>) {
     let grant = json!({
         "type": ["array", "null"],
@@ -339,6 +340,7 @@ pub(super) fn plane_grants(schemas: &mut Map<String, Value>) {
     });
     for name in [
         "CreateKeyReq",
+        "UpdateKeyReq",
         "KeyView",
         "CreatedKeyView",
         "RotatedKeyView",
