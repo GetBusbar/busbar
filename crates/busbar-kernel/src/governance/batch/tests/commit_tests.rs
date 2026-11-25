@@ -1112,7 +1112,7 @@ async fn a_receipt_rider_commits_in_the_money_batch_and_a_conflicted_one_leaves_
         key: b"run-1".to_vec(),
     };
     let rider = |id: u64, body: &[u8], widgets: i128| Rider {
-        id: RiderId(id),
+        id: RiderId(RUN_RIDER_IDS | id),
         kind: RiderKind::Receipt,
         predicates: vec![(receipt.clone(), Expect::Absent)],
         puts: vec![(receipt.clone(), Secret::new(body.to_vec()))],
@@ -1123,7 +1123,10 @@ async fn a_receipt_rider_commits_in_the_money_batch_and_a_conflicted_one_leaves_
     let from = faults.commits();
     let outcome = money.tick(ids(&first)).await;
     assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
-    assert_eq!(outcome.riders, vec![RiderEnd::Committed(RiderId(1))]);
+    assert_eq!(
+        outcome.riders,
+        vec![RiderEnd::Committed(RiderId(RUN_RIDER_IDS | 1))]
+    );
     let sent = faults.sent_since(from);
     assert_eq!(sent.len(), 1, "the rider rode the money batch");
     assert!(predicates(&sent[0]).contains(&(receipt.clone(), None)));
@@ -1135,7 +1138,7 @@ async fn a_receipt_rider_commits_in_the_money_batch_and_a_conflicted_one_leaves_
     assert_eq!(
         outcome.riders,
         vec![RiderEnd::Conflicted {
-            id: RiderId(2),
+            id: RiderId(RUN_RIDER_IDS | 2),
             seen: vec![Some(b"receipt one".to_vec())],
         }]
     );
@@ -1387,7 +1390,7 @@ async fn two_riders_with_one_operation_id_apply_once_and_the_writer_lives() {
         key: b"operation-1".to_vec(),
     };
     let rider = |id: u64| Rider {
-        id: RiderId(id),
+        id: RiderId(RUN_RIDER_IDS | id),
         kind: RiderKind::Receipt,
         predicates: vec![(receipt.clone(), Expect::Absent)],
         puts: vec![(receipt.clone(), Secret::new(b"receipt of op 1".to_vec()))],
@@ -1403,9 +1406,9 @@ async fn two_riders_with_one_operation_id_apply_once_and_the_writer_lives() {
     assert_eq!(
         outcome.riders,
         vec![
-            RiderEnd::Committed(RiderId(1)),
+            RiderEnd::Committed(RiderId(RUN_RIDER_IDS | 1)),
             RiderEnd::Conflicted {
-                id: RiderId(2),
+                id: RiderId(RUN_RIDER_IDS | 2),
                 seen: vec![Some(b"receipt of op 1".to_vec())],
             },
         ],
@@ -1507,7 +1510,7 @@ async fn a_rider_that_is_not_a_valid_commit_is_refused_alone_and_the_writer_live
         key: b"twice".to_vec(),
     };
     money.ride(Rider {
-        id: RiderId(1),
+        id: RiderId(RUN_RIDER_IDS | 1),
         kind: RiderKind::Receipt,
         predicates: vec![
             (receipt.clone(), Expect::Absent),
@@ -1523,7 +1526,7 @@ async fn a_rider_that_is_not_a_valid_commit_is_refused_alone_and_the_writer_live
     assert!(!outcome.terminal());
     assert_eq!(outcome.riders.len(), 1, "{outcome:?}");
     assert!(
-        matches!(outcome.riders[0], RiderEnd::Refused { id: RiderId(1), .. }),
+        matches!(&outcome.riders[0], RiderEnd::Refused { id, .. } if *id == RiderId(RUN_RIDER_IDS | 1)),
         "{outcome:?}"
     );
     assert_eq!(outcome.committed, vec![tagged[0].0]);
@@ -1664,7 +1667,7 @@ async fn a_run_rider_over_the_declared_bound_is_handed_to_its_owner_and_never_co
         key: b"run-over-the-bound".to_vec(),
     };
     money.ride(Rider {
-        id: RiderId(7),
+        id: RiderId(RUN_RIDER_IDS | 7),
         kind: RiderKind::Receipt,
         predicates: vec![(receipt.clone(), Expect::Absent)],
         puts: vec![(receipt, Secret::new(vec![0x5a; 100 * 1024]))],
@@ -1677,7 +1680,7 @@ async fn a_run_rider_over_the_declared_bound_is_handed_to_its_owner_and_never_co
     assert_eq!(
         outcome.riders,
         vec![RiderEnd::Refused {
-            id: RiderId(7),
+            id: RiderId(RUN_RIDER_IDS | 7),
             refusal: Refusal::TooLarge,
         }]
     );
@@ -1788,7 +1791,7 @@ fn run_rider(id: u64, key: &[u8], micros: i128) -> (Rider, Address) {
         key: key.to_vec(),
     };
     let rider = Rider {
-        id: RiderId(id),
+        id: RiderId(RUN_RIDER_IDS | id),
         kind: RiderKind::Receipt,
         predicates: vec![(receipt.clone(), Expect::Absent)],
         puts: vec![(receipt.clone(), Secret::new(b"run-done".to_vec()))],
@@ -1820,7 +1823,7 @@ async fn a_rider_is_never_refused_alone_for_a_cause_that_is_not_its_own() {
     let outcomes = settle(&mut money, Vec::new()).await;
     assert_eq!(
         rider_ends(&outcomes),
-        vec![RiderEnd::Committed(RiderId(11))]
+        vec![RiderEnd::Committed(RiderId(RUN_RIDER_IDS | 11))]
     );
     assert_eq!(money.stats().refused_riders, 0);
     assert_eq!(
@@ -1834,7 +1837,10 @@ async fn a_rider_is_never_refused_alone_for_a_cause_that_is_not_its_own() {
     let held = vec![unit(5)];
     let tagged = ids(&held);
     let more = settle(&mut money, tagged.clone()).await;
-    assert_eq!(rider_ends(&more), vec![RiderEnd::Committed(RiderId(12))]);
+    assert_eq!(
+        rider_ends(&more),
+        vec![RiderEnd::Committed(RiderId(RUN_RIDER_IDS | 12))]
+    );
     assert_eq!(committed(&more), vec![tagged[0].0]);
     assert_eq!(money.stats().refused_riders, 0);
     assert_eq!(
@@ -1861,13 +1867,16 @@ async fn the_rider_invalid_alone_is_the_one_refused_and_the_innocent_one_commits
     let tagged = ids(&held);
     let outcomes = settle(&mut money, tagged.clone()).await;
     let ends = rider_ends(&outcomes);
-    assert!(ends.contains(&RiderEnd::Committed(RiderId(21))), "{ends:?}");
+    assert!(
+        ends.contains(&RiderEnd::Committed(RiderId(RUN_RIDER_IDS | 21))),
+        "{ends:?}"
+    );
     assert_eq!(
         ends.iter()
             .filter(|end| matches!(end, RiderEnd::Refused { .. }))
             .collect::<Vec<_>>(),
         vec![&RiderEnd::Refused {
-            id: RiderId(22),
+            id: RiderId(RUN_RIDER_IDS | 22),
             refusal: Refusal::Invalid(format!(
                 "{:?}",
                 busbar_contract::persistence::InvalidCandidate::DuplicatePredicate
@@ -2187,7 +2196,8 @@ async fn a_rider_whose_id_and_kind_disagree_is_refused_alone_and_the_others_comm
     let store = writer(&faults).await;
     let mut money = open(&store, 341).await;
     let (honest, honest_receipt) = run_rider(RUN_RIDER_IDS | 1, b"run-honest", 40);
-    let (low_receipt, low_address) = run_rider(5, b"run-low-id", 60);
+    let (mut low_receipt, low_address) = run_rider(5, b"run-low-id", 60);
+    low_receipt.id = RiderId(5);
     let (mut high_correction, high_address) = run_rider(RUN_RIDER_IDS | 2, b"run-high-id", 70);
     high_correction.kind = RiderKind::Correction;
     money.ride(honest);
