@@ -158,7 +158,82 @@ pub struct Carry {
     pub destination: String,
     pub window: u64,
     pub period: String,
+    /// The source address's TOTAL as THE ONE READER reads it ([`ReaderRows`]), written to the
+    /// destination as its frozen base.
     pub raw: UsageLedger,
+}
+
+/// THE ONE READER's view of a carried address (SW-PT, money doctor ruling on SW-ADMIN OPEN-2).
+/// Every carried address is a bucket's plain row or its dated (`era_bucket`) row. After the flip
+/// either one is the frozen shared base PLUS every node's usage rows PLUS every correction row,
+/// read as one observation by `batch::bucket_totals` (the reader hydrate and the cold read use).
+/// The transition reads, carries and checks that TOTAL, and writes it to the destination as its
+/// frozen base (`put_usage`). It never copies a node or correction row under another principal.
+/// The source's node and correction rows are left in place, the way its shared row always was,
+/// so the source still reads its preimage. On a store holding only shared rows the total is the
+/// shared row byte for byte (the facade adds nothing when no node row exists).
+struct ReaderRows(BTreeMap<String, String>);
+
+impl ReaderRows {
+    /// Every dated address of `buckets`, mapped back to its plain bucket.
+    fn of<'a>(buckets: impl IntoIterator<Item = &'a str>) -> Self {
+        Self(
+            buckets
+                .into_iter()
+                .map(|bucket| (crate::governance::era_bucket(bucket), bucket.to_owned()))
+                .collect(),
+        )
+    }
+
+    /// The addresses `carry` names (both ends).
+    fn of_carry<'a>(carry: impl IntoIterator<Item = &'a Carry>) -> Self {
+        Self::of(
+            carry
+                .into_iter()
+                .flat_map(|c| [c.source.as_str(), c.destination.as_str()]),
+        )
+    }
+
+    /// `address`'s total at `window` and whether its bucket-window read with no deficit (a
+    /// segment below zero reads as 0 in the one clamp; its deficit is returned beside it).
+    async fn read(
+        &self,
+        core: &Arc<CoreStore>,
+        address: &str,
+        window: u64,
+    ) -> Result<(UsageLedger, bool), String> {
+        let (bucket, dated) = match self.0.get(address) {
+            Some(plain) => (plain.as_str(), true),
+            None => (address, false),
+        };
+        let totals = crate::governance::batch::bucket_totals(core, bucket, window)
+            .await
+            .map_err(|e| error_text(&e))?;
+        let clean = totals.deficits.is_empty();
+        Ok((if dated { totals.dated } else { totals.plain }, clean))
+    }
+
+    /// `address`'s total at `window`, as the one reader reads it.
+    async fn total(
+        &self,
+        core: &Arc<CoreStore>,
+        address: &str,
+        window: u64,
+    ) -> Result<UsageLedger, String> {
+        Ok(self.read(core, address, window).await?.0)
+    }
+
+    /// Whether `address` holds nothing at `window`: a zero total and no deficit, so no node or
+    /// correction row hides under a zero shared row.
+    async fn vacant(
+        &self,
+        core: &Arc<CoreStore>,
+        address: &str,
+        window: u64,
+    ) -> Result<bool, String> {
+        let (total, clean) = self.read(core, address, window).await?;
+        Ok(clean && total == UsageLedger::default())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -737,23 +812,17 @@ pub async fn prepare(
         .map_err(|e| error_text(&e))?;
     denylist_before.sort();
     let mut carry = Vec::new();
-    for (source, destination, window, period) in
-        addresses(&specification, &groups, specification.cutover)?
-    {
-        if core
-            .ledger()
-            .get_usage(&destination, window)
-            .await
-            .map_err(|e| error_text(&e))?
-            != UsageLedger::default()
-        {
+    let cells = addresses(&specification, &groups, specification.cutover)?;
+    let reader = ReaderRows::of(
+        cells
+            .iter()
+            .flat_map(|(source, destination, _, _)| [source.as_str(), destination.as_str()]),
+    );
+    for (source, destination, window, period) in cells {
+        if !reader.vacant(&core, &destination, window).await? {
             return Err("destination usage is occupied; merging is forbidden".into());
         }
-        let raw = core
-            .ledger()
-            .get_usage(&source, window)
-            .await
-            .map_err(|e| error_text(&e))?;
+        let raw = reader.total(&core, &source, window).await?;
         carry.push(Carry {
             source,
             destination,
@@ -1604,22 +1673,13 @@ async fn inspect(
     {
         return Err("revocation inventory changed".into());
     }
+    let reader = ReaderRows::of_carry(&plan.carry);
     for c in &plan.carry {
-        if core
-            .ledger()
-            .get_usage(&c.source, c.window)
-            .await
-            .map_err(|e| error_text(&e))?
-            != c.raw
-        {
+        if reader.total(&core, &c.source, c.window).await? != c.raw {
             return Err("source usage preimage changed".into());
         }
-        let actual = core
-            .ledger()
-            .get_usage(&c.destination, c.window)
-            .await
-            .map_err(|e| error_text(&e))?;
-        if actual != UsageLedger::default() && !(allow_after && actual == c.raw) {
+        let (actual, clean) = reader.read(&core, &c.destination, c.window).await?;
+        if !clean || (actual != UsageLedger::default() && !(allow_after && actual == c.raw)) {
             return Err("destination usage preimage changed".into());
         }
     }
@@ -1686,22 +1746,13 @@ async fn inspect_extra(
     carry: &[Carry],
     complete: bool,
 ) -> Result<(), String> {
+    let reader = ReaderRows::of_carry(carry);
     for cell in carry {
-        if core
-            .ledger()
-            .get_usage(&cell.source, cell.window)
-            .await
-            .map_err(|e| error_text(&e))?
-            != cell.raw
-        {
+        if reader.total(&core, &cell.source, cell.window).await? != cell.raw {
             return Err("rollover source usage preimage changed".into());
         }
-        let actual = core
-            .ledger()
-            .get_usage(&cell.destination, cell.window)
-            .await
-            .map_err(|e| error_text(&e))?;
-        if actual != cell.raw && (complete || actual != UsageLedger::default()) {
+        let (actual, clean) = reader.read(&core, &cell.destination, cell.window).await?;
+        if !clean || (actual != cell.raw && (complete || actual != UsageLedger::default())) {
             return Err("rollover destination usage preimage changed".into());
         }
     }
@@ -1748,9 +1799,13 @@ pub async fn apply(
     } else {
         Vec::new()
     };
-    for (source, destination, window, period) in
-        addresses(&plan.specification, &plan.groups_before, now)?
-    {
+    let cells = addresses(&plan.specification, &plan.groups_before, now)?;
+    let reader = ReaderRows::of(
+        cells
+            .iter()
+            .flat_map(|(source, destination, _, _)| [source.as_str(), destination.as_str()]),
+    );
+    for (source, destination, window, period) in cells {
         if plan
             .carry
             .iter()
@@ -1759,20 +1814,10 @@ pub async fn apply(
         {
             continue;
         }
-        if core
-            .ledger()
-            .get_usage(&destination, window)
-            .await
-            .map_err(|e| error_text(&e))?
-            != UsageLedger::default()
-        {
+        if !reader.vacant(&core, &destination, window).await? {
             return Err("rollover destination is occupied; implicit merging is forbidden".into());
         }
-        let raw = core
-            .ledger()
-            .get_usage(&source, window)
-            .await
-            .map_err(|e| error_text(&e))?;
+        let raw = reader.total(&core, &source, window).await?;
         extra.push(Carry {
             source,
             destination,
@@ -1911,6 +1956,10 @@ pub async fn apply(
         }
     }
     // All mutations are absolute. Unknown replies leave the durable pending fence in place.
+    // The carried total lands as the destination's FROZEN BASE (its shared row): `check` proved
+    // the destination vacant through the one reader (no node or correction row), so the base is
+    // its whole total. Exactly once by this receipt: an absolute put under the pending fence of
+    // `plan_sha256`, re-put to the same value on resume, never an addend.
     for c in plan.carry.iter().chain(extra.iter()) {
         let current = core
             .ledger()
@@ -2002,14 +2051,9 @@ async fn verify_poststate(
     if carried_denials(plan).iter().any(|id| !denied.contains(id)) {
         return Err("incomplete principal denial transition".into());
     }
+    let reader = ReaderRows::of_carry(&plan.carry);
     for c in &plan.carry {
-        if core
-            .ledger()
-            .get_usage(&c.destination, c.window)
-            .await
-            .map_err(|e| error_text(&e))?
-            != c.raw
-        {
+        if reader.total(&core, &c.destination, c.window).await? != c.raw {
             return Err("incomplete usage carry".into());
         }
     }
