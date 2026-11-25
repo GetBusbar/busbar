@@ -1176,8 +1176,13 @@ async fn a_line_of_a_plane_declaring_only_per_request_is_charged_no_per_session_
         ..Default::default()
     };
     let lane = busbar_kernel::plane_driver::port::PortSeat::instance_lane("tools");
+    // The plane's declared usage classes: per_request among them, no per_session.
+    let declared = busbar_kernel::plane_driver::port_billing::declared_fee_units(&[
+        PER_REQUEST.to_string(),
+        "tokens".to_string(),
+    ]);
 
-    let _grant = admit_line_on(&gov, &cost, &key, lane.as_str())
+    let _grant = admit_line_on(&gov, &cost, &key, lane.as_str(), declared)
         .await
         .expect("the line is admitted");
 
