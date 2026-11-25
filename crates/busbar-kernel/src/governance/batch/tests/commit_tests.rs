@@ -2151,3 +2151,143 @@ async fn a_rider_whose_id_and_kind_disagree_is_refused_alone_and_the_others_comm
         "a refused rider's money is not written"
     );
 }
+
+/// Every line of `lines` naming rider `id` (its `rider` field).
+fn naming_rider(lines: &[String], id: u64) -> Vec<String> {
+    let rider = format!("rider={id} ");
+    lines
+        .iter()
+        .filter(|line| line.contains(&rider))
+        .cloned()
+        .collect()
+}
+
+/// Designer 1 review burst 19:40, FREEZE ITEM M1: a TERMINAL writer never writes what it holds and
+/// a restart takes a new node id, so a run rider's money it holds is a bill no process writes, and
+/// its owner is never told (no rider end leaves a terminal writer). Its money is coded ONCE
+/// (BUSBAR-8036, naming the rider), as a held tail's is; a rider handed after the end too. Each
+/// line says whether its batch was handed to the store (`in_doubt`: the batch may have applied, so
+/// the node's rows are compared before any correction, never a second bill): here a send answered
+/// a conflict that applied nothing, then the watermark was overwritten behind the writer's back, so
+/// the batch in flight is in doubt and what was handed after it is not.
+#[tokio::test]
+async fn a_terminal_writer_codes_its_held_riders_money_once_and_marks_what_may_have_applied() {
+    let (logs, _guard) = capture();
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let node = 401;
+    let mut money = open(&store, node).await;
+    let (sent_rider, sent_receipt) = run_rider(61, b"run-in-the-batch-in-flight", 40);
+    money.ride(sent_rider);
+    faults.conflict_without_apply.store(1, Ordering::SeqCst);
+    let sent = ids(&[unit(31)]);
+    let first = money.tick(sent.clone()).await;
+    assert!(matches!(first.end, TickEnd::Uncertain(_)), "{first:?}");
+    let foreign = Watermark {
+        seq: 9,
+        digest: [3; 32],
+    };
+    let overwrite = PreparedCandidate::new(Candidate {
+        id: store.next_id().unwrap(),
+        codec: CANDIDATE_VERSION,
+        predicates: Vec::new(),
+        mutations: vec![Mutation::Put {
+            address: watermark_address(node).unwrap(),
+            value: Secret::new(foreign.encode(node)),
+        }],
+        time: None,
+        result: Secret::new(Vec::new()),
+    })
+    .unwrap();
+    store.submit(overwrite).await.unwrap();
+    let later = ids(&[unit(32)]);
+    let refused = money.tick(later.clone()).await;
+    assert!(matches!(refused.end, TickEnd::Refused(_)), "{refused:?}");
+    assert!(refused.riders.is_empty(), "no rider end: {refused:?}");
+    let (late_rider, late_receipt) = run_rider(62, b"run-handed-after-the-end", 50);
+    money.ride(late_rider);
+    assert!(money.tick(Vec::new()).await.terminal());
+    assert!(money.tick(Vec::new()).await.terminal());
+    let lines = logs.lines_with("BUSBAR-8036");
+    assert_eq!(naming(&lines, sent[0].0), 1, "{lines:?}");
+    assert_eq!(naming(&lines, later[0].0), 1, "{lines:?}");
+    let in_flight = naming_rider(&lines, RUN_RIDER_IDS | 61);
+    let handed_late = naming_rider(&lines, RUN_RIDER_IDS | 62);
+    assert_eq!(in_flight.len(), 1, "the rider in flight once: {lines:?}");
+    assert_eq!(
+        handed_late.len(),
+        1,
+        "the rider handed late once: {lines:?}"
+    );
+    assert!(
+        in_flight[0].contains("in_doubt=true") && in_flight[0].contains("delta=40"),
+        "{in_flight:?}"
+    );
+    assert!(
+        handed_late[0].contains("in_doubt=false") && handed_late[0].contains("delta=50"),
+        "{handed_late:?}"
+    );
+    let tail_line = |id: TailId| {
+        let unit = format!("unit={} ", id.0);
+        lines
+            .iter()
+            .find(|line| line.contains(&unit))
+            .cloned()
+            .unwrap_or_default()
+    };
+    assert!(tail_line(sent[0].0).contains("in_doubt=true"), "{lines:?}");
+    assert!(
+        tail_line(later[0].0).contains("in_doubt=false"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        lines.len(),
+        4,
+        "two tails and two riders, each once: {lines:?}"
+    );
+    assert_eq!(
+        read_rows(&store, vec![sent_receipt, late_receipt])
+            .await
+            .unwrap(),
+        vec![None, None]
+    );
+    assert!(stored(&store).await.is_empty(), "nothing applied");
+}
+
+/// FREEZE ITEM M1 (the statement, pinned): a terminal writer KEEPS every tail it holds until the
+/// process ends. None is reported refused or committed (no unit retires on it: the node's money
+/// commit watermark only moves on an applied tick), no outbox place is returned (the flusher's
+/// count stands), and the money latch, no batch ever committing again, stalls and stays stalled:
+/// every request that would create a money tail is refused until a restart.
+#[tokio::test]
+async fn a_terminal_writer_keeps_its_held_tails_their_places_and_the_stall_until_restart() {
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let mut money = open(&store, 411).await;
+    let latch = Arc::clone(&money.latch);
+    latch.publish_outbox(2);
+    invalid_next_as(1, InvalidCandidate::Version);
+    let held = ids(&[unit(41), unit(42)]);
+    let first = money.tick(held.clone()).await;
+    assert!(matches!(first.end, TickEnd::Refused(_)), "{first:?}");
+    let again = money.tick(Vec::new()).await;
+    assert!(again.terminal(), "{again:?}");
+    for outcome in [&first, &again] {
+        assert!(
+            outcome.refused.is_empty(),
+            "none reported refused: {outcome:?}"
+        );
+        assert!(outcome.committed.is_empty(), "none committed: {outcome:?}");
+        assert!(matches!(outcome.pass(), Pass::Fenced(_)), "{outcome:?}");
+    }
+    assert_eq!(money.pending(), 2, "every held tail is kept");
+    assert_eq!(money.stats().refused_tails, 0);
+    assert_eq!(latch.held(), 2, "no outbox place is returned");
+    let past = Instant::now() + latch.limit() + Duration::from_secs(1);
+    assert!(latch.observe(past), "no batch commits: the latch stalls");
+    assert!(!latch.admit(), "money-creating requests are refused");
+    assert!(money.tick(Vec::new()).await.terminal());
+    assert!(latch.stalled(), "nothing clears it before a restart");
+    assert_eq!(money.pending(), 2);
+    assert!(stored(&store).await.is_empty(), "nothing applied");
+}
