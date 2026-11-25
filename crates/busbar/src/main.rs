@@ -1735,6 +1735,7 @@ async fn run(
         tokio::spawn(root::durability::run_cold_reads(
             gov,
             reads,
+            app_handle.clone(),
             shutdown_tx.subscribe(),
         ));
     }

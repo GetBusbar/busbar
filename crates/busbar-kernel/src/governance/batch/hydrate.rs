@@ -812,6 +812,9 @@ pub struct ColdReads {
     tick: u64,
     buckets: BTreeMap<String, Tracked>,
     deficits: Vec<BucketDeficits>,
+    /// What [`GovState::track_budgeted`] last tracked from: the cost scheme (held weakly, so its
+    /// address is never reused while held), and the key cache's size and revision.
+    budgeted: Option<(std::sync::Weak<crate::cost::CostBasis>, usize, u64)>,
 }
 
 impl ColdReads {
@@ -833,12 +836,17 @@ impl ColdReads {
 
     /// Track a bucket budgeted after boot (a new key or group), read at its next tick.
     pub fn track(&mut self, bucket: &str, period: &str) {
-        self.buckets
-            .entry(bucket.to_owned())
-            .or_insert_with(|| Tracked {
+        // Looked up before the id is copied: a tracked bucket costs no allocation per tick.
+        if self.buckets.contains_key(bucket) {
+            return;
+        }
+        self.buckets.insert(
+            bucket.to_owned(),
+            Tracked {
                 period: period.to_owned(),
                 seen: None,
-            });
+            },
+        );
     }
 
     /// Forget what a bucket's cell holds: call when its cell is dropped or rebuilt, so the next
@@ -1253,14 +1261,42 @@ fn shift_own(cell: &mut BudgetCell, segment: &Segment, by: i128) -> RecordStoreR
 }
 
 impl GovState {
-    /// Track the buckets budgeted after boot (stub: the red test's entry).
+    /// THE BUCKETS BUDGETED AFTER BOOT (designer 1A-SWITCH bar 2): track every budgeted bucket the
+    /// cost scheme `cost` and this node's key cache name ([`ColdReads::track`]), by the rule boot
+    /// hydrate tracks them (`state_hydration_buckets`: every key's own bucket, every group bucket),
+    /// so a group or key budgeted after boot is read fleet-wide from the next cold read, not per
+    /// node until a restart. The cold-read loop calls it before each `cold_read_tick`, with the
+    /// cost scheme of the generation this governance serves. In memory, no store call; the key
+    /// cache is copied only when the cost scheme, or the cache's size or revision, changed since
+    /// the last call, so an unchanged tick costs one read lock. Answers how many buckets it newly
+    /// tracked.
     pub fn track_budgeted(
         &self,
         reads: &mut ColdReads,
         cost: &Arc<crate::cost::CostBasis>,
     ) -> usize {
-        let _ = (reads, cost);
-        0
+        let keys: Vec<crate::governance::VirtualKey> = {
+            let caches = self.caches.read().unwrap_or_else(|p| p.into_inner());
+            let (size, revision) = (caches.by_id.len(), caches.revision);
+            let unchanged = reads.budgeted.as_ref().is_some_and(|(basis, was, at)| {
+                std::ptr::eq(basis.as_ptr(), Arc::as_ptr(cost)) && *was == size && *at == revision
+            });
+            if unchanged {
+                return 0;
+            }
+            reads.budgeted = Some((Arc::downgrade(cost), size, revision));
+            caches
+                .by_id
+                .values()
+                .map(|key| key.as_ref().clone())
+                .collect()
+        };
+        let tracked = reads.buckets.len();
+        let buckets = crate::off_path::governance::state::state_hydration_buckets(&keys, cost);
+        for (bucket, period, _) in buckets {
+            reads.track(&bucket, period);
+        }
+        reads.buckets.len() - tracked
     }
 
     /// BOOT HYDRATE over the new layout (replaces `hydrate_budgets_async` at the switch). In order:
@@ -1290,6 +1326,7 @@ impl GovState {
             tick: 0,
             buckets: BTreeMap::new(),
             deficits: Vec::new(),
+            budgeted: None,
         };
         for (bucket_id, period, group) in buckets {
             let window = budget_window(period, now);
@@ -1510,7 +1547,21 @@ impl GovState {
             // `total` holds this node's own correction totals: the new cell holds them.
             let held = OwnShift::of(&cell, own);
             let instance = Arc::downgrade(&cell.live);
-            self.fleet.others_merged(bucket, window, None, &cell);
+            if self.fleet.enabled() {
+                // SW-FLEET BLOCKER 2: the installed total holds this node's own committed rows
+                // (its own corrections too), which are its consumption, never the others'. A live
+                // lease last measured this cell as those own rows (the total less the others)
+                // plus the others it held as last merged (`from`, this window's): only the
+                // others' change since moves its base.
+                let mut own_rows = difference(to, total)?;
+                for (segment, count) in from.map(|(from, _)| from).into_iter().flatten() {
+                    let slot = own_rows.entry(segment.clone()).or_default();
+                    *slot = slot.checked_add(*count).ok_or_else(overflow)?;
+                }
+                let before = measured(BudgetCell::fresh(window), &own_rows)?;
+                self.fleet
+                    .others_merged(bucket, window, Some(&before), &cell);
+            }
             crate::governance::sharded::put(&mut cells, bucket, cell);
             held.keep();
             return Ok(Some((true, instance)));
@@ -1562,13 +1613,39 @@ impl GovState {
         }
         let changed =
             !change.is_empty() || before != held.totals || cell.window_start != live.window_start;
-        self.fleet
-            .others_merged(bucket, window, Some(&*live), &cell);
+        // SW-FLEET CHANGE 4: a merge that changed nothing moves no lease (and clones no cell).
+        if changed && self.fleet.enabled() {
+            // This node's own corrections are its consumption, never the others' (as in the
+            // no-cell branch): the lease is shown the cell before the merge with their change
+            // already in it, so only the others' change moves its base.
+            let mut shown = live.clone();
+            if shown.window_start < window {
+                shown.roll(window);
+            }
+            for (segment, by) in difference(&before, &held.totals)? {
+                shift_own(&mut shown, &segment, by)?;
+            }
+            self.fleet
+                .others_merged(bucket, window, Some(&shown), &cell);
+        }
         let instance = Arc::downgrade(&live.live);
         *live = cell;
         held.keep();
         Ok(Some((changed, instance)))
     }
+}
+
+/// The cell a lease of this node last measured, for the fleet hook (SW-FLEET BLOCKER 2): `cell`
+/// with `held` added per segment, where it is above zero. A segment below zero is left out: that
+/// reads `before` higher than the lease measured it, so the merge moves the lease's base less and
+/// this node's consumption reads higher (early refusal, never late).
+fn measured(mut cell: BudgetCell, held: &BTreeMap<Segment, i128>) -> RecordStoreResult<BudgetCell> {
+    for (segment, count) in held {
+        if *count > 0 {
+            shift(&mut cell, segment, *count)?;
+        }
+    }
+    Ok(cell)
 }
 
 #[cfg(test)]
