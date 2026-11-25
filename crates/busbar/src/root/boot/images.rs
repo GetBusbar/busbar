@@ -749,8 +749,77 @@ pub(crate) fn process() -> Result<Arc<ProcessResources>, String> {
     static PROCESS: std::sync::OnceLock<Result<Arc<ProcessResources>, String>> =
         std::sync::OnceLock::new();
     PROCESS
-        .get_or_init(|| ProcessResources::new().map(Arc::new))
+        .get_or_init(|| {
+            // Before any instance exists, so every breaker transition is audited.
+            busbar_plugin_loader::instance::set_health_sink(plugin_health_row);
+            // PLUGIN-FAULT-POLICY v3: the admin door's no-verdict 503 states an open auth provider's
+            // remaining cooldown as its Retry-After.
+            busbar_kernel::auth::set_open_auth_cooldown(|| {
+                busbar_plugin_loader::instance::open_cooldown_remaining(
+                    busbar_plugin_abi::types::KindCode::Auth,
+                )
+            });
+            // Designer 2A-sec-B K2: a stopped auth provider's no-verdict 503 states no Retry-After.
+            busbar_kernel::auth::set_stopped_auth(|| {
+                busbar_plugin_loader::instance::kind_stopped(
+                    busbar_plugin_abi::types::KindCode::Auth,
+                )
+            });
+            // PLUGIN-FAULT-POLICY v3 N7: an open plane instance's 503 states its remaining cooldown as Retry-After.
+            busbar_kernel::refusal::set_open_plane_cooldown(|| {
+                busbar_plugin_loader::instance::open_cooldown_remaining(
+                    busbar_plugin_abi::types::KindCode::Plane,
+                )
+            });
+            // PLUGIN-FAULT-POLICY v3 N8: each instance's breaker on /metrics.
+            busbar_kernel::breaker_readout::set_plugin_breakers(plugin_breaker_readings);
+            ProcessResources::new().map(Arc::new)
+        })
         .clone()
+}
+
+/// PLUGIN-FAULT-POLICY v3 N8: the plugin instance breakers as `/metrics` reads them at a scrape and `/stats` shows them.
+fn plugin_breaker_readings() -> Vec<busbar_kernel::breaker_readout::PluginBreakerReading> {
+    busbar_plugin_loader::instance::breaker_views()
+        .into_iter()
+        .map(
+            |view| busbar_kernel::breaker_readout::PluginBreakerReading {
+                kind: view.kind,
+                instance: view.instance.to_string(),
+                state: view.gauge(),
+                trips: view.trips,
+                since: view.since,
+                cooldown_until: view.cooldown_until,
+                ok: view.ok,
+                err: view.err,
+                last_reason: view.last_reason,
+            },
+        )
+        .collect()
+}
+
+/// ADMIN-API-1.6 section 17: a live plugin instance's breaker changed state (PLUGIN-FAULT-POLICY v3);
+/// one `plugin.health` row per transition with the state and cause words, never coalesced (two
+/// transitions in one second are two rows).
+fn plugin_health_row(
+    kind: &'static str,
+    instance: &str,
+    state: busbar_plugin_loader::instance::HealthState,
+    cause: busbar_plugin_loader::instance::HealthCause,
+) {
+    // S6: a cache hit admits without calling the instance, so an auth instance stopped on integrity evidence
+    // has every verdict it gave dropped; an open one (a transient fault) keeps its cache.
+    if state == busbar_plugin_loader::instance::HealthState::Stopped
+        && kind == busbar_contract::kinds::codes::KindCode::Auth.word()
+    {
+        busbar_kernel::auth::verdicts::flush_stopped(instance);
+    }
+    busbar_kernel::audit::events::engine_transition(busbar_kernel::audit::events::plugin_health(
+        kind,
+        instance,
+        state.word(),
+        cause.word(),
+    ));
 }
 
 /// The start stage's native image prepare (WP3 step 2): the configured `plugins:` block's images verified,

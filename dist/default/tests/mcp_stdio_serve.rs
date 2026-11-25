@@ -413,13 +413,7 @@ fn a_budgeted_stdio_session_serves_within_budget_and_refuses_over_it() {
             }));
             line = child.recv();
         }
-        // DIAGNOSTIC: the node's log rides the failure (which line its limit refused, and why).
-        assert_eq!(
-            line["id"],
-            format!("call-{i}"),
-            "{line}\n--- the node's log:\n{}",
-            child.stderr_so_far()
-        );
+        assert_eq!(line["id"], format!("call-{i}"), "{line}");
         if line.get("result").is_some() {
             successes += 1;
             let rendered = serde_json::to_string(&line).unwrap();

@@ -319,3 +319,51 @@ async fn a_record_of_an_unknown_version_grants_nothing() {
         Err(Error::Corrupt)
     ));
 }
+
+/// FC-r6: the one floored return. The record holds seven requests and the window has counted nine
+/// (work a claim's floor has yet to bring in): a return of three owed with that floor leaves nine
+/// (a plain subtraction would leave four, below what the window has counted), and a return whose
+/// floor is under the record less what is owed gives it all back.
+#[tokio::test]
+async fn a_floored_return_never_lowers_an_entry_below_its_floor() {
+    let store = FleetCapStore::new(crate::real_store::core().await);
+    assert_eq!(
+        store
+            .claim("group:g@day", 3, CAPS, ask(1, 7), requests(0))
+            .await
+            .unwrap(),
+        Claimed::Granted(requests(7))
+    );
+    store
+        .release_named(
+            "group:g@day",
+            3,
+            UNNAMED_COUNT,
+            &[],
+            &requests(3),
+            &requests(9),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.granted("group:g@day", 3).await.unwrap(),
+        Some(requests(9)),
+        "a return never takes the entry below its floor"
+    );
+    store
+        .release_named(
+            "group:g@day",
+            3,
+            UNNAMED_COUNT,
+            &[],
+            &requests(4),
+            &requests(2),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.granted("group:g@day", 3).await.unwrap(),
+        Some(requests(5)),
+        "above its floor the whole return is given back"
+    );
+}

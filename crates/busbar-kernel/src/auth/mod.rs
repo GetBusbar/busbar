@@ -1765,22 +1765,99 @@ pub struct AdminNoVerdict;
 /// [`admin_unavailable_response`] for an admin chain that yielded no verdict, with its
 /// [`AdminNoVerdict`] mark.
 fn admin_no_verdict_response() -> Response {
-    let mut resp = admin_unavailable_response();
+    let mut resp = admin_unavailable_response_with(admin_auth_retry_after());
     resp.extensions_mut().insert(AdminNoVerdict);
     resp
 }
 
+/// PLUGIN-FAULT-POLICY v3: where the remaining cooldown of an open auth provider comes from (whole seconds; None
+/// = no auth provider is open). The root installs it from the plugin breakers before any instance opens; a
+/// second installation is ignored. Read only when a no-verdict 503 is built, never on an admitted request.
+static OPEN_AUTH_COOLDOWN: std::sync::OnceLock<fn() -> Option<u64>> = std::sync::OnceLock::new();
+
+/// Install where an open auth provider's remaining cooldown is read.
+pub fn set_open_auth_cooldown(source: fn() -> Option<u64>) {
+    let _ = OPEN_AUTH_COOLDOWN.set(source);
+}
+
+/// The remaining cooldown of an open auth provider (None: none is open, or no source is installed): one load.
+pub(crate) fn open_auth_cooldown() -> Option<u64> {
+    OPEN_AUTH_COOLDOWN.get().and_then(|source| source())
+}
+
+/// Row 2a's `Retry-After` (designer 2A-sec-A ruling 16:09, one computation with the admin door's): the data
+/// plane's 503 while an auth provider is open states its remaining `cooldown`.
+/// At least 1 s (a cooldown that just passed), never above the configured ceiling, whole seconds. None while no
+/// provider is open: a stopped one does not recover by itself, so no wait is stated (K2).
+pub(crate) fn data_auth_wait(cooldown: Option<u64>) -> Option<u32> {
+    cooldown.map(|left| u32::try_from(open_wait_secs(left)).unwrap_or(u32::MAX))
+}
+
+/// The one bound on a stated wait for an open provider: at least 1 s, at most the plugin cooldown ceiling (a
+/// backward wall-clock step cannot inflate it).
+fn open_wait_secs(cooldown: u64) -> u64 {
+    cooldown.clamp(1, busbar_kernel_breaker::cfg::PLUGIN_COOLDOWN_CEILING_SECS)
+}
+
+/// The `Retry-After` seconds of a no-verdict 503 for an open provider's remaining `cooldown`: at least 1 (a
+/// cooldown that just passed, or none open, retries in a second), never above the ceiling.
+fn retry_after_of_cooldown(cooldown: Option<u64>) -> u64 {
+    open_wait_secs(cooldown.unwrap_or(0))
+}
+
+/// Designer 2A-sec-B K2: where the admin door reads whether an auth provider is STOPPED (integrity evidence: it does
+/// not recover by itself). The root installs it from the plugin breakers (one load, no lock); a second installation
+/// is ignored. Read only when a no-verdict 503 is built.
+static STOPPED_AUTH: std::sync::OnceLock<fn() -> bool> = std::sync::OnceLock::new();
+
+/// Install where a stopped auth provider is read.
+pub fn set_stopped_auth(source: fn() -> bool) {
+    let _ = STOPPED_AUTH.set(source);
+}
+
+/// The admin door's no-verdict 503 wait (designer 2A-sec-B K2): an open provider's remaining `cooldown` (bounded as
+/// [`open_wait_secs`]); none while a provider is `stopped` and none is open (a client would retry every second at
+/// something only a new lease clears); else the fixed second (a module failure, a deadline).
+pub(crate) fn admin_no_verdict_wait(cooldown: Option<u64>, stopped: bool) -> Option<u64> {
+    if cooldown.is_none() && stopped {
+        return None;
+    }
+    Some(retry_after_of_cooldown(cooldown))
+}
+
+/// The `Retry-After` of the admin door's no-verdict 503 ([`admin_no_verdict_wait`] over the installed readings):
+/// the remaining cooldown of an open auth provider; none for a stopped one; else [`ADMIN_AUTH_RETRY_AFTER`]'s one
+/// second.
+#[must_use]
+pub fn admin_auth_retry_after() -> Option<u64> {
+    admin_no_verdict_wait(
+        open_auth_cooldown(),
+        STOPPED_AUTH.get().is_some_and(|source| source()),
+    )
+}
+
 fn admin_unavailable_response() -> Response {
+    admin_unavailable_response_after(retry_after_of_cooldown(open_auth_cooldown()))
+}
+
+fn admin_unavailable_response_after(retry_after_secs: u64) -> Response {
+    admin_unavailable_response_with(Some(retry_after_secs))
+}
+
+/// The admin door's 503 with its `Retry-After` decided (`None`: no field).
+fn admin_unavailable_response_with(retry_after_secs: Option<u64>) -> Response {
     let unavailable = crate::admin::gate::ApiError::Unavailable(String::new());
     let mut resp = crate::admin::gate::admin_error_envelope(
         unavailable.http_status(),
         unavailable.code(),
         ADMIN_AUTH_UNAVAILABLE_MESSAGE,
     );
-    resp.headers_mut().insert(
-        axum::http::header::RETRY_AFTER,
-        HeaderValue::from_static(ADMIN_AUTH_RETRY_AFTER),
-    );
+    if let Some(retry_after_secs) = retry_after_secs {
+        resp.headers_mut().insert(
+            axum::http::header::RETRY_AFTER,
+            HeaderValue::from(retry_after_secs),
+        );
+    }
     resp
 }
 
@@ -2741,6 +2818,10 @@ pub(crate) mod signed_instance;
 #[cfg(test)]
 #[path = "tests/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/open_provider_tests.rs"]
+mod open_provider_tests;
 
 #[cfg(test)]
 #[path = "tests/plugin_chain_tests.rs"]

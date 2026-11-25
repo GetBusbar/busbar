@@ -20,6 +20,8 @@ const CHALLENGE: &str =
 struct CarrierKeys {
     calls: AtomicUsize,
     carriers: Box<[Box<str>]>,
+    /// Its D_CARRIER declarations, when a test states them (none: the image states none).
+    declared: Box<[busbar_ports::auth::DeclaredCarrier]>,
 }
 
 impl AuthPort for CarrierKeys {
@@ -28,6 +30,9 @@ impl AuthPort for CarrierKeys {
     }
     fn cred_headers(&self) -> &[Box<str>] {
         &self.carriers
+    }
+    fn carriers(&self) -> &[busbar_ports::auth::DeclaredCarrier] {
+        &self.declared
     }
     fn issued_kind(&self) -> Option<&str> {
         None
@@ -91,6 +96,7 @@ fn bound_route() -> (Fixture, Arc<CarrierKeys>) {
             Box::<str>::from("x-api-key"),
         ]
         .into_boxed_slice(),
+        declared: Box::default(),
     });
     let member = Arc::new(AuthInstance {
         opened: OpenedAuth {
@@ -383,3 +389,6 @@ async fn the_verdict_facts_of_the_verifying_instance_are_judged_on_the_route() {
         "a verdict whose stated standing has ended is refused"
     );
 }
+
+#[path = "cred_once_tests.rs"]
+mod cred_once;

@@ -592,6 +592,14 @@ const DYNAMIC: &[Dynamic] = &[
     },
     Dynamic {
         file: "busbar-kernel/src/audit/auditlog.rs",
+        expr: "self.action.clone()",
+        feeds: &[],
+        listed: &[],
+        why: "UnitAuditRow::original: the action UnitAuditRow::new took (its field is set nowhere \
+              else; each `UnitAuditRow::new(` caller is an emitter site)",
+    },
+    Dynamic {
+        file: "busbar-kernel/src/audit/auditlog.rs",
         expr: "OperatorAudit::RefusedChanged.action()",
         feeds: &[],
         listed: &["auth.operator.refused"],
@@ -662,6 +670,13 @@ const DYNAMIC: &[Dynamic] = &[
             within(
                 "busbar-kernel/src/plane_driver/money.rs",
                 "CoreAudit.record(",
+                Take::Arg(0),
+            ),
+            // The stated-audit limiter's count row (plane_driver::stated_audit), written through the
+            // instance's chain by its cold writer.
+            within(
+                "busbar-kernel/src/cold/plane_driver.rs",
+                "sink.record(",
                 Take::Arg(0),
             ),
         ],
@@ -909,10 +924,10 @@ const VERB_TABLE_ACTIONS: &[&str] = &[
     "plugin.reload",
     "plugin.rollback",
     "plugin.remove",
+    "plugin.reopen",
     "admin.restart",
     "plane_record_write",
     "chain_break",
-    "store_restore",
     "commit_upgrade",
     "adjust",
     "amend_rate_history",
@@ -922,14 +937,6 @@ const VERB_TABLE_ACTIONS: &[&str] = &[
     "hook.detach",
     "trust_approve",
     "trust_revoke",
-];
-
-/// Published ahead of their emitters (section 17's engine events): listed, not yet written.
-const PUBLISHED_AHEAD: &[&str] = &[
-    "plugin.health",
-    "plugin.reloaded",
-    "store.connected",
-    "store.disconnected",
 ];
 
 /// One production source file: `text` with its comments blanked, and `shape`, the same bytes with
@@ -1405,6 +1412,10 @@ fn audit_action_catalogue_closed() {
     }
     // DES-I-3-376: no 1.6.0 writer rotates the deployment keyset, so the action is not listed.
     assert!(!AUDIT_ACTIONS.contains(&"keyset.rotated"));
+    // NO-STORE-BACKUP-RESTORE: the engine has no store-restore verb, so nothing writes its action;
+    // the detected restore's `store.restored` stays.
+    assert!(!AUDIT_ACTIONS.contains(&"store_restore"));
+    assert!(AUDIT_ACTIONS.contains(&"store.restored"));
     assert!(action_admitted(&["config"], "config.apply"));
 
     let (written, mut problems) = written_actions();
@@ -1420,7 +1431,7 @@ fn audit_action_catalogue_closed() {
         }
     }
     for action in AUDIT_ACTIONS {
-        if !written.contains(*action) && !PUBLISHED_AHEAD.contains(action) {
+        if !written.contains(*action) {
             problems.push(format!("`{action}` is catalogued but nothing writes it"));
         }
     }
@@ -1429,6 +1440,26 @@ fn audit_action_catalogue_closed() {
         "the audit action catalogue is not the set the engine writes:\n  {}",
         problems.join("\n  ")
     );
+}
+
+/// The catalogue scan sees an engine event's constructor in events.rs; the row is written only where
+/// the constructor is called. Each section 17 event the closed catalogue relies on has a production
+/// caller outside events.rs (the audit flusher's stall and recovery, the plugin health sink).
+#[test]
+fn engine_event_constructors_have_production_callers() {
+    let sources = production_sources();
+    for call in [
+        "events::store_disconnected()",
+        "events::store_connected()",
+        "events::plugin_health(",
+    ] {
+        let callers = sources
+            .iter()
+            .filter(|src| src.path != "busbar-kernel/src/audit/events.rs")
+            .filter(|src| src.text.windows(call.len()).any(|w| w == call.as_bytes()))
+            .count();
+        assert!(callers > 0, "no production code calls `{call}`");
+    }
 }
 
 fn egress_literals(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) {

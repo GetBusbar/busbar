@@ -356,7 +356,14 @@ async fn a_unit_listed_twice_is_refused() {
         );
         assert!(
             store
-                .release_named(BUCKET, window, capped.count, capped.units, &ask.want)
+                .release_named(
+                    BUCKET,
+                    window,
+                    capped.count,
+                    capped.units,
+                    &ask.want,
+                    &Figures::default()
+                )
                 .await
                 .is_err(),
             "and at the release"

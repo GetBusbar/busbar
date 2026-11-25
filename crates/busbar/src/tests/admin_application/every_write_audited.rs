@@ -112,7 +112,6 @@ const REFUSED: &[(&str, &str, &str, Option<&str>)] = &[
         Some("{}"),
     ),
     ("chain_break", "POST", "/chain-break", Some("{}")),
-    ("store_restore", "POST", "/store-restore", Some("{}")),
     ("commit_upgrade", "POST", "/commit-upgrade", Some("{}")),
     ("adjust", "POST", "/adjust", Some("{}")),
     (
@@ -138,6 +137,12 @@ const REFUSED: &[(&str, &str, &str, Option<&str>)] = &[
         "delete_hooks_name_attachments_target",
         "DELETE",
         "/hooks/ghost/attachments/t",
+        None,
+    ),
+    (
+        "post_plugins_kind_name_reopen",
+        "POST",
+        "/plugins/hook/ghost/reopen",
         None,
     ),
     ("trust_approve", "POST", "/trust/approve", Some("{}")),

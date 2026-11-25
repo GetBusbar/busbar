@@ -18,7 +18,7 @@ const PRINCIPAL: &str = "key:test-operator";
 fn keys(signer: [u8; 32], previous: Option<[u8; 32]>) -> SigningKeys {
     SigningKeys {
         signer: TokenSigner::from_secret_bytes(&signer, DEFAULT_KID),
-        verify_only: previous.into_iter().collect(),
+        verify_only: previous.into_iter().map(Into::into).collect(),
     }
 }
 
