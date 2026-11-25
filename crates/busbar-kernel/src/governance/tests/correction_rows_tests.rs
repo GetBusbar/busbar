@@ -1245,3 +1245,60 @@ fn the_store_only_check_judges_the_undated_segment_too() {
         "6 undated of the 5 held leans on memory"
     );
 }
+
+/// Area 4 (CHANGE): the waits for a money commit (correction_cells.rs `settle`) are admin-only
+/// (only the admin correction's plan makes them; no request path reads or waits on any of it) and
+/// bounded: each by the money stall limit, at most [`PLAN_ATTEMPTS`] in one call, and the next is
+/// refused ([`LEANING`]) without waiting. A candidate that keeps leaning on memory while every
+/// wait's commit lands just inside the stall limit holds the call about PLAN_ATTEMPTS x the stall
+/// limit, never more. The clock is paused (tokio advances it while every task waits).
+#[tokio::test(start_paused = true)]
+async fn the_waits_for_the_money_commit_are_bounded_by_plan_attempts_stall_limits() {
+    let store = crate::real_store::core().await;
+    let cells = NodeCorrectionCells::new(store, 2);
+    // The committed rows hold nothing: a debit of 1 leans on memory at every judgement.
+    let candidate = leaning(stored_pair(0, 0), units(-1), 0);
+    let limit = stall_limit(crate::config::limits::flush_interval());
+    let late = limit - limit / 8;
+    let attempts = u32::try_from(PLAN_ATTEMPTS).expect("a small bound");
+    let started = tokio::time::Instant::now();
+    for wait in 0..PLAN_ATTEMPTS {
+        // No memory was read, so the wait is for the current generation; its commit lands late.
+        let generation = seam::generation();
+        let commit = tokio::spawn(async move {
+            tokio::time::sleep(late).await;
+            seam::mark_committed(generation + 1);
+        });
+        let rebuild = cells
+            .settle(Some(&candidate))
+            .await
+            .unwrap_or_else(|error| panic!("wait {wait}: committed in time, got {error}"));
+        assert!(rebuild, "wait {wait}: rebuilt from a fresh read");
+        commit.await.expect("the commit ran");
+        seam::advance_generation();
+    }
+    let waited = started.elapsed();
+    assert!(
+        waited >= late * attempts,
+        "every wait waited for its commit: {waited:?}"
+    );
+    assert!(
+        waited <= limit * attempts,
+        "about PLAN_ATTEMPTS x the stall limit, never more: {waited:?}"
+    );
+    let refused_at = tokio::time::Instant::now();
+    match cells.settle(Some(&candidate)).await {
+        Err(error) => assert!(
+            error
+                .to_string()
+                .contains("past every money commit it waited for"),
+            "refused as leaning: {error}"
+        ),
+        Ok(rebuild) => panic!("a wait past PLAN_ATTEMPTS must be refused, got {rebuild}"),
+    }
+    assert_eq!(
+        refused_at.elapsed(),
+        std::time::Duration::ZERO,
+        "refused without another wait"
+    );
+}
