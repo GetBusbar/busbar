@@ -77,7 +77,8 @@ const KINDS: [(&str, u32, u64, u32, u64); 7] = [
 ];
 
 /// The pin the code computes, line for line: the mechanism, every kind's fingerprint, every kind's revision and
-/// additions hash, then the pin's own rustc line (a toolchain pin, not computed).
+/// additions hash, every vocabulary's fingerprint (Z2), then the pin's own rustc line (a toolchain pin, not
+/// computed).
 fn computed(pin: &str) -> String {
     let mut want = format!("mechanism {CORE} 0x{CORE_FP:016x}\n");
     for (word, abi, fp, _, _) in KINDS {
@@ -85,6 +86,9 @@ fn computed(pin: &str) -> String {
     }
     for (word, _, _, revision, additions) in KINDS {
         want.push_str(&format!("{word}.added {revision} 0x{additions:016x}\n"));
+    }
+    for (name, fp) in abi::vocab::PINNED {
+        want.push_str(&format!("vocab.{name} 0x{fp:016x}\n"));
     }
     if let Some(rustc) = pin.lines().find(|line| line.starts_with("rustc ")) {
         want.push_str(rustc);
@@ -153,5 +157,31 @@ fn every_vocabulary_fingerprint_is_pinned() {
             pin.lines().any(|have| have == line),
             "ci/abi.pin has no `{line}` line"
         );
+        assert!(
+            vocab::PINNED.contains(&(name, fp)),
+            "vocab::PINNED names {name}"
+        );
     }
+}
+
+/// `vocab::PINNED` is every `vocab!` module of src/vocab.rs, in declaration order: a new vocabulary without
+/// its pin line fails here (read from the source, so the list cannot drift from the modules).
+#[test]
+fn every_vocabulary_module_is_in_the_pinned_list() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/vocab.rs");
+    let source = std::fs::read_to_string(path).expect("src/vocab.rs is readable");
+    let mut module = None;
+    let mut found: Vec<&str> = Vec::new();
+    for line in source.lines() {
+        if let Some(rest) = line.strip_prefix("pub mod ") {
+            module = rest.split([' ', '{']).next();
+        } else if line.trim_start().starts_with("vocab! {") {
+            let name = module.expect("a vocab! body sits in a top-level module");
+            assert!(!found.contains(&name), "{name}: one vocab! body per module");
+            found.push(name);
+        }
+    }
+    assert!(found.contains(&"route1"), "the scan finds a known module");
+    let pinned: Vec<&str> = abi::vocab::PINNED.iter().map(|(name, _)| *name).collect();
+    assert_eq!(pinned, found, "vocab::PINNED is every vocabulary module");
 }
