@@ -3120,15 +3120,17 @@ fn llm_stub(key: &str) -> String {
     format!("    {key} {{ units: {{ {zero} }} }}\n")
 }
 
-/// The completeness refusal of the llm plane's card (the 1.5.5 sentence, at the card's 1.6.0 path).
+/// The completeness refusal of the llm plane's card (the 1.5.5 sentence, at the card's 1.6.0 path),
+/// as the diagnostics catalogue renders it under its code (BUSBAR-3118, its docs link on the head
+/// line).
 fn llm_card_incomplete(n: usize, stubs: &[String]) -> String {
     let has = if n == 1 { " has" } else { "s have" };
-    format!(
-        "BUSBAR-3118: \
-         pools.rate_card is present but {n} configured model{has} no rate entry (rate_card is \
+    let detail = format!(
+        "pools.rate_card is present but {n} configured model{has} no rate entry (rate_card is \
          AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
          Paste these under pools.rate_card and fill in your rates (micro-units per token):\n\n"
-    ) + &stubs.concat()
+    ) + &stubs.concat();
+    busbar_kernel::diagnostics::coded::config_rate_card_invalid(detail).to_string()
 }
 
 #[test]

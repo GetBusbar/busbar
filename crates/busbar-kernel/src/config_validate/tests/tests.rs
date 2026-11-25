@@ -1861,13 +1861,14 @@ fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
     assert_eq!(
         errors,
         vec![
-            "BUSBAR-3118: \
-             pools.rate_card is present but 2 models have no rate entry (a present rate card is \
+            crate::diagnostics::coded::config_rate_card_invalid(
+             "pools.rate_card is present but 2 models have no rate entry (a present rate card is \
              AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
              Paste these under pools.rate_card and fill in your rates:\n\n\
              \x20   b: { units: { input: 0, output: 0, cache_read: 0, cache_write: 0, search_units: 0, images: 0 } }\n\
              \x20   c: { units: { input: 0, output: 0, cache_read: 0, cache_write: 0, search_units: 0, images: 0 } }\n"
-                .to_string()
+            )
+            .to_string()
         ]
     );
     // The stub is paste-ready: pasting it verbatim closes the card with no refusal and no
@@ -1905,12 +1906,13 @@ fn a_present_card_refuses_every_configured_lane_it_does_not_name() {
     assert_eq!(
         errors,
         vec![
-            "BUSBAR-3118: \
-             tools.rate_card is present but 1 class thing has no rate entry (a present rate card is \
+            crate::diagnostics::coded::config_rate_card_invalid(
+             "tools.rate_card is present but 1 class thing has no rate entry (a present rate card is \
              AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
              Paste these under tools.rate_card and fill in your rates:\n\n\
              \x20   c: { units: { calls: 0, bytes: 0 } }\n"
-                .to_string()
+            )
+            .to_string()
         ]
     );
 
@@ -1967,12 +1969,13 @@ fn missing_model_entries_refuse_while_unknown_models_and_invalid_rates_still_fai
     assert_eq!(
         refused,
         vec![
-            "BUSBAR-3118: \
-             pools.rate_card is present but 1 model has no rate entry (a present rate card is \
+            crate::diagnostics::coded::config_rate_card_invalid(
+             "pools.rate_card is present but 1 model has no rate entry (a present rate card is \
              AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
              Paste these under pools.rate_card and fill in your rates:\n\n\
              \x20   b: { units: { input: 0, output: 0, cache_read: 0, cache_write: 0, search_units: 0, images: 0 } }\n"
-                .to_string()
+            )
+            .to_string()
         ]
     );
     // A lane the card names that is no configured member of the plane is refused, naming it (the members
