@@ -142,3 +142,44 @@ fn the_hot_path_reads_one_atomic_and_takes_no_lock() {
          open one refused, exactly one call wins a probe, while the table's transition lock is held"
     );
 }
+
+/// Designer 2A-sec-B M4: the stuck call returning closes only the opening its hang made. When a later probe failed
+/// and reopened the instance meanwhile, the return closes nothing: the instance waits out its new cooldown.
+#[test]
+fn a_stuck_call_returning_does_not_close_an_instance_reopened_since_its_hang() {
+    let table = Arc::new(SlotTable::new());
+    let (lease, _held) = far_lease(&table, KindCode::Auth, "m4-reopened");
+    let epoch = lease.epoch();
+    {
+        let _verify = Entered::at(lease.slot(), kinds::auth::VERIFY);
+        for _ in 0..22 {
+            crate::watchdog::scan_once(&table);
+        }
+        assert_eq!(
+            lease.cell().state(epoch),
+            Some(SlotCell::OPEN),
+            "the hang opens the instance"
+        );
+        table.tend(unix_now() + 3_600);
+        assert!(
+            lease.cell().claim_probe(epoch),
+            "the cooldown passed while the call is still stuck: a probe enters"
+        );
+        table.fault(
+            lease.slot(),
+            false,
+            busbar_plugin_abi::fail::FaultReason::MissingFail,
+        );
+        assert_eq!(
+            lease.cell().state(epoch),
+            Some(SlotCell::OPEN),
+            "the probe failed: reopened one rung up"
+        );
+    }
+    crate::watchdog::scan_once(&table);
+    assert_eq!(
+        lease.cell().state(epoch),
+        Some(SlotCell::OPEN),
+        "the stuck call returned after a failed probe reopened the instance: it stays open"
+    );
+}

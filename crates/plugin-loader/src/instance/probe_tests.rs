@@ -305,3 +305,40 @@ fn a_probe_ended_by_an_unreported_host_fault_is_rearmed_on_the_next_tick() {
         "the next tick arms the probe again"
     );
 }
+
+/// Designer 2A-sec-B M3: a probe that ends with no verdict releases the probe IT won, never a later one. The first
+/// probe's caller still waits when its instance reopens (a fault charged meanwhile) and a second probe is armed and
+/// admitted; the first one's late no-verdict must leave the second out, or a third call would enter beside it.
+#[test]
+fn a_stale_probes_no_verdict_leaves_the_current_probe_out() {
+    let table = Arc::new(SlotTable::new());
+    let lease = tripped(&table, KindCode::Hook, "m3-stale");
+    let (cell, epoch) = (Arc::clone(lease.cell()), lease.epoch());
+    table.tend(unix_now() + 3_600);
+    assert!(cell.claim_probe(epoch), "the first probe is admitted");
+    let first = table.probe_won(lease.slot());
+    table.fault(lease.slot(), false, FaultReason::MissingFail);
+    assert_eq!(cell.state(epoch), Some(SlotCell::OPEN), "reopened");
+    table.tend(unix_now() + 7_200);
+    assert!(cell.claim_probe(epoch), "the second probe is admitted");
+    let second = table.probe_won(lease.slot());
+    assert_ne!(first, second, "each probe holds its own generation");
+    table.settle_probe_won(lease.slot(), epoch, first, Probed::NoVerdict);
+    table.tend(unix_now() + 10_800);
+    assert_eq!(
+        cell.state(epoch),
+        Some(SlotCell::OPEN),
+        "the first probe's late no-verdict released nothing: no third call may enter beside the second probe"
+    );
+    assert_eq!(
+        table.breaker(lease.slot()).expect("leased").state,
+        "probing"
+    );
+    table.settle_probe_won(lease.slot(), epoch, second, Probed::NoVerdict);
+    table.tend(unix_now() + 10_800);
+    assert_eq!(
+        cell.state(epoch),
+        Some(SlotCell::PROBE),
+        "the second probe's own no-verdict releases it: the next tick arms a probe again"
+    );
+}
