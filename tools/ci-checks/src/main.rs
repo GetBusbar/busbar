@@ -45,6 +45,8 @@
 //! - `rule-13`: a dlopened library leaves the loader only by IF §11.1's two exits (IF §15 rule 13, I13).
 //! - `openapi-additive`, `openapi-breaking --since-tag`: the served OpenAPI only grows (`openapi.rs`).
 //! - `size --baseline <tsv>`, `fork-pins`, `fleet-compile`: the nightly ratchets (`ratchets.rs`).
+//! - `verdict <junit-dir> <job>...`: the ONE verdict of a CI pipeline: every partition reported, and the
+//!   known-failures ratchet over their JUnit reports (`verdict.rs`).
 //! - With arguments, the first one naming the check: `template-drift`, `patch-drift`, `no-host-link`,
 //!   `plugin-rules` and `c-alias`, run from a plugin repo's CI against the repo or its files.
 //!
@@ -77,6 +79,7 @@ mod ratchets;
 mod record_op_source;
 mod spdx;
 mod uncompiled_tests;
+mod verdict;
 
 /// Checks over core's own tree: with no argument every one runs.
 const CHECKS: [&str; 21] = [
@@ -103,12 +106,13 @@ const CHECKS: [&str; 21] = [
     "no-uncompiled-tests",
 ];
 /// Checks that take arguments (a plugin repo, files). Named first, the rest of the command line is theirs.
-const ARG_CHECKS: [&str; 16] = [
+const ARG_CHECKS: [&str; 17] = [
     "openapi-additive",
     "openapi-breaking",
     "size",
     "fork-pins",
     "fleet-compile",
+    "verdict",
     "core-lines",
     "core-bytes",
     "template-drift",
@@ -210,6 +214,7 @@ fn main() -> ExitCode {
             "size" => ratchets::size(&root, rest),
             "fork-pins" => ratchets::fork_pins(&root, rest),
             "fleet-compile" => ratchets::fleet_compile(&root, rest),
+            "verdict" => verdict::verdict(rest),
             other => Err(format!(
                 "unknown check `{other}` (checks: {}; with arguments: {})",
                 CHECKS.join(", "),
@@ -885,3 +890,6 @@ mod core_lines_tests;
 
 #[cfg(test)]
 mod core_bytes_tests;
+
+#[cfg(test)]
+mod verdict_tests;

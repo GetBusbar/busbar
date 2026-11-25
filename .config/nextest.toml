@@ -3,7 +3,7 @@ experimental = ["setup-scripts"]
 
 # D-PERF-TESTS-GATE + owner decision 3a: the root workspace's perf-cap tests (the ids of
 # ci/perf-cap-tests.txt that are not busbar-default::) never run in a gating test job. Every gating
-# profile excludes them (the default profile's `default-filter`; CI's `loop` profile inherits it),
+# profile excludes them (the default profile's `default-filter`; CI's `ci` profile inherits it),
 # and the `perf` profile runs exactly them (CI's non-gating `perf-caps` job, `--profile perf`). Both
 # filters are generated from the list, one `(binary_id & test)` pair per line, no wildcard;
 # busbar-ci-checks `perf_cap_tests_tests` fails if either and the list differ. Nothing is retried.
@@ -31,3 +31,56 @@ command = ["sh", "-c", "echo _RJEM_MALLOC_CONF=dirty_decay_ms:-1,muzzy_decay_ms:
 [[profile.default.scripts]]
 filter = 'binary(=canary_scan) | binary(=verify_request_wipe) | binary(=owned_auth_and_service_wipe) | binary(=protocol_producer_custody) | binary(=sse_frames_compaction_wipe) | binary(=sdk_secure_custody) | binary(=r0_cell_custody) | binary_id(=busbar-kernel) | binary_id(=busbar-core-admin)'
 setup = 'canary-jemalloc'
+
+# Tests that run `git fetch --depth=1` on this checkout (the crypto pins and the kernel's escape
+# ratchet) race on .git/shallow when they run together (coverage job 151653: "shallow file changed").
+# They run one at a time, in every profile (the coverage run uses the default one).
+[test-groups]
+"git-fetch" = { max-threads = 1 }
+"serial-admin-mcp" = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'binary_id(=busbar-crypto::backend_pin) | binary_id(=busbar-crypto::contract_pin) | (binary_id(=busbar-kernel::architecture) & test(/^arch::escapes::/))'
+test-group = "git-fetch"
+
+# CI (busbar-release pipeline/check/test.yml runs every partition with `--profile ci`). It replaces the
+# tooling repo's old ci/nextest.toml. A test still running after 120 s (30 s x 4) is killed and fails,
+# so one hanging test cannot hold its partition; the overrides below keep the long tests their limits.
+# The JUnit report is <target>/nextest/ci/junit.xml: the partition keeps it and `busbar-ci-checks
+# verdict` judges it. Nothing is retried; the default profile's perf-cap exclusion is inherited.
+[profile.ci]
+inherits = "default"
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[profile.ci.junit]
+path = "junit.xml"
+
+# The aggregate runs ten isolated deployment drivers serially (six of them measured 427 s alone):
+# a ten-minute outer cap; every driver keeps its own deadlines.
+[[profile.ci.overrides]]
+filter = 'test(/::every_admin_error_surface_answers_its_declared_status$/)'
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+# The SigV4 fixture compiles and boots the release product: cold compilation is part of the test.
+[[profile.ci.overrides]]
+filter = 'test(=sigv4_is_verified_inbound_and_signed_outbound)'
+slow-timeout = { period = "60s", terminate-after = 20 }
+
+# TEMPORARY (decision 315b, CDT-FLAKY-ADMIN-CUSTODY / CDT-FLAKY-MCP-STDIO): the admin_application
+# suite and mcp_stdio_serve share a resource across test processes; until the root cause is fixed
+# they run one at a time, each test with its own assertions. Delete with the root-cause fix.
+[[profile.ci.overrides]]
+filter = '''
+test(/^distribution::admin_application_/)
+| test(/^(a_bound_session_serves_and_eof_with_a_live_subscription_exits_promptly|a_broken_stdout_ends_the_line_session_without_waiting_for_stdin_eof|a_budgeted_stdio_session_serves_within_budget_and_refuses_over_it|a_door_deployment_with_an_empty_chain_refuses_to_boot|a_governed_deployment_refuses_a_wrong_audience_credential|a_governed_deployment_refuses_an_uncredentialed_stdio_session|a_keyless_admitted_credential_with_no_grant_is_refused|a_real_created_namespace_retains_its_baseline_and_cannot_be_initialized_as_fresh_twice|a_shutdown_signal_ends_a_live_line_session_cleanly|a_stdin_read_error_is_not_a_successful_eof|an_ungranted_tool_is_refused_per_call_on_the_line|the_catalog_sections_are_required_only_when_a_linked_plane_requires_them|the_line_flag_with_no_plane_claiming_the_carrier_refuses_and_binds_nothing)$/)
+'''
+test-group = "serial-admin-mcp"
+
+# ENV-KEEPALIVE-TIMING: a test that asserts a wall-clock bound runs with no other test beside it.
+[[profile.ci.overrides]]
+filter = '''
+test(=e2e_keepalive_latency_plain_kept_alive_requests_are_not_stalled)
+| test(=e2e_keepalive_latency_plain_kept_alive_round_trip_is_fast)
+| test(=e2e_keepalive_latency_tls_kept_alive_requests_are_not_stalled)
+'''
+threads-required = "num-test-threads"
