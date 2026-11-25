@@ -1815,6 +1815,10 @@ fn read_page(
 const ROSTER_HOLD: std::time::Duration =
     std::time::Duration::from_millis(crate::persistence::boot_identity::LEASE_TTL_MS);
 
+/// How many times a Store-path audit read lists the audit history before a list that keeps losing
+/// to concurrent appends answers `Unavailable` ([`PlaneAuditLog::list_after_store`]).
+const STORE_LIST_ATTEMPTS: u32 = 3;
+
 /// The roster as audit reads use it: the ended chains and how many nodes serve.
 pub(crate) type Roster = (Arc<EndedChains>, usize);
 
@@ -2152,12 +2156,33 @@ impl PlaneAuditLog {
         if !native.storage.ready.load(Ordering::Acquire) {
             return Err(AuditReadError::Unavailable);
         }
-        let records = native
-            .storage
-            .history
-            .list(KIND_AUDIT, &PlaneSelector::All)
-            .await
-            .map_err(|_| AuditReadError::Unavailable)?;
+        // The list is not one snapshot: it reads the chain index, then each chain, each read
+        // generation-guarded. An append landing between those reads (a chain's FIRST row adds its
+        // index entry: on a fresh Store, the boot's own queued rows drained by the serve tick just
+        // as the first admin read arrives) makes the list answer `Conflict` (or `Corrupt`, when the
+        // owner was still virgin at its first read), or a continued page `StaleScan`. That is a
+        // read that lost a race, not an unavailable Store: it is read again, a bounded number of
+        // times. A Store that keeps answering so is unavailable.
+        let mut attempts = 0;
+        let records = loop {
+            attempts += 1;
+            match native
+                .storage
+                .history
+                .list(KIND_AUDIT, &PlaneSelector::All)
+                .await
+            {
+                Ok(records) => break records,
+                Err(
+                    crate::persistence::history::Error::Conflict
+                    | crate::persistence::history::Error::Corrupt
+                    | crate::persistence::history::Error::Backend(
+                        busbar_contract::persistence::Failure::StaleScan,
+                    ),
+                ) if attempts < STORE_LIST_ATTEMPTS => {}
+                Err(_) => return Err(AuditReadError::Unavailable),
+            }
+        };
         let mut rows: Vec<AuditEntry> = records
             .iter()
             .filter(|record| record.kind == KIND_AUDIT)
