@@ -102,6 +102,50 @@ pub(crate) struct NativeNeed {
     /// The need's own client config (its operator CA on top of the public roots), else the connector's.
     pub(crate) tls: Option<Arc<rustls::ClientConfig>>,
     pub(crate) tls_policy: Option<busbar_contract::transport::trust::EgressTrust>,
+    /// The loopback addresses this declaration's credential has been admitted in clear to, each audited once
+    /// ([`ClearAudited`]): a new declaration (a new configuration) starts with none.
+    pub(crate) clear_audited: Arc<ClearAudited>,
+}
+
+/// How many loopback addresses one need's [`ClearAudited`] holds. Past it, a dial to an address not held is
+/// audited on every dial, as before: the bound never costs a record.
+const CLEAR_AUDITED_HELD: usize = 32;
+
+/// THE ONCE-FLAG OF A CREDENTIAL IN CLEAR (designer 1B, V-40490-REUSE-KEY): that an instance sends its credential
+/// in clear to a loopback address is decided once per configuration, so it is audited once per (instance, dialled
+/// address) per declaration of the need, never per dial (a record per dial is a store write per served request).
+/// Held with the need's native record, made at its declaration; read without a lock: a repeat dial loads one
+/// snapshot, finds its address and writes nothing. The first dial to an address publishes the next snapshot by
+/// compare-and-swap; of dials racing to the same new address exactly one publishes it, and only that one audits.
+#[derive(Default)]
+pub(crate) struct ClearAudited {
+    held: arc_swap::ArcSwap<Vec<std::net::SocketAddr>>,
+}
+
+impl ClearAudited {
+    /// Whether this dial to `addr` is the one to audit: the first to it under this declaration (or the set is
+    /// full and does not hold it).
+    fn first(&self, addr: std::net::SocketAddr) -> bool {
+        {
+            let held = self.held.load();
+            if held.contains(&addr) {
+                return false;
+            }
+            if held.len() >= CLEAR_AUDITED_HELD {
+                return true;
+            }
+        }
+        let before = self.held.rcu(|held| {
+            if held.contains(&addr) || held.len() >= CLEAR_AUDITED_HELD {
+                return Arc::clone(held);
+            }
+            let mut next = Vec::with_capacity(held.len() + 1);
+            next.extend_from_slice(held);
+            next.push(addr);
+            Arc::new(next)
+        });
+        !before.contains(&addr)
+    }
 }
 
 /// THE NEED BOOK: everything an open or a close reads about the needs it serves, in one snapshot read without a lock
@@ -190,8 +234,9 @@ pub(crate) struct PendingDial {
     pub(crate) within: Within,
     /// A credential rides this dial and the dial is not secured: the owner whose instance's own
     /// `insecure_transport` acceptance let it ([`loopback_clear`]). Such a dial is made only directly (never
-    /// through the operator's proxy) and only when every address it would go to is loopback.
-    pub(crate) credential_in_clear: Option<super::InstanceId>,
+    /// through the operator's proxy) and only when every address it would go to is loopback. With it, the need's
+    /// [`ClearAudited`]: the admission is audited once per address under the declaration, not per dial.
+    pub(crate) credential_in_clear: Option<(super::InstanceId, Arc<ClearAudited>)>,
     /// The trust `tls` was taken from (the connector's store as that selection loaded it, or the instance's
     /// own configuration), carried to the dial so its refused handshake's BUSBAR-5047 record names it. Set
     /// on the open's path that really dials and on its kept reopen ([`super::Connector::open_native`]); a
@@ -225,9 +270,9 @@ fn is_loopback(ip: std::net::IpAddr) -> bool {
 /// The audit action of a dial on which a credential was admitted in clear to loopback.
 pub(crate) const CREDENTIAL_IN_CLEAR_ACTION: &str = "egress.credential_in_clear_admitted";
 
-/// A CREDENTIAL ADMITTED IN CLEAR TO LOOPBACK: one audit record per dial, naming the instance and the
-/// address dialled (never the credential). Its outcome is `degraded`: the dial runs below verified TLS, by the
-/// instance's own acceptance.
+/// A CREDENTIAL ADMITTED IN CLEAR TO LOOPBACK: one audit record per (instance, dialled address) per declaration of
+/// the need ([`ClearAudited`]), naming the instance and the address dialled (never the credential). Its outcome
+/// is `degraded`: the dial runs below verified TLS, by the instance's own acceptance.
 #[cold]
 fn credential_in_clear_audited(
     owner: super::InstanceId,
@@ -540,7 +585,7 @@ pub(crate) fn dial_at(
         return Err(ConnError::Refused);
     }
     // A credential in clear: every located address, the fall-backs included, before any is dropped or dialled.
-    if let Some(owner) = credential_in_clear {
+    if let Some((owner, audited_once)) = credential_in_clear {
         if !loopback_clear(addr, &also) {
             crate::conns::egress_audit::dial_refused(
                 located.authority.as_str(),
@@ -552,7 +597,10 @@ pub(crate) fn dial_at(
             *why = Some(NeedRefusal::Policy(super::refusal_text::PLAINTEXT));
             return Err(ConnError::AuthRefused);
         }
-        credential_in_clear_audited(owner, located.authority.as_str(), addr);
+        // Once per address under the need's declaration: a repeat dial writes no record and starts no store write.
+        if audited_once.first(addr) {
+            credential_in_clear_audited(owner, located.authority.as_str(), addr);
+        }
     }
     // The other addresses are tried only where the same rule admits them.
     let mut also = also;
@@ -1543,7 +1591,8 @@ impl super::Connector {
             open_timeout,
             egress_class: native.egress_class,
             within: Within::from_slice(desc.within),
-            credential_in_clear: credential_in_clear.then_some(caller),
+            credential_in_clear: credential_in_clear
+                .then(|| (caller, Arc::clone(&native.clear_audited))),
             // Set below: the trust the selection above loaded moves to the kept reopen, and is cloned for
             // the dial only on the path that really dials (a lent connection takes none).
             judge: crate::conns::egress_audit::Judge::default(),

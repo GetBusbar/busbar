@@ -5,8 +5,9 @@
 //! never sent in clear to a host that is not loopback, whatever an entry says (BUSBAR-3146)"; outbound-guard M12).
 //! A credential's open (`require_secure`) on a connection that is not secured is admitted only when the opener's
 //! own judged acceptance admits plaintext AND every located address of the dial is loopback; the admission is
-//! audited once per dial. Every other case is refused `AuthRefused` and nothing reaches the far end: no
-//! acceptance, a private or link-local address, a name that also resolves to a public address, a proxied dial.
+//! audited once per (instance, dialled address) per declaration of the need, not per dial. Every other case is
+//! refused `AuthRefused` and nothing reaches the far end: no acceptance, a private or link-local address, a name
+//! that also resolves to a public address, a proxied dial.
 //! The owner-wide switch never stands in for the opener's acceptance.
 
 use std::net::{SocketAddr, TcpListener};
