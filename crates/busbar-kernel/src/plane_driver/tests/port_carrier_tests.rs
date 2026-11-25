@@ -1714,7 +1714,7 @@ type Carried = Result<Result<(), SessionError>, tokio::time::error::Elapsed>;
 /// follow itself) while the held session's cut fires, bounded so an unraced carry fails rather than hangs:
 /// what carry came to, what was sent, whether what was held was let go, and every piece the plane was handed.
 fn carry_cut_mid_flight(body_held: bool) -> (Carried, Vec<u32>, bool, Handed) {
-    carry_mid_flight(body_held, false, true)
+    carry_mid_flight(body_held, false)
 }
 
 /// A client side with core's end of its request (`ClientSink::ending`): what it is handed is taken.
@@ -1746,13 +1746,8 @@ impl Effects for EndingEffects {
 }
 
 /// [`carry_cut_mid_flight`]; `revoked`: the far end holding the follow revokes the session (core's end on its
-/// client side) instead of cutting it, as core ends a held session that is no media-owned call; `media_owned`: the
-/// session is a media-owned call.
-fn carry_mid_flight(
-    body_held: bool,
-    revoked: bool,
-    media_owned: bool,
-) -> (Carried, Vec<u32>, bool, Handed) {
+/// client side) instead of cutting it, as core ends a held session that is no media-owned call.
+fn carry_mid_flight(body_held: bool, revoked: bool) -> (Carried, Vec<u32>, bool, Handed) {
     let (revoke, ending) = tokio::sync::watch::channel(None);
     let ending = EndingEffects(EndingClient(ending));
     let effects: &dyn Effects = if revoked { &ending } else { &Quiet };
@@ -1772,9 +1767,6 @@ fn carry_mid_flight(
     let (mut task, first) =
         crate::plane_driver::port_session::Task::begin(&plane, &req(), b"{}", &Quiet).unwrap();
     finish(task.resolve(first, &mut Vec::new(), &resolver, &Quiet)).unwrap();
-    if media_owned {
-        task.own_media_for_test();
-    }
     let mut ran = Ran::default();
     let mut follow = Some(super::Follow {
         send: &mut far,
@@ -1841,15 +1833,14 @@ fn a_held_session_cut_while_its_far_end_holds_a_reply_body_lets_the_reply_go_at_
     );
 }
 
-/// ADMITTED-UNIT c5, reviewer 1 07:39 c1: a held session that is no media-owned call has no cut raced (the hold
-/// loop races the cut for a media-owned call only); core ends it by its end on the client side (`core_ending`,
-/// a revocation or a drain). Revoked while its far end holds the follow it sent, it lets the follow go at once:
-/// carry returns (the hold loop then ends the session once, through `ending_with_drain`), the held follow is
-/// dropped, exchange 3 is never sent and the plane is handed nothing. Bounded: were the follow raced against the
-/// cut alone, carry would wait out the bound and fail here.
+/// ADMITTED-UNIT c5, reviewer 1 07:39 c1: core's end on the client side (`core_ending`, a revocation or a drain)
+/// is raced as well as the cut (here never fired). Revoked while its far end holds the follow it sent, it lets
+/// the follow go at once: carry returns (the hold loop then ends the session once, through `ending_with_drain`),
+/// the held follow is dropped, exchange 3 is never sent and the plane is handed nothing. Bounded: were the
+/// follow raced against the cut alone, carry would wait out the bound and fail here.
 #[test]
 fn a_held_session_revoked_while_its_far_end_holds_a_follow_lets_the_follow_go_at_once() {
-    let (out, sent, dropped, handed) = carry_mid_flight(false, true, false);
+    let (out, sent, dropped, handed) = carry_mid_flight(false, true);
     assert!(
         matches!(out, Ok(Ok(()))),
         "carry returns at the revocation, not when the far end lets go: {out:?}"
@@ -1869,7 +1860,7 @@ fn a_held_session_revoked_while_its_far_end_holds_a_follow_lets_the_follow_go_at
 /// Bounded: were the cut raced for media-owned calls only, carry would wait out the bound and fail here.
 #[test]
 fn a_held_session_that_is_no_media_owned_call_cut_mid_follow_lets_the_follow_go_at_the_cut() {
-    let (out, sent, dropped, handed) = carry_mid_flight(false, false, false);
+    let (out, sent, dropped, handed) = carry_mid_flight(false, false);
     assert!(
         matches!(out, Ok(Ok(()))),
         "carry returns at the cut, not when the far end lets go: {out:?}"

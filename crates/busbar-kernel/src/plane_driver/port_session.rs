@@ -2133,9 +2133,6 @@ fn fact_val(value: FactRef<'_>) -> FactVal {
 pub struct Task<'k, K: Calls + ?Sized> {
     command_called: bool,
     data: Option<Arc<crate::auth::native_data::NativeDataPending>>,
-    /// Test support: the session is a media-owned call ([`Self::media_owned`]) with no admitted DATA request.
-    #[cfg(test)]
-    media_owned_for_test: bool,
     declaration: Arc<FrozenUsage>,
     /// A session class that the declaration refuses (an attempt class) has been named by an earlier answer.
     session_class_refused: bool,
@@ -2332,8 +2329,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let mut task = Self {
             command_called: false,
             data,
-            #[cfg(test)]
-            media_owned_for_test: false,
             declaration,
             session_class_refused: false,
             admitted: None,
@@ -2396,8 +2391,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         let mut task = Self {
             command_called: false,
             data: None,
-            #[cfg(test)]
-            media_owned_for_test: false,
             declaration,
             session_class_refused: false,
             admitted: None,
@@ -2447,28 +2440,6 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     }
     pub(crate) fn data(&self) -> Option<&Arc<crate::auth::native_data::NativeDataPending>> {
         self.data.as_ref()
-    }
-
-    /// MEDIA-OWNED (REALTIME-CALLS-CORE): the session is a call whose life is its media session's
-    /// (`RequestBinding::media_owns`, marked by the answer that ends its
-    /// response): its held session races the request's cut. Asked where the cut is awaited, so a
-    /// mark set by the answer just applied is seen.
-    pub(crate) fn media_owned(&self) -> bool {
-        #[cfg(test)]
-        let marked = self.media_owned_for_test;
-        #[cfg(not(test))]
-        let marked = false;
-        marked
-            || self
-                .data
-                .as_ref()
-                .is_some_and(|data| data.binding().media_owned())
-    }
-
-    /// Test support: the session is a media-owned call, as [`Self::media_owned`] reads it.
-    #[cfg(test)]
-    pub(crate) fn own_media_for_test(&mut self) {
-        self.media_owned_for_test = true;
     }
 
     /// Test support: the session holds `held` on `exchange`, as the resolver leaves an attached
