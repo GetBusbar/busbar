@@ -938,7 +938,6 @@ const VERB_TABLE_ACTIONS: &[&str] = &[
     "plane_record_write",
     "chain_break",
     "commit_upgrade",
-    "adjust",
     "amend_rate_history",
     "hook.attach",
     "hook.detach",

@@ -143,7 +143,6 @@ crates/busbar/src/root/tests/min3_boot.rs                                       
 crates/busbar/src/root/tests/native_export_lifecycle.rs                                    # D
 crates/busbar/src/root/tests/principal_transition.rs                                       # D
 crates/busbar/src/root/tests/test_plugins.rs                                               # D
-crates/busbar/src/root/units_admin/adjust_action.rs                                        # D
 crates/busbar/src/tests/admin_application/admin_effect_authority.rs                        # D
 crates/busbar/src/tests/admin_application/admin_openapi_route_parity.rs                    # D
 crates/busbar/src/tests/admin_application/admin_stuck_key_sentinel.rs                      # D

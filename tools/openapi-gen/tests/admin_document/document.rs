@@ -270,23 +270,11 @@ fn openapi_documents_the_loops_503_on_every_operation_it_walks() {
             let documented = &op[OAS_OPERATION_STATUSES]["503"];
             if loop_walks {
                 walked += 1;
-                let expected_schema = if method == "post"
-                    && path == &format!("{}/adjust", busbar_core_admin::v1::contract::ADMIN_PREFIX)
-                {
-                    // The durable adjustment profile also returns a typed action outcome.
-                    // Its pre-admission refusal still uses the ordinary Error envelope.
-                    json!({"anyOf": [
-                        {"$ref": "#/components/schemas/Error"},
-                        {"$ref": "#/components/schemas/AdjustmentActionView"},
-                        {"$ref": "#/components/schemas/AdjustmentActionInFlightError"}
-                    ]})
-                } else {
-                    json!({"$ref": "#/components/schemas/Error"})
-                };
+                let expected_schema = json!({"$ref": "#/components/schemas/Error"});
                 assert_eq!(
                     documented["content"]["application/json"]["schema"], expected_schema,
                     "{method} {path}: the loop can answer `503 unavailable`, so the operation \
-                     documents the Error envelope alongside any durable action outcomes"
+                     documents the Error envelope"
                 );
             } else if method == "get" && ["/metrics", "/metrics/hooks"].contains(&path.as_str()) {
                 // The metrics handlers are mounted beside the codec (CONSOLE-API-GAPS #2) and

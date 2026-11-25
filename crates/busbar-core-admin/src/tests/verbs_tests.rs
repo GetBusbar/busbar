@@ -123,11 +123,7 @@ async fn every_formerly_irreducible_verb_is_admitted_by_its_grant_alone() {
     let admin = admin();
     let log: SeamLog = std::sync::Arc::new(Mutex::new(Vec::new()));
     let verbs = make_verbs(RoutingGovernance(std::sync::Arc::clone(&log)));
-    for verb in [
-        KernelVerb::CommitUpgrade,
-        KernelVerb::Adjust,
-        KernelVerb::AmendRateHistory,
-    ] {
+    for verb in [KernelVerb::CommitUpgrade, KernelVerb::AmendRateHistory] {
         let out = verbs
             .execute(verb, &admin, "alice", VerbScope::Full, 0, b"{}")
             .await
@@ -138,7 +134,6 @@ async fn every_formerly_irreducible_verb_is_admitted_by_its_grant_alone() {
         log.lock().unwrap().clone(),
         vec![
             (KernelVerb::CommitUpgrade, "new"),
-            (KernelVerb::Adjust, "new"),
             (KernelVerb::AmendRateHistory, "new"),
         ]
     );
@@ -155,11 +150,7 @@ async fn every_formerly_irreducible_verb_is_refused_to_a_grant_that_does_not_cov
     let admin = admin();
     let log: SeamLog = std::sync::Arc::new(Mutex::new(Vec::new()));
     let verbs = make_verbs(RoutingGovernance(std::sync::Arc::clone(&log)));
-    for verb in [
-        KernelVerb::CommitUpgrade,
-        KernelVerb::Adjust,
-        KernelVerb::AmendRateHistory,
-    ] {
+    for verb in [KernelVerb::CommitUpgrade, KernelVerb::AmendRateHistory] {
         let err = verbs
             .execute(verb, &admin, "alice", VerbScope::ReadOnly, 0, b"{}")
             .await
@@ -429,7 +420,7 @@ async fn a_ledger_view_reaches_the_read_seam_under_a_grant_that_refuses_every_mu
 
     let refused = verbs
         .execute(
-            KernelVerb::Adjust,
+            KernelVerb::AmendRateHistory,
             &admin,
             "alice",
             VerbScope::ReadOnly,
@@ -471,7 +462,7 @@ async fn a_ledger_view_never_spends_a_mutation_slot() {
     }
 
     assert_ne!(
-        super::class_of(KernelVerb::Adjust),
+        super::class_of(KernelVerb::AmendRateHistory),
         busbar_kernel::ratelimit::MutationClass::Forbidden
     );
 }
@@ -527,7 +518,7 @@ async fn an_audit_chain_read_reaches_the_read_seam_under_a_grant_that_refuses_ev
 
     let refused = verbs
         .execute(
-            KernelVerb::Adjust,
+            KernelVerb::AmendRateHistory,
             &admin,
             "alice",
             VerbScope::ReadOnly,
@@ -569,7 +560,7 @@ async fn an_audit_chain_read_never_spends_a_mutation_slot() {
     }
 
     assert_ne!(
-        super::class_of(KernelVerb::Adjust),
+        super::class_of(KernelVerb::AmendRateHistory),
         busbar_kernel::ratelimit::MutationClass::Forbidden
     );
 }
@@ -683,7 +674,7 @@ async fn the_two_read_only_new_verbs_answer_a_read_only_credential() {
 
     let err = verbs
         .execute(
-            KernelVerb::Adjust,
+            KernelVerb::AmendRateHistory,
             &admin,
             "alice",
             VerbScope::ReadOnly,
@@ -694,7 +685,14 @@ async fn the_two_read_only_new_verbs_answer_a_read_only_credential() {
         .unwrap_err();
     assert_eq!(err.reason, crate::refusal::ReasonCode::Unauthorized);
     let body = verbs
-        .execute(KernelVerb::Adjust, &admin, "alice", VerbScope::Full, 0, b"")
+        .execute(
+            KernelVerb::AmendRateHistory,
+            &admin,
+            "alice",
+            VerbScope::Full,
+            0,
+            b"",
+        )
         .await
         .expect("a full grant admits a mutating new verb");
     assert_eq!(body, b"new");
@@ -818,7 +816,10 @@ fn the_two_read_only_new_verbs_never_spend_a_mutation_slot() {
             );
         }
     }
-    assert_eq!(super::class_of(KernelVerb::Adjust), MutationClass::Crud);
+    assert_eq!(
+        super::class_of(KernelVerb::AmendRateHistory),
+        MutationClass::Crud
+    );
 }
 
 #[test]

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! M10 cold path, step C2: C1's correction cells over the per-node correction rows
-//! (`correction_rows`). Test-only until the SWITCH wires `POST /admin/adjust` to
+//! (`correction_rows`). Test-only until a caller wires an operator correction to
 //! `apply_correction_candidate` with these cells (C1 is test-only until then too).
 //!
 //! [`NodeCorrectionCells`] reads through THE ONE READER (`correction_rows::read_ledger_cell`) and
