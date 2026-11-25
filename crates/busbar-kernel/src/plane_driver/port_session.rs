@@ -177,13 +177,6 @@ fn bounded(text: &str) -> &str {
 pub trait Calls {
     type Session: Send + 'static;
 
-    /// This plane instance's refused-FORWARD count and report window (MC3). The default is one window for every
-    /// plane that does not state its own (a test double).
-    fn walk_refusals(&self) -> &WalkRefusals {
-        static SHARED: WalkRefusals = WalkRefusals::new();
-        &SHARED
-    }
-
     /// The plane's usage facts and its declared classes and attempt classes, as the plane's own
     /// shared lists: a session freezes its declaration by sharing them, never by copying.
     fn usage_metadata(&self) -> UsageMetadata {
@@ -287,23 +280,6 @@ pub trait Calls {
 /// request's future is checked for all of them).
 impl<'p> Calls for dyn PlanePort + 'p {
     type Session = PlaneSession;
-
-    /// One window per plane instance, found by the instance's own address: the port holds no place for it, so the
-    /// kernel keeps one small record per instance it ever refused a FORWARD of (leaked: a handful of words each).
-    fn walk_refusals(&self) -> &WalkRefusals {
-        static INSTANCES: std::sync::Mutex<Vec<(usize, &'static WalkRefusals)>> =
-            std::sync::Mutex::new(Vec::new());
-        let instance = (self as *const Self).cast::<()>() as usize;
-        let mut held = INSTANCES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((_, refusals)) = held.iter().find(|(at, _)| *at == instance) {
-            return *refusals;
-        }
-        let refusals: &'static WalkRefusals = Box::leak(Box::new(WalkRefusals::new()));
-        held.push((instance, refusals));
-        refusals
-    }
 
     fn channel(
         &self,
@@ -2178,6 +2154,9 @@ pub struct Task<'k, K: Calls + ?Sized> {
     )>,
     invocation: Option<crate::host_services::InvocationContext>,
     calls: &'k K,
+    /// The plane instance's refused-FORWARD count and window (MC3), a field of the instance's own intents
+    /// ([`super::port_intents::IntentHost::walk_refusals`]); `None` for a session run with no such host.
+    walk_refusals: Option<&'k WalkRefusals>,
     session: Option<K::Session>,
     once: Once,
     usage: SessionUsage,
@@ -2212,7 +2191,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         body: &[u8],
         effects: &dyn Effects,
     ) -> Result<(Self, Answer), SessionError> {
-        Self::begin_in(calls, req, body, effects, None)
+        Self::begin_in(calls, req, body, effects, None, None)
     }
 
     /// Renders an output gate's refusal with the original request body so the plane can identify
@@ -2230,14 +2209,16 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
     /// [`Self::begin`], where a USAGE the first answer states and the session refuses is handed to
     /// `books` (`Books::refused`) before the session is dropped: the refused class is audited though
     /// no session outlives the refusal.
+    /// `walk_refusals`: the plane instance's refused-FORWARD count and window, from its intents.
     pub fn begin_booked(
         calls: &'k K,
         req: &PlaneIn<'_>,
         body: &[u8],
         effects: &dyn Effects,
         books: &dyn super::port_serve::Books,
+        walk_refusals: Option<&'k WalkRefusals>,
     ) -> Result<(Self, Answer), SessionError> {
-        Self::begin_in(calls, req, body, effects, Some(books))
+        Self::begin_in(calls, req, body, effects, Some(books), walk_refusals)
     }
 
     fn begin_in(
@@ -2246,6 +2227,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         body: &[u8],
         effects: &dyn Effects,
         books: Option<&dyn super::port_serve::Books>,
+        walk_refusals: Option<&'k WalkRefusals>,
     ) -> Result<(Self, Answer), SessionError> {
         let data = effects.data().cloned();
         if let Some(data) = &data {
@@ -2366,6 +2348,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             admitted: None,
             invocation,
             calls,
+            walk_refusals,
             session: Some(session),
             once,
             usage,
@@ -2429,6 +2412,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             admitted: None,
             invocation,
             calls,
+            walk_refusals: None,
             session: Some(session),
             once,
             usage,
@@ -3196,15 +3180,20 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             if admitted.is_some() || !restated {
                 // Counted on the plane instance, and one line per instance per window (MC3): the plane writes the
                 // member texts, so they are held to a bound and escaped.
-                let refusals = self.calls.walk_refusals();
-                if let Some(repeats) = refusals.refused(crate::store::now_ms()) {
+                // The count lives on the instance's intents (`IntentHost::walk_refusals`, a field of what the kernel built
+                // for it at config apply); a session run with none names no window and logs each.
+                let due = match self.walk_refusals {
+                    Some(refusals) => refusals.refused(crate::store::now_ms()),
+                    None => Some(0),
+                };
+                if let Some(repeats) = due {
                     tracing::warn!(
                         audit = "forward_walk_refused",
                         route = self.once.media_route,
                         admitted = ?admitted.map(|(admitted, _)| admitted.member_set()),
                         accepted = ?accepted.and_then(|accepted| accepted.walk_selector()).map(bounded),
                         stated = ?wants.walk_selector().map(bounded),
-                        refused = refusals.count(),
+                        refused = self.walk_refusals.map_or(0, WalkRefusals::count),
                         repeats,
                         "a FORWARD names another walk than the one its unit was admitted on: the session is refused (one line per plane instance per window)"
                     );
