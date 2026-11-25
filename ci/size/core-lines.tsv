@@ -39,6 +39,7 @@
 # money switch fix-forward (40767 rows; 1A-switch APPROVED f52ea82fd4 + FLEET-FIRST-LEASE addendum + 04:48 blockers): total 417054 -> 417532, the exact count (cl.sh = count2.sh rule) at the fix tip on dev 424beb2990, no headroom; +478 = fleet first-lease share, warm-up and idle return (1A ruling 04:17; in-doubt returns stay off the lease), chunked scrape guards, and fixes of the switch's own reds (one-tail grouping, correction group owners, fleet lease fee + merge figures, admission place after the tail hand, batched scrape reader, signer sender, credential seals); approved fixes, 19:42 standing term.
 # money AFTER-SWITCH-2 (rows c1-c7 + OUTBOX-ITEM, 1A APPROVED on f79b0205e4, re-based on the switch fix-forward): total 417532 -> 417447, the exact count (cl.sh = count2.sh rule) at the AFTER-SWITCH-2 tip (fix-forward 26ee8d4e76 + merge of money/AFTER-SWITCH b89530f6ca), no headroom; -85 = OUTBOX-ITEM 784bce7704 (governance/batch/item.rs OutboxItem, TailBytes, range_tails, decode_range and their re-exports; no production caller) and rows c1-c7 as merged (c2 blind-lease re-base onto the fix-forward lease renewal; on the old switch the same rows counted -114 and +29).
 # money RUNONCE (RUN-ONCE-WIRE a-f, 1A on d1ba8fec04 + (f) 628e647989) on the switch fix-forward 26ee8d4e76: total 417532 -> 417937, the exact count (cl.sh = count2.sh rule) at the tip, no headroom; +405 = the run-once billing wire (one statement's money per background run id on the batched money path, designs/RUN-ONCE-BILLING.md).
+# pt1/round-n13: total 417532 -> 418304, the exact count at the round tip (on 32ed6deac0), no headroom; +772 = AG-UI b545858bf4 +100 (1B RULING 04:50 in term), LIVE-BUDGET-CUT-5 2b45244bf9 +3 (1B in term), STATIC-RULES s2 2a1d00e845 -1, money AFTER-SWITCH-2 a4d7c2625f -85 and money RUNONCE-2 9315c3ebe8 +405 (their header rows above; 1B +405 by name 05:01), PUSH-TARGET-SCREEN 769afb3d95 +283 (kernel push/held.rs +119, plane_driver port_intents.rs etc; 2A-sec 05:00), REALTIME-AUDIT 9c119c1dc9 +58 (2A-sec 05:00), REALTIME-CUT c65fff8aad +9 (2A-move 05:00); approved fixes, 19:42 standing term (1B asked on +283/+58); OPENAPI-COPY-4, DOCS-4011, OIDC-HOSTED, AUDIT-ROWS, WEBHOOK-URL 0.
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -65,4 +66,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	417447
+total	418304
