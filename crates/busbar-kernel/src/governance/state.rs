@@ -2456,6 +2456,9 @@ impl GovState {
         };
         let (plane, set) = split_plane_lane(member_set);
         let lane = (fee_lane, fee_unit);
+        // M10 seam (FEEREF): every leg's change is ONE tail (the open unit end's, else one of its
+        // own), as `refund_charge_observed` reports; a clamp on every leg hands nothing.
+        let _tail = super::batch::seam::grouped();
         let Ok(chain) = cost.chain_for(key) else {
             self.refund_bucket(&key.id, super::WINDOW_TOTAL, now, lane, era);
             return;
@@ -2477,70 +2480,36 @@ impl GovState {
         let day = metering_bucket(now);
         let window = budget_window(budget_period, now);
         let mut map = self.budget.write(bucket_id);
-        if let Some(cell) = map.get_mut(bucket_id) {
+        let Some(cell) = map.get_mut(bucket_id) else {
+            return;
+        };
+        // M10 seam (FEEREF), EXACTLY ONCE AND FAIL-CLOSED: what this refund takes back is read
+        // first, under the shard lock; a clamp (nothing left in the cohort, or nothing parked
+        // under the rolled window) moves nothing and reports nothing. Otherwise the tail takes the
+        // one unit back FIRST and the cell moves only once it did: a tail that cannot carry the
+        // refund (refused, or already refused) leaves the cell as it was, so this node never
+        // gives back headroom whose row no other node will ever see.
+        let Some(taken) = fee_unit_refund_of(cell, window, day, (lane, unit), era) else {
+            return;
+        };
+        super::batch::seam::add(|tail| {
+            // One unit back on the cohort's segment at the refunded window: in place, or parked
+            // under that rolled window (the same cell key either way).
+            super::batch::build::refund_parked(
+                tail,
+                bucket_id,
+                window,
+                Some((lane, unit)),
+                taken.cohort,
+            )?;
             cell.mutate(|cell| {
-                if cell.window_start == window {
-                    let held = (cell.lanes.iter_mut())
-                        .filter(|m| {
-                            &*m.lane == lane
-                                && m.day == Some(day)
-                                && era.is_none_or(|era| m.era == era)
-                                && m.cur.get(unit).is_some_and(|n| *n >= Count::ONE)
-                        })
-                        .max_by_key(|m| m.era);
-                    if let Some(m) = held {
-                        take_one(&mut m.cur, unit);
-                    }
-                    cell.mark_dirty();
-                } else if cell.window_start > window {
-                    // Without a charge witness the synchronous compatibility API can return
-                    // only a unit still represented in this window's parked balances.
-                    let plain_available = cell
-                        .rolled
-                        .iter()
-                        .filter(|(at, _)| *at == window)
-                        .flat_map(|(_, debt)| debt.lanes())
-                        .any(|row| {
-                            row.lane() == lane
-                                && row
-                                    .usage_units
-                                    .get(unit)
-                                    .is_some_and(|count| *count >= Count::ONE.micros())
-                        });
-                    if !plain_available {
-                        return;
-                    }
-                    let paid = cell
-                        .rolled_eras
-                        .iter()
-                        .filter(|(at, _)| *at == window)
-                        .flat_map(|(_, debt)| debt.lanes())
-                        .filter_map(|row| {
-                            let (tag, name) = row.lane().split_once(ERA_LANE_SEP)?;
-                            if name != lane
-                                || row.usage_units.get(unit).copied().unwrap_or_default()
-                                    < Count::ONE.micros()
-                            {
-                                return None;
-                            }
-                            let cohort = parse_cohort_tag(tag).ok()??;
-                            (cohort.day == Some(day)
-                                && era.is_none_or(|required| required == cohort.raw))
-                            .then_some(cohort)
-                        })
-                        .max();
-                    if let Some(paid) = paid {
-                        let (plain, dated) = crate::cold::governance::state::state_refund_debt(
-                            Some((lane, unit)),
-                            paid,
-                        );
-                        park_window(&mut cell.rolled, window, plain);
-                        park_window(&mut cell.rolled_eras, window, dated);
-                        cell.mark_dirty();
-                    }
+                // The correction branch re-reads its own counts, as it always did.
+                if let Some(taken) = fee_unit_refund_of(cell, window, day, (lane, unit), era) {
+                    take_fee_unit(cell, window, (lane, unit), taken);
                 }
             });
-        }
+            Ok(())
+        });
     }
 
     /// THE SWITCH (C3, one-way): the shared budget cells have no writer (their counts left in
@@ -2956,6 +2925,101 @@ fn refund_in_place(cell: &mut BudgetCell, lane: Option<(&str, &str)>, era: Budge
         }
         cell.mark_dirty();
     });
+}
+
+/// What one dated fee-unit refund takes back on one cell: one unit of the plane fee lane in
+/// `cohort`, in place in the cell's current window, or `parked` under its rolled window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FeeUnitTaken {
+    cohort: BudgetEra,
+    parked: bool,
+}
+
+/// What a dated fee-unit refund of `(lane, unit)` at `window` (UTC day `day`, rate era `era` when
+/// named) would take back on `cell`, read without moving it; `None`: a clamp (nothing left in
+/// that cohort, or nothing parked under the rolled window), which moves nothing.
+fn fee_unit_refund_of(
+    cell: &BudgetCell,
+    window: u64,
+    day: u64,
+    (lane, unit): (&str, &str),
+    era: Option<RawRateEra>,
+) -> Option<FeeUnitTaken> {
+    if cell.window_start == window {
+        return (cell.lanes.iter())
+            .filter(|m| {
+                &*m.lane == lane
+                    && m.day == Some(day)
+                    && era.is_none_or(|era| m.era == era)
+                    && m.cur.get(unit).is_some_and(|n| *n >= Count::ONE)
+            })
+            .max_by_key(|m| m.era)
+            .map(|m| FeeUnitTaken {
+                cohort: m.cohort(),
+                parked: false,
+            });
+    }
+    if cell.window_start < window {
+        return None;
+    }
+    // Without a charge witness the synchronous compatibility API can return only a unit still
+    // represented in this window's parked balances.
+    let plain_available = cell
+        .rolled
+        .iter()
+        .filter(|(at, _)| *at == window)
+        .flat_map(|(_, debt)| debt.lanes())
+        .any(|row| {
+            row.lane() == lane
+                && row
+                    .usage_units
+                    .get(unit)
+                    .is_some_and(|count| *count >= Count::ONE.micros())
+        });
+    if !plain_available {
+        return None;
+    }
+    cell.rolled_eras
+        .iter()
+        .filter(|(at, _)| *at == window)
+        .flat_map(|(_, debt)| debt.lanes())
+        .filter_map(|row| {
+            let (tag, name) = row.lane().split_once(ERA_LANE_SEP)?;
+            if name != lane
+                || row.usage_units.get(unit).copied().unwrap_or_default() < Count::ONE.micros()
+            {
+                return None;
+            }
+            let cohort = parse_cohort_tag(tag).ok()??;
+            (cohort.day == Some(day) && era.is_none_or(|required| required == cohort.raw))
+                .then_some(cohort)
+        })
+        .max()
+        .map(|cohort| FeeUnitTaken {
+            cohort,
+            parked: true,
+        })
+}
+
+/// Take back what [`fee_unit_refund_of`] answered for this cell: one unit off the cohort's lane
+/// row, or one unit parked back under the rolled `window`.
+fn take_fee_unit(
+    cell: &mut BudgetCell,
+    window: u64,
+    (lane, unit): (&str, &str),
+    taken: FeeUnitTaken,
+) {
+    if taken.parked {
+        let (plain, dated) =
+            crate::cold::governance::state::state_refund_debt(Some((lane, unit)), taken.cohort);
+        park_window(&mut cell.rolled, window, plain);
+        park_window(&mut cell.rolled_eras, window, dated);
+    } else if let Some(m) =
+        (cell.lanes.iter_mut()).find(|m| &*m.lane == lane && m.cohort() == taken.cohort)
+    {
+        take_one(&mut m.cur, unit);
+    }
+    cell.mark_dirty();
 }
 
 fn take_one(counts: &mut BTreeMap<String, Count>, unit: &str) {
