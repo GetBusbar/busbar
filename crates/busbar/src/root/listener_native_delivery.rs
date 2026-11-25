@@ -46,6 +46,12 @@ pub(super) enum ResponseAuthority {
         owner: Arc<busbar_kernel::inbound::native::PhysicalUnbilledExecution>,
         hooks: Vec<HookApplied>,
     },
+    /// A plane route answered with no unit, refused by the plane itself: the outcome core read
+    /// from the plane's decision (`data::refused_outcome`), for a verified caller's audit line.
+    UnbilledRefused {
+        owner: Arc<busbar_kernel::inbound::native::PhysicalUnbilledExecution>,
+        outcome: Outcome,
+    },
     /// A core route that requires a key, served to the caller the data chain verified.
     CoreKey(Arc<busbar_kernel::inbound::native::PhysicalKeyExecution>),
     /// A core keyed route refused: the one unverified answer, or the verifier's 503.
@@ -60,7 +66,9 @@ impl ResponseAuthority {
             Self::Data(owner) => owner.binding(),
             Self::Admin(owner) => owner.binding(),
             Self::Public(owner) => owner.binding(),
-            Self::Unbilled(owner) | Self::UnbilledHookRefused { owner, .. } => owner.binding(),
+            Self::Unbilled(owner)
+            | Self::UnbilledHookRefused { owner, .. }
+            | Self::UnbilledRefused { owner, .. } => owner.binding(),
             Self::CoreKey(owner) => owner.binding(),
             Self::CoreKeyRefused(owner) => owner.binding(),
             Self::Gate(owner) => owner.binding(),
@@ -106,13 +114,20 @@ impl ResponseAuthority {
             // A verified request served on a route that opens no unit: no plane ledgers it, and
             // it still writes exactly one audit line (owner Q7, RULE LEDGER-PLANE-DECIDES), with
             // no usage and no fee. It goes to the core's outbox; the release does not wait.
-            (Self::Unbilled(owner), _) if owner.authorization().is_some() => {
+            // Refused by the plane itself, it seals the outcome core read from that decision.
+            (Self::Unbilled(owner), _) | (Self::UnbilledRefused { owner, .. }, _)
+                if owner.authorization().is_some() =>
+            {
+                let outcome = match self {
+                    Self::UnbilledRefused { outcome, .. } => *outcome,
+                    _ => Outcome::Completed,
+                };
                 let key = owner
                     .authorization()
                     .ok_or(InputError::Delivery(ResponseStop::Integrity))?
                     .key();
                 ResponseRecord::Staged(Box::new(
-                    unbilled_line(node, key.id.as_str(), Outcome::Completed, Vec::new())
+                    unbilled_line(node, key.id.as_str(), outcome, Vec::new())
                         .map_err(|_| InputError::Capacity)?,
                 ))
             }
@@ -137,6 +152,7 @@ impl ResponseAuthority {
             | Self::Public(_)
             | Self::Unbilled(_)
             | Self::UnbilledHookRefused { .. }
+            | Self::UnbilledRefused { .. }
             | Self::CoreKey(_)
             | Self::CoreKeyRefused(_)
             | Self::Gate(_)
@@ -148,7 +164,7 @@ impl ResponseAuthority {
 /// The audit line of a verified request on a route that opens no unit, the sibling of
 /// [`Node::response_line`] for a request that has no admission: its verified principal, a key of
 /// its own (no unit was opened), the time its response was registered (this node's one reading
-/// for it), how it ended (served, or refused at approval for a hook's veto), every hook that ran,
+/// for it), how it ended (served, refused by a hook's veto or by the plane), every hook that ran,
 /// no usage, and, filled at release, the status the caller was answered.
 fn unbilled_line(
     node: &Node,
@@ -157,8 +173,8 @@ fn unbilled_line(
     hooks: Vec<HookApplied>,
 ) -> Result<AuditInputs, &'static str> {
     let (step, finish) = match unit_end {
-        Outcome::Refused(step, _) => (Some(step), FinishClass::Error),
-        _ => (None, FinishClass::Complete),
+        Outcome::Completed => (None, FinishClass::Complete),
+        ended => (ended.step(), FinishClass::Error),
     };
     let registered = node.checked_arrived()?;
     let rate_card = crate::root::kernel::ROOT_RATE_CARD.pin();

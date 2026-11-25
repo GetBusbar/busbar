@@ -110,7 +110,7 @@ struct RequestLog {
 /// route serves, a key without a grant of it, a hook's veto, money, the caller's credential. A
 /// decision that is not a refusal of the caller (a failure answered as one, a code no row names)
 /// is sealed failed, never as a refusal the caller earned.
-fn refused_outcome(
+pub(super) fn refused_outcome(
     refused: &busbar_kernel::plane_driver::port::Refused,
 ) -> busbar_contract::caps::Outcome {
     use busbar_contract::caps::{Outcome, ReasonCode, StepName};
