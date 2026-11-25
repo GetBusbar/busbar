@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The admin OpenAPI gate (#309, ADMIN-API-1.6 r5 section 0.1, ONE-MODEL r3.3 section 5.4): between
+//! The admin OpenAPI gate (#309, ADMIN-API-1.6 r5 section 0.1, ONE-SHAPE r3.3 section 5.4): between
 //! two final releases of one API major the served document only grows. Two legs, one baseline:
 //!
 //! - `openapi-additive`: the Busbar leg. Against the baseline no operation, `operationId`,

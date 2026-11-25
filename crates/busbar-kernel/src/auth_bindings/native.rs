@@ -40,7 +40,7 @@ pub struct NativeBindingSpec {
     pub auth_instance: u64,
     pub credential_namespace: u64,
     pub style_flags: u64,
-    /// The member's ONE upstream credential source, fixed at assembly (BYOK-MODEL): what [`NativeBinding::credential`]
+    /// The member's ONE upstream credential source, fixed at assembly (CALLER-KEY): what [`NativeBinding::credential`]
     /// matches on.
     pub source: super::caller_source::UpstreamCredentialSource,
     pub cache_max_s: Option<u32>,
@@ -260,7 +260,7 @@ impl NativeBinding {
         report: &'static dyn Report,
     ) -> Result<Self, PortError> {
         // Grant provenance (a connection source) and durable delivery admission are a separately held
-        // activation. A Caller source (BYOK-MODEL) presents the caller's own key, read per call at the one
+        // activation. A Caller source (CALLER-KEY) presents the caller's own key, read per call at the one
         // resolution point: only through a per-request style (never cached nor shared) that reads no scope and
         // no frame, whose image declares it presents a lent caller credential (FB_PASSTHROUGH).
         let admitted = match &spec.source {
@@ -302,7 +302,7 @@ impl NativeBinding {
         &self.spec.key
     }
     /// Whose credential this binding presents, read from its one source: the breaker table's owner column
-    /// and the plane's TGT_CALLER_OWNED (BYOK-MODEL rule 6).
+    /// and the plane's TGT_CALLER_OWNED (CALLER-KEY rule 6).
     #[must_use]
     pub fn owner(&self) -> busbar_kernel_breaker::classify::CredentialOwner {
         self.spec.source.owner()
@@ -349,7 +349,7 @@ impl NativeBinding {
         }
     }
 
-    /// THE ONE RESOLUTION POINT (BYOK-MODEL rule 5): one native port call per mint, matched on the member's
+    /// THE ONE RESOLUTION POINT (CALLER-KEY rule 5): one native port call per mint, matched on the member's
     /// source. Operator: the binding's own credential, cached as its style allows. Caller: the value of the
     /// carrier assembly fixed, read in place from the walk's held carrier line `admitted`, here
     /// ([`AdmittedHead::presented`]): the wiped bytes the walk captured are lent for this one call as they are
@@ -460,7 +460,7 @@ impl NativeBinding {
     }
 }
 
-/// Why the one resolution point gave an attempt no credential (BYOK-MODEL rule 7: the cause is stated where it is
+/// Why the one resolution point gave an attempt no credential (CALLER-KEY rule 7: the cause is stated where it is
 /// known, never read back from a refusal code). Carries no value, no header line and no caller data.
 #[derive(Debug)]
 pub enum CredentialRefusal {
