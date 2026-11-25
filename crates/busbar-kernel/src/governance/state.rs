@@ -2880,3 +2880,7 @@ fn release_without_cell(bucket: &str) {
         "a refund or request release found no budget cell: its money was not carried"
     );
 }
+
+#[cfg(test)]
+#[path = "tests/fleet_reclaim_cases.rs"]
+mod fleet_reclaim_cases;
