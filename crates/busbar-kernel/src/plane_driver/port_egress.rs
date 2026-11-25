@@ -328,6 +328,33 @@ fn money_lane(member: &Candidate) -> &str {
     &member.qualified_member
 }
 
+/// Audit action: a request named a provider (W_PROVIDER) that no member of its walk is served by; it was
+/// refused before any member was picked or dialled. The party is the provider word, the detail the member set.
+pub const AUDIT_PROVIDER_UNSERVED: &str = "provider_unserved";
+
+/// The most bytes of a plane-stated provider word an audit line carries.
+const PROVIDER_WORD_LOGGED_MAX: usize = 128;
+
+/// Whether some member the walk may take (`far`'s candidates: its grants, its binding and its provider
+/// constraint applied) is served by the configured provider `word`. A far end that shows no candidates is
+/// judged by its own walk alone, whose grants confine every pick to that provider's members.
+fn serves<F: FarEnd>(far: &F, token: &Pass<Route>, word: &str) -> bool {
+    let mut served = false;
+    let shown = far.candidates(token, &mut |facts, _| {
+        served |= facts.provider.as_str() == word;
+    });
+    !shown || served
+}
+
+/// `word`, cut to at most [`PROVIDER_WORD_LOGGED_MAX`] bytes on a character boundary: the plane writes it.
+fn bounded_word(word: &str) -> &str {
+    let mut end = word.len().min(PROVIDER_WORD_LOGGED_MAX);
+    while !word.is_char_boundary(end) {
+        end -= 1;
+    }
+    &word[..end]
+}
+
 /// The unit's money follows `member` when it is the walk's member in hand: its lane and its
 /// provider. One place for both moves: the member that served an ordinary answer, and the member
 /// whose handshake an upgrade session's relay may commit to.
@@ -361,6 +388,9 @@ struct Shared<'a, F: FarEnd> {
     /// verified and one refused is refused as not trusted.
     untrusted: Owned<bool>,
     verified: Owned<bool>,
+    /// The walk was refused before any pick: no member of it is served by the provider its request names
+    /// (W_PROVIDER). Audited once, when it is found.
+    unserved: Owned<bool>,
     /// This walk is an operator egress ([`PortUpstream::operator_walk`]): the one walk where a
     /// FORWARD stating W_SIGHT is the operator's sighting fetch. On every other walk W_SIGHT reaches
     /// no member.
@@ -499,6 +529,7 @@ impl<'a, F: FarEnd> EgressWalk<'a, F> {
                 verify,
                 untrusted: Owned::new(false),
                 verified: Owned::new(false),
+                unserved: Owned::new(false),
                 sighting: false,
                 sight: Owned::new(false),
                 picks: Owned::new(0),
@@ -695,6 +726,25 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
             s.sight.set(true);
         }
         let far = s.far(wants)?;
+        // The provider the request names (W_PROVIDER) and no member of its walk served by it: refused before any
+        // member is picked or dialled, audited once (2A-sec RULING S-LLM-PROVIDER-MISMATCH). The walk's own grants
+        // confine every later pick to that provider's members (`UnitRoute::provider`).
+        if let Some(word) = wants.provider.as_deref() {
+            if s.unserved.get() {
+                return None;
+            }
+            if s.picks.get() == 0 && !serves(far, s.token, word) {
+                s.unserved.set(true);
+                let set = far.scope(s.token).map(|scope| scope.member_set);
+                s.verify.audit.record(
+                    AUDIT_PROVIDER_UNSERVED,
+                    &s.verify.plane,
+                    bounded_word(word),
+                    set.as_ref().map_or("", Text::as_str),
+                );
+                return None;
+            }
+        }
         // The picks are made under the needs in force (a retry elsewhere may have raised them).
         far.need(s.token, &wants.needs);
         loop {
@@ -870,6 +920,10 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         if s.far.get().is_some_and(|far| far.untrusted(s.token)) {
             return None;
         }
+        // Nor one no member of which is served by the provider its request names: a retry names it again.
+        if s.unserved.get() {
+            return None;
+        }
         s.exhausted_wait.get()
     }
 
@@ -885,6 +939,11 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
 
     fn refusal(&self) -> Option<u32> {
         let s = self.0;
+        // No member of the walk is served by the provider the request names (W_PROVIDER): not found, alike on
+        // every plane, which renders it in its own words.
+        if s.unserved.get() {
+            return Some(busbar_plugin_abi::fail::refused::R_NOT_FOUND);
+        }
         // No verified member remained: the unit is refused as not trusted, alike on every plane.
         if s.untrusted.get() && !s.verified.get() {
             return Some(busbar_plugin_abi::fail::refused::R_NOT_TRUSTED);
@@ -1438,6 +1497,7 @@ pub(crate) fn route_of(
 ) -> UnitRoute {
     UnitRoute {
         allowed_member: wants.upstream.as_deref().map(str::to_owned),
+        provider: wants.provider.clone(),
         unit,
         member_set,
         affinity: wants.sticky.as_deref().map(affinity_of),
