@@ -7,7 +7,7 @@
 // M10 cold path (plan step C1), wired at THE SWITCH: `POST /admin/adjust` applies one candidate.
 pub(crate) mod correction_candidate;
 // M10 cold path (step C2): corrections as their own signed row kind; the one ledger reader and
-// the below-zero repair, called by the dark hydrate facade and cold tick (dark until SW).
+// the below-zero repair, called by the hydrate facade and cold tick.
 pub(crate) mod correction_rows;
 // C2: C1's correction cells over the correction rows (the admin correction's cells at SW).
 pub(crate) mod correction_cells;
