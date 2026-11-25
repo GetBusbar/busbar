@@ -520,7 +520,9 @@ impl InputSlot {
                     .map_or(self.body_deadline, |at| at.min(self.body_deadline)),
             )
         } else {
-            self.deadline
+            // MEDIA-OWNED (REALTIME-CALLS-CORE): a call whose life is its media session's is past its
+            // request: its deadline no longer bounds it (a cancel still ends it).
+            self.deadline.filter(|_| !self.owner.media_owned())
         }
     }
     fn body_bounds_exceeded(&self) -> bool {
