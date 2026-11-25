@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-8036
 
 ## What it means
 
-The money writer refused one unit's money tail on its own: alone it is larger than the store's commit bound (shown by its encoding, or by the store refusing it for size again after accepting a smaller commit), its counts or the node's total with it leave the exact range, it names a refused kind, or its rows are not a valid commit. The unit was already served: its money is NOT billed and nothing of it is written. Every other tail of the batch commits, and the refusal is counted in the money writer's refused tails. The log line names the node, the unit, the reason, every cell with its signed delta, and every metering row with its key, day, lane, provider, group, pricing version and counts.
+The money writer refused one unit's money tail on its own: alone its encoding is larger than the commit bound the store declares (the only proof of size: a busy store or a plain refusal never refuses a tail), its counts or the node's total with it leave the exact range, or it names a refused kind. Only tails are coded here: a refused run receipt is reported under its own code. The unit was already served: its money is NOT billed and nothing of it is written. Every other tail of the batch commits, and the refusal is counted in the money writer's refused tails. The log line names the node, the unit, the reason, every cell with its signed delta, and every metering row with its key, day, lane, provider, group, pricing version and counts.
 
 ## How to fix it
 
