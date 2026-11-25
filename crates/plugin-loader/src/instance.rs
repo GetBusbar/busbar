@@ -1767,6 +1767,43 @@ impl Registry {
     }
 }
 
+/// What core writes at one [`CORE_WRITTEN`] position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CoreValue {
+    /// The pull scopes core's metric producers declare (`producer_scopes`, a fact of the binary).
+    ProducerScopes,
+    /// Core's top-level `public_url`.
+    PublicUrl,
+    /// The auth facts core's configuration binds to the instance's routes.
+    RouteAuth,
+}
+
+/// PUBLIC-URL-ECHO-PERSISTED (F1): THE positions core writes into an instance's bag with a value of its own
+/// before every open, as (the kind that declares it, its describe tag, what a refusal calls it, the value).
+/// [`Described::write_core_values`] writes them and [`Described::restore_core_values`] takes them back out of a
+/// settled answer; both walk this list and no other, so a position added to the write is restored by the same
+/// edit. The caller-mode upstream facts (D_CALLER_UPSTREAMS_PATH) keep their own write and restore.
+pub(crate) const CORE_WRITTEN: [(KindCode, u16, &str, CoreValue); 3] = [
+    (
+        KindCode::Export,
+        busbar_plugin_abi::export::tag::D_SCOPES_PATH,
+        "pull scopes",
+        CoreValue::ProducerScopes,
+    ),
+    (
+        KindCode::Plane,
+        busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH,
+        "public_url",
+        CoreValue::PublicUrl,
+    ),
+    (
+        KindCode::Plane,
+        busbar_plugin_abi::plane::tag::D_ROUTE_AUTH_PATH,
+        "route auth facts",
+        CoreValue::RouteAuth,
+    ),
+];
+
 #[derive(Clone)]
 pub struct Described {
     pub kind: KindCode,
@@ -1890,6 +1927,73 @@ impl Described {
             }
         }
         Ok(())
+    }
+
+    /// Each [`CORE_WRITTEN`] position this image declares (its own kind's, in list order) as (pointer, what a
+    /// refusal calls it, which value, the value core writes there this open); the value is `None` where core
+    /// has none to write (no top-level `public_url`, no route auth facts).
+    pub(crate) fn core_written(
+        &self,
+        public_url: Option<&str>,
+        route_auth: Option<&json::Value>,
+    ) -> Vec<(&str, &'static str, CoreValue, Option<json::Value>)> {
+        CORE_WRITTEN
+            .iter()
+            .filter(|(kind, ..)| *kind == self.kind)
+            .flat_map(|&(_, wanted, what, value)| self.paths(wanted).map(move |p| (p, what, value)))
+            .map(|(p, what, value)| {
+                let core = match value {
+                    CoreValue::ProducerScopes => Some(producer_scopes()),
+                    CoreValue::PublicUrl => public_url.map(json::Value::from),
+                    CoreValue::RouteAuth => route_auth.cloned(),
+                };
+                (p, what, value, core)
+            })
+            .collect()
+    }
+
+    /// PUBLIC-URL-ECHO-PERSISTED (F1): a core-written position is core's value, not the instance's bag. At every
+    /// [`CORE_WRITTEN`] position the image declares, the settled answer may hold nothing, null or what the open
+    /// held there (core's value, else the operator's own); another value refuses CONFIG naming the pointer, never
+    /// the value. Then the position is put back to what the operator's bag held there (the key removed where he
+    /// wrote none), as `restore_upstream_facts` does for D_CALLER_UPSTREAMS_PATH, so the write-back never carries
+    /// a copy of core's value. A position whose parent the answer does not hold is left as answered. Whether
+    /// `settled` changed.
+    pub(crate) fn restore_core_values(
+        &self,
+        settled: &mut json::Value,
+        operator: Option<&json::Value>,
+        public_url: Option<&str>,
+        route_auth: Option<&json::Value>,
+        name: &str,
+    ) -> Result<bool, OpenError> {
+        if self.kind != KindCode::Plane {
+            return Ok(false);
+        }
+        let mut restored = false;
+        for (pointer, what, _, core) in self.core_written(public_url, route_auth) {
+            let original = operator.and_then(|bag| json::pointer(bag, pointer));
+            let held = core.as_ref().or(original);
+            let Ok((parent, key)) = chains::core_value_slot(settled, pointer, name) else {
+                continue;
+            };
+            let answer = parent.get(&key);
+            if !answer.is_none_or(|answer| answer.is_null() || Some(answer) == held) {
+                return Err(chains::plan_error(format!(
+                    "{name}: open CONFIG changed core's {what} at {pointer}"
+                )));
+            }
+            if answer == original {
+                continue;
+            }
+            if let Some(original) = original {
+                parent.insert(&key, original.clone());
+            } else {
+                parent.remove(&key);
+            }
+            restored = true;
+        }
+        Ok(restored)
     }
 
     /// Both representations occupy the same protected position on every host.
@@ -3195,6 +3299,9 @@ mod legacy_class_tests;
 
 #[cfg(test)]
 mod route_auth_tests;
+
+#[cfg(test)]
+mod core_written_tests;
 
 /// OPERATOR-INFRASTRUCTURE R1: private-reach CHECK endpoints against the operator-written settings.
 pub(crate) mod operator_hosts;
