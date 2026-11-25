@@ -31,3 +31,6 @@ mod ported_host;
 
 #[path = "ported_book.rs"]
 mod ported_book;
+
+#[path = "segment_key_tests.rs"]
+mod segment_key_tests;
