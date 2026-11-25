@@ -784,9 +784,9 @@ Static token allowlists do not exist: every caller carries either a minted signe
 credential a chain provider verifies.
 
 Developers can present an IdP bearer token to `POST /auth/token` to self-serve a budgeted key.
-The exchange uses the verifier in `auth.chain`. Omit `browser_login` from native auth provider
-definitions. This build refuses to start or reload a native provider with that block, even when its
-plugin declares `M_LOGIN`. See [Token exchange (self-serve keys)](token-exchange.md).
+The exchange uses the verifier in `auth.chain`. A provider whose native auth plugin declares login
+can also serve hosted sign-in on the `GET /auth/token` page: give it a `browser_login` block (see
+the `identity-providers:` table below). See [Token exchange (self-serve keys)](token-exchange.md).
 
 The examples with `keys` require a Store, a signing key, and an admin mint credential.
 Set `ADMIN_TOKEN_SHA256` to the SHA-256 digest of the admin token in 64 lowercase hex digits.
@@ -834,7 +834,7 @@ auth:
 | `settings` | map | no | `{}` | The module's own opaque config, pushed verbatim (SecretRef-typed values resolve first). |
 | `max_admin_scope` | string | no | `read-only` | This provider's ADMIN ceiling, regardless of what `role_bindings` grants. The accepted tokens are exactly `read-only` \| `full`; any other value (including `none`) is an unknown scope token and fails `--validate`/boot. OMIT the key to get the MOST RESTRICTIVE default (`read-only`). There is no lower ceiling to write. The built-in `admin-tokens` operator credential is exempt (full by definition). `full` from an external IdP is always an explicit opt-in. To give a provider NO admin authority at all, leave this omitted and grant no `admin_scope` under its `role_bindings`. |
 | `token` | n/a | no | n/a | The 1.5 operator credential. Refused in 1.6.0: the operator credential is the `admin-tokens` provider's `settings: { sha256: ... }` (the first-boot upgrade converts it). |
-| `browser_login` | map | no | none | Omit for native auth plugins. A configured block, including `{}`, requests hosted login and is refused at boot and reload. The schema retains `max_failures` (1..=100) and `failure_window` (1m..=24h) for the hosted credential flow. The 1.5.5 upgrade moves legacy `client_id` and `client_secret` into the provider's `settings`. |
+| `browser_login` | map | no | none | Serves hosted sign-in for this provider at `/auth/token`. A configured block, including `{}`, adds a button to the `GET /auth/token` page: a redirect sign-in for a plugin that declares one (GitHub, OIDC), whose identity provider returns the browser to `<public_url>/auth/token`. A provider whose plugin offers a credential login (a username and password form), such as LDAP, gets that form at `/auth/token`; Busbar forwards only those two fields to the plugin. It needs top-level `public_url` set to an absolute `https` URL with no user info (`http` only for a loopback host: 127.0.0.0/8, `::1`, `localhost`). It is refused without `auth.signing_key` (the login cookie, the sealed plugin state and the attempt limiter are keyed from it on every node). A redirect sign-in sends the browser only to the origin of the authorization endpoint the provider's settings name (`authorize_base`, `authorization_endpoint` or `authorize_url`; `https`, or `http` only on a loopback host: 127.0.0.0/8, `::1`, `localhost`); no other setting (an OIDC `issuer`, which is not an authorization endpoint, `api_base`, a token endpoint, `jwks_url`) qualifies, so an OIDC provider names its `authorization_endpoint`, and an authorization URL on any other origin is refused (502) and audited. Boot and reload are refused when `public_url` breaks that rule, when `auth.signing_key` is unset, or when the provider's native auth plugin declares no login; the message names `identity-providers.<name>.browser_login` and carries its code: BUSBAR-3179 (`public_url`), BUSBAR-3180 (`auth.signing_key`), BUSBAR-3178 (the plugin or its instance cannot serve the login). A redirect provider whose settings name no authorization endpoint (for GitHub, set `authorize_base` explicitly) refuses neither: that login is left unserved, warned under BUSBAR-3177 at boot, on reload and by `--validate`. Omit the block for a verifier-only provider. `max_failures` (1..=100) and `failure_window` (1m..=24h) override `auth.login_limits.per_account` for this provider's credential form. The 1.5.5 upgrade moves legacy `client_id` and `client_secret` into the provider's `settings`. |
 
 **Where did `auth.upstream_credentials` go?** To `pools.upstream_credentials`: whose credential reaches the provider is a ROUTING property, not an inbound-auth one. See [`pools`](#pools).
 
@@ -956,8 +956,15 @@ the same trust and loader path as store and secret plugins (see
 [plugins.md](plugins.md#auth-plugins-kind-auth)). Install it like any other plugin: set
 `plugins.enabled: true`, drop the signed tarball in the plugins directory, define the provider under
 `identity-providers:`, then name that provider in `auth.chain:` / `auth.admin_auth:`. Its `settings:`
-map is passed to the plugin as its config. Choose a plugin that declares inbound verification
-(`M_VERIFY`) and omit `browser_login`.
+map is passed to the plugin as its config. A plugin that declares inbound verification (`M_VERIFY`)
+verifies callers in the chain. A plugin that declares login (`M_LOGIN`) also serves hosted sign-in
+when the provider has a `browser_login` block.
+For GitHub hosted login, set `authorize_base` in the provider's `settings:` explicitly, even to its
+default `https://github.com`: a redirect login needs its authorization endpoint's origin declared
+there (`authorize_base`, `authorization_endpoint` or `authorize_url`), and without it that login is left unserved
+with a warning naming `authorize_base` (BUSBAR-3177); boot and reload go on. An OIDC provider likewise
+sets `authorization_endpoint`: its issuer is not an authorization endpoint, so a provider that names
+only its issuer is left unserved the same way.
 
 Role policy is nested under the **provider NAME you chose** in `identity-providers:`, the definition
 key, not the plugin's own runtime `name()`. That is what lets the same plugin back two providers with
@@ -2183,11 +2190,58 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 The admin API limits refused admin credentials by source. Tune it with
 `auth.login_limits.admin.max_failures` and `auth.login_limits.admin.window` (1m..=24h).
 
-The other `auth.login_limits` settings describe the hosted credential form, which this build
-does not serve for native auth plugins. They do not apply to bearer-token exchange.
+The other `auth.login_limits` settings apply to hosted sign-in at `/auth/token`: the credential
+form a credential plugin serves (LDAP's) and, through
+`per_source.max_submissions_per_minute`, redirect starts. They do not apply to bearer-token exchange.
 `per_account` and `per_source` take `max_failures` and `window` (1m..=24h),
 `per_source` also `max_submissions_per_minute`, and `global` takes `max_failures_per_minute`;
 `per_source.enabled: false` and `global.enabled: false` turn those two off (logged at every boot).
+Redirect sign-in starts (GitHub, OIDC) and credential form submissions draw from the same
+per-source budget, `per_source.max_submissions_per_minute`: each start calls the login plugin, so
+once one source has spent that many of either kind in a minute, the next of either kind is
+answered 429 with `Retry-After` before the plugin is called. Each redirect callback (the return
+from the identity provider, a replayed or mismatched one included) spends that budget too, and
+hosted sign-in audit rows go through the login audit gate: a minute holds one failure row per
+method, reason and source (one success row per method and subject), and one node writes at most
+60 failure and throttle rows a minute. Success rows, the node ceilings' refusal rows (under
+`source:node`, one a minute each) and the global alarm row are never held back by that budget,
+and a per-account throttle row is written once per account and window, spending no count shared with
+other accounts (so no number of made-up usernames hides a real lockout); a flood of anonymous
+failures hides neither a node-wide refusal nor an account lockout. The gate's latch table is
+bounded (65,536 subjects): when it is full of live latches a new failing subject is counted under
+its action's one subject-less latch, a node row still latches and an account or success row is
+written unlatched; a throttle's first refusal is
+logged at warn whether or not its row fits. The rest are counted in one
+`auth.login_throttled.suppressed` row: every row the gate held back, of any kind, so the count
+includes success rows (a second success for one subject inside its latch's window) and the repeats of the
+node ceilings', the global alarm's and the account throttle rows, not only failure and throttle
+rows over the budget. It is written once the minute has passed, whether or not another
+sign-in follows (by the node's audit sweep, within a minute), and at
+an orderly stop before the last audit drain, so a count held at exit is not lost.
+On top of that, one node starts at most 20 x `per_source.max_submissions_per_minute` (600 by
+default) redirect sign-ins a minute, whatever their sources and even with `per_source.enabled:
+false`; the next start is answered 429 the same way. Redirect callbacks have a node ceiling of
+their own at the same cap, counted apart from the starts (a flood of starts never refuses a
+callback) and also held with `per_source.enabled: false`: the next callback is answered 429 before
+its single-use claim reaches the core store (BUSBAR-4071, audited under `source:node`). With
+`per_source.enabled: false` that ceiling is the only bound, so one replayed login cookie can spend
+it for every honest sign-in on the node: the per-source limiter is the remedy.
+Credential sign-in starts and credential form submissions each have a node ceiling of their own at
+the same cap, counted apart from the redirect starts and callbacks and from each other, and also
+held with `per_source.enabled: false`: the next start is answered 429 before its form is served
+(BUSBAR-4070, `limiter=credential_begin_ceiling`), the next submission before its state is
+checked, its single-use claim reaches the core store, the per-account limiter or the plugin
+(BUSBAR-4071, `limiter=credential_submit_ceiling`); each ceiling's first refusal of a minute is
+audited under `source:node`, outside the audit budgets, like the other node ceilings' rows. A
+credential start spends the per-source budget like a redirect start, and a submission, like a
+callback, is charged to its source's per-source budget before the node ceiling is spent, so one
+source (one replayed login cookie) never spends the node's ceiling while the per-source limiter
+is on. A caller who knows a username can keep that account's hosted sign-in refused: three wrong
+passwords in 15 minutes (`per_account`, by design, fleet-wide) answer 429 for that account from
+any source (BUSBAR-4045, warned once a window). The operator's remedy is to raise
+`browser_login.max_failures` or shorten `failure_window` for the provider within the directory's
+own lockout threshold, and to block the caller's sources upstream; the account's own owner signs
+in once the window passes.
 A provider's `browser_login.max_failures` / `failure_window` override `per_account` for that
 provider. An out-of-range value is refused (BUSBAR-3133).
 
@@ -2206,7 +2260,10 @@ provider. An out-of-range value is refused (BUSBAR-3133).
   sAMAccountName and a UPN with a different prefix) are two budgets; `CORP\alice` and `EMEA\alice`
   share one (only stricter).
 - **Per source.** An IPv4 address, or an IPv6 /64 with /48 (100) and /32 (500) aggregates. See
-  `client_address.trusted_proxies`. Unknown sources skip this limiter only.
+  `client_address.trusted_proxies`. Unknown sources share one per-source budget for their
+  redirect starts, callbacks and credential form submissions (a submission there reserves no
+  failure). While the node's source table (65,536
+  buckets) is full of live sources, a new source shares that one budget too.
 - **Answer.** 429 "Too many sign-in attempts" with `Retry-After` = the method's window in whole
   minutes (60..=900), identical whichever limiter tripped and whether the account exists. A wrong
   password stays 401. A method whose provider answered five outages in a minute is held 30 s (503).

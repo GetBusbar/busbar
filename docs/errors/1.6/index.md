@@ -142,6 +142,10 @@ The thousands digit is the area.
 | [BUSBAR-3174](/docs/1.6/errors/BUSBAR-3174/) | A route that takes media sessions has hooks bound to it | 1.6.0 |
 | [BUSBAR-3175](/docs/1.6/errors/BUSBAR-3175/) | Two plugin instances claim one route path | 1.6.0 |
 | [BUSBAR-3176](/docs/1.6/errors/BUSBAR-3176/) | A plugin route is declared at a path it may not claim | 1.6.0 |
+| [BUSBAR-3177](/docs/1.6/errors/BUSBAR-3177/) | Hosted login unserved: a redirect provider names no authorization endpoint | 1.6.0 |
+| [BUSBAR-3178](/docs/1.6/errors/BUSBAR-3178/) | Hosted login refused: the provider's plugin cannot serve it | 1.6.0 |
+| [BUSBAR-3179](/docs/1.6/errors/BUSBAR-3179/) | Hosted login refused: public_url cannot carry its redirect | 1.6.0 |
+| [BUSBAR-3180](/docs/1.6/errors/BUSBAR-3180/) | Hosted login refused: auth.signing_key is unset | 1.6.0 |
 | [BUSBAR-3181](/docs/1.6/errors/BUSBAR-3181/) | A credential carrier is named as the proof-of-possession field | 1.6.0 |
 | [BUSBAR-3401](/docs/1.6/errors/BUSBAR-3401/) | The retired migration command was given no file to migrate — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-3402](/docs/1.6/errors/BUSBAR-3402/) | The retired migration command could not read the file it was given — RETIRED *(retired)* | 1.6.0 |
@@ -190,10 +194,10 @@ The thousands digit is the area.
 | [BUSBAR-4028](/docs/1.6/errors/BUSBAR-4028/) | create_key allowed_<root term> names an unconfigured member set (key still created) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4029](/docs/1.6/errors/BUSBAR-4029/) | update_key request body failed to parse (client 400) | 1.6.0 |
 | [BUSBAR-4032](/docs/1.6/errors/BUSBAR-4032/) | Sender-constrained credential refused | 1.6.0 |
-| [BUSBAR-4033](/docs/1.6/errors/BUSBAR-4033/) | Credential sign-in throttled: the client's source spent its budget | 1.6.0 |
+| [BUSBAR-4033](/docs/1.6/errors/BUSBAR-4033/) | Sign-in throttled (credential form or redirect start) | 1.6.0 |
 | [BUSBAR-4034](/docs/1.6/errors/BUSBAR-4034/) | Credential sign-in failures passed the global alarm threshold | 1.6.0 |
 | [BUSBAR-4035](/docs/1.6/errors/BUSBAR-4035/) | Login attempt limiter cannot reach the core store (sign-ins refused) | 1.6.0 |
-| [BUSBAR-4036](/docs/1.6/errors/BUSBAR-4036/) | Client address unknown: per-source login limits skipped | 1.6.0 |
+| [BUSBAR-4036](/docs/1.6/errors/BUSBAR-4036/) | Client address unknown: one shared per-source login budget | 1.6.0 |
 | [BUSBAR-4037](/docs/1.6/errors/BUSBAR-4037/) | A login attempt limiter is disabled | 1.6.0 |
 | [BUSBAR-4038](/docs/1.6/errors/BUSBAR-4038/) | Admin door: a source's refused-credential budget is spent | 1.6.0 |
 | [BUSBAR-4039](/docs/1.6/errors/BUSBAR-4039/) | Credential sign-in refused: no signing key to key the login limiter | 1.6.0 |
@@ -221,6 +225,15 @@ The thousands digit is the area.
 | [BUSBAR-4061](/docs/1.6/errors/BUSBAR-4061/) | Token-exchange refused: no self-serve grant for this identity | 1.6.0 |
 | [BUSBAR-4062](/docs/1.6/errors/BUSBAR-4062/) | Token-exchange refused: the key would be over the mint ceiling | 1.6.0 |
 | [BUSBAR-4063](/docs/1.6/errors/BUSBAR-4063/) | Token-exchange refused: the credential was already exchanged | 1.6.0 |
+| [BUSBAR-4064](/docs/1.6/errors/BUSBAR-4064/) | Hosted sign-in refused: the plugin's authorization URL is off the provider's origin | 1.6.0 |
+| [BUSBAR-4065](/docs/1.6/errors/BUSBAR-4065/) | Hosted sign-in refused: the plugin's authorization URL cannot be sent to a browser | 1.6.0 |
+| [BUSBAR-4066](/docs/1.6/errors/BUSBAR-4066/) | Hosted sign-in refused: the login plugin's state was not sealed | 1.6.0 |
+| [BUSBAR-4067](/docs/1.6/errors/BUSBAR-4067/) | Hosted sign-in refused: the login plugin's state does not fit the login cookie | 1.6.0 |
+| [BUSBAR-4068](/docs/1.6/errors/BUSBAR-4068/) | Hosted sign-in callback refused: the login plugin could not be started | 1.6.0 |
+| [BUSBAR-4069](/docs/1.6/errors/BUSBAR-4069/) | Login plugin step dropped at core's deadline (sign-in refused, retryable) | 1.6.0 |
+| [BUSBAR-4070](/docs/1.6/errors/BUSBAR-4070/) | Hosted sign-in begin throttled: the node's begin ceiling is spent | 1.6.0 |
+| [BUSBAR-4071](/docs/1.6/errors/BUSBAR-4071/) | Hosted sign-in callback or credential form submission throttled: the source or the node spent its budget | 1.6.0 |
+| [BUSBAR-4072](/docs/1.6/errors/BUSBAR-4072/) | A provider-less self-serve key was adopted by the first provider to sign its subject in | 1.6.0 |
 
 ## 5xxx: Proxy & routing
 

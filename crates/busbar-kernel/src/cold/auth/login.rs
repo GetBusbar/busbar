@@ -6,16 +6,8 @@
 //! tables, which run only when a table is full (the audit gate's also by the guard's sweep, once a
 //! minute, and at shutdown).
 
-use crate::auth::login_limits::node::{
-    AdminTable, AuditGate, Latch, SourceTable, Sustained, MAX_TRACKED,
-};
+use crate::auth::login_limits::node::{AdminTable, AuditGate, Latch, SourceTable, Sustained};
 use crate::auth::login_limits::source::SourceBucket;
-
-/// The hosted login's redirect URI, spelled only when a credential form is fetched on a cache miss.
-#[cold]
-pub(crate) fn token_redirect_uri(public_url: Option<&str>) -> String {
-    format!("{}/auth/token", public_url.unwrap_or(""))
-}
 
 /// A name owned once, on its first sight: a self-serve key's provider, a method's outage breaker,
 /// an audit latch or a throttled account.
@@ -31,6 +23,7 @@ pub(crate) fn source_label(bucket: &SourceBucket) -> String {
     match bucket {
         SourceBucket::V4(v4) => v4.to_string(),
         SourceBucket::V6(len, net) => format!("{net}/{len}"),
+        SourceBucket::Shared => String::from("unattributed"),
     }
 }
 
@@ -51,6 +44,18 @@ pub(crate) fn first_outage(
     breakers.entry(owned_name(method)).or_default().outage(now)
 }
 
+/// A login step ran past core's deadline and was dropped, its offload permit released
+/// (BUSBAR-4069: a login plugin is wedged and not returning).
+#[cold]
+pub(crate) fn step_deadline_passed(method: &str, op: &'static str, deadline: std::time::Duration) {
+    crate::diagnostics::diag_warn!(
+        crate::diagnostics::LOGIN_PLUGIN_DEADLINE_EXCEEDED,
+        method = %method, op,
+        "a login plugin did not answer within {deadline:?}; the step is dropped and its offload \
+         permit released, and the sign-in is refused (503, retryable) rather than completed"
+    );
+}
+
 /// `busbar_login_throttled_total{method,limiter}`: one throttled submission.
 #[cold]
 pub(crate) fn throttled_metric(method: &str, limiter: &'static str) {
@@ -63,25 +68,14 @@ pub(crate) fn throttled_metric(method: &str, limiter: &'static str) {
 }
 
 impl SourceTable {
-    /// The full table's sweep: drop idle buckets, then (still full) the least recently touched
-    /// bucket that is not at a ceiling.
+    /// The full table's sweep: drop the idle buckets (nothing is counted in them any more). A
+    /// live bucket is never dropped: that would hand its source a fresh budget.
     #[cold]
     pub(crate) fn evict(&mut self, now: u64, window: u64) {
         self.buckets.retain(|_, b| {
             b.prune(now, window);
             !b.idle()
         });
-        if self.buckets.len() < MAX_TRACKED {
-            return;
-        }
-        let victim = self
-            .buckets
-            .iter()
-            .min_by_key(|(_, b)| (b.failures.len(), b.touched))
-            .map(|(k, _)| *k);
-        if let Some(k) = victim {
-            self.buckets.remove(&k);
-        }
     }
 }
 
@@ -102,23 +96,32 @@ impl AuditGate {
     #[cold]
     pub(crate) fn take_expired(&mut self, now: u64) -> Vec<(String, String, u64)> {
         let mut owed = Vec::new();
+        // The earliest end of a keyed latch kept: the gate's next sweep is due then (`evict_at`).
+        let mut evict_at = u64::MAX;
         for (action, subjects) in &mut self.latches {
             subjects.retain(|subject, latch| {
                 let open = now / latch.secs <= latch.window;
                 if !open && latch.owed > 0 {
                     owed.push((action.clone(), subject.clone(), latch.owed));
                 }
+                if open && !subject.is_empty() {
+                    evict_at = evict_at.min(latch.ends());
+                }
                 open
             });
         }
         self.latches.retain(|_, subjects| !subjects.is_empty());
         self.latched = self.latches.values().map(|subjects| subjects.len()).sum();
+        self.evict_at = evict_at;
         owed
     }
 
     /// The first latch of `subject` under `action`.
     #[cold]
     pub(crate) fn first_latch(&mut self, action: &str, subject: &str, latch: Latch) {
+        if !subject.is_empty() {
+            self.evict_at = self.evict_at.min(latch.ends());
+        }
         match self.latches.get_mut(action) {
             Some(subjects) => {
                 subjects.insert(owned_name(subject), latch);
