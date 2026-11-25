@@ -101,6 +101,12 @@ pub(super) enum UnbilledAuthority {
     /// Refused by one of the route's hooks, with no unit to hold the hooks' records: the records
     /// of the hooks that ran, in the order they ran, for the refusal's own audit line.
     HookRefused(Arc<PhysicalUnbilledExecution>, Vec<HookApplied>),
+    /// Refused by the plane itself, with no unit: the outcome core read from its decision, for
+    /// the request's one audit line.
+    PlaneRefused(
+        Arc<PhysicalUnbilledExecution>,
+        busbar_contract::caps::Outcome,
+    ),
     Refused(PhysicalRefusal),
 }
 
@@ -477,6 +483,7 @@ async fn serve(
         return Err(InputError::Invalid);
     };
     let mut hook_refusal = None;
+    let mut plane_refused = None;
     let (response, work) = match head {
         Ok(head) => (pipe.response(head), Some(work)),
         Err(_) => {
@@ -502,6 +509,9 @@ async fn serve(
                             hook_refusal = Some(hooks);
                         }
                     }
+                    // The plane's own refusal: its line seals the outcome core reads from the
+                    // decision, as a unit's line does (`data::refused_outcome`).
+                    plane_refused = Some(data::refused_outcome(&refused));
                     (data::refusal_response(refused.items, &source)?, None)
                 }
                 _ => {
@@ -514,9 +524,10 @@ async fn serve(
     };
     Ok(UnbilledResponse {
         response,
-        authority: match hook_refusal {
-            Some(hooks) => UnbilledAuthority::HookRefused(owner, hooks),
-            None => UnbilledAuthority::Served(owner),
+        authority: match (hook_refusal, plane_refused) {
+            (Some(hooks), _) => UnbilledAuthority::HookRefused(owner, hooks),
+            (None, Some(outcome)) => UnbilledAuthority::PlaneRefused(owner, outcome),
+            (None, None) => UnbilledAuthority::Served(owner),
         },
         work: UnbilledWork(work),
     })
