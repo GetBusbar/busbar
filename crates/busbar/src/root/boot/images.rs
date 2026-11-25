@@ -801,6 +801,13 @@ fn plugin_health_row(
     state: busbar_plugin_loader::instance::HealthState,
     cause: busbar_plugin_loader::instance::HealthCause,
 ) {
+    // S6: a cache hit admits without calling the instance, so an auth instance stopped on integrity evidence
+    // has every verdict it gave dropped; an open one (a transient fault) keeps its cache.
+    if state == busbar_plugin_loader::instance::HealthState::Stopped
+        && kind == busbar_contract::kinds::codes::KindCode::Auth.word()
+    {
+        busbar_kernel::auth::verdicts::flush_stopped(instance);
+    }
     busbar_kernel::audit::events::engine_transition(busbar_kernel::audit::events::plugin_health(
         kind,
         instance,
