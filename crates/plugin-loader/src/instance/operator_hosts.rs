@@ -10,11 +10,11 @@
 //! default the plugin fills in when the operator wrote nothing names nothing.
 //!
 //! A value at a `fetch` position is read as an IP literal, a `host:port`, or an absolute URL (its host, at its
-//! explicit port or else its scheme's default port). It must state its port: when the instance declares a
-//! private-reach endpoint, a value at a `fetch` position that names a host with no port refuses the check with
-//! the remedy (point 2). DNS names compare without case and without one trailing dot, stripped once on each side
-//! (the frozen dest is read as frozen); IP literals compare as addresses. A plain string at a secret position
-//! does not count, and a reference's own text never counts.
+//! explicit port or else, for an http, https, ws or wss URL only, its scheme's default port). It must state its
+//! port: when the instance declares a private-reach endpoint, a value at a `fetch` position that names a host with
+//! no port refuses the check with the remedy, "state the port" (point 2). DNS names compare without case and
+//! without one trailing dot, stripped once on each side (the frozen dest is read as frozen); IP literals compare
+//! as addresses. A plain string at a secret position does not count, and a reference's own text never counts.
 //!
 //! A secret reference the operator wrote AT A `fetch` POSITION counts by its RESOLVED value, read the same way,
 //! its host only in canonical form; a reference anywhere else is never resolved for the comparison (point 6). It
@@ -119,7 +119,8 @@ fn refusal(name: &str, module: &str, portless: Option<&str>) -> OpenError {
         Some(setting) => format!(
             "BUSBAR-{PRIVATE_REACH_CODE}: {name} (module {module}) declares an endpoint in a private-reach egress \
              class (operator infrastructure or loopback), and its endpoint setting at {setting} names a host \
-             without a port; write it as host:port or as a URL (its port, or its scheme's default). See \
+             without a port; state the port: write it as host:port or as a URL with its port (only an http, \
+             https, ws or wss URL may leave its default). See \
              https://getbusbar.com/docs/1.6/errors/BUSBAR-{PRIVATE_REACH_CODE}"
         ),
         None => format!(
@@ -462,11 +463,12 @@ enum Written {
 }
 
 impl Registry {
-    /// Whether `module` answers to an admitted image that is not compiled into this build. A module no image
-    /// answers to (a core-served source) is not dropped in.
-    fn dropped_in(&self, module: &str) -> bool {
+    /// Whether a value `module` produces names nothing (R1 point 3): it answers to an admitted image whose
+    /// admission did not grant it [`Images::may_name_operator_reach`](super::Images::may_name_operator_reach)
+    /// (every dropped-in image). A module no image answers to (a core-served source) keeps its answer: it names.
+    fn names_no_reach(&self, module: &str) -> bool {
         self.resolve_module(module)
-            .is_some_and(|(identity, _, _)| !self.images.linked(identity))
+            .is_some_and(|(identity, _, _)| !self.images.may_name_operator_reach(identity))
     }
 
     /// OPERATOR-INFRASTRUCTURE R1 at CHECK, after the DRY_RUN answer and before the freeze: the plain values the
@@ -568,12 +570,13 @@ impl Registry {
                         .binder
                         .secret(id, handle)
                         .ok_or_else(|| unresolvable(s.name, &pointer))?;
-                    // Point 3: a value a dropped-in secret image produces is that plugin's, not the operator's: it
-                    // names nothing, and it is not resolved for the comparison.
+                    // Point 3: a value a secret image produces speaks for the operator only when its admission
+                    // granted that (a dropped-in image's value is that plugin's): else it names nothing, and it
+                    // is not resolved for the comparison.
                     if reference.is_none()
                         || reference
                             .source_module()
-                            .is_some_and(|m| self.dropped_in(m))
+                            .is_some_and(|m| self.names_no_reach(m))
                     {
                         continue;
                     }
@@ -668,9 +671,9 @@ fn written_authority(raw: &str) -> Option<(Host, Option<u16>)> {
 
 /// What one value at a `fetch` position names. An IP literal (`10.0.0.9`, `fd00::9`, `[fd00::9]`) or a bare host
 /// names its host with no port. A URL (`scheme://authority...`) names its host at its explicit port, else at its
-/// scheme's default port ([`default_port`]), else with no port. A schemeless `host:port` names the host at that
-/// port. `user@host` with no scheme, and anything that is not an address, names nothing. (Host, None) is the
-/// point 2 case: refused by the caller.
+/// scheme's default port (a web scheme only, [`default_port`]), else with no port. A schemeless `host:port` names
+/// the host at that port. `user@host` with no scheme, and anything that is not an address, names nothing.
+/// (Host, None) is the point 2 case: refused by the caller.
 fn authority_of(raw: &str, read: fn(&str) -> Option<Host>) -> Option<(Host, Option<u16>)> {
     let raw = raw.trim();
     if raw.is_empty() || raw.len() > 2048 {
@@ -714,29 +717,12 @@ fn valid_scheme(scheme: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
 }
 
-/// The port a URL of `scheme` states when it writes none: the registered default of the web schemes and of the
-/// infrastructure schemes an operator writes as a URL. Any other scheme states no port.
+/// The port a URL of `scheme` states when it writes none: the registered default of the four web schemes (URL
+/// syntax, RFC 3986 / 6455, IANA), which core reads to compare an operator-written authority with a dialled one.
+/// The list is closed at these four (boundary ruling, designer 2A-sec-A 16:07; a fifth needs a ruling). Any other
+/// scheme states no port: the operator states it.
 fn default_port(scheme: &str) -> Option<u16> {
-    const DEFAULTS: &[(&str, u16)] = &[
-        ("http", 80),
-        ("https", 443),
-        ("ws", 80),
-        ("wss", 443),
-        ("postgres", 5432),
-        ("postgresql", 5432),
-        ("mysql", 3306),
-        ("mariadb", 3306),
-        ("redis", 6379),
-        ("rediss", 6379),
-        ("valkey", 6379),
-        ("valkeys", 6379),
-        ("mongodb", 27017),
-        ("amqp", 5672),
-        ("amqps", 5671),
-        ("nats", 4222),
-        ("ldap", 389),
-        ("ldaps", 636),
-    ];
+    const DEFAULTS: &[(&str, u16)] = &[("http", 80), ("https", 443), ("ws", 80), ("wss", 443)];
     DEFAULTS
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(scheme))
