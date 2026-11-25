@@ -374,3 +374,16 @@ fn template_text_rejects_nontext_without_scalar_coercion_or_echo() {
         assert!(crate::yaml::from_str::<SecretRef>(&yaml).is_err());
     }
 }
+
+/// A template's text is a secret position: the serialized-secret marker is refused there, in fixed
+/// text that does not echo it (SA-15 B2).
+#[test]
+fn template_text_spelled_the_serialized_marker_is_refused() {
+    let yaml =
+        "template:\n  text: \"<redacted>\"\n  source: {module: first-source, setting: entry}\n";
+    let error = authored(yaml)
+        .expect_err("the marker is not a secret")
+        .to_string();
+    assert!(!error.contains("<redacted>"), "{error}");
+    assert!(crate::yaml::from_str::<SecretRef>(yaml).is_err());
+}
