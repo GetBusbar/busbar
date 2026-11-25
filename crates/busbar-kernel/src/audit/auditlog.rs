@@ -505,7 +505,6 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "store.connected",
     "store.disconnected",
     "store.restored",
-    "store_restore",
     "ticket_signing_rotated",
     "trust_approve",
     "trust_demote",
