@@ -5,11 +5,11 @@
 //!
 //! BLOCKER 3: a lease opens (or restarts) with `base` = the bucket cell's figures as read. A cold
 //! read's merge that lowers the others (another node's refund) and lands between that read and the
-//! lease's opening finds no lease to record it on, so `base` keeps the refunded figures: this node's
-//! consumption saturates at zero and it admits past its grant by the refund. The cell is read and
-//! the lease opened in ONE section (the shard lock, then the leases, the merge's own order), so a
-//! merge lands either before the read or after the lease records it. The merge is landed in that
-//! gap from another thread through the test hook [`FleetCaps::on_lease_gap`].
+//! lease's opening finds no lease to record it on, so `base` keeps the refunded figures: this
+//! node's consumption saturates at zero and it admits past its grant by the refund. The cell is
+//! read and the lease opened in ONE section (the shard lock, then the leases, the merge's own
+//! order), so a merge lands either before the read or after the lease records it. The merge is
+//! landed in that gap from another thread through the test hook [`FleetCaps::on_lease_gap`].
 //!
 //! BLOCKER 4: a blind lease (it cannot tell this node's consumption from the others') refuses for
 //! the rest of its window ([`Lease::blind`]); a restart in the same window (a cap change at config

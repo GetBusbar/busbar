@@ -223,14 +223,6 @@ impl GovState {
     ) -> RecordStoreResult<BudgetCell> {
         let live = {
             let cells = self.budget.read(bucket_id);
-            if cells
-                .get(bucket_id)
-                .is_some_and(|cell| cell.correction.is_some())
-            {
-                return Err(RecordStoreError(
-                    "usage correction outcome unresolved".into(),
-                ));
-            }
             cells
                 .get(bucket_id)
                 .filter(|cell| cell.window_start == window)
