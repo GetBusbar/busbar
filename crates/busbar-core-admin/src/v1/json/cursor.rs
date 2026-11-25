@@ -86,7 +86,7 @@ pub(crate) fn encode(op: &str, filter: &str, last_key: &str) -> String {
 }
 
 /// The opaque form: `k2.<op>.<filter-digest>.<base64url>`, for a sort key that is already opaque
-/// base64url binary (the `/audit` feed cursor, `v4:` and its base64url): it is carried as it is,
+/// base64url binary (the `/audit` feed cursor, `v1:` and its base64url): it is carried as it is,
 /// never hex-encoded over base64 (M6-audit-late-fork ruling c). Any other key is [`encode`]d.
 pub(crate) fn encode_key(op: &str, filter: &str, last_key: &str) -> String {
     match last_key.strip_prefix(OPAQUE_KEY) {
@@ -97,7 +97,7 @@ pub(crate) fn encode_key(op: &str, filter: &str, last_key: &str) -> String {
 
 /// The version tag of the opaque form, and the sort-key prefix it carries.
 const OPAQUE: &str = "k2";
-const OPAQUE_KEY: &str = "v4:";
+const OPAQUE_KEY: &str = "v1:";
 
 /// The longest cursor a URL carries (`?cursor=`). A longer one is sent in [`CURSOR_HEADER`].
 pub const URL_CURSOR_MAX: usize = 2048;
