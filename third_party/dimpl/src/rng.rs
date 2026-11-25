@@ -3,7 +3,8 @@
 //! Every random byte dimpl draws (the handshake Random, the DTLS 1.2 cookie secret, the DTLS 1.2
 //! GCM explicit nonce, the dummy PSK, the retransmit timer jitter and the AEAD key-update
 //! threshold jitter) comes from the configured crypto provider's [`SecureRandom`]. There is no
-//! other generator in a normal build: `rand` is not a dependency.
+//! other generator in a normal build: `rand` is not a dependency (only the `rust-crypto`
+//! provider, whose `SecureRandom` is rand's `SysRng`, and `_seeded-rng` link it).
 //!
 //! With the `_seeded-rng` feature (testing only, never in a shipped build) a seed set by
 //! [`Config::dangerously_set_rng_seed`](crate::Config) replaces the provider with a deterministic
@@ -15,7 +16,7 @@ use crate::crypto::SecureRandom;
 #[cfg(feature = "_seeded-rng")]
 use rand::rngs::StdRng;
 #[cfg(feature = "_seeded-rng")]
-use rand::{RngCore, SeedableRng};
+use rand::{Rng, SeedableRng};
 
 /// The engine's random source: the provider's [`SecureRandom`], or a seeded generator in
 /// `_seeded-rng` test builds.

@@ -25,12 +25,15 @@ use crate::dtls13::message::Header;
 use crate::dtls13::message::KeyUpdateRequest;
 use crate::dtls13::message::MessageType;
 use crate::dtls13::message::Sequence;
-use crate::timer::ExponentialBackoff;
+use crate::timer::{HandshakeTimers, Timeout, deadline};
 use crate::types::{HashAlgorithm, Random};
 use crate::window::ReplayWindow;
 use crate::{Config, DtlsCertificate, Error, InternalError, Output, SeededRng};
 
 const MAX_DEFRAGMENT_PACKETS: usize = 50;
+
+/// Bound record-number history retained in each saved record's pooled buffer.
+const MAX_PREVIOUS_TRANSMISSIONS: usize = 32;
 
 /// Maximum DTLS sequence number (2^48 - 1). Per RFC 9147 §4.2,
 /// implementations MUST NOT allow the sequence number to wrap.
@@ -131,14 +134,7 @@ pub struct Engine {
     /// The records that have been sent in the current flight.
     flight_saved_records: ArrayVec<Entry, 12>,
 
-    /// Flight backoff
-    flight_backoff: ExponentialBackoff,
-
-    /// Timeout for the current flight
-    flight_timeout: Timeout,
-
-    /// Global timeout for the entire connect operation.
-    connect_timeout: Timeout,
+    timers: HandshakeTimers,
 
     /// Whether we are ready to release application data from poll_output.
     release_app_data: bool,
@@ -185,18 +181,13 @@ struct RecvEpochEntry {
     replay: ReplayWindow,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Timeout {
-    Disabled,
-    Unarmed,
-    Armed(Instant),
-}
-
 #[derive(Debug)]
 struct Entry {
     content_type: ContentType,
     epoch: u16,
     send_seq: u64,
+    fragment_len: usize,
+    /// Payload followed by prior transmission sequence numbers (8 bytes each).
     fragment: Buf,
     acked: bool,
 }
@@ -211,8 +202,7 @@ impl Engine {
     pub fn new(config: Arc<Config>, certificate: DtlsCertificate) -> Self {
         let mut rng = SeededRng::new(config.rng_seed(), config.crypto_provider().secure_random);
 
-        let flight_backoff =
-            ExponentialBackoff::new(config.flight_start_rto(), config.flight_retries(), &mut rng);
+        let timers = HandshakeTimers::new(&config, &mut rng);
 
         let signing_key = config
             .crypto_provider()
@@ -256,9 +246,7 @@ impl Engine {
             handshake_ack_deadline: None,
             datagram_sealed: false,
             flight_saved_records: ArrayVec::new(),
-            flight_backoff,
-            flight_timeout: Timeout::Unarmed,
-            connect_timeout: Timeout::Unarmed,
+            timers,
             release_app_data: false,
             exporter_master_secret: None,
             app_send_record_count: 0,
@@ -270,12 +258,20 @@ impl Engine {
         }
     }
 
-    pub fn into_fallback(self) -> (Arc<Config>, DtlsCertificate) {
-        (self.config, self.certificate)
+    pub fn into_fallback(self) -> (Arc<Config>, DtlsCertificate, Timeout) {
+        (
+            self.config,
+            self.certificate,
+            self.timers.handshake_deadline(),
+        )
     }
 
     pub fn set_client(&mut self, is_client: bool) {
         self.is_client = is_client;
+    }
+
+    pub fn start_handshake(&mut self, now: Instant) {
+        self.timers.start_handshake(now);
     }
 
     /// Inject a pre-built hybrid ClientHello into this engine.
@@ -286,9 +282,25 @@ impl Engine {
     /// Sets the transcript, advances the handshake sequence number to 1,
     /// and bumps the epoch-0 record sequence so subsequent records don't
     /// collide.  Does **not** enqueue the record for output — the hybrid
-    /// CH was already transmitted.
-    pub fn inject_hybrid_client_hello(&mut self, transcript_bytes: &[u8]) {
+    /// CH was already transmitted. Retains its outstanding retry state.
+    pub fn inject_hybrid_client_hello(
+        &mut self,
+        transcript_bytes: &[u8],
+        fragment: &[u8],
+        timers: HandshakeTimers,
+    ) {
+        self.timers = timers;
         self.transcript.extend_from_slice(transcript_bytes);
+        let mut saved_fragment = self.pop_buffer();
+        saved_fragment.extend_from_slice(fragment);
+        self.flight_saved_records.push(Entry {
+            content_type: ContentType::Handshake,
+            epoch: 0,
+            send_seq: 0,
+            fragment_len: fragment.len(),
+            fragment: saved_fragment,
+            acked: false,
+        });
         self.next_handshake_seq_no = 1;
         // Advance past the record sequence used by the hybrid CH.
         // Defense-in-depth: guard against epoch-0 sequence overflow.
@@ -342,17 +354,50 @@ impl Engine {
         &mut *self.signing_key
     }
 
-    pub fn parse_packet(&mut self, packet: &[u8]) -> Result<(), InternalError> {
+    /// Unconsumed records for protocol-state validation.
+    pub fn pending_records(&self) -> impl Iterator<Item = &Record> {
+        self.queue_rx
+            .iter()
+            .flat_map(|incoming| incoming.records().iter())
+            .filter(|record| !record.is_handled())
+    }
+
+    /// Queue a datagram and report whether it contains the first ClientHello fragment.
+    pub fn parse_packet(&mut self, packet: &[u8]) -> Result<bool, InternalError> {
         let cs = self.cipher_suite;
         let incoming = Incoming::parse_packet(packet, self, cs)?;
         if let Some(incoming) = incoming {
-            self.insert_incoming(incoming)?;
+            // A reordered protected flight can be retransmitted once keys are ready.
+            // A coalesced flight starts with its plaintext key-establishing records.
+            if !self.peer_encryption_enabled
+                && Dtls13Record::is_ciphertext_header(incoming.first().buffer()[0])
+            {
+                self.recycle_incoming(incoming);
+                return Ok(false);
+            }
+            let is_client_hello = self.insert_incoming(incoming)?;
+            return Ok(is_client_hello);
         }
 
-        Ok(())
+        Ok(false)
     }
 
-    fn insert_incoming(&mut self, incoming: Incoming) -> Result<(), Error> {
+    /// Discard ciphertext still awaiting keys after processing the datagram.
+    pub fn discard_undecryptable(&mut self) {
+        if self.peer_encryption_enabled {
+            return;
+        }
+        for incoming in self.queue_rx.iter() {
+            for record in incoming.records().iter() {
+                if Dtls13Record::is_ciphertext_header(record.buffer()[0]) {
+                    record.set_handled();
+                }
+            }
+        }
+        self.purge_handled_queue_rx();
+    }
+
+    fn insert_incoming(&mut self, incoming: Incoming) -> Result<bool, Error> {
         if self.queue_rx.len() >= self.config.max_queue_rx() {
             warn!(
                 "Receive queue full (max {}): {:?}",
@@ -366,11 +411,11 @@ impl Engine {
         if incoming.first().first_handshake().is_some() {
             self.insert_incoming_handshake(incoming)
         } else {
-            self.insert_incoming_non_handshake(incoming)
+            self.insert_incoming_non_handshake(incoming).map(|_| false)
         }
     }
 
-    fn insert_incoming_handshake(&mut self, incoming: Incoming) -> Result<(), Error> {
+    fn insert_incoming_handshake(&mut self, incoming: Incoming) -> Result<bool, Error> {
         let first_record = incoming.first();
         let handshake = first_record
             .first_handshake()
@@ -389,29 +434,44 @@ impl Engine {
             .next();
 
         if let Some(dupe_seq) = maybe_dupe_seq {
-            if dupe_seq < self.peer_handshake_seq_no {
-                if let Err(error) = self.flight_resend("dupe triggers resend") {
+            // Only answer an already processed flight when we have a saved response.
+            if dupe_seq < self.peer_handshake_seq_no && !self.flight_saved_records.is_empty() {
+                // Reserve a resend and advance backoff using the same budget as
+                // timed retries, so duplicates cannot bypass flight_retries.
+                let resend_requested = self.timers.request_resend(&mut self.rng);
+                if resend_requested && let Err(error) = self.flight_resend("dupe triggers resend") {
                     self.recycle_incoming(incoming);
                     return Err(error);
                 }
             }
         }
 
+        let is_session_ticket = self.is_client
+            && handshake.header.msg_type == MessageType::NewSessionTicket
+            && first_record.record().sequence.epoch >= 3;
+
         // Drop old duplicates we've already processed
         if handshake.header.message_seq < self.peer_handshake_seq_no {
+            let result = self.ack_processed_post_handshake_records(&incoming);
             self.recycle_incoming(incoming);
-            return Ok(());
+            result?;
+            return Ok(false);
         }
 
         // Reject new handshakes after initial handshake is complete,
-        // but allow KeyUpdate (a post-handshake message).
+        // but allow KeyUpdate and server-issued session tickets.
         if self.release_app_data
             && handshake.header.message_seq >= self.peer_handshake_seq_no
             && handshake.header.msg_type != MessageType::KeyUpdate
+            && !is_session_ticket
         {
             self.recycle_incoming(incoming);
             return Err(Error::RenegotiationAttempt);
         }
+
+        let is_client_hello = first_record.record().sequence.epoch == 0
+            && handshake.header.msg_type == MessageType::ClientHello
+            && handshake.header.message_seq == self.peer_handshake_seq_no;
 
         let search_result = self.queue_rx.binary_search_by(|item| {
             let key_other = item
@@ -475,7 +535,7 @@ impl Engine {
             }
         }
 
-        Ok(())
+        Ok(is_client_hello)
     }
 
     fn insert_incoming_non_handshake(&mut self, incoming: Incoming) -> Result<(), Error> {
@@ -506,46 +566,12 @@ impl Engine {
     }
 
     pub fn handle_timeout(&mut self, now: Instant) -> Result<(), Error> {
-        if self.connect_timeout == Timeout::Unarmed {
-            debug!(
-                "Connect timeout in: {:.03}s",
-                self.config.handshake_timeout().as_secs_f32()
-            );
-            let timeout = now + self.config.handshake_timeout();
-            self.connect_timeout = Timeout::Armed(timeout);
-        }
-        if self.flight_timeout == Timeout::Unarmed {
-            debug!(
-                "Flight timeout in: {:.03}s",
-                self.flight_backoff.rto().as_secs_f32()
-            );
-            let timeout = now + self.flight_backoff.rto();
-            self.flight_timeout = Timeout::Armed(timeout);
-        }
-
-        if let Timeout::Armed(connect_timeout) = self.connect_timeout {
-            if now >= connect_timeout {
-                return Err(Error::Timeout(crate::TimeoutError::Connect));
-            }
-        }
-
-        let Timeout::Armed(flight_timeout) = self.flight_timeout else {
-            return Ok(());
-        };
-
-        if now >= flight_timeout {
-            if self.flight_backoff.can_retry() {
-                self.flight_backoff.attempt(&mut self.rng);
-                debug!(
-                    "Re-arm flight timeout due to resend in {}",
-                    self.flight_backoff.rto().as_secs_f32()
-                );
-                let timeout = now + self.flight_backoff.rto();
-                self.flight_timeout = Timeout::Armed(timeout);
-                self.flight_resend("flight timeout")?;
-            } else {
-                return Err(Error::Timeout(crate::TimeoutError::Handshake));
-            }
+        if self
+            .timers
+            .handle_timeout(now, &mut self.rng)
+            .map_err(Error::Timeout)?
+        {
+            self.flight_resend("flight timeout")?;
         }
 
         // During handshake, schedule/flush ACKs to help peer with selective retransmission
@@ -567,7 +593,13 @@ impl Engine {
         self.maybe_schedule_handshake_ack(now);
 
         match self.poll_packet_tx(buf) {
-            PollOutput::Data(p) => return Output::Packet(p),
+            PollOutput::Data(p) => {
+                if self.is_client {
+                    self.timers.start_handshake(now);
+                }
+                self.timers.flight_sent(now);
+                return Output::Packet(p);
+            }
             PollOutput::BufferTooSmall { needed } => return Output::BufferTooSmall { needed },
             PollOutput::None(_) => {}
         }
@@ -653,31 +685,12 @@ impl Engine {
     }
 
     fn poll_timeout(&self, now: Instant) -> Instant {
-        if self.connect_timeout == Timeout::Disabled
-            && self.flight_timeout == Timeout::Disabled
-            && self.handshake_ack_deadline.is_none()
+        let mut timeout = self.timers.poll_timeout(now);
+
+        if let Some(deadline) = self.handshake_ack_deadline
+            && deadline < timeout
         {
-            const DISTANT_FUTURE: Duration = Duration::from_secs(10 * 365 * 24 * 60 * 60);
-            return now + DISTANT_FUTURE;
-        }
-
-        let mut timeout = match (self.connect_timeout, self.flight_timeout) {
-            (Timeout::Armed(c), Timeout::Armed(f)) => {
-                if c < f {
-                    c
-                } else {
-                    f
-                }
-            }
-            (Timeout::Armed(c), _) => c,
-            (_, Timeout::Armed(f)) => f,
-            _ => now + Duration::from_secs(10 * 365 * 24 * 60 * 60),
-        };
-
-        if let Some(deadline) = self.handshake_ack_deadline {
-            if deadline < timeout {
-                timeout = deadline;
-            }
+            timeout = deadline;
         }
 
         timeout
@@ -685,15 +698,13 @@ impl Engine {
 
     pub fn flight_begin(&mut self, flight_no: u8) {
         debug!("Begin flight {}", flight_no);
-        self.flight_backoff.reset(&mut self.rng);
+        self.timers.begin_flight(&mut self.rng);
         self.flight_clear_resends();
-        self.flight_timeout = Timeout::Unarmed;
     }
 
     pub fn flight_stop_resend_timers(&mut self) {
-        debug!("Stop connect and flight timeouts");
-        self.flight_timeout = Timeout::Disabled;
-        self.connect_timeout = Timeout::Disabled;
+        debug!("Stop flight timeout");
+        self.timers.stop_flight();
     }
 
     fn flight_clear_resends(&mut self) {
@@ -704,6 +715,16 @@ impl Engine {
 
     pub fn flight_resend(&mut self, reason: &str) -> Result<(), Error> {
         debug!("Resending flight due to {}", reason);
+        // Check before moving or sending the flight so exhaustion retains every
+        // saved record and its history, including records already ACKed.
+        if self.flight_saved_records.iter().any(|entry| {
+            !entry.acked
+                && entry.epoch >= 2
+                && entry.content_type == ContentType::Handshake
+                && entry.fragment.len() - entry.fragment_len >= MAX_PREVIOUS_TRANSMISSIONS * 8
+        }) {
+            return Err(Error::TransmitHistoryFull);
+        }
         let mut records = mem::take(&mut self.flight_saved_records);
 
         // Mark the current last datagram as "sealed" so resent records
@@ -722,7 +743,7 @@ impl Engine {
                 // Capture the sequence number the retransmitted record will use
                 let new_seq = self.sequence_epoch_0.sequence_number;
                 self.create_plaintext_record(entry.content_type, false, |fragment| {
-                    fragment.extend_from_slice(&entry.fragment);
+                    fragment.extend_from_slice(entry.fragment());
                 })?;
                 entry.send_seq = new_seq;
             } else {
@@ -741,9 +762,17 @@ impl Engine {
                     entry.epoch,
                     false,
                     |fragment| {
-                        fragment.extend_from_slice(&entry.fragment);
+                        fragment.extend_from_slice(entry.fragment());
                     },
                 )?;
+                // ACKs may name any transmission of a protected handshake
+                // record (RFC 9147 section 7.2). ACK records themselves are
+                // never ACKed and can be resent without retaining history.
+                if entry.content_type == ContentType::Handshake {
+                    entry
+                        .fragment
+                        .extend_from_slice(&entry.send_seq.to_be_bytes());
+                }
                 entry.send_seq = new_seq;
             }
         }
@@ -920,6 +949,7 @@ impl Engine {
                 content_type,
                 epoch: 0,
                 send_seq: current_seq,
+                fragment_len: fragment.len(),
                 fragment: clone,
                 acked: false,
             });
@@ -1008,6 +1038,7 @@ impl Engine {
                 content_type,
                 epoch,
                 send_seq: seq,
+                fragment_len: fragment.len(),
                 fragment: clone,
                 acked: false,
             });
@@ -1277,10 +1308,12 @@ impl Engine {
     pub fn release_application_data(&mut self) {
         self.release_app_data = true;
         self.hs_recv_keys = None;
+        self.timers.finish_handshake();
     }
 
     pub fn release_application_data_retaining_handshake_keys(&mut self) {
         self.release_app_data = true;
+        self.timers.finish_handshake();
     }
 
     /// Whether a close_notify alert has been received from the peer.
@@ -1303,8 +1336,7 @@ impl Engine {
     /// allowing the queued close_notify alert to be sent.
     pub fn cancel_flights(&mut self) {
         self.flight_saved_records.clear();
-        self.flight_timeout = Timeout::Disabled;
-        self.connect_timeout = Timeout::Disabled;
+        self.timers.stop();
         self.handshake_ack_deadline = None;
     }
 
@@ -1313,9 +1345,36 @@ impl Engine {
     pub fn abort(&mut self) {
         self.queue_tx.clear();
         self.flight_saved_records.clear();
-        self.flight_timeout = Timeout::Disabled;
-        self.connect_timeout = Timeout::Disabled;
+        self.timers.stop();
         self.handshake_ack_deadline = None;
+    }
+
+    fn ack_processed_post_handshake_records(&mut self, incoming: &Incoming) -> Result<(), Error> {
+        // RFC 9147 section 7: ACK post-handshake retransmissions too, since
+        // the original ACK may have been lost. Do not process the update twice.
+        let mut needs_ack = false;
+        for record in incoming.records().iter() {
+            let seq = record.record().sequence;
+            let is_post_handshake_record =
+                seq.epoch >= 3 && record.record().content_type == ContentType::Handshake;
+            // The datagram may also contain fresh messages. Do not ACK
+            // those when discarding it, so the peer can retransmit them.
+            let already_processed = record
+                .handshakes()
+                .iter()
+                .all(|h| h.header.message_seq < self.peer_handshake_seq_no);
+            if is_post_handshake_record && already_processed {
+                let recorded = self
+                    .received_record_numbers
+                    .try_push((seq.epoch as u64, seq.sequence_number))
+                    .is_ok();
+                needs_ack |= recorded;
+            }
+        }
+        if needs_ack {
+            self.send_ack()?;
+        }
+        Ok(())
     }
 
     /// Send an ACK record listing received handshake record numbers.
@@ -1366,7 +1425,7 @@ impl Engine {
         let record_numbers_len = u16::from_be_bytes([ack_data[0], ack_data[1]]) as usize;
         let entries_data = &ack_data[2..];
 
-        if entries_data.len() != record_numbers_len || record_numbers_len % 16 != 0 {
+        if entries_data.len() != record_numbers_len || !record_numbers_len.is_multiple_of(16) {
             return Ok(());
         }
 
@@ -1387,7 +1446,7 @@ impl Engine {
 
             // Mark matching flight entries as acknowledged
             for entry in &mut self.flight_saved_records {
-                if entry.epoch as u64 == ack_epoch && entry.send_seq == ack_seq {
+                if entry.epoch as u64 == ack_epoch && entry.was_sent_as(ack_seq) {
                     entry.acked = true;
                 }
             }
@@ -1403,7 +1462,7 @@ impl Engine {
             .all(|e| e.acked);
         if has_epoch2 && all_epoch2_acked {
             debug!("Handshake flight ACKed; stopping retransmission");
-            self.flight_timeout = Timeout::Disabled;
+            self.timers.stop_flight();
             self.flight_clear_resends();
         }
 
@@ -1418,7 +1477,7 @@ impl Engine {
             self.prev_app_send_keys = None;
             self.key_update_in_flight = false;
             self.flight_clear_resends();
-            self.flight_timeout = Timeout::Disabled;
+            self.timers.stop_flight();
         }
 
         Ok(())
@@ -1549,15 +1608,10 @@ impl Engine {
         let delay = if self.has_gap_in_incoming_handshake() {
             Duration::from_millis(0)
         } else {
-            let rto = self.flight_backoff.rto();
-            if rto > Duration::from_millis(0) {
-                rto / 4
-            } else {
-                Duration::from_millis(0)
-            }
+            self.timers.rto() / 4
         };
 
-        self.handshake_ack_deadline = Some(now + delay);
+        self.handshake_ack_deadline = Some(deadline(now, delay));
     }
 
     /// Flush a scheduled handshake ACK if the deadline has passed.
@@ -1940,9 +1994,8 @@ impl Engine {
     /// the current app epoch. Send keys rotate only after its ACK arrives.
     pub fn create_key_update(&mut self, request: KeyUpdateRequest) -> Result<(), Error> {
         // Set up retransmission
-        self.flight_backoff.reset(&mut self.rng);
+        self.timers.begin_flight(&mut self.rng);
         self.flight_clear_resends();
-        self.flight_timeout = Timeout::Unarmed;
 
         let msg_seq = self.next_handshake_seq_no;
         self.next_handshake_seq_no += 1;
@@ -2282,6 +2335,21 @@ impl Engine {
     }
 }
 
+impl Entry {
+    fn fragment(&self) -> &[u8] {
+        &self.fragment[..self.fragment_len]
+    }
+
+    fn was_sent_as(&self, seq: u64) -> bool {
+        self.send_seq == seq
+            || self.fragment[self.fragment_len..]
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .any(|previous| *previous == seq.to_be_bytes())
+    }
+}
+
 // =========================================================================
 // Helper Functions
 // =========================================================================
@@ -2348,15 +2416,34 @@ impl RecordHandler for Engine {
         Engine::push_buffer(self, buffer);
     }
 
-    fn classify_record(&mut self, record: Record) -> Result<Option<Record>, Error> {
-        if let Some(cn_seq) = self.close_notify_sequence {
-            if record.record().sequence > cn_seq {
-                self.push_buffer(record.into_buffer());
-                return Ok(None);
-            }
+    fn classify_record(&mut self, mut record: Record) -> Result<Option<Record>, Error> {
+        if let Some(cn_seq) = self.close_notify_sequence
+            && record.record().sequence > cn_seq
+        {
+            self.push_buffer(record.into_buffer());
+            return Ok(None);
         }
 
         let epoch = record.record().sequence.epoch;
+        if epoch == 0
+            && self.peer_encryption_enabled
+            && record.record().content_type == ContentType::Handshake
+        {
+            // Preserve duplicate-flight responses while discarding only the
+            // plaintext record, including when protected records follow it.
+            let dupe_seq = record
+                .first_handshake()
+                .and_then(|handshake| handshake.dupe_triggers_resend());
+            self.push_buffer(record.into_buffer());
+            if dupe_seq.is_some_and(|seq| seq < self.peer_handshake_seq_no)
+                && !self.flight_saved_records.is_empty()
+                && self.timers.request_resend(&mut self.rng)
+            {
+                self.flight_resend("dupe triggers resend")?;
+            }
+            return Ok(None);
+        }
+
         if epoch == 0
             && self.peer_encryption_enabled
             && matches!(
@@ -2371,6 +2458,27 @@ impl RecordHandler for Engine {
         }
 
         match record.record().content_type {
+            ContentType::Handshake if self.release_app_data && self.is_client && epoch >= 3 => {
+                let count = record.handshakes().len();
+                record.retain_handshakes(|handshake| {
+                    handshake.header.msg_type != MessageType::NewSessionTicket
+                        || handshake.header.message_seq >= self.peer_handshake_seq_no
+                });
+                if record.handshakes().len() != count {
+                    // Re-ACK old tickets without discarding fresh messages beside them.
+                    let seq = record.record().sequence;
+                    let _ = self
+                        .received_record_numbers
+                        .try_push((seq.epoch as u64, seq.sequence_number));
+                    let ack = self.send_ack();
+                    if record.handshakes().is_empty() || ack.is_err() {
+                        self.push_buffer(record.into_buffer());
+                        ack?;
+                        return Ok(None);
+                    }
+                }
+                Ok(Some(record))
+            }
             ContentType::Ack => {
                 let fragment = record.record().fragment(record.buffer());
                 self.process_ack(fragment)?;
@@ -2580,6 +2688,42 @@ mod tests {
         Engine::new(config, cert)
     }
 
+    #[test]
+    #[cfg(feature = "rcgen")]
+    fn timing_resend_queue_failure_is_fatal() {
+        let now = Instant::now();
+        let certificate = generate_self_signed_certificate().expect("certificate");
+        let config = Arc::new(
+            Config::builder()
+                .dangerously_set_rng_seed(42)
+                .build()
+                .expect("valid config"),
+        );
+        let mut engine = Engine::new(config, certificate);
+        engine.flight_begin(1);
+        engine
+            .create_plaintext_record(ContentType::Handshake, true, |fragment| fragment.push(1))
+            .expect("queue original flight");
+        let mut buffer = [0; 64];
+        assert!(matches!(
+            engine.poll_output(&mut buffer, now),
+            Output::Packet(_)
+        ));
+        let Output::Timeout(retry_at) = engine.poll_output(&mut buffer, now) else {
+            panic!("expected flight timer");
+        };
+        engine.config = Arc::new(
+            Config::builder()
+                .max_queue_tx(0)
+                .build()
+                .expect("inject exhausted transmit capacity"),
+        );
+        assert_eq!(
+            engine.handle_timeout(retry_at),
+            Err(Error::TransmitQueueFull)
+        );
+    }
+
     #[derive(Default)]
     struct PassthroughRecordHandler {
         buffers: BufferPool,
@@ -2681,10 +2825,12 @@ mod tests {
 
     #[test]
     #[cfg(feature = "rcgen")]
-    fn duplicate_datagram_recycles_its_pooled_buffer() {
+    fn premature_datagram_recycles_its_pooled_buffer() {
         let mut engine = test_engine();
         let packet = encrypted_application_data_record(1, b"buffered ciphertext");
-        engine.parse_packet(&packet).expect("queue first datagram");
+        engine
+            .parse_packet(&packet)
+            .expect("discard premature datagram");
         let mut output = [0u8; 2048];
         assert!(matches!(
             engine.poll_output(&mut output, Instant::now()),
@@ -2702,7 +2848,7 @@ mod tests {
             engine.poll_output(&mut output, Instant::now()),
             Output::Timeout(_)
         ));
-        assert_eq!(engine.queue_rx.len(), 1);
+        assert!(engine.queue_rx.is_empty());
         assert!(
             engine.pop_buffer().into_vec().capacity() >= 2048,
             "discarding a duplicate must preserve its reusable receive allocation"
@@ -2909,6 +3055,7 @@ mod tests {
             content_type: ContentType::Handshake,
             epoch: 2,
             send_seq: 7,
+            fragment_len: fragment.len(),
             fragment,
             acked: false,
         });
@@ -2924,6 +3071,330 @@ mod tests {
         assert!(
             !engine.flight_saved_records[0].acked,
             "malformed ACK vector length must not partially acknowledge records"
+        );
+    }
+
+    #[cfg(feature = "rcgen")]
+    fn protected_test_engine() -> Engine {
+        let mut engine = test_engine();
+        engine.set_cipher_suite(Dtls13CipherSuite::AES_128_GCM_SHA256);
+        let mut secret = Buf::new();
+        secret.extend_from_slice(&[0x42; 32]);
+        engine
+            .install_handshake_keys(&secret, &secret)
+            .expect("handshake keys");
+        engine
+            .install_application_keys(&secret, &secret)
+            .expect("application keys");
+        engine
+            .enable_peer_encryption()
+            .expect("enable peer encryption");
+        engine.release_application_data();
+        engine.flight_stop_resend_timers();
+        engine
+    }
+
+    #[cfg(feature = "rcgen")]
+    fn engine_packets(engine: &mut Engine, now: Instant) -> Vec<Vec<u8>> {
+        let mut packets = Vec::new();
+        let mut buffer = [0; 2048];
+        loop {
+            match engine.poll_output(&mut buffer, now) {
+                Output::Packet(packet) => packets.push(packet.to_vec()),
+                Output::Timeout(_) => return packets,
+                output => panic!("unexpected output: {output:?}"),
+            }
+        }
+    }
+
+    #[cfg(feature = "rcgen")]
+    fn ack_for(records: &[(u64, u64)]) -> Vec<u8> {
+        let mut ack = Vec::new();
+        ack.extend_from_slice(&((records.len() * 16) as u16).to_be_bytes());
+        for (epoch, seq) in records {
+            ack.extend_from_slice(&epoch.to_be_bytes());
+            ack.extend_from_slice(&seq.to_be_bytes());
+        }
+        ack
+    }
+
+    #[test]
+    #[cfg(feature = "rcgen")]
+    fn ack_matches_mixed_transmissions_and_preserves_selective_retransmission() {
+        let now = Instant::now();
+        let mut engine = protected_test_engine();
+        engine.flight_begin(5);
+        for n in 0..3 {
+            engine
+                .create_ciphertext_record(ContentType::Handshake, 2, true, |fragment| {
+                    fragment.push(n)
+                })
+                .expect("save flight record");
+        }
+        engine_packets(&mut engine, now);
+        engine
+            .flight_resend("first retransmission")
+            .expect("resend flight");
+        engine_packets(&mut engine, now);
+        engine
+            .flight_resend("second retransmission")
+            .expect("resend flight");
+        engine_packets(&mut engine, now);
+
+        engine
+            .process_ack(&ack_for(&[(3, 0), (2, 100)]))
+            .expect("unrelated ACK");
+        assert!(engine.flight_saved_records.iter().all(|entry| !entry.acked));
+        // Acknowledge the first record's original send and the second's latest send.
+        engine
+            .process_ack(&ack_for(&[(2, 0), (2, 7)]))
+            .expect("mixed ACK");
+        let acked: Vec<_> = engine
+            .flight_saved_records
+            .iter()
+            .map(|entry| entry.acked)
+            .collect();
+        assert_eq!(acked, [true, true, false]);
+        assert!(engine.timers.poll_timeout(now) < now + Duration::from_secs(60));
+
+        let next_seq = engine.hs_send_seq;
+        engine
+            .flight_resend("selective retransmission")
+            .expect("resend unACKed record");
+        assert_eq!(
+            engine.hs_send_seq,
+            next_seq + 1,
+            "only the third record must be resent"
+        );
+        engine_packets(&mut engine, now);
+        // Acknowledge the third record's intermediate transmission after another resend.
+        engine
+            .process_ack(&ack_for(&[(2, 5)]))
+            .expect("intermediate ACK");
+        assert!(engine.flight_saved_records.is_empty());
+        assert!(engine.timers.poll_timeout(now) > now + Duration::from_secs(60));
+    }
+
+    #[test]
+    #[cfg(feature = "rcgen")]
+    fn duplicate_key_update_does_not_ack_discarded_new_update() {
+        let now = Instant::now();
+        let mut sender = protected_test_engine();
+        let mut peer = protected_test_engine();
+        sender
+            .create_key_update(KeyUpdateRequest::UpdateNotRequested)
+            .expect("send first update");
+        for packet in engine_packets(&mut sender, now) {
+            peer.parse_packet(&packet).expect("receive first update");
+            engine_packets(&mut peer, now);
+        }
+        let mut buffer = Buf::new();
+        assert!(
+            peer.next_handshake_no_transcript(MessageType::KeyUpdate, &mut buffer)
+                .expect("parse first update")
+                .is_some()
+        );
+        peer.advance_peer_handshake_seq();
+        peer.update_recv_keys().expect("rotate receive keys");
+        peer.send_ack().expect("ACK first update");
+        let first_ack = engine_packets(&mut peer, now);
+
+        // A retry can already be queued when the original ACK arrives. Bundle
+        // that old retry with a new update sent after the ACK permits it.
+        sender.flight_resend("queued retry").expect("resend update");
+        let mut coalesced = engine_packets(&mut sender, now).concat();
+        for packet in first_ack {
+            sender.parse_packet(&packet).expect("receive first ACK");
+            engine_packets(&mut sender, now);
+        }
+        assert_eq!(sender.app_send_epoch(), 4);
+        sender
+            .create_key_update(KeyUpdateRequest::UpdateNotRequested)
+            .expect("send second update");
+        coalesced.extend(engine_packets(&mut sender, now).concat());
+
+        peer.parse_packet(&coalesced)
+            .expect("receive old and new updates together");
+        for packet in engine_packets(&mut peer, now) {
+            sender.parse_packet(&packet).expect("receive duplicate ACK");
+            engine_packets(&mut sender, now);
+        }
+        assert!(
+            sender.is_key_update_in_flight() || peer.has_complete_handshake(MessageType::KeyUpdate),
+            "ACK must not retire a fresh KeyUpdate that the receiver discarded"
+        );
+    }
+
+    #[cfg(feature = "rcgen")]
+    fn key_update_ack_after_retransmission(lost: bool) {
+        let now = Instant::now();
+        let mut sender = protected_test_engine();
+        let mut peer = protected_test_engine();
+        sender
+            .create_key_update(KeyUpdateRequest::UpdateNotRequested)
+            .expect("send KeyUpdate");
+        sender.handle_timeout(now).expect("arm KeyUpdate timer");
+        for packet in engine_packets(&mut sender, now) {
+            peer.parse_packet(&packet).expect("receive KeyUpdate");
+            engine_packets(&mut peer, now);
+        }
+        let mut buffer = Buf::new();
+        assert!(
+            peer.next_handshake_no_transcript(MessageType::KeyUpdate, &mut buffer)
+                .expect("parse KeyUpdate")
+                .is_some()
+        );
+        peer.advance_peer_handshake_seq();
+        peer.update_recv_keys().expect("rotate peer receive keys");
+        peer.send_ack_retransmittable()
+            .expect("ACK original KeyUpdate");
+        let original_ack = engine_packets(&mut peer, now);
+        assert!(!original_ack.is_empty());
+
+        sender
+            .handle_timeout(now + Duration::from_secs(2))
+            .expect("first KeyUpdate resend");
+        assert!(!engine_packets(&mut sender, now + Duration::from_secs(2)).is_empty());
+        let later = now + Duration::from_secs(7);
+        sender
+            .handle_timeout(later)
+            .expect("second KeyUpdate resend");
+        let retransmission = engine_packets(&mut sender, later);
+        assert!(!retransmission.is_empty());
+        let ack = if lost {
+            for packet in retransmission {
+                peer.parse_packet(&packet)
+                    .expect("receive retransmitted KeyUpdate");
+                engine_packets(&mut peer, later);
+            }
+            // Model a peer repeating the original ACK after the first copy was lost.
+            peer.flight_resend("repeat KeyUpdate ACK")
+                .expect("resend saved ACK");
+            let replies = engine_packets(&mut peer, later);
+            assert!(!replies.is_empty(), "peer must retransmit its saved ACK");
+            replies
+        } else {
+            original_ack
+        };
+        for packet in ack {
+            sender.parse_packet(&packet).expect("receive KeyUpdate ACK");
+            engine_packets(&mut sender, later);
+        }
+
+        assert!(
+            !sender.is_key_update_in_flight(),
+            "earlier transmission must be ACKed"
+        );
+        assert_eq!(
+            sender.app_send_epoch(),
+            4,
+            "ACK must rotate send keys exactly once"
+        );
+        assert!(sender.flight_saved_records.is_empty());
+        let future = now + Duration::from_secs(120);
+        sender.handle_timeout(future).expect("stay connected");
+        assert!(engine_packets(&mut sender, future).is_empty());
+
+        sender
+            .create_ciphertext_record(ContentType::ApplicationData, 4, false, |fragment| {
+                fragment.extend_from_slice(b"updated keys");
+            })
+            .expect("send on updated epoch");
+        for packet in engine_packets(&mut sender, future) {
+            peer.parse_packet(&packet).expect("decrypt updated epoch");
+            let mut buffer = [0; 2048];
+            assert!(matches!(
+                peer.poll_output(&mut buffer, future),
+                Output::ApplicationData(b"updated keys")
+            ));
+            assert!(engine_packets(&mut peer, future).is_empty());
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "rcgen")]
+    fn key_update_accepts_late_ack_for_original_transmission() {
+        key_update_ack_after_retransmission(false);
+    }
+
+    #[test]
+    #[cfg(feature = "rcgen")]
+    fn key_update_recovers_after_lost_ack() {
+        key_update_ack_after_retransmission(true);
+    }
+
+    #[test]
+    #[cfg(feature = "rcgen")]
+    fn exhausted_transmission_history_preserves_flight_and_accepts_old_ack() {
+        let now = Instant::now();
+        let mut engine = protected_test_engine();
+        engine.flight_begin(5);
+        engine
+            .create_ciphertext_record(ContentType::Handshake, 2, true, |fragment| fragment.push(0))
+            .expect("save flight record");
+        engine_packets(&mut engine, now);
+        for _ in 0..MAX_PREVIOUS_TRANSMISSIONS {
+            engine
+                .flight_resend("fill history")
+                .expect("resend within capacity");
+            engine_packets(&mut engine, now);
+        }
+        engine
+            .create_ciphertext_record(ContentType::Handshake, 2, true, |fragment| fragment.push(1))
+            .expect("save another flight record");
+        engine_packets(&mut engine, now);
+        // Put the record with room first: no partial resend may precede the error.
+        engine.flight_saved_records.swap(0, 1);
+        let next_seq = engine.hs_send_seq;
+        assert_eq!(
+            engine.flight_resend("history full"),
+            Err(Error::TransmitHistoryFull)
+        );
+        assert_eq!(engine.hs_send_seq, next_seq);
+        assert!(engine_packets(&mut engine, now).is_empty());
+        assert_eq!(engine.flight_saved_records.len(), 2);
+
+        engine
+            .process_ack(&ack_for(&[(2, 0)]))
+            .expect("ACK oldest transmission");
+        assert!(engine.flight_saved_records[1].acked);
+        engine
+            .flight_resend("skip ACKed full history")
+            .expect("resend remaining record");
+        assert_eq!(engine.hs_send_seq, next_seq + 1);
+        engine_packets(&mut engine, now);
+        engine
+            .process_ack(&ack_for(&[(2, next_seq)]))
+            .expect("ACK remaining record");
+        assert!(engine.flight_saved_records.is_empty());
+        assert!(engine.timers.poll_timeout(now) > now + Duration::from_secs(60));
+    }
+
+    #[test]
+    #[cfg(feature = "rcgen")]
+    fn plaintext_and_ack_retransmissions_do_not_exhaust_history() {
+        let now = Instant::now();
+        let mut engine = protected_test_engine();
+        engine
+            .create_plaintext_record(ContentType::Handshake, true, |fragment| fragment.push(0))
+            .expect("save plaintext record");
+        engine
+            .create_ciphertext_record(ContentType::Ack, 3, true, |fragment| {
+                fragment.extend_from_slice(&[0, 0]);
+            })
+            .expect("save ACK record");
+        engine_packets(&mut engine, now);
+        for _ in 0..MAX_PREVIOUS_TRANSMISSIONS + 2 {
+            engine
+                .flight_resend("duplicate triggers resend")
+                .expect("unbounded ACK resend");
+            engine_packets(&mut engine, now);
+        }
+        assert!(
+            engine
+                .flight_saved_records
+                .iter()
+                .all(|entry| entry.fragment.len() == entry.fragment_len)
         );
     }
 }

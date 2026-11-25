@@ -443,8 +443,8 @@ fn dtls_lines_are_their_own_sequence_and_leave_the_backend_lines_alone() {
     assert!(check_dtls_pin(&format!("backend 3 {}\n", h(1)), 1, 7).is_err());
     assert!(check_pin(&format!("other 3 {}\n", h(1)), 3, 1).is_err());
     let moved = MANIFEST.replacen(
-        "dimpl = { version = \"=0.7.6\"",
-        "dimpl = { version = \"=0.7.7\"",
+        "dimpl = { version = \"=0.9.0\"",
+        "dimpl = { version = \"=0.9.1\"",
         1,
     );
     assert_ne!(moved, MANIFEST, "the dimpl edit applies");

@@ -165,6 +165,10 @@ pub struct DtlsAssociation {
     record: Vec<u8>,
     /// When [`DtlsAssociation::timeout`] is next owed.
     due: Option<Instant>,
+    /// The whole-handshake limit, counted from the association's start (the engine's `handshake_timeout`,
+    /// 40 s). The engine starts its own clock only at the first ClientHello, so a server whose far end never
+    /// sends one would idle: until the handshake finishes, the association fails here whichever role it has.
+    handshake_deadline: Instant,
     /// The far certificate hashed to the stated digest.
     peer_verified: bool,
     /// The handshake finished on a verified far certificate.
@@ -203,6 +207,9 @@ impl DtlsAssociation {
             .require_client_certificate(true)
             .build()
             .map_err(|_| DTLS_UNAVAILABLE)?;
+        let handshake_deadline = now
+            .checked_add(config.handshake_timeout())
+            .ok_or(DTLS_UNAVAILABLE)?;
         let mut dtls = dimpl::Dtls::new_12(Arc::new(config), host.engine_certificate(), now);
         dtls.set_active(role == SecureRole::Client);
         dtls.handle_timeout(now).map_err(|_| DTLS_FAILED)?;
@@ -213,6 +220,7 @@ impl DtlsAssociation {
             record: vec![0_u8; RECORD_BUF],
             // The first `timeout` drains what starting the engine owes (the client's first flight).
             due: Some(now),
+            handshake_deadline,
             peer_verified: false,
             connected: false,
             failed: None,
@@ -294,7 +302,11 @@ impl DtlsAssociation {
                     out.push(SecureStep::Opened(owned(d)));
                 }
                 dimpl::Output::Timeout(t) => {
-                    self.due = Some(t);
+                    self.due = Some(if self.connected {
+                        t
+                    } else {
+                        t.min(self.handshake_deadline)
+                    });
                     break;
                 }
                 dimpl::Output::CloseNotify => {
@@ -344,12 +356,14 @@ fn owned(bytes: &[u8]) -> Vec<u8> {
 impl DtlsAssociation {
     /// A datagram from the path that is a security record (core hands the session's datagrams to this object
     /// once SECURE ran on the path; what is not a record of it is the session's own and goes to `datagram`).
-    pub fn input(&mut self, bytes: &[u8], _now: Instant, out: &mut Vec<SecureStep>) {
+    pub fn input(&mut self, bytes: &[u8], now: Instant, out: &mut Vec<SecureStep>) {
         let start = out.len();
         let Some(dtls) = self.dtls.as_mut() else {
             return;
         };
-        if dtls.handle_packet(bytes).is_err() {
+        // The engine reads its clock from the last `handle_timeout`: bring it to this datagram's instant first
+        // (its handshake and retransmit clocks are armed at it), as the engine's driving contract asks.
+        if dtls.handle_timeout(now).is_err() || dtls.handle_packet(bytes).is_err() {
             self.fail(DTLS_FAILED, out, start);
             return;
         }
@@ -387,6 +401,10 @@ impl DtlsAssociation {
         }
         let start = out.len();
         self.due = None;
+        if !self.connected && now >= self.handshake_deadline {
+            self.fail(DTLS_FAILED, out, start);
+            return;
+        }
         let Some(dtls) = self.dtls.as_mut() else {
             return;
         };

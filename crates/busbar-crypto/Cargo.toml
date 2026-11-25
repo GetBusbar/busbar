@@ -23,7 +23,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"], optio
 # Protocol crates only, with no provider features (the backend turns its provider on).
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"], optional = true }
 rustls-pki-types = { version = "1", default-features = false, features = ["std"], optional = true }
-dimpl = { version = "=0.7.6", default-features = false, optional = true }
+dimpl = { version = "=0.9.0", default-features = false, optional = true }
 # The trust-anchor rule (tls::check_trust_anchor): X.509 decoding only, no crypto features. The one X.509 parser
 # outside the connector's trust store is here, behind the facade (P095-13).
 x509-cert = { version = "0.3", default-features = false, optional = true }

@@ -35,6 +35,8 @@ pub enum Error {
     ReceiveQueueFull,
     /// Outgoing queue exceeded capacity.
     TransmitQueueFull,
+    /// A saved DTLS 1.3 handshake record exhausted its bounded transmission history.
+    TransmitHistoryFull,
     /// Missing fields when parsing ServerHello.
     IncompleteServerHello,
     /// Something timed out.
@@ -43,12 +45,6 @@ pub enum Error {
     ConfigError(ConfigError),
     /// Peer attempted renegotiation (not supported).
     RenegotiationAttempt,
-    /// Application data cannot be sent because the handshake is not yet complete.
-    ///
-    /// For auto-sense instances this means the version has not yet been
-    /// resolved.  Callers should buffer the data and retry once the
-    /// handshake advances.
-    HandshakePending,
     /// The connection has been closed (close_notify sent or received).
     ConnectionClosed,
     /// If we are in auto-sense mode for a server and we received too
@@ -71,6 +67,8 @@ pub enum Error {
 pub enum UnexpectedMessageError {
     /// Auto-detection received a server response that was neither DTLS 1.2 nor DTLS 1.3.
     UnrecognizedAutoServerResponse,
+    /// A record from a handshake epoch remained when entering application data.
+    UnexpectedEpoch,
     /// A DTLS 1.2 `ServerKeyExchange` omitted its required signature.
     ServerKeyExchangeWithoutSignature,
     /// A PSK `ServerKeyExchange` was received while processing an ECDHE suite.
@@ -549,6 +547,10 @@ pub enum ConfigError {
     },
     /// The configured AEAD encryption limit is too small.
     AeadEncryptionLimitTooSmall,
+    /// The handshake timeout is zero or greater than 3650 days.
+    InvalidHandshakeTimeout,
+    /// The initial flight RTO is zero or greater than 3650 days.
+    InvalidFlightStartRto,
     /// Cipher-suite filtering removed every available suite.
     NoCipherSuitesAfterFiltering,
     /// A PSK resolver is configured but no PSK cipher suite remains enabled.
@@ -779,13 +781,11 @@ impl fmt::Display for Error {
             Error::PskError(err) => write!(f, "psk error: {err}"),
             Error::ReceiveQueueFull => write!(f, "receive queue full"),
             Error::TransmitQueueFull => write!(f, "transmit queue full"),
+            Error::TransmitHistoryFull => write!(f, "transmit record-number history full"),
             Error::IncompleteServerHello => write!(f, "incomplete ServerHello"),
             Error::Timeout(err) => write!(f, "timeout: {err}"),
             Error::ConfigError(err) => write!(f, "config error: {err}"),
             Error::RenegotiationAttempt => write!(f, "peer attempted renegotiation"),
-            Error::HandshakePending => {
-                write!(f, "handshake pending: cannot send application data yet")
-            }
             Error::TooManyClientHelloFragments => write!(f, "too many client hello fragments"),
             Error::ConnectionClosed => write!(f, "connection closed"),
             Error::Dtls12Fallback => write!(f, "dtls 1.2 fallback (internal)"),
@@ -797,6 +797,12 @@ impl fmt::Display for UnexpectedMessageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnrecognizedAutoServerResponse => write!(f, "unrecognized response from server"),
+            Self::UnexpectedEpoch => {
+                write!(
+                    f,
+                    "pending record in unexpected epoch at handshake completion"
+                )
+            }
             Self::ServerKeyExchangeWithoutSignature => {
                 write!(f, "ServerKeyExchange without signature")
             }
@@ -1231,6 +1237,12 @@ impl fmt::Display for ConfigError {
             }
             Self::AeadEncryptionLimitTooSmall => {
                 write!(f, "aead_encryption_limit must be at least 1")
+            }
+            Self::InvalidHandshakeTimeout => {
+                write!(f, "handshake_timeout must be nonzero and at most 3650 days")
+            }
+            Self::InvalidFlightStartRto => {
+                write!(f, "flight_start_rto must be nonzero and at most 3650 days")
             }
             Self::NoCipherSuitesAfterFiltering => write!(
                 f,
