@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
-use busbar_plugin_abi::fallback_usage::{self as wire, EstimateValue, SelectedResource};
 use busbar_plugin_abi::plane::{self as p, ATT_DECLINE};
 use busbar_plugin_abi::records::{Records, Reply, Writer};
 use busbar_ports::codec::fallback_usage::Declaration;
+use busbar_ports::codec::fallback_wire::{self as wire, EstimateValue, SelectedResource};
 use busbar_ports::plane::{TargetIn, UsageClass};
 
 use super::{Buffered, Calls, Effects, SessionError, Task, UpExchange, Violation};
@@ -234,7 +234,9 @@ impl RequestDeclaration {
         Arc::ptr_eq(&self.declaration, &prepared.declaration)
     }
     pub(crate) fn selected(&self) -> bool {
-        self.declaration().facts() & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0
+        self.declaration().facts()
+            & (wire::words::FB_ATTEMPT_USAGE | wire::words::FB_PREPARED_ESTIMATES)
+            != 0
     }
 }
 

@@ -159,10 +159,10 @@ pub enum PlaneOut<'o> {
     /// audio, a block the plane does not describe). Core refuses the window it is in (fail closed).
     OutputUnread,
     /// Selected exchange-zero correlation; host authority is retained separately.
-    SelectedResource(busbar_plugin_abi::fallback_usage::SelectedResource<'o>),
-    PreparedEstimates(busbar_plugin_abi::fallback_usage::PreparedEstimates<'o>),
-    AttemptUsage(busbar_plugin_abi::fallback_usage::AttemptUsage<'o>),
-    AttemptUsageEnd(busbar_plugin_abi::fallback_usage::AttemptEnd),
+    SelectedResource(crate::codec::fallback_wire::SelectedResource<'o>),
+    PreparedEstimates(crate::codec::fallback_wire::PreparedEstimates<'o>),
+    AttemptUsage(crate::codec::fallback_wire::AttemptUsage<'o>),
+    AttemptUsageEnd(crate::codec::fallback_wire::AttemptEnd),
     Usage {
         class: &'o str,
         amount: u64,

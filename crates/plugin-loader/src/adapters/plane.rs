@@ -21,7 +21,6 @@ use busbar_contract::plane::metric_labels;
 use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
 use busbar_plugin_abi::fail::refused::R_INVALID;
 use busbar_plugin_abi::fail::{failed, CallError, FaultReason};
-use busbar_plugin_abi::fallback_usage::{self as attempt_wire, SelectedResource};
 use busbar_plugin_abi::host_side::answer::{
     top_level, Answer, DeferredAnswer, MetricObsIn, Refusal, Unwalked,
 };
@@ -37,6 +36,10 @@ use busbar_plugin_abi::records::{
 };
 use busbar_plugin_abi::types::{Bytes, Slice, Status, Str};
 use busbar_plugin_abi::vocab::route1;
+use busbar_ports::codec::fallback_wire::words::{
+    tag as rt, FB_ATTEMPT_USAGE, FB_PREPARED_ESTIMATES,
+};
+use busbar_ports::codec::fallback_wire::{self as attempt_wire, SelectedResource};
 
 use crate::instance::ErrorBook;
 use busbar_ports::codec::fallback_usage::Declaration;
@@ -299,6 +302,16 @@ const SESSION_CEILING_MAX_S: u64 = u64::MAX / 1_000_000_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DescribeInvalid(pub &'static str);
 
+/// Whether a describe refusal names a word the plugin interface retired: a retired describe item
+/// (`describe.retired`, on the plane's `RETIRED_TAGS`) or a retired fact bit (CN1, INTERFACE-MOVE row 1-I). The
+/// registry's admission codes it as the retired-word refusal (BUSBAR-7115) besides refusing the image.
+pub(crate) fn retired_describe(refused: DescribeInvalid) -> bool {
+    matches!(
+        refused.0,
+        "describe.retired" | "describe.attempt_usage" | "describe.prepared_estimates"
+    )
+}
+
 /// Decodes the plane describe items under the §8.6 describe rules. `methods`/`facts` are the image's D_METHODS
 /// and D_FACTS. Generic items (tags below 0x0100) are the registry's and are skipped here. D_PROTOCOL_AUTH is
 /// judged here (shape, declared word, one per word) and read by core from the describe's items.
@@ -308,18 +321,21 @@ pub fn decode_describe(
     facts: u64,
 ) -> Result<PlaneDescribe, DescribeInvalid> {
     // CN1 (designer ruling DELETE): attempt usage and prepared estimates are not served. A plane
-    // that declares either fact is refused at load, and the refusal names the fact.
-    if facts & p::FB_ATTEMPT_USAGE != 0 {
+    // that declares either fact is refused at load, and the refusal names the fact. INTERFACE-MOVE row 1-I:
+    // both bits are retired values of the plane interface (`p::RETIRED_VALUES`), refused here for ever.
+    if facts & FB_ATTEMPT_USAGE != 0 {
         return Err(DescribeInvalid("describe.attempt_usage"));
     }
-    if facts & p::FB_PREPARED_ESTIMATES != 0 {
+    if facts & FB_PREPARED_ESTIMATES != 0 {
         return Err(DescribeInvalid("describe.prepared_estimates"));
     }
     let mut d = PlaneDescribe::default();
     // The two class lists grow here as the describe is read and become the describe's shared
     // lists once it is whole.
     let mut usage_classes: Vec<UsageClass> = Vec::new();
-    let mut attempt_classes: Vec<Box<str>> = Vec::new();
+    // INTERFACE-MOVE row 1-I: D_ATTEMPT_CLASS is retired (a describe stating it is refused below), so no image
+    // declares an attempt class.
+    let attempt_classes: Vec<Box<str>> = Vec::new();
     let mut protocol_auth_words: Vec<&str> = Vec::new();
     let mut resource_routes: Vec<(u32, Vec<Box<str>>)> = Vec::new();
     // D_ROUTE_CHARGES bodies, judged once the routes, their admissions and the classes are known.
@@ -412,7 +428,7 @@ pub fn decode_describe(
             }
             t::D_USAGE_CLASS => {
                 let bad = DescribeInvalid("describe.usage_class");
-                if facts & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0
+                if facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0
                     && usage_classes.len() >= attempt_wire::MAX_CLASSES
                 {
                     return Err(bad);
@@ -436,14 +452,6 @@ pub fn decode_describe(
                     unit: u.unit,
                     expected_units: (!e.is_nan()).then_some(e),
                 });
-            }
-            t::D_ATTEMPT_CLASS => {
-                let class = attempt_wire::class_text(rec.body)
-                    .map_err(|_| DescribeInvalid("describe.attempt_class"))?;
-                if attempt_classes.len() >= attempt_wire::MAX_CLASSES {
-                    return Err(DescribeInvalid("describe.attempt_class"));
-                }
-                attempt_classes.push(class.into());
             }
             t::D_ADMIN_OPENAPI => {
                 let bad = DescribeInvalid("describe.admin_openapi");
@@ -922,8 +930,7 @@ pub fn decode_describe(
     d.attempt_classes = attempt_classes.into();
     Declaration::new(facts, &d.usage_classes, &d.attempt_classes)
         .map_err(|_| DescribeInvalid("describe.attempt_class"))?;
-    if facts & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0 && methods & p::M_UPSTREAM == 0
-    {
+    if facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0 && methods & p::M_UPSTREAM == 0 {
         return Err(DescribeInvalid("describe.attempt_upstream"));
     }
     d.provider_schema = decode_provider_schema(describe)
@@ -1427,7 +1434,7 @@ fn decode_recording(
         items += 1;
     })?;
     if call == Call::Upstream
-        && declaration.facts() & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0
+        && declaration.facts() & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0
     {
         tally_walk();
         declaration
@@ -1448,12 +1455,36 @@ fn decode_recording(
 
 /// The plane answers refused because they stated a word the plugin interface retired (BUSBAR-7115
 /// `plane-retired-word`, INTERFACE-MOVE "Coded refusals") or opened work without a valid run lifetime (BUSBAR-7116),
-/// process-wide. Counted on the refusal path only.
+/// process-wide. Counted on the refusal path only; exported as `busbar_plane_retired_word_refusals_total`.
 static RETIRED_WORD_REFUSALS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-/// How many plane answers this process refused for a retired interface word (BUSBAR-7115).
+/// How many plane answers this process refused for a retired interface word or an invalid run lifetime
+/// (BUSBAR-7115 / 7116): the value [`note_retired_word`] exports on `busbar_plane_retired_word_refusals_total`.
 pub fn retired_word_refusals() -> u64 {
     RETIRED_WORD_REFUSALS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// One plane instance's count of coded refusals (BUSBAR-7115 / 7116): the rate limit of that instance's lines, so
+/// one noisy plane never hides another instance's first refusal. Diagnostics only, never a decision.
+#[derive(Debug, Default)]
+pub struct RetiredRefusals(core::sync::atomic::AtomicU64);
+
+impl RetiredRefusals {
+    pub const fn new() -> Self {
+        Self(core::sync::atomic::AtomicU64::new(0))
+    }
+
+    /// Counts one refusal of this instance; `true` = its line is written: the instance's first refusal, then
+    /// each power of two of its count.
+    pub fn count(&self) -> bool {
+        let count = self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+        count.is_power_of_two()
+    }
+
+    /// The refusals this instance counted.
+    pub fn total(&self) -> u64 {
+        self.0.load(core::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 /// A retired interface word one refused answer stated: a retired record number, or a retired usage source.
@@ -1483,35 +1514,44 @@ pub fn retired_word(recs: Records<'_>) -> Option<RetiredWord> {
 
 /// The coded refusal of a plane answer that stated a retired word: the plane sees only the generic plane fault
 /// its answer already is; the operator log gets BUSBAR-7115 (instance and word, never the answer's bytes),
-/// rate-limited to the first refusal and each power of two after it, with the running count.
-/// The same coded refusal for a WORK_OPEN whose run lifetime is missing, 0 or past 30 days (BUSBAR-7116
-/// `plane-run-lifetime-invalid`), counted with the retired words.
+/// rate-limited per instance (`refusals`, [`RetiredRefusals::count`]): each instance's first refusal, then each
+/// power of two of its count, with the count. The same coded refusal for a WORK_OPEN whose run lifetime is missing,
+/// 0 or past 30 days (BUSBAR-7116 `plane-run-lifetime-invalid`), counted with the retired words. Every refusal
+/// moves the process count, exported as `busbar_plane_retired_word_refusals_total`. The codes are the catalogue's
+/// (`busbar_contract::diagnostic`), never spelled here.
 #[cold]
-fn note_retired_word(who: &str, recs: Records<'_>) {
-    let Some(word) = retired_word(recs) else {
-        if bad_run_lifetime(recs) {
-            let count =
-                RETIRED_WORD_REFUSALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
-            if count.is_power_of_two() {
-                tracing::warn!(
-                    code = "BUSBAR-7116",
-                    instance = who,
-                    refusals = count,
-                    "a plane opened work without a run lifetime of 1 second to 30 days: its answer is refused"
-                );
-            }
-        }
+fn note_retired_word(who: &str, refusals: &RetiredRefusals, recs: Records<'_>) {
+    let word = retired_word(recs);
+    if word.is_none() && !bad_run_lifetime(recs) {
         return;
-    };
-    let count = RETIRED_WORD_REFUSALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
-    if count.is_power_of_two() {
-        tracing::warn!(
-            code = "BUSBAR-7115",
-            instance = who,
-            word = ?word,
-            refusals = count,
-            "a plane stated a word the plugin interface retired: its answer is refused"
-        );
+    }
+    RETIRED_WORD_REFUSALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    metrics::counter!(busbar_contract::plane::PLANE_RETIRED_WORD_REFUSALS_TOTAL)
+        .absolute(retired_word_refusals());
+    if !refusals.count() {
+        return;
+    }
+    let count = refusals.total();
+    match word {
+        Some(word) => {
+            let diag = busbar_contract::diagnostic::PLANE_RETIRED_WORD;
+            busbar_contract::diag_warn!(
+                diag,
+                instance = who,
+                word = ?word,
+                refusals = count,
+                "a plane stated a word the plugin interface retired: its answer is refused"
+            );
+        }
+        None => {
+            let diag = busbar_contract::diagnostic::PLANE_RUN_LIFETIME_INVALID;
+            busbar_contract::diag_warn!(
+                diag,
+                instance = who,
+                refusals = count,
+                "a plane opened work without a run lifetime of 1 second to 30 days: its answer is refused"
+            );
+        }
     }
 }
 
@@ -1555,6 +1595,7 @@ impl From<Refusal> for Judged {
 #[allow(clippy::too_many_arguments)]
 fn one_walk(
     who: &str,
+    refusals: &RetiredRefusals,
     call: Call,
     answer: Unwalked<'_>,
     demux: bool,
@@ -1576,7 +1617,7 @@ fn one_walk(
                 sink,
                 record,
             )
-            .inspect_err(|_| note_retired_word(who, recs))
+            .inspect_err(|_| note_retired_word(who, refusals, recs))
         })
         .map_err(Judged::from)
 }
@@ -1650,6 +1691,7 @@ pub(crate) fn judge_recorded(
             tally_answer(false);
             one_walk(
                 "",
+                &RetiredRefusals::new(),
                 call,
                 answer,
                 false,
@@ -1690,15 +1732,15 @@ fn walk<'o>(
             return Err(FaultReason::UnknownTag(t::CHANNEL));
         }
         let feature = match rec.tag {
-            t::SELECTED_RESOURCE => p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES,
-            t::PREPARED_ESTIMATES => p::FB_PREPARED_ESTIMATES,
-            t::ATTEMPT_USAGE | t::ATTEMPT_USAGE_END => p::FB_ATTEMPT_USAGE,
+            rt::SELECTED_RESOURCE => FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES,
+            rt::PREPARED_ESTIMATES => FB_PREPARED_ESTIMATES,
+            rt::ATTEMPT_USAGE | rt::ATTEMPT_USAGE_END => FB_ATTEMPT_USAGE,
             _ => 0,
         };
         if feature != 0 && declaration.facts() & feature == 0 {
             return Err(misplaced(rec.tag));
         }
-        if matches!(rec.tag, t::ATTEMPT_USAGE | t::ATTEMPT_USAGE_END)
+        if matches!(rec.tag, rt::ATTEMPT_USAGE | rt::ATTEMPT_USAGE_END)
             && matches!(call, Call::Piece(_))
             && exchange != Some(0)
         {
@@ -1798,8 +1840,8 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::USAGE | t::AUDIT => session,
         t::USAGE_UNREAD => session && !core::mem::replace(&mut s.usage_unread, true),
         t::RUN_USAGE => session && !core::mem::replace(&mut s.run_usage, true),
-        t::SELECTED_RESOURCE | t::PREPARED_ESTIMATES => call == Call::Upstream,
-        t::ATTEMPT_USAGE | t::ATTEMPT_USAGE_END => {
+        rt::SELECTED_RESOURCE | rt::PREPARED_ESTIMATES => call == Call::Upstream,
+        rt::ATTEMPT_USAGE | rt::ATTEMPT_USAGE_END => {
             call == Call::Piece(p::FROM_UPSTREAM) || call == Call::End
         }
         t::STORE | t::DELETE => flow || call == Call::End,
@@ -1861,22 +1903,22 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
             }
         }
         t::EXPECT => s.expect = true,
-        t::SELECTED_RESOURCE => {
+        rt::SELECTED_RESOURCE => {
             if core::mem::replace(&mut s.selected, true) {
                 return bad;
             }
         }
-        t::PREPARED_ESTIMATES => {
+        rt::PREPARED_ESTIMATES => {
             if core::mem::replace(&mut s.prepared, true) {
                 return bad;
             }
         }
-        t::ATTEMPT_USAGE => {
+        rt::ATTEMPT_USAGE => {
             if s.attempt_end {
                 return bad;
             }
         }
-        t::ATTEMPT_USAGE_END => {
+        rt::ATTEMPT_USAGE_END => {
             if core::mem::replace(&mut s.attempt_end, true) {
                 return bad;
             }
@@ -2104,10 +2146,10 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         g::CONVERSATION => PlaneOut::Conversation(body),
-        t::SELECTED_RESOURCE => PlaneOut::SelectedResource(attempt_wire::decode_selected(*rec)?),
-        t::PREPARED_ESTIMATES => PlaneOut::PreparedEstimates(attempt_wire::decode_prepared(*rec)?),
-        t::ATTEMPT_USAGE => PlaneOut::AttemptUsage(attempt_wire::decode_attempt_usage(*rec)?),
-        t::ATTEMPT_USAGE_END => PlaneOut::AttemptUsageEnd(attempt_wire::decode_attempt_end(*rec)?),
+        rt::SELECTED_RESOURCE => PlaneOut::SelectedResource(attempt_wire::decode_selected(*rec)?),
+        rt::PREPARED_ESTIMATES => PlaneOut::PreparedEstimates(attempt_wire::decode_prepared(*rec)?),
+        rt::ATTEMPT_USAGE => PlaneOut::AttemptUsage(attempt_wire::decode_attempt_usage(*rec)?),
+        rt::ATTEMPT_USAGE_END => PlaneOut::AttemptUsageEnd(attempt_wire::decode_attempt_end(*rec)?),
         // INTERFACE-MOVE row 11: one reason byte of the wire set (UR_UNREADABLE, UR_TRUNCATED).
         t::USAGE_UNREAD => {
             let [reason] = *body else {
@@ -2871,6 +2913,8 @@ pub struct PlaneAdapter<N: Needs> {
     latch: AtomicBool,
     /// This instance's projection-cap refusals (MET-05): the count their WARN is rate-limited by.
     over_cap_refusals: core::sync::atomic::AtomicU64,
+    /// This instance's coded refusals (BUSBAR-7115 / 7116): the count their WARN is rate-limited by (J3).
+    retired_refusals: RetiredRefusals,
 }
 
 impl<N: Needs> PlaneAdapter<N> {
@@ -2889,6 +2933,7 @@ impl<N: Needs> PlaneAdapter<N> {
             errors,
             latch: AtomicBool::new(false),
             over_cap_refusals: core::sync::atomic::AtomicU64::new(0),
+            retired_refusals: RetiredRefusals::new(),
         }
     }
 
@@ -3015,7 +3060,11 @@ impl<N: Needs> PlaneAdapter<N> {
             &mut |observation| self.record_metric(observation),
         )
         .map_err(|r| {
-            note_retired_word(&self.proxy.instance().name, answer.records());
+            note_retired_word(
+                &self.proxy.instance().name,
+                &self.retired_refusals,
+                answer.records(),
+            );
             PortError::Call(CallError::Fault(r))
         })
     }
@@ -3050,6 +3099,7 @@ impl<N: Needs> PlaneAdapter<N> {
         };
         one_walk(
             &self.proxy.instance().name,
+            &self.retired_refusals,
             call,
             answer,
             demux,
@@ -3390,8 +3440,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     ) -> Result<(), PortError> {
         let max_out = self.live()?;
         let view = target(tgt);
-        let enabled =
-            self.proxy.instance().facts & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0;
+        let enabled = self.proxy.instance().facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0;
         let selected = if enabled {
             attempt_wire::selected_from_admission(tgt.admission)
                 .map_err(|r| PortError::Call(CallError::Fault(fault(r))))?
@@ -3402,7 +3451,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             || selected.is_some_and(|selected| selected.attempt != tgt.attempt)
         {
             return Err(PortError::Call(CallError::Fault(misplaced(
-                t::SELECTED_RESOURCE,
+                rt::SELECTED_RESOURCE,
             ))));
         }
         sync_out(max_out, |out| {
