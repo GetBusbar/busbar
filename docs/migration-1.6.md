@@ -251,6 +251,9 @@ In a configuration written for 1.6.0, an empty chain (`auth: { chain: [] }`) is 
 scoped `auth.role_bindings.anonymous` is the one explicit open acknowledgement. It is bannered on
 stderr and logged at ERROR at every boot, and audited as `open_relay` in the `node.boot` event.
 The tools plane refuses to boot behind it.
+On such an open relay a request carrying an `Authorization` header that no reader of its listener reads is no
+longer refused for that header: nothing there judges it, so it is the caller's own (the 1.5.5 passthrough recipe
+carries the caller's provider key there).
 
 ### Grants and hooks
 
