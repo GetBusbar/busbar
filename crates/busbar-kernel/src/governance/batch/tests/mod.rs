@@ -34,3 +34,6 @@ mod ported_book;
 
 #[path = "segment_key_tests.rs"]
 mod segment_key_tests;
+
+#[path = "differential_tick_bill_tests.rs"]
+mod differential_tick_bill_tests;
