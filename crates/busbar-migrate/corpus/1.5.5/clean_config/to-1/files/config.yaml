@@ -51,7 +51,7 @@ auth:
   # role_bindings:
   #   corp-ad:
   #     growth-eng: { allowed_pools: [fast], group: growth }
-  #     platform:   { group: acme, admin_scope: full }       # allowed_pools omitted = ALL pools
+  #     platform:   { group: acme, admin_scope: full }       # allowed_pools omitted = NO pools (write ["*"] for all)
 
 # ── GROUPS: the ONE limit tree (also runtime-mutable over the Admin API: GET/POST/PUT/PATCH/
 #    DELETE /api/v1/admin/groups — "raise Alice's budget" = PATCH her leaf's limits) ──
