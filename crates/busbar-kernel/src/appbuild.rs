@@ -45,7 +45,7 @@ pub fn open_caller_credential_banner(
         .is_some_and(|table| {
             table
                 .values()
-                .any(|binding| !binding.allow_caller_credential.is_empty())
+                .any(|binding| !binding.caller_credential_sets.is_empty())
         })
         .then_some(
             "the open relay (`role_bindings.anonymous`) holds `allow_caller_credential`: any caller that \

@@ -505,7 +505,7 @@ fn an_admission_with_a_role_binding_key_takes_no_shared_lock() {
                 admin_scope: None,
                 verbs: None,
                 plane_grants: BTreeMap::new(),
-                allow_caller_credential: Vec::new(),
+                caller_credential_sets: Vec::new(),
             },
         )]),
     )]));
