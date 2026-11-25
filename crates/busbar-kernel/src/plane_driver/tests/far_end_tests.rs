@@ -1237,6 +1237,7 @@ fn request() -> OutboundRequest {
         scope: None,
         no_member_auth: false,
         open_body: false,
+        origin_path: false,
     }
 }
 
@@ -4406,6 +4407,98 @@ async fn a_target_that_is_not_a_path_says_nothing_left() {
     assert_eq!(r.auth.calls.load(Ordering::SeqCst), 0);
 }
 
+/// UP_ORIGIN_PATH (plane revision 2, 2A-sec DESIGN-RULING XD-MCP-4): an origin-relative target goes to the
+/// member's own origin (`https://a.test`), never under its url (`https://a.test/v1/`), and the member's own
+/// credential is presented there exactly as for its url: the one connection opened is on the member's origin.
+#[tokio::test]
+async fn an_origin_relative_target_reaches_the_members_origin_with_its_credential() {
+    let r = one_member();
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    let req = OutboundRequest {
+        target: b"/messages?sessionId=s1".to_vec(),
+        origin_path: true,
+        ..request()
+    };
+    assert!(far.send(&t, req).await);
+    let _ = drain(&far, &t).await;
+    let opened = r.table.opened.lock().unwrap().clone();
+    assert_eq!(opened.len(), 1, "one connection, on the member's origin");
+    assert_eq!(opened[0].0, "https://a.test/messages?sessionId=s1");
+    assert_eq!(
+        *r.table.words.lock().unwrap(),
+        vec![(b"POST".to_vec(), b"/messages?sessionId=s1".to_vec())]
+    );
+    assert!(
+        opened[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "authorization" && value == b"Bearer sk-test"),
+        "the member's credential rides the origin-relative target: {:?}",
+        opened[0].1
+    );
+    // Unflagged, the same target joins under the member's url, as always.
+    let r = one_member();
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    let req = OutboundRequest {
+        target: b"/messages?sessionId=s1".to_vec(),
+        ..request()
+    };
+    assert!(far.send(&t, req).await);
+    let _ = drain(&far, &t).await;
+    assert_eq!(
+        r.table.opened.lock().unwrap()[0].0,
+        "https://a.test/v1/messages?sessionId=s1"
+    );
+}
+
+/// DESIGN-RULING XD-MCP-4: core refuses every origin-relative target not of the one form, before anything is
+/// dialled or any credential is asked for: a relative path, a scheme, an authority, `//`, a dot segment spelled
+/// or percent-encoded, `..` anywhere, an encoded `/` or `\`, a backslash, a fragment, a byte not printable
+/// ASCII.
+#[tokio::test]
+async fn an_origin_relative_target_of_any_other_form_is_never_sent() {
+    for target in [
+        &b"messages?sessionId=s1"[..],
+        b"",
+        b"https://evil.test/messages",
+        b"//evil.test/messages",
+        b"/a//b",
+        b"/a/../messages",
+        b"/./messages",
+        b"/a/%2e%2E/messages",
+        b"/messages?x=..",
+        b"/a%2fb",
+        b"/a%5Cb",
+        b"/a\\b",
+        b"/\\evil.test/x",
+        b"/messages#frag",
+        b"/a b",
+        b"/a\r\nHost: evil.test",
+        b"/a\x00b",
+        b"/caf\xc3\xa9",
+        b"/\xff",
+    ] {
+        let r = one_member();
+        let request = OutboundRequest {
+            target: target.to_vec(),
+            origin_path: true,
+            ..request()
+        };
+        assert_eq!(
+            unsent_after(&r, true, request).await,
+            Some(RefusalCode::UnsentTargetNotPath),
+            "{:?}",
+            String::from_utf8_lossy(target)
+        );
+        assert!(r.table.opened.lock().unwrap().is_empty());
+        assert_eq!(r.auth.calls.load(Ordering::SeqCst), 0);
+    }
+}
+
 #[tokio::test]
 async fn a_field_name_that_is_not_a_token_says_nothing_left() {
     let r = one_member();
@@ -5857,6 +5950,57 @@ fn test_a_slash_target_leaves_the_configured_endpoint_path_unchanged() {
     }
     // Any other target still joins under the base, less its trailing `/`s.
     assert_eq!(url("http://h/endpoint/", "/x"), "http://h/endpoint/x");
+}
+
+/// UP_ORIGIN_PATH (DESIGN-RULING XD-MCP-4): an origin-relative target keeps only the base's scheme and
+/// authority (as configured: port, userinfo and letter case unchanged), never its path, query or fragment; a
+/// target not of the one form, or a base that is not a web URL with an authority, joins to nothing.
+#[test]
+fn test_an_origin_relative_target_keeps_only_the_bases_origin() {
+    let url = |base: &str, target: &str| {
+        let mut out = String::from("stale");
+        let joined = origin_join_into(&mut out, base, target.as_bytes());
+        (joined, out)
+    };
+    for (base, target, want) in [
+        (
+            "https://127.0.0.1:8443/mcp",
+            "/messages?sessionId=s1",
+            "https://127.0.0.1:8443/messages?sessionId=s1",
+        ),
+        ("http://h/a/b/sse", "/messages", "http://h/messages"),
+        ("http://h", "/messages", "http://h/messages"),
+        ("http://h/", "/", "http://h/"),
+        ("https://h?variant=2", "/m", "https://h/m"),
+        ("https://h#frag", "/m", "https://h/m"),
+        ("http://h\\mcp", "/m", "http://h/m"),
+        ("HTTPS://H.example:443/mcp", "/m", "HTTPS://H.example:443/m"),
+        ("https://u@h/mcp", "/m", "https://u@h/m"),
+        ("wss://h/socket", "/m", "wss://h/m"),
+    ] {
+        assert_eq!(
+            url(base, target),
+            (true, want.to_owned()),
+            "{base} + {target}"
+        );
+    }
+    for (base, target) in [
+        ("https://h/mcp", "messages"),
+        ("https://h/mcp", "//evil.test/m"),
+        ("https://h/mcp", "/a/../m"),
+        ("https://h/mcp", "/a\\m"),
+        ("https://h/mcp", "/m#x"),
+        ("h/mcp", "/m"),
+        ("https:///mcp", "/m"),
+        ("file:///etc", "/m"),
+        ("unix://h/mcp", "/m"),
+    ] {
+        assert_eq!(
+            url(base, target),
+            (false, String::new()),
+            "{base} + {target}: nothing is joined"
+        );
+    }
 }
 
 #[path = "frame_auth_tests.rs"]

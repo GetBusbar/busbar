@@ -388,6 +388,19 @@ without `UP_END`, the caller going away, an error, and every budget, ceiling or 
 stream (RST_STREAM) and never end it, even when the far end has already finished its answer. A plane that
 wants the far end to see a complete body must write `UP_END`.
 
+### An origin-relative target (plane record `UP_ORIGIN_PATH`, 0x0205, plane revision 2)
+
+An exchange's path normally joins under the member's configured url: a member at `https://h/mcp` and a
+path `/x` is `https://h/mcp/x`. A far end may instead name an address on its own origin (an MCP
+`2024-11-05` HTTP+SSE server's `endpoint` event names `/messages?sessionId=...`). A plane built at plane
+revision 2 states that by writing the empty record `UP_ORIGIN_PATH` (0x0205) right after the exchange's
+`H_PATH`: core then sends it to the member's origin (`https://h/messages?sessionId=...`), with the member's
+own credential, and to nothing else. The path must be path-absolute and plain: no scheme, no authority, no
+`//`, no `.` or `..` segment (spelled or percent-encoded), no `..` anywhere, no encoded `/` or `\`, no
+backslash, no fragment, printable ASCII only (`busbar_plugin_abi::plane::origin_path_ok`). Any other path
+with the record, the record anywhere but right after its path, twice, or with a body is a fault
+(BadRecords). It is an added item: a plane built at revision 1 keeps loading and never states it.
+
 ## Hook plugins (`kind: hook`)
 
 Hook plugins load over the same signed memory ABI as every other kind. They are in-process dlopen

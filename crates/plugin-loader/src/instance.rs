@@ -217,6 +217,7 @@ impl ImagesBuilder {
             ceilings: row.row,
             header: None,
             image: None,
+            additions: busbar_plugin_abi::versions::Additions::NONE,
         });
         Ok(())
     }
@@ -285,6 +286,7 @@ impl ImagesBuilder {
             }
             entry.header = Some(header);
             entry.image = Some(Arc::clone(&admitted.image));
+            entry.additions = admitted.additions();
         }
         self.sugars.extend(kind_items.sugars);
         self.issued.extend(kind_items.issued);
@@ -560,6 +562,9 @@ pub(crate) struct ImageEntry {
     /// The header and image `add` admitted (None only for an entry a unit test built by hand).
     pub(crate) header: Option<busbar_ffi::image::Admitted>,
     pub(crate) image: Option<Arc<Image>>,
+    /// The ADDED items of its kind the image may state and receive (`Admitted::additions`, row 24 C), set by
+    /// `admit` from its stamp's revision. An entry built without an admission (a unit test) states none.
+    pub(crate) additions: busbar_plugin_abi::versions::Additions,
 }
 
 /// The factory of the kernel seal the store adapter installs (one seal per `StoreAdapter::new`).
@@ -1270,6 +1275,12 @@ impl Registry {
             .map_err(|e| {
                 OpenError::Unknown(format!("{}: the plane's describe: {}", spec.name, e.0))
             })?;
+            // The ADDED plane items this image may state, from its admission (row 24 C).
+            let additions = self
+                .entry_of(spec.identity)
+                .map_or(busbar_plugin_abi::versions::Additions::NONE, |entry| {
+                    entry.additions
+                });
             let metrics = metric_sink(KindCode::Plane, spec.name, &opened.described.metrics)?;
             self.remember(&spec, KindCode::Plane, &needs, &refs, None);
             let port: Arc<dyn PlanePort> = Arc::new(
@@ -1279,6 +1290,7 @@ impl Registry {
                     describe,
                     opened.errors,
                 )
+                .with_additions(additions)
                 .recording(metrics),
             );
             Ok(port)
