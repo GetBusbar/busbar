@@ -827,18 +827,105 @@ impl<'a> History<'a> {
         for identity in self.identities(plan, kind).await? {
             rows.extend(self.observe(plan, kind, &identity).await?.rows);
         }
-        rows.sort_by(|a, b| {
-            (
-                a.meta.seq,
-                a.meta.parent.as_deref().unwrap_or(&a.meta.id),
-                &a.meta.id,
-            )
-                .cmp(&(
-                    b.meta.seq,
-                    b.meta.parent.as_deref().unwrap_or(&b.meta.id),
-                    &b.meta.id,
-                ))
-        });
+        in_list_order(&mut rows);
+        Ok(rows)
+    }
+    /// Every row of the append collection `kind` one read reaches, never refused for an append
+    /// landing during it (the admin audit's Store read). The read is live and forward-only, and
+    /// its snapshot is bounded so: the owner descriptor is read once (absent: the owner held
+    /// nothing, and nothing is read); the partition index is read once, and a partition it does
+    /// not name was created after it and is not read; each named partition is read once, bodies
+    /// before metadata, and a row is in the snapshot when its metadata was reached (a row is
+    /// written whole, in one commit). A row whose body the read passed before it was appended is
+    /// completed by one point read of that body. An append never rewrites a row, but `purge` and
+    /// `delete` remove append rows (the admin audit declares `Retention::Age`): a removal racing
+    /// this read leaves bodies read without their metadata, or metadata whose body is gone, and the
+    /// read answers `Corrupt` (the audit read: Unavailable), never a list with a gap.
+    pub(crate) async fn list_appended(&self, kind: &str) -> Result<Vec<PlaneRecord>> {
+        let declaration = self.declaration(kind)?;
+        if declaration.mode != Mode::Append {
+            return Err(Error::Invalid);
+        }
+        let mut reads = Plan::new(self.store);
+        let Some(bytes) = reads.one(declaration_address(self.owner)?).await? else {
+            return Ok(Vec::new());
+        };
+        if decode::<Declarations>(&bytes)? != declaration_metadata(&self.declarations) {
+            return Err(Error::Unauthorized);
+        }
+        let mut rows = Vec::new();
+        let index = self
+            .store
+            .scan_live(self.index_namespace(kind), self.prefix(INDEX, kind, None)?)
+            .await?;
+        for (at, bytes) in index {
+            let entry: Partition = decode(&bytes)?;
+            if at != self.index_address(kind, &entry.identity)? {
+                return Err(Error::Corrupt);
+            }
+            rows.extend(
+                self.appended_rows(&mut reads, declaration, &entry.identity)
+                    .await?,
+            );
+        }
+        in_list_order(&mut rows);
+        Ok(rows
+            .into_iter()
+            .map(|r| r.meta.record(r.body.into_exposed(&crate::seal::lend())))
+            .collect())
+    }
+    /// One append partition as [`Self::list_appended`] reads it.
+    async fn appended_rows(
+        &self,
+        reads: &mut Plan<'_>,
+        declaration: Collection<'_>,
+        identity: &str,
+    ) -> Result<Vec<Row>> {
+        let kind = declaration.kind;
+        let prefix = self.prefix(HISTORY, kind, Some(identity))?;
+        let mut bodies = BTreeMap::new();
+        let mut metas = Vec::new();
+        for (at, value) in self
+            .store
+            .scan_live(self.namespace(kind, identity), prefix.clone())
+            .await?
+        {
+            match at.key.get(prefix.len()) {
+                Some(&b'B') => {
+                    bodies.insert(at, value);
+                }
+                Some(&b'M') => metas.push((at, value)),
+                _ => return Err(Error::Corrupt),
+            }
+        }
+        let mut rows = Vec::with_capacity(metas.len());
+        for (meta_at, bytes) in metas {
+            let meta: Metadata = decode(&bytes)?;
+            if meta.kind != kind
+                || meta.parent.as_deref().unwrap_or(&meta.id) != identity
+                || meta_at != self.address(kind, identity, b'M', meta.seq)?
+                || declaration.parent.is_some() != meta.parent_life.is_some()
+                || meta.parent_life == Some(0)
+                || declaration.parent.is_some() && meta.parent.is_none()
+            {
+                return Err(Error::Corrupt);
+            }
+            let body_at = self.address(kind, identity, b'B', meta.seq)?;
+            let body = match bodies.remove(&body_at) {
+                Some(body) => body,
+                // Appended after the read passed the bodies: its body was written with it.
+                None => reads.one(body_at.clone()).await?.ok_or(Error::Corrupt)?,
+            };
+            rows.push(Row {
+                meta,
+                body,
+                meta_at,
+                body_at,
+            });
+        }
+        if !bodies.is_empty() {
+            return Err(Error::Corrupt);
+        }
         Ok(rows)
     }
     /// Non-snapshot across partitions, with each partition's pages generation-pinned.
@@ -978,6 +1065,21 @@ impl<'a> History<'a> {
     }
 }
 
+/// The order a listing returns rows in: by sequence, then partition, then id.
+fn in_list_order(rows: &mut [Row]) {
+    rows.sort_by(|a, b| {
+        (
+            a.meta.seq,
+            a.meta.parent.as_deref().unwrap_or(&a.meta.id),
+            &a.meta.id,
+        )
+            .cmp(&(
+                b.meta.seq,
+                b.meta.parent.as_deref().unwrap_or(&b.meta.id),
+                &b.meta.id,
+            ))
+    });
+}
 struct Plan<'a> {
     store: &'a CoreStore,
     guards: BTreeMap<Address, ExpectedValue>,
