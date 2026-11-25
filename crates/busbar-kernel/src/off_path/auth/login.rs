@@ -284,23 +284,41 @@ pub(crate) fn bind<'a>(
     Ok(BoundLogins { unserved })
 }
 
-/// [`crate::auth::login::unserved_at_validate`]: one [`no_authorization_origin`] line per provider
-/// with a `browser_login` block whose module a native auth image answers and whose settings pin no
-/// origin. `--validate` opens no login instance, so it cannot tell a redirect login from a
-/// credential one; the line reads as the bind's would for a redirect login.
-pub(crate) fn unserved_at_validate(auth: Option<&AuthCfg>) -> Vec<String> {
+/// [`crate::auth::login::unserved_at_validate`]: per provider with a `browser_login` block whose
+/// settings pin no origin, judged by its image's describe (`described(module)`: D_METHODS and
+/// describe facts, read without opening an instance) as the bind judges the opened instance's:
+/// a redirect login gets the bind's [`no_authorization_origin`] line; a credential login needs no
+/// authorization endpoint and gets none; an image with invalid or no login facts is the bind's
+/// BUSBAR-3178 refusal, not an origin question, and gets none here; a module `--validate` cannot
+/// describe gets "origin decided at open (not known to --validate)", never a guessed line.
+pub(crate) fn unserved_at_validate(
+    auth: Option<&AuthCfg>,
+    described: &dyn Fn(&str) -> Option<(u64, u64)>,
+) -> Vec<String> {
+    use busbar_plugin_abi::auth::M_LOGIN;
+
     let Some(auth) = auth else {
         return Vec::new();
     };
-    auth.methods
-        .iter()
-        .filter(|(_, mc)| {
-            mc.browser_login.is_some()
-                && crate::preflight::native_auth_answers(&mc.module)
-                && declared_origins(&mc.settings).is_empty()
-        })
-        .map(|(name, _)| no_authorization_origin(name))
-        .collect()
+    let mut lines = Vec::new();
+    for (name, mc) in &auth.methods {
+        if mc.browser_login.is_none() || !declared_origins(&mc.settings).is_empty() {
+            continue;
+        }
+        let Some((methods, facts)) = described(&mc.module) else {
+            lines.push(format!(
+                "identity-providers.{name}.browser_login: origin decided at open (not known to \
+                 --validate)"
+            ));
+            continue;
+        };
+        if let Ok(Some(busbar_contract::auth::LoginKind::Redirect)) =
+            crate::auth::login_facts::login_kind(facts, methods & M_LOGIN != 0)
+        {
+            lines.push(no_authorization_origin(name));
+        }
+    }
+    lines
 }
 
 impl LoginMethods {
