@@ -188,3 +188,30 @@ fn a_described_plane_keeps_its_member_set_facts_and_words() {
     assert_eq!(plain.words, MemberSetWords::CORE);
     assert!(plain.member_paths.is_empty() && plain.member_set_paths.is_empty());
 }
+
+/// FC-r4: a plane's billable class is a unit name, and a limit or budget key resolves to a declared
+/// class by its text (`governance::units::unit_name`), so a class outside the unit grammar
+/// (`off_path::governance::units::is_unit_name`) would reach the fleet cap ledger's keys beside
+/// its reserved entries (`#count`, `#requests`, `#spend`, each starting with `#`). The fold of the
+/// plane list refuses one whatever registered the plane (an image's describe, `install_planes`,
+/// `publish_planes`): at registration, never per request.
+#[test]
+#[should_panic(expected = "outside the unit grammar")]
+fn a_plane_class_outside_the_unit_grammar_is_refused_where_the_plane_list_is_folded() {
+    let decl = described_plane(&DescribedPlane {
+        instance: "probe-hash-class",
+        section: "probe_hash_class",
+        kinds: &[],
+        classes: &[("calls", "count"), ("#requests", "count")],
+        legacy: false,
+        required_sections: &[],
+        record_attributes: &[],
+        protocols: &[],
+        metric_labels: &[],
+        member_paths: &[],
+        set_paths: &[],
+        want_keys: &[],
+    });
+    // The fold returning at all is the red: the test then fails as `did not panic`.
+    let _admitted = super::merged_boot_plane_decls(&[], &[], &[decl]);
+}
