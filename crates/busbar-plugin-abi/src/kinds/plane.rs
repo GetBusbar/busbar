@@ -320,7 +320,14 @@ crate::kind! {
         /// once: the key's grant and the money are judged on that member, an issued credential's member must be it,
         /// and the deferred FORWARD must restate the same walk (else refused). An accept stating no W_MEMBER admits
         /// the route's unnamed walk; a member named only later is a second admission and is refused. A want before
-        /// the accept, after an RV_REMOTE, or in any other answer with no FORWARD = FAULT. No new tag.
+        /// the accept, after an RV_REMOTE, or in any other answer with no FORWARD = FAULT. The walk is stated ONCE:
+        /// beside the one RV_ACCEPT of its answer, the session's first accept, before the unit is admitted and before
+        /// any FORWARD, each W_* key at most once (W_NEEDS may repeat). A second W_MEMBER (another member or the same),
+        /// wants beside two accepts, an accept after the wants, the wants of a later accept, and wants stated after
+        /// the admission or after a FORWARD = FAULT (never resolved to the first or the last). Beside the accept stand
+        /// only the wants core reads, in their shape: W_MEMBER, W_CAPABILITY, W_UPSTREAM, W_STICKY, W_AFFINITY as
+        /// FACT_TEXT, W_STREAM, W_SIGHT as FACT, W_NEEDS as for a FORWARD; at most 16 W_NEEDS, so at most 23 wants.
+        /// Any other W_* key, another shape or a 17th need = FAULT. No new tag.
         pub struct RendezvousRec {
             pub exchange: u32,
             pub flags: u32,

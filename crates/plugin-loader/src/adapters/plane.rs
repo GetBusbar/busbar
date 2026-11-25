@@ -1206,6 +1206,14 @@ struct Seen {
     /// A RENDEZVOUS RV_ACCEPT stood in a `request` or `piece(FROM_CORE)` answer: the W_* wants of the walk the
     /// session will forward after its answer may follow it (MEDIA-ANSWER-FIRST, INTERFACE-MOVE row 25).
     accepted: bool,
+    /// More than one RV_ACCEPT stood in this answer: wants beside them state no one walk.
+    accepted_twice: bool,
+    /// A want followed the accept: the walk is stated, and no accept may follow it.
+    accept_stated: bool,
+    /// The W_* keys stated beside the accept, one bit each (`key & 0x1F`; W_NEEDS repeats): each once.
+    accept_keys: u32,
+    /// The W_NEEDS stated beside the accept: at most [`ACCEPT_NEEDS_MAX`].
+    accept_needs: usize,
     expect: bool,
     intent: bool,
     client: bool,
@@ -1894,8 +1902,15 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::LOOKUP | t::ENTITLE | t::JUDGE | t::TRUST => s.intent = true,
         t::RENDEZVOUS => {
             s.intent = true;
-            s.accepted |= matches!(call, Call::Request | Call::Piece(p::FROM_CORE))
-                && rec.pod_tail::<p::RendezvousRec>().map_err(fault)?.0.flags == p::RV_ACCEPT;
+            if matches!(call, Call::Request | Call::Piece(p::FROM_CORE))
+                && rec.pod_tail::<p::RendezvousRec>().map_err(fault)?.0.flags == p::RV_ACCEPT
+            {
+                // The wants after an accept are its walk alone (row 25): an accept after them states no one walk.
+                if s.accept_stated {
+                    return bad;
+                }
+                s.accepted_twice |= core::mem::replace(&mut s.accepted, true);
+            }
         }
         t::WORK | t::CHANNEL => s.intent = true,
         t::I_ISSUE_FOR_RESOURCE | t::MEMBER_SET_HEALTH | t::CREDENTIAL => s.intent = true,
@@ -1924,6 +1939,38 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
                         return bad;
                     }
                     s.raised = true;
+                } else if !s.forward {
+                    // Beside the accept the walk is stated once (row 25, M1): beside one accept, each want once
+                    // (W_NEEDS may repeat), never resolved to the first or the last.
+                    if s.accepted_twice {
+                        return bad;
+                    }
+                    s.accept_stated = true;
+                    // Only the wants core reads, each in its shape (M2), and at most ACCEPT_NEEDS_MAX needs
+                    // (each need's own shape is judged by `need`).
+                    let read = match key {
+                        p::W_MEMBER
+                        | p::W_CAPABILITY
+                        | p::W_UPSTREAM
+                        | p::W_STICKY
+                        | p::W_AFFINITY => tag == g::FACT_TEXT,
+                        p::W_STREAM | p::W_SIGHT => tag == g::FACT,
+                        p::W_NEEDS => {
+                            s.accept_needs += 1;
+                            s.accept_needs <= ACCEPT_NEEDS_MAX
+                        }
+                        _ => false,
+                    };
+                    if !read {
+                        return bad;
+                    }
+                    if key != p::W_NEEDS {
+                        let bit = 1_u32 << (key & 0x1F);
+                        if s.accept_keys & bit != 0 {
+                            return bad;
+                        }
+                        s.accept_keys |= bit;
+                    }
                 }
             }
         }
@@ -1931,6 +1978,10 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
     }
     Ok(())
 }
+
+/// The most W_NEEDS the walk an RV_ACCEPT states may carry (INTERFACE-MOVE row 25; the kernel's
+/// `port_upstream::ACCEPT_NEEDS_MAX` holds the same bound).
+const ACCEPT_NEEDS_MAX: usize = 16;
 
 /// W_* keys (0x100..=0x1FF): the wants a FORWARD states.
 fn is_want(key: u32) -> bool {
@@ -5134,6 +5185,75 @@ mod tests {
         forward(&mut both);
         both.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
         assert_eq!(run(Call::Request, &both), Err(bad(t::FORWARD)));
+    }
+
+    /// INTERFACE-MOVE row 25, M1/M2: the walk an accept states is stated once, beside one accept, and only in words
+    /// core reads. Each W_* key at most once (a second W_MEMBER, naming another member or the same, is a fault);
+    /// wants beside two accepts, or an accept after the wants, state no one walk; an unknown W_* key, a text W_STREAM
+    /// or a number W_MEMBER is a fault; at most 16 needs.
+    #[test]
+    fn an_accepts_walk_is_stated_once_and_only_in_words_core_reads() {
+        fn accept(r: &mut Reply) {
+            r.put_pod_tail(
+                t::RENDEZVOUS,
+                &p::RendezvousRec {
+                    exchange: 1,
+                    flags: p::RV_ACCEPT,
+                },
+                b"offer",
+            )
+            .unwrap();
+        }
+        for second in ["voice-b", "voice-a"] {
+            let mut r = Reply::new();
+            accept(&mut r);
+            r.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+            r.put_fact_text(p::W_MEMBER, second).unwrap();
+            assert_eq!(run(Call::Request, &r), Err(bad(g::FACT_TEXT)), "{second}");
+        }
+        let mut two = Reply::new();
+        accept(&mut two);
+        accept(&mut two);
+        two.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        assert_eq!(run(Call::Request, &two), Err(bad(g::FACT_TEXT)));
+        let mut late = Reply::new();
+        accept(&mut late);
+        late.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        accept(&mut late);
+        assert_eq!(
+            run(Call::Piece(p::FROM_CORE), &late),
+            Err(bad(t::RENDEZVOUS))
+        );
+        let mut unknown = Reply::new();
+        accept(&mut unknown);
+        unknown.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        unknown.put_fact_text(0x01F0, "x").unwrap();
+        assert_eq!(run(Call::Request, &unknown), Err(bad(g::FACT_TEXT)));
+        let mut text_stream = Reply::new();
+        accept(&mut text_stream);
+        text_stream.put_fact_text(p::W_STREAM, "1").unwrap();
+        assert_eq!(run(Call::Request, &text_stream), Err(bad(g::FACT_TEXT)));
+        let mut number_member = Reply::new();
+        accept(&mut number_member);
+        number_member.put_fact(p::W_MEMBER, 1).unwrap();
+        assert_eq!(run(Call::Request, &number_member), Err(bad(g::FACT)));
+        let keys: [Box<str>; 1] = [Box::from("window")];
+        let needs = |count: usize| {
+            let mut r = Reply::new();
+            accept(&mut r);
+            r.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+            r.put_fact(p::W_STREAM, 1).unwrap();
+            for _ in 0..count {
+                r.put_fact_text(p::W_NEEDS, "window=900").unwrap();
+            }
+            run_wanting(Call::Request, &keys, &r)
+        };
+        assert_eq!(
+            needs(16).map(|seen| seen.len()),
+            Ok(19),
+            "the bound is a walk"
+        );
+        assert_eq!(needs(17), Err(bad(g::FACT_TEXT)));
     }
 
     #[test]

@@ -32,7 +32,8 @@ pub fn fault_of(violation: &Violation) -> Option<FaultReason> {
         | Violation::ForwardBesideIntent
         | Violation::NoTarget
         | Violation::IntentStorm
-        | Violation::BadJudge => Some(FaultReason::OnceRule),
+        | Violation::BadJudge
+        | Violation::AcceptWalk => Some(FaultReason::OnceRule),
     }
 }
 
