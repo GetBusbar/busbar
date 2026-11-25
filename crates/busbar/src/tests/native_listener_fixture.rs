@@ -406,6 +406,15 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
         )
     };
     let (cfg, catalogs) = resolve();
+    // The plane's native dials select their TLS configuration from the process connector's trust
+    // store, which `main` installs from `outbound.tls` before it boots (`install_trust_store`). A
+    // deployment that states `outbound.tls` (an https upstream under a private CA) installs it the
+    // same way, or every verified dial is refused and the walk finds no upstream. One deployment
+    // per process ([`in_own_process`]); a deployment stating nothing keeps the connector as is.
+    if !cfg.outbound_tls.is_default() {
+        let _ = root::connector::the();
+        root::connector::install_trust_store(&cfg, false);
+    }
     let guard = root::connector::dest_judge(&cfg).guard().clone();
     // The boot's one request admission (`limits.max_inbound_concurrent`): the process node's
     // terminal book is funded from it before any plane, book or listener exists, and the
@@ -993,10 +1002,55 @@ pub(crate) async fn with_native_fixture_serving_keyed<F, Fut>(
     F: FnOnce(NativeFixture) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
+    serving_keyed(card, model, upstream, upstream_key, None, |fixture, _| {
+        exercise(fixture)
+    })
+    .await;
+}
+
+/// [`with_native_fixture_serving_keyed`] to an `https://` upstream whose private CA the operator trusts:
+/// the provider carries no `insecure_transport` (so production's verified TLS is what dials) and
+/// `allow_private: true` (a loopback origin), and `outbound.tls` lists `ca_pem` as a trust anchor for
+/// `127.0.0.1` from a file in the fixture's scratch directory. `exercise` is also given the path of
+/// the upstream key's secret file, to rewrite as an operator rotating the key does.
+pub(crate) async fn with_native_fixture_serving_https<F, Fut>(
+    card: RateCard,
+    model: &str,
+    upstream: &str,
+    ca_pem: &str,
+    upstream_key: &str,
+    exercise: F,
+) where
+    F: FnOnce(NativeFixture, std::path::PathBuf) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    serving_keyed(
+        card,
+        model,
+        upstream,
+        Some(upstream_key),
+        Some(ca_pem),
+        exercise,
+    )
+    .await;
+}
+
+async fn serving_keyed<F, Fut>(
+    card: RateCard,
+    model: &str,
+    upstream: &str,
+    upstream_key: Option<&str>,
+    trusted_ca: Option<&str>,
+    exercise: F,
+) where
+    F: FnOnce(NativeFixture, std::path::PathBuf) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
     if !in_own_process() {
         return;
     }
     let (keys, auth) = keyed_auth();
+    let secret_file = keys.join("upstream-key");
     let mut deployment = llm_deployment(
         card,
         model,
@@ -1008,7 +1062,6 @@ pub(crate) async fn with_native_fixture_serving_keyed<F, Fut>(
         ),
     );
     if let Some(secret) = upstream_key {
-        let secret_file = keys.join("upstream-key");
         std::fs::write(&secret_file, secret).expect("write the upstream key");
         deployment.sections = deployment.sections.replace(
             "api_key: none",
@@ -1018,7 +1071,28 @@ pub(crate) async fn with_native_fixture_serving_keyed<F, Fut>(
             ),
         );
     }
-    with_native_fixture(deployment, exercise).await;
+    if let Some(ca_pem) = trusted_ca {
+        // An https upstream under production's verified TLS: no plaintext acceptance, the origin
+        // is loopback (`allow_private`), and the operator's private CA is a trust anchor for it.
+        let ca_file = keys.join("upstream-ca.pem");
+        std::fs::write(&ca_file, ca_pem).expect("write the upstream CA");
+        let acceptance =
+            "  insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n";
+        assert!(
+            deployment.sections.contains(acceptance),
+            "the plaintext acceptance is stated"
+        );
+        deployment.sections = deployment
+            .sections
+            .replace(acceptance, "")
+            .replace("    api_key:", "    allow_private: true\n    api_key:");
+        deployment.sections.push_str(&format!(
+            "outbound:\n  tls:\n    destinations:\n      - match: 127.0.0.1\n        trust_anchors: [ \
+             {{ file: {:?} }} ]\n",
+            ca_file.display().to_string()
+        ));
+    }
+    with_native_fixture(deployment, move |fixture| exercise(fixture, secret_file)).await;
     std::fs::remove_dir_all(&keys).expect("remove the signing key's directory");
 }
 

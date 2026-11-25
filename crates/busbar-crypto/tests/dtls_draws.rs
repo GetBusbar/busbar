@@ -181,10 +181,25 @@ fn handshake() -> Handshake {
     let mut client = endpoint(client_rng, &client_cert, now);
     client.set_active(true);
     let mut server = endpoint(server_rng, &server_cert, now);
+    // dimpl's driving contract (the connector's DtlsAssociation::new and its first `due` timeout):
+    // handle_timeout(now) starts an endpoint, drawing its hello Random (server.rs's ServerHello
+    // unwraps it) and, on the client, queueing the first flight; the client's second
+    // handle_timeout(now) arms that flight's retransmit timer, so the timeout polled next is the
+    // retransmit, not a request to arm.
+    client.handle_timeout(now).expect("the client starts");
+    client
+        .handle_timeout(now)
+        .expect("the client arms its first flight");
+    server.handle_timeout(now).expect("the server starts");
 
     // The client's first flight is lost; its retransmit timer fires and draws a fresh jitter.
     let lost = poll(&mut client);
+    assert!(!lost.packets.is_empty(), "the client sent its first flight");
     let fire = lost.timeout.expect("the client's retransmit timer");
+    assert!(
+        fire > now,
+        "the polled timeout is the armed retransmit deadline, not a request to arm"
+    );
     let before_retransmit = client_rng.count();
     client.handle_timeout(fire).expect("the client retransmits");
     let mut to_server = poll(&mut client).packets;

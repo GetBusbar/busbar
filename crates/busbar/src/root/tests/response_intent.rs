@@ -245,3 +245,99 @@ async fn a_release_waiting_for_a_commit_ends_at_its_deadline_unpublished() {
     );
     assert!(finalizer.watch().snapshot().terminal.is_none());
 }
+
+/// HOT-1 #1 (SEAL-OUTBOX) condition 5, AUDIT + DURABILITY: under `advanced.wait_for_commit` the
+/// response's last byte is released only after the node's real flush has committed the group that
+/// holds its line. The line is linked and staged in the node's chain while the store holds the
+/// commit back, and the release still waits; it is published once that commit applies, and the
+/// committed journal holds the line with the answered status.
+#[tokio::test]
+async fn under_wait_for_commit_the_last_byte_waits_for_the_group_commit_holding_its_line() {
+    let (fixture, service, mut ledger, _) = rig().await;
+    let book = Arc::new(std::sync::Mutex::new(fixture.book().await));
+    let node = Arc::new(crate::root::plane_node::Node::new());
+    node.bind_book(Arc::clone(&book));
+    let core = node.core_audit();
+    let connection = service.connection(Arc::clone(&core)).unwrap();
+    let key = connection
+        .key(1, Some(busbar_contract::ids::UnitKey::new(23)))
+        .unwrap();
+    let handles = ledger.admit(key).unwrap();
+    let (mut plan, finalizer) = connection
+        .admit(
+            key,
+            handles,
+            soon(),
+            ResponseRecord::Committed(Box::new(super::audit::tests::inputs(23))),
+        )
+        .unwrap();
+    plan.record_head(Some(202)).unwrap();
+    let intent = plan
+        .freeze(ResponseDisposition::End { status: Some(202) })
+        .unwrap();
+    let release = finalizer.finalize(intent);
+    tokio::pin!(release);
+    tokio::select! {
+        result = &mut release => panic!("released before any flush: {result:?}"),
+        () = tokio::time::sleep(Duration::from_millis(50)) => {}
+    }
+    assert_eq!(
+        core.records().held(),
+        1,
+        "the line waits in its core's outbox"
+    );
+
+    // The store holds the flush's commit back: the line is staged, its group not committed.
+    fixture.faults.pause(true);
+    let flush = node.flush_cores();
+    tokio::pin!(flush);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            result = &mut flush => panic!("the flush ended while the store held it: {result:?}"),
+            () = async {
+                while fixture.faults.waiting() == 0 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            } => {}
+        }
+    })
+    .await
+    .expect("the flush reaches the store");
+    let staged = |status: u16| {
+        book.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .audit_records()
+            .iter()
+            .any(|record| record.what.unit_key.get() == 23 && record.unit.status == status)
+    };
+    assert!(
+        staged(202),
+        "the line is linked into the chain with the answered status"
+    );
+    tokio::select! {
+        result = &mut release => panic!("released before its group commit applied: {result:?}"),
+        result = &mut flush => panic!("the flush ended while the store held it: {result:?}"),
+        () = tokio::time::sleep(Duration::from_millis(50)) => {}
+    }
+
+    // The commit applies: the flush settles the core and the release is published.
+    fixture.faults.pause(false);
+    let (flushed, released) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(&mut flush, &mut release)
+    })
+    .await
+    .expect("the commit and the release complete");
+    flushed.expect("the flush commits");
+    assert_eq!(released.unwrap(), ReleasePublication::Published);
+    let committed = fixture
+        .journal
+        .read_records(super::tests::BUDGET)
+        .await
+        .unwrap()
+        .iter()
+        .filter_map(|record| super::decode_audit(record).ok().flatten())
+        .filter(|record| record.what.unit_key.get() == 23)
+        .map(|record| record.unit.status)
+        .collect::<Vec<_>>();
+    assert_eq!(committed, [202], "the committed group holds the one line");
+}

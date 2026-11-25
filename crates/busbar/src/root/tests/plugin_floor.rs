@@ -627,7 +627,7 @@ fn first_party(name: &str, version: &str) -> Row {
             first_party: true,
         },
         ephemeral: false,
-        linked: false,
+        provenance: busbar_contract::plugin_rows::Provenance::Directory,
         needs_prompt: NeedLevel::No,
         needs_user: NeedLevel::No,
         settings_schema: None,

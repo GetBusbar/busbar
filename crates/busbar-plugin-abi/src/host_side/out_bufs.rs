@@ -24,8 +24,9 @@ use crate::records::{
     put_nested_in, put_pair_in, put_parts, put_prefixed_nested_in,
 };
 
-/// The four class sizes (§10.1): 4 KiB, 64 KiB, 1 MiB, 16 MiB.
-pub(crate) const CLASSES: [usize; 4] = [4 << 10, 64 << 10, 1 << 20, 16 << 20];
+/// The four class sizes (§10.1): 4 KiB, 64 KiB, 1 MiB, 16 MiB. One definition: busbar-ffi's, whose `grow` grows to
+/// them (HOT-3 B).
+pub(crate) use busbar_ffi::host::CLASSES;
 
 /// The class whose size is exactly `cap`, if any.
 fn class_of(cap: usize) -> Option<usize> {
@@ -151,19 +152,6 @@ impl HostOut {
             wipe(tail);
         }
         Some((core::mem::take(&mut held.buf), len))
-    }
-    /// Zeroes what the block exposed and frees it, never to a queue (a sync answer that grew: the thread does
-    /// not keep it and neither does the queues). The handle is empty after.
-    fn discard(&mut self) {
-        if let Some(mut held) = self.buf.take() {
-            held.clear();
-            if let Some(observer) = OBSERVER.get() {
-                observer(BufEvent::Released {
-                    block: held.buf.as_ptr().addr(),
-                    bytes: &held.buf,
-                });
-            }
-        }
     }
     /// Appends `bytes` as they are, no record head: a request argument the interface states as plain bytes (a
     /// store `clock`'s 16-byte dataset, ABI-MIN3-INTERFACE §8.8). Full: nothing changed.
@@ -376,7 +364,8 @@ impl Drop for HostOut {
 /// Each live chain holds at most 4 buffers (§10.1 ChainBufs; round 9: 2 until its first NEED), almost always class 0.
 /// Queue capacities: class 0 (4 KiB) = 4 × inflight; class 1 (64 KiB) = inflight / 4; class 2 (1 MiB) = 16;
 /// class 3 (16 MiB) = 2. Retained bytes are therefore bounded: at the default 16 MiB + 16 MiB + 16 MiB + 32 MiB
-/// = 80 MiB worst case, and only what was actually used (buffers are allocated lazily, on a miss).
+/// = 80 MiB worst case, and only what was actually used (buffers are allocated lazily, on a miss); plus at most
+/// 1,344 KiB a thread in its magazines (`LOCAL_CAP`), trimmed when unused.
 #[derive(Clone, Copy, Debug)]
 pub struct BufQueueCaps {
     pub inflight: u32,
@@ -388,15 +377,17 @@ impl Default for BufQueueCaps {
 }
 
 /// The process-wide buffer queues: one bounded lock-free MPMC queue (`crossbeam_queue::ArrayQueue<OutBuf>`,
-/// AGREED 209: a crate, not ours) per size class, capacities from BufQueueCaps. acquire = one pop of the class that
-/// fits (a miss allocates, zeroed over the whole capacity, round 23: warm-up, or more than `inflight` chains
+/// AGREED 209: a crate, not ours) per size class, capacities from BufQueueCaps. acquire = a block of the class
+/// that fits (a miss allocates, zeroed over the whole capacity, round 23: warm-up, or more than `inflight` chains
 /// live; counted in [`BufQueues::misses`]);
-/// release = zero the prefix, then one push to the buffer's current class, or free the buffer when that queue
+/// release = zero the prefix, then back to the buffer's current class, or free the buffer when that queue
 /// is full (counted in [`BufQueues::drops`]). Buffers carry no thread affinity, so a chain that starts on
-/// worker A and ends on worker B returns its buffers to B. Each thread keeps up to [`LOCAL_BLOCKS`] class-0
-/// blocks of the global queues in front of them ([`Local`], HOT-1 #9), already zeroed by the release, so a chain
-/// that starts and ends on one worker does no CAS on a shared line; retained bytes grow by at most 64 KiB a
-/// thread. Buffers above 16 MiB are never queued.
+/// worker A and ends on worker B returns its buffers to B. BUFQ-REST: each thread keeps a magazine of every
+/// class but the 16 MiB one in front of the global queues ([`Local`]; at most [`LOCAL_CAP`] blocks a class,
+/// 1,344 KiB a thread), already zeroed by the release, and moves blocks to and from the shared queues one
+/// [`BATCH`] at a time, so a crossing that starts and ends on one worker does no CAS on a shared line in steady
+/// state; every [`TRIM_EVERY`] takes and releases a thread frees what it held unused, and one idle block of
+/// the shared queue with it, so the pool shrinks after a load goes away. Buffers above 16 MiB are never queued.
 pub struct BufQueues {
     queues: [ArrayQueue<OutBuf>; 4],
     misses: AtomicU64,
@@ -404,6 +395,25 @@ pub struct BufQueues {
 }
 
 static GLOBAL: OnceLock<BufQueues> = OnceLock::new();
+
+/// HOT-3 B, busbar-ffi `grow`'s take: a block of exactly the class `size` from the global queues (this thread's
+/// magazine first; a miss allocates it zeroed and is counted), all zero. None for a size that is no class.
+fn grow_take(size: usize) -> Option<Vec<u8>> {
+    class_of(size)?;
+    let mut buf = BufQueues::global().take(size, 0);
+    Some(core::mem::take(&mut buf.buf))
+}
+
+/// HOT-3 B, busbar-ffi `grow`'s give: the block it outgrew, which it wiped whole, back to the global queues (a
+/// block of no class, or one whose queue is full, is freed and counted in `drops`).
+fn grow_give(block: Vec<u8>) {
+    BufQueues::global().release(OutBuf {
+        buf: block,
+        len: 0,
+        high_water: 0,
+        max_out: 0,
+    });
+}
 
 /// C-CANCEL-OPEN (IF §14 round 8: queues instrumented to record acquire and release): one block leaving or coming
 /// back to the queues, as the process's [`observe_bufs`] observer sees it, on the thread that moved it.
@@ -440,7 +450,14 @@ impl BufQueues {
         }
     }
     pub fn global() -> &'static BufQueues {
-        GLOBAL.get_or_init(|| BufQueues::new(BufQueueCaps::default()))
+        GLOBAL.get_or_init(|| {
+            // HOT-3 B: busbar-ffi's `grow` takes and returns its blocks here (installed once, with the queues).
+            busbar_ffi::host::pool_blocks(busbar_ffi::host::BlockPool {
+                take: grow_take,
+                give: grow_give,
+            });
+            BufQueues::new(BufQueueCaps::default())
+        })
     }
     pub fn acquire(&'static self, max_out: usize) -> HostOut {
         HostOut {
@@ -506,47 +523,57 @@ impl BufQueues {
         self.push(buf);
     }
 
-    /// Whether these are the process's global queues (the only ones a thread's free list fronts).
+    /// Whether these are the process's global queues (the only ones the threads' magazines front).
     fn is_global(&self) -> bool {
         GLOBAL
             .get()
             .is_some_and(|global| core::ptr::eq(global, self))
     }
 
-    /// A class-0 block of the global queues from this thread's free list, else one pop from the shared queue of
-    /// `class` (a CAS on a line every core shares).
+    /// A block of `class`: from this thread's magazine when these are the global queues (refilled from the
+    /// shared queue a batch at a time when it is empty), else one pop from the shared queue. None: a miss.
     fn pop(&self, class: usize) -> Option<OutBuf> {
-        if class == 0
-            && self.is_global()
-            && let Some(buf) = Local::pop()
+        if self.is_global()
+            && let Some(got) = Local::with(|local| local.take(self, class))
         {
-            return Some(buf);
+            return got;
         }
+        self.pop_shared(class)
+    }
+
+    /// An all-zero block back: to this thread's magazine when these are the global queues (a full one spills a
+    /// batch to the shared queue first), else one push to the shared queue of its class. A full queue, or a block
+    /// of no class, frees it.
+    fn push(&self, buf: OutBuf) {
+        let mut buf = Some(buf);
+        if let Some(class) = buf.as_ref().and_then(|held| class_of(held.cap()))
+            && self.is_global()
+        {
+            // Unreachable magazines (borrowed, or the thread exiting) leave the block in `buf`.
+            let _ = Local::with(|local| local.give(self, class, &mut buf));
+        }
+        if let Some(buf) = buf {
+            self.push_shared(buf);
+        }
+    }
+
+    /// One pop from the shared queue of `class`: at most one CAS on a line every core shares. BUFQ-REST: this and
+    /// [`BufQueues::push_shared`] are the only places a buffer-queue CAS happens (the work-counter tally site).
+    fn pop_shared(&self, class: usize) -> Option<OutBuf> {
         #[cfg(test)]
         tests::count_shared(true);
         self.queues.get(class).and_then(ArrayQueue::pop)
     }
 
-    /// An all-zero block back: a class-0 block of the global queues to this thread's free list while it has
-    /// room, else one push to the shared queue of its class (a CAS on a line every core shares); a full queue,
-    /// or a block of no class, frees it.
-    fn push(&self, buf: OutBuf) {
-        let buf = if buf.cap() == CLASSES[0] && self.is_global() {
-            match Local::push(buf) {
-                None => return,
-                Some(buf) => buf,
-            }
-        } else {
-            buf
-        };
-        self.push_shared(buf);
-    }
-
+    /// One push to the shared queue of the block's class (a CAS on a line every core shares); a full queue, or
+    /// a block of no class, frees it.
     fn push_shared(&self, buf: OutBuf) {
-        #[cfg(test)]
-        tests::count_shared(false);
         let pushed = match class_of(buf.cap()).and_then(|class| self.queues.get(class)) {
-            Some(queue) => queue.push(buf).is_ok(),
+            Some(queue) => {
+                #[cfg(test)]
+                tests::count_shared(false);
+                queue.push(buf).is_ok()
+            }
             None => false,
         };
         if !pushed {
@@ -555,53 +582,163 @@ impl BufQueues {
     }
 }
 
-/// How many class-0 blocks of the global queues one thread keeps in front of them (4 KiB each: 64 KiB a thread).
-const LOCAL_BLOCKS: usize = 16;
+/// BUFQ-REST: how many blocks of each class one thread keeps in front of the global queues (its magazine):
+/// 16 x 4 KiB + 4 x 64 KiB + 1 x 1 MiB = 1,344 KiB a thread at most. A 16 MiB block is never kept per thread
+/// (a crossing that size copies at least 1 MiB, so its two CAS are noise, and 16 MiB pinned per thread is the
+/// retention XRAY-ROUND2 H6 names): class 3 always goes to the shared queue.
+const LOCAL_CAP: [usize; 4] = [16, 4, 1, 0];
 
-/// HOT-1 #9: one thread's free list of class-0 blocks of the global queues, so a chain that starts and ends on
-/// one worker takes and returns its blocks with no CAS on a line every core shares. It holds only blocks that
-/// came through [`BufQueues::release`], which zeroed what they exposed before they got here: a block here is all
-/// zero exactly as one in the shared queue is, and no wipe moves (the zeroing stays at `release`, `settle`,
-/// `HostOut::reset` and `HostOut`'s Drop). At thread exit its blocks go back to the shared queue.
-struct Local {
-    blocks: [Option<OutBuf>; LOCAL_BLOCKS],
+/// How many blocks a thread moves to or from the shared queue of a class at once: half its magazine (at least
+/// one), so a thread that only takes, or only releases, goes to the shared queue once per batch (a run of
+/// back-to-back CAS on lines it then holds, not one transfer of the line per block).
+const BATCH: [usize; 4] = [8, 2, 1, 0];
+
+/// The largest of [`LOCAL_CAP`]: one magazine's storage.
+const MAG: usize = 16;
+
+/// Every this many takes and releases on a thread, its magazines give back what they did not use (the
+/// shrink: [`Local::trim`]).
+const TRIM_EVERY: u32 = 1024;
+
+/// One class's blocks on one thread: a stack of all-zero blocks, and the fewest it held since the last trim.
+struct Mag {
+    blocks: [Option<OutBuf>; MAG],
     len: usize,
+    low: usize,
+}
+
+impl Mag {
+    const EMPTY: Mag = Mag {
+        blocks: [const { None }; MAG],
+        len: 0,
+        low: 0,
+    };
+
+    fn pop(&mut self) -> Option<OutBuf> {
+        let at = self.len.checked_sub(1)?;
+        let buf = self.blocks.get_mut(at)?.take()?;
+        self.len = at;
+        self.low = self.low.min(at);
+        Some(buf)
+    }
+
+    /// Keeps `buf` under `cap` (≤ [`MAG`]); `Some(buf)` back when there is no room.
+    fn push(&mut self, buf: OutBuf, cap: usize) -> Option<OutBuf> {
+        if self.len >= cap {
+            return Some(buf);
+        }
+        match self.blocks.get_mut(self.len) {
+            Some(slot) => {
+                *slot = Some(buf);
+                self.len += 1;
+                None
+            }
+            None => Some(buf),
+        }
+    }
+}
+
+/// HOT-1 #9, BUFQ-REST: one thread's magazines of the global queues, one per class, so a crossing that starts
+/// and ends on one worker takes and returns its blocks with no CAS on a line every core shares. A magazine that
+/// is empty refills one [`BATCH`] from the shared queue; one that is full spills one [`BATCH`] to it; each holds
+/// at most [`LOCAL_CAP`] blocks. **Shrink:** every [`TRIM_EVERY`] takes and releases on the thread, each class
+/// frees half of the blocks it never used since the last trim (its low-water mark), and, when it had any, frees
+/// one idle block of the shared queue too, so neither the thread's blocks nor the shared queue's outlive a load
+/// that went away. **Wipes:** a magazine holds only blocks that came through [`BufQueues::release`], which zeroed
+/// what they exposed before they got here: a block here is all zero exactly as one in the shared queue is, and
+/// no wipe moves (the zeroing stays at `release`, `HostOut::reset`, `HostOut`'s Drop and busbar-ffi before
+/// `give_back`); a trim frees all-zero blocks. At thread exit every block goes back to the shared queue.
+struct Local {
+    mags: [Mag; 4],
+    ops: u32,
 }
 
 std::thread_local! {
     static LOCAL: RefCell<Local> = const {
-        RefCell::new(Local { blocks: [const { None }; LOCAL_BLOCKS], len: 0 })
+        RefCell::new(Local { mags: [const { Mag::EMPTY }; 4], ops: 0 })
     };
 }
 
 impl Local {
-    /// A block from this thread's list, if it holds one (none while the thread is exiting).
-    fn pop() -> Option<OutBuf> {
+    /// Runs `f` on this thread's magazines; None while they are borrowed or the thread is exiting.
+    fn with<R>(f: impl FnOnce(&mut Local) -> R) -> Option<R> {
         LOCAL
-            .try_with(|cell| {
-                let mut local = cell.try_borrow_mut().ok()?;
-                let at = local.len.checked_sub(1)?;
-                let buf = local.blocks.get_mut(at)?.take()?;
-                local.len = at;
-                Some(buf)
-            })
+            .try_with(|cell| cell.try_borrow_mut().ok().map(|mut local| f(&mut local)))
             .ok()
             .flatten()
     }
 
-    /// Keeps an all-zero block in this thread's list; `Some(buf)` back when the list is full or gone.
-    fn push(buf: OutBuf) -> Option<OutBuf> {
-        let mut buf = Some(buf);
-        let _ = LOCAL.try_with(|cell| {
-            if let Ok(mut local) = cell.try_borrow_mut() {
-                let at = local.len;
-                if let Some(slot) = local.blocks.get_mut(at) {
-                    *slot = buf.take();
-                    local.len = at + 1;
+    /// A block of `class` from this magazine, refilled by one batch from `global`'s shared queue when empty.
+    /// None: the shared queue had none either (a miss), or the class is never kept per thread.
+    fn take(&mut self, global: &BufQueues, class: usize) -> Option<OutBuf> {
+        self.tick(global);
+        let cap = LOCAL_CAP.get(class).copied().unwrap_or(0);
+        let batch = BATCH.get(class).copied().unwrap_or(0);
+        if cap == 0 {
+            return global.pop_shared(class);
+        }
+        let mag = self.mags.get_mut(class)?;
+        if let Some(buf) = mag.pop() {
+            return Some(buf);
+        }
+        for _ in 0..batch {
+            let Some(buf) = global.pop_shared(class) else {
+                break;
+            };
+            if let Some(over) = mag.push(buf, cap) {
+                global.push_shared(over);
+                break;
+            }
+        }
+        mag.pop()
+    }
+
+    /// Keeps the all-zero block in `buf` (taken out of it), spilling one batch to `global`'s shared queue first
+    /// when the magazine is full; a class never kept per thread goes straight to the shared queue.
+    fn give(&mut self, global: &BufQueues, class: usize, buf: &mut Option<OutBuf>) {
+        self.tick(global);
+        let cap = LOCAL_CAP.get(class).copied().unwrap_or(0);
+        let batch = BATCH.get(class).copied().unwrap_or(0);
+        let Some(block) = buf.take() else {
+            return;
+        };
+        let Some(mag) = self.mags.get_mut(class).filter(|_| cap != 0) else {
+            global.push_shared(block);
+            return;
+        };
+        if mag.len >= cap {
+            for _ in 0..batch {
+                if let Some(spilled) = mag.pop() {
+                    global.push_shared(spilled);
                 }
             }
-        });
-        buf
+        }
+        if let Some(over) = mag.push(block, cap) {
+            global.push_shared(over);
+        }
+    }
+
+    fn tick(&mut self, global: &BufQueues) {
+        self.ops += 1;
+        if self.ops >= TRIM_EVERY {
+            self.ops = 0;
+            self.trim(global);
+        }
+    }
+
+    /// The shrink: each class frees half (rounded up) of the blocks it held all window without using them,
+    /// and, when it had any, one idle block of the shared queue; the window starts again at what it holds now.
+    fn trim(&mut self, global: &BufQueues) {
+        for (class, mag) in self.mags.iter_mut().enumerate() {
+            let idle = mag.low.div_ceil(2);
+            for _ in 0..idle {
+                drop(mag.pop());
+            }
+            if idle != 0 {
+                drop(global.pop_shared(class));
+            }
+            mag.low = mag.len;
+        }
     }
 }
 
@@ -609,13 +746,12 @@ impl Drop for Local {
     /// Thread exit: every block (all zero) back to the shared queue, or freed when it is full.
     fn drop(&mut self) {
         if let Some(global) = GLOBAL.get() {
-            for slot in &mut self.blocks {
-                if let Some(buf) = slot.take() {
+            for mag in &mut self.mags {
+                while let Some(buf) = mag.pop() {
                     global.push_shared(buf);
                 }
             }
         }
-        self.len = 0;
     }
 }
 
@@ -646,12 +782,13 @@ std::thread_local! {
 }
 
 /// After a sync call, on return and on unwind: zero what the call wrote and empty the buffer; a buffer that grew
-/// past class 0 for a large answer is freed (zeroed first), so no thread keeps a large block, and the next call
-/// on the thread takes a class-0 block from the queues again.
+/// past class 0 for a large answer is released to the pool (zeroed first: its class's magazine on this thread,
+/// bounded by `LOCAL_CAP` and trimmed when unused), so the thread holds no large block in its sync buffers, the
+/// next large answer on it grows into a pooled block with no allocation, and the next call takes a class-0 block.
 fn settle(buf: &mut HostOut) {
     buf.reset();
     if buf.capacity() > CLASSES[0] {
-        buf.discard();
+        drop(core::mem::take(buf));
     }
 }
 
@@ -700,8 +837,8 @@ pub fn sync_out<R>(max_out: usize, f: impl FnOnce(&mut HostOut) -> R) -> R {
 /// Sync calls: each thread keeps two HostOuts in a thread-local for its sync entries (a sync call never
 /// crosses a thread, I5): `args` for a records argument core encodes (hook view, render arg, transport event)
 /// and `out` for the answer. Taken from `BufQueues::global()` once; no queue op per sync call. A thread-local buffer
-/// that grew past class 0 for a large answer is zeroed and freed after the call (`settle`), so no thread keeps
-/// a large block and no later call on it pays for one; the next call takes a class-0 block from the queues.
+/// that grew past class 0 for a large answer is zeroed and released to the pool after the call (`settle`), so no
+/// sync buffer keeps a large block; the next call takes a class-0 block from the queues.
 /// **Per-call zeroing (round 6, I11):** when `f` returns (so every `Answer` borrowing `out` is gone, which the
 /// borrow checker enforces), both buffers are `reset()`: zero `[0, min(max(len, high_water), own_cap))` and `len = 0`, where
 /// `high_water` is the furthest byte this call wrote or exposed through `grow` (reset to 0 by `reset`). That is
@@ -826,6 +963,107 @@ mod tests {
             (0, 0),
             "pops and pushes on the shared queues for {CHAINS} first-poll chains"
         );
+    }
+
+    /// The blocks of `class` this thread holds in front of the global queues.
+    fn local_blocks(class: usize) -> usize {
+        LOCAL.with(|cell| cell.borrow().mags[class].len)
+    }
+
+    /// One crossing of each pooled shape, all on the global queues: a first-poll chain (`req` staged and handed to
+    /// busbar-ffi, `out[0]` answered), a request that grows to class 1, one that grows to class 2, and a sync
+    /// answer the host grows to class 1.
+    fn one_round_of_every_class() {
+        let mut bufs = ChainBufs::acquire(64 << 20);
+        bufs.req
+            .put(tag::TEXT, b"a request credential")
+            .expect("fits");
+        bufs.out[0]
+            .put(tag::TEXT, b"an answer credential")
+            .expect("fits");
+        let (mut block, len) = bufs.req.take_block().expect("held");
+        block[..len].fill(0);
+        give_back(block);
+        drop(bufs);
+        for size in [CLASSES[0] + 1, CLASSES[1] + 1] {
+            let mut grown = BufQueues::global().acquire(64 << 20);
+            grown.put(tag::TEXT, &vec![0xA5u8; size]).expect("grows");
+            drop(grown);
+        }
+        sync_out(64 << 20, |out| {
+            out.put(tag::TEXT, &vec![0x5Au8; CLASSES[0] + 1])
+                .expect("grows");
+        });
+    }
+
+    /// BUFQ-REST: after one warm-up round, a thread's crossings of classes 0, 1 and 2 take and return every block
+    /// through its own magazines: no pop and no push on the process-wide queues (each one a CAS on a line every
+    /// core shares). Class 3 (16 MiB) is never kept per thread. Run on a fresh thread so its magazines and its
+    /// counters are this test's alone.
+    #[test]
+    fn steady_crossings_of_every_class_do_no_cas_on_the_shared_queues() {
+        const ROUNDS: u64 = 32;
+        let ops = std::thread::spawn(|| {
+            one_round_of_every_class();
+            let before = shared_ops();
+            for _ in 0..ROUNDS {
+                one_round_of_every_class();
+            }
+            let after = shared_ops();
+            (after.0 - before.0, after.1 - before.1)
+        })
+        .join()
+        .expect("the rounds ran");
+        assert_eq!(
+            ops,
+            (0, 0),
+            "pops and pushes on the shared queues for {ROUNDS} steady rounds of classes 0-2"
+        );
+    }
+
+    /// HOT-3 B: busbar-ffi's `grow` takes its block from this thread's magazine and gives the outgrown one back
+    /// to it: a block given back is the next one taken (no allocation), all zero; a size of no class is refused.
+    #[test]
+    fn a_grow_takes_and_gives_its_blocks_through_the_pool() {
+        std::thread::spawn(|| {
+            let _ = BufQueues::global();
+            let first = grow_take(CLASSES[1]).expect("a class-1 block");
+            assert_eq!(first.len(), CLASSES[1]);
+            assert!(all_zero(&first));
+            let at = first.as_ptr().addr();
+            grow_give(first);
+            let again = grow_take(CLASSES[1]).expect("a class-1 block");
+            assert_eq!(
+                again.as_ptr().addr(),
+                at,
+                "the block given back is taken again"
+            );
+            assert!(all_zero(&again));
+            grow_give(again);
+            assert!(grow_take(CLASSES[1] + 8).is_none(), "no class");
+        })
+        .join()
+        .expect("the thread ran");
+    }
+
+    /// BUFQ-REST (XRAY-ROUND2 H6): a thread gives back the blocks it holds and never uses. After a burst leaves
+    /// 16 class-0 blocks in front of the queues, a thread that then needs one block at a time keeps at most one.
+    #[test]
+    fn a_thread_returns_blocks_it_does_not_use() {
+        let held = std::thread::spawn(|| {
+            let burst: Vec<HostOut> = (0..16)
+                .map(|_| BufQueues::global().acquire(1 << 20))
+                .collect();
+            drop(burst);
+            assert!(local_blocks(0) > 1, "the burst's blocks are kept at first");
+            for _ in 0..8192 {
+                drop(BufQueues::global().acquire(1 << 20));
+            }
+            local_blocks(0)
+        })
+        .join()
+        .expect("the thread ran");
+        assert!(held <= 1, "{held} idle class-0 blocks still held");
     }
 
     #[test]
@@ -1101,7 +1339,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sync_answer_buffer_that_grew_at_all_is_freed_not_kept() {
+    fn a_sync_answer_buffer_that_grew_at_all_is_released_not_kept() {
         sync_out(64 << 20, |out| {
             out.put(tag::TEXT, &vec![1u8; CLASSES[0] + 1])
                 .expect("grows");
@@ -1111,7 +1349,7 @@ mod tests {
             assert_eq!(
                 out.capacity(),
                 CLASSES[0],
-                "the thread keeps no grown block"
+                "the sync buffer keeps no grown block"
             );
             assert!(all_zero(out.whole()));
         });

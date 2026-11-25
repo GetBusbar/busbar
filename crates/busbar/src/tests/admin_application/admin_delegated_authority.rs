@@ -412,7 +412,7 @@ async fn test_admin_v1_equal_subjects_from_distinct_issuers_cannot_replay_secret
         "same-subject",
         &["admins"],
         AUDIENCE,
-        serde_json::json!({"iss": issuer_b}),
+        json::json!({"iss": issuer_b}),
     );
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");
@@ -548,7 +548,7 @@ async fn test_admin_v1_distinct_issuer_connectors_obey_verbs_and_revoke_independ
         "same-subject",
         &["admins"],
         AUDIENCE,
-        serde_json::json!({"iss": issuer_b}),
+        json::json!({"iss": issuer_b}),
     );
     let signing_key = directory.join("signing-key");
     let operator_token = directory.join("operator-token");

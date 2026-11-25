@@ -550,7 +550,25 @@ impl MeasurementOperation {
             return;
         }
         if terminal {
-            self.gov.finish_unit_checkpoint(snapshot);
+            // M10 dark seam: what this hand-off applies is ONE tail: the request unit's own
+            // (joined to its end when open on this thread), or a tail-only item for system work.
+            // The refusal above (no custody, no measurement) is kept as it is; off until SW.
+            let _tail = match snapshot.unit {
+                0 => crate::governance::batch::seam::tail_only(),
+                unit => crate::governance::batch::seam::within_unit(unit),
+            };
+            // Its metering row, as its terminal custody files it (the durable accrual meters
+            // nothing in memory): added only once its counts published, from the step that
+            // publishes them (not run when nothing is applied here).
+            let meter =
+                crate::governance::batch::seam::building().then(|| measured_meter(&snapshot));
+            self.gov.finish_unit_checkpoint_then(snapshot, || {
+                if let Some((identity, counts)) = meter {
+                    crate::governance::batch::seam::add(|tail| {
+                        crate::governance::batch::build::metered(tail, identity, &counts)
+                    });
+                }
+            });
             state.released = true;
             state.snapshot = None;
         } else {
@@ -562,6 +580,39 @@ impl MeasurementOperation {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state.released && !self.gov.unit_checkpoint_pending(&self.id)
     }
+}
+
+/// The metering row a measurement's terminal custody files (`unit_terminal_events`): the
+/// dedicated measurement lane as its member (never merged with a member or plane lane), no
+/// provider, no metered request, every class it ledgered. Only the M10 dark tail reads it.
+fn measured_meter(
+    snapshot: &UnitCheckpoint,
+) -> (
+    crate::governance::MeterIdentity,
+    crate::governance::MeterCounts,
+) {
+    let counts = crate::governance::MeterCounts {
+        pricing: None,
+        requests: 0,
+        usage_units: crate::off_path::governance::runtime::unit_checkpoint_counts_usage_units(
+            &snapshot.units,
+            |_, count| !count.is_zero(),
+        ),
+    };
+    let key: crate::governance::MeterKey = (
+        snapshot.principal.clone(),
+        crate::governance::metering_bucket(snapshot.arrived),
+        snapshot.lane.clone(),
+        String::new(),
+        snapshot.era_at,
+        snapshot.group.clone(),
+        snapshot
+            .era()
+            .entry_id
+            .map(|id| id.metering_version())
+            .unwrap_or_default(),
+    );
+    (key.into(), counts)
 }
 
 #[cfg(test)]

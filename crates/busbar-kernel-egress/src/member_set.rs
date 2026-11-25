@@ -37,7 +37,7 @@ pub struct Member {
     /// Shared: a member copied into a shaped pick copies no capacity.
     pub capacity: std::sync::Arc<std::collections::BTreeMap<Box<str>, u64>>,
     /// The lane this member is priced on, as the verify step sealed it.
-    pub lane: Option<busbar_contract::LaneId>,
+    pub lane: Option<busbar_contract::ids::LaneId>,
 }
 
 /// What the walk over one member set is bounded by.

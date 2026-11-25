@@ -171,15 +171,28 @@ pub fn issued_for_route(resource: &str, scope: &Scope, root_term: Option<&str>) 
 }
 
 /// The member a request admitted by a credential issued for `resource` (`<kind>:<value>`) must
-/// walk on a route whose scope is `scope`: the value, where the kind is the route's walk kind.
+/// walk on a route whose scope is `scope`: the value, where the kind is the route's walk kind, or,
+/// on a scope-none route, the plane's root term `root_term` (the one kind such a route admits an
+/// issued credential of, [`issued_for_route`]: the realtime ticket on the SDP door).
 /// The session refuses a FORWARD whose walk names any other member, or none, before any upstream
 /// byte (`plane_driver::port_serve::issued_walk`): a credential issued for member A of a kind
 /// never serves member B of that kind. `None`: the credential binds no member of the walk (a
-/// selected kind, whose value binds the selection, [`issued_selection_admits`]; or a scope-none
-/// route's root term, whose value its plane judges). Kinds and values compare as opaque text.
-pub fn issued_walk_member<'a>(resource: &'a str, scope: &Scope) -> Option<&'a str> {
+/// selected kind, whose value binds the selection, [`issued_selection_admits`]). A scope-none route
+/// that answers its caller first admits its walk with the request (MEDIA-ANSWER-FIRST), before the
+/// plane can name a member: the ticket's member is that walk, and the FORWARD the plane states
+/// after its answer must name it. Kinds and values compare as opaque text.
+pub fn issued_walk_member<'a>(
+    resource: &'a str,
+    scope: &Scope,
+    root_term: Option<&str>,
+) -> Option<&'a str> {
     let (kind, value) = resource.split_once(':')?;
-    (!kind.is_empty() && !value.is_empty() && scope.walk.as_deref() == Some(kind)).then_some(value)
+    let walk_kind = if scope.is_none() {
+        root_term
+    } else {
+        scope.walk.as_deref()
+    };
+    (!kind.is_empty() && !value.is_empty() && walk_kind == Some(kind)).then_some(value)
 }
 
 /// Whether the resources a plane selected for a request admitted by a credential issued for
@@ -1326,13 +1339,40 @@ mod issued_tests {
         let walk = Scope::walk("pools");
         let both = Scope::walk_and_selected("pools", &["models"]);
         let none = Scope::none();
-        assert_eq!(issued_walk_member("pools:small", &walk), Some("small"));
-        assert_eq!(issued_walk_member("pools:small", &both), Some("small"));
-        // A selected kind, or a scope-none route's root term: no member of the walk is bound.
-        assert_eq!(issued_walk_member("models:m1", &both), None);
-        assert_eq!(issued_walk_member("streams:s1", &none), None);
+        assert_eq!(
+            issued_walk_member("pools:small", &walk, None),
+            Some("small")
+        );
+        assert_eq!(
+            issued_walk_member("pools:small", &both, Some("pools")),
+            Some("small")
+        );
+        // A selected kind binds no member of the walk.
+        assert_eq!(issued_walk_member("models:m1", &both, Some("models")), None);
+        // A scope-none route binds its plane's root term to its member (the SDP door's ticket),
+        // and no other kind; with no root term it binds nothing.
+        assert_eq!(
+            issued_walk_member("streams:s1", &none, Some("streams")),
+            Some("s1")
+        );
+        assert_eq!(issued_walk_member("pools:s1", &none, Some("streams")), None);
+        assert_eq!(issued_walk_member("streams:s1", &none, None), None);
+        // A walk route's kind is its own, never the root term.
+        assert_eq!(
+            issued_walk_member("streams:s1", &walk, Some("streams")),
+            None
+        );
         for malformed in ["", "pools", "pools:", ":small"] {
-            assert_eq!(issued_walk_member(malformed, &walk), None, "{malformed:?}");
+            assert_eq!(
+                issued_walk_member(malformed, &walk, None),
+                None,
+                "{malformed:?}"
+            );
+            assert_eq!(
+                issued_walk_member(malformed, &none, Some("pools")),
+                None,
+                "{malformed:?}"
+            );
         }
     }
 

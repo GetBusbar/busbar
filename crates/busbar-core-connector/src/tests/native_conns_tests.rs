@@ -298,7 +298,7 @@ async fn connected(addr: SocketAddr) -> NativeConnection {
 /// A key as one connector's pools seal it (one hasher for every key, as in a connector).
 fn key(owner: u64) -> ReuseKey {
     static POOLS: std::sync::OnceLock<crate::reuse::ReuseSets> = std::sync::OnceLock::new();
-    let reuse_sets = POOLS.get_or_init(|| crate::reuse::ReuseSets::new(ReusePosture::NONE));
+    let reuse_sets = POOLS.get_or_init(crate::reuse::ReuseSets::new);
     reuse_sets.keyed(ReuseKey {
         owner: InstanceId(owner),
         need: NEED,
@@ -595,7 +595,7 @@ mod pool_posture_and_joins {
 
     #[test]
     fn pool_key_hashed_once() {
-        let reuse_sets = crate::reuse::ReuseSets::new(ReusePosture::NONE);
+        let reuse_sets = crate::reuse::ReuseSets::new();
         let key = reuse_sets.keyed(unsealed());
         assert_eq!(
             handed(&key),
@@ -953,7 +953,7 @@ mod pool_posture_and_joins {
                     .iter()
                     .all(|core| core.map.try_lock().is_ok() && core.in_use.try_lock().is_ok())
             });
-            let posture_free = c.reuse_sets.posture.try_write().is_ok();
+            let posture_free = c.need_book_writer.try_lock().is_ok();
             self.free.lock().unwrap().push(cores_free && posture_free);
         }
     }
@@ -1073,7 +1073,7 @@ mod pool_posture_and_joins {
             c.reuse_sets.keyed(unsealed()),
             conn,
             Instant::now(),
-            c.reuse_sets.posture(),
+            c.posture(),
         );
         assert_eq!(kept_for(&c, OWNER), 1);
         assert!(free.lock().unwrap().is_empty(), "nothing is closed yet");
@@ -1203,6 +1203,100 @@ mod pool_posture_and_joins {
         );
         c.close(OWNER, follower).unwrap();
         c.close(OWNER, leader).unwrap();
+    }
+
+    /// `f` run while every lock a cold-path writer of the need registry takes is held: what a declaration, an
+    /// owner's authority or plaintext grant, a retirement or a reuse-posture change holds while another core opens
+    /// (the declarations and the need book's writer, which every change to the needs, the grants and the posture
+    /// takes). The table's own need set, private to the contract's slab, is not reachable from here: its insert is
+    /// the table's work, not the registry's.
+    fn with_the_need_registry_held<R>(c: &Connector, f: impl FnOnce() -> R) -> R {
+        let declared = c.declared.lock().unwrap();
+        let writer = c.need_book_writer.lock().unwrap();
+        let answer = f();
+        drop((declared, writer));
+        answer
+    }
+
+    /// HOT PATH, NO SHARED LOCK (GROWTH-CORE-CONNECTOR rank 2; the shipped promise "nothing on the request takes a
+    /// lock another core holds"): an open reads its need's declaration, its timeout, the owner's authority and
+    /// plaintext grants and the reuse posture from one snapshot, and a close parks its line under that posture, so a
+    /// cold-path writer of the need registry on another core holding every lock it takes holds neither up. The open is
+    /// still judged as before: lent the line its key kept (on the core that kept it), by the owner's own plaintext
+    /// grant.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_and_its_close_wait_on_no_lock_the_need_registrys_writer_holds() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let c = Arc::new(pooled(POSTURE, &[OWNER]));
+        DeclaredConns::accept_plaintext(&*c, OWNER);
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let on_one_core = Arc::clone(&c);
+        // One thread (one core's shard) opens, lands and answers the first exchange, then closes it and opens again:
+        // the kept line is lent only on the core that kept it.
+        let job = tokio::task::spawn_blocking(move || {
+            let c = on_one_core;
+            let target = format!("http://{addr}/v1");
+            let first = c.open(OWNER, NEED, &desc(&target)).expect("opens");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                match DeclaredConns::landed(&*c, OWNER, first, NO_TICKET) {
+                    Err(ConnError::Pending) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    landed => {
+                        landed.expect("the dial lands");
+                        break;
+                    }
+                }
+            }
+            {
+                let (_, held) = c.slab.get(OWNER, first).expect("held");
+                let native = held.native.as_ref().expect("a native entry");
+                let mut exchange = native.begin(Waker::noop()).expect("the exchange is in");
+                exchange.ended = true;
+                native.end(exchange);
+            }
+            ready_tx.send(()).expect("ready");
+            go_rx.recv().expect("go");
+            let closed = c.close(OWNER, first);
+            // Plaintext by the owner's grant alone: the opener states none.
+            let next = c.open(
+                OWNER,
+                NEED,
+                &OpenDesc {
+                    plaintext_accepted: false,
+                    ..desc(&target)
+                },
+            );
+            let kept = next.as_ref().ok().map(|next| lent(&c, OWNER, *next));
+            let _ = done_tx.send((closed, next, kept));
+        });
+        ready_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the first exchange is answered");
+        let (_far, _) = listener.accept().unwrap();
+
+        let answered = with_the_need_registry_held(&c, || {
+            go_tx.send(()).expect("go");
+            done_rx.recv_timeout(Duration::from_secs(10))
+        });
+        let (closed, next, kept) = answered.expect(
+            "the close and the open answer while the need registry's writer holds its locks: they take none of them",
+        );
+        job.await.expect("the job ends");
+        closed.expect("the answered line is closed into the idle set");
+        let next = next.expect("the open is admitted by the snapshot as by the registry");
+        assert_eq!(kept, Some(true), "the next open is lent the kept line");
+        assert_eq!(
+            accepted(&listener, Duration::from_millis(200)),
+            0,
+            "nothing new was dialled"
+        );
+        c.close(OWNER, next).unwrap();
     }
 }
 
@@ -2406,97 +2500,6 @@ fn keyed_for_the_pool(connector: &Connector, conn: busbar_contract::conn::ConnId
     keyed
 }
 
-/// A program whose spawn would leave `marker` behind.
-fn touching(marker: &std::path::Path) -> busbar_contract::conn::Program {
-    busbar_contract::conn::Program {
-        command: "/usr/bin/touch".to_owned(),
-        cwd: Some("/".to_owned()),
-        args: vec![marker.display().to_string()],
-        env: vec![("PROGRAM_MODE".to_owned(), "serve".to_owned())],
-        env_refs: Vec::new(),
-    }
-}
-
-/// Every program need is refused at declare, whatever the operator wrote down for it (one program, a program per
-/// member, a program carried over from a predecessor instance), with the unserved-scheme refusal kept for it; no
-/// program is ever spawned, and no earlier native record of the same need survives to be opened.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_program_need_is_refused_unless_the_operator_declared_it_as_written() {
-    let marker = std::env::temp_dir().join(format!(
-        "busbar-p095-program-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let program = touching(&marker);
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    let connector = connector();
-    connector
-        .carry_natively(vec![carrier(CARRIER_HTTP)], storage())
-        .unwrap();
-    let unserved = Some(NeedRefusal::Policy(super::refusal_text::UNSERVED));
-
-    assert_eq!(
-        DeclaredConns::declare_program(&connector, OWNER, NeedId(4), &need(), &program),
-        Err(ConnError::Refused),
-        "a program need is refused at declare"
-    );
-    assert_eq!(connector.refusal(OWNER, NeedId(4)), unserved);
-    let members = vec![
-        ("alpha".to_owned(), program.clone()),
-        ("beta".to_owned(), program.clone()),
-    ];
-    assert_eq!(
-        DeclaredConns::declare_member_programs(&connector, OWNER, NeedId(5), &need(), &members),
-        Err(ConnError::Refused),
-        "a program per member is refused at declare"
-    );
-    assert_eq!(connector.refusal(OWNER, NeedId(5)), unserved);
-    assert_eq!(
-        DeclaredConns::declare_member_programs_from(
-            &connector,
-            InstanceId(6),
-            OWNER,
-            NeedId(6),
-            &need(),
-            &members
-        ),
-        Err(ConnError::Refused),
-        "a predecessor's member programs are refused at declare"
-    );
-    assert_eq!(connector.refusal(OWNER, NeedId(6)), unserved);
-
-    // A need first served natively, then declared again as a program: the refusal leaves no native record.
-    DeclaredConns::declare(&connector, OWNER, NEED, &need(), None, None)
-        .expect("the first declaration is served");
-    assert_eq!(
-        DeclaredConns::declare_program(&connector, OWNER, NEED, &need(), &program),
-        Err(ConnError::Refused)
-    );
-    assert_eq!(connector.refusal(OWNER, NEED), unserved);
-    assert!(
-        connector.native_need(OWNER, NEED).is_none(),
-        "the refused program need keeps no native record"
-    );
-    let target = format!("http://{addr}/v1");
-    for need in [NEED, NeedId(4), NeedId(5), NeedId(6)] {
-        assert!(
-            connector.open(OWNER, need, &desc(&target)).is_err(),
-            "a program need is never opened"
-        );
-    }
-    assert_eq!(
-        accepted(&listener, Duration::from_millis(200)),
-        0,
-        "nothing was dialled for a program need"
-    );
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!marker.exists(), "no program was spawned");
-}
-
 /// A key with every field fixed but the ones a test varies, before the pools seal it.
 fn unsealed() -> ReuseKey {
     ReuseKey {
@@ -2526,7 +2529,7 @@ fn colliding(reuse_sets: &crate::reuse::ReuseSets, key: ReuseKey, like: &ReuseKe
 async fn a_pooled_line_is_never_lent_to_another_need_or_instance() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let reuse_sets = crate::reuse::ReuseSets::new(ReusePosture::NONE);
+    let reuse_sets = crate::reuse::ReuseSets::new();
     let trusted = |config: rustls::ClientConfig| Some(crate::reuse::Same::of(Arc::new(config)));
     let config = || {
         crate::tls::client::build_client_config(
@@ -2604,7 +2607,7 @@ async fn a_pooled_line_is_never_lent_to_another_need_or_instance() {
 async fn pool_key_collision_never_lends() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let reuse_sets = crate::reuse::ReuseSets::new(ReusePosture::NONE);
+    let reuse_sets = crate::reuse::ReuseSets::new();
     let first = reuse_sets.keyed(unsealed());
     let second = colliding(
         &reuse_sets,
@@ -3796,7 +3799,7 @@ mod anchor_seals {
             assert_eq!(open(need, target, member), Err(ConnError::Refused), "{why}");
         }
         assert_eq!(
-            c.seal_reach(OWNER, NEED, "inside", &far.target, false),
+            c.anchor(OWNER, NEED, "inside", &far.target, &Anchors::default()),
             Ok(())
         );
         assert_eq!(
@@ -3804,10 +3807,7 @@ mod anchor_seals {
             Err(ConnError::Refused),
             "a withdrawn reach admits nothing"
         );
-        assert_eq!(
-            c.seal_reach(OWNER, NEED, "inside", &far.target, true),
-            Ok(())
-        );
+        assert_eq!(c.anchor(OWNER, NEED, "inside", &far.target, &reach), Ok(()));
         assert_eq!(open(NEED, &far.target, "inside"), Ok(()));
         assert_eq!(far.accepted(2).await, 2);
         let metadata = "http://169.254.169.254:80/latest";
@@ -4551,15 +4551,15 @@ mod native_exchange {
         if c.declared.lock().unwrap().keys().any(|(o, _)| *o == owner) {
             held.push("declarations");
         }
-        if c.native_needs
-            .lock()
-            .unwrap()
-            .keys()
-            .any(|(o, _)| *o == owner)
-        {
+        // The need book's page for `owner`: its needs' native records, their place in the table and its grants.
+        let book = c.need_book.load();
+        let page = book.owner(owner);
+        if page.is_some_and(|page| page.needs.values().any(|entry| entry.native.is_some())) {
             held.push("native needs");
         }
-        if c.slab.check_need(owner, NEED).is_ok() {
+        if c.slab.check_need(owner, NEED).is_ok()
+            || book.need(owner, NEED).is_some_and(|entry| entry.table)
+        {
             held.push("table needs");
         }
         if c.anchored
@@ -4584,7 +4584,7 @@ mod native_exchange {
         if c.reaching.lock().unwrap().0.contains_key(&owner) {
             held.push("private reaches");
         }
-        if c.plaintext_owners.lock().unwrap().contains(&owner) {
+        if page.is_some_and(|page| page.plaintext) {
             held.push("plaintext acceptance");
         }
         if c.flagged.lock().unwrap().iter().any(|(o, _)| *o == owner) {
@@ -4626,10 +4626,12 @@ mod native_exchange {
         );
         DeclaredConns::accept_plaintext(c, owner);
         PollConns::anchor(c, owner, SEALED, "", SEALED_AT, pin).expect("the destination sealed");
-        PollConns::anchor(c, owner, SEALED, "planner", SEALED_AT, pin)
-            .expect("the registration sealed");
-        PollConns::seal_reach(c, owner, SEALED, "planner", SEALED_AT, true)
-            .expect("the reach sealed");
+        let reaching = Anchors {
+            private_reach: true,
+            ..pin.clone()
+        };
+        PollConns::anchor(c, owner, SEALED, "planner", SEALED_AT, &reaching)
+            .expect("the registration sealed with its private reach");
         let conn = c
             .open(owner, NEED, &desc(far))
             .expect("the instance opens a connection");

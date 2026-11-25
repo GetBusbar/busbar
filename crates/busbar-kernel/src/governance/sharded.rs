@@ -122,7 +122,7 @@ impl<V, K> Sharded<V, K> {
     }
 
     #[inline]
-    pub(super) fn read(&self, key_id: &str) -> RwLockReadGuard<'_, HashMap<K, V>> {
+    pub(crate) fn read(&self, key_id: &str) -> RwLockReadGuard<'_, HashMap<K, V>> {
         self.shard_for(key_id).read()
     }
 

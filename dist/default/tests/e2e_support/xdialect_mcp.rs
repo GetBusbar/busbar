@@ -1583,6 +1583,11 @@ struct Matrix {
     members: Vec<Member>,
     schemas: Schemas,
     keys: AtomicU64,
+    /// The minting principals' tokens ([`super::minting_principals`]): the cells' keys are minted
+    /// round-robin over them.
+    minters: Vec<String>,
+    /// How often a mint waited out a spent budget (none, once the mints are spread).
+    waits: AtomicU64,
     bills: Mutex<Vec<Bill>>,
     /// The fixtures' own directory (the stdio member's program and log).
     dir: PathBuf,
@@ -1595,7 +1600,8 @@ impl Drop for Matrix {
 }
 
 impl Matrix {
-    fn boot(schemas: Schemas) -> Matrix {
+    /// The node and its far ends, with minting principals for about `mints` key mints.
+    fn boot(schemas: Schemas, mints: usize) -> Matrix {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
             "busbar-xdialect-mcp-{}-{}",
@@ -1626,12 +1632,19 @@ impl Matrix {
                 member.server
             ));
         }
-        let node = Deployment::new("xdialect-mcp").section(&section).boot();
+        // The admin chain admits keys: the cells' keys are minted by admin keys of their own.
+        let node = Deployment::new("xdialect-mcp")
+            .admin_auth("[admin-tokens, keys]")
+            .section(&section)
+            .boot();
+        let minters = super::minting_principals(&node, "xdialect-mcp", mints);
         Matrix {
             node,
             members,
             schemas,
             keys: AtomicU64::new(0),
+            minters,
+            waits: AtomicU64::new(0),
             bills: Mutex::new(Vec::new()),
             dir,
         }
@@ -1651,12 +1664,18 @@ impl Matrix {
             "allowed_tools": ["*"],
             "audience": format!("http://127.0.0.1:{}/mcp", self.node.data),
         });
+        let minter = &self.minters[n as usize % self.minters.len()];
         let deadline = Instant::now() + MINT_PATIENCE;
+        let mut waited = false;
         loop {
             let reply = self
                 .node
-                .operator("POST", "/api/v1/admin/keys", Some(&spec));
+                .operator_as(minter, "POST", "/api/v1/admin/keys", Some(&spec));
             if reply.status == 429 && Instant::now() < deadline {
+                if !waited {
+                    waited = true;
+                    self.waits.fetch_add(1, Ordering::Relaxed);
+                }
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             }
@@ -2535,7 +2554,8 @@ pub fn run() {
         .parent()
         .map(Path::to_path_buf)
         .expect("the table sits in vendor_spec/");
-    let matrix = Matrix::boot(Schemas::load(&vendor_spec));
+    // One key per row, and one for each of the two revisions `sessions_not_shared` opens.
+    let matrix = Matrix::boot(Schemas::load(&vendor_spec), rows.len() + 2);
 
     let mut results: Vec<(Row, Vec<String>)> = Vec::new();
     for row in &rows {
@@ -2588,6 +2608,12 @@ pub fn run() {
         .iter()
         .filter(|(_, faults)| !faults.is_empty())
         .count();
+    println!(
+        "XDIALECT mcp key mints: {} over {} minting principal(s); {} mint(s) waited out the budget",
+        matrix.keys.load(Ordering::Relaxed),
+        matrix.minters.len(),
+        matrix.waits.load(Ordering::Relaxed)
+    );
     println!(
         "XDIALECT mcp {} passed, {failed} failed, {} ran of {} rows; red-first {} of {} red; {} documents verified",
         results.len() - failed,

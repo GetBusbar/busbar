@@ -9,7 +9,8 @@
 # ROW: five fields separated by one TAB each, no empty field, no other whitespace:
 #   surface  scope  old  new  note
 # - surface `config`: a key of config.yaml. scope = the dotted path of the PARENT mapping from the
-#   document root (`limits`, `a.*.b`; `*` is every key of a mapping at that level; `.` alone is the
+#   document root (`limits`, `a.*.b`; `*` is every key of a mapping at that level; `[*]` is every
+#   mapping item of a sequence at that level, so `plugins.fetch.[*]` is each `fetch` entry; `.` alone is the
 #   root; a first segment `@set` is every member set an installed plane declares: each entry that
 #   writes `members` at a declared D_GROUP_PATH in its block, so `@set.on_exhausted` is every set's
 #   `on_exhausted`, and no plane word is written here). The key `old` under each such parent is renamed `new` in place: its value, its comments
@@ -51,3 +52,7 @@ config	@set.on_exhausted	fallback_pool	fallback_set	a member set's fallback refe
 # mysql and postgres heads, verified in corpus/1.5.5/ledger_every_column and tests/r0_row_ledger.rs).
 record	usage	model	lane	the lane a usage row counts
 record	metering	model	lane	the lane a metering row counts
+
+# Core's own plugin fetch entry: 1.5.5 named its release-ref key after one source host; 1.6.0
+# reads `release` only (busbar-kernel config/mod.rs ReleaseFetch).
+config	plugins.fetch.[*]	github	release	a plugins.fetch entry's release ref org/repo@tag takes core's neutral key

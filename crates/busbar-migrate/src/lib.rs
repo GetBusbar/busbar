@@ -7,7 +7,7 @@
 //! busbar reads; a file without the key is 1.5.x. The gateway's seam (`root/migrate.rs`) reads that
 //! one field on every boot (`busbar_contract::upgrade::config_version`) and decides step 1 itself,
 //! so a stamped boot enters no function of this crate. Only an unstamped file reaches its work:
-//! [`plan`] reads and converts it in memory, through `STEPS[v..CONFIG_FORMAT]`, and writes
+//! [`plan`] reads and converts it in memory, through the 1.5.5 -> 1 step, and writes
 //! nothing; the gateway then opens its instances, and [`write`] rewrites config.yaml in place,
 //! once, with `config.yaml.1.5.5` kept byte-identical beside it. The gateway then re-executes
 //! itself and boots stamped.
@@ -50,8 +50,6 @@ pub use moves::{
     Adopted, ExporterRoles, GroupPaths, InstalledExporter, KeysCarriers, LegacyPlane, LegacyReach,
     Moves,
 };
-#[cfg(test)]
-mod ops;
 mod outbound_1_6;
 mod provider_userinfo;
 pub use outbound_1_6::{carried_provider_audit, CARRIED_PROVIDER_REASON};
@@ -63,10 +61,8 @@ mod renamed_groups;
 mod secret_instances;
 mod settle;
 mod steps;
-mod styles;
 mod templates;
-mod version;
-pub use version::Grammar;
+pub use change::Grammar;
 
 pub use attempt::{attempt_file, write_with_attempt, write_with_records, ATTEMPT_SUFFIX};
 pub use overlay::{Selected, SelectedBy};
@@ -366,8 +362,6 @@ pub struct Plan {
     /// The 1.5.5 overlay path 1b selected (`None`: locked, or not a 1.5.5 source).
     overlay: Option<overlay::Selected>,
     ignore_overlay: bool,
-    /// The styles `resolve_styles` resolved the deferred bindings with, re-applied by the write's re-run.
-    styles: Vec<(String, Vec<String>)>,
     /// The 1.5.5 credential slots core marks at the migrating bind (LEGACY-KEYFILE-MARKER r2 §3).
     marks: Vec<Mark>,
     /// Every change the chain made, typed (M2.8).
@@ -393,49 +387,6 @@ impl Plan {
     #[must_use]
     pub fn legacy_marks(&self) -> &[Mark] {
         &self.marks
-    }
-
-    /// `config::resolve_styles` (IF §12.10 item 3, §12.18): after every image is admitted and before
-    /// `boot_plan`, the gateway hands the styles the admitted auth images declared
-    /// (`Registry::outbound_styles`); each deferred `{"$style": w}` binding of the plan becomes the
-    /// identity of the unique image declaring `w`. The boot then reads the resolved document, and the write
-    /// re-applies the same resolution to its re-run. Called directly, in process: no frame.
-    ///
-    /// # Errors
-    /// CONFIG naming the binding and the style when none, or several, declare it.
-    #[cold]
-    #[inline(never)]
-    pub fn resolve_styles(&mut self, styles: &[(&str, &[&str])]) -> Result<(), Refusal> {
-        entered!(other);
-        let (text, lines) = styles::resolve(&self.planned, styles)?;
-        self.planned = text;
-        self.report.extend(lines);
-        self.styles = styles
-            .iter()
-            .map(|(identity, words)| {
-                (
-                    (*identity).to_owned(),
-                    words.iter().map(|word| (*word).to_owned()).collect(),
-                )
-            })
-            .collect();
-        Ok(())
-    }
-
-    /// The resolved styles as `resolve` takes them.
-    fn with_styles<T>(&self, then: impl FnOnce(&[(&str, &[&str])]) -> T) -> T {
-        let words: Vec<Vec<&str>> = self
-            .styles
-            .iter()
-            .map(|(_, words)| words.iter().map(String::as_str).collect())
-            .collect();
-        let view: Vec<(&str, &[&str])> = self
-            .styles
-            .iter()
-            .zip(&words)
-            .map(|((identity, _), words)| (identity.as_str(), words.as_slice()))
-            .collect();
-        then(&view)
     }
 
     /// The lines the boot logs at WARN (an overlay that is not folded, each dropped plugin pin). A root
@@ -543,7 +494,7 @@ impl Plan {
 }
 
 /// Step 1 for an unstamped config (§3, §A3 1): the writable and same-mount probes, then
-/// `STEPS[from..CONFIG_FORMAT]` in memory, the stamp, and the boot's own strict parse of the result.
+/// the 1.5.5 -> 1 step in memory, the stamp, and the boot's own strict parse of the result.
 /// Nothing is written; no plugin is loaded and no store opened.
 ///
 /// # Errors
@@ -603,7 +554,6 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
         report.push(LOG_SURFACE_LINE.to_owned());
     }
     let mut chained = chain(
-        steps::SHIPPED,
         inputs.path,
         &source,
         from,
@@ -648,7 +598,6 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
         warnings,
         overlay: selected,
         ignore_overlay: inputs.ignore_overlay,
-        styles: Vec::new(),
         marks: chained.marks,
         changes: chained.changes,
     })
@@ -798,7 +747,6 @@ fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Re
         )));
     }
     let mut again = chain(
-        steps::SHIPPED,
         &plan.path,
         &now,
         plan.from,
@@ -806,10 +754,6 @@ fn rerun(plan: &Plan, settled: &[Settled], check: Check<'_>) -> Result<Rerun, Re
         read.as_ref(),
         &mut Vec::new(),
     )?;
-    if !plan.styles.is_empty() {
-        let (resolved, _) = plan.with_styles(|styles| styles::resolve(&again.text, styles))?;
-        again.text = resolved;
-    }
     if again.text != plan.planned || again.catalog != plan.catalog || again.marks != plan.marks {
         return Err(Refusal::Config(format!(
             "the upgrade of {} did not plan the same document twice from the same bytes ({}); \
@@ -997,17 +941,13 @@ struct Chained {
     secrets: Vec<SecretFile>,
 }
 
-/// The steps of `ladder` from the source's grammar ([`version::detect`], the one place a version is
-/// detected) up to its target, each step from the grammar the one before it wrote, over the source
-/// text in memory, then one stamp of the target (replacing a stamped start's). The shipped ladder
-/// is [`steps::SHIPPED`]; a test runs a longer one.
+/// The 1.5.5 -> 1 step over the source text in memory, then one stamp of [`CONFIG_FORMAT`].
+/// Only a format-0 (1.5.5) source reaches it: [`plan`] admits no other.
 ///
 /// # Errors
-/// A step's refusal; UNSUPPORTED in the shape's words when no step reads the source's older shape
-/// (a 1.x config today); VERIFY when the ladder holds no step from a format on the way, or its
-/// steps do not reach the target.
+/// The step's refusal; UNSUPPORTED in the 1.x shape's words for a config older than 1.5.5; VERIFY
+/// when the operator's text cannot be kept.
 fn chain(
-    ladder: steps::Ladder<'_>,
     path: &Path,
     source: &str,
     from: u64,
@@ -1015,8 +955,11 @@ fn chain(
     overlay: Option<&overlay::Read>,
     report: &mut Vec<String>,
 ) -> Result<Chained, Refusal> {
-    let detected = version::detect(source, from, facts)?;
-    let start = detected.grammar;
+    if from != 0 {
+        return Err(Refusal::Authored(format!(
+            "this busbar holds no upgrade step from format {from}; nothing was written"
+        )));
+    }
     let mut work = steps::Work {
         path,
         facts,
@@ -1025,31 +968,11 @@ fn chain(
         catalog: None,
         marks: Vec::new(),
         secrets: Vec::new(),
-        step: start,
         changes: Vec::new(),
-        typed: Vec::new(),
     };
-    let mut text = source.to_owned();
-    let steps::Ladder { steps, target } = ladder;
-    let goal = Grammar::Format(target);
-    let mut at = start;
-    let mut taken = 0;
-    while at != goal {
-        let step = steps
-            .iter()
-            .find(|step| step.from == at)
-            .ok_or_else(|| detected.no_step(at))?;
-        taken += 1;
-        if taken > steps.len() {
-            return Err(Refusal::Authored(format!(
-                "this busbar's upgrade steps do not reach {goal} from {start}; nothing was written"
-            )));
-        }
-        text = step.apply(&text, &mut work)?;
-        at = step.to;
-    }
+    let text = steps::convert(source, &mut work)?;
     Ok(Chained {
-        text: patch::stamp(&text, target)?,
+        text: patch::stamp(&text, CONFIG_FORMAT)?,
         catalog: work.catalog,
         marks: work.marks,
         changes: work.changes,

@@ -503,8 +503,6 @@ pub struct UnitRoute {
     pub bound: Option<Bound>,
     /// Deployment-level requirement independent of the plane's selected binding.
     pub connection_required: bool,
-    /// Live host request context; no binding crosses the plane ABI.
-    pub authorization: Option<Arc<crate::host_units::UnitRecords>>,
     /// The unit the walk serves; every dispatch
     /// record it writes names this unit.
     pub unit: busbar_contract::UnitKey,
@@ -639,7 +637,6 @@ impl Default for UnitRoute {
             allowed_member: None,
             bound: None,
             connection_required: false,
-            authorization: None,
             unit: busbar_contract::UnitKey::new(0),
             member_set: Text::EMPTY,
             affinity: None,
@@ -2571,8 +2568,6 @@ impl EgressFarEnd<'_> {
             self.lock().unsent = Some(RefusalCode::UnsentNoAttempt);
             return false;
         };
-        // The member's own name within its lane: read off the shared qualified name, not copied.
-        let member = busbar_kernel_ledger::cost::split_plane_lane(&qualified_member).1;
         if selected.as_ref().is_some_and(|handoff| {
             !handoff.accepts(&selected_set, &qualified_member, self.route.unit)
                 || request.attempt_no != record.attempt
@@ -2706,80 +2701,40 @@ impl EgressFarEnd<'_> {
                 return false;
             }
         };
-        let pending = self
-            .route
-            .authorization
-            .as_ref()
-            .and_then(|units| units.take_prepared(self.route.unit.get()));
-        let delegated = self
-            .route
-            .authorization
-            .as_ref()
-            .and_then(|units| units.outbound(self.route.unit.get()));
-        // A caller-mode member's own binding presents the caller's grant below; any other route that
-        // requires a connection presents only what the unit was handed, never a shared credential.
+        // A caller-mode member presents the verified caller's own connection grant below
+        // (`caller_credential`, `SeatGrants::present`). Any other route that requires a connection
+        // has nothing core may present for it, and a shared configured credential is never a
+        // fallback: such a unit is refused before the dial (fail closed).
         let caller_mode = matches!(&route.auth, Some(AuthBinding::Caller(_)));
-        let bound = pending.is_some()
-            || delegated.is_some()
-            || (route.connection_required && !caller_mode)
-            || self.route.connection_required;
-        let presented = if let Some(pending) = pending {
-            pending
-                .take(need.0, member, url, now.secs)
-                .map(crate::host_outbound::Presentation::Body)
-        } else {
-            delegated.and_then(|bound| bound.present(need.0, member, url, now.secs))
-        };
+        let bound = (route.connection_required && !caller_mode) || self.route.connection_required;
         if bound
             && matches!(&credential,
                 AttemptCredential::Native(crate::auth_bindings::native::SelectedCredential::Required(binding))
                     if binding.framed())
         {
-            tracing::warn!(provider = %route.provider, "a frame member cannot use a delegated credential");
+            tracing::warn!(provider = %route.provider, "a frame member cannot serve a route that requires a connection");
             self.lock().unsent = Some(RefusalCode::UnsentAuthFailed);
             self.settle_attempt(&record);
             return false;
         }
-        if bound && presented.is_none() {
+        if bound {
+            tracing::warn!(provider = %route.provider, "a route requires a connection and the unit holds none: refused, no shared credential is used");
             self.lock().refused = Some(ReasonCode::CredentialUnavailable);
             self.settle_attempt(&record);
             return false;
         }
-        // The credential's fields: a presented credential's one field is kept in place; a
-        // configured binding's answer list is taken over as it is.
-        let (prepared, mut auth) = match presented {
-            Some(crate::host_outbound::Presentation::Body(body)) => {
-                if request.text || !request.body.is_empty() {
-                    self.lock().refused = Some(ReasonCode::CredentialUnavailable);
-                    self.settle_attempt(&record);
-                    return false;
-                }
-                (
-                    Some(crate::host_outbound::Body(body)),
-                    smallvec::SmallVec::<[AuthField; 1]>::new(),
-                )
-            }
-            Some(crate::host_outbound::Presentation::Field(field)) => {
-                (None, smallvec::smallvec![field])
-            }
-            None => (None, smallvec::SmallVec::new()),
-        };
-        let protected = prepared.is_some();
+        // A configured binding's answer list is taken over as it is.
+        let mut auth = smallvec::SmallVec::<[AuthField; 1]>::new();
         if request.open_body {
             request
                 .fields
                 .retain(|(name, _)| !name.eq_ignore_ascii_case(CONTENT_LENGTH));
         }
-        let opening: &[u8] = prepared.as_ref().map_or_else(
-            || {
-                if request.text {
-                    &[][..]
-                } else {
-                    &request.body[..]
-                }
-            },
-            AsRef::as_ref,
-        );
+        let opening: &[u8] = if request.text {
+            &[][..]
+        } else {
+            &request.body[..]
+        };
         use busbar_plugin_abi::plane::CARRIER_DEFAULT;
         // The connector opens on the resolved ride's default carrier. HTTP needs an explicit
         // identity offer because an absent field allows any coding.
@@ -2805,9 +2760,7 @@ impl EgressFarEnd<'_> {
             opening.len(),
         );
 
-        if let Some(AuthBinding::Configured(binding)) =
-            route.auth.as_ref().filter(|_| !waived && !bound)
-        {
+        if let Some(AuthBinding::Configured(binding)) = route.auth.as_ref().filter(|_| !waived) {
             let handle = match &binding.per_request {
                 Some(per) => per.handle_now(),
                 None => Some(binding.handle),
@@ -2835,7 +2788,7 @@ impl EgressFarEnd<'_> {
         }
         let mut native = None;
         let mut frame_auth = None;
-        if let Some(AuthBinding::Native(_)) = route.auth.as_ref().filter(|_| !bound) {
+        if let Some(AuthBinding::Native(_)) = route.auth.as_ref() {
             // The row the attempt selected when it was claimed (never selected again for it).
             let result: Result<
                 Option<crate::auth_bindings::native::NativeCredential>,
@@ -2917,7 +2870,7 @@ impl EgressFarEnd<'_> {
                 }
             }
         }
-        if let Some(AuthBinding::Caller(binding)) = route.auth.as_ref().filter(|_| !bound) {
+        if let Some(AuthBinding::Caller(binding)) = route.auth.as_ref() {
             // The caller's own grant, or nothing: never a waived (bare) exchange, never a relayed
             // caller credential in its place.
             if waived {
@@ -3012,11 +2965,6 @@ impl EgressFarEnd<'_> {
             {
                 let mut w = self.lock();
                 let Some(live) = w.live.as_mut() else {
-                    tracing::warn!(
-                        provider = %route.provider,
-                        attempt = record.attempt,
-                        "DIAG-B8 a framed attempt has no live attempt when its chain seed is set; nothing is sent"
-                    );
                     return false;
                 };
                 live.chain = Some(seed);
@@ -3157,8 +3105,7 @@ impl EgressFarEnd<'_> {
             line.extend(name.bytes().map(|b| b.to_ascii_lowercase()));
             sealed = Some(line);
         }
-        let require_secure =
-            protected || auth.iter().any(|f| f.require_secure) || native_requires_secure;
+        let require_secure = auth.iter().any(|f| f.require_secure) || native_requires_secure;
         drop(auth);
         // The send step resumes here, after the auth calls: one fresh reading for its cap and its anchors.
         let at = clocked(&e.clock);
@@ -3216,9 +3163,7 @@ impl EgressFarEnd<'_> {
                 target: url,
                 fields: &[],
 
-                body: if let Some(prepared) = prepared {
-                    bytes::Bytes::from_owner(prepared)
-                } else if request.text {
+                body: if request.text {
                     bytes::Bytes::new()
                 } else {
                     std::mem::take(&mut request.body).into()
@@ -4569,7 +4514,7 @@ impl FarEnd for EgressFarEnd<'_> {
                     context_max: None,
                     tier: facts.and_then(|f| f.tier.clone()),
                     cost_per_mtok: facts.and_then(|f| f.cost_per_mtok),
-                    route_cost: busbar_contract::SignalBag::new(),
+                    route_cost: busbar_contract::signal::SignalBag::new(),
                     tags: facts.map(|f| Arc::clone(&f.tags)).unwrap_or_default(),
                     latency_ms: standing.latency_ms,
                     available_concurrency: standing.available_concurrency,

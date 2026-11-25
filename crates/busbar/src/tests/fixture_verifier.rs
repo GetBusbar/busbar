@@ -9,7 +9,9 @@
 
 use std::path::Path;
 
-use busbar_contract::json::{self, JsonValueMutTrait as _, JsonValueTrait as _};
+use busbar_contract::json::{
+    self, JsonContainerTrait as _, JsonValueMutTrait as _, JsonValueTrait as _,
+};
 
 use crate::root::test_plugins as plugins;
 
@@ -25,9 +27,8 @@ pub fn install(plugins_dir: &Path) -> String {
 /// The fixture's settings for a verifier of `audience` under the default issuer.
 pub fn settings(audience: &str) -> json::Map {
     json::json!({ "issuer": ISSUER, "audience": audience })
-        .as_object()
+        .into_object()
         .expect("fixture verifier settings")
-        .clone()
 }
 
 /// Settings for a verifier that gives no verdict: it cannot reach what it judges with (KEYS_STALE for its own
@@ -54,13 +55,7 @@ pub fn token_for(sub: &str, roles: &[&str], aud: &str) -> String {
 }
 
 /// As [`token_for`], with `extra` claims: `iss` (another issuer) and `exp` (whole seconds) are read.
-pub fn token_with_claims(
-    sub: &str,
-    roles: &[&str],
-    aud: &str,
-    extra: impl serde::Serialize,
-) -> String {
-    let extra = json::to_value(&extra).expect("additional test claims serialize");
+pub fn token_with_claims(sub: &str, roles: &[&str], aud: &str, extra: json::Value) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock")
@@ -68,9 +63,9 @@ pub fn token_with_claims(
     let extra = extra
         .as_object()
         .expect("additional test claims are an object");
-    let issuer = extra.get("iss").and_then(|v| v.as_str()).unwrap_or(ISSUER);
+    let issuer = extra.get(&"iss").and_then(|v| v.as_str()).unwrap_or(ISSUER);
     let exp = extra
-        .get("exp")
+        .get(&"exp")
         .and_then(|v| v.as_u64())
         .unwrap_or(now + 3600);
     let mut text = format!("{issuer}\n{sub}\n{aud}\n{exp}");
@@ -110,9 +105,8 @@ pub fn structured_token_with_claims(
     sub: &str,
     roles: &[&str],
     aud: &str,
-    extra: impl serde::Serialize,
+    extra: json::Value,
 ) -> String {
-    let extra = json::to_value(&extra).expect("additional test claims serialize");
     use base64::Engine as _;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -126,7 +120,6 @@ pub fn structured_token_with_claims(
     for (name, claim) in extra
         .as_object()
         .expect("additional test claims are an object")
-        .iter()
     {
         merged.insert(name, claim.clone());
     }

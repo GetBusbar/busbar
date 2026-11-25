@@ -1156,7 +1156,7 @@ async fn admin_physical_fixture_with_body(
             busbar_kernel::inbound::Head {
                 method: "GET".into(),
                 target: path.into(),
-                fields,
+                fields: fields.into(),
                 authority: String::new(),
                 query: None,
             },

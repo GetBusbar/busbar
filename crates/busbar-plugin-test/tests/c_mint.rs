@@ -231,3 +231,61 @@ fn issue_is_refused_for_a_resource_the_caller_is_not_granted() {
     assert_eq!(expires_at_s, 0);
     assert!(text.is_empty(), "a refusal carries no credential");
 }
+
+/// One mint asked of the instance's intent host directly, under `prefix`.
+fn mint_under(
+    rt: &tokio::runtime::Runtime,
+    host: &KernelIntents<StoreRecords>,
+    prefix: &str,
+) -> Result<String, u32> {
+    use busbar_kernel::plane_driver::port_intents::IntentHost;
+    use busbar_kernel::plane_grants::TicketMint;
+    rt.block_on(host.mint(TicketMint {
+        subject: SUBJECT,
+        scope: RESOURCE,
+        audience: TICKET_DOOR,
+        ttl_s: 60,
+        once: true,
+        prefix,
+        record: &[],
+    }))
+    .map(|(ticket, _)| ticket.into())
+}
+
+/// A ticket's client-facing prefix is the minting instance's own (core-assigned: this instance declares none), never
+/// one the mint names per call: a mint under a prefix the instance did not declare is refused before anything is
+/// sealed, so one plane cannot mint tickets that look like another's. The control, under its own, mints.
+#[test]
+fn a_mint_under_a_prefix_the_instance_did_not_declare_is_refused() {
+    let rt = runtime();
+    let deployment = rt.block_on(Deployment::new());
+    let host = host(&deployment);
+    for foreign in ["ek_", "other-plane_", "x"] {
+        assert_eq!(
+            mint_under(&rt, &host, foreign),
+            Err(busbar_plugin_abi::fail::refused::R_INVALID),
+            "prefix {foreign:?}"
+        );
+    }
+    let own = mint_under(&rt, &host, "").expect("the instance's own prefix mints");
+    assert!(own.starts_with(TICKET_MARKER), "{own}");
+}
+
+/// An instance with a declared prefix mints under it (asked by name, or left to core), and under no other.
+#[test]
+fn a_mint_takes_the_instances_declared_prefix_and_no_other() {
+    let rt = runtime();
+    let deployment = rt.block_on(Deployment::new());
+    let host = host(&deployment).with_ticket_prefix("own_");
+    for asked in ["own_", ""] {
+        let ticket = mint_under(&rt, &host, asked).expect("the instance's own prefix mints");
+        assert!(
+            ticket.starts_with(&format!("own_{TICKET_MARKER}")),
+            "{asked:?}: {ticket}"
+        );
+    }
+    assert_eq!(
+        mint_under(&rt, &host, "ek_"),
+        Err(busbar_plugin_abi::fail::refused::R_INVALID)
+    );
+}

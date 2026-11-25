@@ -27,6 +27,9 @@ pub struct Declaration<'a> {
     output_content_type: Option<&'a str>,
     /// D_WANT_KEY*: the only capacity names a W_NEEDS may state.
     want_keys: &'a [Box<str>],
+    /// Who answers under this declaration, for the host's diagnostics only: the configured instance name
+    /// and its count of projection-cap refusals (the rate limit of their WARN). `None`: nobody is named.
+    who: Option<(&'a str, &'a core::sync::atomic::AtomicU64)>,
 }
 
 /// Host lifecycle facts. This validator does not mint the selected/prepared/committed seal.
@@ -56,6 +59,7 @@ impl<'a> Declaration<'a> {
             content_type: None,
             output_content_type: None,
             want_keys: &[],
+            who: None,
         }
     }
 
@@ -89,6 +93,7 @@ impl<'a> Declaration<'a> {
             content_type: None,
             output_content_type: None,
             want_keys: &[],
+            who: None,
         })
     }
 
@@ -107,6 +112,25 @@ impl<'a> Declaration<'a> {
         }
     }
 
+    /// The same declaration naming who answers under it (the configured instance name) and the count its
+    /// projection-cap refusals are rate-limited by: diagnostics only, never a decision.
+    #[must_use]
+    pub const fn with_who(
+        self,
+        name: &'a str,
+        refusals: &'a core::sync::atomic::AtomicU64,
+    ) -> Self {
+        Self {
+            who: Some((name, refusals)),
+            ..self
+        }
+    }
+
+    /// Who answers under this declaration ([`Self::with_who`]); `None`: nobody is named.
+    pub const fn who(self) -> Option<(&'a str, &'a core::sync::atomic::AtomicU64)> {
+        self.who
+    }
+
     /// The same declaration with the capacity names the plane declared (D_WANT_KEY*, 1.6 growth): the only
     /// names its W_NEEDS may state.
     #[must_use]
@@ -119,9 +143,12 @@ impl<'a> Declaration<'a> {
         self.want_keys.iter().any(|declared| &**declared == name)
     }
 
-    /// Whether `key` is a PROJECT_FIELD name this plane declared.
-    pub fn is_project_key(self, key: &str) -> bool {
-        self.project_keys.iter().any(|declared| &**declared == key)
+    /// The index of `key` among the PROJECT_FIELD names this plane declared (D_PROJECT_KEY*, in describe
+    /// order); `None` when it declared no such name.
+    pub fn project_key_index(self, key: &str) -> Option<usize> {
+        self.project_keys
+            .iter()
+            .position(|declared| &**declared == key)
     }
 
     /// The same declaration with the type of the output document the plane declared (D_OUTPUT_CONTENT_TYPE,

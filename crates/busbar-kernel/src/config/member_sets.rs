@@ -21,7 +21,7 @@ use busbar_contract::member_set::{
 };
 use busbar_contract::plane::PlaneDeclaration;
 use busbar_contract::yaml::{Mapping, Value, ValueExt as _};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     default_weight, is_strategy_name, parse_strategy, AffinityCfg, BreakerCfg, FailoverCfg,
@@ -94,6 +94,9 @@ pub struct MemberSetCfg {
     pub on_exhausted: Option<OnExhaustedCfg>,
     /// The set's session affinity.
     pub affinity: Option<AffinityCfg>,
+    /// Its `hooks:` list exactly as written (order and spelling); `None` when it writes none.
+    /// `policy`, `gates` and `base_named` are resolved from it and never stand in for it.
+    pub hooks: Option<Vec<SetHook>>,
     /// The ordering strategy named in its `hooks:` list (`weighted` when none is).
     pub policy: MemberSetPolicy,
     /// The gates named in its `hooks:` list, in written order.
@@ -214,10 +217,11 @@ impl SchemaKeys {
     /// schema, a schema that is no JSON, or a place it says nothing of: no key.
     #[must_use]
     pub fn of<'p>(schema: Option<&str>, pointers: impl IntoIterator<Item = &'p str>) -> Self {
+        use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
         let mut out = SchemaKeys::default();
-        let Some(root) = schema.and_then(|text| {
-            busbar_contract::json::parse_foreign::<serde_json::Value>(text.as_bytes()).ok()
-        }) else {
+        let Some(root) =
+            schema.and_then(|text| busbar_contract::json::parse_value(text.as_bytes()).ok())
+        else {
             return out;
         };
         for pointer in pointers {
@@ -231,10 +235,10 @@ impl SchemaKeys {
                 let Some(properties) = node.get("properties").and_then(|p| p.as_object()) else {
                     continue;
                 };
-                for (key, property) in properties {
-                    out.keys.insert(key.clone());
+                for (key, property) in properties.iter() {
+                    out.keys.insert(key.to_owned());
                     if let Some(role) = property.get(SCHEMA_ROLE_KEY).and_then(|r| r.as_str()) {
-                        out.roles.insert(key.clone(), role.to_owned());
+                        out.roles.insert(key.to_owned(), role.to_owned());
                     }
                 }
             }
@@ -261,28 +265,29 @@ impl SchemaKeys {
 /// `node` and every schema it stands for: its `$ref` target (inside `root`), its `allOf` / `anyOf`
 /// / `oneOf` branches and its `then` / `else`, each in turn.
 fn schema_expand<'s>(
-    root: &'s serde_json::Value,
-    node: &'s serde_json::Value,
+    root: &'s busbar_contract::json::Value,
+    node: &'s busbar_contract::json::Value,
     depth: usize,
-    out: &mut Vec<&'s serde_json::Value>,
+    out: &mut Vec<&'s busbar_contract::json::Value>,
 ) {
-    let Some(object) = node.as_object() else {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    if !node.is_object() {
         return;
-    };
+    }
     if depth == 0 {
         return;
     }
     out.push(node);
-    if let Some(target) = object
+    if let Some(target) = node
         .get("$ref")
         .and_then(|reference| reference.as_str())
         .and_then(|reference| reference.strip_prefix('#'))
-        .and_then(|pointer| root.pointer(pointer))
+        .and_then(|pointer| busbar_contract::json::pointer(root, pointer))
     {
         schema_expand(root, target, depth - 1, out);
     }
     for combinator in ["allOf", "anyOf", "oneOf"] {
-        for branch in object
+        for branch in node
             .get(combinator)
             .and_then(|branches| branches.as_array())
             .into_iter()
@@ -292,7 +297,7 @@ fn schema_expand<'s>(
         }
     }
     for branch in ["then", "else"] {
-        if let Some(branch) = object.get(branch) {
+        if let Some(branch) = node.get(branch) {
             schema_expand(root, branch, depth - 1, out);
         }
     }
@@ -301,10 +306,11 @@ fn schema_expand<'s>(
 /// The schemas of the child `token` (`*`: any child) of an entry each of `nodes` describes: its
 /// named property, else what its `additionalProperties`, `patternProperties` and `items` state.
 fn schema_step<'s>(
-    root: &'s serde_json::Value,
-    nodes: &[&'s serde_json::Value],
+    root: &'s busbar_contract::json::Value,
+    nodes: &[&'s busbar_contract::json::Value],
     token: &str,
-) -> Vec<&'s serde_json::Value> {
+) -> Vec<&'s busbar_contract::json::Value> {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
     let mut next = Vec::new();
     for &node in nodes {
         let named = (token != "*")
@@ -323,7 +329,7 @@ fn schema_step<'s>(
             .get("patternProperties")
             .and_then(|patterns| patterns.as_object())
             .into_iter()
-            .flat_map(|patterns| patterns.values())
+            .flat_map(|patterns| patterns.iter().map(|(_, child)| child))
         {
             schema_expand(root, child, SCHEMA_DEPTH, &mut next);
         }
@@ -365,12 +371,18 @@ fn unknown_key(key: &str, expected: &[&str]) -> String {
     }
 }
 
-/// One entry of a set's `hooks:` list: a bare name, or `{ strategy: word }`.
-#[derive(Deserialize)]
+/// One entry of a set's `hooks:` list: a bare name, or `{ strategy: word }`. It serializes back
+/// to the form and spelling it was written in.
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
-enum SetHook {
+pub enum SetHook {
+    /// A bare hook or strategy name.
     Name(String),
-    Strategy { strategy: String },
+    /// An explicit `{ strategy: word }`.
+    Strategy {
+        /// The strategy word as written.
+        strategy: String,
+    },
 }
 
 /// A set's keys other than its members, as written.
@@ -477,8 +489,8 @@ fn split_hooks(
 
 /// Whether `member`, one entry of a set's `members:` list, names the registration it is: a bare
 /// name does; a mapping does when it writes `name` or the declaring plane's own word for one member
-/// (`noun.member`), and by nothing else (a key another plane names its members by, `{model: x}` on
-/// a plane whose member is no model, names nothing here).
+/// (`noun.member`), and by nothing else (a key another plane names its members by, `{<word>: x}` on
+/// a plane whose member is not that word's object, names nothing here).
 #[must_use]
 pub fn names_entry(member: &Value, words: MemberSetWords) -> bool {
     member.as_str().is_some()
@@ -627,6 +639,7 @@ fn read_set(
 ) -> Result<MemberSetCfg, Refused> {
     let raw: RawSet =
         busbar_contract::yaml::from_value(entry.clone()).map_err(|why| why.to_string())?;
+    let hooks = raw.hooks.clone();
     let (policy, gates, base_named) = split_hooks(raw.hooks, decl.words.set)?;
     let members = match entry.get(SET_MEMBERS_KEY) {
         None => Vec::new(),
@@ -661,6 +674,7 @@ fn read_set(
         failover: raw.failover,
         on_exhausted: raw.on_exhausted,
         affinity: raw.affinity,
+        hooks,
         policy,
         gates,
         base_named,

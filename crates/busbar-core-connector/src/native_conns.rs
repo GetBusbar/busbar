@@ -104,6 +104,70 @@ pub(crate) struct NativeNeed {
     pub(crate) tls_policy: Option<busbar_contract::transport::trust::EgressTrust>,
 }
 
+/// THE NEED BOOK: everything an open or a close reads about the needs it serves, in one snapshot read without a lock
+/// ([`super::Connector::need_book`], an `ArcSwap`): each need's place in the table, its declared timeout and its native
+/// record, each owner's core-held plaintext grant, and the deployment's reuse posture. Only the cold
+/// path writes it (a declaration, a grant, a posture change, a retirement), one writer at a time, each change
+/// published whole: an open sees the book before a change or after it, never half of one.
+#[derive(Clone, Default)]
+pub(crate) struct NeedBook {
+    pub(crate) owners: HashMap<super::InstanceId, Arc<OwnerNeeds>>,
+    pub(crate) posture: ReusePosture,
+}
+
+/// One owner's page of the [`NeedBook`]: its grants and its needs (shared between books until it changes).
+#[derive(Clone, Default)]
+pub(crate) struct OwnerNeeds {
+    /// The owner's core-held `insecure_transport.accept` holds `plaintext`
+    /// ([`busbar_contract::conn::DeclaredConns::accept_plaintext`], #297 option A).
+    pub(crate) plaintext: bool,
+    pub(crate) needs: HashMap<super::NeedId, NeedEntry>,
+}
+
+/// One need in the [`NeedBook`].
+#[derive(Clone, Default)]
+pub(crate) struct NeedEntry {
+    /// Declared to the connection table ([`busbar_contract::conn::ConnSlab::declare`]): its opens may be held.
+    pub(crate) table: bool,
+    /// The declaration's own timeout (`0` = none declared).
+    pub(crate) timeout_ms: u64,
+    /// Its native record; `None` = no entry serves it (refused, or never declared outbound).
+    pub(crate) native: Option<Arc<NativeNeed>>,
+    /// What the need's declaration answered ([`busbar_contract::conn::DeclaredConns::declared`]); `None` = never
+    /// declared through it (a need only placed in the table).
+    pub(crate) answer: Option<Result<(), ConnError>>,
+    /// THE NEED'S REFUSAL CELL ([`busbar_contract::conn::DeclaredConns::refusal`]): why its latest declaration or
+    /// open failed before a line existed. Its own cell OUTSIDE the snapshotted book, shared by every book until the
+    /// owner retires: an open keeps or lets go of a refusal without a lock and copies nothing of the book.
+    pub(crate) refusal: Arc<arc_swap::ArcSwapOption<NeedRefusal>>,
+}
+
+impl NeedEntry {
+    /// Keep `why` as the need's refusal (`None` lets the one held go): no lock, nothing of the book copied. A
+    /// refusal equal to the one held is not stored again, so a run of opens failing alike (a flapping upstream)
+    /// and a run succeeding both write nothing. Opens that race are ordered as they store: the last is kept.
+    pub(crate) fn keep_refusal(&self, why: Option<NeedRefusal>) {
+        let held = self.refusal.load();
+        if held.as_deref() == why.as_ref() {
+            return;
+        }
+        drop(held);
+        self.refusal.store(why.map(Arc::new));
+    }
+}
+
+impl NeedBook {
+    /// `owner`'s page, where it holds anything.
+    pub(crate) fn owner(&self, owner: super::InstanceId) -> Option<&OwnerNeeds> {
+        self.owners.get(&owner).map(Arc::as_ref)
+    }
+
+    /// `owner`'s `need`, where the book holds it.
+    pub(crate) fn need(&self, owner: super::InstanceId, need: super::NeedId) -> Option<&NeedEntry> {
+        self.owner(owner)?.needs.get(&need)
+    }
+}
+
 /// Where a target goes, as a need's entry locates it.
 pub(crate) struct Placed {
     /// `host:port`, held inline (no allocation to place a target).
@@ -1209,17 +1273,21 @@ impl Idle {
 }
 
 impl super::Connector {
-    /// The need `owner` declared as `need`, where it is served natively.
+    /// The need `owner` declared as `need`, where it is served natively (read from the need book, no lock).
     pub(crate) fn native_need(
         &self,
         owner: super::InstanceId,
         need: super::NeedId,
     ) -> Option<Arc<NativeNeed>> {
-        self.native_needs
-            .lock()
-            .expect("native needs")
-            .get(&(owner, need))
-            .map(Arc::clone)
+        self.need_book
+            .load()
+            .need(owner, need)
+            .and_then(|entry| entry.native.clone())
+    }
+
+    /// The deployment's reuse posture, as the need book holds it (no lock).
+    pub(crate) fn posture(&self) -> ReusePosture {
+        self.need_book.load().posture
     }
 
     /// Whether core's scheme table dials `transport` (a scheme word) natively.
@@ -1245,6 +1313,8 @@ impl super::Connector {
     ) -> Result<HeldAnchors, ConnError> {
         let own = (!member.is_empty())
             .then(|| {
+                // The anchor books are process-wide locks (GROWTH rank 3 folds them): each take is counted.
+                busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
                 self.member_anchored
                     .lock()
                     .expect("anchors")
@@ -1264,8 +1334,10 @@ impl super::Connector {
             Some(sealed) => (sealed, authority),
             None => {
                 let at = (caller, need, authority);
+                busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
                 let anchored = self.anchored.lock().expect("anchors");
                 let own = anchored.get(&at);
+                busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
                 let anchors = match self.registered.lock().expect("anchors").get(&at) {
                     Some(registered) => registered.held(own)?,
                     None => own.cloned(),
@@ -1320,12 +1392,13 @@ impl super::Connector {
     }
 
     /// THE NATIVE OPEN: `desc` on `caller`'s natively served `need`, held to everything a framed open is held to.
-    /// `started` is the open's one clock reading.
+    /// `started` is the open's one clock reading. `native`, the deployment's reuse `posture` and whether the owner
+    /// holds a core-held plaintext grant are read by the opener from one need book ([`NeedBook`]), no lock taken.
     pub(crate) fn open_native(
         &self,
         (caller, need): (super::InstanceId, super::NeedId),
         desc: &super::OpenDesc<'_>,
-        native: &NativeNeed,
+        (native, posture, owner_plaintext): (&NativeNeed, ReusePosture, bool),
         (started, open_timeout): (Instant, Duration),
         require_secure: bool,
         owned: Option<super::OwnedHead>,
@@ -1396,6 +1469,10 @@ impl super::Connector {
             return Err(ConnError::Refused);
         }
         let reach = !desc.member.is_empty()
+            && {
+                busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
+                true
+            }
             && self
                 .reaching
                 .lock()
@@ -1409,11 +1486,12 @@ impl super::Connector {
             declared_target.is_some() && desc.member.is_empty(),
         );
         let core = self.reuse_sets.shard();
-        let posture = self.reuse_sets.posture();
         // The open's one read of the guard's publication generation, before any lend or judgement: what a dialled
         // connection is recorded as judged under, and what a lent one must have been judged under (or after).
         let generation = crate::guard::generation();
-        let plain = self.plaintext_accepted(caller, desc)
+        // SEC-2 (#297 option A): the opener's stated acceptance or the owner's core-held grant, nothing else.
+        let plain = desc.plaintext_accepted
+            || owner_plaintext
             || self.plaintext_admitted(located.authority.as_str());
         // A connection that is never lent again (a credential in clear rides only the one dialled for it) is
         // given no reuse key: it is closed when its answer is read, never parked in the idle set to idle forever.
@@ -1618,7 +1696,7 @@ impl super::Connector {
         // A connection whose session states that it multiplexes is shared from here on: later opens to the
         // same key on this core ride it.
         self.native_idle
-            .share(native.core, &mut exchange, self.reuse_sets.posture());
+            .share(native.core, &mut exchange, self.posture());
         native.end(exchange);
         again?;
         match read {
@@ -1674,7 +1752,7 @@ impl super::Connector {
         // A connection whose session states that it multiplexes is shared from here on: later opens to the
         // same key on this core ride it.
         self.native_idle
-            .share(native.core, &mut exchange, self.reuse_sets.posture());
+            .share(native.core, &mut exchange, self.posture());
         native.end(exchange);
         again?;
         wrote
@@ -1711,7 +1789,7 @@ impl super::Connector {
         // A connection whose session states that it multiplexes is shared from here on: later opens to the
         // same key on this core ride it.
         self.native_idle
-            .share(native.core, &mut exchange, self.reuse_sets.posture());
+            .share(native.core, &mut exchange, self.posture());
         native.end(exchange);
         again?;
         landed
@@ -1771,7 +1849,7 @@ impl super::Connector {
                     key,
                     Kept { conn, judged_under },
                     now,
-                    self.reuse_sets.posture(),
+                    self.posture(),
                 );
             }
             Err(Some(conn)) => conn.close(),

@@ -71,6 +71,35 @@ pub enum AccessError {
 pub struct Submission {
     pub id: PendingId,
     pub result: SubmitResult,
+    /// On [`SubmitResult::NoEffect`] only: the send that applied nothing, so the caller that
+    /// reports the refusal can say why and what it sent (M16, designer 1A CHANGE 3).
+    pub no_effect: Option<NoEffectSend>,
+}
+
+/// A send that applied nothing ([`SubmitResult::NoEffect`]), kept past its removal from the
+/// pending set for the one report of it: why ([`NoEffectCause`]: a backend refusal, a fence, a
+/// stale slot) and the size of the request it encoded.
+#[derive(Clone)]
+pub struct NoEffectSend(Arc<Attempt>);
+
+impl NoEffectSend {
+    /// Why the send applied nothing.
+    #[must_use]
+    pub fn cause(&self) -> Option<NoEffectCause> {
+        self.0.no_effect_cause()
+    }
+
+    /// The bytes its `commit` request encodes to on the store wire (encoded again, here).
+    #[must_use]
+    pub fn encoded_request_bytes(&self) -> Option<usize> {
+        self.0.encoded_request_bytes()
+    }
+}
+
+impl std::fmt::Debug for NoEffectSend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("NoEffectSend").field(&self.cause()).finish()
+    }
 }
 
 struct Pending {
@@ -468,6 +497,18 @@ impl CoreStore {
         self.limits
     }
 
+    /// The largest encoded request the attached Store declares it accepts (a plugin store's
+    /// `max_out`), or `None` when it declares none: a thin reader of the ONE store bound,
+    /// [`PersistenceBackend::max_commit_bytes`]. Host [`Limits`] are core's own policy and may
+    /// be larger. The runtime journal sizes its commit groups under this bound with M16's
+    /// `journal::runtime::within_commit_bound`, decided once when it opens
+    /// (`RuntimeJournal::commit_limits`); no other writer calls it on this branch. Until
+    /// interface row 12b this is the DECLARED `max_out`, not an instance's smaller input budget
+    /// (AF2 F1).
+    pub(crate) fn request_bound(&self) -> Option<usize> {
+        self.backend.max_commit_bytes()
+    }
+
     /// Allocate an independent attempt identity, never from wall time or a label:
     /// the per-boot `node8 ‖ counter8` of `door::op_id`, unique across restarts,
     /// nodes and every CoreStore in this process.
@@ -734,6 +775,7 @@ impl CoreStore {
                 return Ok(Submission {
                     id,
                     result: SubmitResult::Busy,
+                    no_effect: None,
                 });
             }
             entry.driving = true;
@@ -774,7 +816,12 @@ impl CoreStore {
                 }
             }
         }
-        Ok(Submission { id, result })
+        let no_effect = matches!(result, SubmitResult::NoEffect(_)).then(|| NoEffectSend(attempt));
+        Ok(Submission {
+            id,
+            result,
+            no_effect,
+        })
     }
 
     /// Observe physical attempts and planners that have not yet bound an attempt.

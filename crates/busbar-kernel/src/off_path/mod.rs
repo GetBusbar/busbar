@@ -13,7 +13,6 @@ pub(crate) mod export_pump;
 /// `governance`: boot recovery, persistence replay, operator-issued control-plane operations and
 /// configuration builds of the governance module; none runs per request.
 pub(crate) mod governance;
-pub(crate) mod host_outbound;
 pub(crate) mod host_records;
 pub(crate) mod host_services;
 pub(crate) mod inbound;
@@ -31,7 +30,5 @@ pub(crate) mod plane_registry;
 pub(crate) mod plane_request_admission;
 pub(crate) mod plane_route_tables;
 pub(crate) mod plane_verify_step;
-pub(crate) mod ratelimit;
 pub(crate) mod router;
 pub(crate) mod telemetry;
-pub(crate) mod timing;

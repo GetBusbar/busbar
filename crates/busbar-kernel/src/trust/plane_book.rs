@@ -640,7 +640,7 @@ impl CoreTrustBook {
     }
 }
 
-/// Today's `trust.verify` body (host_services `trust_verify`), as a TRUST_VERIFY verdict: `signatures` (empty =
+/// The `trust.verify` body (formerly host_services `trust_verify`), as a TRUST_VERIFY verdict: `signatures` (empty =
 /// none) over `payload` under the root `key`. A signatures document that is not JSON is
 /// SIGNED_MALFORMED_SIGNATURE (today's service refused it outright; an intent answers a verdict).
 fn verified(key: &str, payload: &[u8], signatures: &[u8], named: &mut String) -> u32 {

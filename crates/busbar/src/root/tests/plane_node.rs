@@ -54,7 +54,7 @@ fn fixture_seal(key: u64) -> UnitSeal {
     UnitSeal {
         facts: busbar_contract::caps::AuditFacts {
             op_class: busbar_contract::caps::OpClassId::new("call"),
-            finish: busbar_contract::FinishClass::Complete,
+            finish: busbar_contract::unit::FinishClass::Complete,
         },
         pass: pass(),
         key: UnitKey::new(key),
@@ -1448,7 +1448,7 @@ async fn a_dispatch_record_is_written_on_the_book_under_its_units_facts() {
         leg: 0,
         attempt: 1,
         member_set: busbar_contract::kept::Text::EMPTY,
-        destination: busbar_contract::DestinationId::new(0),
+        destination: busbar_contract::dest::DestinationId::new(0),
         lane: None,
         unit: UnitKey::new(unit),
     };
@@ -1505,7 +1505,7 @@ async fn the_exit_arm_seals_no_money_figure_into_the_record() {
     let seal = UnitSeal {
         facts: busbar_contract::caps::AuditFacts {
             op_class: busbar_contract::caps::OpClassId::new("call"),
-            finish: busbar_contract::FinishClass::Complete,
+            finish: busbar_contract::unit::FinishClass::Complete,
         },
         pass: pass(),
         key: UnitKey::new(77),

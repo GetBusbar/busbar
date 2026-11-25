@@ -1583,10 +1583,9 @@ fn telemetry_explicit_off_503_reason() {
         Some(Duration::from_secs(60)),
         "an export recorder is its own ask"
     );
-    assert_eq!(
-        crate::export::scrape::TELEMETRY_DISABLED,
-        "telemetry_disabled"
-    );
+    // The 503 reason word explicit-off answers on the live `/metrics` is the admin's
+    // (`ScrapeRefusal::TelemetryDisabled` -> `Cond::TelemetryDisabled`), pinned by
+    // busbar-core-admin `metrics_explicit_off_is_503_with_reason_telemetry_disabled`.
     assert!(busbar_contract::yaml::from_str::<crate::config::TelemetryCfg>("bogus: 1\n").is_err());
 }
 

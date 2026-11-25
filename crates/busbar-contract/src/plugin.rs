@@ -164,7 +164,7 @@ pub mod markers {
 }
 
 /// The native plugin interface generation a plugin was built against.
-pub use crate::versions::AbiVersion;
+pub use busbar_artifact_metadata::versions::AbiVersion;
 
 /// The base trait every plugin implements.
 pub trait Plugin: Send + Sync + 'static {
@@ -225,9 +225,9 @@ pub trait Plugin: Send + Sync + 'static {
 ///         "a crate of my own"
 ///     }
 /// }
-/// let forged = busbar_contract::VerifiedDestination::seal(
+/// let forged = busbar_contract::dest::VerifiedDestination::seal(
 ///     &FakeSeal,
-///     busbar_contract::DestinationFacts::KernelVerb { verb: "status" },
+///     busbar_contract::dest::DestinationFacts::KernelVerb { verb: "status" },
 ///     "http",
 ///     None,
 /// );

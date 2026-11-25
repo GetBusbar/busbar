@@ -11,23 +11,30 @@
 //! (predicates and mutations in one atomic domain), the primitive usage observations use. An
 //! ephemeral store is one node's own memory and never carries this ledger.
 //!
-//! NAMED UNITS. Besides requests, spend and the one count figure the record always held (the
-//! bucket's first named count cap, `tokens_micros`), a bucket may cap more units by name: a
-//! second named cap, or a budget of a unit. Each such unit is one more ENTRY of the record,
-//! (unit name, granted figure), judged against its own cap by the same rule. The caller lists a
-//! bucket's further units, (name, cap), beside its [`Caps`]; [`Figures::units`] holds their
-//! figures in that list's order.
+//! EVERY COUNT BY ITS UNIT'S NAME (2B-UNITS U2). Besides requests and spend, each capped unit is
+//! one ENTRY of the record, (unit name, granted figure), judged against its own cap by the same
+//! rule. The bucket's first named count cap (the [`Figures::tokens_micros`] figure, its unit named
+//! by the caller) and every further named unit (a second named cap, a budget of a unit: listed as
+//! (name, cap) beside the [`Caps`], their figures in [`Figures::units`] in that list's order) are
+//! entries alike. No figure is stored by POSITION: an operator who reorders or replaces a
+//! bucket's caps mid-window changes which unit the caller names first, never which unit an entry
+//! counts, so a spent cap stays spent and a cap newly listed first starts from its own entry.
 //!
-//! THE STORED FORMAT. A record with no named entry is written exactly as it always was,
-//! `{"granted":{"requests":..,"tokens_micros":..,"spend":..}}`, so a node of the release before
-//! named entries reads and writes it unchanged. A record with named entries is written as
-//! `{"version":2,"requests":..,"count":..,"spend":..,"units":[{"unit":..,"granted":..}]}`: it has
-//! no `granted` member, so that older node cannot decode it, grants nothing over it and refuses
-//! admission on the bucket until it is upgraded (it can never write back a record that drops the
-//! named entries other nodes were granted). A record in the old format reads as the record with
-//! no named entry: its one count figure is the entry of the bucket's first named cap.
+//! THE STORED FORMAT, version 3: `{"version":3,"requests":..,"spend":..,"units":[{"unit":..,
+//! "granted":..}]}`; a member this node does not know is refused. Fleet caps are born in 1.6.0:
+//! no 1.5.5 record exists. The two PRE-RELEASE (1.6.0-dev) formats, the single-figure
+//! `{"granted":{"requests":..,"tokens_micros":..,"spend":..}}` and version 2 (a `count` member
+//! beside the named entries), hold the first cap's count in a slot no unit name is attached to,
+//! so it cannot be attributed: such a record grants nothing ([`Error::PreRelease`]) and its
+//! bucket is refused at admission for the rest of that window (the ruling on pre-release
+//! records). The window's end retires it: the next window is a new record. A pre-release node
+//! that reads a version-3 record finds neither its `count` nor its `granted` member, refuses it as
+//! corrupt and grants nothing over it.
 
-use super::{commit::SubmitResult, facade::CoreStore};
+use super::{
+    commit::SubmitResult,
+    facade::{AccessError, CoreStore, PendingId},
+};
 use busbar_contract::persistence::{
     Address, Candidate, Decision, ExpectedValue, Mutation, NamespaceId, Predicate,
     PreparedCandidate, Read, ReadResult, CANDIDATE_VERSION,
@@ -38,8 +45,43 @@ use std::sync::Arc;
 
 const NS: NamespaceId = NamespaceId(*b"busbar.fleetcap1");
 
-/// The `version` of a record that carries named entries.
-const UNITS_VERSION: u32 = 2;
+/// The `version` of the record this node writes: every count an entry under its unit's name.
+const RECORD_VERSION: u32 = 3;
+
+/// The `version` of the pre-release record whose first count sat in a positional slot.
+const PRE_RELEASE_VERSION: u32 = 2;
+
+/// The entry name of the count figure for a caller that does not name its unit
+/// ([`FleetCapStore::claim_units`], [`FleetCapStore::release_units`], [`FleetCapStore::granted`]).
+/// It starts with `#`, a byte outside the unit grammar every unit name a configuration writes
+/// passes (`off_path::governance::units::is_unit_name`), so no unit, whatever it is named, can
+/// share this entry.
+const UNNAMED_COUNT: &str = "#count";
+
+/// FAIL CLOSED on the cap list a claim, release or renewal names: the count's entry (`None` when
+/// the count is not read) and each further unit. Every name must be a unit name (the one grammar,
+/// `off_path::governance::units::is_unit_name`; the count may also be [`UNNAMED_COUNT`]), and no
+/// name may appear twice: two caps naming one unit would read and write ONE entry. Configuration
+/// already folds two limits on one unit into one cap (`cost.rs` `min_unit_cap`,
+/// `min_unit_budget`) and governance lists each unit once (`governance/fleet_cap.rs`
+/// `extras_of`); this is the ledger's own refusal.
+fn check_units(count: Option<&'static str>, units: &[(&'static str, u128)]) -> Result<(), Error> {
+    let is_unit_name = crate::off_path::governance::units::is_unit_name;
+    if let Some(name) = count {
+        if name != UNNAMED_COUNT && !is_unit_name(name) {
+            return Err(Error::UnitList(name));
+        }
+    }
+    for (at, &(name, _)) in units.iter().enumerate() {
+        if !is_unit_name(name)
+            || count == Some(name)
+            || units[..at].iter().any(|&(earlier, _)| earlier == name)
+        {
+            return Err(Error::UnitList(name));
+        }
+    }
+    Ok(())
+}
 
 /// The figures of a bucket's named units beyond its first count cap, in the order of the unit
 /// list the caller passes beside its [`Caps`]. A missing figure reads 0.
@@ -130,12 +172,36 @@ pub struct Ask {
     pub want: Figures,
 }
 
+/// A bucket's capped metrics as a claim judges them: its [`Caps`], the name of the unit its count
+/// figure counts (read only when the count is capped), and its further named units, (unit name,
+/// cap in micro-units), whose figures are at their position in [`Figures::units`].
+#[derive(Debug, Clone, Copy)]
+pub struct Capped<'a> {
+    pub caps: Caps,
+    pub count: &'static str,
+    pub units: &'a [(&'static str, u128)],
+}
+
+impl<'a> Capped<'a> {
+    /// `caps` and `units` with the count figure under the entry name of a caller that does not
+    /// name its unit.
+    #[must_use]
+    pub fn unnamed(caps: Caps, units: &'a [(&'static str, u128)]) -> Self {
+        Self {
+            caps,
+            count: UNNAMED_COUNT,
+            units,
+        }
+    }
+}
+
 /// A claim's answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Claimed {
     /// This much more credit was granted to the claiming node (each metric `>= need`).
     Granted(Figures),
-    /// The fleet has less room than `need` in this metric: nothing was granted.
+    /// The fleet has less room than `need` in this metric (a count by its unit's name): nothing
+    /// was granted.
     Exhausted(&'static str),
 }
 
@@ -143,8 +209,17 @@ pub enum Claimed {
 pub enum Error {
     /// The record's bytes do not decode: no credit is granted over a record nobody can read.
     Corrupt,
-    /// The commit's outcome is unknown or was refused: treated as nothing granted (credit it may
-    /// have recorded stays counted against the fleet, never handed out twice).
+    /// The record was written by a pre-release (1.6.0-dev) build: its first count sits in a slot
+    /// no unit name is attached to, so nothing is granted over it; its bucket is refused at
+    /// admission until the window ends.
+    PreRelease,
+    /// The cap list names this unit twice (or a name no unit can have): two caps would share one
+    /// entry, so nothing is granted, returned or written for it.
+    UnitList(&'static str),
+    /// The commit's outcome is unknown or was refused: nothing is granted to the caller now. A
+    /// tick's renewal in doubt is RETAINED and re-driven identically before anything new is
+    /// planned ([`FleetCapStore::redrive`]), so its credit is adopted once or never, never granted
+    /// twice; credit a commit recorded that no node adopts stays counted against the fleet.
     Unsettled,
     Store(super::facade::AccessError),
     Backend(busbar_contract::persistence::Failure),
@@ -152,10 +227,31 @@ pub enum Error {
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "fleet cap ledger: {self:?}")
+        match self {
+            Self::PreRelease => f.write_str(
+                "fleet cap ledger: the record was written by a pre-release build and cannot be \
+                 attributed to its units; nothing is granted on this bucket until its window ends",
+            ),
+            Self::UnitList(name) => write!(
+                f,
+                "fleet cap ledger: the cap list names the unit `{name}` twice, or a name no unit \
+                 can have; nothing is granted on this bucket"
+            ),
+            _ => write!(f, "fleet cap ledger: {self:?}"),
+        }
     }
 }
 impl std::error::Error for Error {}
+
+impl Error {
+    /// Whether this answer refuses its bucket for the rest of the window whatever is retried: a
+    /// pre-release record or a cap list naming a unit twice. Governance reports such a refusal once
+    /// per bucket per window and stops asking.
+    #[must_use]
+    pub fn refuses_bucket(&self) -> bool {
+        matches!(self, Self::PreRelease | Self::UnitList(_))
+    }
+}
 impl From<super::facade::AccessError> for Error {
     fn from(e: super::facade::AccessError) -> Self {
         Self::Store(e)
@@ -167,75 +263,69 @@ impl From<busbar_contract::persistence::Failure> for Error {
     }
 }
 
-/// The stored record: the fleet's granted total per metric, and per named unit beyond the
-/// bucket's first count cap.
+/// The stored record: the fleet's granted total in requests and spend, and per capped unit by
+/// the unit's name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Record {
     requests: u64,
-    /// The bucket's first named count cap's entry (the single-figure format's `tokens_micros`).
-    count: u128,
     spend: u128,
-    /// Every further named unit's entry, in the order first granted.
+    /// Every capped unit's entry, in the order first granted.
     units: Vec<UnitEntry>,
 }
 
 /// One named unit's entry of a stored record: the fleet's granted count of it (micro-units).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct UnitEntry {
     unit: Box<str>,
     granted: u128,
 }
 
-/// The single-figure format's figures, member for member as that format writes them.
-#[derive(Serialize, Deserialize)]
-struct SingleFigures {
-    requests: u64,
-    tokens_micros: u128,
-    spend: u128,
-}
-
-/// A record in the single-figure format: the only format before named entries, and the format
-/// of every record with no named entry.
-#[derive(Serialize, Deserialize)]
-struct SingleRecord {
-    granted: SingleFigures,
-}
-
-/// A record carrying named entries, as read.
+/// A version-3 record, as read.
 #[derive(Deserialize)]
-struct UnitsRecord {
+#[serde(deny_unknown_fields)]
+struct RecordIn {
     version: u32,
     requests: u64,
-    count: u128,
     spend: u128,
     units: Vec<UnitEntry>,
 }
 
-/// A record carrying named entries, as written (the entries borrowed).
+/// A version-3 record, as written (the entries borrowed).
 #[derive(Serialize)]
-struct UnitsRecordOut<'a> {
+struct RecordOut<'a> {
     version: u32,
     requests: u64,
-    count: u128,
     spend: u128,
     units: &'a [UnitEntry],
 }
 
+/// What a stored record says it is, before it is read as one: its `version`, and whether it has
+/// the pre-release single-figure format's `granted` member.
+#[derive(Deserialize)]
+struct Shape {
+    version: Option<u32>,
+    granted: Option<serde::de::IgnoredAny>,
+}
+
+/// The count figure's entry name, when the count is capped: `count` names the unit.
+fn count_entry(caps: &Caps, count: &'static str) -> Option<&'static str> {
+    caps.tokens_micros.map(|_| count)
+}
+
 impl Record {
-    /// A record opened at `floor`: one entry per unit of `units`, at its floor figure.
-    fn opened_at(floor: &Figures, units: &[(&'static str, u128)]) -> Record {
+    /// A record opened at `floor`: one entry per capped unit, at its floor figure.
+    fn opened_at(
+        floor: &Figures,
+        count: Option<&'static str>,
+        units: &[(&'static str, u128)],
+    ) -> Record {
         let mut record = Record {
             requests: floor.requests,
-            count: floor.tokens_micros,
             spend: floor.spend,
-            units: Vec::with_capacity(units.len()),
+            units: Vec::with_capacity(units.len() + 1),
         };
-        for (at, &(name, _)) in units.iter().enumerate() {
-            record.units.push(UnitEntry {
-                unit: Box::from(name),
-                granted: unit_at(&floor.units, at),
-            });
-        }
+        record.set_named(count, units, floor);
         record
     }
 
@@ -247,13 +337,19 @@ impl Record {
             .map(|entry| entry.granted)
     }
 
-    /// The fleet's granted figures, the named ones in the order of `units`. A unit the record has
-    /// no entry for (a record written before the bucket capped it) reads its `floor` figure, as
-    /// an absent record opens at the floor.
-    fn held(&self, units: &[(&'static str, u128)], floor: &Figures) -> Figures {
+    /// The fleet's granted figures: the count figure the entry of `count` (zero when the count is
+    /// not capped), the named ones in the order of `units`. A unit the record has no entry for (a
+    /// record written before the bucket capped it) reads its `floor` figure, as an absent record
+    /// opens at the floor.
+    fn held(
+        &self,
+        count: Option<&'static str>,
+        units: &[(&'static str, u128)],
+        floor: &Figures,
+    ) -> Figures {
         let mut held = Figures {
             requests: self.requests,
-            tokens_micros: self.count,
+            tokens_micros: count.map_or(0, |name| self.unit(name).unwrap_or(floor.tokens_micros)),
             spend: self.spend,
             units: UnitFigures::new(),
         };
@@ -264,80 +360,368 @@ impl Record {
         held
     }
 
-    /// Set the figures, the named ones in the order of `units`; every other unit's entry is kept.
-    fn set(&mut self, units: &[(&'static str, u128)], figures: &Figures) {
-        self.requests = figures.requests;
-        self.count = figures.tokens_micros;
-        self.spend = figures.spend;
-        for (at, &(name, _)) in units.iter().enumerate() {
-            let granted = unit_at(&figures.units, at);
-            match self.units.iter_mut().find(|entry| &*entry.unit == name) {
-                Some(entry) => entry.granted = granted,
-                None => self.units.push(UnitEntry {
-                    unit: Box::from(name),
-                    granted,
-                }),
-            }
+    /// Set the entry of the unit named `name` to `granted`, adding it when absent.
+    fn set_unit(&mut self, name: &str, granted: u128) {
+        match self.units.iter_mut().find(|entry| &*entry.unit == name) {
+            Some(entry) => entry.granted = granted,
+            None => self.units.push(UnitEntry {
+                unit: Box::from(name),
+                granted,
+            }),
         }
     }
 
-    /// Read either format. A single-figure record is the record with no named entry; a record of
-    /// a version this node does not know is refused (nothing is granted over it).
+    /// Set every figure: the count figure under `count`'s name (when capped), the named ones
+    /// under theirs; every other unit's entry is kept.
+    fn set_named(
+        &mut self,
+        count: Option<&'static str>,
+        units: &[(&'static str, u128)],
+        figures: &Figures,
+    ) {
+        self.requests = figures.requests;
+        self.spend = figures.spend;
+        if let Some(name) = count {
+            self.set_unit(name, figures.tokens_micros);
+        }
+        for (at, &(name, _)) in units.iter().enumerate() {
+            self.set_unit(name, unit_at(&figures.units, at));
+        }
+    }
+
+    /// Take `unused` off the unit named `name`'s entry, never below zero (an entry the record
+    /// lacks has nothing to return to).
+    fn return_unit(&mut self, name: &str, unused: u128) {
+        if let Some(entry) = self.units.iter_mut().find(|entry| &*entry.unit == name) {
+            entry.granted = entry.granted.saturating_sub(unused);
+        }
+    }
+
+    /// Read a version-3 record. A pre-release record (single-figure or version 2) is refused as
+    /// [`Error::PreRelease`]; any other version, or a member this node does not know, as
+    /// [`Error::Corrupt`]. Nothing is granted over either.
     fn decode(bytes: &[u8]) -> Result<Record, Error> {
-        if let Ok(record) = busbar_contract::json::parse::<UnitsRecord>(bytes) {
-            if record.version != UNITS_VERSION {
-                return Err(Error::Corrupt);
+        let shape = busbar_contract::json::parse::<Shape>(bytes).map_err(|_| Error::Corrupt)?;
+        match (shape.version, shape.granted.is_some()) {
+            (Some(RECORD_VERSION), _) => {
+                let record =
+                    busbar_contract::json::parse::<RecordIn>(bytes).map_err(|_| Error::Corrupt)?;
+                debug_assert_eq!(record.version, RECORD_VERSION);
+                // One entry per unit: a record holding two entries of one name is not one this
+                // node wrote, and reading either would let two caps share a figure.
+                for (at, entry) in record.units.iter().enumerate() {
+                    if record.units[..at]
+                        .iter()
+                        .any(|earlier| earlier.unit == entry.unit)
+                    {
+                        return Err(Error::Corrupt);
+                    }
+                }
+                Ok(Record {
+                    requests: record.requests,
+                    spend: record.spend,
+                    units: record.units,
+                })
             }
-            return Ok(Record {
-                requests: record.requests,
-                count: record.count,
-                spend: record.spend,
-                units: record.units,
+            (Some(PRE_RELEASE_VERSION), _) | (None, true) => Err(Error::PreRelease),
+            _ => Err(Error::Corrupt),
+        }
+    }
+
+    /// Write the version-3 record.
+    fn encode(&self) -> Result<Vec<u8>, Error> {
+        busbar_contract::json::to_vec(&RecordOut {
+            version: RECORD_VERSION,
+            requests: self.requests,
+            spend: self.spend,
+            units: &self.units,
+        })
+        .map_err(|_| Error::Corrupt)
+    }
+}
+
+/// One claim decided on the record as read (`None`: absent): the answer, the fleet's room once it
+/// settled, and the record to write (`None`: nothing to write). Each capped metric grants
+/// `min(want, cap - granted)`, and nothing at all unless every capped metric can grant at least
+/// `need`; an entry short of `need` refuses the whole claim under its unit's name (the count
+/// figure under `count`'s).
+fn decide(
+    record: Option<Record>,
+    capped: Capped<'_>,
+    ask: &Ask,
+    floor: &Figures,
+) -> (Claimed, Figures, Option<Record>) {
+    let Capped { caps, count, units } = capped;
+    let count = count_entry(&caps, count);
+    let mut record = record.unwrap_or_else(|| Record::opened_at(floor, count, units));
+    let mut held = record.held(count, units, floor);
+    // The count figure never reads below the floor this claim was given: a record opened while
+    // the bucket capped no count holds no entry for it, and the first claim under a count cap
+    // brings in the window's count of the newly capped unit. Raising it only shrinks the room, so
+    // it can never grant past a cap.
+    if caps.tokens_micros.is_some() {
+        held.tokens_micros = held.tokens_micros.max(floor.tokens_micros);
+    }
+    let mut room = Figures {
+        requests: caps
+            .requests
+            .map_or(0, |cap| cap.saturating_sub(held.requests)),
+        tokens_micros: caps
+            .tokens_micros
+            .map_or(0, |cap| cap.saturating_sub(held.tokens_micros)),
+        spend: caps.spend.map_or(0, |cap| cap.saturating_sub(held.spend)),
+        units: UnitFigures::new(),
+    };
+    for (at, &(_, cap)) in units.iter().enumerate() {
+        room.units
+            .push(cap.saturating_sub(unit_at(&held.units, at)));
+    }
+    let mut granted = Figures {
+        units: UnitFigures::from_elem(0, units.len()),
+        ..Figures::default()
+    };
+    macro_rules! grant {
+        ($field:ident, $cap:expr, $metric:expr) => {
+            if $cap.is_some() {
+                if room.$field < ask.need.$field {
+                    return (Claimed::Exhausted($metric), room, None);
+                }
+                granted.$field = ask.want.$field.max(ask.need.$field).min(room.$field);
+            }
+        };
+    }
+    grant!(requests, caps.requests, "requests");
+    grant!(
+        tokens_micros,
+        caps.tokens_micros,
+        count.unwrap_or(UNNAMED_COUNT)
+    );
+    for (at, &(name, _)) in units.iter().enumerate() {
+        let (left, need) = (unit_at(&room.units, at), unit_at(&ask.need.units, at));
+        if left < need {
+            return (Claimed::Exhausted(name), room, None);
+        }
+        granted.units[at] = unit_at(&ask.want.units, at).max(need).min(left);
+    }
+    grant!(spend, caps.spend, "budget");
+    if granted.is_zero() {
+        // Nothing more fits and nothing more is needed: no write.
+        return (Claimed::Granted(granted), room, None);
+    }
+    record.set_named(count, units, &held.plus(&granted));
+    let room = room.less(&granted);
+    (Claimed::Granted(granted), room, Some(record))
+}
+
+/// The most times [`FleetCapStore::renew`] re-reads and decides again after a conflict in one
+/// tick; past it the tick holds nothing new (the next tick tries again).
+pub const RENEW_ATTEMPTS: usize = 8;
+
+/// GRANTS RENEW ON THE TICK, IN THEIR OWN CANDIDATE (M10 cold path, ruling 2; dark until the
+/// switch). One capped (bucket, window)'s renewal: its capped metrics, what it asks and the floor
+/// an absent record opens at, exactly as [`FleetCapStore::claim_named`] takes them.
+///
+/// Grants are the only rows several nodes write under one predicate, so they never ride the line
+/// batch: a tick's renewals are one candidate of fleet cap rows alone, keyed by (bucket, window),
+/// every count an entry under its unit's name. A node spends only a grant it holds, and a node
+/// that holds none refuses. THE STRANDED BOUND: a grant counts against the fleet from the moment
+/// it commits. A node that dies holding unspent credit never returns it, so in that window the
+/// fleet admits LESS than its cap, by at most what the dead node held unspent, and never more;
+/// the window's end retires the record, and the next window starts from nothing granted.
+#[derive(Debug, Clone)]
+pub struct Renewal<'a> {
+    pub bucket: &'a str,
+    pub window: u64,
+    pub capped: Capped<'a>,
+    pub ask: Ask,
+    pub floor: Figures,
+}
+
+/// One renewal's answer: the claim's answer and the fleet's room once it settled, or why nothing
+/// was decided for it (its record is pre-release or unreadable: that bucket alone is refused).
+pub type Renewed = Result<(Claimed, Figures), Error>;
+
+/// The tick's grant candidate, planned from the records as read: one conditional row per
+/// renewal that grants something (the record's bytes as read, or its absence, as the predicate;
+/// the record with the grant as the mutation), and each renewal's answer should it apply, in
+/// order. Every row is a fleet cap record: nothing of the line batch.
+#[derive(Debug)]
+pub struct RenewalPlan {
+    pub predicates: Vec<Predicate>,
+    pub mutations: Vec<Mutation>,
+    pub answers: Vec<Renewed>,
+}
+
+/// Plan the tick's renewals on the records as `observed` (one value per renewal, in order), each
+/// decided by the rule of [`FleetCapStore::claim_named`]. A renewal whose record does not decode
+/// gets that error as its answer and no row; the others are planned. Two renewals of one
+/// (bucket, window), or an observation per renewal missing, are refused as [`Error::Corrupt`].
+pub fn plan_renewals(
+    renewals: &[Renewal<'_>],
+    observed: Vec<Option<Secret<Vec<u8>>>>,
+) -> Result<RenewalPlan, Error> {
+    if observed.len() != renewals.len() {
+        return Err(Error::Corrupt);
+    }
+    let mut plan = RenewalPlan {
+        predicates: Vec::new(),
+        mutations: Vec::new(),
+        answers: Vec::with_capacity(renewals.len()),
+    };
+    for (at, (renewal, value)) in renewals.iter().zip(observed).enumerate() {
+        if renewals[..at]
+            .iter()
+            .any(|earlier| earlier.bucket == renewal.bucket && earlier.window == renewal.window)
+        {
+            return Err(Error::Corrupt);
+        }
+        if let Err(error) = check_units(
+            count_entry(&renewal.capped.caps, renewal.capped.count),
+            renewal.capped.units,
+        ) {
+            plan.answers.push(Err(error));
+            continue;
+        }
+        let record = match &value {
+            Some(bytes) => match Record::decode(bytes.expose(&crate::seal::lend())) {
+                Ok(record) => Some(record),
+                Err(error) => {
+                    plan.answers.push(Err(error));
+                    continue;
+                }
+            },
+            None => None,
+        };
+        let (claimed, room, write) = decide(record, renewal.capped, &renewal.ask, &renewal.floor);
+        if let Some(record) = write {
+            let address = address(renewal.bucket, renewal.window);
+            plan.predicates.push(Predicate {
+                address: address.clone(),
+                expected: value.map_or(ExpectedValue::Absent, ExpectedValue::Exact),
+            });
+            plan.mutations.push(Mutation::Put {
+                address,
+                value: Secret::new(record.encode()?),
             });
         }
-        let single =
-            busbar_contract::json::parse::<SingleRecord>(bytes).map_err(|_| Error::Corrupt)?;
-        Ok(Record {
-            requests: single.granted.requests,
-            count: single.granted.tokens_micros,
-            spend: single.granted.spend,
-            units: Vec::new(),
-        })
+        plan.answers.push(Ok((claimed, room)));
+    }
+    Ok(plan)
+}
+
+/// A tick's renewal sent and not yet settled: the facade's retained attempt (its id; the facade
+/// holds the exact candidate under its writer, slot and sequence), the answers it was planned to
+/// give, and the caller's context for adopting them.
+struct InDoubt<C> {
+    id: PendingId,
+    answers: Vec<Renewed>,
+    context: C,
+}
+
+/// THE RETAINED RENEWAL (ruling 4: an uncertain outcome re-drives the IDENTICAL candidate). At
+/// most one tick renewal is held here, from just before its first crossing until the store's
+/// answer is known, across ticks: [`FleetCapStore::redrive`] re-sends it, and nothing new is
+/// planned while it is held ([`FleetCapStore::renew_retaining`] refuses). Its credit is adopted by
+/// exactly the one caller the facade hands the decision to (a concurrent re-drive is answered
+/// `Busy`), so it is adopted once or never. It lives in memory only and dies with the process: a
+/// restart is a new writer and a new node, and a grant that landed but was never adopted stays
+/// counted against the fleet until its window ends (under-admission, never past a cap).
+pub struct RenewalCustody<C> {
+    held: std::sync::Mutex<Option<InDoubt<C>>>,
+}
+
+impl<C> Default for RenewalCustody<C> {
+    fn default() -> Self {
+        Self {
+            held: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl<C> std::fmt::Debug for RenewalCustody<C> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RenewalCustody")
+            .field("in_doubt", &self.in_doubt())
+            .finish()
+    }
+}
+
+impl<C> RenewalCustody<C> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<InDoubt<C>>> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Write the single-figure format when the record has no named entry, else the format with
-    /// named entries (which a node of the single-figure release refuses to read).
-    fn encode(&self) -> Result<Vec<u8>, Error> {
-        let bytes = if self.units.is_empty() {
-            busbar_contract::json::to_vec(&SingleRecord {
-                granted: SingleFigures {
-                    requests: self.requests,
-                    tokens_micros: self.count,
-                    spend: self.spend,
-                },
-            })
-        } else {
-            busbar_contract::json::to_vec(&UnitsRecordOut {
-                version: UNITS_VERSION,
-                requests: self.requests,
-                count: self.count,
-                spend: self.spend,
-                units: &self.units,
-            })
-        };
-        bytes.map_err(|_| Error::Corrupt)
+    /// Whether a renewal is held in doubt.
+    #[must_use]
+    pub fn in_doubt(&self) -> bool {
+        self.lock().is_some()
     }
+
+    fn held_id(&self) -> Option<PendingId> {
+        self.lock().as_ref().map(|held| held.id)
+    }
+
+    /// Hold `attempt`; handed back when another renewal is already held.
+    fn retain(&self, attempt: InDoubt<C>) -> Result<(), InDoubt<C>> {
+        let mut held = self.lock();
+        if held.is_some() {
+            return Err(attempt);
+        }
+        *held = Some(attempt);
+        Ok(())
+    }
+
+    /// Take the held renewal out, only if it is still the attempt `id`.
+    fn settle(&self, id: PendingId) -> Option<InDoubt<C>> {
+        let mut held = self.lock();
+        if held.as_ref().is_some_and(|held| held.id == id) {
+            held.take()
+        } else {
+            None
+        }
+    }
+}
+
+/// What re-driving the retained renewal settled ([`FleetCapStore::redrive`]).
+#[derive(Debug)]
+pub enum Redriven<C> {
+    /// No renewal was held: plan the tick's renewals.
+    Clear,
+    /// The identical candidate APPLIED (its first evaluation now, or the store's replay of the
+    /// same writer, slot and sequence): adopt `answers` for `context`, once. Nothing else is
+    /// planned for them this tick.
+    Applied { context: C, answers: Vec<Renewed> },
+    /// The store decided the identical candidate did NOT apply (a definite conflict: the store's
+    /// slot row is read before any predicate and records every verdict, so a candidate that had
+    /// applied replays `Applied`, never a conflict; the record cannot hold its grant). Plan afresh
+    /// from the record as stored, under a new attempt id.
+    NotApplied,
+    /// Still in doubt (unanswered again): it stays held; adopt nothing, plan nothing new.
+    InDoubt,
+    /// Another caller is driving it right now and adopts its answer: adopt nothing, plan nothing.
+    Driven,
+    /// The writer was fenced while the renewal was in doubt (a takeover), or the store answered
+    /// it some other refusal: STOP, adopt nothing. A fenced writer's renewal is never re-planned:
+    /// every later candidate it stamps is refused. A grant it landed stays counted, unadopted.
+    Stopped,
 }
 
 #[derive(Clone)]
 pub struct FleetCapStore {
     store: Arc<CoreStore>,
+    /// [`Self::renew`]'s retained renewal, keyed by the (bucket, window)s it renews.
+    custody: Arc<RenewalCustody<Vec<(Box<str>, u64)>>>,
 }
 
 impl FleetCapStore {
     #[must_use]
     pub fn new(store: Arc<CoreStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            custody: Arc::default(),
+        }
     }
 
     /// Grant the claiming node more credit on `(bucket, window)`. An absent record opens at
@@ -355,32 +739,13 @@ impl FleetCapStore {
         ask: Ask,
         floor: Figures,
     ) -> Result<Claimed, Error> {
-        self.claim_with_room(bucket, window, caps, ask, floor)
+        self.claim_named(bucket, window, Capped::unnamed(caps, &[]), &ask, &floor)
             .await
             .map(|(claimed, _)| claimed)
     }
 
-    /// [`Self::claim`], also answering the fleet's ROOM once the claim settled: per capped metric,
-    /// the cap less everything the fleet has been granted (uncapped metrics read 0). Other nodes'
-    /// later claims only lower it, so a node may bound what it can still get by it.
-    async fn claim_with_room(
-        &self,
-        bucket: &str,
-        window: u64,
-        caps: Caps,
-        ask: Ask,
-        floor: Figures,
-    ) -> Result<(Claimed, Figures), Error> {
-        self.claim_units(bucket, window, caps, &[], &ask, &floor)
-            .await
-    }
-
-    /// `Self::claim_with_room` on a bucket that also caps the named `units`, (unit name, cap
-    /// in micro-units), each an entry of the record: an entry grants by the same rule as the
-    /// other capped metrics, its figures are at its position in `ask`, `floor` and the answer,
-    /// and an entry short of `need` refuses the whole claim under its unit's name. An entry the
-    /// stored record lacks opens at its `floor` figure, and the count figure is never read below
-    /// `floor`'s (a record opened before the bucket capped a count holds zero for it).
+    /// [`Self::claim_named`] for a caller that does not name the count figure's unit: its entry
+    /// is `count`.
     pub async fn claim_units(
         &self,
         bucket: &str,
@@ -390,64 +755,37 @@ impl FleetCapStore {
         ask: &Ask,
         floor: &Figures,
     ) -> Result<(Claimed, Figures), Error> {
+        self.claim_named(bucket, window, Capped::unnamed(caps, units), ask, floor)
+            .await
+    }
+
+    /// [`Self::claim`] on a bucket whose count cap counts the unit named `count` and that also
+    /// caps the named `units`, (unit name, cap in micro-units): every capped unit is an entry of
+    /// the record under its own name, granted by the same rule as the other capped metrics; the
+    /// further units' figures are at their position in `ask`, `floor` and the answer, and an entry
+    /// short of `need` refuses the whole claim under its unit's name. An entry the stored record
+    /// lacks opens at its `floor` figure, and the count figure is never read below `floor`'s (a
+    /// record opened before the bucket capped a count holds no entry for it). Also answers the
+    /// fleet's ROOM once the claim settled: per capped metric, the cap less everything the fleet
+    /// has been granted (uncapped metrics read 0). Other nodes' later claims only lower it.
+    pub async fn claim_named(
+        &self,
+        bucket: &str,
+        window: u64,
+        capped: Capped<'_>,
+        ask: &Ask,
+        floor: &Figures,
+    ) -> Result<(Claimed, Figures), Error> {
+        check_units(count_entry(&capped.caps, capped.count), capped.units)?;
         let address = address(bucket, window);
         loop {
             let (current, record) = self.read(&address).await?;
-            let mut record = record.unwrap_or_else(|| Record::opened_at(floor, units));
-            let mut held = record.held(units, floor);
-            // The count figure never reads below the floor this claim was given: a record opened
-            // while the bucket capped no count holds zero for it, and the first claim under a
-            // count cap brings in the window's count of the newly capped unit. Raising it only
-            // shrinks the room, so it can never grant past a cap.
-            if caps.tokens_micros.is_some() {
-                held.tokens_micros = held.tokens_micros.max(floor.tokens_micros);
-            }
-            let mut room = Figures {
-                requests: caps
-                    .requests
-                    .map_or(0, |cap| cap.saturating_sub(held.requests)),
-                tokens_micros: caps
-                    .tokens_micros
-                    .map_or(0, |cap| cap.saturating_sub(held.tokens_micros)),
-                spend: caps.spend.map_or(0, |cap| cap.saturating_sub(held.spend)),
-                units: UnitFigures::new(),
+            let (claimed, room, write) = decide(record, capped, ask, floor);
+            let Some(record) = write else {
+                return Ok((claimed, room));
             };
-            for (at, &(_, cap)) in units.iter().enumerate() {
-                room.units
-                    .push(cap.saturating_sub(unit_at(&held.units, at)));
-            }
-            let mut granted = Figures {
-                units: UnitFigures::from_elem(0, units.len()),
-                ..Figures::default()
-            };
-            macro_rules! grant {
-                ($field:ident, $cap:expr, $metric:literal) => {
-                    if $cap.is_some() {
-                        if room.$field < ask.need.$field {
-                            return Ok((Claimed::Exhausted($metric), room));
-                        }
-                        granted.$field = ask.want.$field.max(ask.need.$field).min(room.$field);
-                    }
-                };
-            }
-            grant!(requests, caps.requests, "requests");
-            grant!(tokens_micros, caps.tokens_micros, "tokens");
-            for (at, &(name, _)) in units.iter().enumerate() {
-                let (left, need) = (unit_at(&room.units, at), unit_at(&ask.need.units, at));
-                if left < need {
-                    return Ok((Claimed::Exhausted(name), room));
-                }
-                granted.units[at] = unit_at(&ask.want.units, at).max(need).min(left);
-            }
-            grant!(spend, caps.spend, "budget");
-            if granted.is_zero() {
-                // Nothing more fits and nothing more is needed: no write.
-                return Ok((Claimed::Granted(granted), room));
-            }
-            record.set(units, &held.plus(&granted));
             if self.put(address.clone(), current, &record).await? {
-                let room = room.less(&granted);
-                return Ok((Claimed::Granted(granted), room));
+                return Ok((claimed, room));
             }
         }
     }
@@ -455,12 +793,11 @@ impl FleetCapStore {
     /// Return credit a node was granted and will never spend (graceful shutdown). Never takes
     /// the record below zero; a failed return only leaves the credit counted (under-admission).
     pub async fn release(&self, bucket: &str, window: u64, unused: Figures) -> Result<(), Error> {
-        self.release_units(bucket, window, &[], &unused).await
+        self.release_named(bucket, window, UNNAMED_COUNT, &[], &unused)
+            .await
     }
 
-    /// [`Self::release`] on a bucket that also caps the named `units`: each unit's unused figure
-    /// is at its position in `unused`, and is returned to that unit's entry (an entry the record
-    /// lacks has nothing to return to).
+    /// [`Self::release_named`] for a caller that does not name the count figure's unit.
     pub async fn release_units(
         &self,
         bucket: &str,
@@ -468,9 +805,28 @@ impl FleetCapStore {
         units: &[(&'static str, u128)],
         unused: &Figures,
     ) -> Result<(), Error> {
+        self.release_named(bucket, window, UNNAMED_COUNT, units, unused)
+            .await
+    }
+
+    /// [`Self::release`] on a bucket whose count figure counts the unit named `count` and that
+    /// also caps the named `units`: each figure of `unused` is returned to its unit's entry, the
+    /// further units' at their position in `unused` (an entry the record lacks has nothing to
+    /// return to).
+    pub async fn release_named(
+        &self,
+        bucket: &str,
+        window: u64,
+        count: &'static str,
+        units: &[(&'static str, u128)],
+        unused: &Figures,
+    ) -> Result<(), Error> {
         if unused.is_zero() {
             return Ok(());
         }
+        // The count's entry is read only when there is count to return (a bucket capping no
+        // count names no unit for it).
+        check_units((unused.tokens_micros != 0).then_some(count), units)?;
         let address = address(bucket, window);
         loop {
             let (current, record) = self.read(&address).await?;
@@ -478,12 +834,10 @@ impl FleetCapStore {
                 return Ok(());
             };
             record.requests = record.requests.saturating_sub(unused.requests);
-            record.count = record.count.saturating_sub(unused.tokens_micros);
             record.spend = record.spend.saturating_sub(unused.spend);
+            record.return_unit(count, unused.tokens_micros);
             for (at, &(name, _)) in units.iter().enumerate() {
-                if let Some(entry) = record.units.iter_mut().find(|entry| &*entry.unit == name) {
-                    entry.granted = entry.granted.saturating_sub(unit_at(&unused.units, at));
-                }
+                record.return_unit(name, unit_at(&unused.units, at));
             }
             if self.put(address.clone(), current, &record).await? {
                 return Ok(());
@@ -491,8 +845,9 @@ impl FleetCapStore {
         }
     }
 
-    /// The fleet's granted total on `(bucket, window)`, if the record exists (named entries
-    /// aside: see [`Self::granted_unit`]).
+    /// The fleet's granted total on `(bucket, window)`, if the record exists: requests, spend and
+    /// the unnamed count's entry ([`Self::claim`]); every named entry: see
+    /// [`Self::granted_unit`].
     pub async fn granted(&self, bucket: &str, window: u64) -> Result<Option<Figures>, Error> {
         Ok(self
             .read(&address(bucket, window))
@@ -500,7 +855,7 @@ impl FleetCapStore {
             .1
             .map(|record| Figures {
                 requests: record.requests,
-                tokens_micros: record.count,
+                tokens_micros: record.unit(UNNAMED_COUNT).unwrap_or(0),
                 spend: record.spend,
                 units: UnitFigures::new(),
             }))
@@ -521,28 +876,239 @@ impl FleetCapStore {
             .and_then(|record| record.unit(unit)))
     }
 
-    async fn read(
+    /// The records of every renewal's (bucket, window), as stored bytes, in one store read.
+    pub async fn observe(
         &self,
-        address: &Address,
-    ) -> Result<(Option<Secret<Vec<u8>>>, Option<Record>), Error> {
+        renewals: &[Renewal<'_>],
+    ) -> Result<Vec<Option<Secret<Vec<u8>>>>, Error> {
+        if renewals.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.read_values(
+            renewals
+                .iter()
+                .map(|renewal| address(renewal.bucket, renewal.window))
+                .collect(),
+        )
+        .await
+    }
+
+    /// ONE attempt at the tick's renewal on the records as `observed` ([`Self::observe`]): the
+    /// candidate [`plan_renewals`] builds, submitted on its own. `Ok(Some(answers))`: it applied
+    /// (or had nothing to write), one answer per renewal in order; `Ok(None)`: another writer
+    /// changed a record since it was observed, and NOTHING applied (one atomic candidate). It
+    /// retains nothing: an uncertain outcome is [`Error::Unsettled`] and is not re-driven, so the
+    /// tick renews through [`Self::renew`] or [`Self::renew_retaining`], never through this.
+    pub async fn renew_once(
+        &self,
+        renewals: &[Renewal<'_>],
+        observed: Vec<Option<Secret<Vec<u8>>>>,
+    ) -> Result<Option<Vec<Renewed>>, Error> {
+        let plan = plan_renewals(renewals, observed)?;
+        if plan.mutations.is_empty() {
+            return Ok(Some(plan.answers));
+        }
+        let candidate = PreparedCandidate::new(Candidate {
+            id: self.store.next_id()?,
+            codec: CANDIDATE_VERSION,
+            predicates: plan.predicates,
+            mutations: plan.mutations,
+            time: None,
+            result: Secret::new(b"fleetcap".to_vec()),
+        })
+        .map_err(|_| Error::Corrupt)?;
+        Ok(self.submit(candidate).await?.then_some(plan.answers))
+    }
+
+    /// THE TICK'S GRANT RENEWAL (M10 cold path, dark until the switch): every renewal of the
+    /// tick decided on the records as read and committed as ONE candidate of its own, holding
+    /// fleet cap rows only ([`plan_renewals`]). A conflict means another node's grant or return
+    /// committed first: the records are read again and the renewals decided again under a new
+    /// attempt id, never past a cap, up to [`RENEW_ATTEMPTS`] times; the line batch is never
+    /// touched. One answer per renewal, in order.
+    ///
+    /// EXACTLY ONCE: an uncertain outcome is [`Error::Unsettled`] now and its attempt is RETAINED
+    /// by this ledger handle (and its clones). The next call first re-drives that IDENTICAL
+    /// candidate ([`Self::redrive`]) before reading or planning anything: applied, it answers that
+    /// attempt's planned answers when it renewed the same (bucket, window)s as this call, so a
+    /// caller repeating the renewals it was not answered adopts the grant once; a definite
+    /// conflict plans afresh; still in doubt, driven elsewhere or fenced, it answers
+    /// [`Error::Unsettled`] and plans nothing. A re-driven grant for OTHER (bucket, window)s than
+    /// this call names cannot be answered here and stays counted, unadopted (a caller that
+    /// changes its renewals between ticks uses [`Self::renew_retaining`] with its own context).
+    pub async fn renew(&self, renewals: &[Renewal<'_>]) -> Result<Vec<Renewed>, Error> {
+        if renewals.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut keys = Vec::with_capacity(renewals.len());
+        for renewal in renewals {
+            keys.push((Box::<str>::from(renewal.bucket), renewal.window));
+        }
+        match self.redrive(&self.custody).await? {
+            Redriven::Clear | Redriven::NotApplied => {}
+            Redriven::Applied { context, answers } if context == keys => return Ok(answers),
+            Redriven::Applied { .. } | Redriven::InDoubt | Redriven::Driven | Redriven::Stopped => {
+                return Err(Error::Unsettled)
+            }
+        }
+        self.renew_retaining(&self.custody, renewals, keys).await
+    }
+
+    /// RULING 4, FIRST: re-drive the renewal `custody` holds, the IDENTICAL candidate under its
+    /// own writer, slot and sequence ([`CoreStore::retry`]), before anything new is read or
+    /// planned for its buckets. See [`Redriven`] for what each answer settles; `Applied` hands the
+    /// held answers and context to this caller alone, and takes them out of `custody`.
+    pub async fn redrive<C>(&self, custody: &RenewalCustody<C>) -> Result<Redriven<C>, Error> {
+        let Some(id) = custody.held_id() else {
+            return Ok(Redriven::Clear);
+        };
+        let submission = match self.store.retry(id).await {
+            Ok(submission) => submission,
+            // The facade no longer holds it: another caller took its decision and settles it.
+            Err(AccessError::UnknownOperation) => return Ok(Redriven::Driven),
+            Err(error) => return Err(error.into()),
+        };
+        Ok(match submission.result {
+            SubmitResult::Decided(decision) => match decision.as_ref() {
+                Decision::Applied(_) => match custody.settle(id) {
+                    Some(held) => Redriven::Applied {
+                        context: held.context,
+                        answers: held.answers,
+                    },
+                    None => Redriven::Driven,
+                },
+                Decision::ConditionConflict => {
+                    custody.settle(id);
+                    Redriven::NotApplied
+                }
+                _ => {
+                    custody.settle(id);
+                    Redriven::Stopped
+                }
+            },
+            // Applied nothing on a send with no earlier uncertainty: the facade freed it.
+            SubmitResult::NoEffect(_) => {
+                custody.settle(id);
+                Redriven::NotApplied
+            }
+            SubmitResult::Uncertain => Redriven::InDoubt,
+            SubmitResult::Busy => Redriven::Driven,
+            SubmitResult::Reconcile => Redriven::Stopped,
+        })
+    }
+
+    /// The tick's renewal as [`Self::renew`] decides it, RETAINED in `custody` with `context`
+    /// from just before its first crossing (so a tick abandoned mid-send leaves it held) until
+    /// the store's answer is known. Applied: the planned answers, and `custody` is empty again. A
+    /// conflict re-reads and decides again under a new attempt id, up to [`RENEW_ATTEMPTS`]
+    /// times. Uncertain (or fenced in doubt): [`Error::Unsettled`], and the attempt stays held
+    /// for [`Self::redrive`]. A renewal already held: [`Error::Unsettled`], nothing sent (the
+    /// caller re-drives it first).
+    pub async fn renew_retaining<C>(
+        &self,
+        custody: &RenewalCustody<C>,
+        renewals: &[Renewal<'_>],
+        mut context: C,
+    ) -> Result<Vec<Renewed>, Error> {
+        for _ in 0..RENEW_ATTEMPTS {
+            if custody.in_doubt() {
+                return Err(Error::Unsettled);
+            }
+            let observed = self.observe(renewals).await?;
+            let plan = plan_renewals(renewals, observed)?;
+            if plan.mutations.is_empty() {
+                return Ok(plan.answers);
+            }
+            let candidate = PreparedCandidate::new(Candidate {
+                id: self.store.next_id()?,
+                codec: CANDIDATE_VERSION,
+                predicates: plan.predicates,
+                mutations: plan.mutations,
+                time: None,
+                result: Secret::new(b"fleetcap".to_vec()),
+            })
+            .map_err(|_| Error::Corrupt)?;
+            // The facade keys its retained attempt by the candidate's operation id.
+            let id = PendingId(candidate.candidate().id.operation);
+            if custody
+                .retain(InDoubt {
+                    id,
+                    answers: plan.answers,
+                    context,
+                })
+                .is_err()
+            {
+                return Err(Error::Unsettled);
+            }
+            let submission = match self.store.submit(candidate).await {
+                Ok(submission) => submission,
+                Err(error) => {
+                    // Not admitted: nothing crossed.
+                    custody.settle(id);
+                    return Err(error.into());
+                }
+            };
+            match submission.result {
+                SubmitResult::Decided(decision) => match decision.as_ref() {
+                    Decision::Applied(_) => {
+                        return custody
+                            .settle(id)
+                            .map(|held| held.answers)
+                            .ok_or(Error::Unsettled);
+                    }
+                    Decision::ConditionConflict => match custody.settle(id) {
+                        Some(held) => context = held.context,
+                        None => return Err(Error::Unsettled),
+                    },
+                    _ => {
+                        custody.settle(id);
+                        return Err(Error::Unsettled);
+                    }
+                },
+                SubmitResult::NoEffect(failure) => {
+                    custody.settle(id);
+                    return Err(Error::Backend(failure));
+                }
+                SubmitResult::Uncertain | SubmitResult::Reconcile | SubmitResult::Busy => {
+                    return Err(Error::Unsettled);
+                }
+            }
+        }
+        Err(Error::Unsettled)
+    }
+
+    /// The values at `addresses`, in order, as one store read.
+    async fn read_values(
+        &self,
+        addresses: Vec<Address>,
+    ) -> Result<Vec<Option<Secret<Vec<u8>>>>, Error> {
+        let wanted = addresses.len();
         let ReadResult::Values {
             observed_at,
-            mut values,
+            values,
         } = self
             .store
             .backend()
             .read(Arc::new(Read {
                 dataset: self.store.info().dataset,
-                addresses: vec![address.clone()],
+                addresses,
                 time: None,
             }))
             .await?
         else {
             return Err(Error::Corrupt);
         };
-        if values.len() != 1 || observed_at.authority != self.store.info().clock_authority {
+        if values.len() != wanted || observed_at.authority != self.store.info().clock_authority {
             return Err(Error::Corrupt);
         }
+        Ok(values)
+    }
+
+    async fn read(
+        &self,
+        address: &Address,
+    ) -> Result<(Option<Secret<Vec<u8>>>, Option<Record>), Error> {
+        let mut values = self.read_values(vec![address.clone()]).await?;
         let value = values.pop().flatten();
         let record = match &value {
             Some(bytes) => Some(Record::decode(bytes.expose(&crate::seal::lend()))?),
@@ -583,6 +1149,12 @@ impl FleetCapStore {
             result: Secret::new(b"fleetcap".to_vec()),
         })
         .map_err(|_| Error::Corrupt)?;
+        self.submit(candidate).await
+    }
+
+    /// Submit a conditional candidate: `true` applied, `false` a concurrent writer made a
+    /// predicate false (nothing applied).
+    async fn submit(&self, candidate: PreparedCandidate) -> Result<bool, Error> {
         match self.store.submit(candidate).await?.result {
             SubmitResult::Decided(decision) => match decision.as_ref() {
                 Decision::Applied(_) => Ok(true),
@@ -593,6 +1165,100 @@ impl FleetCapStore {
             _ => Err(Error::Unsettled),
         }
     }
+}
+
+/// How many stored fleet cap records were written by a pre-release (1.6.0-dev) build. A
+/// pre-release record refuses its bucket until its window rolls, and a lifetime window never
+/// rolls, so the boot refusal of pre-release stores (BUSBAR-9029) counts these.
+/// One coherent scan of the fleet cap namespace (pages checked against one generation); a record
+/// that is neither pre-release nor current counts nothing here (claims refuse it as corrupt).
+/// A scan the namespace changed under (`Failure::StaleScan`) starts over, at most
+/// [`PRE_RELEASE_SCAN_ATTEMPTS`] times; then it is an error, never "none found", so boot refuses
+/// rather than passes a store it could not read whole.
+pub async fn pre_release_fleet_records(store: &CoreStore) -> Result<usize, Error> {
+    let mut attempt = 1;
+    loop {
+        match pre_release_scan(store).await {
+            Err(Error::Backend(busbar_contract::persistence::Failure::StaleScan))
+                if attempt < PRE_RELEASE_SCAN_ATTEMPTS =>
+            {
+                attempt += 1;
+            }
+            answer => return answer,
+        }
+    }
+}
+
+/// How many times [`pre_release_fleet_records`] starts a scan the namespace changed under.
+const PRE_RELEASE_SCAN_ATTEMPTS: usize = 4;
+
+/// One coherent scan for [`pre_release_fleet_records`].
+async fn pre_release_scan(store: &CoreStore) -> Result<usize, Error> {
+    let limits = store.limits();
+    let (mut after, mut generation, mut found) = (None::<Vec<u8>>, None::<u64>, 0_usize);
+    loop {
+        let page = store
+            .backend()
+            .scan(Arc::new(busbar_contract::persistence::Scan {
+                dataset: store.info().dataset,
+                namespace: NS,
+                prefix: Vec::new(),
+                after: after.clone(),
+                generation,
+                allow_change: false,
+                max_items: limits.scan_items,
+                max_bytes: limits.scan_bytes,
+            }))
+            .await?;
+        if generation.is_some_and(|seen| seen != page.generation) {
+            return Err(Error::Backend(
+                busbar_contract::persistence::Failure::StaleScan,
+            ));
+        }
+        generation = Some(page.generation);
+        if page.rows.len() > limits.scan_items
+            || page
+                .next
+                .as_ref()
+                .is_some_and(|next| page.rows.last().map(|(at, _)| &at.key) != Some(next))
+        {
+            return Err(Error::Corrupt);
+        }
+        let seal = crate::seal::lend();
+        for (at, value) in &page.rows {
+            if at.namespace != NS.0 {
+                return Err(Error::Corrupt);
+            }
+            if matches!(Record::decode(value.expose(&seal)), Err(Error::PreRelease)) {
+                found += 1;
+            }
+        }
+        match page.next {
+            Some(next) => after = Some(next),
+            None => return Ok(found),
+        }
+    }
+}
+
+#[cfg(test)]
+impl FleetCapStore {
+    /// Test seam: store `bytes` as the record of `(bucket, window)` when it has none (a record a
+    /// pre-release build left, say).
+    pub(crate) async fn seed_raw(
+        &self,
+        bucket: &str,
+        window: u64,
+        bytes: &[u8],
+    ) -> Result<bool, Error> {
+        self.put_bytes(address(bucket, window), None, bytes.to_vec())
+            .await
+    }
+}
+
+/// Test seam: where the record of `(bucket, window)` is stored.
+#[cfg(test)]
+pub(crate) fn record_address(bucket: &str, window: u64) -> Address {
+    address(bucket, window)
 }
 
 fn address(bucket: &str, window: u64) -> Address {
@@ -609,3 +1275,7 @@ fn address(bucket: &str, window: u64) -> Address {
 #[cfg(test)]
 #[path = "fleet_caps_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "fleet_caps_named_tests.rs"]
+mod named_tests;

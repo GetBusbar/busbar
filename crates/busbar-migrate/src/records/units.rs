@@ -15,7 +15,7 @@
 
 use busbar_kernel_ledger::cost::PLANE_LANE_SEP;
 
-use super::{Metering, Refusal, Units, UsageCell};
+use super::{Refusal, Units};
 
 /// A plane's map from the 1.5.5 count columns it owned to its declared units.
 #[derive(Clone, Copy, Debug)]
@@ -103,25 +103,6 @@ pub fn of_units(
         billable_requests: units.billable_requests,
         units: out,
     })
-}
-
-/// A 1.5.5 metering row as one 1.6.0 row: its lane is the row's 1.5.5 lane.
-///
-/// # Errors
-/// As [`of_units`].
-pub fn of_metering(row: &Metering, legacy: &LegacyColumns<'_>) -> Result<UnitCounts, Refusal> {
-    of_units(&row.lane, &row.units, legacy)
-}
-
-/// A 1.5.5 usage cell as one 1.6.0 row per lane, in the cell's order.
-///
-/// # Errors
-/// As [`of_units`].
-pub fn of_usage(cell: &UsageCell, legacy: &LegacyColumns<'_>) -> Result<Vec<UnitCounts>, Refusal> {
-    cell.lanes
-        .iter()
-        .map(|(lane, units)| of_units(lane, units, legacy))
-        .collect()
 }
 
 /// The per-unit totals of `rows`, in first-seen order: what a round trip compares with the 1.5.5

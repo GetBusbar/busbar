@@ -1,0 +1,5 @@
+# core-bytes ratchet (DOWN-ONLY): file size in bytes of the core-only (no linked plugins) release binary.
+# target-triple	profile	bytes
+# aarch64-unknown-linux-gnu/thin-cgu16: measured core-only dev-build, commit 3aeb64f3e4.
+# The fat1 row is added from the lean-matrix core-fat1 leg when it runs.
+aarch64-unknown-linux-gnu	thin-cgu16	86822536

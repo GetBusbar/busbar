@@ -132,19 +132,6 @@ impl OpShape {
         OpShape::Control,
     ];
 
-    /// MAY AN EXCHANGE OF THIS SHAPE BE ANSWERED INCREMENTALLY? The core's floor under
-    pub const fn may_stream(self) -> bool {
-        match self {
-            OpShape::Invoke => true,
-
-            OpShape::Catalogue
-            | OpShape::Fetch
-            | OpShape::Task
-            | OpShape::Subscribe
-            | OpShape::Control => false,
-        }
-    }
-
     /// The shape's own stable word, used as the `name` of the verb a protocol-surface shape carries
     pub const fn as_str(self) -> &'static str {
         match self {

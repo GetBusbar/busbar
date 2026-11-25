@@ -40,7 +40,9 @@
 //!   (`[package.metadata.busbar] needs = ["filesystem"]`), never by repo name (CC-64).
 //!
 //! Test code is never scanned: `tests/` trees, test files by name, `#[cfg(test)]` items and modules,
-//! `#[test]` fns. There is no allowlist: a finding is fixed in the code.
+//! `#[test]` fns. There is no allowlist: a finding is fixed in the code. One file is not read by S2, by
+//! a tested rule: the frozen-text home `FROZEN_TEXT_HOME` (frozen 1.5.5 customer text only, its shape
+//! checked instead).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -103,6 +105,11 @@ const AUTHN_WORDS: [&str; 7] = [
 ];
 /// S6: the only home of a chain runner's callers.
 const CHAIN_HOME: &str = "crates/busbar-kernel/src/auth/native_";
+/// S2 frozen-text home (designer 1, BOUNDARY-DESIGN-GROUPS G10): the one core file S2 does not read for
+/// concept words, the kernel's frozen 1.5.5 customer text the shadow-oracle golden pins byte for byte.
+/// Exactly this path; it holds only `const NAME: &str = "text";` items (anything else is a finding there),
+/// and every other rule still reads it.
+pub(crate) const FROZEN_TEXT_HOME: &str = "crates/busbar-kernel/src/frozen_customer_text.rs";
 /// S7: authn words a plane never states (core authenticates, then calls the plane), beside each issuer entry's
 /// `resource_paths:`. The plane's former route credential items are retired: the loader refuses them
 /// (`describe.retired`), so S7 names none.
@@ -1066,6 +1073,42 @@ pub(crate) fn chain_call_hits(file: &syn::File) -> Vec<(usize, String)> {
 // ---- core's tree ---------------------------------------------------------------------------------------------
 
 /// One finding line per hit: `<rel>:<line>: <what><note> (<rule>)`.
+/// S2 frozen-text home: `(line, what)` for every item of `FROZEN_TEXT_HOME` that is not frozen text, a
+/// `const NAME: &str = "text";` carrying doc comments at most.
+fn frozen_home_hits(file: &syn::File) -> Vec<(usize, String)> {
+    let text_const = |item: &Item| {
+        let Item::Const(constant) = item else {
+            return false;
+        };
+        let is_str = matches!(&*constant.ty, syn::Type::Reference(reference)
+            if matches!(&*reference.elem, syn::Type::Path(path)
+                if path.qself.is_none() && path.path.is_ident("str")));
+        let is_literal = matches!(
+            &*constant.expr,
+            Expr::Lit(ExprLit {
+                lit: Lit::Str(_),
+                ..
+            })
+        );
+        let docs_only = constant
+            .attrs
+            .iter()
+            .all(|attr| attr.path().is_ident("doc"));
+        is_str && is_literal && docs_only
+    };
+    file.items
+        .iter()
+        .filter(|item| !text_const(item))
+        .map(|item| {
+            (
+                span_lines(item).0,
+                "an item that is not a frozen text constant (`const NAME: &str = \"text\";`)"
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
 fn emit(findings: &mut Vec<String>, rel: &str, hits: Vec<(usize, String)>, rule: &str, what: &str) {
     for (line, note) in hits {
         findings.push(format!("{rel}:{line}: {what}{note} ({rule})"));
@@ -1112,17 +1155,29 @@ pub(crate) fn core_file_findings(
         }
         None => (&vocab.concept, &vocab.branch),
     };
-    let concept: Vec<(usize, String)> = concept_hits(text, file, list, &vocab.compounds)
-        .into_iter()
-        .map(|(line, word)| (line, format!("`{word}`")))
-        .collect();
-    emit(
-        &mut findings,
-        rel,
-        concept,
-        "S2 concept-words",
-        "the plugin concept word ",
-    );
+    // S2 frozen-text home: exactly that path, and only once it parses (its shape is what is read instead).
+    match file {
+        Some(home) if rel == FROZEN_TEXT_HOME => emit(
+            &mut findings,
+            rel,
+            frozen_home_hits(home),
+            "S2 frozen-text home",
+            "the frozen-text home holds ",
+        ),
+        _ => {
+            let concept: Vec<(usize, String)> = concept_hits(text, file, list, &vocab.compounds)
+                .into_iter()
+                .map(|(line, word)| (line, format!("`{word}`")))
+                .collect();
+            emit(
+                &mut findings,
+                rel,
+                concept,
+                "S2 concept-words",
+                "the plugin concept word ",
+            );
+        }
+    }
     if let Some(file) = file {
         emit(
             &mut findings,

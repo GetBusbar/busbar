@@ -29,7 +29,7 @@ const CURSOR_EXPIRED_DETAILS: &str = r#"{"type":"object","required":["oldest_ava
 const RANGE_DETAILS: &str = r#"{"type":"object","required":["max_buckets"],"properties":{"max_buckets":{"type":"integer"}}}"#;
 const PLUGIN_REFUSED_DETAILS: &str = r#"{"type":"object","required":["refusal","field","have","want","link"],"properties":{"refusal":{"type":"string"},"field":{"type":"string"},"have":{"type":"string"},"want":{"type":"string"},"link":{"type":["string","null"]},"byte":{"type":"integer"},"rule":{"type":"string"}}}"#;
 /// `PluginTextDetails` (section 1.3): a plugin's own words and code, scrubbed, never in `message`.
-const PLUGIN_TEXT_DETAILS: &str = r#"{"type":"object","required":["text","plugin_diag"],"properties":{"text":{"type":["string","null"]},"plugin_diag":{"type":["string","null"]},"condition":{"type":["string","null"]}}}"#;
+const PLUGIN_TEXT_DETAILS: &str = r#"{"type":"object","required":["text","plugin_diag"],"properties":{"text":{"description":"The plugin's own words, scrubbed: lossy UTF-8, at most 512 characters, control and bidirectional format characters removed; never in `message`. On `plugin_rejected` from a plane admin route the status is core's closed map: 400, 403, 404, 409, 412, 413, 415, 422 and 429 kept, any other 4xx (401 and 407 included) 400.","type":["string","null"]},"plugin_diag":{"type":["string","null"]},"condition":{"type":["string","null"]}}}"#;
 /// The `details` of `config_candidate_refused` (DES-NATIVE-HOOKS-PARITY r3 B.2(2)): why the candidate was refused
 /// and core's scrubbed words naming what refused it.
 const CANDIDATE_REFUSED_DETAILS: &str = r#"{"type":"object","required":["cause","detail"],"properties":{"cause":{"type":"string"},"detail":{"type":"string"}}}"#;
@@ -144,7 +144,24 @@ pub const REASONS: &[ReasonRow] = &[
     row!("view_unavailable", "unavailable", 503),
     row!("config_locked", "conflict", 409),
     row!("plugin_refused", "conflict", 409, details PLUGIN_REFUSED_DETAILS),
-    row!("plugin_rejected", "invalid_request", 400, details PLUGIN_TEXT_DETAILS),
+    // A plane's own admin refusal (S-PLANE-ADMIN-TEXT): its status through core's closed map, the
+    // plane's words only in `details.text`; a plane 401/407 and every unlisted 4xx ride on 400.
+    ReasonRow {
+        reason: "plugin_rejected",
+        code: "invalid_request",
+        http: 400,
+        also: &[
+            ("forbidden", 403),
+            ("not_found", 404),
+            ("conflict", 409),
+            ("invalid_request", 412),
+            ("request_too_large", 413),
+            ("invalid_request", 415),
+            ("invalid_request", 422),
+            ("rate_limited", 429),
+        ],
+        details_schema: PLUGIN_TEXT_DETAILS,
+    },
     row!("config_candidate_refused", "invalid_request", 400, details CANDIDATE_REFUSED_DETAILS),
     // The frozen codes that no condition names.
     row!("method_not_allowed", "method_not_allowed", 405),

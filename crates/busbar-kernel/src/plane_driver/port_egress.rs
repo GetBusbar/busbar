@@ -239,7 +239,7 @@ pub trait PortUpstream: Send + Sync {
             visit(
                 lane,
                 ReportedHardDown {
-                    pool: reported,
+                    member_set: reported,
                     destination: reported,
                 },
             );
@@ -858,13 +858,10 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
                     };
                     // VERIFY (ONE-PATH step 2): a member the operator's approval does not cover is
                     // never dialled (audited `destination_unverified`); the walk moves on.
-                    if let Err(why) = s.verify.member(&candidate.upstream, candidate.flags) {
-                        tracing::warn!(
-                            member = %candidate.upstream,
-                            flags = candidate.flags,
-                            ?why,
-                            "DIAG-B8 the walk skips a member the operator's approval does not cover"
-                        );
+                    if s.verify
+                        .member(&candidate.upstream, candidate.flags)
+                        .is_err()
+                    {
                         s.untrusted.set(true);
                         continue;
                     }
@@ -1798,10 +1795,6 @@ impl PortEgress {
             .map(|(http, fields)| http.caller_head(fields));
         if let Some(receipt) = receipt {
             route.native_member_grants = Some(Arc::clone(receipt.shared_member_grants()));
-            route.authorization = facts
-                .pending
-                .as_ref()
-                .map(|pending| Arc::clone(pending.context().generation().core().units()));
         }
         if let Some(member) = bound {
             // The bound member, named by the set's own shared texts: no name is copied.

@@ -13,7 +13,23 @@ All notable changes to Busbar are documented here. The format is based on
 - **Three metric families are renamed.**
   1.6.0 Changed: `busbar_pool_queued` is now `busbar_member_set_queued`; `busbar_key_tokens_total` is now `busbar_key_units_total` (with a `unit` label); `busbar_bucket_tokens` is now `busbar_bucket_units` (its `tier` label is now `unit`). The old names are not emitted, so dashboards and alerts on them return no data until rewritten. See [the upgrade guide](docs/migration-1.6.md#renamed-metric-families).
 
-- **`advanced.worker_threads` sets the data worker count again, as in 1.5.5.** 1.6.0 Fixed: the key was accepted and ignored, so every node ran one data worker per usable CPU core. A stated count now starts exactly that many data workers (read once at start; a reload or document edit that changes it is reported as pending a restart); unset, one per usable core as before. A value outside 1 to 65,535 is refused when the configuration is read, naming the key and the range. `BUSBAR_WORKER_THREADS` and `TOKIO_WORKER_THREADS` stay ignored (`BUSBAR-3029`).
+- **`advanced.worker_threads` sets the data worker count again, as in 1.5.5.** 1.6.0 Fixed: the key was accepted and ignored, so every node ran one data worker per usable CPU core. A stated count now starts exactly that many data workers (read once at start; a reload or document edit that changes it is reported as pending a restart); unset, one per usable core as before. A count above 128 runs 128 (said once at start, never refused); `0`, a negative number and a non-number are refused when the configuration is read, naming the key. `BUSBAR_WORKER_THREADS` (over the key) and `TOKIO_WORKER_THREADS` (for an unset key) choose the count again in the order 1.5.5 used; one that is not a positive integer is said once (`BUSBAR-3029`, never echoing its value) and the next source decides.
+
+- **A plane's JUDGE name lookups are rate limited per plane instance.**
+  1.6.0 Added: a plane instance may make core resolve at most 64 names a second through JUDGE
+  (`JUDGE_RESOLVE`), in bursts of 128, on top of the limit on lookups in flight. A lookup past that is
+  not made: the plane is answered `DEST_UNRESOLVABLE`, the refusal is counted
+  (`busbar_plane_judge_rate_limited_total`), and busbar logs it once per process as BUSBAR-7114. The
+  refusal is audited as `plane_judge_rate_limited` at most once a minute per plane instance; the row
+  names the instance and states the refusals held since the last row, never the destination (admin API
+  revision 24). A judgement the name alone decides costs none of the allowance.
+
+- **A plane JUDGE in the operator-infrastructure egress class is refused.**
+  1.6.0 Changed: a plane's JUDGE intent stating class 2 (operator-infrastructure) cuts the session as
+  the plane's fault, before the destination guard is asked, logged as BUSBAR-6014. Before, it was
+  judged, and because that class refuses no private address a plane was told "allowed" for one (no
+  dial followed the answer). Judge a destination a plane names in the default, provider, open-web or
+  loopback-allowed class. The unused `dest.judge` host service is removed.
 
 - **Hook signal, export stream and export field names are kind-generic.**
   1.6.0 Changed: core names kinds, never a plugin, so the names that carried a plugin word moved: signals `requested_model` to `requested_member` and `response_tokens_out` to `response_units_out`; streams `decisions` to `routing`, `prompts` to `request_content`, `completions` to `response_content`; fields `pool` to `member_set`, `model` to `member`, `model_requested` and `model_served` to `member_requested` and `member_served`, `tokens_in` and `tokens_out` to `units_in` and `units_out`, `messages` to `request_items`, `finish_reason` to `end_reason`. Stream numbers and field bits are unchanged. 1.6.0 Removed: the `request_tool_count` hook signal, the `REQUEST_HAS_TOOLS` request flag and the `PJ_TOOL_COUNT` projection fact (a plane states such a count as its own projection field); hook signal bits after it move down by one. Hook and export plugins rebuild; the full 1.5.5 to 1.6.0 table is in [the upgrade guide](docs/migration-1.6.md#hook-signal-export-stream-and-export-field-names) and [the plugin SDK guide](docs/plugin-sdk-migration-1.6.md#hook-signal-export-stream-and-export-field-names).
@@ -79,6 +95,12 @@ All notable changes to Busbar are documented here. The format is based on
 
 ### Upgrade notes
 
+- **A core audit flusher that ends unexpectedly refuses record-creating requests at once.** If the
+  flusher ends before its stop (a panic in a flush, or its task is lost), requests that need a
+  record are refused with 503 `durability_unavailable` from that moment until the process is
+  restarted, with a `DURABILITY_STALLED` error logged; before, the node kept admitting paid work it
+  would never record. A graceful stop is unchanged.
+
 - **Pool-scoped keys reach only their pools on every path (security, #462).** A key restricted to
   some pools now reaches only those pools on every plane path, native and legacy. Before, a plane
   seat with no declared scope kind let it walk every pool and reach every command registration. A
@@ -112,10 +134,17 @@ All notable changes to Busbar are documented here. The format is based on
   v1.6.0-dev.1 to dev.3 may hold A2A task rows that still count against the active-task limit;
   re-initialise their A2A task records. No 1.5.5 store is affected (A2A tasks are new in 1.6.0).
 
-- A hooked request's projection is read in place: hooks see the plane's arena without copying the
-  prompt, a request stage reuses at most two arenas whatever its rewrite count, and a plane that
-  asks for more projection room than its input can need is refused and counted by
-  `busbar_hook_project_over_cap_total{part}`.
+- A plane's `request` answer is held to the host's projection caps: ONE document per answer (a
+  CONVERSATION or a CONTENT, never both, never twice; a CONVERSATION's size is held by the request
+  body limit), a CONTENT of at most 4 MiB, each declared PROJECT_FIELD key at most once (a plane
+  declares at most 64, each value at most 1,024 bytes) and each projection fact id at most once.
+  Past a cap the answer is refused as a plane fault and counted by
+  `busbar_hook_project_over_cap_total{part}` (`conversation`, `content`, `fields`, `facts`); the
+  warning names the plane instance, the record tag and its size, never its bytes, and is
+  rate-limited (the 1st, 2nd, 4th, 8th... refusal of an instance). A hook's REWRITE is held to the
+  cap of the document it replaces (4 MiB for a CONTENT, the plane's whole-answer limit for a
+  CONVERSATION). The hook stage takes a plane's document by move, so a request holds at most two
+  copies of it (the plugin's answer buffer, wiped at its release, and the stage's wiping buffer).
 - Every hook call is counted and timed: `busbar_hook_calls_total{hook,point}`,
   `busbar_hook_call_failures_total{hook,point,reason}` and
   `busbar_hook_call_duration_seconds{hook,point}`, by the hook's configured name and its call point
@@ -940,7 +969,7 @@ Details are in [the 1.6.0 migration guide](docs/migration-1.6.md).
   `advanced.allow_destinations` entry that names a cloud-metadata host, address, or /32 or /128 equal
   to one refuses startup (BUSBAR-3134). `security.blocked_metadata_hosts` still extends the
   denylist. BUSBAR-5045 is retired. Signed by the owner on 2026-11-13.
-- 1.6.0 Breaking: plugin ABI rules frozen for 1.6.0: a plane declaring the retired trust role `TRUST_PRIVATE_REACH` (4) or an operator-infrastructure need over a framed transport without `target_from` is refused (BUSBAR-6017); `dest.judge` refuses the operator-infrastructure class or any egress class outside the defined set and a mid-stream upgrade refuses an offered name that is not the dialled host (BUSBAR-6014).
+- 1.6.0 Breaking: plugin ABI rules frozen for 1.6.0: a plane declaring the retired trust role `TRUST_PRIVATE_REACH` (4) or an operator-infrastructure need over a framed transport without `target_from` is refused (BUSBAR-6017); a plane JUDGE in the operator-infrastructure class is refused as the plane's fault (the plane JUDGE refusal, published as BUSBAR-6014; a plane may not ask the destination guard under a class that belongs to an operator-configured target) and a mid-stream upgrade refuses an offered name that is not the dialled host (BUSBAR-6014).
   The 1.6.0 ABI has no `UPGRADE_VERIFY_OFF` flag (BUSBAR-6015 is retired: nothing emits it); a CA
   PEM through `trust_from` stays honoured in 1.6.x, deprecated and refused from 1.7.0.
 - 1.6.0 Breaking: `POST /api/v1/admin/ledger/amend-rate-history` is served on every node and needs only a `full` admin grant, with no operator key or signature.

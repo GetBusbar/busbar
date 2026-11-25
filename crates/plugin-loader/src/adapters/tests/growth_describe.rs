@@ -501,3 +501,21 @@ fn a_route_admission_body_is_pinned_and_a_short_one_is_refused() {
         DescribeInvalid("describe.route_admission")
     );
 }
+
+/// MET-05 (designer 2 point 5): a plane declares at most 64 D_PROJECT_KEY items, judged at describe (so at
+/// check, before any request), so one answer's PROJECT_FIELDs total at most 64 x 1,024 bytes and are held as
+/// one bit each.
+#[test]
+fn a_plane_declares_at_most_64_projection_keys() {
+    let mut r = Reply::new();
+    route(&mut r, p::CALLER_HOLDER);
+    for at in 0..64 {
+        r.put_text(t::D_PROJECT_KEY, &format!("key_{at}")).unwrap();
+    }
+    assert_eq!(describe(&r).expect("64 keys load").project_keys.len(), 64);
+    r.put_text(t::D_PROJECT_KEY, "key_64").unwrap();
+    assert_eq!(
+        describe(&r).err(),
+        Some(DescribeInvalid("describe.project_key"))
+    );
+}

@@ -113,94 +113,6 @@ pub type Later = Box<dyn FnOnce(Stored) + Send>;
 /// Completion of one invocation-bound durable observation exchange.
 pub type ObservationDone = Box<dyn FnOnce(Result<Vec<u8>, &'static str>) + Send>;
 
-/// One trust key a plane names (`trust.decide`): a counterparty of the calling instance, and
-/// optionally one item there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TrustKeyRef<'a> {
-    /// The counterparty.
-    pub counterparty: &'a str,
-    /// The item there; `None` = the counterparty as a whole.
-    pub item: Option<&'a str>,
-}
-
-/// Borrowed outbound custody request. Caller and unit authority are host supplied.
-#[derive(Clone, Copy)]
-pub struct OutboundAuthorization<'a> {
-    /// Publish, bind, revoke or prepare (`OUTBOUND_*`).
-    pub action: u32,
-    /// Declared outbound need index.
-    pub need: u32,
-    /// Declared need member.
-    pub member: &'a str,
-    /// Exact final outbound URL, including request target.
-    pub resource: &'a str,
-    /// Public nonsecret identity; never authority.
-    pub connection: &'a str,
-    /// Revision required by this operation, or zero for initial publication and preparation.
-    pub expected_revision: u64,
-    /// Publication or preparation expiry in Unix seconds; zero for bind and revoke.
-    pub expires_at_unix: u64,
-    /// Credential header name, for field-value PUBLISH only.
-    pub field_name: &'a str,
-    /// Opaque sealed field value for PUBLISH or sealed request body for PREPARE/PUBLISH_BODY.
-    pub credential: &'a [u8],
-}
-
-impl std::fmt::Debug for OutboundAuthorization<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OutboundAuthorization")
-            .field("action", &self.action)
-            .field("need", &self.need)
-            .field("member", &self.member)
-            .field("resource", &self.resource)
-            .field("connection", &self.connection)
-            .field("expected_revision", &self.expected_revision)
-            .field("expires_at_unix", &self.expires_at_unix)
-            .field("field_name", &self.field_name)
-            .field("credential", &"[REDACTED]")
-            .finish()
-    }
-}
-
-/// What `snapshot.read` answers, before the loader lays it out.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Snapshot {
-    /// The families, in the host's order.
-    Families(Vec<crate::export_calls::Family>),
-    /// Not ready yet (the recorder is not installed): the caller answers "not ready, retry".
-    NotReady,
-    /// Refused, for this reason (the caller was not granted the snapshot, or the host has none).
-    Refused(&'static str),
-}
-
-impl Snapshot {
-    /// Pointer-free completion custody. The loader lays out ABI pointers only
-    /// when delivering into the current caller-owned buffer.
-    pub fn stored(self) -> Stored {
-        match self {
-            Self::Families(families) => match serde_json::to_vec(&families) {
-                Ok(bytes) => {
-                    let mut stored = Stored::ready(families.len() as u64);
-                    stored.bytes = bytes;
-                    stored
-                }
-                Err(_) => {
-                    let mut stored = Stored::refused("snapshot encoding failed");
-                    stored.outcome = Outcome::Failed;
-                    stored
-                }
-            },
-            Self::NotReady => {
-                let mut stored = Stored::refused("the snapshot is not ready");
-                stored.outcome = Outcome::Failed;
-                stored.value = crate::services::codes::service::SNAPSHOT_NOT_READY_VALUE;
-                stored
-            }
-            Self::Refused(why) => Stored::refused(why),
-        }
-    }
-}
-
 /// A `unit.nest` request, as the host copied it out of the caller's `in`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NestAsk {
@@ -258,9 +170,6 @@ impl DiskRotate {
 
 /// The rotation a destination gets when its manifest declares no `keep` for it: 1.5.5's
 pub const DISK_ROTATE_UNDECLARED: DiskRotate = DiskRotate::Truncate;
-
-/// How many archives the host keeps for a destination it rotates by rename without a declared
-pub const DISK_KEEP: u32 = 9;
 
 /// What one `disk.append` did, as the disk lane reports it and the mechanism stores it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

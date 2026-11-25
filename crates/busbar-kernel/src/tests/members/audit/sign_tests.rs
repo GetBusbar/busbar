@@ -8,7 +8,7 @@ use busbar_contract::{
         Audit as AuditStep, KernelSeal, LocatorPtr, MeterClassId, Origin, OriginKind, Outcome,
         ReasonCode, StepName, UnitKey,
     },
-    ClassDirection,
+    ids::ClassDirection,
 };
 
 use super::digest_fields;

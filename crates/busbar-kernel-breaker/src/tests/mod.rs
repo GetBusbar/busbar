@@ -386,12 +386,12 @@ fn a_live_pool_inherits_the_report_but_a_persisted_snapshot_has_no_known_cause()
     let dest = DestinationId::new(2);
     assert!(unit.hard_down_stated(dest, Some("operator detail"), NOW));
     let pool = unit.cell("pool", dest);
-    assert!(unit.reported_hard_down("pool", dest).pool);
+    assert!(unit.reported_hard_down("pool", dest).member_set);
     let snap = pool.snapshot();
     pool.restore(snap);
     assert_eq!(pool.snapshot(), snap);
     let report = unit.reported_hard_down("pool", dest);
-    assert!(!report.pool);
+    assert!(!report.member_set);
     assert!(report.destination);
     assert_eq!(
         unit.hard_down_reason(dest).as_deref(),
@@ -1157,19 +1157,19 @@ fn a_failed_half_open_probe_changes_the_stated_hard_down_to_transient() {
     let dest = DestinationId::new(9);
     let pool = unit.cell("pool", dest);
     assert!(unit.hard_down_stated(dest, Some("operator detail"), NOW));
-    assert!(unit.reported_hard_down("pool", dest).pool);
+    assert!(unit.reported_hard_down("pool", dest).member_set);
     assert!(matches!(pool.acquire(NOW + 1), ProbeAdmit::ProbeWon(_)));
     let cfg = consecutive_cfg(10, 300);
     assert_eq!(
         pool.record_failure(NOW + 1, &cfg, None, 3600),
         FailureEffect::Reopened
     );
-    assert!(!unit.reported_hard_down("pool", dest).pool);
+    assert!(!unit.reported_hard_down("pool", dest).member_set);
 
     let deadline = pool.cooldown_until();
     assert!(matches!(pool.acquire(deadline), ProbeAdmit::ProbeWon(_)));
     assert!(pool.record_success(deadline));
-    assert!(!unit.reported_hard_down("pool", dest).pool);
+    assert!(!unit.reported_hard_down("pool", dest).member_set);
 }
 
 #[test]

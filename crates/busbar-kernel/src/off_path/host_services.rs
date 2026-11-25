@@ -22,11 +22,6 @@ use crate::host_services::{
 use crate::host_work::{RecoveryBinding, Reference, Work};
 use crate::trust::book::{DecidedBy, Effect, KeyRow, Reviewed, Ruling};
 
-/// The monotonic origin a services instance measures `mono_ns` from, read once as it is built.
-pub(crate) fn boot_instant() -> Instant {
-    Instant::now()
-}
-
 /// A plane instance's own lane, `<instance><PLANE_LANE_SEP>`, spelled once at its exact length as
 /// the instance is admitted: every unit of the instance reads this one shared text
 /// (the money `Lane::shared`) rather than spelling its own.
