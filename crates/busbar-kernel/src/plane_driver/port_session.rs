@@ -2386,6 +2386,17 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         self.data.as_ref()
     }
 
+    /// Test support: the session holds `held` on `exchange`, as the resolver leaves an attached
+    /// CHANNEL or an accepted rendezvous's bridge (`port_intents`), for a test outside this module.
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(
+        &mut self,
+        exchange: u32,
+        held: Box<dyn super::port_channels::Held>,
+    ) {
+        self.held.insert(exchange, held);
+    }
+
     pub(crate) fn is_command(&self) -> bool {
         self.admitted
             .as_ref()

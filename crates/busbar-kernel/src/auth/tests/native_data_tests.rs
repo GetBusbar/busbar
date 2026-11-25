@@ -2439,8 +2439,27 @@ enum Opening {
     ExchangeMessage,
     /// EX_MSG to exchange 1.
     MessageToExchange,
+    /// EX_MSG to exchange 1 alone, with no exchange opened beside it: the message to what the
+    /// session already holds there ([`HeldExchange`]), if anything.
+    MessageToHeld,
     /// UP_MSG on exchange 0, in a session that is no message session.
     MessageOnExchangeZero,
+}
+
+/// What the session already holds on exchange 1 before the plane goes on from a piece: a channel
+/// core attached on an earlier CHANNEL (`false`), or an accepted rendezvous's media bridge
+/// (`true`). Only its kind is read: nothing is carried before admission.
+struct HeldExchange(bool);
+impl crate::plane_driver::port_channels::Held for HeldExchange {
+    fn send<'a>(&'a mut self, _: &'a [u8], _: bool) -> BoxFut<'a, Result<(), RecordsDenied>> {
+        panic!("nothing is carried before admission")
+    }
+    fn ready(&mut self, _: &[u8]) -> Result<(), RecordsDenied> {
+        panic!("nothing is readied before admission")
+    }
+    fn rendezvous(&self) -> bool {
+        self.0
+    }
 }
 
 /// The fixture plane, forwarding its request and opening what its [`Opening`] names.
@@ -2512,6 +2531,12 @@ impl crate::plane_driver::port_session::Calls for OpeningCalls {
                     bytes: b"m",
                 });
             }
+            Opening::MessageToHeld => sink(PlaneOut::ExMsg {
+                exchange: 1,
+                flags: 0,
+                stream: 0,
+                bytes: b"m",
+            }),
             Opening::MessageOnExchangeZero => sink(message),
         }
         Ok(())
@@ -2561,21 +2586,44 @@ impl crate::plane_driver::port_session::Calls for OpeningCalls {
 /// on the attempt's own member once the reply before it ended (`port_upstream::run_attempts`), so the
 /// answer that opens it is taken. A DATA unit with no resource selection drives a CHANNEL as it
 /// drives its selected command (`Task::command`): core attaches it to the session's own upstream
-/// under the unit's channel budget, so the answer that states it is taken too. Every message a DATA
-/// unit does not drive stays refused: one on the further exchange, one to it (EX_MSG), and one on
-/// exchange 0 outside a message session.
+/// under the unit's channel budget, so the answer that states it is taken too, and so is an EX_MSG
+/// to a channel the session holds. A DATA unit carrying a resource selection drives no channel: its
+/// CHANNEL is refused. Every message a DATA unit does not drive stays refused: one on the further
+/// exchange, one to it (EX_MSG), one to a held rendezvous, and one on exchange 0 outside a message
+/// session.
 #[tokio::test]
 async fn native_data_further_exchange_is_driven_and_its_messages_stay_refused() {
-    // Taken: (the further exchanges, the intent count) the answer carries; `None` = refused.
-    for (opening, taken) in [
-        (Opening::Exchange, Some((vec![1u32], 0usize))),
-        (Opening::Channel, Some((vec![], 1))),
-        (Opening::ExchangeMessage, None),
-        (Opening::MessageToExchange, None),
-        (Opening::MessageOnExchangeZero, None),
+    const NO_SELECTION: bool = false;
+    const SELECTS: bool = true;
+    const CHANNEL: Option<bool> = Some(false);
+    const RENDEZVOUS: Option<bool> = Some(true);
+    // Per row: what the plane opens, whether the unit carries a resource selection, what the
+    // session holds on exchange 1 ([`HeldExchange`]), and what is taken: (the further exchanges,
+    // the intent count, the EX_MSG count) the answer carries; `None` = refused.
+    for (opening, selects, held, taken) in [
+        (
+            Opening::Exchange,
+            NO_SELECTION,
+            None,
+            Some((vec![1u32], 0usize, 0usize)),
+        ),
+        (Opening::Channel, NO_SELECTION, None, Some((vec![], 1, 0))),
+        // XD-MCP-3 x1 (2A-sec 20:29): a selection-carrying unit is refused its CHANNEL ...
+        (Opening::Channel, SELECTS, None, None),
+        // ... an EX_MSG reaches a held channel, and never a held rendezvous.
+        (
+            Opening::MessageToHeld,
+            NO_SELECTION,
+            CHANNEL,
+            Some((vec![], 0, 1)),
+        ),
+        (Opening::MessageToHeld, NO_SELECTION, RENDEZVOUS, None),
+        (Opening::ExchangeMessage, NO_SELECTION, None, None),
+        (Opening::MessageToExchange, NO_SELECTION, None, None),
+        (Opening::MessageOnExchangeZero, NO_SELECTION, None, None),
     ] {
         // One fixture per request: a replayed request would be refused before the plane is asked.
-        let f = fixture_with(true, false, Vec::new());
+        let f = fixture_with(true, selects, Vec::new());
         let (request, wire, cx, _owner) = arrival(&f, 1);
         let authorized = f
             .route
@@ -2588,7 +2636,7 @@ async fn native_data_further_exchange_is_driven_and_its_messages_stay_refused() 
         let mut allocation = NativeDataAllocation::register(authorized).unwrap();
         let audit = audit_custody(&mut allocation);
         let pending = Arc::new(allocation.into_pending(|_| panic!("no money is asked here")));
-        let calls = OpeningCalls(PlaneCalls(AtomicUsize::new(0), false), opening);
+        let calls = OpeningCalls(PlaneCalls(AtomicUsize::new(0), selects), opening);
         let effects = DataEffects(&pending);
         let withheld = pending.withheld();
         let begun = pending
@@ -2624,6 +2672,9 @@ async fn native_data_further_exchange_is_driven_and_its_messages_stay_refused() 
                     &effects,
                 )
                 .and_then(|(mut task, _)| {
+                    if let Some(rendezvous) = held {
+                        task.hold_for_test(1, Box::new(HeldExchange(rendezvous)));
+                    }
                     // The plane goes on from a piece: its answer opens the further exchange.
                     task.piece(busbar_plugin_abi::plane::FROM_CLIENT, 0, 0, b"", &effects)
                 })
@@ -2633,7 +2684,7 @@ async fn native_data_further_exchange_is_driven_and_its_messages_stay_refused() 
                         .iter()
                         .map(|exchange| exchange.id)
                         .collect::<Vec<u32>>();
-                    (exchanges, next.intents.len())
+                    (exchanges, next.intents.len(), next.ex_msgs.len())
                 })
             })
             .unwrap();
@@ -2641,12 +2692,12 @@ async fn native_data_further_exchange_is_driven_and_its_messages_stay_refused() 
             assert_eq!(
                 begun.as_ref().ok(),
                 Some(&expected),
-                "{opening:?}: what it opens is taken: {begun:?}"
+                "{opening:?} (selects: {selects}, holds: {held:?}): what it opens is taken: {begun:?}"
             );
         } else {
             assert!(
                 matches!(begun, Err(SessionError::NotDriven)),
-                "{opening:?} is refused on a DATA unit: {begun:?}"
+                "{opening:?} (selects: {selects}, holds: {held:?}) is refused on a DATA unit: {begun:?}"
             );
         }
         assert!(pending.execution().is_none(), "{opening:?}: nothing ran");
