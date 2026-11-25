@@ -9,11 +9,11 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use super::{DatagramAudit, PathRefusal, TargetJudge};
+use super::{DatagramAudit, PathRefusal};
 use crate::conns::{StackText, IP_TEXT};
 use crate::guard::{canonical, Guard};
 
-/// The [`TargetJudge`] over the connector's [`Guard`].
+/// The egress judge of every PATH_TARGET, over the connector's [`Guard`].
 pub struct EgressTargets {
     guard: Arc<Guard>,
     class_of: Arc<dyn Fn(u32) -> u32 + Send + Sync>,
@@ -62,8 +62,9 @@ fn one_far_host(ip: IpAddr) -> bool {
     }
 }
 
-impl TargetJudge for EgressTargets {
-    fn judge(&self, route: u32, addr: SocketAddr) -> Result<(), PathRefusal> {
+impl EgressTargets {
+    /// Ok = the address may become a path; Err(Denied) = never a byte to it (one audit row names the refusal).
+    pub fn judge(&self, route: u32, addr: SocketAddr) -> Result<(), PathRefusal> {
         if self.admits(route, addr) {
             return Ok(());
         }
@@ -81,7 +82,7 @@ mod tests {
     use busbar_kernel::audit::auditlog::AuditRowInput;
 
     use super::EgressTargets;
-    use crate::datagram::{DatagramAudit, PathRefusal, TargetJudge};
+    use crate::datagram::{DatagramAudit, PathRefusal};
     use crate::guard::Guard;
 
     const ROUTE: u32 = 7;

@@ -19,7 +19,7 @@
 //! | `budget.rs` | unproven-path caps | [`budget::UnprovenBudget`] |
 //! | `proof.rs` | PATH_PROVEN acceptance | `fn accept_proven(&Path, now) -> Result<(), PathRefusal>` |
 //! | `liveness.rs` | liveness | [`liveness::Liveness`] |
-//! | `target.rs` | PATH_TARGET + egress | `EgressTargets` ([`TargetJudge`]) |
+//! | `target.rs` | PATH_TARGET + egress | `EgressTargets` (the egress judge of every PATH_TARGET) |
 //! | `secure.rs` | SECURE / keying | `DtlsAssociation` ([`PathSecurity`]) on the crypto facade's DTLS |
 //! | `port.rs`, `session.rs`, `carrier.rs` | session / port bind | the UDP port per session, the transport session task, the kernel traits |
 
@@ -102,13 +102,6 @@ pub enum PathRefusal {
     /// The session already holds [`MAX_PATHS`] paths, or a PATH_TARGET past the [`MAX_TARGETED_PATHS`] the session
     /// made in its life.
     Full,
-}
-
-/// Row "PATH_TARGET + egress": judge one far address a session named before a path id exists or any byte is
-/// sent to it. `route` is the plane route whose session opened the datagram session (its egress class).
-pub trait TargetJudge: Send + Sync + 'static {
-    /// Ok = the address may become a path; Err(Denied) = never a byte to it.
-    fn judge(&self, route: u32, addr: SocketAddr) -> Result<(), PathRefusal>;
 }
 
 /// The digest algorithm and value a session stated in SECURE (`SecureRec.alg` FP_*, the tail).
