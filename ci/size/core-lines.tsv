@@ -34,6 +34,7 @@
 # money switch landing (1A-switch APPROVED 3c3715583f; 1B core-lines APPROVED +616 with w1 exact row last commit, w2 lower than dev): total 433272 -> 416790, the exact count (cl.sh = count2.sh rule) at the landing tip = 3c3715583f merged with dev ae9549c97d, no headroom; -16482 = the money switch.
 # pt1/round-n7: total 416790 -> 416818, the exact count at the round tip, no headroom; +28 = IDEMPOTENCY-FROM-ROUTER 111d3a1017 (busbar-core-admin verb.rs +28: the router's one Idempotency-Key rule layer_replays + layer_idempotent; generation.rs net 0; 2A APPROVED 02:35); H1 9d15d3c945 is tools/openapi-gen only (0); approved fixes, 19:42 standing term.
 # pt1/round-n8: total 416818 -> 416954, the exact count at the round tip, no headroom; +136 = MCP-ORIGIN-TARGET 370c8fa267 (kind INTERFACE, plane revision 2 UP_ORIGIN_PATH + ADDED-tag judging; 2A-sec + 2A-move APPROVED 03:30): plugin-abi kinds/plane.rs +45, kernel far_end.rs +32 / port_session.rs +16 / port_egress.rs +2 / route.rs +1, plugin-loader adapters/plane.rs +17 / instance.rs +9, ports codec/fallback_usage.rs +13 / plane.rs +1; approved fix (XD-MCP-4), 19:42 standing term (1B asked to confirm for an interface item).
+# pt1/round-n9: total 416954 -> 416950, the exact count at the round tip, no headroom; -4 = CAPACITY-SHED-b 7c353f7a33 (kernel limits/process_admission.rs; 1A-switch APPROVED 04:15); RATECARD a70bd9981b tests only (0).
 # crate	lines
 busbar	54494
 busbar-artifact-metadata	701
@@ -60,4 +61,4 @@ busbar-ports	4406
 busbar-seal	41
 busbar-secure	347
 plugin-loader	21030
-total	416954
+total	416950
