@@ -1361,10 +1361,6 @@ async fn create_key_owned(
     if let Some(message) = wildcard_refusal(plane_scopes.as_deref()) {
         return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
     }
-    if let Some(message) = caller_grant_refusal(&live_caller_sets(&app), plane_scopes.as_deref()) {
-        return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
-    }
-
     // The issued credential this mint asks for: the kind and shape an admitted auth plugin declares.
     let issued = match req.issued_kind(app.auth.issued_shapes()) {
         Ok(issued) => issued,
@@ -1468,6 +1464,11 @@ async fn create_key_owned(
         Ok(ttl) => now.saturating_add(ttl),
         Err(msg) => return key_err(who, &AdminError::Validation(msg), Cond::KeyExpiryFields),
     };
+    // KC1: the 3188 check runs AFTER the ceiling: a capped minter never learns live set names from which refusal
+    // it gets.
+    if let Some(message) = caller_grant_refusal(&live_caller_sets(&app), plane_scopes.as_deref()) {
+        return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
+    }
 
     if req.group.is_none() && req.parent.is_some() {
         return key_err(
@@ -1973,9 +1974,6 @@ async fn update_key_owned(
         let app = handle.load();
         caller_grant_refusal(&live_caller_sets(&app), plane_scopes.as_deref())
     };
-    if let Some(message) = caller_refusal {
-        return key_err(who, &AdminError::Validation(message), Cond::MalformedBody);
-    }
     if let Some(Err(msg)) = req.labels.as_ref().map(validate_mint_labels) {
         return key_err(who, &AdminError::Validation(msg), Cond::InvalidLabels);
     }
@@ -2100,6 +2098,10 @@ async fn update_key_owned(
                     let mint_req = MintRequest::new(&roles, Some(list), 0, false, None);
                     if let Err(message) = effect_app.mint_policy.check_mint(&mint_req) {
                         return Ok(UpdateOutcome::Refused(message, Cond::KeyExpiryFields));
+                    }
+                    // KC1: the 3188 check after the ceiling (no live set name to a capped minter).
+                    if let Some(message) = &caller_refusal {
+                        return Ok(UpdateOutcome::Refused(message.clone(), Cond::MalformedBody));
                     }
                 }
                 let edit = busbar_kernel::governance::KeyEdit {
