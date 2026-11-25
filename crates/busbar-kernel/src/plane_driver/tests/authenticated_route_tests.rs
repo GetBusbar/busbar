@@ -475,6 +475,61 @@ async fn authenticated_route_preserves_request_and_runs_normal_verification() {
     assert_eq!(plane.upstreams.load(Ordering::SeqCst), 0);
 }
 
+/// Ruling XD-REC259 (a): a FORWARD that carries its one WORK_OPEN is admitted ONCE, on the walk it names: that
+/// member's walk is resolved and the key's grant judged, and the money is asked once, for it. The WORK_OPEN is held
+/// with the writes and made only once the money admits: a request the money refuses opens no work, the plane is
+/// handed nothing, and nothing is dialled.
+#[tokio::test]
+async fn a_forwards_work_waits_for_its_one_admission_on_the_named_member() {
+    let plane = Plane {
+        request: vec![It::WorkOpen, It::Forward, It::Want(W_MEMBER, MODEL)],
+        ..Plane::default()
+    };
+    let host = Opens::default();
+    let resolver = Resolver::new(&host, None).with_principal("alice", &[]);
+    let mut request = request(57, key("alice", every_pool()));
+    let mut far = Dials::default();
+    let effects = Admitting(&request.pending);
+    let refusals = CoreRefusals::new();
+    let drive = Drive {
+        resolver: &resolver,
+        members: Some(&mut request.walk),
+        send: Some(&mut far),
+        protocol: "wire",
+        refusals: &refusals,
+        effects: &effects,
+        books: &request.pending,
+        carrier: None,
+    };
+    let result = Box::pin(crate::plane_driver::port_serve::run_session(
+        &plane,
+        &req(),
+        b"{}",
+        drive,
+    ))
+    .await;
+    assert!(
+        matches!(&result, Err(SessionError::AdmissionRefused(refusal)) if refusal.status == 402),
+        "{result:?}"
+    );
+    assert_eq!(
+        asked(&request),
+        [format!("money Named({MODEL:?})")],
+        "the named member's walk was resolved and its money asked once"
+    );
+    assert_eq!(
+        host.0.load(Ordering::SeqCst),
+        0,
+        "no work is made for a request the money refused"
+    );
+    assert!(
+        plane.piece_log.lock().unwrap().is_empty(),
+        "no P_WORK: nothing was handed to the plane"
+    );
+    assert!(plane.upstream_after.lock().unwrap().is_empty());
+    assert_eq!(far.0, 0, "nothing is dialled before the money admits");
+}
+
 /// The record is reached only through a caller reference. A route whose auth admitted no verified
 /// principal (PUBLIC, or OPTIONAL with an anonymous caller) has none: core answers the caller-scoped
 /// LOOKUP itself, the store is never asked, and the plane gets no record. Another verified caller's
