@@ -31,8 +31,8 @@
 //! the outcome is written once into a [`OnceLock`]. A run whose future is dropped before it decides
 //! lets go of the claim, and one waiting call then claims and runs (as a released lock let it).
 //!
-//! DARK until the switch (SW): `root::shutdown::finish` does not call it yet. The items are `pub`
-//! on the lib seam (as B1's fold), so the dark code needs no `dead_code` escape.
+//! LIVE: the node plane owns one `FinalFlush` (`root::plane_node`) and the graceful stop's final
+//! batch runs under it. The items are `pub` on the lib seam (as B1's fold).
 
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
