@@ -377,9 +377,10 @@ fn cells_after(
     Cells {
         // The owner is asked once; the scans below consume the line verdicts it stated.
         constraint: format!("{:?}", head.ask_owner(|name| chain.reads_header(name))),
-        bound_scan: scan_bound_carriers(&head, chain, true),
-        sender_bound_scan: refuse_sender_bound(&head, chain, None),
-        audience: refuse_foreign_audience(&head, chain, audience),
+        // `true`: the seat consumes `authorization` (BYOK B5a), as the old reading always scanned it.
+        bound_scan: scan_bound_carriers(&head, chain, true, true),
+        sender_bound_scan: refuse_sender_bound(&head, chain, None, true),
+        audience: refuse_foreign_audience(&head, chain, true, audience),
         presented: format!(
             "{:?}",
             crate::auth::native_keys::Presented::scan(head.fields(), |name| chain
@@ -554,7 +555,7 @@ async fn a_token_line_with_no_owner_verdict_is_refused_until_the_owner_states_it
     let head = crate::auth::native_keys::HeadCredentials::read(Arc::clone(&snapshot), &chain)
         .expect("the lines are paid for");
     assert_eq!(
-        refuse_sender_bound(&head, &chain, None),
+        refuse_sender_bound(&head, &chain, None, true),
         Err(DataRefused::Credential),
         "no verdict stated: refused"
     );
@@ -562,7 +563,7 @@ async fn a_token_line_with_no_owner_verdict_is_refused_until_the_owner_states_it
         head.ask_owner(|name| chain.reads_header(name)),
         crate::issuer::seam::Constraint::Unbound
     );
-    assert_eq!(refuse_sender_bound(&head, &chain, None), Ok(()));
+    assert_eq!(refuse_sender_bound(&head, &chain, None, true), Ok(()));
 }
 
 /// A `keys` carrier named as the owner's proof field (`dpop`) is a configuration error: refused
@@ -663,5 +664,5 @@ async fn a_proof_carrier_line_gets_its_verdict_and_is_judged_as_before() {
         head.ask_owner(|name| chain.reads_header(name)),
         crate::issuer::seam::Constraint::Unbound
     );
-    assert_eq!(refuse_sender_bound(&head, &chain, None), Ok(()));
+    assert_eq!(refuse_sender_bound(&head, &chain, None, true), Ok(()));
 }
