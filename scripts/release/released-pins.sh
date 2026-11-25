@@ -8,7 +8,8 @@
 # crates/busbar-plugin-abi/src/versions.rs (`<NAME>: u32` and `<NAME>_MINOR: u32`) and the fingerprint from
 # ci/abi.frozen (`mechanism` for core, the kind word otherwise); no value is typed.
 #
-# A lock file that does not exist is written with that one line (the first release). One whose last line
+# A lock file that does not exist, or is empty (no released line yet, as pins/ lands: designer 2B-console
+# 22:03 P1), gets that one line (the first release); --check reports an empty one as lacking it. One whose last line
 # is that line is left alone. A new version is appended (a later release). A version that already has a
 # line with another fingerprint is refused: a released line is never edited. A 0x0 fingerprint (the move pin
 # commit's placeholder) in ci/abi.frozen or in a lock file is refused.
