@@ -1784,7 +1784,7 @@ fn egress_of(
             .map(|(destination, name)| (*destination, name.as_str())),
         catalog.map_or(&no_slots, |catalog| &catalog.sealed.capacity),
     );
-    Ok(busbar_kernel::plane_driver::Egress {
+    let egress = busbar_kernel::plane_driver::Egress {
         caller: owner,
         conns: Arc::clone(&table.conns),
         breaker: busbar_kernel::plane_driver::fixed_breaker(Arc::new(breaker)),
@@ -1820,7 +1820,13 @@ fn egress_of(
             |l| l.request_body_max_bytes,
         ),
         caller_fields: caller_fields_of(catalog),
-    })
+    };
+    // RC2: every member set holding a passthrough member has its own caller route (its carriers and its refusal
+    // latch); a seat that would count one set's refusals under no latch of its own is refused here.
+    egress
+        .caller_routes_cover()
+        .map_err(|why| format!("plane `{instance}`: {why}"))?;
+    Ok(egress)
 }
 
 /// Probes for a seat whose plane states FB_PROBES. A provider-backed member runs by its provider entry's

@@ -584,6 +584,18 @@ impl NativeRouteBindings {
         }
         Ok(credential)
     }
+
+    /// The member sets holding a Caller-source row (a binding whose one source is Caller): each needs its own
+    /// Caller route on the seat (`plane_driver::Egress::caller_routes_cover`, RC2).
+    pub fn caller_sets(&self) -> impl Iterator<Item = &str> {
+        self.rows.iter().filter_map(|(member_set, rows)| {
+            rows.values()
+                .any(|(_, credential)| {
+                    matches!(credential, SelectedCredential::Required(binding) if binding.caller_carrier().is_some())
+                })
+                .then_some(&**member_set)
+        })
+    }
 }
 
 /// No secret-bearing Debug or historical AuthField conversion exists on this path.

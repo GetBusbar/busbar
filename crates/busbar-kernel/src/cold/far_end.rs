@@ -42,8 +42,8 @@ pub(crate) fn caller_key_refused_text(field: &str) -> String {
 /// refusal takes no lock, process-wide or other; a due row names the set it counts and the repeats that set's
 /// latch counted since its last row.
 #[cold]
-pub(crate) fn caller_credential_refused(
-    refusals: &crate::plane_driver::CallerRefusals,
+pub(crate) fn caller_credential_refused<'r>(
+    refusals: impl Into<Option<&'r crate::plane_driver::CallerRefusals>>,
     member_set: &str,
     provider: &str,
     field: &str,
@@ -55,6 +55,11 @@ pub(crate) fn caller_credential_refused(
     let cause = if refused { "refused" } else { "absent" };
     metrics::counter!(crate::snapshot::CALLER_CREDENTIAL_REFUSED_TOTAL, "cause" => cause)
         .increment(1);
+    // The set's own latch, which assembly guarantees (`Egress::caller_routes_cover`, RC2): with none (a seat that
+    // was never assembled, a test rig) the refusal is counted above and no row is written under another set's latch.
+    let Some(refusals) = refusals.into() else {
+        return;
+    };
     // Minute numbers start at 1 so a fresh latch (0) is always due.
     let minute = now_ns / 60_000_000_000 + 1;
     let last = refusals.minute.load(Ordering::Relaxed);

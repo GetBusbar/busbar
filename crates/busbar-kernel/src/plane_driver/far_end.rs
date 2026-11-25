@@ -479,13 +479,6 @@ impl CallerRoutes {
     }
 }
 
-/// The latch a Caller-source attempt's refusal counts under when its seat assembled no route for its set (assembly
-/// fixes one for every set with a Caller-source member, so none is expected): atomics, never a lock.
-static UNROUTED_REFUSALS: CallerRefusals = CallerRefusals {
-    minute: std::sync::atomic::AtomicU64::new(0),
-    repeats: std::sync::atomic::AtomicU64::new(0),
-};
-
 /// What one unit's walk is told at its start.
 #[derive(Debug, Clone)]
 pub struct UnitRoute {
@@ -652,11 +645,28 @@ impl Default for UnitRoute {
 
 impl Egress {
     /// RC2 (designer 2A-sec-B 16:32): every member set holding a Caller-source native binding has its own route in
-    /// [`Self::caller_fields`]. RED STUB: not yet judged.
+    /// [`Self::caller_fields`] (its carriers and its own refusal latch). The seat assembly refuses an egress that
+    /// fails this, so a Caller-source attempt's refusal always finds its set's own latch: no fallback latch exists,
+    /// and one set's refusals are never counted under another's.
     ///
     /// # Errors
     /// The refusal text naming the first such set with no route.
     pub fn caller_routes_cover(&self) -> Result<(), String> {
+        let routed = |set: &str| {
+            self.caller_fields
+                .as_deref()
+                .is_some_and(|routes| routes.refusals(set).is_some())
+        };
+        for route in self.routes.values() {
+            let Some(AuthBinding::Native(rows)) = &route.auth else {
+                continue;
+            };
+            if let Some(set) = rows.caller_sets().find(|&set| !routed(set)) {
+                return Err(format!(
+                    "member set `{set}` holds a passthrough member but the seat assembled no caller route for it"
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -2419,11 +2429,12 @@ impl EgressFarEnd<'_> {
             .as_deref()
             .unwrap_or(crate::auth::native_chain::ANONYMOUS);
         crate::cold::far_end::caller_credential_refused(
+            // The set's own latch: assembly refuses a seat holding a Caller-source set with no route
+            // (`Egress::caller_routes_cover`, RC2), so there is no fallback latch.
             self.egress
                 .caller_fields
                 .as_deref()
-                .and_then(|routes| routes.refusals(set))
-                .unwrap_or(&UNROUTED_REFUSALS),
+                .and_then(|routes| routes.refusals(set)),
             set,
             provider,
             field,
