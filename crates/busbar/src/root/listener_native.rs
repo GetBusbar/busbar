@@ -435,6 +435,9 @@ pub(crate) enum InputError {
     /// The unit's one audit line was refused at its terminal stage (the journal took no line): its
     /// finish failed. Its money and line custody stay on the Node entry for the Node pulse.
     TerminalStage,
+    /// The request could not pay for its credential lines (CRED-ONCE): it ends with no answer, and
+    /// its connection counts it once in its core's refusal counts (`credential_budget`).
+    UnpaidCredentials,
 }
 
 impl std::fmt::Display for InputError {
@@ -451,6 +454,9 @@ impl std::fmt::Display for InputError {
             Self::FinalIntent(error) => write!(f, "native response intent failed: {error}"),
             Self::Delivery(reason) => write!(f, "native response delivery stopped: {reason:?}"),
             Self::TerminalStage => f.write_str("native unit terminal stage refused"),
+            Self::UnpaidCredentials => {
+                f.write_str("native request could not pay for its credential lines")
+            }
         }
     }
 }
@@ -474,6 +480,7 @@ impl InputError {
             | Self::Transport(_)
             | Self::Body(_)
             | Self::FinalIntent(_)
+            | Self::UnpaidCredentials
             | Self::Delivery(_)
             | Self::TerminalStage => None,
         }

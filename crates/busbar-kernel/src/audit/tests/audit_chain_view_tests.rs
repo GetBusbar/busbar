@@ -1914,3 +1914,131 @@ fn a_second_principal_is_its_own_refusal_row() {
         .collect();
     assert_eq!(who, ["key:p1", "key:p2"]);
 }
+
+/// Designer 2A 15:10 row 4: where more than one node serves and no cursor key is shared, no cursor is
+/// minted, a `410`'s restart cursor included: the unshared refusal is judged before rows purged
+/// behind the cursor answer a restart.
+#[test]
+fn an_unshared_cursor_key_is_refused_before_a_restart_cursor_is_minted() {
+    let rows = vec![row("node_a", 3, 3000, "a.3"), row("node_a", 4, 4000, "a.4")];
+    let query = AuditQuery {
+        after: Some(AuditPosition {
+            at_ms: 1000,
+            chain: "node_a".into(),
+            seq: 1,
+            ..Default::default()
+        }),
+        limit: 10,
+        chain: Some("node_a"),
+        ..Default::default()
+    };
+    let shared = read_page(place(&rows), &query, &EndedChains::new(), true);
+    assert!(
+        matches!(shared, Err(AuditReadError::Expired(_))),
+        "a shared key: seq 2 was purged behind the cursor, the read restarts: {shared:?}"
+    );
+    let unshared = read_page(place(&rows), &query, &EndedChains::new(), false);
+    assert!(
+        matches!(unshared, Err(AuditReadError::Unshared)),
+        "no shared key: refused before a restart cursor is minted: {unshared:?}"
+    );
+}
+
+/// Designer 2A 15:10 row 5: the roster is scanned once per lease interval, not on every Store-path
+/// read or stream wake (the scan holds the records gate boot identity shares); a failed scan is not
+/// held.
+#[tokio::test]
+async fn one_roster_scan_answers_the_audit_reads_of_one_lease_interval() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let cache = RosterCache::new();
+    let scans = &AtomicUsize::new(0);
+    let fails = &std::sync::atomic::AtomicBool::new(false);
+    let fetch = move || async move {
+        scans.fetch_add(1, SeqCst);
+        if fails.load(SeqCst) {
+            return Err(AuditReadError::Unavailable);
+        }
+        Ok::<(EndedChains, usize), AuditReadError>((EndedChains::from(["node_x".to_owned()]), 2))
+    };
+    let start = std::time::Instant::now();
+    let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+    for ms in [
+        0,
+        1,
+        4_000,
+        crate::persistence::boot_identity::LEASE_TTL_MS - 1,
+    ] {
+        let (ended, serving) = cache.get(at(ms), fetch).await.expect("a roster");
+        assert!(ended.contains("node_x") && serving == 2);
+    }
+    assert_eq!(
+        scans.load(SeqCst),
+        1,
+        "one scan answers every read of one lease interval"
+    );
+    let ttl = crate::persistence::boot_identity::LEASE_TTL_MS;
+    cache.get(at(ttl), fetch).await.expect("a roster");
+    assert_eq!(scans.load(SeqCst), 2, "a stale roster is scanned again");
+    fails.store(true, SeqCst);
+    assert!(cache.get(at(3 * ttl), fetch).await.is_err());
+    fails.store(false, SeqCst);
+    cache.get(at(3 * ttl + 1), fetch).await.expect("a roster");
+    assert_eq!(scans.load(SeqCst), 4, "a failed scan is not held");
+}
+
+/// Designer 2A 15:10 row 6: rows of an ended chain a reader was handed, deleted between its pages,
+/// are told to the reader as missing (`missing: true`, on the page that finds it, once), not as rows
+/// that arrived; the ended chains still held are re-read and the reader finishes.
+#[test]
+fn rows_gone_from_an_ended_chain_behind_the_cursor_are_reported_missing() {
+    let scope = "audit.0123456789abcdef";
+    let (mut rows, ended) = ended_fleet();
+    let (pages, cursor) = walk_minted(&rows, &ended, None, scope);
+    assert!(
+        pages.iter().all(|page| !page.missing),
+        "nothing went missing"
+    );
+    rows.retain(|entry| entry.chain != "node_0000000000000003");
+    let (pages, cursor) = walk_minted(&rows, &ended, cursor, scope);
+    let first = pages
+        .first()
+        .expect("the ended chains still held are re-read");
+    assert!(
+        first.missing,
+        "the page says rows the reader was handed are gone"
+    );
+    assert!(pages[1..].iter().all(|page| !page.missing), "told once");
+    let (again, _) = walk_minted(&rows, &ended, cursor, scope);
+    assert!(again.is_empty(), "the reader finishes");
+}
+
+/// Security doctor 15:10: the refusals the gate held back are owed, never dropped: the shutdown
+/// write (a reading past every window, as the refresher's last pass makes it) writes their count as
+/// one row, once.
+#[test]
+fn the_held_back_refusals_are_written_at_shutdown() {
+    use crate::audit::cursor::{refuse_into, write_owed_into, REFUSED_ACTION};
+    let gate = std::sync::Mutex::new(crate::auth::login_limits::node::AuditGate::default());
+    for second in 0..5u64 {
+        refuse_into(&gate, capture_refusal, "key:owed", 3_000_000 + second);
+    }
+    write_owed_into(&gate, capture_refusal, u64::MAX);
+    write_owed_into(&gate, capture_refusal, u64::MAX);
+    let owed: Vec<_> = REFUSAL_ROWS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.1 == "suppressed:4")
+        .cloned()
+        .collect();
+    assert_eq!(
+        owed,
+        [(
+            REFUSED_ACTION.to_string(),
+            "suppressed:4".to_string(),
+            "rejected".to_string(),
+            "audit-cursor".to_string()
+        )],
+        "four held-back refusals are one owed row, written once"
+    );
+}

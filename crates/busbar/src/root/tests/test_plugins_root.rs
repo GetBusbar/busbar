@@ -322,20 +322,52 @@ pub fn linked_store_module() -> &'static str {
     .as_str()
 }
 
-/// The start stage's native image prepare for a process with no `plugins:` block, once per test
-/// process, as `main`'s `register_root` runs it (`boot::images::publish_start`) before any
-/// configuration is read: the linked images' secret words, hook facts, scope kinds and operator
-/// claims are published. Without it the test process has no native secret word (a `{file: …}`
-/// reference read under the linked grammar is refused BUSBAR-3170 at admission) and no operator
-/// claim (the operator binding judges none).
+/// The start stage of this test process (`publish_linked_start`): it runs once.
+static START: std::sync::Once = std::sync::Once::new();
+
+/// The `plugins:` block this test process starts with ([`start_with_plugins`]); unset = none.
+static START_PLUGINS: std::sync::OnceLock<busbar_kernel::config::PluginsCfg> =
+    std::sync::OnceLock::new();
+
+/// Start this test process over `plugins`, as `main`'s start stage reads config.yaml's `plugins:`
+/// block before any configuration is read: the start prepare (`publish_linked_start`, which
+/// `dist_root_install::install` runs) admits its dropped-in images beside the linked ones. A test
+/// whose deployment drops a TRANSPORT into its plugin folder must start this way: the start prepare
+/// fixes the process's scheme table from the admitted transports' declarations
+/// (`config_validate::schemes::install`), so a process started over no block refuses every later
+/// read that admits one more transport, as a node started without it would. Call it after staging
+/// the folder and before `dist_root_install::install`, once per process.
+///
+/// # Panics
+/// The start stage already ran, or a block was already given.
+pub(crate) fn start_with_plugins(plugins: busbar_kernel::config::PluginsCfg) {
+    assert!(
+        !START.is_completed(),
+        "the start stage already ran over no plugins block: give the block before the install"
+    );
+    assert!(
+        START_PLUGINS.set(plugins).is_ok(),
+        "the process starts over one plugins block"
+    );
+}
+
+/// The start stage's native image prepare, once per test process, as `main`'s `register_root` runs
+/// it (`boot::images::publish_start`) before any configuration is read: over the block given to
+/// [`start_with_plugins`], else over no `plugins:` block (the linked images alone). The admitted
+/// images' secret words, hook facts, scope kinds and operator claims are published. Without it the
+/// test process has no native secret word (a `{file: …}` reference read under the linked grammar is
+/// refused BUSBAR-3170 at admission) and no operator claim (the operator binding judges none).
 pub(crate) fn publish_linked_start() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
+    START.call_once(|| {
         let process = crate::root::boot::images::process().expect("the process plugin resources");
-        let plugins = busbar_kernel::config::PluginsCfg {
-            enabled: false,
-            ..Default::default()
-        };
+        let plugins =
+            START_PLUGINS
+                .get()
+                .cloned()
+                .unwrap_or_else(|| busbar_kernel::config::PluginsCfg {
+                    enabled: false,
+                    ..Default::default()
+                });
         let prepared = crate::root::boot::images::prepare(
             &process,
             &busbar_kernel::config::grammar::PhaseOneIn::of(&plugins),
