@@ -70,9 +70,9 @@ pub fn pinned_origin(text: &str) -> Result<Box<str>, &'static str> {
     // Absolute: the scheme as written, then `://` and the authority (no WHATWG slash repair).
     if !text
         .get(parts.scheme.len()..)
-        .is_some_and(|rest| rest.starts_with("://"))
+        .is_some_and(|rest| rest.starts_with("://") && !rest[3..].starts_with('/'))
     {
-        return Err("is not an absolute URL");
+        return Err("is not an absolute URL with a host");
     }
     if parts.userinfo {
         return Err("carries user info");
@@ -80,14 +80,14 @@ pub fn pinned_origin(text: &str) -> Result<Box<str>, &'static str> {
     let host = parts.host.to_ascii_lowercase();
     let (shown, loopback) = if host.contains(':') {
         let ip: Ipv6Addr = host.parse().map_err(|_| "names no usable host")?;
-        (format!("[{ip}]"), ip.is_loopback())
+        (format!("[{ip}]"), net::ip_is_loopback(IpAddr::V6(ip)))
     } else {
         match net::url_host_ipv4(&host) {
             Ok(None) => {
-                let loopback = host == "localhost";
+                let loopback = net::host_is_loopback(&host);
                 (host, loopback)
             }
-            Ok(Some(ip)) if ip.to_string() == host => (host, IpAddr::V4(ip).is_loopback()),
+            Ok(Some(ip)) if ip.to_string() == host => (host, net::ip_is_loopback(IpAddr::V4(ip))),
             Ok(Some(_)) | Err(_) => {
                 return Err("names its host in a spelling that is not canonical")
             }
@@ -99,6 +99,8 @@ pub fn pinned_origin(text: &str) -> Result<Box<str>, &'static str> {
         _ => return Err("is not https (http only on a loopback host)"),
     };
     let port = match parts.port {
+        // 2A R3: port 0 names no listening endpoint a browser can reach.
+        Some(0) => return Err("names port 0"),
         Some(port) if port != default => format!(":{port}"),
         _ => String::new(),
     };
@@ -116,7 +118,7 @@ pub(crate) fn held_values(
         return Ok(Vec::new());
     }
     let Ok(doc) = json::parse_value(config) else {
-        return Ok(Vec::new());
+        return Err(());
     };
     Ok(at_browser_redirect_positions(&doc, paths)
         .into_iter()
@@ -148,8 +150,34 @@ pub(crate) fn settled_unwritten_origin(
     settled: &json::Value,
     paths: &[EndpointPath],
 ) -> Option<String> {
-    let _ = (operator, settled, paths);
-    None
+    if !paths.iter().any(|p| p.purpose == Purpose::BrowserRedirect) {
+        return None;
+    }
+    let written: Vec<&json::Value> = operator
+        .map(|doc| at_browser_redirect_positions(doc, paths))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(_, node)| node)
+        .filter(|node| !matches!(node.get_type(), JsonType::Null))
+        .collect();
+    let written_origins: Vec<Box<str>> = written
+        .iter()
+        .filter_map(|node| node.as_str().and_then(|text| pinned_origin(text).ok()))
+        .collect();
+    at_browser_redirect_positions(settled, paths)
+        .into_iter()
+        .find(|(_, node)| {
+            if matches!(node.get_type(), JsonType::Null) {
+                return false;
+            }
+            let moved = match node.as_str().map(pinned_origin) {
+                Some(Ok(origin)) => written_origins.contains(&origin),
+                // A string that pins nothing, or a reference object: only the same value he wrote there.
+                _ => written.iter().any(|w| *w == *node),
+            };
+            !moved
+        })
+        .map(|(at, _)| at)
 }
 
 /// The origins the operator's values pin, deduplicated in order: each plain string that pins one.
