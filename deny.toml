@@ -180,7 +180,7 @@ skip = [
     { crate = "crypto-common@0.2", reason = "follows digest 0.11 (ed25519-dalek 3)" },
     { crate = "cpufeatures@0.3", reason = "sha2 0.11 and curve25519-dalek 5 (ed25519-dalek 3)" },
     { crate = "base64@0.23", reason = "pem 4 via rcgen's `pem` feature, which only the tests enable" },
-    { crate = "nom@7", reason = "x509-parser, der-parser, asn1-rs and rusticata-macros (rcgen's verifier) are on nom 7; third_party/dimpl (0.7.6) is on nom 8" },
+    { crate = "nom@7", reason = "x509-parser, der-parser, asn1-rs and rusticata-macros (rcgen's verifier) are on nom 7; third_party/dimpl (0.9.0) is on nom 8" },
 ]
 
 [sources]

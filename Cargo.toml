@@ -51,8 +51,8 @@ httparse = { version = "1", default-features = false }
 busbar-contract = { path = "crates/busbar-contract" }
 # The one crypto backend: busbar-crypto names it by this URL; a private build patches its own in.
 busbar-crypto-backend = { path = "crates/busbar-crypto-backend" }
-# Datagram TLS (core #288): the published 0.7.6, patched in-tree to third_party/dimpl by [patch.crates-io].
-dimpl = { version = "=0.7.6", default-features = false }
+# Datagram TLS (core #288): the published 0.9.0, patched in-tree to third_party/dimpl by [patch.crates-io].
+dimpl = { version = "=0.9.0", default-features = false }
 arc-swap = "1"
 # The accept-error backoff (core-connector listen.rs, shared by the root listener). No default
 # features: no sleeper, no std rng; only the ExponentialBuilder iterator, as a const.
@@ -241,7 +241,7 @@ granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6
 # JSON (SERDE-NUMBERS r17 P0-P3): sonic-rs 0.5.11 plus exact numbers through foreign deserializers
 # (serde buffering, YAML) and an authenticated Value hand-off, offered upstream (cloudwego/sonic-rs).
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
-# DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.7.6 as published plus one change, every random byte (handshake
+# DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.9.0 as published plus one change, every random byte (handshake
 # Random, cookie secret, GCM explicit nonce, timer jitter, certificate serial) drawn through the crypto provider's
 # SecureRandom (the backend's DRBG) and `rand` out of its production dependencies. Carried in-tree until it moves to
 # a fork under the owner's account; it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.

@@ -16,8 +16,8 @@ type R<T> = Result<T, b::Error>;
 
 const _: () = {
     assert!(
-        b::DTLS_API == 1,
-        "busbar-crypto-backend DTLS_API must be 1 (the DTLS provider drawing only the backend RNG, the per-session certificate); update the backend or build busbar-crypto without the dtls feature"
+        b::DTLS_API == 2,
+        "busbar-crypto-backend DTLS_API must be 2 (the DTLS provider drawing only the backend RNG, the per-session certificate, on dimpl 0.9); update the backend or build busbar-crypto without the dtls feature"
     );
     let _: fn() -> R<dimpl::crypto::CryptoProvider> = b::dtls_provider;
     let _: fn() -> R<b::DtlsCert> = b::dtls_self_signed;
