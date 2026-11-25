@@ -1024,7 +1024,7 @@ crate::kind! {
             /// body, a 17th item or a duplicate is DescribeInvalid (`describe.upstream_carrier`). Absent: the plane
             /// declares no upstream carrier.
             D_UPSTREAM_CARRIER = 0x01CC;
-            /// 1.6 growth (BYOK-MODEL rule 1, INTERFACE-MOVE row 15), describe, repeatable: one head field a caller may
+            /// 1.6 growth (BYOK rule 1, INTERFACE-MOVE row 15), describe, repeatable: one head field a caller may
             /// present ITS OWN upstream credential on for a protocol this plane serves (a provider key, BYOK). Body: the auth
             /// kind's carrier grammar, reused: Pod `auth::CarrierRec` (place CF_HEADER only; flags 0, no CF_PROOF), then nested
             /// TEXT protocol word (one of this image's D_PROVIDER_PROTOCOL words), `auth::DC_FIELD` (lowercase
@@ -1298,7 +1298,7 @@ crate::kind! {
         /// USAGE records now. F_PROBE_OK: `end` of a probe session, 1 = the member answered correctly.
         /// F_NAMED_UNIT (FACT_TEXT): the name of the unit of work the request asks the far end to run, in the
         /// protocol's own vocabulary (a callable's name, an operation's name); core reads no word of it. The
-        /// number was F_TOOL's; only the name changed.
+        /// number 0x207 is unchanged; only its name changed.
             F_MEMBER: u32 = 0x200;
             F_TASK_ID: u32 = 0x206;
             F_NAMED_UNIT: u32 = 0x207;
