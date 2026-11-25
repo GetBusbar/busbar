@@ -1203,6 +1203,27 @@ mod tests {
         assert!(all_zero(&buf.whole()[before.len()..]));
     }
 
+    /// `spare` is a writable window like any write: min(cap, max_out). After two 60 KiB writes under a 128 KiB
+    /// max_out grew the block to 1 MiB, a spare of 64 KiB hands out the 8 KiB left under max_out, not 64 KiB.
+    #[test]
+    fn spare_past_max_out_hands_out_only_what_is_left_under_it() {
+        let pool = pool(4);
+        let max_out = 128 << 10;
+        let chunk = vec![0xA5u8; 60 << 10];
+        let mut buf = pool.acquire(max_out);
+        buf.put_bytes(&chunk).expect("60 KiB is under max_out");
+        buf.put_bytes(&chunk).expect("120 KiB is under max_out");
+        assert_eq!(buf.capacity(), CLASSES[2], "the block grew to 1 MiB");
+        let got = buf.spare(64 << 10).map_or(0, |window| window.len());
+        assert_eq!(
+            got,
+            max_out - (120 << 10),
+            "spare stops at max_out though the block holds 1 MiB"
+        );
+        buf.commit(64 << 10);
+        assert!(buf.written() <= max_out, "nothing committed past max_out");
+    }
+
     /// The same through `acquire_with`: a request that fills the block to 120 KiB of a 128 KiB max_out takes no
     /// further write, and one past max_out is refused outright.
     #[test]
