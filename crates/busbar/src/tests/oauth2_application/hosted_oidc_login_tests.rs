@@ -333,11 +333,28 @@ fn stage(tag: &str) -> Staged {
 }
 
 /// Boot `document` whole over `staged`'s plugins, at the listeners it configures, as the binary
-/// boots it (`native_admin`).
-async fn boot(staged: &Staged, document: busbar_contract::json::Value) -> Hosted {
+/// boots it (`native_admin`): from its configuration file, as `main` boots it. A sign-in's self
+/// mint provisions the user's personal group by building a fresh generation over that file
+/// (8df037790e, T193), so a deployment with no file issues no key. The file states the very
+/// document served, with the plaintext test listener's acceptance the fixture gives the served
+/// configuration (as `auth_dpop_tests` writes it).
+async fn boot(staged: &Staged, mut document: busbar_contract::json::Value) -> Hosted {
+    if document.get("listen_insecure_transport").is_none() {
+        document["listen_insecure_transport"] =
+            json!({ "accept": ["plaintext"], "reason": "test fixture data listener" });
+    }
+    let config_path = staged.directory.join("config.json");
+    let providers_path = staged.directory.join("providers.json");
+    std::fs::write(
+        &config_path,
+        busbar_contract::json::to_string(&document).expect("the document serializes"),
+    )
+    .expect("write the configuration file");
+    std::fs::write(&providers_path, b"{}").expect("write the providers file");
     let (app, prepared) = crate::distribution::rig::native_admin::prepare(
         crate::distribution::rig::native_admin::AdminServing::new(document, staged.trusted.clone())
-            .at_configured_binds(),
+            .at_configured_binds()
+            .config_paths(Some(config_path), Some(providers_path)),
     )
     .await;
     let served = prepared.serve(app).await;
