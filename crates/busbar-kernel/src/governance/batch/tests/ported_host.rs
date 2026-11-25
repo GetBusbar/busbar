@@ -9,10 +9,9 @@
 //! - :1671: a system measurement never lands on a user's budget;
 //! - :1759: a lost reply bills once.
 //!
-//! RED until the switch (SW-B3, MONEY-COLD-PATH-SWITCH section 3): `MeasurementRuntime::reserve`
-//! refuses without unit custody (`unit_checkpoints_enabled`), and `released` hands its snapshot to
-//! the unit book, not to the batch seam. After SW-B3 the gate is "governance present" and a
-//! terminal release accrues and tails. These tests run the real measurement runtime with the
+//! On the switch (SW-B3, MONEY-COLD-PATH-SWITCH section 3) `MeasurementRuntime::reserve` is gated on
+//! governance being present, and a terminal release accrues in memory and tails
+//! (`GovState::accrue_measured_terminal`). These tests run the real measurement runtime with the
 //! seam's capture on and no custody attached (the cold path).
 //!
 //! PATH NOTE for D5: `UnitTarget` moves from governance::unit_checkpoint to governance::selected.
@@ -106,8 +105,6 @@ async fn cancelled_measurement(r: &Rig) -> (MoneyTail, Vec<UnitTarget>) {
     (money, targets)
 }
 
-/// RED UNTIL THE SWITCH (marker): red on money/DEL-2 alone, green with the switch; it lands ONLY in
-/// the push that carries money/SWITCH (ci/known-failures.txt only shrinks: no entry is added).
 #[tokio::test]
 async fn a_cancelled_measurement_bills_its_last_snapshot_to_its_user_once_across_a_restart() {
     let r = rig().await;
@@ -150,8 +147,12 @@ async fn a_cancelled_measurement_bills_its_last_snapshot_to_its_user_once_across
     }
 }
 
-/// RED UNTIL THE SWITCH (marker): red on money/DEL-2 alone, green with the switch; it lands ONLY in
-/// the push that carries money/SWITCH (ci/known-failures.txt only shrinks: no entry is added).
+/// RED ON money/SWITCH-2 (marker kept, FINDING SW2I-1 for designer 1A): on the cold path a host
+/// measurement's terminal release accrues BUDGET cells only (`accrue_measured_terminal` ->
+/// `build::accrued`, cells on its targets; a measurement snapshot is never `metered`), so no
+/// metering row is built and the 0.125 widgets the source (unit_checkpoint_tests:1671) metered are
+/// never metered. The test is NOT weakened: it goes green when the cold path meters a host
+/// measurement. It must not reach dev red (ci/known-failures.txt only shrinks).
 #[tokio::test]
 async fn a_system_measurement_never_lands_on_a_user_budget() {
     let r = rig().await;
@@ -228,8 +229,6 @@ async fn a_system_measurement_never_lands_on_a_user_budget() {
     }
 }
 
-/// RED UNTIL THE SWITCH (marker): red on money/DEL-2 alone, green with the switch; it lands ONLY in
-/// the push that carries money/SWITCH (ci/known-failures.txt only shrinks: no entry is added).
 #[tokio::test]
 async fn a_measurement_whose_commit_reply_is_lost_bills_once() {
     let r = rig().await;

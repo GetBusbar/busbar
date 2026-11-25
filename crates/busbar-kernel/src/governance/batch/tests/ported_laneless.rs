@@ -315,7 +315,8 @@ async fn a_restarted_process_reloads_the_committed_cells_into_memory_once() {
     for unit in 1..=UNITS {
         let charge = admit(&r, unit, LANE);
         buckets.extend(buckets_of(&charge));
-        tails.push(only(capture.take(), TailEvent::Alone));
+        // Net at end (M10-RT-FINDINGS B; doctor RULING SW-NET): the admission builds no tail.
+        assert!(capture.take().is_empty(), "an admission builds no tail");
         let _ = r.money.checkpoint(&ctx(unit), &[reported(0, WIDGETS)]);
         r.money.settle_end(UnitKey::new(unit), 200);
         for built in capture.take() {
