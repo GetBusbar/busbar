@@ -1212,7 +1212,7 @@ pub(super) async fn prepare_for(
         // records its upstream round trip into it.
         let timing = busbar_kernel::router::ServerTiming::for_arrival(mono_ns);
         let measured = timing.clone();
-        // DIAG-XD-MCP (B5-MCP): the request's own cancellation, read when its session ends with no head.
+        // DIAG-XD (B5): the request's own cancellation, read when its session ends with no head.
         let request_cut = binding.cancellation();
         let mut work = tokio::spawn(async move {
             let _header_credit = header_credit;
@@ -1254,7 +1254,7 @@ pub(super) async fn prepare_for(
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // DIAG-XD-MCP (B5-MCP): a session that fails before any head is answered an empty 502
+            // DIAG-XD (B5): a session that fails before any head is answered an empty 502
             // below, and its error is logged nowhere else; say what ended it.
             if let (Some(_), Err(error)) = (&state.head, &served) {
                 tracing::warn!(
@@ -1397,7 +1397,7 @@ pub(super) async fn prepare_for(
                             }
                             None => (false, None),
                         };
-                        // DIAG-XD-MCP (B5-MCP): the empty 502, logged nowhere else.
+                        // DIAG-XD (B5): the empty 502, logged nowhere else.
                         tracing::warn!(
                             plane = %serving_plane,
                             request_id = binding.invocation().request_id().get(),
