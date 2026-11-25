@@ -1208,48 +1208,71 @@ async fn a_failed_boot_restore_does_not_fork_the_chain_at_seq_one() {
 
 /// The admin_authorization_origin_reload flake (503 "the audit Store is unavailable" on the first
 /// `/admin/audit` read after boot, loops 40767, 40776, 40782 and 40789): a Store-path audit list
-/// is not one snapshot (it reads the owner descriptor, the chain index, then each chain, each read
-/// generation-guarded), and this node's own drain (the boot's queued rows, drained by the serve
-/// tick) appended between those reads, so the list answered `Conflict`. Every append this node
-/// makes to the audit history is made by a drain holding `driving`; a Store list holds it too, so
-/// no drain of this node starts while any read of the list is at the Store. Observed at the
-/// Store itself, on every read the list makes.
+/// read the history as several generation-pinned reads (the owner descriptor, the chain index, then
+/// each chain page by page), and this node's own drain (the boot's queued rows, drained by the
+/// serve tick) appended between them, so the list answered `Conflict`/`Corrupt`/`StaleScan` and the
+/// read 503. Forced here: the Store answers one row per page, and before each read the list makes
+/// a row is appended to this node's chain (up to [`APPENDS`]). The list answers, and what it
+/// serves is a whole prefix of the chain: every row the history held when the list began, and
+/// rows appended during it only whole.
 #[tokio::test]
-async fn no_drain_of_this_node_can_append_while_a_store_audit_list_is_reading() {
+async fn a_store_audit_list_answers_a_whole_chain_prefix_while_this_node_appends_between_its_reads()
+{
     use busbar_contract::persistence::*;
-    use std::sync::atomic::AtomicUsize;
-    type Attached = Arc<std::sync::OnceLock<Arc<NativeAudit>>>;
-    struct Watching {
+    /// The appends forced between the list's reads.
+    const APPENDS: u64 = 24;
+    type Paused = tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>;
+    struct Interleaving {
         inner: Arc<dyn PersistenceBackend>,
-        native: Attached,
-        armed: Arc<AtomicBool>,
-        reads: Arc<AtomicUsize>,
-        drain_free: Arc<AtomicUsize>,
+        /// Set while the list reads: every read pauses for one append first, one row per page.
+        listing: Arc<AtomicBool>,
+        paused: Paused,
     }
-    impl Watching {
-        /// One read the armed list makes at the Store: could this node's drain begin now?
-        fn observe(&self) {
-            if !self.armed.load(Ordering::SeqCst) {
-                return;
+    impl Interleaving {
+        fn pause(&self) -> Option<tokio::sync::oneshot::Receiver<()>> {
+            if !self.listing.load(Ordering::SeqCst) {
+                return None;
             }
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            let native = self.native.get().expect("the native audit is attached");
-            if native.storage.driving.try_lock().is_ok() {
-                self.drain_free.fetch_add(1, Ordering::SeqCst);
-            }
+            let (appended, wait) = tokio::sync::oneshot::channel();
+            self.paused.send(appended).ok()?;
+            Some(wait)
         }
     }
-    impl PersistenceBackend for Watching {
+    impl PersistenceBackend for Interleaving {
         fn info(&self) -> BackendInfo {
             self.inner.info()
         }
         fn read(&self, r: Arc<Read>) -> Call<'_, ReadResult> {
-            self.observe();
-            self.inner.read(r)
+            let wait = self.pause();
+            Box::pin(async move {
+                if let Some(wait) = wait {
+                    let _ = wait.await;
+                }
+                self.inner.read(r).await
+            })
         }
         fn scan(&self, r: Arc<Scan>) -> Call<'_, Page> {
-            self.observe();
-            self.inner.scan(r)
+            let wait = self.pause();
+            let r = if wait.is_some() {
+                Arc::new(Scan {
+                    dataset: r.dataset,
+                    namespace: r.namespace,
+                    prefix: r.prefix.clone(),
+                    after: r.after.clone(),
+                    generation: r.generation,
+                    allow_change: r.allow_change,
+                    max_items: 1,
+                    max_bytes: r.max_bytes,
+                })
+            } else {
+                r
+            };
+            Box::pin(async move {
+                if let Some(wait) = wait {
+                    let _ = wait.await;
+                }
+                self.inner.scan(r).await
+            })
         }
         fn clock(&self, d: DatasetId) -> Call<'_, ClockObservation> {
             self.inner.clock(d)
@@ -1262,54 +1285,66 @@ async fn no_drain_of_this_node_can_append_while_a_store_audit_list_is_reading() 
             self.inner.commit(c, key)
         }
     }
-    let native: Attached = Arc::default();
-    let armed = Arc::new(AtomicBool::new(false));
-    let reads = Arc::new(AtomicUsize::new(0));
-    let drain_free = Arc::new(AtomicUsize::new(0));
-    let store = crate::real_store::core_over(Arc::new(Watching {
+    let listing = Arc::new(AtomicBool::new(false));
+    let (paused, mut pauses) = tokio::sync::mpsc::unbounded_channel();
+    let store = crate::real_store::core_over(Arc::new(Interleaving {
         inner: crate::real_store::native_backend().await,
-        native: native.clone(),
-        armed: armed.clone(),
-        reads: reads.clone(),
-        drain_free: drain_free.clone(),
+        listing: listing.clone(),
+        paused,
     }))
     .await;
-    let h = native_over(store).await;
-    assert!(
-        native.set(h.native.clone()).is_ok(),
-        "attached once, before any read is watched"
-    );
-    h.emit(
-        ADMIN_LOG,
-        audit_suffix(100, "hook.register", "hook:listed", "applied", "admin"),
-    )
-    .await;
+    let h = Arc::new(native_over(store).await);
+    let row = |ts: u64| audit_suffix(ts, "hook.register", "hook:listed", "applied", "admin");
+    for ts in [100, 101] {
+        h.emit(ADMIN_LOG, row(ts)).await;
+    }
 
-    armed.store(true, Ordering::SeqCst);
-    let page = h
-        .log
-        .list_after_store(&AuditQuery {
-            limit: 10,
-            ..Default::default()
-        })
-        .await;
-    armed.store(false, Ordering::SeqCst);
+    listing.store(true, Ordering::SeqCst);
+    let mut list = tokio::spawn({
+        let h = h.clone();
+        async move {
+            h.log
+                .list_after_store(&AuditQuery {
+                    limit: 1000,
+                    ..Default::default()
+                })
+                .await
+        }
+    });
+    let mut appended = 0u64;
+    let page = loop {
+        tokio::select! {
+            done = &mut list => break done.expect("the list task completes"),
+            Some(resume) = pauses.recv() => {
+                if appended < APPENDS {
+                    // The list's own reads are held while this node's drain appends.
+                    listing.store(false, Ordering::SeqCst);
+                    h.emit(ADMIN_LOG, row(102 + appended)).await;
+                    appended += 1;
+                    listing.store(true, Ordering::SeqCst);
+                }
+                let _ = resume.send(());
+            }
+        }
+    };
+    listing.store(false, Ordering::SeqCst);
 
-    assert_eq!(
-        page.expect("the Store list answers").items.len(),
-        1,
-        "the list serves the appended row"
-    );
+    let page = page.expect("the Store list answers while this node appends between its reads");
     assert!(
-        reads.load(Ordering::SeqCst) > 0,
-        "the list read the Store (it was observed)"
+        appended > 1,
+        "appends landed between the list's reads ({appended})"
     );
+    let seqs: Vec<u64> = page.items.iter().map(|e| e.seq).collect();
+    assert!(
+        seqs.len() >= 2,
+        "every row the history held when the list began is served: {seqs:?}"
+    );
+    let mut ascending = seqs.clone();
+    ascending.sort_unstable();
     assert_eq!(
-        drain_free.load(Ordering::SeqCst),
-        0,
-        "a drain of this node could have appended between the Store list's reads ({} of {} reads)",
-        drain_free.load(Ordering::SeqCst),
-        reads.load(Ordering::SeqCst),
+        ascending,
+        (1..).take(seqs.len()).collect::<Vec<u64>>(),
+        "a whole prefix of the chain, no row torn or skipped"
     );
 }
 
