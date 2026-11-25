@@ -133,11 +133,10 @@ fn the_source_tree_holds_no_dead_or_generated_code_and_its_layering() {
         ));
     }
     match arch::base_revision(&root) {
-        None => failures.push(
-            "no base revision: the dependency-set guard needs Git history (set BUSBAR_LOC_BASE)"
-                .to_string(),
-        ),
-        Some(base) => {
+        Err(error) => failures.push(format!(
+            "no base revision: the dependency-set guard needs Git history: {error}"
+        )),
+        Ok(base) => {
             println!("layering base: {base}");
             let base_layering: Option<Layering> =
                 arch::file_at(&root, &base, LAYERING).map(|text| parse(LAYERING, &text));
