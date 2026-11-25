@@ -1013,9 +1013,12 @@ pub(crate) fn plugin_breakers(
     let mut errors = Vec::new();
     let judged = busbar_kernel::config::judge_plugin_breakers(
         written,
-        instances
-            .iter()
-            .map(|(kind, name)| (name.as_str(), busbar_plugin_loader::boot::kind_of(*kind))),
+        instances.iter().map(|(kind, name)| {
+            (
+                name.as_str(),
+                busbar_plugin_loader::boot::abi_kind_of(*kind),
+            )
+        }),
         &mut errors,
     );
     if errors.is_empty() {
@@ -1051,7 +1054,7 @@ fn breaker_cfgs_of(
     breakers: busbar_kernel::config::PluginBreakers,
 ) -> busbar_plugin_loader::instance::BreakerCfgs {
     Arc::new(move |kind, name: &str| {
-        breakers.cell_cfg(busbar_plugin_loader::boot::kind_of(kind), name)
+        breakers.cell_cfg(busbar_plugin_loader::boot::abi_kind_of(kind), name)
     })
 }
 
