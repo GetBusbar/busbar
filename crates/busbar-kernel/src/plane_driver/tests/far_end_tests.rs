@@ -7532,3 +7532,99 @@ async fn the_untrusted_line_and_stats_reason_escape_control_and_bidi_characters(
         );
     }
 }
+
+/// The member a pick took, by name.
+fn picked_name(pick: Pick) -> busbar_contract::kept::Text {
+    match pick {
+        Pick::Member { name, .. } => name,
+        other => panic!("a member is picked: {other:?}"),
+    }
+}
+
+/// N1 (MEMBER-SIGNALS): a member that answered shows the ordering hooks its time to the answer
+/// head; a member never walked shows no sample. 1.5.5 fed every candidate `latency_ms` from the
+/// lane's moving average (v1.5.5 crates/busbar/src/proxy/hooks.rs:1035), folded in at the answer
+/// head (v1.5.5 crates/busbar/src/proxy/engine/mod.rs:2158).
+#[tokio::test]
+async fn an_answered_member_shows_the_hooks_its_head_time() {
+    let r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"ok"])),
+            ("b.test", Script::Answer(200, None, vec![b"ok"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let before = shown(&r.egress.unit(route()), &t).expect("the walk shows its members");
+    assert!(
+        before.iter().all(|c| c.latency_ms.is_none()),
+        "no sample before any answer: {before:?}"
+    );
+    let far = r.egress.unit(route());
+    let name = picked_name(far.member(&t, 1).await);
+    assert!(far.send(&t, request()).await);
+    read_out(&far, &t).await;
+    drop(far);
+    let after = shown(&r.egress.unit(route()), &t).expect("the walk shows its members");
+    for c in &after {
+        if c.wire_name == name {
+            assert!(
+                c.latency_ms.is_some_and(|ms| ms > 0.0),
+                "the member that answered shows its head time: {c:?}"
+            );
+        } else {
+            assert_eq!(c.latency_ms, None, "a member never walked has no sample");
+        }
+    }
+}
+
+/// N1 (MEMBER-SIGNALS): the hooks see each capped member's free slots now, and an uncapped member
+/// the ceiling (1.5.5 realised an uncapped lane as a `Semaphore::MAX_PERMITS` lane, v1.5.5
+/// crates/busbar/src/store/in_memory/availability.rs:687, and fed its free permits,
+/// proxy/hooks.rs:1036; the record's field is a u32, so the ceiling is `u32::MAX`).
+#[tokio::test]
+async fn the_hooks_see_each_members_free_slots_and_an_uncapped_member_the_ceiling() {
+    let mut r = rig(
+        &[
+            ("a.test", Script::Answer(200, None, vec![b"ok"])),
+            ("b.test", Script::Answer(200, None, vec![b"ok"])),
+        ],
+        OnExhausted::Status503,
+        None,
+    );
+    r.egress.capacity = Arc::new(MemberPermits::new([(
+        DestinationId::new(1),
+        Arc::new(tokio::sync::Semaphore::new(3)),
+    )]));
+    let t = token();
+    let free = |far: &EgressFarEnd<'_>| -> Vec<(String, usize)> {
+        shown(far, &t)
+            .expect("the walk shows its members")
+            .iter()
+            .map(|c| (c.wire_name.as_str().to_owned(), c.available_concurrency))
+            .collect()
+    };
+    let ceiling = u32::MAX as usize;
+    assert_eq!(
+        free(&r.egress.unit(route())),
+        [("m0".to_string(), 3), ("m1".to_string(), ceiling)]
+    );
+    let far = r.egress.unit(route());
+    let name = picked_name(far.member(&t, 1).await);
+    if name.as_str() == "m0" {
+        assert_eq!(
+            free(&r.egress.unit(route())),
+            [("m0".to_string(), 2), ("m1".to_string(), ceiling)],
+            "the attempt in hand holds one of m0's slots"
+        );
+    }
+    assert!(far.send(&t, request()).await);
+    read_out(&far, &t).await;
+    drop(far);
+    assert_eq!(
+        free(&r.egress.unit(route())),
+        [("m0".to_string(), 3), ("m1".to_string(), ceiling)],
+        "the slot is free again once the attempt is done"
+    );
+}
