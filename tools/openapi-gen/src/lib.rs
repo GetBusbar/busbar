@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The OpenAPI generator for the admin API (`/api/v1/admin/openapi.json`), a build-time tool.
+//! The OpenAPI generator for the admin API (`/api/v1/admin/openapi.json`), run at build time.
 //!
 //! The product crates (busbar-core-admin, busbar-kernel) carry only the `schemars` derives on their
 //! own types, behind their `openapi-schema` feature. This crate walks the admin surface and writes the
