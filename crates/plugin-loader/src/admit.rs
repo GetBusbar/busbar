@@ -94,6 +94,16 @@ impl Signer {
         self.compiled_in()
     }
 
+    /// Whether a value an image this signer vouched for produces (a secret source's resolved value) speaks for the
+    /// operator when OPERATOR-INFRASTRUCTURE R1 judges a private-reach endpoint (point 3): only an image the signed
+    /// shipped binary carries itself; every `Dropped` verdict answers false. Its own capability, never
+    /// [`Signer::may_resolve_offline`]: "may be resolved at --validate" and "names operator reach" are two
+    /// statements (boundary ruling, designer 2A-sec-A 16:07 item 2). No ABI fact states it.
+    #[must_use]
+    pub fn may_name_operator_reach(&self) -> bool {
+        self.compiled_in()
+    }
+
     /// Who vouched for the image, as an audit row names it: `linked` for an image this build compiles in,
     /// else the verdict's publisher (`Trusted`) or its reason (`Allowed`).
     #[must_use]
