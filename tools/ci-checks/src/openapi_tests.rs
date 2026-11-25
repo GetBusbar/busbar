@@ -5,7 +5,11 @@
 //! narrowing is red), the Busbar leg's invariants, the baseline tag (the highest final tag of the
 //! major at or after its floor; rc, dev and leading-zero tags never count), and the run around them
 //! (a shallow clone, a failed tag fetch and a baseline tag without the document are refused; no
-//! baseline yet passes).
+//! baseline yet passes), the run over real scratch git repositories (an `origin`, its tags, a
+//! clone).
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use super::*;
 
@@ -478,68 +482,100 @@ fn command_line_table() {
     }
 }
 
-// ---- the run ------------------------------------------------------------------------------------
+// ---- the run, over real git repositories -------------------------------------------------------
 
-/// The git facts as a table.
-struct Fake {
-    shallow: bool,
-    fetch_error: Option<&'static str>,
-    tags: &'static [&'static str],
-    docs: Vec<(&'static str, String)>,
+/// A fresh scratch directory under the system temp directory, removed first if a run left it.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("busbar-openapi-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    dir
 }
 
-impl Tags for Fake {
-    fn shallow(&self) -> Result<bool, String> {
-        Ok(self.shallow)
-    }
+/// `git -C <at> <args>` with a fixed author and no signing; git refusing is a broken fixture.
+fn git(at: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .arg("-C")
+        .arg(at)
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "tag.gpgsign=false",
+        ])
+        .args(args)
+        .status()
+        .expect("git runs")
+        .success();
+    assert!(ok, "git {args:?} in {}", at.display());
+}
 
-    fn fetch(&self) -> Result<(), String> {
-        match self.fetch_error {
-            Some(error) => Err(error.to_owned()),
-            None => Ok(()),
+/// A scratch `<root>/origin` repository with one commit per `(tag, document)` in order, each
+/// tagged and holding [`DOCUMENT`] when a document is given (none otherwise), then an untagged
+/// head commit; and `<root>/clone`, a full clone of it. Returns `<root>`.
+fn released(name: &str, tags: &[(&str, Option<&str>)]) -> PathBuf {
+    let root = scratch(name);
+    let origin = root.join("origin");
+    std::fs::create_dir_all(origin.join("dist/default")).expect("origin tree");
+    git(&origin, &["init", "-q"]);
+    git(&origin, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    let document = origin.join(DOCUMENT);
+    for (tag, text) in tags {
+        match text {
+            Some(text) => std::fs::write(&document, text).expect("the document"),
+            None => {
+                let _ = std::fs::remove_file(&document);
+            }
         }
+        git(&origin, &["add", "-A"]);
+        git(&origin, &["commit", "-q", "--allow-empty", "-m", *tag]);
+        git(&origin, &["tag", *tag]);
     }
-
-    fn reachable(&self) -> Result<Vec<String>, String> {
-        Ok(self.tags.iter().map(|tag| (*tag).to_owned()).collect())
-    }
-
-    fn show(&self, tag: &str, path: &str) -> Result<Vec<u8>, String> {
-        assert_eq!(path, DOCUMENT, "the baseline is the served document");
-        self.docs
-            .iter()
-            .find(|(at, _)| *at == tag)
-            .map(|(_, text)| text.as_bytes().to_vec())
-            .ok_or_else(|| format!("fatal: path '{path}' does not exist in '{tag}'"))
-    }
-}
-
-fn fake(tags: &'static [&'static str], docs: Vec<(&'static str, String)>) -> Fake {
-    Fake {
-        shallow: false,
-        fetch_error: None,
-        tags,
-        docs,
-    }
+    git(&origin, &["commit", "-q", "--allow-empty", "-m", "head"]);
+    let origin = origin.to_str().expect("a UTF-8 scratch path");
+    git(&root, &["clone", "-q", origin, "clone"]);
+    root
 }
 
 #[test]
 fn no_final_tag_at_or_after_the_floor_passes_both_legs() {
     let head = doc(&plant_in(SMALL, r#""/api/v1/x":"#, r#""/api/v1/z":"#));
-    for tags in [&[][..], &["v1.5.5", "v1.6.0-rc.1", "v1.6.0-dev.5"][..]] {
-        let repo = fake(tags, vec![("v1.5.5", SMALL.to_owned())]);
+    let sets: [&[(&str, Option<&str>)]; 2] = [
+        &[],
+        &[
+            ("v1.5.5", Some(SMALL)),
+            ("v1.6.0-rc.1", None),
+            ("v1.6.0-dev.5", None),
+        ],
+    ];
+    for (n, tags) in sets.into_iter().enumerate() {
+        let root = released(&format!("absent-{n}"), tags);
+        let clone = root.join("clone");
+        let repo = Git { root: &clone };
         assert!(matches!(baseline(&repo, &head), Ok(Baseline::Absent(_))));
         assert_eq!(run(Leg::Breaking, &repo, &head), Ok(Vec::new()));
         assert_eq!(run(Leg::Additive, &repo, &head), Ok(Vec::new()));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 
 #[test]
 fn breaking_leg_refuses_a_break_since_the_last_final_tag() {
-    let repo = fake(
-        &["v1.5.5", "v1.6.0", "v1.6.1", "v1.7.0-rc.1"],
-        vec![("v1.6.1", SMALL.to_owned())],
+    let root = released(
+        "breaking",
+        &[
+            ("v1.5.5", None),
+            ("v1.6.0", None),
+            ("v1.6.1", Some(SMALL)),
+            ("v1.7.0-rc.1", None),
+        ],
     );
+    let clone = root.join("clone");
+    let repo = Git { root: &clone };
     let head = doc(&plant_in(SMALL, r#""/api/v1/x":"#, r#""/api/v1/z":"#));
     let found = run(Leg::Breaking, &repo, &head).expect("the leg runs");
     assert_eq!(
@@ -547,11 +583,14 @@ fn breaking_leg_refuses_a_break_since_the_last_final_tag() {
         vec!["/api/v1/x: path removed (against v1.6.1:dist/default/openapi.json)".to_owned()]
     );
     assert_eq!(run(Leg::Breaking, &repo, &doc(SMALL)), Ok(Vec::new()));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn additive_leg_refuses_a_busbar_break_since_the_last_final_tag() {
-    let repo = fake(&["v1.6.0"], vec![("v1.6.0", BASE.to_owned())]);
+    let root = released("additive", &[("v1.6.0", Some(BASE))]);
+    let clone = root.join("clone");
+    let repo = Git { root: &clone };
     let head = doc(&plant(
         r#""operationId":"GetThings""#,
         r#""operationId":"ListThings""#,
@@ -565,58 +604,99 @@ fn additive_leg_refuses_a_busbar_break_since_the_last_final_tag() {
         "{found:?}"
     );
     assert_eq!(run(Leg::Additive, &repo, &doc(BASE)), Ok(Vec::new()));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn baseline_is_the_highest_final_tag() {
-    let repo = fake(
-        &["v1.6.0", "v1.7.0", "v1.10.0-rc.1", "v1.07.1"],
-        vec![("v1.7.0", SMALL.to_owned())],
+    let root = released(
+        "highest",
+        &[
+            ("v1.6.0", None),
+            ("v1.7.0", Some(SMALL)),
+            ("v1.10.0-rc.1", None),
+            ("v1.07.1", None),
+        ],
     );
-    match baseline(&repo, &doc(SMALL)) {
+    let clone = root.join("clone");
+    match baseline(&Git { root: &clone }, &doc(SMALL)) {
         Ok(Baseline::Tag { name, .. }) => assert_eq!(name, "v1.7.0:dist/default/openapi.json"),
         other => panic!("expected the v1.7.0 baseline, got {other:?}"),
     }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_tag_at_head_is_no_baseline() {
+    // HEAD itself tagged v1.7.0: the baseline is the release before it.
+    let root = released("at-head", &[("v1.6.0", Some(SMALL))]);
+    let clone = root.join("clone");
+    git(&clone, &["tag", "v1.7.0"]);
+    match baseline(&Git { root: &clone }, &doc(SMALL)) {
+        Ok(Baseline::Tag { name, .. }) => assert_eq!(name, "v1.6.0:dist/default/openapi.json"),
+        other => panic!("expected the v1.6.0 baseline, got {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn a_shallow_clone_is_refused() {
-    let mut repo = fake(&["v1.6.0"], vec![("v1.6.0", SMALL.to_owned())]);
-    repo.shallow = true;
-    let refused = run(Leg::Breaking, &repo, &doc(SMALL));
+    let root = released("shallow", &[("v1.6.0", Some(SMALL))]);
+    let origin = format!("file://{}", root.join("origin").display());
+    git(
+        &root,
+        &["clone", "-q", "--depth", "1", origin.as_str(), "shallow"],
+    );
+    let shallow = root.join("shallow");
+    let refused = run(Leg::Breaking, &Git { root: &shallow }, &doc(SMALL));
     assert!(
         refused.as_ref().is_err_and(|e| e.contains("shallow")),
         "{refused:?}"
     );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn a_failed_tag_fetch_is_refused() {
-    let mut repo = fake(&["v1.6.0"], vec![("v1.6.0", SMALL.to_owned())]);
-    repo.fetch_error = Some("git fetch --quiet --force --tags origin: could not read from remote");
-    let refused = run(Leg::Breaking, &repo, &doc(SMALL));
+    let root = released("fetch", &[("v1.6.0", Some(SMALL))]);
+    let clone = root.join("clone");
+    let gone = root.join("no-such-origin");
+    let gone = gone.to_str().expect("a UTF-8 scratch path");
+    git(&clone, &["remote", "set-url", "origin", gone]);
+    let refused = run(Leg::Breaking, &Git { root: &clone }, &doc(SMALL));
     assert!(
-        refused
-            .as_ref()
-            .is_err_and(|e| e.contains("could not read")),
+        refused.as_ref().is_err_and(
+            |e| e.starts_with("git fetch --quiet --force --tags origin: ")
+                && e.contains("no-such-origin")
+        ),
         "{refused:?}"
     );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn a_baseline_tag_without_the_document_is_refused() {
-    let repo = fake(&["v1.6.0"], Vec::new());
-    let refused = run(Leg::Additive, &repo, &doc(SMALL));
+    let root = released("no-document", &[("v1.6.0", None)]);
+    let clone = root.join("clone");
+    let refused = run(Leg::Additive, &Git { root: &clone }, &doc(SMALL));
     assert!(
         refused
             .as_ref()
             .is_err_and(|e| e.contains("the baseline v1.6.0 has no dist/default/openapi.json")),
         "{refused:?}"
     );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
 fn a_head_without_an_api_major_is_refused() {
-    let repo = fake(&["v1.6.0"], vec![("v1.6.0", SMALL.to_owned())]);
-    assert!(run(Leg::Breaking, &repo, &doc(r#"{"paths":{}}"#)).is_err());
+    let root = released("no-major", &[("v1.6.0", Some(SMALL))]);
+    let clone = root.join("clone");
+    assert!(run(
+        Leg::Breaking,
+        &Git { root: &clone },
+        &doc(r#"{"paths":{}}"#)
+    )
+    .is_err());
+    let _ = std::fs::remove_dir_all(&root);
 }
