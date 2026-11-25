@@ -28,6 +28,7 @@
 //! across an uncertain tick, the identical attempt re-driven). This book never hands a tail twice.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
@@ -35,7 +36,7 @@ use std::time::Duration;
 use busbar_kernel::governance::batch::final_flush::commit::{MoneyLatch, MoneyWriter, TailId};
 use busbar_kernel::governance::batch::final_flush::Pass;
 use busbar_kernel::governance::batch::run_riders::{self, GovSpend, RunWorkLane};
-use busbar_kernel::governance::batch::run_tail::RunBook;
+use busbar_kernel::governance::batch::run_tail::{self, RunBook, RunId};
 use busbar_kernel::governance::batch::seam::{self, Built, TailEvent};
 use busbar_kernel::governance::batch::MoneyTail;
 use busbar_kernel::governance::GovState;
@@ -257,6 +258,18 @@ pub(crate) struct TailBook {
     /// admission view and resolves the finals). A reload's draining generation stays until nothing
     /// but its lane holds its StoreWork (designer 1A-switch 17:17, wiring CHANGE 3).
     runs: Mutex<Vec<RunWork>>,
+    /// THE BINDING READ beside the tick (designer 1A-switch 19:40, W2): one read of the unknown
+    /// binding rows out at a time, its answer applied by the next tick.
+    lookup: Arc<Mutex<Lookup>>,
+}
+
+/// The binding read beside the money tick (W2).
+#[derive(Default)]
+struct Lookup {
+    /// A read is out.
+    reading: bool,
+    /// What reads answered (by run; `None` = no binding row), not yet applied by a tick.
+    answered: Option<BTreeMap<RunId, Option<Vec<u8>>>>,
 }
 
 impl Default for TailBook {
@@ -295,6 +308,7 @@ impl TailBook {
             refused: AtomicU64::new(0),
             applied_generation: AtomicU64::new(0),
             runs: Mutex::new(Vec::new()),
+            lookup: Arc::default(),
         }
     }
 
@@ -354,22 +368,25 @@ impl TailBook {
     }
 
     /// Every live generation's run work, cloned out (no lock is held across a tick's awaits), the
-    /// published one last. A draining generation whose StoreWork nothing but its lane holds any
-    /// more (its generation and seats are gone) is dropped here: its server takes one last step
-    /// and leaves.
-    fn run_works(&self) -> Vec<RunWork> {
+    /// published one last; and the LEAVING ones. A draining generation whose StoreWork nothing but
+    /// its lane holds any more (its generation and seats are gone) leaves the book here: its
+    /// server takes one last step and leaves. It still rides THIS tick (designer 1A-switch 19:40,
+    /// W1): its expiry scan is taken into the run book before its lane goes (see `commit`).
+    fn run_works(&self) -> (Vec<RunWork>, Vec<RunWork>) {
         let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
         let last = runs.len().saturating_sub(1);
         let mut at = 0;
+        let mut leaving = Vec::new();
         runs.retain(|run_work| {
             let keep = at == last || Arc::strong_count(run_work.work()) > 1;
             at += 1;
             if !keep {
                 run_work.retire();
+                leaving.push(run_work.clone());
             }
             keep
         });
-        runs.clone()
+        (runs.clone(), leaving)
     }
 
     /// Run `put` on this thread's outbox for this book (registered at its first tail, the only
@@ -518,14 +535,36 @@ impl TailBook {
         // The outbox stamp moves to the writer BEFORE the outbox is taken: a tail handed after
         // this re-stamps the outbox, so no unsaved tail is ever unstamped.
         bound.latch.writer_holds(tokio::time::Instant::now());
-        // THE RUN-ONCE JOIN, before the tick (IX-J), in memory only: every run past its close time
-        // (each live generation's StoreWork) is closed once (unread), then every held run entry
-        // boards this candidate as ONE rider (its row, its run tail's money and `W` commit
-        // together). No store call before the tick (designer 1A-switch 17:17, wiring CHANGE 2).
-        let run_works = self.run_works();
+        // THE RUN-ONCE JOIN, before the tick (IX-J), in memory only: each stated final whose
+        // binding is known (in memory, or answered by the binding read beside the tick, W2) is
+        // billed to it; every run past its close time (each live generation's StoreWork) is closed
+        // once (unread); then every held run entry boards this candidate as ONE rider (its row,
+        // its run tail's money and `W` commit together). No store call in the tick at all
+        // (designer 1A-switch 17:17 wiring CHANGE 2; 19:40 W2).
+        //
+        // W1 (designer 1A-switch 19:40): a generation LEAVING this tick (only its lane holds its
+        // StoreWork) is scanned here too: every run its StoreWork found past its close time and
+        // has not handed out is closed into THIS book before its lane goes (nothing scans it
+        // again: its generation and its recovery scan are gone). A run it already handed over is
+        // in this book already: its receipt settles the row through the published lane (settle is
+        // by instance on the store, idempotent), and this tick's decisions still reach the leaving
+        // lane (below). A run whose close time is still ahead is closed by the run book's
+        // `expire_bound` on the published StoreWork's clock (its binding committed here), or, for
+        // a row only an earlier process bound, by the expiry scan of the generation serving its
+        // instance.
+        let (run_works, leaving) = self.run_works();
         let node = writer.node();
         if !run_works.is_empty() {
-            for run_work in &run_works {
+            let answered = self
+                .lookup
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .answered
+                .take();
+            if runs.stated() != 0 {
+                runs.resolve_with(&answered.unwrap_or_default(), node);
+            }
+            for run_work in run_works.iter().chain(&leaving) {
                 run_riders::expire(runs, run_work.work(), node);
             }
             run_riders::ride(runs, writer);
@@ -574,36 +613,74 @@ impl TailBook {
             // every live generation's lane: each lane, beside the writer, writes its own waiting
             // rows whose binding committed (their creates wake) and settles every receipted run
             // (IX-J REVIEW 15:53 CHANGE 5; wiring CHANGE 1 + 3). Work rows are not money.
-            let lanes: Vec<&RunWorkLane> = run_works.iter().map(|run| run.lane.as_ref()).collect();
+            // A generation leaving this tick is told this tick's decisions too (W1): a close of
+            // its run committed now settles on its lane's last step (a retired lane's wake runs
+            // one step of its own).
+            let lanes: Vec<&RunWorkLane> = run_works
+                .iter()
+                .chain(&leaving)
+                .map(|run| run.lane.as_ref())
+                .collect();
             run_riders::after_commit_on_each(runs, &lanes);
-            for run_work in &run_works {
+            for run_work in run_works.iter().chain(&leaving) {
                 run_work.wake();
             }
-            // THE BINDING LOOKUP, after the money commit and bounded (wiring CHANGE 2): each
-            // stated final finds its committed binding (known in memory, else ONE read of the
-            // unknown binding rows; none at all with no final stated) and boards the NEXT tick's
-            // candidate. A read that fails or does not answer within a quarter of the stall limit
-            // keeps every final for the next tick (`RunBook::resolve` takes them only after the
-            // read), so a hung store read never holds the money tick past the latch.
-            match published.gov.core_store() {
-                Ok(store) => {
-                    let wait = bound.latch.limit() / 4;
-                    match tokio::time::timeout(wait, runs.resolve(store, node)).await {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => {
-                            tracing::warn!(?error, "the run book could not resolve its stated finals this tick; they are resolved on the next");
-                        }
-                        Err(_) => {
-                            tracing::warn!(?wait, "the run book's binding read did not answer in time; its stated finals are kept for the next tick");
-                        }
-                    }
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "no store for the run book this tick; its stated finals wait");
-                }
+            // THE BINDING READ, QUEUED (designer 1A-switch 19:40, W2): a stated final whose
+            // binding is not known here is looked up by ONE read of the unknown binding rows, on
+            // its own task beside the writer, one read at a time; the next tick bills each final
+            // its answer covers (`RunBook::resolve_with`, above). The tick only queues: a slow or
+            // hung store read never lengthens a money tick nor feeds the latch. A read that fails
+            // or does not answer within the stall limit keeps its finals for a read sent by a
+            // later tick. None at all with no final stated.
+            if runs.stated() != 0 {
+                self.read_bindings(runs.unknown_bindings(), &published.gov, bound.latch.limit());
             }
         }
         pass
+    }
+
+    /// Send ONE read of the binding rows of `unknown` on its own task (none while one is out): its
+    /// answer is applied by the next tick (W2). Bounded by `wait`.
+    fn read_bindings(&self, unknown: Vec<RunId>, gov: &Arc<GovState>, wait: Duration) {
+        if unknown.is_empty() {
+            return;
+        }
+        {
+            let mut lookup = self.lookup.lock().unwrap_or_else(PoisonError::into_inner);
+            if lookup.reading {
+                return;
+            }
+            lookup.reading = true;
+        }
+        let lookup = Arc::clone(&self.lookup);
+        let gov = Arc::clone(gov);
+        tokio::spawn(async move {
+            let read = async {
+                let store = gov.core_store().map_err(|error| error.to_string())?;
+                run_tail::read_bindings(store, &unknown)
+                    .await
+                    .map_err(|error| error.to_string())
+            };
+            let answered = match tokio::time::timeout(wait, read).await {
+                Ok(Ok(answered)) => Some(answered),
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "the run book's binding read failed; its stated finals are read again by a later tick");
+                    None
+                }
+                Err(_) => {
+                    tracing::warn!(?wait, "the run book's binding read did not answer in time; its stated finals are read again by a later tick");
+                    None
+                }
+            };
+            let mut lookup = lookup.lock().unwrap_or_else(PoisonError::into_inner);
+            lookup.reading = false;
+            if let Some(answered) = answered {
+                lookup
+                    .answered
+                    .get_or_insert_with(BTreeMap::new)
+                    .extend(answered);
+            }
+        });
     }
 
     /// THE STOP'S RUN WORK (designer 1A-switch 19:07, IX-J CHANGE 1): after the graceful stop's
