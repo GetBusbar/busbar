@@ -6401,7 +6401,15 @@ async fn ws_session(
             break;
         }
     }
+    // The call ends with its closing handshake (RFC 6455 section 7): the caller's close is answered by
+    // the node's and the connection ends. The caller's call is read to that end, so the wall time
+    // around it (check 6) encloses the node's session end, which the node can reach only once the
+    // caller's close arrived; nothing read after the caller's close is part of its answer.
     let _ = session.close(None).await;
+    let _ = tokio::time::timeout(WAIT, async {
+        while let Some(Ok(_)) = session.next().await {}
+    })
+    .await;
     Ok(read)
 }
 
