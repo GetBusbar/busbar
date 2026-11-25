@@ -393,10 +393,82 @@ diagnostics! {
         "The configured store image's describe facts do not carry `FB_ATOMIC_COMMIT`, the store interface's declaration that one commit applies its slot row, every fence and condition and every write together or none of them, on any error, timeout, cancellation or lost connection, and a candidate it does not apply leaves none of its writes behind. Busbar keeps spend, budgets and its journal in the store, and a commit that could land in part could count a charge twice or lose it, so such a store is refused by its own declaration at `--validate` and at boot, before any read or write. The message names the instance and the module.",
         "Install a release of the store plugin built for this busbar that declares `FB_ATOMIC_COMMIT`, or select another store with `store.module`.";
 
-    /// CRED-ONCE: a credential carrier named as the proof field of core's issuer of OAuth grants. Refused at load, by `--validate`, on an admin apply and when a chain is assembled, never per request.
+    /// FINISH-g4 (10): a `browser_login` whose `public_url` cannot carry the sign-in's redirect.
+    CONFIG_BROWSER_LOGIN_PUBLIC_URL = 3179, Config, Fatal, "config-browser-login-public-url", "1.6.0", false,
+        "Hosted login refused: public_url cannot carry its redirect",
+        "A provider has a `browser_login` block, so the identity provider sends each signing-in browser back to `<public_url>/auth/token` with the sign-in's code. Top-level `public_url` is unset, is not an absolute URL, carries user info, or is not `https` (`http` is accepted only for a loopback host: 127.0.0.0/8, `::1` or `localhost`), so the code could cross the network in the clear. Boot is refused; a reload or apply keeps the generation already serving. The message names `identity-providers.<name>.browser_login` and never echoes the URL.",
+        "Set top-level `public_url` to the absolute `https` URL your users reach Busbar at, with no user info (`http` only for a loopback host), or remove the provider's `browser_login` block.";
+
+    /// FINISH-g4 (10): a `browser_login` with no `auth.signing_key` to key its cookie, sealed state and limiter.
+    CONFIG_BROWSER_LOGIN_SIGNING_KEY = 3182, Config, Fatal, "config-browser-login-signing-key", "1.6.0", false,
+        "Hosted login refused: auth.signing_key is unset",
+        "A provider has a `browser_login` block, but `auth.signing_key` is unset or declared keyless. Hosted login keys its login cookie, the sealed plugin state and the attempt limiter from the signing key: without it every node would key them on its own, so a callback that lands on another node fails, and no self-serve key could be issued. The configuration is refused when it is built. The message names `identity-providers.<name>.browser_login`.",
+        "Set `auth.signing_key` to the same secret on every node, or remove the provider's `browser_login` block.";
+
+    /// FINISH-g4 (10): a redirect `browser_login` whose provider settings name no authorization origin.
+    CONFIG_BROWSER_LOGIN_NO_AUTHORIZE_ORIGIN = 3177, Config, Actionable, "config-browser-login-no-authorize-origin", "1.6.0", false,
+        "Hosted login unserved: a redirect provider names no authorization endpoint",
+        "A redirect sign-in sends the browser only to the origin of the authorization endpoint the provider's own settings configure: an absolute `https` URL (`http` only on a loopback host: 127.0.0.0/8, `::1`, `localhost`) with no user info in `authorize_base`, `authorization_endpoint` or `authorize_url` under `identity-providers.<name>.settings`. None of them names such a URL, so that provider's hosted login has no origin it may send a browser to: it is left unserved (its button is not shown, no sign-in through it is started, and a sign-in begun on it answers 404 naming this code) while the generation boots, or reloads, and serves every other login. A GitHub provider that leaves `authorize_base` to the plugin's default names none, and neither does an OIDC provider that names only its `issuer`: an issuer is not an authorization endpoint. This is a warning, once per such provider at boot and on each reload or apply, and under `--validate`; it names `identity-providers.<name>.browser_login`.",
+        "Set the provider's authorization endpoint in its settings: `authorize_base` for GitHub (even to the default `https://github.com`), `authorization_endpoint` for OIDC (even where the issuer's discovery document names it) and for OAuth.";
+
+    /// FINISH-g4 (10): a `browser_login` whose plugin or auth instance cannot serve hosted login.
+    CONFIG_BROWSER_LOGIN_PLUGIN = 3178, Config, Fatal, "config-browser-login-plugin", "1.6.0", false,
+        "Hosted login refused: the provider's plugin cannot serve it",
+        "A provider has a `browser_login` block, but this generation opened no auth instance for it, its `kind: auth` image declares no login (M_LOGIN with FB_LOGIN_REDIRECT or FB_LOGIN_CREDENTIAL), its login facts are invalid, or the method is already bound to another auth instance. The generation is refused at bind, so no sign-in button is shown that cannot be completed. Boot is refused; a reload or apply keeps the generation already serving. The message names `identity-providers.<name>.browser_login` and the cause.",
+        "Use a `kind: auth` plugin that offers hosted login for the provider, or remove its `browser_login` block to use the provider as a verifier only.";
+
+    /// FINISH-g4 (10): a redirect BEGIN whose plugin answered an authorization URL off the provider's declared origins.
+    LOGIN_AUTHORIZE_ORIGIN_REFUSED = 4064, Auth, Actionable, "login-authorize-origin-refused", "1.6.0", false,
+        "Hosted sign-in refused: the plugin's authorization URL is off the provider's origin",
+        "A login plugin answered a sign-in BEGIN with an authorization URL whose origin is not one the provider's settings declare (`authorize_base`, `authorization_endpoint` or `authorize_url`). The browser is sent nowhere: the user sees a 502 and the refusal is audited as a failed security check. The line names the method and the refused origin, never the URL's path or query. A plugin that does this is misconfigured or compromised.",
+        "Check that the provider's authorization setting names the endpoint the plugin signs in through (an OIDC provider names its `authorization_endpoint`; its issuer is not one), then check the plugin.";
+
+    /// FINISH-g4 (10): a redirect BEGIN whose authorization URL core may not send a browser to.
+    LOGIN_AUTHORIZE_URL_REFUSED = 4065, Auth, Actionable, "login-authorize-url-refused", "1.6.0", false,
+        "Hosted sign-in refused: the plugin's authorization URL cannot be sent to a browser",
+        "A login plugin answered a sign-in BEGIN with an authorization URL that is not an absolute `https` URL (`http` only on a loopback host), carries user info, or is not spelled in printable ASCII, so core will not put it in a `Location` header. The user sees a 502 and no login cookie is set.",
+        "Fix the login plugin or its settings so its authorization URL is an absolute `https` URL with no user info.";
+
+    /// FINISH-g4 (10): a redirect BEGIN that reached the page with no sealed plugin state.
+    LOGIN_STATE_UNSEALED = 4066, Auth, Actionable, "login-state-unsealed", "1.6.0", false,
+        "Hosted sign-in refused: the login plugin's state was not sealed",
+        "A redirect sign-in BEGIN reached the login page without the plugin's state sealed for the login cookie, so its callback could never complete. The user sees a 502 and no login cookie is set. This is a defect in the sign-in path, not a user error.",
+        "Capture the line's method and report it as a bug; sign-ins through that method fail until it is fixed.";
+
+    /// FINISH-g4 (10): a redirect BEGIN whose sealed plugin state does not fit the login cookie.
+    LOGIN_STATE_TOO_LARGE = 4067, Auth, Actionable, "login-state-too-large", "1.6.0", false,
+        "Hosted sign-in refused: the login plugin's state does not fit the login cookie",
+        "The login plugin's sealed state makes the login cookie larger than 4096 bytes, the most every browser keeps for one cookie. The cookie is refused rather than cut: the user sees a 502 and no cookie is set. The line names the method, the cookie's size and the cap.",
+        "Reduce what the login plugin keeps in its state (fewer or shorter scopes or parameters), or use a plugin version that keeps less.";
+
+    /// FINISH-g4 (10): a redirect callback whose login plugin was never entered.
+    LOGIN_PLUGIN_NOT_RUN = 4068, Auth, Actionable, "login-plugin-not-run", "1.6.0", false,
+        "Hosted sign-in callback refused: the login plugin could not be started",
+        "A redirect sign-in callback passed core's checks, but its login plugin was never entered: no login offload permit came free in time (see BUSBAR-4002), the method is no longer bound, or the callback's redirect address is not this generation's. The user sees a 503 and may retry; the sign-in is audited as an outage.",
+        "If BUSBAR-4002 is logged too, a login plugin is not returning: restore it. Otherwise check that the provider's auth plugin is running and its `browser_login` is still configured.";
+
+    /// FINISH-g4 (12): a login plugin step that did not answer by core's step deadline.
+    LOGIN_PLUGIN_DEADLINE_EXCEEDED = 4069, Auth, Actionable, "login-plugin-deadline-exceeded", "1.6.0", false,
+        "Login plugin step dropped at core's deadline (sign-in refused, retryable)",
+        "A login plugin did not answer one login step (a begin, a callback or a credential check) within core's 30 s step deadline. Core drops the step, releases its offload permit so a wedged plugin cannot hold one for ever, and refuses the sign-in with a 503 the user may retry. The line names the method and the step.",
+        "Investigate the login plugin: its directory bind or identity-provider round trip is hanging. Sign-ins through that method fail until it answers within the deadline.";
+
+    /// FINISH-g4 (7): a redirect BEGIN refused by the node-wide begin ceiling.
+    LOGIN_BEGIN_CEILING = 4070, Auth, Actionable, "login-begin-ceiling", "1.6.0", false,
+        "Hosted sign-in begin throttled: the node's begin ceiling is spent",
+        "This node started as many redirect sign-ins in the current minute as its begin ceiling allows, whatever their sources, so the next begin is answered 429 with Retry-After before any plugin call. Each begin takes a login offload permit and a plugin call, so the ceiling keeps a flood from unknown or many sources from starving sign-ins. The first refusal per minute (each ceiling its own) is logged at warn and always audited, under source node and outside the node's budgets of login audit rows; later ones log at debug. Credential sign-in begins take a node ceiling of their own at the same cap (limiter=credential_begin_ceiling, also with the per-source limiter disabled), counted apart from the redirect begins and callbacks, before the begin step.",
+        "If the traffic is real, spread sign-ins over more nodes; if it is a flood, block its sources upstream. Configure `client_address.trusted_proxies` so per-source limits see real client addresses.";
+
+    /// FINISH-g4 (6): a redirect callback refused because its source spent its per-source budget.
+    LOGIN_CALLBACK_THROTTLED = 4071, Auth, BenignRecurring, "login-callback-throttled", "1.6.0", false,
+        "Hosted sign-in callback or credential form submission throttled: the source or the node spent its budget",
+        "One client source sent more sign-in callbacks in the minute than its per-source budget, replayed or mismatched ones included (for example one login cookie replayed for its whole life), or this node took as many callbacks in the minute as its callback ceiling allows (20 x per_source.max_submissions_per_minute, whatever their sources and also with the per-source limiter disabled; counted apart from sign-in begins, so a begin flood never refuses a callback). The callback is answered 429 with Retry-After before the state claim, the store or the plugin is reached. With the per-source limiter disabled the node ceiling is the only bound: one replayed login cookie can spend it, and honest sign-ins on this node are then refused with this code until the minute passes. The first refusal per source and minute is logged at warn; its audit row (`auth.login_throttled`) is written within the node's budget of 60 rejection rows a minute, and a row over that budget is counted in the `auth.login_throttled.suppressed` summary instead. The node ceiling's first refusal each minute is logged at warn and always audited, under source `node` and outside that budget. Later refusals in the minute log at debug. Credential form submissions take a node ceiling of their own at the same cap (limiter=credential_submit_ceiling, also with the per-source limiter disabled), counted apart from every begin and callback, and charged to its source's per-source budget before that ceiling is spent (so a source over its own budget never spends the node's): the next submission is answered 429 before its state claim, the store or the plugin is reached; its first refusal each minute is logged at warn and always audited, under source node and outside that budget.",
+        "If one source is refused, it spent its own per-source budget: a replayed login cookie is charged to its source before the node ceiling is spent, so it cannot spend the node's; nothing to do for a single client. If every user arrives from one address (an ingress or load balancer), configure `client_address.trusted_proxies` so busbar sees the real client address. If honest sign-ins are refused by the node ceiling while `auth.login_limits.per_source` is disabled, enable it: the per-source limiter is the remedy, as it keeps one source (one replayed cookie) from spending the node's ceiling. If the node ceiling is reached with the per-source limiter on, the sign-ins come from many sources: spread them over more nodes, or block the sources upstream.";
+
+    /// CRED-ONCE: a credential carrier named as the proof field of core's grant issuer. Refused at load, by `--validate`, on an admin apply and when a chain is assembled, never per request.
     CONFIG_AUTH_CARRIER_PROOF_FIELD = 3181, Config, Fatal, "config-auth-carrier-proof-field", "1.6.0", false,
         "A credential carrier is named as the proof-of-possession field",
-        "A data chain would read a credential from the head field that carries a proof of possession (`DPoP`, RFC 9449): the `keys` entry's `settings.carriers` names it, or a chain member declares it as a credential header (declared as the member's proof carrier it is legal). A proof is not a credential, and a proof field read as a credential could never be judged, so every request carrying one would be refused. The configuration is refused where it is applied rather than refusing those requests one by one.",
+        "A data chain would read a credential from the head field that carries a proof of possession (RFC 9449): the `keys` entry's `settings.carriers` names it, or a chain member declares it as a credential header (declared as the member's proof carrier it is legal). A proof is not a credential, and a proof field read as a credential could never be judged, so every request carrying one would be refused. The configuration is refused where it is applied rather than refusing those requests one by one.",
         "Remove the proof field from the `keys` entry's `settings.carriers`, or use a chain member that reads its credential from another header."
         => config_auth_carrier_proof_field(at, carrier) "{at} names `{carrier}`, the field a proof of possession is carried in; a proof is not a credential, so remove it from the carriers";
 
@@ -1842,10 +1914,10 @@ diagnostics! {
         "Someone keeps spending one account's failure budget, window after window. busbar keeps refusing (inside busbar only; the directory is protected), but the real user cannot sign in either. The log carries the account's key fingerprint, never the name. Warned once per window while it lasts.",
         "Treat it as a security event: find the sources in the audit log and block them upstream. Tell the user; consider a trusted network path for them.";
 
-    /// A credential sign-in or admin request came from a source busbar cannot identify; per-source limits do not apply to it.
+    /// A credential sign-in or admin request came from a source busbar cannot identify; it is judged in the one shared per-source bucket.
     LOGIN_CLIENT_ADDRESS_UNKNOWN = 4036, Auth, Actionable, "login-client-address-unknown", "1.6.0", false,
-        "Client address unknown: per-source login limits skipped",
-        "busbar could not tell who sent a request: the server has no socket peer (an embedded server), a trusted proxy forwarded an unparseable hop, or a private or loopback peer sent `X-Forwarded-For` or `Forwarded` while `client_address.trusted_proxies` is empty, which means an ingress sits in front of busbar and every user would otherwise share one bucket. Per-source limits are skipped for such requests; the per-account limiter still applies. Warned once, then at debug.",
+        "Client address unknown: one shared per-source login budget",
+        "busbar could not tell who sent a request: the server has no socket peer (an embedded server), a trusted proxy forwarded an unparseable hop, or a private or loopback peer sent `X-Forwarded-For` or `Forwarded` while `client_address.trusted_proxies` is empty, which means an ingress sits in front of busbar and every user would otherwise share one bucket. Every such request is judged in one shared per-source bucket (sign-in begins, callbacks and credential form submissions of every unknown client together), so behind an ingress all users share one budget; the per-account limiter still applies. Warned once, then at debug.",
         "List the ingress or load balancer addresses in `client_address.trusted_proxies` (and set `client_address.header` if it sends `Forwarded`).";
 
     /// Credential sign-in failures on this node passed the global alarm threshold; per-source limits are tightened.
@@ -1962,6 +2034,12 @@ diagnostics! {
         "A verified identity's single-use credential had already been claimed by an earlier exchange, so this one is refused. The caller still receives the one uniform unverified 401, so a replay learns nothing about the credential; the node logs this code at WARN at most once per principal per 60 seconds and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#replay_lost`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix).",
         "Nothing for a single replay. Repeated rows for one principal point to a client that exchanges the same credential twice or to a captured credential being replayed; revoke the credential at the identity provider.";
 
+    /// A provider-less self-serve key binding (a 1.5.5 upgrade whose configuration named several self-minting providers) was adopted by the provider that minted through it first.
+    SELF_KEY_BINDING_ADOPTED = 4072, Auth, Actionable, "self-key-binding-adopted", "1.6.0", false,
+        "A provider-less self-serve key was adopted by the first provider to sign its subject in",
+        "A self-serve key carried from 1.5.5 names no identity provider when the 1.5.5 configuration named more than one provider able to mint self keys, because the upgrade cannot tell whose the key was. The first token exchange for the key's subject adopted the key for the identity provider that verified the caller; from then on every other provider is refused for that subject (BUSBAR-4043). The adoption is recorded in the admin audit log as `self_serve.adopt` / `applied` on `subject:<subject>#provider:<provider>`, and this line names the subject and the provider, never the key. It is logged once per adoption.",
+        "Nothing, if the provider is the one that subject signed in through on 1.5.5. Otherwise the subject text was claimed by another provider's identity: DELETE /api/v1/admin/keys/{id} for that key, and the subject's next sign-in issues a new key through the right provider. A configuration that names one self-minting provider before the upgrade has that provider stamped on every carried key, so no key is adopted.";
+
     /// A login limiter is disabled by config.
     LOGIN_LIMITER_DISABLED = 4037, Auth, Actionable, "login-limiter-disabled", "1.6.0", false,
         "A login attempt limiter is disabled",
@@ -1989,13 +2067,13 @@ diagnostics! {
     /// A credential sign-in was refused because its account's failure ceiling is reached.
     LOGIN_THROTTLED_ACCOUNT = 4045, Auth, BenignRecurring, "login-throttled-account", "1.6.0", false,
         "Credential sign-in throttled: the account's failure ceiling is reached",
-        "A hosted credential sign-in (`POST /auth/token` with a login cookie) named an account that already has `max_failures` failed attempts inside its failure window, counted fleet-wide in the core store and keyed on an HMAC of the normalised account name (never the name). busbar answered 429 \"Too many sign-in attempts\" with Retry-After and did NOT call the login plugin, so the directory saw no bind. The first refusal per account and window is logged at warn and audited (`auth.login_throttled`); later ones log at debug.",
+        "A hosted credential sign-in (`POST /auth/token` with a login cookie) named an account that already has `max_failures` failed attempts inside its failure window, counted fleet-wide in the core store and keyed on an HMAC of the normalised account name (never the name). busbar answered 429 \"Too many sign-in attempts\" with Retry-After and did NOT call the login plugin, so the directory saw no bind. The first refusal per account and window latches and is logged at warn; its audit row (`auth.login_throttled`) is always written, once per account and window, and spends none of the node's budget of 60 rejection rows a minute, so no number of other accounts' lockouts hides it (their number is bounded by the node's credential submission ceiling). Later refusals in the window log at debug.",
         "None for a single burst: it expires on its own. Repeated refusals for one account are a targeted attack or a user who forgot a password: see BUSBAR-4041. Keep `browser_login.max_failures` x ceil(directory reset window / failure window) below the directory's lockout threshold.";
 
     /// A credential sign-in was refused because its source address spent its failure or submission budget.
     LOGIN_THROTTLED_SOURCE = 4033, Auth, BenignRecurring, "login-throttled-source", "1.6.0", false,
-        "Credential sign-in throttled: the client's source spent its budget",
-        "One client source (an IPv4 address, or an IPv6 /64 with /48 and /32 aggregates) exceeded the per-source failure ceiling or the submission rate inside the window, typically one client spraying many usernames. busbar answered 429 with Retry-After without calling the login plugin. The first refusal per source and window is logged at warn and audited; later ones log at debug.",
+        "Sign-in throttled (credential form or redirect start)",
+        "One client source (an IPv4 address, or an IPv6 /64 with /48 and /32 aggregates) spent its per-source budget inside the window: on the credential form, the failure ceiling or the submission rate (typically one client spraying many usernames); on a redirect sign-in start, the submissions a minute that starts share with credential form submissions. busbar answered 429 with Retry-After without calling the login plugin. The first refusal per source and window latches and is logged at warn; its audit row (`auth.login_throttled`) is written within the node's budget of 60 rejection rows a minute, and a row over that budget is counted in the `auth.login_throttled.suppressed` summary instead. Later refusals in the window log at debug.",
         "None for a single client. If every user arrives from one address (an ingress or load balancer), configure `client_address.trusted_proxies` so busbar sees the real client address.";
 
     STORE_COMMIT_FENCED_IN_DOUBT = 1011, Durability, Actionable, "store-commit-fenced-in-doubt", "1.6.0", false,
@@ -2292,7 +2370,7 @@ diagnostics! {
     /// A config removes or replaces auth.signing_key without a rotation while state is sealed under it; refused.
     SIGNING_KEY_IN_USE = 8040, Governance, Actionable, "signing-key-in-use", "1.6.0", false,
         "auth.signing_key cannot be removed or replaced while state is sealed under it (refused)",
-        "A configuration (a reload, an admin apply, or a boot) removes auth.signing_key, or replaces it without naming the old key as previous, while the store records that state is sealed under the at-rest key derived from the key in use (recoverable credentials and the other rows core seals under that key). Applying it would leave that state unopenable, so it is refused: on a reload or an admin apply the running configuration and its keys are unchanged, and at boot the node refuses to start rather than serving requests that would each fail. The decision is made once, from one marker row the store keeps, never by reading the sealed rows. The refusal is audited as config.signing_key_refused. Audit cursors alone never cause it.",
+        "A configuration (a reload, an admin apply, or a boot) removes auth.signing_key, or replaces it without naming the old key as previous, while the store records that the key in use was installed for sealing (from then on recoverable credentials and the other rows core seals may rest under the at-rest key derived from it). Applying it could leave that state unopenable, so it is refused: on a reload or an admin apply the running configuration and its keys are unchanged, and at boot the node refuses to start rather than serving requests that would each fail. The decision is made once, from one marker row the store keeps, never by reading the sealed rows. The refusal is audited as config.signing_key_refused. Audit cursors alone never cause it.",
         "Rotate instead of removing or replacing: set the new key as auth.signing_key and list the old key first in auth.signing_keys_verify_only, apply it, wait until a node logs 'auth.signing_key rotation complete' (the sealed state is re-sealed under the new key), then remove the old key from auth.signing_keys_verify_only. A store whose state was sealed under a key keeps needing a signing key: it cannot go back to running with none. A lost key has no bypass: state sealed under a lost key cannot be recovered. The node boots again only with that key restored (as auth.signing_key, or first in auth.signing_keys_verify_only to rotate away from it), or over a store that holds no sealed state, which in 1.6.0 means a new, empty store: everything the old store kept starts over. There is no supported way to remove only the sealed rows from a store.";
 
     /// A writer that never retired was closed, but its shutdown.drain_incomplete record could not be queued.

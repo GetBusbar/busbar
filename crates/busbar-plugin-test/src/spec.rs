@@ -2587,9 +2587,9 @@ pub struct Cell {
     pub mode: Mode,
     pub case: String,
     pub expect: Expect,
-    /// An `unheld` row (`expect` column; RULING XD-A2A-GRPC-REST (ii)): a task verb whose
+    /// An `unheld` row (`expect` column; the cross-protocol unheld-verb ruling, point (ii)): a task verb whose
     /// prerequisite send the build refuses (it declares no carrier for the upstream's transport).
-    /// `expect` is the refusal the verb itself is answered (the caller dialect's TaskNotFound): the
+    /// `expect` is the refusal the verb itself is answered (the caller protocol's TaskNotFound): the
     /// engine's runner asserts the prerequisite refused with the pair's own row of the
     /// prerequisite's operation, then still sends the verb for a task no send created. Never
     /// served, and not a refused row of its own: a reader that judges only `expect` sees the verb's
