@@ -922,7 +922,7 @@ impl BootIdentity {
     /// Allocate this boot's INCARNATION: a fresh journal node, never one an earlier boot held (a
     /// restart is a fresh node; money keys on it). When the boot declared its stable node identity
     /// ([`Self::declare_stable`]), the same commit records it beside the incarnation and claims
-    /// it; a claim held by an incarnation that can still write refuses the boot (BUSBAR-1018).
+    /// it; a claim held by an incarnation that can still write refuses the boot (BUSBAR-1056).
     pub async fn take_node(self: &Arc<Self>, host: &str) -> Result<TakenNode, String> {
         let _gate = self.records.gate.lock().await;
         self.records.resume().await?;

@@ -98,7 +98,7 @@ fn a_corrupted_or_unreadable_persisted_id_refuses_boot_and_never_mints() {
     bytes[12] ^= 0x01;
     std::fs::write(dir.file(), &bytes).unwrap();
     let refused = keep(&dir.0).expect_err("a changed identity is refused");
-    assert!(refused.contains("BUSBAR-1017"), "{refused}");
+    assert!(refused.contains("BUSBAR-1049"), "{refused}");
     assert_eq!(
         std::fs::read(dir.file()).unwrap(),
         bytes,
@@ -108,17 +108,17 @@ fn a_corrupted_or_unreadable_persisted_id_refuses_boot_and_never_mints() {
     // A truncated file.
     std::fs::write(dir.file(), &bytes[..10]).unwrap();
     let refused = keep(&dir.0).expect_err("a truncated identity is refused");
-    assert!(refused.contains("BUSBAR-1017"), "{refused}");
+    assert!(refused.contains("BUSBAR-1049"), "{refused}");
 
     // An empty file.
     std::fs::write(dir.file(), b"").unwrap();
-    assert!(keep(&dir.0).unwrap_err().contains("BUSBAR-1017"));
+    assert!(keep(&dir.0).unwrap_err().contains("BUSBAR-1049"));
 
     // A path that cannot be read as a file.
     std::fs::remove_file(dir.file()).unwrap();
     std::fs::create_dir(dir.file()).unwrap();
     let refused = keep(&dir.0).expect_err("an unreadable identity is refused");
-    assert!(refused.contains("BUSBAR-1017"), "{refused}");
+    assert!(refused.contains("BUSBAR-1049"), "{refused}");
     assert!(dir.file().is_dir(), "nothing was minted in its place");
 }
 
@@ -166,7 +166,7 @@ async fn two_live_incarnations_of_one_identity_are_refused_at_boot() {
         Ok(taken) => panic!("a second live incarnation took node {:016x}", taken.id),
         Err(refused) => refused,
     };
-    assert!(refused.contains("BUSBAR-1018"), "{refused}");
+    assert!(refused.contains("BUSBAR-1056"), "{refused}");
 
     // Another identity on the same store boots beside it.
     let neighbour = Arc::new(BootIdentity::new(core.clone()).unwrap());

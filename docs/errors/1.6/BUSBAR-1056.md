@@ -1,7 +1,7 @@
 ---
-title: "BUSBAR-1018: Another live process already runs as this node (boot refuses to start)"
-description: "What Busbar error BUSBAR-1018 means, why it happens, and how to fix it."
-slug: docs/1.6/errors/BUSBAR-1018
+title: "BUSBAR-1056: Another live process already runs as this node (boot refuses to start)"
+description: "What Busbar error BUSBAR-1056 means, why it happens, and how to fix it."
+slug: docs/1.6/errors/BUSBAR-1056
 ---
 
 **Area:** Durability & write-through (1xxx) · **Severity:** fatal · **Since:** 1.6.0
