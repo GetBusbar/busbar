@@ -13,7 +13,7 @@
 //!   A unit decided on both leaves the front for `joinable`.
 //! - `joinable`: journal confirmed and receipted; the pulse resolves its fees once and joins it.
 //! - `awaiting`: joined once and refused by money (or its carrier); re-examined on the upkeep's
-//!   tick, never on a journal pulse.
+//!   tick and on a money commit (LOADSMOKE-2), never on a journal pulse.
 //!
 //! Room for one item of every held unit in every deque is reserved, charged to the unit's class
 //! account, before the unit is installed (`TerminalBook::insert`): a later push never allocates
@@ -309,7 +309,7 @@ impl RetireQueue {
         self.joinable.len()
     }
 
-    /// A joined unit money (or its carrier) still holds: re-examined on the next tick.
+    /// A joined unit money (or its carrier) still holds: re-examined on the next tick or commit.
     pub(super) fn await_money(&mut self, at: &mut Queued, item: Item) {
         if *at == Queued::Out {
             self.awaiting.push_back(item);
