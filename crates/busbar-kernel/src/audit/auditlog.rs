@@ -3258,7 +3258,10 @@ fn drain_pending_audit() {
         queue: &PENDING_AUDIT,
         active: true,
     };
-    runtime.spawn(async move {
+    // The drain is the process's own background work, never the request it happens to run
+    // beside on the shared runtime (`work_count::upkeep`): its commit and history scan are not a
+    // request's store round trips (work_budget run_create, 40876).
+    runtime.spawn(busbar_contract::work_count::upkeep(async move {
         let mut drained = false;
         owner
             .run(async {
@@ -3282,7 +3285,7 @@ fn drain_pending_audit() {
         if drained {
             crate::audit::events::retry_held_events();
         }
-    });
+    }));
 }
 
 /// One background drain pass, bounded by [`AUDIT_TIMEOUT`]. Its joins of a busy send end before
