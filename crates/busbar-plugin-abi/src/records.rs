@@ -614,7 +614,10 @@ pub trait Writer {
     /// Appends every record of an already-built `Reply` as one step: room for ALL is checked first, then one
     /// append. On Full the destination is byte-identical to before. Every writer implements it itself (no default
     /// that loops over `put`, which could leave a partial append). Same limits as `put` (max_out, reply cap).
-    fn put_records(&mut self, records: &Reply) -> Result<(), Full>;
+    fn put_records(&mut self, _records: &Reply) -> Result<(), Full> {
+        // RED stub: a default that claims success and writes nothing.
+        Ok(())
+    }
     fn put_pair(&mut self, tag: u16, name: &str, value: &[u8]) -> Result<(), Full>;
     fn put_fact(&mut self, key: u32, value: u64) -> Result<(), Full>;
     fn put_fact_text(&mut self, key: u32, value: &str) -> Result<(), Full>;
