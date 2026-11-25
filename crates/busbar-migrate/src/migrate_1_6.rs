@@ -671,6 +671,8 @@ fn open_chain_spelling(resolved: &Value) -> Option<&'static str> {
     }
     match auth.get("chain") {
         None => Some("an `auth:` block with no `chain:`"),
+        // `chain: ~` and `chain: null` parse as the bare `chain:`: 1.5.5 read all three as the
+        // field omitted (`#[serde(default)]`, an empty chain), so all three are the open door.
         Some(chain) if chain.is_null() => Some("`auth.chain:` written with no value"),
         Some(chain) => chain
             .as_sequence()

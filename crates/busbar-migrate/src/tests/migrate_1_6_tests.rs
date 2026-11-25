@@ -991,3 +991,60 @@ fn a_passthrough_default_every_pool_overrides_is_no_passthrough_member() {
         "control: a pool inheriting the default"
     );
 }
+
+/// U1 (designer 2A, UPGRADE-EMPTY-CHAIN 82f189d91b): the one predicate every 1.5.5 empty-chain
+/// spelling goes through. `Some` = the upgrade writes `chain: [anonymous]` and names the spelling;
+/// `None` = the document is left as written (a chain that names a member, or an `auth` shape 1.5.5
+/// never read, which the 1.6 reader refuses). A stamped 1.6 document never reaches this step, so
+/// its empty chain stays refused by the reader (see the mcp_open_front_door tests).
+#[test]
+fn open_chain_spelling_answers_for_every_shape_of_the_data_chain() {
+    let table: &[(&str, Option<&str>)] = &[
+        // The 1.5.5 spellings of an empty data chain.
+        ("listen: x\n", Some("no `auth:` block")),
+        ("auth: null\n", Some("no `auth:` block")),
+        ("auth: ~\n", Some("no `auth:` block")),
+        ("auth:\n", Some("no `auth:` block")),
+        ("auth: {}\n", Some("an `auth:` block with no `chain:`")),
+        (
+            "auth:\n  admin_auth: [corp]\n",
+            Some("an `auth:` block with no `chain:`"),
+        ),
+        (
+            "auth:\n  chain:\n",
+            Some("`auth.chain:` written with no value"),
+        ),
+        (
+            "auth:\n  chain: ~\n",
+            Some("`auth.chain:` written with no value"),
+        ),
+        (
+            "auth:\n  chain: null\n",
+            Some("`auth.chain:` written with no value"),
+        ),
+        ("auth:\n  chain: []\n", Some("`auth.chain: []`")),
+        ("auth: {chain: []}\n", Some("`auth.chain: []`")),
+        (
+            "auth:\n  admin_auth: [corp]\n  chain: []\n",
+            Some("`auth.chain: []`"),
+        ),
+        // A chain naming a member is not empty: nothing is written.
+        ("auth:\n  chain: [anonymous]\n", None),
+        ("auth:\n  chain: [corp]\n", None),
+        ("auth:\n  chain: [corp, anonymous]\n", None),
+        // Shapes 1.5.5 never read as a chain: left as written for the strict reader to refuse.
+        ("auth: []\n", None),
+        ("auth: anonymous\n", None),
+        ("auth: 3\n", None),
+        ("auth:\n  chain: anonymous\n", None),
+        ("auth:\n  chain: {}\n", None),
+    ];
+    for (source, expected) in table {
+        let resolved: Value = yaml::from_str(source).expect("fixture parses");
+        assert_eq!(
+            open_chain_spelling(&resolved),
+            *expected,
+            "spelling of {source:?}"
+        );
+    }
+}

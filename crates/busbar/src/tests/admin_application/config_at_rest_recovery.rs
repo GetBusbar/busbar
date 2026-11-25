@@ -316,10 +316,17 @@ async fn unchanged_admin_reload_retries_at_rest_maintenance_after_store_recovery
     }
     println!("{WITNESS} {selected}");
 }
+/// The raw key prefix of the identity's credential revision index (`keys::framed(b'R',
+/// &[b"C"])`): the listing the at-rest maintenance pass reads (`list_credentials_since`, its only
+/// caller `GovState::rewrap_credentials_async`). The identity snapshot every refresh reads (the
+/// boot and reload refresh, and the revocation list's re-sync once a `REVOCATION_SYNC_TTL_SECS`
+/// window, which can land in any window of this test) scans `K`, `C`, `D` and `T`, never this.
+const CREDENTIAL_REVISION_INDEX: &[u8] = &[b'R', 0, 0, 0, 1, b'C'];
 // Faults affect only native operations owned by the selected maintenance path.
 // Core continues to own credential interpretation, CAS and ciphertext custody.
 struct RewrapStore {
     actual: Arc<dyn PersistenceBackend>,
+    /// The at-rest maintenance pass's own credential listings ([`CREDENTIAL_REVISION_INDEX`]).
     listings: AtomicUsize,
     fail_listing: AtomicBool,
     deny_rewrap: AtomicBool,
@@ -349,7 +356,9 @@ impl PersistenceBackend for RewrapStore {
     fn scan(&self, request: Arc<Scan>) -> Call<'_, Page> {
         Box::pin(async move {
             if request.namespace == busbar_kernel::governance::persistence::identity::NAMESPACE {
-                self.listings.fetch_add(1, Ordering::SeqCst);
+                if request.prefix == CREDENTIAL_REVISION_INDEX {
+                    self.listings.fetch_add(1, Ordering::SeqCst);
+                }
                 if self.fail_listing.load(Ordering::SeqCst) {
                     return Err(Failure::Unavailable);
                 }

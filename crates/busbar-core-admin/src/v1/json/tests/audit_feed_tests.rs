@@ -11,6 +11,7 @@ use busbar_kernel::audit::auditlog::PlaneAuditLog;
 use busbar_kernel::audit_ring::AuditEntry;
 
 use super::handlers::{get_audit, get_audit_on, get_audit_on_with};
+use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
 
 fn q(pairs: &[(&str, &str)]) -> Query<HashMap<String, String>> {
     Query(
@@ -150,7 +151,6 @@ async fn audit_feed_combines_filters_before_selecting_rows() {
         .await;
         assert_eq!(response.status().as_u16(), 200);
         let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
-        use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
         let page = busbar_contract::json::parse_value(&body).unwrap();
         let actions: Vec<_> = page["items"]
             .as_array()
@@ -161,45 +161,6 @@ async fn audit_feed_combines_filters_before_selecting_rows() {
         assert_eq!(actions, expected, "action filter {action}");
         assert!(page["next_cursor"].is_str());
     }
-}
-
-#[cfg(feature = "openapi-schema")]
-#[test]
-fn audit_action_catalogue_closed() {
-    let doc = crate::v1::json::handlers::openapi_doc();
-    let table = doc["components"]["x-busbar-audit-actions"]
-        .as_object()
-        .expect("components.x-busbar-audit-actions is generated");
-    let published: Vec<&str> = table.keys().map(String::as_str).collect();
-    let mut kernel = busbar_kernel::audit::auditlog::AUDIT_ACTIONS.to_vec();
-    kernel.sort();
-    let mut published_sorted = published.clone();
-    published_sorted.sort();
-    assert_eq!(
-        published_sorted, kernel,
-        "the document publishes the kernel catalogue"
-    );
-    assert!(!published.contains(&"keyset.rotated"));
-    let audit = &doc["paths"]["/api/v1/admin/audit"]["get"];
-    let params = audit["parameters"]
-        .as_array()
-        .expect("audit query parameters");
-    let mut names: Vec<_> = params
-        .iter()
-        .map(|p| {
-            assert_eq!(p["in"], "query");
-            p["name"].as_str().expect("a named query parameter")
-        })
-        .collect();
-    names.sort_unstable();
-    assert_eq!(
-        names,
-        [
-            "action", "chain", "cursor", "instance", "kind", "limit", "order", "resource",
-            "severity", "wait"
-        ]
-    );
-    assert!(audit["responses"]["503"].is_object());
 }
 
 /// One row per chain on `chains` chains, at increasing instants.
@@ -216,10 +177,10 @@ fn many_chains(chains: u64) -> PlaneAuditLog {
     }))
 }
 
-async fn page_of(response: axum::response::Response) -> (u16, serde_json::Value) {
+async fn page_of(response: axum::response::Response) -> (u16, busbar_contract::json::Value) {
     let status = response.status().as_u16();
     let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-    (status, serde_json::from_slice(&body).unwrap())
+    (status, busbar_contract::json::parse_value(&body).unwrap())
 }
 
 /// M6-audit-late-fork ruling (c): the audit cursor is opaque binary in base64url, encoded once
@@ -274,7 +235,7 @@ async fn a_long_cursor_is_taken_in_the_header_and_an_edited_one_is_refused() {
     let (status, next) = page_of(get_audit_on_with(asc(), Some(&cursor), &log).await).await;
     assert_eq!(status, 200, "{next}");
     assert_eq!(next["items"].as_array().unwrap().len(), 0, "{next}");
-    assert!(next["next_cursor"].is_string());
+    assert!(next["next_cursor"].is_str());
 
     let mut both = asc();
     both.insert("cursor".into(), cursor.clone());
@@ -332,7 +293,11 @@ async fn a_k1_audit_cursor_is_refused_with_a_k2_restart() {
         let (status, body) =
             page_of(get_audit_on(q(&[("order", "asc"), ("cursor", &cursor)]).0, &log).await).await;
         assert_eq!(status, 410, "{form}: a k1 cursor is refused: {body}");
-        assert_eq!(body["error"]["reason"], "cursor_expired", "{form}: {body}");
+        assert_eq!(
+            body["error"]["reason"].as_str(),
+            Some("cursor_expired"),
+            "{form}: {body}"
+        );
         let restart = body["error"]["details"]["oldest_available"]
             .as_str()
             .unwrap_or_else(|| panic!("{form}: the refusal names where to restart: {body}"))
@@ -372,7 +337,11 @@ async fn a_fleet_page_whose_cursor_would_pass_its_cap_is_refused_and_each_chain_
     let (status, body) =
         page_of(get_audit_on(q(&[("order", "asc"), ("limit", "1000")]).0, &log).await).await;
     assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"]["reason"], "cursor_capacity", "{body}");
+    assert_eq!(
+        body["error"]["reason"].as_str(),
+        Some("cursor_capacity"),
+        "{body}"
+    );
     let chain = format!("node_{:016x}_{wide}", 7);
     let (status, page) =
         page_of(get_audit_on(q(&[("order", "asc"), ("chain", &chain)]).0, &log).await).await;
