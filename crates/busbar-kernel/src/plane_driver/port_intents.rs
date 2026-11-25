@@ -2447,7 +2447,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
                 {
                     return Err(SessionError::HookPrerequisite);
                 }
-                // 2A-sec ruling (c), 25 Nov 02:30 (the a2a push deadlock): a PUSH_TARGET is judged now (the
+                // 2A-sec ruling (c), 25 Nov 02:30 (the push deadlock): a PUSH_TARGET is judged now (the
                 // verified setter, its admitted key, the destination's trust) and its verdict answered now, with
                 // the answer's reads; its write is held with the other writes and made only at admission, so a
                 // request refused later (by a hook, by the money) leaves no target, and a refused target leaves
@@ -2562,7 +2562,7 @@ impl<K: Calls + ?Sized> Task<'_, K> {
             }
             // 2A-sec ruling (c): the admission writes the PUSH_TARGETs its screen judged, with the answer's other
             // held writes. The plane was answered the target at the screen and forwards on it, so one that cannot
-            // be written now ends the request: nothing reaches the agent without its target.
+            // be written now ends the request: nothing reaches the far peer without its target.
             for intent in &intents {
                 if let Intent::PushTargetJudged { slot: Some(slot) } = intent {
                     if let Err(status) = resolver.write_judged(*slot).await {
@@ -2664,7 +2664,7 @@ enum Screen {
 #[derive(Default)]
 struct HeldWrites {
     opaque: bool,
-    /// An RV_ACCEPT is held (this answer's or an earlier one's): ACCEPT-BADRECORDS a2, a read
+    /// An RV_ACCEPT is held (this answer's or an earlier one's): ACCEPT-BADRECORDS a2: any read
     /// beside it or after it before admission on the hook-less screen is the plane's bad records.
     accepted: bool,
     /// The held keys, in key order: a read finds a held key under it, or one it lies under, by key.

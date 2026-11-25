@@ -911,6 +911,41 @@ fn core_scan_s2_leaves_a_use_path_into_a_third_party_crate() {
     assert_eq!(external, ["serde", "tokio", "windows_sys"]);
 }
 
+/// Designer 2A-move 07:05 (abi_frozen.rs's `"tools/ci-checks/..."` paths): a plain string literal that begins
+/// `<root>/`, `<root>` a top-level directory of the repository scanned, names that directory (as S3 reads a table
+/// of roots as paths), so S2 does not read that first segment. A plugin word later in the same path, a bare
+/// `"tools"`, the word as an inner segment, a raw spelling, the same path in a comment and an identifier holding
+/// the word are still S2 findings.
+#[test]
+fn core_scan_s2_reads_a_repo_path_literal_past_its_root_directory() {
+    let yaml =
+        std::fs::read_to_string(super::repo_root().join("plugins.yaml")).expect("plugins.yaml");
+    let vocab = Vocab::new(&yaml, "");
+    let root = scan_scratch("repo-path");
+    let lib = "pub const A: &str = \"tools/ci-checks/src/abi_frozen.rs\";\n\
+               pub const B: &str = \"tools/mcp/x.rs\";\n\
+               pub const C: &str = \"tools\";\n\
+               pub const D: &str = \"lib/tools/x.rs\";\n\
+               pub const E: &str = r\"tools/x.rs\";\n\
+               // tools/ci-checks/src/abi_frozen.rs\n\
+               pub fn tools_dir() -> &'static str {\n    \"tools/x.rs\"\n}\n";
+    scan_put(&root, "tools/conn/src/lib.rs", lib);
+    let found = scan_core(&root, &vocab).expect("the tree scans");
+    assert_eq!(
+        at(&found, "(S2 concept-words)"),
+        [
+            "tools/conn/src/lib.rs:2",
+            "tools/conn/src/lib.rs:3",
+            "tools/conn/src/lib.rs:4",
+            "tools/conn/src/lib.rs:5",
+            "tools/conn/src/lib.rs:6",
+            "tools/conn/src/lib.rs:7",
+        ],
+        "{found:#?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Ruling 2A-sec 15:33 (G08, G13, G15): each exception is keyed on its scope, not on the word. The very
 /// words the exceptions pass (`pools`, `S_STAGE_MODEL`, `W_MODEL`, a `tool` use path) stay S2 findings in
 /// first-party core code outside the scope: a core crate, a live constant outside a `RETIRED_VALUES`
