@@ -8,7 +8,7 @@
 //! first and only then hands it over, so a sink never sees part of an answer that ends in a FAULT. It checks
 //! framing, the pod and tail rules and where a record may stand (§8.6 placement: TRAILERS, EMIT, WORK, JUDGE, the
 //! FORWARD rule, the DEMUX combinations). Session state (the once rule of a deferred FORWARD, the current target) is
-//! K8's. A REFUSED or FAILED answer is a `PortError` whose text went through `scrub::failtext` (I14, C-SCRUB-CUT).
+//! K8's. A REFUSED or FAILED answer is a `PortError` whose text went through `scrub::fail_text` (I14, C-SCRUB-CUT).
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -301,6 +301,16 @@ const SESSION_CEILING_MAX_S: u64 = u64::MAX / 1_000_000_000;
 /// A describe the §8.6 rules refuse. The registry turns it into `Refusal { code: DescribeInvalid, field }`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DescribeInvalid(pub &'static str);
+
+/// Whether a describe refusal names a word the plugin interface retired: a retired describe item
+/// (`describe.retired`, on the plane's `RETIRED_TAGS`) or a retired fact bit (CN1, INTERFACE-MOVE row 1-I). The
+/// registry's admission codes it as the retired-word refusal (BUSBAR-7115) besides refusing the image.
+pub(crate) fn retired_describe(refused: DescribeInvalid) -> bool {
+    matches!(
+        refused.0,
+        "describe.retired" | "describe.attempt_usage" | "describe.prepared_estimates"
+    )
+}
 
 /// Decodes the plane describe items under the §8.6 describe rules. `methods`/`facts` are the image's D_METHODS
 /// and D_FACTS. Generic items (tags below 0x0100) are the registry's and are skipped here. D_PROTOCOL_AUTH is
@@ -1437,15 +1447,17 @@ fn decode_recording(
 
 /// The plane answers refused because they stated a word the plugin interface retired (BUSBAR-7115
 /// `plane-retired-word`, INTERFACE-MOVE "Coded refusals") or opened work without a valid run lifetime (BUSBAR-7116),
-/// process-wide. Counted on the refusal path only.
+/// process-wide. Counted on the refusal path only; exported as `busbar_plane_retired_word_refusals_total`.
 static RETIRED_WORD_REFUSALS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-/// How many plane answers this process refused for a retired interface word (BUSBAR-7115).
+/// How many plane answers this process refused for a retired interface word or an invalid run lifetime
+/// (BUSBAR-7115 / 7116): the value [`note_retired_word`] exports on `busbar_plane_retired_word_refusals_total`.
 pub fn retired_word_refusals() -> u64 {
     RETIRED_WORD_REFUSALS.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// One plane instance's count of coded refusals (BUSBAR-7115 / 7116). RED STUB: counts process-wide.
+/// One plane instance's count of coded refusals (BUSBAR-7115 / 7116): the rate limit of that instance's lines, so
+/// one noisy plane never hides another instance's first refusal. Diagnostics only, never a decision.
 #[derive(Debug, Default)]
 pub struct RetiredRefusals(core::sync::atomic::AtomicU64);
 
@@ -1454,16 +1466,16 @@ impl RetiredRefusals {
         Self(core::sync::atomic::AtomicU64::new(0))
     }
 
-    /// Counts one refusal; `true` = its line is written.
+    /// Counts one refusal of this instance; `true` = its line is written: the instance's first refusal, then
+    /// each power of two of its count.
     pub fn count(&self) -> bool {
-        self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        let count = RETIRED_WORD_REFUSALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+        let count = self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
         count.is_power_of_two()
     }
 
-    /// The refusals counted.
+    /// The refusals this instance counted.
     pub fn total(&self) -> u64 {
-        retired_word_refusals()
+        self.0.load(core::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -1494,35 +1506,44 @@ pub fn retired_word(recs: Records<'_>) -> Option<RetiredWord> {
 
 /// The coded refusal of a plane answer that stated a retired word: the plane sees only the generic plane fault
 /// its answer already is; the operator log gets BUSBAR-7115 (instance and word, never the answer's bytes),
-/// rate-limited to the first refusal and each power of two after it, with the running count.
-/// The same coded refusal for a WORK_OPEN whose run lifetime is missing, 0 or past 30 days (BUSBAR-7116
-/// `plane-run-lifetime-invalid`), counted with the retired words.
+/// rate-limited per instance (`refusals`, [`RetiredRefusals::count`]): each instance's first refusal, then each
+/// power of two of its count, with the count. The same coded refusal for a WORK_OPEN whose run lifetime is missing,
+/// 0 or past 30 days (BUSBAR-7116 `plane-run-lifetime-invalid`), counted with the retired words. Every refusal
+/// moves the process count, exported as `busbar_plane_retired_word_refusals_total`. The codes are the catalogue's
+/// (`busbar_contract::diagnostic`), never spelled here.
 #[cold]
-fn note_retired_word(who: &str, recs: Records<'_>) {
-    let Some(word) = retired_word(recs) else {
-        if bad_run_lifetime(recs) {
-            let count =
-                RETIRED_WORD_REFUSALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
-            if count.is_power_of_two() {
-                tracing::warn!(
-                    code = "BUSBAR-7116",
-                    instance = who,
-                    refusals = count,
-                    "a plane opened work without a run lifetime of 1 second to 30 days: its answer is refused"
-                );
-            }
-        }
+fn note_retired_word(who: &str, refusals: &RetiredRefusals, recs: Records<'_>) {
+    let word = retired_word(recs);
+    if word.is_none() && !bad_run_lifetime(recs) {
         return;
-    };
-    let count = RETIRED_WORD_REFUSALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
-    if count.is_power_of_two() {
-        tracing::warn!(
-            code = "BUSBAR-7115",
-            instance = who,
-            word = ?word,
-            refusals = count,
-            "a plane stated a word the plugin interface retired: its answer is refused"
-        );
+    }
+    RETIRED_WORD_REFUSALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    metrics::counter!(busbar_contract::plane::PLANE_RETIRED_WORD_REFUSALS_TOTAL)
+        .absolute(retired_word_refusals());
+    if !refusals.count() {
+        return;
+    }
+    let count = refusals.total();
+    match word {
+        Some(word) => {
+            let diag = busbar_contract::diagnostic::PLANE_RETIRED_WORD;
+            busbar_contract::diag_warn!(
+                diag,
+                instance = who,
+                word = ?word,
+                refusals = count,
+                "a plane stated a word the plugin interface retired: its answer is refused"
+            );
+        }
+        None => {
+            let diag = busbar_contract::diagnostic::PLANE_RUN_LIFETIME_INVALID;
+            busbar_contract::diag_warn!(
+                diag,
+                instance = who,
+                refusals = count,
+                "a plane opened work without a run lifetime of 1 second to 30 days: its answer is refused"
+            );
+        }
     }
 }
 
@@ -1566,6 +1587,7 @@ impl From<Refusal> for Judged {
 #[allow(clippy::too_many_arguments)]
 fn one_walk(
     who: &str,
+    refusals: &RetiredRefusals,
     call: Call,
     answer: Unwalked<'_>,
     demux: bool,
@@ -1587,7 +1609,7 @@ fn one_walk(
                 sink,
                 record,
             )
-            .inspect_err(|_| note_retired_word(who, recs))
+            .inspect_err(|_| note_retired_word(who, refusals, recs))
         })
         .map_err(Judged::from)
 }
@@ -1661,6 +1683,7 @@ pub(crate) fn judge_recorded(
             tally_answer(false);
             one_walk(
                 "",
+                &RetiredRefusals::new(),
                 call,
                 answer,
                 false,
@@ -2839,6 +2862,8 @@ pub struct PlaneAdapter<N: Needs> {
     latch: AtomicBool,
     /// This instance's projection-cap refusals (MET-05): the count their WARN is rate-limited by.
     over_cap_refusals: core::sync::atomic::AtomicU64,
+    /// This instance's coded refusals (BUSBAR-7115 / 7116): the count their WARN is rate-limited by (J3).
+    retired_refusals: RetiredRefusals,
 }
 
 impl<N: Needs> PlaneAdapter<N> {
@@ -2857,6 +2882,7 @@ impl<N: Needs> PlaneAdapter<N> {
             errors,
             latch: AtomicBool::new(false),
             over_cap_refusals: core::sync::atomic::AtomicU64::new(0),
+            retired_refusals: RetiredRefusals::new(),
         }
     }
 
@@ -2983,7 +3009,11 @@ impl<N: Needs> PlaneAdapter<N> {
             &mut |observation| self.record_metric(observation),
         )
         .map_err(|r| {
-            note_retired_word(&self.proxy.instance().name, answer.records());
+            note_retired_word(
+                &self.proxy.instance().name,
+                &self.retired_refusals,
+                answer.records(),
+            );
             PortError::Call(CallError::Fault(r))
         })
     }
@@ -3018,6 +3048,7 @@ impl<N: Needs> PlaneAdapter<N> {
         };
         one_walk(
             &self.proxy.instance().name,
+            &self.retired_refusals,
             call,
             answer,
             demux,

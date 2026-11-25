@@ -2897,6 +2897,16 @@ fn decode_kind_items(
         KindCode::Plane => {
             crate::adapters::plane::decode_describe(describe, described.methods, described.facts)
                 .map_err(|e| {
+                // J3: a retired describe word is the retired-word refusal (BUSBAR-7115), coded at admission.
+                if crate::adapters::plane::retired_describe(e) {
+                    let diag = busbar_contract::diagnostic::PLANE_RETIRED_WORD;
+                    busbar_contract::diag_warn!(
+                        diag,
+                        plugin = identity,
+                        word = e.0,
+                        "a plane image's describe states a word the plugin interface retired: the image is refused"
+                    );
+                }
                 Refusal::new(
                     RefusalCode::DescribeInvalid,
                     e.0,
