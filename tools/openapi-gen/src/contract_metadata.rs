@@ -336,7 +336,7 @@ pub(super) fn plane_grants(schemas: &mut Map<String, Value>) {
     let grant = json!({
         "type": ["array", "null"],
         "items": {"type": "string"},
-        "description": "A plane grant, `allowed_<root term>` of a loaded plane (the root term as the plane declares it, never pluralised; `/kinds` names it as a plane row's `grant_field`): the items of that plane's kinds this key reaches. `[\"*\"]` is every item, `[]` or absent none. A spelling no loaded plane declares is refused on mint."
+        "description": "A plane grant, `allowed_<root term>` of a loaded plane (the root term as the plane declares it, never pluralised; `/kinds` names it as a plane row's `grant_field`): the items of that plane's kinds this key reaches. `[\"*\"]` is every item, `[]` or absent none. A spelling no loaded plane declares is refused on mint and on PATCH."
     });
     for name in [
         "CreateKeyReq",
