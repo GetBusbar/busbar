@@ -292,6 +292,17 @@ pub fn source_of(
     }
 }
 
+/// AC2 (designer 2A-sec-B 16:20): THE one predicate of whether an assembled catalog member is a Caller source: its
+/// ONE source ([`source_of`]) is [`UpstreamCredentialSource::Caller`]. Every later reader (B1's fallback judgement,
+/// the grant kind of a walk) asks this, never the mode or the carrier alone.
+#[must_use]
+pub fn is_caller_member(target: &crate::plane_driver::provider_catalog::ResolvedMember) -> bool {
+    matches!(
+        source_of(target.credential_mode, target.caller_carrier.as_ref()),
+        Some(UpstreamCredentialSource::Caller(_))
+    )
+}
+
 /// Rule 9's work counter (test builds only): how many times this thread ran the request-path work of a caller
 /// credential, a capture of the admitted head's carrier lines ([`AdmittedHead::new`]) or a reading of a carrier
 /// ([`presented`]). A seat with no Caller-source member, and a non-Caller attempt, add nothing to it.
@@ -604,7 +615,7 @@ type SetSource<'p> = Option<(&'p str, Option<&'p CallerCarrier>)>;
 fn set_source<'p>(plan: &'p CatalogPlan, walk: &str) -> SetSource<'p> {
     plan.targets
         .iter()
-        .find(|(key, target)| key.0 == walk && target.credential_mode == UpstreamCreds::Passthrough)
+        .find(|(key, target)| key.0 == walk && is_caller_member(target))
         .map(|(_, target)| (target.provider.as_str(), target.caller_carrier.as_ref()))
 }
 

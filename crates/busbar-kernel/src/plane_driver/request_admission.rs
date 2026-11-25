@@ -145,10 +145,9 @@ fn caller_grant_kinds(catalog: &CatalogPlan, seat: Option<&Arc<str>>) -> Vec<Opt
         .member_sets()
         .keys()
         .map(|walk| {
-            let callers = catalog
-                .targets()
-                .iter()
-                .any(|((at, _), target)| at == walk && target.caller_carrier.is_some());
+            let callers = catalog.targets().iter().any(|((at, _), target)| {
+                at == walk && crate::auth_bindings::caller_source::is_caller_member(target)
+            });
             if callers {
                 Some(Arc::clone(&caller))
             } else {
