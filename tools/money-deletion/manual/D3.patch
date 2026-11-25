@@ -1,0 +1,1442 @@
+diff --git a/crates/busbar-kernel/src/appbuild.rs b/crates/busbar-kernel/src/appbuild.rs
+index 02cbd425d87a0284dab8672f6a2b426fbcea3583..1f8682801fddda8c91aa3774dd7966a5139a0ee7 100644
+--- a/crates/busbar-kernel/src/appbuild.rs
++++ b/crates/busbar-kernel/src/appbuild.rs
+@@ -1354,15 +1354,6 @@ pub trait RootRules: Send + Sync {
+     fn unloaded_plane_refusal(&self, _keys: &[&str]) -> Option<String> {
+         None
+     }
+-
+-    /// The native fee-debt observer owner (the composition root's Node book), given to the
+-    /// GovState while it is built ([`governance::GovState::with_fee_debt_owner`]). A build with
+-    /// no root (a utility, a fixture) has none: its captures are offered to no owner.
+-    fn fee_debt_owner(
+-        &self,
+-    ) -> Option<std::sync::Weak<dyn governance::fee_debt::FeeDebtAssociate>> {
+-        None
+-    }
+ }
+ 
+ /// The rules of a build with no composition root's rules to judge by (a utility, a test fixture): it
+@@ -2442,10 +2433,6 @@ async fn build_app_native(
+         // §3.8): core holds no operator token digest.
+         match governance::GovState::new_with_signing_keys(core, signer).await {
+             Ok(gs) => {
+-                let gs = match rules.fee_debt_owner() {
+-                    Some(owner) => gs.with_fee_debt_owner(owner),
+-                    None => gs,
+-                };
+                 let gs = if storeless { gs.names_no_store() } else { gs };
+                 // BUDGET-FLEET-CAP: a store that is not one process's own memory may be shared
+                 // by several nodes, so its hard caps are enforced across the fleet.
+diff --git a/crates/busbar-kernel/src/governance/batch/tail.rs b/crates/busbar-kernel/src/governance/batch/tail.rs
+index 940ecfba4b7bf7a83a420ed9a901543d0caacbff..44139e648c99c1a6f1cf2a2fba166e57238b91df 100644
+--- a/crates/busbar-kernel/src/governance/batch/tail.rs
++++ b/crates/busbar-kernel/src/governance/batch/tail.rs
+@@ -21,8 +21,8 @@
+ //! The flusher writes, per (bucket, window), the plain row and the dated row
+ //! (`ExactUsageDelta::of(cell, false|true)` -> `SegmentedUsage` -> `add_usage_batch_deduped`,
+ //! exact_debt.rs). [`Segment`] is that `UsageSegment` one to one, so a folded (bucket, window)
+-//! rebuilds both rows by `SegmentedUsage::deltas` exactly as today. Metering rows are written from
+-//! `(MeterIdentity, MeterCounts)` by `metering_chunk` (metering_flush.rs); [`MeterDelta`] is
++//! rebuilds both rows by `SegmentedUsage::deltas` exactly as today. Metering rows were written from
++//! `(MeterIdentity, MeterCounts)` by the old metering flush (deleted, D3); [`MeterDelta`] is
+ //! `MeterCounts` one to one. Metering is never negative today (a refund moves only budget cells).
+ //!
+ //! Corrections (`POST /admin/adjust`) do NOT share this type: they are admin changes with their own
+diff --git a/crates/busbar-kernel/src/governance/drain.rs b/crates/busbar-kernel/src/governance/drain.rs
+index 52af0abd1b2663733935c24b3c97ae6ada69c0c3..0b7336c36fb4deb28d58713b96b42a1e87f86849 100644
+--- a/crates/busbar-kernel/src/governance/drain.rs
++++ b/crates/busbar-kernel/src/governance/drain.rs
+@@ -372,12 +372,8 @@ impl GovState {
+                     .unwrap_or_else(|p| p.into_inner())
+                     .len(),
+             ),
+-            budget_flights: count(
+-                self.budget_flushes
+-                    .lock()
+-                    .unwrap_or_else(|p| p.into_inner())
+-                    .len(),
+-            ),
++            // No budget flight after D3: the counts ride the money tails.
++            budget_flights: 0,
+             metering: count(self.pending_metering.pending_cells()),
+         }
+     }
+diff --git a/crates/busbar-kernel/src/governance/exact_debt.rs b/crates/busbar-kernel/src/governance/exact_debt.rs
+index cc20a0ce2376e6459b8e177fed81f8bc170e4eed..3f646264de4704a829beb72cb2e5f80f93bb05d6 100644
+--- a/crates/busbar-kernel/src/governance/exact_debt.rs
++++ b/crates/busbar-kernel/src/governance/exact_debt.rs
+@@ -538,98 +538,16 @@ impl SegmentedUsage {
+     }
+ }
+ 
+-/// One immutable wire operation. Its identity remains paired with its body through errors,
+-/// unwinding, caller cancellation and a later flusher invocation.
+-#[derive(Clone)]
+-struct Chunk {
+-    op: busbar_contract::records::OpId,
+-    plain: UsageDelta,
+-    dated: UsageDelta,
+-}
+-
+-/// Serializes flush futures without blocking an executor thread. The guard also releases
+-/// ownership when a driver future is cancelled; retained debt stays in its flight.
++/// The budget flush's owner lock. Since D3 no flight exists and nothing enters it, so
++/// `is_running` reads false; kept for the drain's and the exit check's readers (manifest: moves to
++/// governance/flush_runner.rs).
+ #[derive(Default)]
+ pub(crate) struct BudgetFlushRunner {
+     owner: tokio::sync::Mutex<()>,
+ }
+ 
+-tokio::task_local! {
+-    static ACTIVE_FLUSH_RUNNERS: Vec<usize>;
+-}
+-
+-pub(crate) struct BudgetFlushRun<'a> {
+-    _owner: tokio::sync::MutexGuard<'a, ()>,
+-    identity: usize,
+-}
+-impl BudgetFlushRun<'_> {
+-    /// Task-local scope is installed only while this future is polled. Another
+-    /// future on the same executor/task can still join the active owner normally.
+-    pub(super) async fn scope<T>(&self, future: impl std::future::Future<Output = T>) -> T {
+-        let mut owners = ACTIVE_FLUSH_RUNNERS
+-            .try_with(Clone::clone)
+-            .unwrap_or_default();
+-        owners.push(self.identity);
+-        ACTIVE_FLUSH_RUNNERS.scope(owners, future).await
+-    }
+-}
+-
+ impl BudgetFlushRunner {
+     pub(crate) fn is_running(&self) -> bool {
+         self.owner.try_lock().is_err()
+     }
+-
+-    pub(crate) fn try_enter(&self) -> Result<BudgetFlushRun<'_>, &'static str> {
+-        self.owner
+-            .try_lock()
+-            .map(|owner| BudgetFlushRun {
+-                _owner: owner,
+-                identity: self as *const Self as usize,
+-            })
+-            .map_err(|_| "budget flush already in flight")
+-    }
+-
+-    pub(super) async fn enter(
+-        &self,
+-        final_flush: bool,
+-    ) -> Result<BudgetFlushRun<'_>, &'static str> {
+-        if final_flush {
+-            let identity = self as *const Self as usize;
+-            if ACTIVE_FLUSH_RUNNERS
+-                .try_with(|owners| owners.contains(&identity))
+-                .unwrap_or(false)
+-            {
+-                return Err("final flush reentered its own active Store call");
+-            }
+-            Ok(BudgetFlushRun {
+-                _owner: self.owner.lock().await,
+-                identity,
+-            })
+-        } else {
+-            self.try_enter()
+-        }
+-    }
+-}
+-
+-impl Drop for BudgetDeleteGuard<'_> {
+-    fn drop(&mut self) {
+-        self.state
+-            .deleting_budget_buckets
+-            .lock()
+-            .unwrap_or_else(|p| p.into_inner())
+-            .remove(self.bucket);
+-    }
+-}
+-
+-impl GovState {
+-
+-    /// Whether this exact debt holds a negative segment (a refund, or a dated view the aggregate
+-    /// does not cover). Unreadable segments count as negative: the raw capture refuses them.
+-    fn debt_has_negative(plain: &ExactUsageDelta, dated: &ExactUsageDelta) -> bool {
+-        !SegmentedUsage::of(plain, dated)
+-            .is_ok_and(|segments| segments.0.values().all(|count| *count >= 0))
+-    }
+-
+ }
+-
+-
+diff --git a/crates/busbar-kernel/src/governance/identity_runtime.rs b/crates/busbar-kernel/src/governance/identity_runtime.rs
+index 90f2762d5ec9ee4d621a95818da1e7a1f61c45af..899521e96f20609b8b23522bb118077c3570c8d1 100644
+--- a/crates/busbar-kernel/src/governance/identity_runtime.rs
++++ b/crates/busbar-kernel/src/governance/identity_runtime.rs
+@@ -444,15 +444,12 @@ impl GovState {
+         self.denylist.cut_lapsed(id);
+         // Pending money custody was settled before the confirmed tombstone.
+         // Only the local memo/cell is retired; historical ledgers stay durable. A cell a
+-        // correction or a native fee observer still owns stays until the sweep retires it.
++        // correction still owns stays until the sweep retires it.
+         let mut cells = self.budget.write(id);
+         if !cells.get(id).is_some_and(|cell| {
+             // THE SWITCH: a cell changed after the flusher's committed watermark stays until
+             // the release pass lets it go (RT F3).
+-            cell.correction.is_some()
+-                || cell.fee_obligations != 0
+-                || cell.dirty
+-                || !cell.live.idle()
++            cell.correction.is_some() || cell.dirty || !cell.live.idle()
+         }) {
+             cells.remove(id);
+         }
+diff --git a/crates/busbar-kernel/src/governance/mod.rs b/crates/busbar-kernel/src/governance/mod.rs
+index 3308bf4fed9cb672976a4c37e731c487dd00a092..0b86698328502bf14ce8031b01ca349c81254677 100644
+--- a/crates/busbar-kernel/src/governance/mod.rs
++++ b/crates/busbar-kernel/src/governance/mod.rs
+@@ -54,7 +54,7 @@ pub(crate) mod fleet_cap;
+ pub mod persistence;
+ pub mod principal_transition;
+ pub mod recovery;
+-use exact_debt::{BudgetFlushFlight, BudgetFlushRunner, ExactUsageDelta};
++use exact_debt::{BudgetFlushRunner, ExactUsageDelta};
+ pub(crate) mod raw_recovery;
+ pub mod unit_checkpoint;
+ mod unit_checkpoint_counts;
+@@ -212,11 +212,8 @@ pub(crate) struct BudgetCell {
+     /// derives from this, never from `requests`. Charged with `requests` at admission; a non-2xx
+     /// outcome decrements ONLY this via `refund_bucket`.
+     pub(crate) billable_requests: u64,
+-    /// The additive-flush watermark: durably acknowledged counts, or counts whose exact outbound
+-    /// debt has transferred to `budget_flushes`. That owner retains every unconfirmed chunk. Each
+-    /// flush transfers only the delta (current - flushed) into an owned native ledger request.
+-    /// Unknown outcomes retain the original operation, body and first-send custody; retries
+-    /// resolve that same logical receipt before publishing acknowledgement.
++    /// The additive-flush watermark: the counts already carried (since THE SWITCH: committed in a
++    /// money tail, `acknowledge_tailed`).
+     pub(crate) flushed_requests: u64,
+     /// The billable-request flush watermark (twin of `flushed_requests` for the fee-base counter).
+     pub(crate) flushed_billable_requests: u64,
+@@ -255,18 +252,6 @@ pub(crate) struct BudgetCell {
+     /// `dirty` alone cannot substitute: the flusher clears it every 100ms, so a busy cell is
+     /// legitimately clean and would be swept mid-use.
+     pub(crate) last_touch: u64,
+-    /// FEE-DEBT r1: this cell's identity within its GovState, assigned only when an observed
+-    /// original charge first reaches it (0: none). Rollover keeps it; a recreated cell gets another.
+-    pub(crate) fee_incarnation: u64,
+-    /// Checked monotonic sequence of observed original fee mutations on this cell.
+-    pub(crate) fee_sequence: u64,
+-    /// The sequence frozen by this cell's latest flush capture.
+-    pub(crate) fee_captured: u64,
+-    /// Live native fee observer targets on this cell; eviction keeps the cell while nonzero.
+-    pub(crate) fee_obligations: usize,
+-    /// Per window, the capture whose deferred residual is parked in `rolled` here: the next
+-    /// original capture that unparks that window consumes its witness ([`fee_debt::FeeCapture`]).
+-    pub(crate) fee_deferred: std::collections::BTreeMap<u64, std::sync::Weak<fee_debt::FeeCapture>>,
+ }
+ 
+ /// THE SWITCH: a cell's live admissions and the generation the last one ended in.
+@@ -367,27 +352,13 @@ impl BudgetCell {
+             let owners = std::mem::take(&mut cell.group_owners);
+             let flushing = cell.flushing;
+             let flushing_windows = std::mem::take(&mut cell.flushing_windows);
+-            let fee_deferred = std::mem::take(&mut cell.fee_deferred);
+             // THE SWITCH: a roll keeps the live admissions and the last change's stamp.
+             let (live, dirtied) = (std::sync::Arc::clone(&cell.live), cell.dirtied);
+-            let fee = (
+-                cell.fee_incarnation,
+-                cell.fee_sequence,
+-                cell.fee_captured,
+-                cell.fee_obligations,
+-            );
+             *cell = Self::fresh(window);
+             (cell.live, cell.dirtied) = (live, dirtied);
+             cell.group_owners = owners;
+             cell.flushing = flushing;
+-            (
+-                cell.fee_incarnation,
+-                cell.fee_sequence,
+-                cell.fee_captured,
+-                cell.fee_obligations,
+-            ) = fee;
+             cell.flushing_windows = flushing_windows;
+-            cell.fee_deferred = fee_deferred;
+             cell.rolled = rolled;
+             cell.rolled_eras = rolled_eras;
+             park_window(&mut cell.rolled, old, unacked);
+@@ -934,7 +905,7 @@ impl AdmitGrant {
+ 
+     /// M10 net at end (designer ruling M10-RT-FINDINGS B): report the admission's charge NOW, into
+     /// the tail open on this thread (the end of the admission's LAST unit), once; the drop then
+-    /// reports nothing. Admission reports nothing (`GovState::try_admit_observed_as`: the charge is
++    /// reports nothing. Admission reports nothing (`GovState::admit_checked`: the charge is
+     /// in memory only), so this call, or the drop of a grant no end reported (a rollback, an
+     /// abandoned admission), is the ONE place the charge enters a tail.
+     pub fn end_charge_in_tail(&self) {
+@@ -1054,14 +1025,8 @@ pub struct GovState {
+         std::sync::Mutex<HashMap<String, state::ledger_adjust::PendingCorrection>>,
+     ticket_operations: tickets::TicketOperations,
+ 
+-    pub(crate) budget_flushes:
+-        std::sync::Mutex<std::collections::BTreeMap<(Text, u64), Arc<BudgetFlushFlight>>>,
+-
+     pub(crate) budget_flush_runner: BudgetFlushRunner,
+ 
+-    /// FEE-DEBT r1 original producer identity, cell incarnations and the bound Node callback.
+-    fee_debt: fee_debt::FeeDebtProducer,
+-
+     /// The config names no `store:` (UD-09): [`Self::core`] is this process's table, so a verb that
+     /// would keep a record past the process answers its refusal naming `store:`.
+     storeless: bool,
+@@ -1966,7 +1931,6 @@ pub struct PendingMetering {
+     /// pass takes this lock; the accrual never does.
+     coalesce_reported: std::sync::Mutex<Option<u64>>,
+ 
+-    pub(crate) flight: std::sync::Mutex<std::collections::VecDeque<metering_flush::MeteringWrite>>,
+     pub(crate) flush_runner: BudgetFlushRunner,
+ }
+ 
+@@ -1984,7 +1948,6 @@ impl PendingMetering {
+             })),
+             coalesced: Coalesced::default(),
+             coalesce_reported: std::sync::Mutex::new(None),
+-            flight: std::sync::Mutex::new(std::collections::VecDeque::new()),
+             flush_runner: BudgetFlushRunner::default(),
+         }
+     }
+@@ -2179,11 +2142,6 @@ impl PendingMetering {
+                 sum.merge(counts.clone());
+             }
+         }
+-        let flight = self.flight.lock().unwrap_or_else(|p| p.into_inner());
+-        len += flight.len();
+-        for write in flight.iter() {
+-            sum.merge(write.counts());
+-        }
+         (len, sum)
+     }
+ }
+@@ -2491,7 +2449,6 @@ pub(crate) async fn purge_usage_windows(gov: &GovState) {
+ #[path = "tests/tests.rs"]
+ mod tests;
+ 
+-
+ #[cfg(test)]
+ #[path = "tests/native_ledger_fixture.rs"]
+ mod native_ledger_fixture;
+diff --git a/crates/busbar-kernel/src/governance/raw_recovery.rs b/crates/busbar-kernel/src/governance/raw_recovery.rs
+index 45d6609951505432c1cdc60ccbfea44177038ce5..f648cdcef9b0a231aa11dc928e811336a7f58b33 100644
+--- a/crates/busbar-kernel/src/governance/raw_recovery.rs
++++ b/crates/busbar-kernel/src/governance/raw_recovery.rs
+@@ -1,45 +1,15 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // Copyright (C) 2026 Busbar Inc and contributors
+ 
+-//! Raw usage and metering recovery: the per-request reader of recovery custody
+-//! (`resolve_fee_transfers`, driven by the native pulse). The custody itself, its recovery and
+-//! its flusher capture run off the request path in `crate::off_path::governance::raw_recovery`.
++//! Raw usage and metering recovery's legacy value tests. The recovery custody itself runs off the
++//! request path in `crate::off_path::governance::raw_recovery` (D4 deletes both); its per-request
++//! reader of fee transfers went with the fee-debt observer (D3).
+ 
++#[cfg(test)]
+ use super::recovery::RecoveryState;
++#[cfg(test)]
+ use super::*;
+ 
+ #[cfg(test)]
+ #[path = "tests/raw_recovery_tests.rs"]
+ mod legacy_value_tests;
+-
+-impl GovState {
+-    /// FEE-DEBT r1: resolve an observer's transferred obligations against their exact pinned
+-    /// owners. Applied requires the owner's own selected event Settled at or above the
+-    /// transferred revision with the same body, AND its whole existing handoff graph settled.
+-    /// Driven by the existing native pulse; no timer, queue or replacement operation.
+-    pub(crate) async fn resolve_fee_transfers(&self, observer: &super::fee_debt::FeeDebtObserver) {
+-        let mut index = 0;
+-        while let Some(capture) = observer.transferred(index) {
+-            let Some((operation_id, revision, body)) = capture.transfer_owner() else {
+-                index += 1;
+-                continue;
+-            };
+-            let settled = match self.recovery_event(operation_id) {
+-                Some(owner)
+-                    if owner.state == RecoveryState::Settled
+-                        && owner.revision >= revision
+-                        && owner.body_fingerprint == body =>
+-                {
+-                    self.recovery_children_settled(&owner)
+-                        .await
+-                        .unwrap_or(false)
+-                }
+-                _ => false,
+-            };
+-            match settled.then(|| capture.settle_transfer()).flatten() {
+-                Some(pinned) => self.fee_release(pinned),
+-                None => index += 1,
+-            }
+-        }
+-    }
+-}
+diff --git a/crates/busbar-kernel/src/governance/state.rs b/crates/busbar-kernel/src/governance/state.rs
+index 13e8f4975cfe5e6a2170aa44617b1eca96ff43fe..7a18f57626b561e9c7d7589e58b8daf0060157c1 100644
+--- a/crates/busbar-kernel/src/governance/state.rs
++++ b/crates/busbar-kernel/src/governance/state.rs
+@@ -218,9 +218,7 @@ impl GovState {
+             correction_claims: claims::AsyncClaimSet::new(),
+             corrections: std::sync::Mutex::default(),
+             ticket_operations: tickets::TicketOperations::default(),
+-            budget_flushes: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+             budget_flush_runner: BudgetFlushRunner::default(),
+-            fee_debt: super::fee_debt::FeeDebtProducer::default(),
+             storeless: false,
+             deleting_budget_buckets: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+             pending_metering: PendingMetering::new(),
+@@ -826,7 +824,7 @@ impl GovState {
+ 
+     /// THE SWITCH (C3, one-way): the shared metering rows have no writer. Every pending count left
+     /// in a money tail when it was accrued; a write here would sit beside the node rows every
+-    /// reader sums (a double count). Kept as a no-op for its callers until D3 deletes the flight.
++    /// reader sums (a double count). No flight exists (D3); kept as a no-op for its callers.
+     pub async fn flush_metering(&self) -> usize {
+         0
+     }
+@@ -1503,7 +1501,7 @@ impl GovState {
+         member_set: &str,
+         now: u64,
+     ) -> Result<AdmitGrant, LimitBlocked> {
+-        self.admit_checked(cost, key, member_set, now, None, None, true, &[])
++        self.admit_checked(cost, key, member_set, now, None, true, &[])
+     }
+ 
+     /// Admit a unit on the budget chain its admission already resolved (SINGLE-PATH SP-AD1): it is
+@@ -1516,7 +1514,7 @@ impl GovState {
+         now: u64,
+         chain: Option<&crate::cost::ChainPlan>,
+     ) -> Result<AdmitGrant, LimitBlocked> {
+-        self.admit_checked(cost, key, member_set, now, chain, None, true, &[])
++        self.admit_checked(cost, key, member_set, now, chain, true, &[])
+     }
+ 
+     /// [`Self::try_admit_planned`] for a unit of work that states its estimates before the call:
+@@ -1537,7 +1535,7 @@ impl GovState {
+         chain: Option<&crate::cost::ChainPlan>,
+         estimates: &[(&str, Count)],
+     ) -> Result<AdmitGrant, LimitBlocked> {
+-        self.admit_checked(cost, key, member_set, now, chain, None, true, estimates)
++        self.admit_checked(cost, key, member_set, now, chain, true, estimates)
+     }
+ 
+     /// [`Self::try_admit_estimated`]; `money` false admits a counted unit
+@@ -1553,7 +1551,7 @@ impl GovState {
+         money: bool,
+         estimates: &[(&str, Count)],
+     ) -> Result<AdmitGrant, LimitBlocked> {
+-        self.admit_checked(cost, key, member_set, now, chain, None, money, estimates)
++        self.admit_checked(cost, key, member_set, now, chain, money, estimates)
+     }
+ 
+     /// A counted unit (DESIGN-REFINE MONEY-DECLARED-UNITS): its route charges no money unit, so
+@@ -1569,7 +1567,7 @@ impl GovState {
+         now: u64,
+         chain: Option<&crate::cost::ChainPlan>,
+     ) -> Result<AdmitGrant, LimitBlocked> {
+-        self.admit_checked(cost, key, member_set, now, chain, None, false, &[])
++        self.admit_checked(cost, key, member_set, now, chain, false, &[])
+     }
+ 
+     /// `money`: the unit's route charges a money unit, so its budget is judged; a counted unit's
+@@ -1583,7 +1581,6 @@ impl GovState {
+         member_set: &str,
+         now: u64,
+         carried: Option<&crate::cost::ChainPlan>,
+-        observer: Option<&super::fee_debt::FeeDebtObserver>,
+         money: bool,
+         estimates: &[(&str, Count)],
+     ) -> Result<AdmitGrant, LimitBlocked> {
+@@ -1837,9 +1834,6 @@ impl GovState {
+                 cell.mark_dirty();
+                 cell.last_touch = now;
+             });
+-            if let Some(observer) = observer {
+-                Self::fee_marker(&self.fee_debt, observer, bi, bucket.bucket_id, cell, true);
+-            }
+             // THE SWITCH: the charge is in no tail until the unit ends; the cell stays while this
+             // admission lives (`LiveAdmissions`).
+             cell.live.enter();
+@@ -2139,41 +2133,15 @@ impl GovState {
+         None
+     }
+ 
++    /// The refund mutations of `charge`'s cells, each with its money tail.
+     pub fn refund_charge(&self, charge: &FeeCharge) {
+-        self.refund_charge_observed(charge, None);
+-    }
+-
+-    /// The actual refund mutations; each publishes its original marker under the same lock.
+-    pub(crate) fn refund_charge_observed(
+-        &self,
+-        charge: &FeeCharge,
+-        observer: Option<&super::fee_debt::FeeDebtObserver>,
+-    ) {
+         let lane = charge.lane.as_deref().map(|l| (l, PER_REQUEST));
+-        for (leg, (bucket_id, window)) in charge.cells.iter().enumerate() {
++        for (bucket_id, window) in &charge.cells {
+             let mut map = self.budget.write(bucket_id);
+             let Some(cell) = map.get_mut(bucket_id) else {
+-                if let Some(observer) = observer {
+-                    observer.unresolved();
+-                }
+                 release_without_cell(bucket_id);
+                 continue;
+             };
+-            if let Some(observer) = observer {
+-                let charged = observer.charged_leg(leg);
+-                if charged
+-                    .as_ref()
+-                    .is_none_or(|(bucket, paid_window, incarnation)| {
+-                        bucket != bucket_id
+-                            || *paid_window != Some(*window)
+-                            || *incarnation != cell.fee_incarnation
+-                            || cell.window_start < *window
+-                    })
+-                {
+-                    observer.unresolved();
+-                    continue;
+-                }
+-            }
+             // M10 seam: the refund as applied (a clamp adds nothing).
+             let before = super::batch::build::FeeLeg::of(cell, lane, charge.era);
+             cell.mutate(|cell| {
+@@ -2199,25 +2167,13 @@ impl GovState {
+                     Ok(())
+                 }
+             });
+-            Self::fee_refund_marker(observer, bucket_id, *window, cell);
+         }
+     }
+ 
+     pub fn release_request(&self, charge: &FeeCharge) {
+-        self.release_request_observed(charge, None);
+-    }
+-
+-    pub(crate) fn release_request_observed(
+-        &self,
+-        charge: &FeeCharge,
+-        observer: Option<&super::fee_debt::FeeDebtObserver>,
+-    ) {
+         for (bucket_id, window) in &charge.cells {
+             let mut map = self.budget.write(bucket_id);
+             let Some(cell) = map.get_mut(bucket_id) else {
+-                if let Some(observer) = observer {
+-                    observer.unresolved();
+-                }
+                 release_without_cell(bucket_id);
+                 continue; // swept: nothing in memory holds the count any more
+             };
+@@ -2246,13 +2202,9 @@ impl GovState {
+                     super::batch::build::released(tail, bucket, at, before, after, start > at)
+                 });
+             }
+-            Self::fee_refund_marker(observer, bucket_id, *window, cell);
+         }
+     }
+ 
+-    /// This GovState with its trusted native fee-debt observer owner (the Node book), held
+-    /// weakly. Given by value while the state is built, before it is shared, so every capture
+-    /// it ever offers has the owner; there is no later bind.
+     #[must_use]
+     /// Marks this state as running on the process table of a config that names no `store:` (UD-09).
+     pub fn names_no_store(mut self) -> Self {
+@@ -2265,14 +2217,6 @@ impl GovState {
+         self.storeless
+     }
+ 
+-    pub fn with_fee_debt_owner(
+-        mut self,
+-        owner: std::sync::Weak<dyn super::fee_debt::FeeDebtAssociate>,
+-    ) -> Self {
+-        self.fee_debt.association = Some(owner);
+-        self
+-    }
+-
+     pub fn refund_fee_unit(
+         &self,
+         cost: &crate::cost::CostBasis,
+@@ -2388,8 +2332,8 @@ impl GovState {
+     }
+ 
+     /// THE SWITCH (C3, one-way): the shared budget cells have no writer (their counts left in
+-    /// money tails, committed in this node's rows). Kept as a no-op for its callers until D3
+-    /// deletes the flight.
++    /// money tails, committed in this node's rows). No flight exists (D3); kept as
++    /// a no-op for its callers.
+     pub async fn flush_budgets(&self) -> usize {
+         0
+     }
+diff --git a/crates/busbar-kernel/src/governance/tests/limits_tests.rs b/crates/busbar-kernel/src/governance/tests/limits_tests.rs
+index 9f9b2b25dcd863c2070dcfe971e508711a25775e..09ca1a7d5f373fc616074ddc30db1735b26cb2e2 100644
+--- a/crates/busbar-kernel/src/governance/tests/limits_tests.rs
++++ b/crates/busbar-kernel/src/governance/tests/limits_tests.rs
+@@ -1677,7 +1677,6 @@ mod fleet_cap_cases;
+ #[path = "ledger_correction_cases.rs"]
+ mod ledger_correction_cases;
+ 
+-
+ fn minute_fee_model() -> CostBasis {
+     model_with_card(
+         &[(
+diff --git a/crates/busbar-kernel/src/governance/tests/tests.rs b/crates/busbar-kernel/src/governance/tests/tests.rs
+index 0a641db8598e3094ad902737ee4aeade3b642aba..5aeedc206b78354e41548cb905e0e22dec9d0584 100644
+--- a/crates/busbar-kernel/src/governance/tests/tests.rs
++++ b/crates/busbar-kernel/src/governance/tests/tests.rs
+@@ -208,7 +208,6 @@ impl LimitsGuard {
+     }
+ }
+ 
+-
+ #[path = "group_limit_removed_keys_cases.rs"]
+ mod group_limit_removed_keys_cases;
+ 
+@@ -1748,11 +1747,6 @@ async fn test_budget_sweep_is_window_agnostic_across_cotenants() {
+         dirtied: 0,
+         live: Default::default(),
+         last_touch: now,
+-        fee_incarnation: 0,
+-        fee_sequence: 0,
+-        fee_captured: 0,
+-        fee_obligations: 0,
+-        fee_deferred: Default::default(),
+     };
+ 
+     {
+@@ -1829,11 +1823,6 @@ async fn test_budget_sweep_staleness_boundary_is_exact() {
+         dirtied: 0,
+         live: Default::default(),
+         last_touch,
+-        fee_incarnation: 0,
+-        fee_sequence: 0,
+-        fee_captured: 0,
+-        fee_obligations: 0,
+-        fee_deferred: Default::default(),
+     };
+ 
+     {
+@@ -3539,11 +3528,6 @@ async fn test_budget_sweep_evicts_idle_attribution_cells_but_never_group_caps()
+         dirtied: 0,
+         live: Default::default(),
+         last_touch,
+-        fee_incarnation: 0,
+-        fee_sequence: 0,
+-        fee_captured: 0,
+-        fee_obligations: 0,
+-        fee_deferred: Default::default(),
+     };
+ 
+     {
+@@ -4520,8 +4504,14 @@ fn scans_fail_after_the_tombstone(faults: &NativeIdentityFaults, gov: &Arc<GovSt
+     let gov = Arc::downgrade(gov);
+     let id = id.to_owned();
+     *faults.scans_fail_after_commit_when.lock().unwrap() = Some(Box::new(move || {
+-        gov.upgrade()
+-            .is_some_and(|gov| gov.budget_bucket_deleting(&id))
++        // `budget_bucket_deleting` went with the flights (D3); its set is read directly. Nothing
++        // inserts into it since UNWIRE (the deletion hold lost its caller), so this never holds.
++        gov.upgrade().is_some_and(|gov| {
++            gov.deleting_budget_buckets
++                .lock()
++                .unwrap_or_else(std::sync::PoisonError::into_inner)
++                .contains(&id)
++        })
+     }));
+     faults.fail_scans_after_commit.store(true, Ordering::SeqCst);
+ }
+@@ -4726,11 +4716,6 @@ async fn test_budget_sweep_only_exempts_group_cells_that_still_enforce_a_cap() {
+         dirtied: 0,
+         live: Default::default(),
+         last_touch: now - max_window - 1,
+-        fee_incarnation: 0,
+-        fee_sequence: 0,
+-        fee_captured: 0,
+-        fee_obligations: 0,
+-        fee_deferred: Default::default(),
+     };
+     {
+         let mut map = gov.budget.write("survivor3");
+@@ -4797,11 +4782,6 @@ async fn test_reclaim_group_cells_drops_every_window_and_scope_of_that_group() {
+         dirtied: 0,
+         live: Default::default(),
+         last_touch: now,
+-        fee_incarnation: 0,
+-        fee_sequence: 0,
+-        fee_captured: 0,
+-        fee_obligations: 0,
+-        fee_deferred: Default::default(),
+     };
+ 
+     for id in [
+@@ -4959,11 +4939,6 @@ async fn test_sweep_exemption_survives_a_group_name_containing_the_id_delimiters
+         dirtied: 0,
+         live: Default::default(),
+         last_touch: now - max_window - 1,
+-        fee_incarnation: 0,
+-        fee_sequence: 0,
+-        fee_captured: 0,
+-        fee_obligations: 0,
+-        fee_deferred: Default::default(),
+     };
+     {
+         let mut map = gov.budget.write("survivor-delim");
+@@ -5016,11 +4991,6 @@ async fn test_reclaim_group_cells_never_takes_a_longer_name_that_shares_the_at_p
+         dirtied: 0,
+         live: Default::default(),
+         last_touch: now,
+-        fee_incarnation: 0,
+-        fee_sequence: 0,
+-        fee_captured: 0,
+-        fee_obligations: 0,
+-        fee_deferred: Default::default(),
+     };
+     for (id, owner) in [
+         ("group:user:alice@total", "user:alice"),
+diff --git a/crates/busbar-kernel/src/off_path/governance/drain.rs b/crates/busbar-kernel/src/off_path/governance/drain.rs
+index 9cd51bb5d436d990c0b4dba27df5fa3bc1dacf37..552bfc8a88864bdb78f40dddd8a157a9258eae18 100644
+--- a/crates/busbar-kernel/src/off_path/governance/drain.rs
++++ b/crates/busbar-kernel/src/off_path/governance/drain.rs
+@@ -45,17 +45,6 @@ impl GovState {
+                 }
+             }
+         }
+-        for (bucket, window) in self
+-            .budget_flushes
+-            .lock()
+-            .unwrap_or_else(|p| p.into_inner())
+-            .keys()
+-        {
+-            out.in_doubt.push(item(
+-                "budget_flight",
+-                format_args!("bucket={bucket} window={window}"),
+-            ));
+-        }
+         if self.budget_flush_runner.is_running() {
+             out.in_doubt.push(item(
+                 "budget_flush",
+@@ -64,17 +53,6 @@ impl GovState {
+         }
+         let metering = &self.pending_metering;
+         // THE SWITCH (E4, one-way): a pending metering count left in a money tail when accrued.
+-        let flights = metering
+-            .flight
+-            .lock()
+-            .unwrap_or_else(|p| p.into_inner())
+-            .len();
+-        if flights != 0 {
+-            out.in_doubt.push(item(
+-                "metering_flight",
+-                format_args!("{flights} metering write(s) unconfirmed"),
+-            ));
+-        }
+         if metering.flush_runner.is_running() {
+             out.in_doubt.push(item(
+                 "metering_flush",
+diff --git a/crates/busbar-kernel/src/off_path/governance/runtime.rs b/crates/busbar-kernel/src/off_path/governance/runtime.rs
+index fbfead12f34e49973e15af52fe97a8b5ce2e29f6..d4d8f20eb135f98ab15804b106f51cd5f86ab30b 100644
+--- a/crates/busbar-kernel/src/off_path/governance/runtime.rs
++++ b/crates/busbar-kernel/src/off_path/governance/runtime.rs
+@@ -159,7 +159,7 @@ pub(crate) fn raw_recovery_stamp_origin<E>(
+ }
+ 
+ use crate::governance::exact_debt::{
+-    BudgetFlushFlight, ExactLaneDelta, ExactUsageDelta, SegmentedUsage, UsageSegment,
++    ExactLaneDelta, ExactUsageDelta, SegmentedUsage, UsageSegment,
+ };
+ use busbar_contract::count::{Count, CountError, COUNT_SCALE};
+ use busbar_contract::records::UsageDelta;
+@@ -283,8 +283,8 @@ impl ExactUsageDelta {
+ 
+ impl SegmentedUsage {
+     /// `exact_debt`: the next wire chunk of this debt, plain and dated, each field clamped to what
+-    /// the signed wire delta carries. Off the request path: its callers are the background budget
+-    /// flusher (`drive_budget_flush_flight`) and raw recovery custody (`usage_recovery_child`).
++    /// the signed wire delta carries. Off the request path: its caller is raw recovery custody
++    /// (`usage_recovery_child`).
+     pub(crate) fn chunk(&self) -> (UsageDelta, UsageDelta) {
+         let mut plain = ExactUsageDelta::default();
+         let mut dated = ExactUsageDelta::default();
+diff --git a/crates/busbar-kernel/src/off_path/governance/state.rs b/crates/busbar-kernel/src/off_path/governance/state.rs
+index e82f6fce7bf730218afb4f18f1887bf82e70435f..dd278743c2085447361563abbb909335c879454b 100644
+--- a/crates/busbar-kernel/src/off_path/governance/state.rs
++++ b/crates/busbar-kernel/src/off_path/governance/state.rs
+@@ -3,7 +3,7 @@
+ 
+ //! `governance::state` off-path code (see `crate::off_path::governance`).
+ 
+-use std::collections::{BTreeMap, VecDeque};
++use std::collections::BTreeMap;
+ use std::ops::DerefMut;
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Mutex};
+@@ -286,7 +286,6 @@ pub(crate) fn state_sweep_budget_shard(
+     map.retain(|id, c| {
+         if c.window_start != 0 {
+             return c.correction.is_some()
+-                || c.fee_obligations != 0
+                 || !c.live.idle()
+                 || c.dirty
+                 || c.flushing != 0
+@@ -294,7 +293,6 @@ pub(crate) fn state_sweep_budget_shard(
+         }
+ 
+         c.correction.is_some()
+-            || c.fee_obligations != 0
+             || cost.bucket_enforces_a_cap(id)
+             || !c.live.idle()
+             || c.dirty
+@@ -315,11 +313,6 @@ impl crate::governance::GovState {
+     /// (`root::shutdown`), the upgrade candidate at boot (`root::boot_app`) and tests.
+     pub fn has_unsettled_persistence(&self) -> bool {
+         if self.budget_flush_runner.is_running()
+-            || !self
+-                .budget_flushes
+-                .lock()
+-                .unwrap_or_else(|p| p.into_inner())
+-                .is_empty()
+             || !self
+                 .deleting_budget_buckets
+                 .lock()
+@@ -343,13 +336,7 @@ impl crate::governance::GovState {
+             }
+         }
+         let metering = &self.pending_metering;
+-        if metering.flush_runner.is_running()
+-            || !metering
+-                .flight
+-                .lock()
+-                .unwrap_or_else(|p| p.into_inner())
+-                .is_empty()
+-        {
++        if metering.flush_runner.is_running() {
+             return true;
+         }
+         // Each retained correction is judged on a copy taken under the lock, so the judgement
+@@ -749,7 +736,7 @@ pub fn plane_grant_kinds(field: &str) -> Option<Vec<String>> {
+ }
+ 
+ impl crate::governance::PendingMetering {
+-    /// Metering cells pending in the shards plus writes in flight: a count only, for the
++    /// Metering cells pending in the shards: a count only, for the
+     /// shutdown drain's progress line (SHUTDOWN-HANG F4 "Progress"). Never on the request path.
+     #[must_use]
+     pub fn pending_cells(&self) -> usize {
+@@ -757,6 +744,6 @@ impl crate::governance::PendingMetering {
+         for shard in self.shards.iter() {
+             len += shard.lock().unwrap_or_else(|e| e.into_inner()).len();
+         }
+-        len + self.flight.lock().unwrap_or_else(|p| p.into_inner()).len()
++        len
+     }
+ }
+diff --git a/crates/busbar-kernel/src/plane_driver/money.rs b/crates/busbar-kernel/src/plane_driver/money.rs
+index 822348e03372658bcdf4b77dc3a204e1af1de663..e81098cc707e3596cb554fa0ec5f7522db98e6c5 100644
+--- a/crates/busbar-kernel/src/plane_driver/money.rs
++++ b/crates/busbar-kernel/src/plane_driver/money.rs
+@@ -492,8 +492,6 @@ struct FeeState {
+ struct FeeAccount {
+     gov: Arc<GovState>,
+     money: Arc<UnitMoney>,
+-    // FEE-DEBT r1: the original native observer. Not a participant; never refunds or charges.
+-    observer: Option<Arc<crate::governance::fee_debt::FeeDebtObserver>>,
+     state: Mutex<FeeState>,
+     /// Where the final fee result is published (read by the native ordinary terminal without participating).
+     completion: Arc<crate::governance::unit_checkpoint::partitions::SelectedFeeCompletion>,
+@@ -577,20 +575,12 @@ impl Drop for FeeParticipation {
+         // before its charge and be repaired away). Only the money release is here; the grant's
+         // concurrency slots and drain hold are released as before (below, and at its drop).
+         if release {
+-            // SEG3 NEEDS: observed, so an owed release (the owner ended while a child lived) still
+-            // sends its fee-debt marker to the admission's observer.
+-            self.account.gov.release_request_observed(
+-                &self.account.money.charge,
+-                self.account.observer.as_deref(),
+-            );
++            self.account.gov.release_request(&self.account.money.charge);
+         }
+         if result == Some(FeeResult::Refunded) {
+             // Fee reports decide whether this admission earned its charge. Only the charge
+             // receipt identifies which counts this owner actually paid on each wallet.
+-            self.account.gov.refund_charge_observed(
+-                &self.account.money.charge,
+-                self.account.observer.as_deref(),
+-            );
++            self.account.gov.refund_charge(&self.account.money.charge);
+         }
+         // Counts alone are not completion: publish only after the existing refund mutations.
+         if let Some(result) = result {
+@@ -905,7 +895,6 @@ impl PlaneMoney {
+         let account = Arc::new(FeeAccount {
+             gov: self.gov.clone(),
+             money: money.clone(),
+-            observer: None,
+             state: Mutex::new(FeeState {
+                 children: 0,
+                 parent_refund: None,
+diff --git a/crates/busbar-kernel/src/plane_driver/money/native_admission.rs b/crates/busbar-kernel/src/plane_driver/money/native_admission.rs
+index d6a30f22be81009dd4ddce94e9b34261dbcc0f4c..39310a8458bf93b6c170529c7b1b7616b2bd069b 100644
+--- a/crates/busbar-kernel/src/plane_driver/money/native_admission.rs
++++ b/crates/busbar-kernel/src/plane_driver/money/native_admission.rs
+@@ -25,16 +25,6 @@ impl From<ReasonCode> for NativeAdmissionError {
+     }
+ }
+ 
+-impl From<crate::governance::fee_debt::FeeDebtRefusal> for NativeAdmissionError {
+-    fn from(reason: crate::governance::fee_debt::FeeDebtRefusal) -> Self {
+-        use crate::governance::fee_debt::FeeDebtRefusal;
+-        match reason {
+-            FeeDebtRefusal::Capacity => Self::StorageCapacity,
+-            FeeDebtRefusal::Identity => Self::Declaration,
+-        }
+-    }
+-}
+-
+ /// Owns an ordinary callback's admission until physical startup and Pending validation succeed.
+ /// The factory checks the actual book/Open/grant; no caller-supplied cleanup closure is accepted.
+ pub struct AdmissionRollback {
+@@ -97,8 +87,6 @@ impl Drop for AdmissionRollback {
+ struct PendingAdmission {
+     gov: Arc<GovState>,
+     admission: Option<(Arc<UnitMoney>, Arc<AdmitGrant>)>,
+-    // FEE-DEBT r1: the original nonparticipating observer, moved into the FeeAccount on install.
+-    observer: Option<Arc<crate::governance::fee_debt::FeeDebtObserver>>,
+ }
+ 
+ impl PendingAdmission {
+@@ -107,7 +95,6 @@ impl PendingAdmission {
+         Self {
+             gov,
+             admission: Some((Arc::new(money), Arc::new(grant))),
+-            observer: None,
+         }
+     }
+ 
+@@ -123,7 +110,6 @@ impl PendingAdmission {
+ impl Drop for PendingAdmission {
+     fn drop(&mut self) {
+         if let Some((_, grant)) = &self.admission {
+-            let observer = self.observer.as_deref();
+             // ONE admission, ONE tail (designer 1A-SWITCH SW-NET BLOCKER): the rolled-back
+             // admission's charge (reported here, once; the grant's drop then reports nothing),
+             // its refund and its release ride one tail: the unit end open here, or one tail of
+@@ -131,8 +117,8 @@ impl Drop for PendingAdmission {
+             // apart and a crash after the charge's would bill a unit that never was.
+             let _one = crate::governance::batch::seam::grouped();
+             grant.end_charge_in_tail();
+-            self.gov.refund_charge_observed(grant.charge(), observer);
+-            self.gov.release_request_observed(grant.charge(), observer);
++            self.gov.refund_charge(grant.charge());
++            self.gov.release_request(grant.charge());
+         }
+         // The final grant reference then releases the actual concurrency and shutdown hold.
+     }
+@@ -247,15 +233,6 @@ impl PlaneMoney {
+             fee,
+             charge: Default::default(),
+         };
+-        // FEE-DEBT r1: the native ordinary route funds its observer from the original request
+-        // before the first charge; refusal leaves the admission gate closed.
+-        let observer = match &ordinary {
+-            Some((slot, _)) => Some(crate::governance::fee_debt::FeeDebtObserver::reserve(
+-                &self.gov,
+-                slot.source(),
+-            )?),
+-            None => None,
+-        };
+         // A counted unit's route charges no money unit: its budget is not judged (DESIGN-REFINE
+         // MONEY-DECLARED-UNITS); its limits and its one request are, as any unit's.
+         let charges = request.charges_money();
+@@ -268,28 +245,8 @@ impl PlaneMoney {
+         let grant = {
+             let mut estimates = smallvec::SmallVec::<[(&str, Count); 8]>::new();
+             estimates.extend(request.estimates().each());
+-            match &observer {
+-                Some(observer) => self
+-                    .gov
+-                    .try_admit_observed_as(
+-                        &money.cost,
+-                        &money.key,
+-                        &money.member_set,
+-                        money.arrived,
+-                        Some(&plan),
+-                        observer,
+-                        charges,
+-                        &estimates,
+-                    )
+-                    .map_err(|refused| match refused {
+-                        crate::governance::fee_debt::ObservedAdmission::Blocked(blocked) => {
+-                            NativeAdmissionError::Blocked(Box::new(blocked))
+-                        }
+-                        crate::governance::fee_debt::ObservedAdmission::Observer(reason) => {
+-                            NativeAdmissionError::from(reason)
+-                        }
+-                    })?,
+-                None if charges => self
++            match (charges, estimates.is_empty()) {
++                (true, _) => self
+                     .gov
+                     .try_admit_estimated(
+                         &money.cost,
+@@ -301,7 +258,7 @@ impl PlaneMoney {
+                     )
+                     .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?,
+                 // A counted unit stating no estimate is admitted exactly as before.
+-                None if estimates.is_empty() => self
++                (false, true) => self
+                     .gov
+                     .try_admit_counted(
+                         &money.cost,
+@@ -311,7 +268,7 @@ impl PlaneMoney {
+                         Some(&plan),
+                     )
+                     .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?,
+-                None => self
++                (false, false) => self
+                     .gov
+                     .try_admit_estimated_as(
+                         &money.cost,
+@@ -325,8 +282,7 @@ impl PlaneMoney {
+                     .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?,
+             }
+         };
+-        let mut pending = PendingAdmission::new(self.gov.clone(), money, grant);
+-        pending.observer = observer;
++        let pending = PendingAdmission::new(self.gov.clone(), money, grant);
+         let key = request.unit();
+         self.install_native_pending_with(key, pending, |open| {
+             let admitted = request
+@@ -346,7 +302,6 @@ impl PlaneMoney {
+             if let Some((slot, state)) = ordinary {
+                 open.ordinary_terminal = Some(Arc::clone(slot));
+                 state.request = Some(admitted.clone());
+-                state.fee.clone_from(&open.fee.account.observer);
+             }
+             Ok(admitted)
+         })
+@@ -416,7 +371,6 @@ impl PlaneMoney {
+                 let account = Arc::new(FeeAccount {
+                     gov: self.gov.clone(),
+                     money: money.clone(),
+-                    observer: pending.observer.clone(),
+                     state: Mutex::new(FeeState {
+                         children: 0,
+                         parent_refund: None,
+diff --git a/crates/busbar-kernel/src/plane_driver/money/native_ordinary.rs b/crates/busbar-kernel/src/plane_driver/money/native_ordinary.rs
+index e1a3b527e4de96ba63eb40d3166d0337ce4d9504..22b3154264cc38ca48ad83f360468c67ff58d7c3 100644
+--- a/crates/busbar-kernel/src/plane_driver/money/native_ordinary.rs
++++ b/crates/busbar-kernel/src/plane_driver/money/native_ordinary.rs
+@@ -11,17 +11,12 @@ use std::sync::{Arc, Mutex};
+ 
+ pub struct NativeOrdinaryTerminalSlot {
+     context: crate::host_services::InvocationContext,
+-    // The original request source that funds this slot's dependent fee observer.
+-    source: busbar_contract::storage::StorageSource,
+     pub(super) state: Mutex<OrdinaryState>,
+     _credit: StorageCredit,
+ }
+ 
+ pub(super) struct OrdinaryState {
+     pub(super) request: Option<AdmittedRequest>,
+-    // The original fee observer, installed with the admission so captures before the terminal
+-    // transfer still reach it.
+-    pub(super) fee: Option<Arc<crate::governance::fee_debt::FeeDebtObserver>>,
+     pub(super) intent: Option<UnitEnd>,
+     terminal: Option<OrdinaryTerminalOwner>,
+ }
+@@ -53,11 +48,9 @@ impl NativeOrdinaryTerminalSlot {
+             .map_err(|_| NativeAdmissionError::StorageCapacity)?;
+         Ok(Arc::new(Self {
+             context: context.clone(),
+-            source: source.clone(),
+             state: Mutex::new(OrdinaryState {
+                 request: None,
+                 intent: None,
+-                fee: None,
+                 terminal: None,
+             }),
+             _credit: credit,
+@@ -264,10 +257,7 @@ impl PlaneMoney {
+         drop(all);
+         drop(state);
+         if release && !owed {
+-            self.gov.release_request_observed(
+-                &removed.money.charge,
+-                removed.fee.account.observer.as_deref(),
+-            );
++            self.gov.release_request(&removed.money.charge);
+         }
+         drop(removed);
+         // The local grant clone goes inside the end, too.
+@@ -356,10 +346,3 @@ impl NativeOrdinaryTerminalSlot {
+         Some((owner.money.fee.clone(), count))
+     }
+ }
+-
+-impl NativeOrdinaryTerminalSlot {
+-
+-    pub(super) fn source(&self) -> &busbar_contract::storage::StorageSource {
+-        &self.source
+-    }
+-}
+diff --git a/crates/busbar-kernel/src/plane_driver/tests/request_registration_tests.rs b/crates/busbar-kernel/src/plane_driver/tests/request_registration_tests.rs
+index ec5dc3ba39aed24388426dbbdcd762f374de7a9c..2c616eecbe0f4d8bb86376a14a0eeb916b776c84 100644
+--- a/crates/busbar-kernel/src/plane_driver/tests/request_registration_tests.rs
++++ b/crates/busbar-kernel/src/plane_driver/tests/request_registration_tests.rs
+@@ -261,14 +261,11 @@ struct OrdinaryRig {
+ 
+ /// One actual native ordinary admission owned by its funded slot.
+ async fn ordinary_rig(unit: u64) -> OrdinaryRig {
+-    ordinary_rig_owned(unit, None).await
++    ordinary_rig_owned(unit).await
+ }
+ 
+-/// [`ordinary_rig`] whose GovState is built with `fee_owner` as its fee-debt observer owner.
+-async fn ordinary_rig_owned(
+-    unit: u64,
+-    fee_owner: Option<std::sync::Weak<dyn crate::governance::fee_debt::FeeDebtAssociate>>,
+-) -> OrdinaryRig {
++/// [`ordinary_rig`] (its fee-debt owner parameter went with the observer, D3).
++async fn ordinary_rig_owned(unit: u64) -> OrdinaryRig {
+     use crate::plane_driver::{EndPost, PlaneMoney};
+     struct Posted;
+     impl EndPost for Posted {
+@@ -299,13 +296,11 @@ async fn ordinary_rig_owned(
+         .unwrap()
+         .registration(&routes, None, "command")
+         .unwrap();
+-    let gov = GovState::new_with_core(crate::real_store::core().await, None, None)
+-        .await
+-        .unwrap();
+-    let gov = Arc::new(match fee_owner {
+-        Some(owner) => gov.with_fee_debt_owner(owner),
+-        None => gov,
+-    });
++    let gov = Arc::new(
++        GovState::new_with_core(crate::real_store::core().await, None, None)
++            .await
++            .unwrap(),
++    );
+     let money = Arc::new(PlaneMoney::new(gov.clone(), Arc::new(Posted)));
+     let process = crate::limits::process_admission::ProcessAdmission::new(0);
+     let lease = process
+diff --git a/crates/busbar-kernel/src/tests/telemetry_exited_banks_tests.rs b/crates/busbar-kernel/src/tests/telemetry_exited_banks_tests.rs
+index 483ca7653069f291273e544819f47fae943d5070..3440d42b0dfa79688650ea27f2435226b36b7c9d 100644
+--- a/crates/busbar-kernel/src/tests/telemetry_exited_banks_tests.rs
++++ b/crates/busbar-kernel/src/tests/telemetry_exited_banks_tests.rs
+@@ -2,7 +2,7 @@
+ // Copyright (C) 2026 Busbar Inc and contributors
+ 
+ //! EXTRACT-IF-SWEEPS r4 S2 and S1: the scrape reaps only the banks whose threads exited (it does
+-//! not scan every live bank), and the metering tick takes whole shards.
++//! not scan every live bank). (The S1 metering tick went with the metering flush, D3.)
+ 
+ use super::*;
+ 
+@@ -80,4 +80,3 @@ fn pool_sum(pool: &str) -> f64 {
+         .map(|s| s.value.parse::<f64>().expect("a numeric sample"))
+         .sum()
+ }
+-
+diff --git a/crates/busbar-kernel/tests/arch/lints.json b/crates/busbar-kernel/tests/arch/lints.json
+index 1287c303e54b419064ab935c452363f21232f460..075cfb7cfce77621d8b24912a3172d39f6092a42 100644
+--- a/crates/busbar-kernel/tests/arch/lints.json
++++ b/crates/busbar-kernel/tests/arch/lints.json
+@@ -36,7 +36,6 @@
+       "crates/busbar-kernel/src/custody/mod.rs": ["CustodyHost"],
+       "crates/busbar-kernel/src/directory/events.rs": ["DirectoryEvents"],
+       "crates/busbar-kernel/src/durable.rs": ["DurableFs"],
+-      "crates/busbar-kernel/src/governance/fee_debt.rs": ["FeeDebtAssociate"],
+       "crates/busbar-kernel/src/governance/mod.rs": ["IntoStoreResult"],
+       "crates/busbar-kernel/src/host_records.rs": ["RecordRows"],
+       "crates/busbar-kernel/src/host_services.rs": ["NestRoute", "Offload", "TicketPress"],
+diff --git a/crates/busbar/src/root/boot_app.rs b/crates/busbar/src/root/boot_app.rs
+index 9a6ed5c45df0e2ecdc0db345c3e6036ba8ed47a8..84179f481e0695f6d9228e215a5c045ae847ea13 100644
+--- a/crates/busbar/src/root/boot_app.rs
++++ b/crates/busbar/src/root/boot_app.rs
+@@ -62,11 +62,6 @@ impl RootRules for ConfigRules {
+     fn held_document(&self, path: &Path) -> Option<SecureString> {
+         crate::root::migrate::held(path)
+     }
+-    fn fee_debt_owner(
+-        &self,
+-    ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
+-        Some(crate::root::plane_node::fee_debt_owner())
+-    }
+ }
+ 
+ /// Reads after the bootstrap Store opens must preserve the images and inputs that opened it.
+@@ -187,12 +182,6 @@ impl RootRules for ProtectedRules {
+                 .map(|decl| (decl.config_section, decl.fallback)),
+         )
+     }
+-
+-    fn fee_debt_owner(
+-        &self,
+-    ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
+-        self.reader.fee_debt_owner()
+-    }
+ }
+ 
+ /// THE STORE BOOTSTRAP: the non-serving projection of the deployment the store opens under, before the
+diff --git a/crates/busbar/src/root/off_path/door_steps.rs b/crates/busbar/src/root/off_path/door_steps.rs
+index bb7b30e82c08da88d9847104928650058dfda767..1dd9965b77b02522784e714a53b20855cb8e13c4 100644
+--- a/crates/busbar/src/root/off_path/door_steps.rs
++++ b/crates/busbar/src/root/off_path/door_steps.rs
+@@ -344,12 +344,6 @@ impl busbar_kernel::appbuild::RootRules for Rules {
+             guard.destinations_applied(destinations);
+         }
+     }
+-
+-    fn fee_debt_owner(
+-        &self,
+-    ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
+-        Some(crate::root::plane_node::fee_debt_owner())
+-    }
+ }
+ 
+ /// Project the kernel-owned configuration without passing JSON's arbitrary-precision
+diff --git a/crates/busbar/src/root/plane_node.rs b/crates/busbar/src/root/plane_node.rs
+index 9f21525004d7fdc97ad33a200d73434b924388ac..161d88ea020cde21a58c635f5d37ab7f8613fda6 100644
+--- a/crates/busbar/src/root/plane_node.rs
++++ b/crates/busbar/src/root/plane_node.rs
+@@ -61,9 +61,7 @@ mod native;
+ pub(crate) use native::retained_fixture;
+ #[cfg(test)]
+ pub(crate) use native::RETAINED_UNIT_BYTES;
+-pub(crate) use native::{
+-    deliver_original_page, fee_debt_owner, fund_original_page, NativeNodeHandle,
+-};
++pub(crate) use native::{deliver_original_page, fund_original_page, NativeNodeHandle};
+ 
+ /// The op class of the one aggregate line per (listener, reason) of refused requests that had no
+ /// identity, per flush interval (design 2, A5).
+diff --git a/crates/busbar/src/root/plane_node/native.rs b/crates/busbar/src/root/plane_node/native.rs
+index d4cbb3d3a40e69fd3527157f200df228f432efdc..3c9e78726603628623d8cc45ecef457dd6f1e7a5 100644
+--- a/crates/busbar/src/root/plane_node/native.rs
++++ b/crates/busbar/src/root/plane_node/native.rs
+@@ -165,8 +165,6 @@ impl Node {
+         if self.dial_storage().is_none() {
+             return Err(failure(InputError::Invalid));
+         }
+-        // The book that will own this entry's fee observer receives original captures: it is the
+-        // fee-debt owner every root-built GovState is given (`fee_debt_owner`).
+         busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
+         let ready = self
+             .book
+@@ -462,45 +460,16 @@ pub(crate) fn deliver_original_page(
+ /// THE MONEY JOIN of one native entry's retirement, read under the entry lock: the facts an
+ /// admitted entry must hold before it may leave the Node book. An entry that was never admitted
+ /// holds no money and has nothing to join.
+-// THE SWITCH: the custody join is test-only until D2 deletes it with its tests.
+-#[cfg(test)]
+-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+-pub(super) struct MoneyJoin {
+-    /// The entry's terminal carries an admission: money was opened for it.
+-    pub(super) admitted: bool,
+-    /// The ordinary checkpoint's removal was acknowledged by the Store
+-    /// (`PortBilling::ordinary_checkpoint_confirmed`).
+-    pub(super) checkpoint_confirmed: bool,
+-    /// Every original fee target is Applied or honestly CancelledBeforeSend
+-    /// (`NativeOrdinaryTerminalSlot::fee_join_complete`, FEE-DEBT r1).
+-    pub(super) fee_join_complete: bool,
+-}
+-
+-#[cfg(test)]
+-impl MoneyJoin {
+-    /// Whether the money side lets the entry retire.
+-    pub(super) fn complete(self) -> bool {
+-        if !self.admitted {
+-            return true;
+-        }
+-        // The fee receipt is FEE-DEBT r1's: the budget flusher freezes a capture per original cell,
+-        // this Node offers it to each installed entry's observer (`FeeDebtAssociate for Node`) and
+-        // the flusher finishes it Applied or CancelledBeforeSend. No checkpoint receipt, FeeAccount
+-        // completion or global zero stands in for it.
+-        self.checkpoint_confirmed && self.fee_join_complete
+-    }
+-}
+-
++///
+ /// M10 SW-A3, THE COLD-PATH MONEY JOIN (designer M10-SW-Q1 option 1): once the switch carries a
+ /// native unit's money in the batch, an admitted entry retires when the batch that holds its
+ /// unit's money tail is COMMITTED. The outbox line is the only thing ever re-sent, so nothing
+ /// after the commit can need the entry; before it, the entry stays (a tail handed off but not yet
+ /// committed is not a receipt). The fee rides the same tail, so no separate fee receipt joins.
+ ///
+-/// Wired at SW in place of [`MoneyJoin`] in `join_native`:
+-/// `ColdMoneyJoin { admitted, tail_committed: admitted && native.ordinary.tail_committed() }`
+-/// (`NativeOrdinaryTerminalSlot::tail_committed`, set by `mark_tail_committed`). Test-only until
+-/// THE SWITCH: wired, one-way (the custody [`MoneyJoin`] goes with D2).
++/// `join_native` builds `ColdMoneyJoin { admitted, tail_committed: admitted &&
++/// native.ordinary.tail_committed() }` (`NativeOrdinaryTerminalSlot::tail_committed`, set by
++/// `mark_tail_committed`); the custody join it replaced is deleted (DEL6R D3).
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub(super) struct ColdMoneyJoin {
+     /// The entry's terminal carries an admission: money was opened for it.
+@@ -1474,51 +1443,6 @@ impl Node {
+     }
+ }
+ 
+-use busbar_kernel::governance::fee_debt::{
+-    FeeAssociation, FeeCapture, FeeCursor, FeeDebtAssociate, ASSOCIATION_CANDIDATES,
+-};
+-
+-/// FEE-DEBT r1: the original observer owner. One slice examines at most the adopted 64
+-/// candidates within the capture's finite UnitKey horizon; it performs no Store I/O and is
+-/// entered by the flusher only after every budget, money and checkpoint lock is released.
+-impl FeeDebtAssociate for Node {
+-    fn associate(&self, capture: &Arc<FeeCapture>, cursor: FeeCursor) -> FeeAssociation {
+-        let guard = self
+-            .lost
+-            .lock()
+-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+-        let Some(book) = guard.as_ref() else {
+-            return FeeAssociation::Complete;
+-        };
+-        let upper = cursor.upper.unwrap_or_else(|| book.max_key());
+-        let mut last = cursor.last;
+-        for _ in 0..ASSOCIATION_CANDIDATES {
+-            let Some((class, key)) = book.next(last, upper) else {
+-                return FeeAssociation::Complete;
+-            };
+-            last = Some(key.get());
+-            if let Some(RetainedUnit {
+-                state: RetainedState::Native(native),
+-                ..
+-            }) = book.get(class, key)
+-            {
+-                native.ordinary.offer_fee_capture(capture);
+-            }
+-        }
+-        FeeAssociation::Pending(FeeCursor {
+-            last,
+-            upper: Some(upper),
+-        })
+-    }
+-}
+-
+-/// The process Node book as the original fee-debt observer owner, weakly: what every GovState the
+-/// composition root builds is given (`RootRules::fee_debt_owner`).
+-pub(crate) fn fee_debt_owner() -> std::sync::Weak<dyn FeeDebtAssociate> {
+-    let owner: Arc<dyn FeeDebtAssociate> = super::node();
+-    Arc::downgrade(&owner)
+-}
+-
+ /// A real retained table for the original notary's tests: reserved entries and originals.
+ #[cfg(test)]
+ pub(crate) mod retained_fixture {
+diff --git a/crates/busbar/src/root/plane_node/native_retire_tests.rs b/crates/busbar/src/root/plane_node/native_retire_tests.rs
+index 2d101a88b9066f8d5dafae3186824132a2757576..eae14add7251fd1a60e6ab8605450edff19518d9 100644
+--- a/crates/busbar/src/root/plane_node/native_retire_tests.rs
++++ b/crates/busbar/src/root/plane_node/native_retire_tests.rs
+@@ -1,13 +1,10 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // Copyright (C) 2026 Busbar Inc and contributors
+ 
+-//! The money join of a native entry's retirement. An admitted entry leaves the Node book only
+-//! when its checkpoint removal is acknowledged and its whole fee target set has its receipt; and
+-//! once both hold it DOES leave. Before FEE-DEBT r1 produced the fee receipt the join was held
+-//! shut by a constant, so every admitted native unit stayed installed for the life of the process
+-//! and the shutdown drain reported it unresolved at its cut.
+-
+-use super::MoneyJoin;
++//! The money join of a native entry's retirement: on the cold path an admitted entry leaves the
++//! Node book once the batch holding its unit's money tail commits (the custody join of the
++//! checkpoint acknowledgement and the FEE-DEBT r1 fee receipt is deleted, DEL6R D3), and a
++//! retirement pass costs what changed, not what the book holds.
+ 
+ /// PERF-1 A (T-A2): a retirement pass costs what changed, not what the book holds. 10,000 units
+ /// are held, none of them able to retire (each live, its line not yet staged, as a stream or a
+@@ -52,10 +49,8 @@ async fn a_retirement_pass_does_no_work_for_held_units_that_cannot_retire() {
+ }
+ 
+ /// M10 SW-A3 (M10-SW-Q1 option 1): on the cold path an admitted native entry retires when the
+-/// batch holding its unit's money tail is COMMITTED. Neither of today's receipts stands in for the
+-/// commit: a tail handed to the outbox but not yet committed keeps the entry installed, and once
+-/// the batch commits nothing else holds it. Dark: the flip wires `ColdMoneyJoin` in place of
+-/// `MoneyJoin` in `join_native`.
++/// batch holding its unit's money tail is COMMITTED. A tail handed to the outbox but not yet committed
++/// keeps the entry installed, and once the batch commits nothing else holds it.
+ #[test]
+ fn on_the_cold_path_an_admitted_entry_retires_once_its_batch_commits() {
+     use super::ColdMoneyJoin;
+diff --git a/crates/busbar/src/tests/admin_application/config_document_patch.rs b/crates/busbar/src/tests/admin_application/config_document_patch.rs
+index 3a49f9d5fd6991ec27c703105de409c890cdf084..441845ed3412a1f986af74b65f4f04e7168d7445 100644
+--- a/crates/busbar/src/tests/admin_application/config_document_patch.rs
++++ b/crates/busbar/src/tests/admin_application/config_document_patch.rs
+@@ -1380,11 +1380,6 @@ impl busbar_kernel::appbuild::RootRules for PlaneOnMarker {
+     fn unloaded_plane_refusal(&self, keys: &[&str]) -> Option<String> {
+         self.inner.unloaded_plane_refusal(keys)
+     }
+-    fn fee_debt_owner(
+-        &self,
+-    ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
+-        self.inner.fee_debt_owner()
+-    }
+ }
+ 
+ /// UPG-A30c: a write that leaves a door plane awaiting a restart is refused on an in-memory Store,
+diff --git a/crates/busbar/src/tests/admin_application/config_key_transactions.rs b/crates/busbar/src/tests/admin_application/config_key_transactions.rs
+index 69fa8b99874625d66f2d5d37451d6b233141b4b3..d62e289c1afad8b8a1c54f6ffb4fc002d2791bcc 100644
+--- a/crates/busbar/src/tests/admin_application/config_key_transactions.rs
++++ b/crates/busbar/src/tests/admin_application/config_key_transactions.rs
+@@ -1181,11 +1181,6 @@ impl busbar_kernel::appbuild::RootRules for ProbedCheck {
+     fn unloaded_plane_refusal(&self, keys: &[&str]) -> Option<String> {
+         self.inner.unloaded_plane_refusal(keys)
+     }
+-    fn fee_debt_owner(
+-        &self,
+-    ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
+-        self.inner.fee_debt_owner()
+-    }
+ }
+ 
+ /// The stand-in for a heavy configuration's validation: blocking, non-yielding work.
+@@ -1315,9 +1310,4 @@ impl busbar_kernel::appbuild::RootRules for SlowCheck {
+     fn unloaded_plane_refusal(&self, keys: &[&str]) -> Option<String> {
+         self.inner.unloaded_plane_refusal(keys)
+     }
+-    fn fee_debt_owner(
+-        &self,
+-    ) -> Option<std::sync::Weak<dyn busbar_kernel::governance::fee_debt::FeeDebtAssociate>> {
+-        self.inner.fee_debt_owner()
+-    }
+ }
+diff --git a/crates/busbar/src/tests/native_admin_fixture.rs b/crates/busbar/src/tests/native_admin_fixture.rs
+index 639730909bdddd49d2fe74af0adc15fde13dc143..c0757e361edc42ce46bb1442270cbb4b9c37babf 100644
+--- a/crates/busbar/src/tests/native_admin_fixture.rs
++++ b/crates/busbar/src/tests/native_admin_fixture.rs
+@@ -1214,9 +1214,7 @@ impl Prepared {
+ 
+         // The boot's one request admission (`limits.max_inbound_concurrent`): the node's terminal book
+         // is funded from it before anything enters, and both listeners admit under it, as at boot.
+-        // The node is the process's own (`plane_node::node`), as `main` serves on it: every GovState
+-        // the root builds hands its fee captures to that node (`RootRules::fee_debt_owner`), so on a
+-        // private node an admitted unit's fee join never completed and the unit never retired.
++        // The node is the process's own (`plane_node::node`), as `main` serves on it.
+         let budget = ProcessAdmission::new(cfg.limits.max_inbound_concurrent);
+         let node = crate::root::plane_node::node();
+         node.rebind_terminal_storage(&budget);
+diff --git a/crates/busbar/src/tests/native_listener_fixture.rs b/crates/busbar/src/tests/native_listener_fixture.rs
+index 7bf6bdf7b7c0857839d59e76ad3aaf7a89dc5388..961e2a8757dcf1f3c7f8d21fb0224445d7e9b52f 100644
+--- a/crates/busbar/src/tests/native_listener_fixture.rs
++++ b/crates/busbar/src/tests/native_listener_fixture.rs
+@@ -410,8 +410,7 @@ pub(crate) async fn with_native_fixture_mounting<F, Fut>(
+     // The boot's one request admission (`limits.max_inbound_concurrent`): the process node's
+     // terminal book is funded from it before any plane, book or listener exists, and the
+     // listener admits under it, as at boot. The node is the process's own (`plane_node::node`):
+-    // every GovState the root builds hands its fee captures to it (`fee_debt_owner`), and the
+-    // native dial charges its account; this process boots this one deployment ([`in_own_process`]).
++    // the native dial charges its account; this process boots this one deployment ([`in_own_process`]).
+     let budget = ProcessAdmission::new(cfg.limits.max_inbound_concurrent);
+     let node = root::plane_node::node();
+     node.rebind_terminal_storage(&budget);
