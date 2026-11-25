@@ -5644,6 +5644,205 @@ async fn a_planes_session_fee_charges_one_per_session() {
     );
 }
 
+/// A plane whose route charges both of core's fee units: `per_request` 3 and `per_session` 40.
+fn both_fees_cost(cap: i64) -> crate::cost::CostBasis {
+    use busbar_kernel_ledger::cost::PlaneFees;
+    let fees = crate::config::PlaneFeesMap::from([(
+        "bp".to_string(),
+        PlaneFees {
+            per_request: 3,
+            per_session: 40,
+        },
+    )]);
+    group_cost(5, &[("team", cap, "total", None)]).with_plane_fees(&fees)
+}
+
+/// R11-FEE (designer 1A, DESIGN-RULING per_session fee): the admission fee of a unit is the sum of
+/// `fee_of(unit)` over the fee units its route charges, charged at admission against a hard budget
+/// exactly as `per_request` alone was. A route charging `per_session` and `per_request` is
+/// admitted on a budget of exactly their sum and takes the whole sum from it (the session fee is
+/// not a lost bill); a budget one minor unit below the sum refuses at admission and charges
+/// nothing; the refund hands back the whole sum.
+#[tokio::test]
+async fn a_route_charging_a_session_and_a_request_fee_is_admitted_at_their_sum_on_a_hard_budget() {
+    let pool = plane_pool("bp", "call");
+
+    let (_store, gov, k) = team_gov().await;
+    let cost = both_fees_cost(43);
+    assert_eq!(
+        cost.request_fee_on("bp", busbar_kernel_ledger::cost::FeeUnits::EVERY),
+        43,
+        "the admission fee is per_request + per_session"
+    );
+    let grant = gov
+        .try_admit(&cost, &k, &pool, AT)
+        .expect("a hard budget of exactly the sum admits");
+    assert_eq!(
+        spend(&gov, &cost).await,
+        43,
+        "the admission takes the whole fee from the budget: 3 + 40"
+    );
+    match gov.try_admit(&cost, &k, &pool, AT).unwrap_err() {
+        LimitBlocked::Limit {
+            group,
+            metric: "budget",
+            ..
+        } => assert_eq!(group, "team"),
+        other => panic!("expected the dried budget to block, got {other:?}"),
+    }
+    gov.refund_charge(grant.charge());
+    assert_eq!(
+        spend(&gov, &cost).await,
+        0,
+        "the refund hands back the whole fee charged"
+    );
+
+    let (_store, gov, k) = team_gov().await;
+    let cost = both_fees_cost(42);
+    match gov.try_admit(&cost, &k, &pool, AT).unwrap_err() {
+        LimitBlocked::Limit {
+            group,
+            metric: "budget",
+            ..
+        } => assert_eq!(group, "team"),
+        other => panic!("expected a budget below the sum to refuse at admission, got {other:?}"),
+    }
+    assert_eq!(spend(&gov, &cost).await, 0, "a refusal charges nothing");
+}
+
+/// R11-FEE (designer 1A): a route that states no charges is charged every fee unit ITS PLANE
+/// DECLARES, resolved once when the route is mounted, never one the plane does not declare. A
+/// plane declaring `per_request` alone (its usage classes) mounts such a route charging
+/// `per_request` alone: its admission records the `per_request` leg and no `per_session` leg, not
+/// even a zero-priced one.
+#[tokio::test]
+async fn a_plane_declaring_only_per_request_records_no_per_session_leg_for_a_route_with_no_charges()
+{
+    use crate::auth::route_record::{Money, RouteClass, RouteRecord, Scope, Who};
+    use busbar_kernel_ledger::cost::{plane_fee_lane, FeeUnits, PlaneFees, PER_SESSION};
+    let record = RouteRecord::stated(RouteClass::Data, Who::PRINCIPAL, Scope::none(), Money::Unit)
+        .with_charges(None)
+        .declaring(FeeUnits::of(["input", "per_request"]));
+    assert_eq!(
+        record.fee_units(),
+        FeeUnits::REQUEST,
+        "every unit the plane declares"
+    );
+
+    let (_store, gov, k) = team_gov().await;
+    let fees = crate::config::PlaneFeesMap::from([(
+        "rp".to_string(),
+        PlaneFees {
+            per_request: 3,
+            per_session: 0,
+        },
+    )]);
+    let cost = group_cost(5, &[("team", 1_000, "total", None)]).with_plane_fees(&fees);
+    let _grant = gov
+        .try_admit_route(
+            &cost,
+            &k,
+            &plane_pool("rp", "srv"),
+            AT,
+            None,
+            record.fee_units(),
+            record.charges_money(),
+            &[],
+        )
+        .expect("the route is admitted");
+    assert_eq!(spend(&gov, &cost).await, 3);
+    let lane = plane_fee_lane("rp");
+    let rows = gov
+        .bucket_lane_tokens_async("k1", WINDOW_TOTAL, AT)
+        .await
+        .unwrap();
+    let fee_row = rows
+        .iter()
+        .find(|(at, _)| *at == lane)
+        .map(|(_, units)| units)
+        .expect("the plane's fee lane");
+    assert_eq!(
+        fee_row.get(busbar_kernel_ledger::cost::PER_REQUEST),
+        Some(&Count::ONE),
+        "the per_request leg is recorded"
+    );
+    assert!(
+        !fee_row.contains_key(PER_SESSION),
+        "no per_session leg on a plane that declares none: {fee_row:?}"
+    );
+}
+
+/// R11-FEE (designer 1A, CHANGE (a)): the admission fee is per ROUTE, the sum of `fee_of` over the
+/// fee units THAT route charges. On a plane declaring both units (`per_request` 3, `per_session`
+/// 40), a route charging `per_request` alone pays 3, a route charging `per_session` alone pays
+/// 40, and a route charging both pays 43; each refund hands back exactly what its admission
+/// charged. A budget below the session fee refuses the session route at admission and still
+/// admits the request route.
+#[tokio::test]
+async fn a_both_units_planes_request_route_pays_its_request_fee_and_its_session_route_the_session_fee(
+) {
+    use busbar_kernel_ledger::cost::FeeUnits;
+    let pool = plane_pool("bp", "call");
+    let route = |gov: &GovState, cost: &crate::cost::CostBasis, k: &VirtualKey, units| {
+        gov.try_admit_route(cost, k, &pool, AT, None, units, true, &[])
+    };
+
+    let (_store, gov, k) = team_gov().await;
+    let cost = both_fees_cost(1_000);
+    assert_eq!(cost.request_fee_on("bp", FeeUnits::REQUEST), 3);
+    assert_eq!(cost.request_fee_on("bp", FeeUnits::SESSION), 40);
+    assert_eq!(cost.request_fee_on("bp", FeeUnits::EVERY), 43);
+    assert_eq!(cost.request_fee_on("bp", FeeUnits::NONE), 0);
+
+    let request = route(&gov, &cost, &k, FeeUnits::REQUEST).expect("the request route");
+    assert_eq!(
+        spend(&gov, &cost).await,
+        3,
+        "a request route pays per_request alone"
+    );
+    let session = route(&gov, &cost, &k, FeeUnits::SESSION).expect("the session route");
+    assert_eq!(
+        spend(&gov, &cost).await,
+        3 + 40,
+        "a session route pays the session fee alone"
+    );
+    let both = route(&gov, &cost, &k, FeeUnits::EVERY).expect("a route charging both");
+    assert_eq!(
+        spend(&gov, &cost).await,
+        3 + 40 + 43,
+        "a route charging both"
+    );
+    gov.refund_charge(session.charge());
+    assert_eq!(
+        spend(&gov, &cost).await,
+        3 + 43,
+        "the session refund hands back 40"
+    );
+    gov.refund_charge(request.charge());
+    assert_eq!(
+        spend(&gov, &cost).await,
+        43,
+        "the request refund hands back 3"
+    );
+    gov.refund_charge(both.charge());
+    assert_eq!(spend(&gov, &cost).await, 0, "the both refund hands back 43");
+
+    let (_store, gov, k) = team_gov().await;
+    let cost = both_fees_cost(39);
+    match route(&gov, &cost, &k, FeeUnits::SESSION).unwrap_err() {
+        LimitBlocked::Limit {
+            group,
+            metric: "budget",
+            ..
+        } => assert_eq!(group, "team"),
+        other => panic!("expected a budget below the session fee to refuse, got {other:?}"),
+    }
+    assert_eq!(spend(&gov, &cost).await, 0, "a refusal charges nothing");
+    let _request = route(&gov, &cost, &k, FeeUnits::REQUEST)
+        .expect("the request route fits a budget below the session fee");
+    assert_eq!(spend(&gov, &cost).await, 3);
+}
+
 #[tokio::test]
 async fn a_planes_refund_returns_its_own_fee_unit_never_the_flat_base() {
     let (store, gov, k) = team_gov().await;

@@ -946,7 +946,10 @@ async fn answer(
                 invocation.context.clone(),
                 Arc::clone(&app.cost),
                 now_s,
-            ) {
+            )
+            // The route's fee units, read once from its record: its admission fee is theirs.
+            .map(|allocation| allocation.charging(route.record.fee_units()))
+            {
                 // A route that charges no money unit admits a counted unit: no price, no budget.
                 Ok(allocation) if !route.record.charges_money() => {
                     allocation.with_downgrades(billing.governance()).counted()

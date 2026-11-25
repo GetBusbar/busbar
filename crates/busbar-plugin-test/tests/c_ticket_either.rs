@@ -206,6 +206,7 @@ fn ticket_either_arms() {
         scope_stated: true,
         money: Money::Unit,
         charges: Charges::Every,
+        charged_fee_units: busbar_kernel::auth::route_record::FeeUnits::EVERY,
         caller_state: CallerState::Shared,
     };
     assert!(

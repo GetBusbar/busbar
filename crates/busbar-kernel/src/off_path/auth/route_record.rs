@@ -141,6 +141,7 @@ impl RouteRecord {
             scope_stated: true,
             money,
             charges: Charges::Every,
+            charged_fee_units: crate::auth::route_record::FeeUnits::EVERY,
             caller_state,
         })
     }

@@ -245,42 +245,20 @@ impl PlaneMoney {
         let grant = {
             let mut estimates = smallvec::SmallVec::<[(&str, Count); 8]>::new();
             estimates.extend(request.estimates().each());
-            match (charges, estimates.is_empty()) {
-                (true, _) => self
-                    .gov
-                    .try_admit_estimated(
-                        &money.cost,
-                        &money.key,
-                        &money.member_set,
-                        money.arrived,
-                        Some(&plan),
-                        &estimates,
-                    )
-                    .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?,
-                // A counted unit stating no estimate is admitted exactly as before.
-                (false, true) => self
-                    .gov
-                    .try_admit_counted(
-                        &money.cost,
-                        &money.key,
-                        &money.member_set,
-                        money.arrived,
-                        Some(&plan),
-                    )
-                    .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?,
-                (false, false) => self
-                    .gov
-                    .try_admit_estimated_as(
-                        &money.cost,
-                        &money.key,
-                        &money.member_set,
-                        money.arrived,
-                        Some(&plan),
-                        false,
-                        &estimates,
-                    )
-                    .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?,
-            }
+            // The admission fee is the route's: the sum of the fees of the units it charges
+            // (designer 1A CHANGE (a)).
+            self.gov
+                .try_admit_route(
+                    &money.cost,
+                    &money.key,
+                    &money.member_set,
+                    money.arrived,
+                    Some(&plan),
+                    request.fee_units(),
+                    charges,
+                    &estimates,
+                )
+                .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?
         };
         let pending = PendingAdmission::new(self.gov.clone(), money, grant);
         let key = request.unit();
@@ -374,7 +352,7 @@ impl PlaneMoney {
                     state: Mutex::new(FeeState {
                         children: 0,
                         parent_refund: None,
-                        child_incurred: false,
+                        children_refund: busbar_kernel_ledger::cost::FeeUnits::EVERY,
                         release_owed: false,
                     }),
                     completion: Arc::default(),
@@ -384,7 +362,11 @@ impl PlaneMoney {
                     money.clone(),
                     Some(grant.clone()),
                     // Rollback is owned by PendingAdmission until activation succeeds.
-                    FeeParticipation::new(account, true, false),
+                    FeeParticipation::new(
+                        account,
+                        true,
+                        busbar_kernel_ledger::cost::FeeUnits::NONE,
+                    ),
                     checkpoint_audit,
                 );
                 open_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

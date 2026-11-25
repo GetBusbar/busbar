@@ -798,6 +798,9 @@ pub struct FeeCharge {
     /// Each bucket by the budget map's own key (shared, never copied) and the window it landed on.
     cells: Vec<(Text, u64)>,
     chain: Option<crate::cost::ChainPlan>,
+    /// The fee units the admission's route charged (designer 1A CHANGE (a)): one count of each on
+    /// the plane's fee lane, or the flat fee where it charged `per_request` on the flat base.
+    units: busbar_kernel_ledger::cost::FeeUnits,
 }
 
 impl FeeCharge {
@@ -810,6 +813,26 @@ impl FeeCharge {
     /// The exact fee lane charged by the original admission; `None` is the flat base.
     pub(crate) fn fee_lane(&self) -> Option<&str> {
         self.lane.as_deref()
+    }
+
+    /// The fee units the admission's route charged.
+    pub fn fee_units(&self) -> busbar_kernel_ledger::cost::FeeUnits {
+        self.units
+    }
+
+    /// Each fee the admission charged among `units`, as the refund and the tail name it:
+    /// `Some((fee lane, unit))` for each fee unit the route charged on a plane's fee lane, `None`
+    /// for the flat fee base (whose one fee unit is the request).
+    pub(crate) fn fee_legs(
+        &self,
+        units: busbar_kernel_ledger::cost::FeeUnits,
+    ) -> impl Iterator<Item = Option<(&str, &'static str)>> + '_ {
+        let lane = self.lane.as_deref();
+        self.units
+            .and(units)
+            .units()
+            .filter(move |unit| lane.is_some() || *unit == busbar_kernel_ledger::cost::PER_REQUEST)
+            .map(move |unit| lane.map(|lane| (lane, unit)))
     }
 
     pub fn raw_era(&self) -> RawRateEra {
