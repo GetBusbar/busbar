@@ -14,9 +14,12 @@
 //! images) is rewritten, inside an instance block (`{module: <word>, settings: {...}}`, the pointer read
 //! from its `settings`), and only for a scheme [`DEFAULT_PORTS`] names. A value written with `${VAR}` is
 //! not decided (nothing here reads an interpolated value): one report line names its position. A URL
-//! whose authority lists more than one host (`postgres://a,b:5433/db`, a mongodb seed list) is left
-//! byte-identical, never one host of it rewritten, and one report line names its position. The URL
-//! is never printed: a report line names the position, the scheme and the port only.
+//! whose authority lists more than one host (`postgres://a,b:5433/db`, a mongodb seed list) gets the
+//! port after each listed host that states none (`postgres://a:5432,b:5433/db`), as 1.6.0 reads each
+//! listed host as one host; a list with an entry the upgrade cannot read is left byte-identical, never
+//! one host of it rewritten. Either way one report line names its position (none when every listed
+//! host states its port). The URL is never printed: a report line names the position, the scheme and
+//! the port only.
 
 use busbar_contract::yaml::{Pairs, Value, ValueExt as _};
 
@@ -243,17 +246,82 @@ fn portless(text: &str) -> Option<(usize, &'static str, u16)> {
     ))
 }
 
-/// The scheme's name when `text` is a URL of a [`DEFAULT_PORTS`] scheme whose authority lists more than
-/// one host (a comma after the last `@`, as `postgres://a,b:5433/db` or a mongodb seed list). Such a URL
-/// is never rewritten, not even one host of it (designer 2A-sec 21:46, h1).
-fn host_list(text: &str) -> Option<&'static str> {
-    let (scheme, rest) = text.trim().split_once("://")?;
-    let (name, _) = default_port(scheme)?;
+/// A URL of a [`DEFAULT_PORTS`] scheme whose authority lists more than one host (a comma after the last
+/// `@`, as `postgres://a,b:5433/db` or a mongodb seed list): its scheme's name and port, and where in
+/// `text` that port goes, after each listed host that states none. `Some((name, port, None))` when an
+/// entry of the list is not one the upgrade reads (then nothing of it is rewritten: designer 2A-sec
+/// 21:46, h1). PT1 MULTIHOST (doctor DECIDED-UNATTENDED on 2A-sec h3 21:53): 1.6 reads each listed host
+/// as one host, so each gets its port as one host does.
+fn host_list(text: &str) -> Option<(&'static str, u16, Option<Vec<usize>>)> {
+    let lead = text.len() - text.trim_start().len();
+    let trimmed = text.trim();
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let (name, port) = default_port(scheme)?;
     let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
     let hosts = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
-    hosts.contains(',').then_some(name)
+    if !hosts.contains(',') {
+        return None;
+    }
+    if trimmed.len() > VALUE_MAX {
+        return Some((name, port, None));
+    }
+    let mut at = lead + scheme.len() + "://".len() + authority.len() - hosts.len();
+    let mut inserts = Vec::new();
+    for entry in hosts.split(',') {
+        match states_port(entry) {
+            Some(true) => {}
+            Some(false) => inserts.push(at + entry.len()),
+            None => return Some((name, port, None)),
+        }
+        at += entry.len() + ",".len();
+    }
+    Some((name, port, Some(inserts)))
+}
+
+/// One entry of a host list as the private-reach check reads it: `Some(true)` when it states a port
+/// (`host:port`, `[v6]:port`, the port 1-65535 in decimal digits), `Some(false)` when it is a host with
+/// none (`host`, `[v6]`), `None` when it is neither.
+fn states_port(entry: &str) -> Option<bool> {
+    let valid_port = |p: &str| {
+        !p.is_empty()
+            && p.len() <= 5
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().is_ok_and(|p| p != 0)
+    };
+    let (host, port) = match entry.strip_prefix('[') {
+        Some(inner) => {
+            let (literal, rest) = inner.split_once(']')?;
+            if literal.is_empty()
+                || !literal
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'))
+            {
+                return None;
+            }
+            match rest {
+                "" => (literal, None),
+                rest => (literal, Some(rest.strip_prefix(':')?)),
+            }
+        }
+        None => match entry.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') => (host, Some(port)),
+            Some(_) => return None,
+            None => (entry, None),
+        },
+    };
+    if host.is_empty()
+        || host
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return None;
+    }
+    match port {
+        None => Some(false),
+        Some(port) => valid_port(port).then_some(true),
+    }
 }
 
 /// One value at a declared `fetch` position: its port written in when it is a portless URL of a table
@@ -275,13 +343,29 @@ fn rewrite(text: &mut String, at: &[String], report: &mut Vec<String>) {
         }
         return;
     }
-    if let Some(name) = host_list(text) {
-        report.push(format!(
-            "{path}: a {name} URL listing more than one host, so the upgrade left it as written and \
-             wrote no port into it. 1.6.0 reads one host and its port at this endpoint setting and \
-             states a default port only for an http, https, ws or wss URL (BUSBAR-3164): check this \
-             setting before 1.6.0 starts"
-        ));
+    if let Some((name, port, inserts)) = host_list(text) {
+        match inserts {
+            Some(inserts) if inserts.is_empty() => {}
+            Some(inserts) => {
+                for insert in inserts.into_iter().rev() {
+                    text.insert_str(insert, &format!(":{port}"));
+                }
+                report.push(format!(
+                    "{path}: a {name} URL listing more than one host, some with no port, which the \
+                     module dialled at the scheme's default port {port}; 1.6.0 reads each listed host \
+                     and its port at this endpoint setting and states a default port only for an http, \
+                     https, ws or wss URL (BUSBAR-3164), so the upgrade wrote :{port} after each listed \
+                     host with no port and kept the rest of the URL as written"
+                ));
+            }
+            None => report.push(format!(
+                "{path}: a {name} URL listing more than one host, one of which the upgrade cannot \
+                 read as a host or host:port, so it left the URL as written and wrote no port into \
+                 it. 1.6.0 reads each listed host and its port at this endpoint setting and states a \
+                 default port only for an http, https, ws or wss URL (BUSBAR-3164): check this \
+                 setting before 1.6.0 starts"
+            )),
+        }
         return;
     }
     let Some((insert, name, port)) = portless(text) else {
