@@ -5,15 +5,13 @@ use busbar_contract::json::{self, JsonContainerTrait, JsonValueTrait, Value};
 use busbar_kernel_audit::digest::{Digest, Framing};
 use busbar_kernel_audit::sign::{SIGNATURE_ALGORITHM, SIGNATURE_DOMAIN};
 use busbar_kernel_audit::{
-    AuditVerifyingKey, Fingerprint, DIGEST_RECIPE, DIGEST_RECIPE_V2, DIGEST_RECIPE_V4,
-    DIGEST_RECIPE_V6, DIGEST_RECIPE_V7, LINK_RECIPE, LINK_RECIPE_V2, STAMP_DOMAIN,
+    AuditVerifyingKey, Fingerprint, DIGEST_RECIPE_V7, LINK_RECIPE, LINK_RECIPE_V2, STAMP_DOMAIN,
 };
 use std::collections::BTreeMap;
 
-const V2: &str = include_str!("../../../../../docs/audit-chain-digest-v2.md");
-const V4: &str = include_str!("../../../../../docs/audit-chain-digest-v4.md");
-const V5: &str = include_str!("../../../../../docs/audit-chain-digest-v5.md");
-const V6: &str = include_str!("../../../../../docs/audit-chain-digest-v6.md");
+// FORMATS2 (designer 1A-switch (a), FORMATS-PUBLISHED-NAMES: unreachable read arms go): no 1.6.0
+// node publishes a record under the development builds' digest recipes v2, v4, v5 or v6 (1.5.5 named
+// no recipe), so the verifier embeds and reads none of their pages.
 const V7: &str = include_str!("../../../../../docs/audit-chain-digest-v7.md");
 const LINK: &str = include_str!("../../../../../docs/audit-link-v1.md");
 const LINK_V2: &str = include_str!("../../../../../docs/audit-billing-link-v1.md");
@@ -59,10 +57,6 @@ fn record_number(value: &Value, member: &str) -> Result<u64> {
 
 fn recipe(name: &str) -> Result<&'static str> {
     match name {
-        DIGEST_RECIPE_V2 => Ok(V2),
-        DIGEST_RECIPE_V4 => Ok(V4),
-        DIGEST_RECIPE => Ok(V5),
-        DIGEST_RECIPE_V6 => Ok(V6),
         DIGEST_RECIPE_V7 => Ok(V7),
         LINK_RECIPE => Ok(LINK),
         LINK_RECIPE_V2 => Ok(LINK_V2),
@@ -160,16 +154,12 @@ fn feed(digest: &mut Digest, value: &Value, kind: Kind) -> Result<()> {
     Ok(())
 }
 
-fn record_digest(record: &Value, default_recipe: &str) -> Result<String> {
+fn record_digest(record: &Value) -> Result<String> {
     let name = match record.get("recipe") {
         Some(value) => value.as_str().ok_or("a record recipe is not a string")?,
-        None if default_recipe == DIGEST_RECIPE_V2 => DIGEST_RECIPE_V2,
         None => return Err("a record recipe is absent"),
     };
-    if matches!(
-        name,
-        DIGEST_RECIPE | DIGEST_RECIPE_V6 | DIGEST_RECIPE_V7 | LINK_RECIPE | LINK_RECIPE_V2
-    ) {
+    if matches!(name, DIGEST_RECIPE_V7 | LINK_RECIPE | LINK_RECIPE_V2) {
         let present = text(record, "rate_card_key_present")?;
         let key = text(record, "rate_card_version")?;
         let valid_key = key.len() == 40
@@ -185,10 +175,7 @@ fn record_digest(record: &Value, default_recipe: &str) -> Result<String> {
             return Err("a keyed rate-card boundary has invalid presence or spelling");
         }
     }
-    if matches!(
-        name,
-        DIGEST_RECIPE_V6 | DIGEST_RECIPE_V7 | LINK_RECIPE | LINK_RECIPE_V2
-    ) {
+    if matches!(name, DIGEST_RECIPE_V7 | LINK_RECIPE | LINK_RECIPE_V2) {
         for line in record
             .get("lines")
             .and_then(Value::as_array)
@@ -374,7 +361,7 @@ pub(super) fn verify(keys: &Value, range: &Value, head: Option<&Value>) -> Resul
             return Err("the first record's predecessor is invalid");
         }
         let hash = text(record, "hash")?;
-        if record_digest(record, default_recipe)? != hash {
+        if record_digest(record)? != hash {
             return Err("a record does not hash to its published fields");
         }
         signed(record, &keys)?;

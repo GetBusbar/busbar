@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use busbar_contract::json::{self, Value};
 use busbar_contract::plane::PlaneDeclaration;
 use busbar_kernel_audit::{
-    attribution, Audit, AuditChain, AuditInputs, AuditKeySet, AuditRecord, Recipe, UnitFacts,
+    attribution, Audit, AuditChain, AuditInputs, AuditKeySet, AuditRecord, UnitFacts,
 };
 
 use crate::root::durability::tests::{audit_inputs, audit_pass, NativeFixture};
@@ -420,7 +420,7 @@ fn bind_fallback_plane() {
 }
 
 #[test]
-fn pre_v7_records_never_resolve_from_config() {
+fn a_v7_record_projects_its_sealed_attributes() {
     bind_fallback_plane();
     let view = Memory::sealed([1_700_000_000_250]);
     let v7 = view.0.lock().unwrap().1[0].clone();
@@ -464,27 +464,6 @@ fn pre_v7_records_never_resolve_from_config() {
     assert!(record.timing.is_some());
     assert!(priceable.is_some(), "a keyed v7 record can be priced");
     let _ = project(&v7, &known);
-
-    let mut old = v7.clone();
-    old.recipe = Recipe::V6;
-    old.unit = UnitFacts::default();
-    let (record, _) = project(&old, &no_plane);
-    assert_eq!(record.arrived_at_ms, old.wall * 1_000);
-    assert_eq!(record.arrived_at_precision, "s");
-    assert_eq!(
-        (record.group, record.provider),
-        (None, None),
-        "never resolved from current config"
-    );
-    assert_eq!(record.unit, None, "no sealed incarnation, no unit id");
-    assert_eq!(record.unit_key, "1", "the unit key is still served");
-    let (record, _) = project(&old, &fallback);
-    assert_eq!(
-        record.attributes,
-        [("model".to_owned(), "upstream-a".to_owned())].into(),
-        "the sealed lane's subject; the request's member was not sealed before v7"
-    );
-    assert!(record.timing.is_none());
 }
 
 #[tokio::test]

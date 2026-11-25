@@ -6,9 +6,7 @@
 
 use busbar_contract::caps::{Abort, MeterClassId, Outcome, ReasonCode, StepName, UnitKey};
 
-use crate::journal::{
-    JOURNAL_TAG, JOURNAL_TAG_V4, JOURNAL_TAG_V6, JOURNAL_TAG_V7, JOURNAL_TAG_V8, JOURNAL_TAG_V9,
-};
+use crate::journal::{JOURNAL_TAG_V7, JOURNAL_TAG_V8, JOURNAL_TAG_V9};
 use crate::link::Fingerprint;
 use crate::record::{
     direction_tag, displays_as, finish_tag, step_tag, AbortTag, Attempt, AttemptOutcome,
@@ -65,15 +63,9 @@ pub fn head_from_journal_body(bytes: &[u8]) -> Result<Option<JournalHead>, Strin
     };
     let bad = || "an audit head prefix does not decode".to_string();
     match r.text().as_deref().ok_or_else(bad)? {
-        crate::recipe::DIGEST_RECIPE if keyed == 5 => {}
-        crate::recipe::DIGEST_RECIPE_V6 if keyed == 6 => {}
         crate::recipe::DIGEST_RECIPE_V7 if keyed == 7 => {}
         crate::recipe::LINK_RECIPE if keyed == 8 => {}
         crate::recipe::LINK_RECIPE_V2 if keyed == 9 => {}
-        crate::recipe::DIGEST_RECIPE_V4 if keyed == 4 => {}
-        crate::recipe::DIGEST_RECIPE_V2 if keyed == 4 => {
-            r.skip_text().ok_or_else(bad)?;
-        }
         other if matches!(keyed, 8 | 9) => return Err(link_recipe_unsupported(other)),
         _ => return Err("an audit head names an unknown recipe".into()),
     }
@@ -120,12 +112,9 @@ pub fn head_from_journal_body(bytes: &[u8]) -> Result<Option<JournalHead>, Strin
 
 fn journal_kind(r: &mut Reader<'_>) -> Option<u8> {
     match r.text().as_deref()? {
-        JOURNAL_TAG => Some(5),
-        JOURNAL_TAG_V6 => Some(6),
         JOURNAL_TAG_V7 => Some(7),
         JOURNAL_TAG_V8 => Some(8),
         JOURNAL_TAG_V9 => Some(9),
-        JOURNAL_TAG_V4 => Some(4),
         _ => None,
     }
 }
@@ -157,20 +146,11 @@ fn decode(
     keyed: u8,
 ) -> Result<AuditRecord, String> {
     let bad = |what: &str| format!("an audit record whose {what} does not decode");
-    let mut recipe = match r.text().ok_or_else(|| bad("recipe"))?.as_str() {
-        crate::recipe::DIGEST_RECIPE if keyed == 5 => crate::recipe::Recipe::V5,
-        crate::recipe::DIGEST_RECIPE_V6 if keyed == 6 => crate::recipe::Recipe::V6,
+    let recipe = match r.text().ok_or_else(|| bad("recipe"))?.as_str() {
         crate::recipe::DIGEST_RECIPE_V7 if keyed == 7 => crate::recipe::Recipe::V7,
         crate::recipe::LINK_RECIPE if keyed == 8 => crate::recipe::Recipe::V8,
         crate::recipe::LINK_RECIPE_V2 if keyed == 9 => crate::recipe::Recipe::V9,
         other if matches!(keyed, 8 | 9) => return Err(link_recipe_unsupported(other)),
-        crate::recipe::DIGEST_RECIPE_V4 if keyed == 4 => crate::recipe::Recipe::V4 {
-            legacy_rate_card_version: 0,
-        },
-        crate::recipe::DIGEST_RECIPE_V2 if keyed == 4 => crate::recipe::Recipe::V2 {
-            currency: r.text().ok_or_else(|| bad("currency"))?,
-            legacy_rate_card_version: 0,
-        },
         other => {
             let refusal = format!("an audit record sealed under an unknown recipe {other:?}");
             return Err(refusal);
@@ -244,7 +224,7 @@ fn decode(
         })?;
         lines.push(UsageLine {
             class: resolved,
-            quantity: if recipe.exact_quantities() {
+            quantity: {
                 let raw = r.text().ok_or_else(|| bad("line quantity"))?;
                 let count =
                     busbar_contract::count::read_count(&raw).map_err(|_| bad("line quantity"))?;
@@ -252,8 +232,6 @@ fn decode(
                     return Err(bad("noncanonical line quantity"));
                 }
                 count
-            } else {
-                r.num().ok_or_else(|| bad("line quantity"))?.into()
             },
             source: read_source(r).ok_or_else(|| bad("line source"))?,
             estimated: r.flag().ok_or_else(|| bad("line estimate"))?,
@@ -263,32 +241,14 @@ fn decode(
         u32::try_from(r.num().ok_or_else(|| bad("tier_bp"))?).map_err(|_| bad("tier_bp"))?;
     let fee_count =
         u32::try_from(r.num().ok_or_else(|| bad("fee_count"))?).map_err(|_| bad("fee_count"))?;
-    let rate_card_version = match &mut recipe {
-        crate::recipe::Recipe::V5
-        | crate::recipe::Recipe::V6
-        | crate::recipe::Recipe::V7
-        | crate::recipe::Recipe::V8
-        | crate::recipe::Recipe::V9 => {
-            if r.flag().ok_or_else(|| bad("rate_card_key_present"))? {
-                Some(
-                    r.bytes()
-                        .and_then(|key| key.try_into().ok())
-                        .ok_or_else(|| bad("rate_card_version key"))?,
-                )
-            } else {
-                None
-            }
-        }
-        crate::recipe::Recipe::V2 {
-            legacy_rate_card_version,
-            ..
-        }
-        | crate::recipe::Recipe::V4 {
-            legacy_rate_card_version,
-        } => {
-            *legacy_rate_card_version = r.num().ok_or_else(|| bad("legacy_rate_card_version"))?;
-            None
-        }
+    let rate_card_version = if r.flag().ok_or_else(|| bad("rate_card_key_present"))? {
+        Some(
+            r.bytes()
+                .and_then(|key| key.try_into().ok())
+                .ok_or_else(|| bad("rate_card_version key"))?,
+        )
+    } else {
+        None
     };
     let usage = Usage {
         lines,

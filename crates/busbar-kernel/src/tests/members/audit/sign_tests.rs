@@ -709,50 +709,6 @@ fn a_node_above_two_to_the_fifty_three_is_published_exactly() {
     );
 }
 
-fn worked_example_inputs() -> AuditInputs {
-    let mut i = empty_group_inputs();
-    i.subject = Subject::Node(7);
-    i.what.op_class = OpClassId::new("chat.completion");
-    i.wall = 1_700_000_000;
-    i.mono = 42;
-    i.usage.bucket_chain_ref = "chain:free>paid".into();
-    i.usage.tier_bp = 9_000;
-    i.usage.fee_count = 1;
-    i.usage.rate_card_version = Some([3; 20]);
-    i.what.incarnation = 2;
-    i
-}
-
-const WORKED_EXAMPLE_NODE: u64 = 5;
-
-#[test]
-fn the_worked_examples_preimage_is_the_length_the_spec_quotes() {
-    let mut chain = AuditChain::new()
-        .signing_with(signer())
-        .sealing_as(WORKED_EXAMPLE_NODE);
-    let mut record = chain.seal(
-        worked_example_inputs(),
-        &Pass::<AuditStep>::mint(&crate::seal::acquire()),
-    );
-    record.usage.rate_card_version = None;
-    record.recipe = busbar_kernel_audit::Recipe::V4 {
-        legacy_rate_card_version: 3,
-    };
-    record.hash = AuditChain::digest_of(&record);
-    record.signature = Some(signer().sign_digest(&record.hash));
-    record.key_id = Some(signer().key_id().into());
-    let framed: usize = digest_fields(&record)
-        .iter()
-        .map(|f| {
-            8 + match &f.value {
-                DigestValue::Text(s) => s.len(),
-                DigestValue::Num(_) => 8,
-            }
-        })
-        .sum();
-    assert_eq!(framed, 489);
-}
-
 const CHECKPOINT_BODY: &[u8] = b"checkpoint 1: bucket b, window 1, settled 450";
 
 #[test]

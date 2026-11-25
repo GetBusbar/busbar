@@ -2,15 +2,16 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! THE DIGEST RECIPE, as published contract rather than as an implementation detail.
+//!
+//! FORMATS2 (designer 1A-switch (a), FORMATS-PUBLISHED-NAMES: unreachable read arms go): 1.5.5
+//! named no audit recipe, and every store a 1.6.0 development build wrote is refused at boot
+//! before any audit row is read, so the dev builds' recipes `busbar.audit.digest.v2`, `.v4`, `.v5`
+//! and `.v6` have no arm here: a record under one is never read. Their pages stay published as
+//! history.
 
-/// The recipe's version name. Goes in every published body so a verifier never has to guess which
-pub const DIGEST_RECIPE: &str = "busbar.audit.digest.v5";
-
-/// Exact scale-six quantities, with canonical decimal text in the quantity field.
-pub const DIGEST_RECIPE_V6: &str = "busbar.audit.digest.v6";
-
-/// The recipe every new record is sealed under (ADMIN-API-1.6 §3.2): `v6`'s exact decimal
-/// quantities for every line, whole or fractional, plus the per-unit facts `/records` serves.
+/// The recipe every per-record-signed record is sealed under (ADMIN-API-1.6 §3.2): every
+/// quantity as exact decimal text, whole or fractional, plus the per-unit facts `/records` serves.
+/// The head and key-set reads name it.
 pub const DIGEST_RECIPE_V7: &str = "busbar.audit.digest.v7";
 
 /// The link-only line's recipe (SEALING-FIX §3.1, ruling J8): SHA-256 from the crypto seam over the
@@ -23,47 +24,23 @@ pub const LINK_RECIPE: &str = busbar_contract::crypto::link::RECIPE;
 /// a name no build wrote before; a development build wrote `busbar.audit.link.v2`.
 pub const LINK_RECIPE_V2: &str = "busbar.audit.billing_link.v1";
 
-/// The unchanged legacy recipe with a chain-local rate-card ordinal.
-pub const DIGEST_RECIPE_V4: &str = "busbar.audit.digest.v4";
-
-/// The name of the recipe `v2`: `v3` plus `currency`, so `v4` less `incarnation` and `node`, plus
-pub const DIGEST_RECIPE_V2: &str = "busbar.audit.digest.v2";
-
 /// WHICH RECIPE A RECORD WAS SEALED UNDER — and so the rules it verifies by.
 ///
-/// A record carries this rather than the chain, because a chain that crossed a recipe change holds
-/// records of both, and each verifies only by its own rules. It is not itself digested and does not
-/// need to be: moving a record between the arms changes the field list (a `v2` record relabelled
-/// `v4` loses `currency` and gains `incarnation` and `node`), so the relabelled record no longer
-/// hashes to its sealed digest.
+/// A record carries this rather than the chain, because a chain may hold records of more than one
+/// recipe, and each verifies only by its own rules. It is not itself digested and does not need to
+/// be: moving a record between the arms changes the field list or its order (a link line frames
+/// its position last), so the relabelled record no longer hashes to its sealed digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Recipe {
-    /// `busbar.audit.digest.v2`, which digested a `currency` text between `fee_count` and
-    /// `rate_card_version`. The text is kept HERE, as the preimage byte the record was sealed
-    /// over, and nowhere else: no price reads it and no new record carries it.
-    V2 {
-        /// The text the `v2` preimage framed in the `currency` position.
-        currency: String,
-        /// The exact ordinal byte framed by this old recipe, never a current history key.
-        legacy_rate_card_version: u64,
-    },
-    /// The unchanged legacy v4 recipe and its original ordinal preimage field.
-    V4 {
-        /// The exact ordinal byte framed by this old recipe, never a current history key.
-        legacy_rate_card_version: u64,
-    },
-    /// The keyed recipe retained for whole-count seals.
-    V5,
-    /// The keyed recipe with exact decimal quantity text, retained for verification.
-    V6,
-    /// The recipe this build seals under: every quantity as exact decimal text, plus
-    /// [`crate::record::UnitFacts`] after the `v6` fields.
+    /// Per-record signed: every quantity as exact decimal text, plus
+    /// [`crate::record::UnitFacts`] after the usage and control fields.
     V7,
-    /// The link-only line ([`LINK_RECIPE`], journal tag `audit.link_line.v1`): `v7`'s content, hashed first,
-    /// then [`crate::record::AuditRecord::chained_ms`], `seq` and the predecessor's 32 raw bytes.
-    /// Signed by no line; covered by a page stamp.
+    /// The link-only line ([`LINK_RECIPE`], journal tag `audit.link_line.v1`): `v7`'s content,
+    /// hashed first, then [`crate::record::AuditRecord::chained_ms`], `seq` and the predecessor's
+    /// 32 raw bytes. Signed by no line; covered by a page stamp.
     V8,
-    /// Complete bounded billing partitions and mandatory records facts, linked by v2.
+    /// Complete bounded billing partitions and mandatory records facts, linked as the link line is
+    /// ([`LINK_RECIPE_V2`], journal tag `audit.billing_line.v1`).
     V9,
 }
 
@@ -72,17 +49,13 @@ impl Recipe {
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
-            Recipe::V2 { .. } => DIGEST_RECIPE_V2,
-            Recipe::V4 { .. } => DIGEST_RECIPE_V4,
-            Recipe::V5 => DIGEST_RECIPE,
-            Recipe::V6 => DIGEST_RECIPE_V6,
             Recipe::V7 => DIGEST_RECIPE_V7,
             Recipe::V8 => LINK_RECIPE,
             Recipe::V9 => LINK_RECIPE_V2,
         }
     }
 
-    /// Whether the record carries [`crate::record::UnitFacts`] (`v7` on).
+    /// Whether the record carries [`crate::record::UnitFacts`]: every recipe this build reads does.
     #[must_use]
     pub fn carries_unit_facts(&self) -> bool {
         matches!(self, Recipe::V7 | Recipe::V8 | Recipe::V9)
@@ -92,18 +65,6 @@ impl Recipe {
     #[must_use]
     pub fn is_link(&self) -> bool {
         matches!(self, Recipe::V8 | Recipe::V9)
-    }
-
-    /// Whether the recipe frames the incarnation, the node and the hook heads (`v4` on).
-    #[must_use]
-    pub(crate) fn keyed_frame(&self) -> bool {
-        !matches!(self, Recipe::V2 { .. })
-    }
-
-    /// Whether the recipe frames each quantity as exact decimal text (`v6` on).
-    #[must_use]
-    pub(crate) fn exact_quantities(&self) -> bool {
-        matches!(self, Recipe::V6 | Recipe::V7 | Recipe::V8 | Recipe::V9)
     }
 }
 
@@ -174,8 +135,8 @@ impl FieldSink for crate::digest::Digest {
 /// EVERY FIELD THAT GOES INTO ONE RECORD'S DIGEST, IN ORDER, handed to `f`.
 ///
 /// The link line ([`Recipe::V8`]) takes its content first and its position last (the trailer of
-/// [`crate::link`]), so its content can be hashed before the chain is read; every older recipe
-/// starts with `prev_hash` and `seq`.
+/// [`crate::link`]), so its content can be hashed before the chain is read; the per-record-signed
+/// `v7` recipe starts with `prev_hash` and `seq`.
 pub fn visit_fields(record: &crate::record::AuditRecord, f: &mut impl FieldSink) {
     if record.recipe.is_link() {
         visit_content(record, f);
@@ -204,10 +165,7 @@ pub(crate) fn visit_content(record: &crate::record::AuditRecord, f: &mut impl Fi
         Subject::Node(id) => f.text_fmt("subject_value", format_args!("{id}")),
     }
     f.num("unit_key", record.what.unit_key.get());
-
-    if record.recipe.keyed_frame() {
-        f.num("incarnation", record.what.incarnation);
-    }
+    f.num("incarnation", record.what.incarnation);
     f.text("op_class", record.what.op_class.as_str());
     f.text(
         "destination",
@@ -224,10 +182,7 @@ pub(crate) fn visit_content(record: &crate::record::AuditRecord, f: &mut impl Fi
     );
     f.num("wall", record.wall);
     f.num("mono", record.mono);
-
-    if record.recipe.keyed_frame() {
-        f.num("node", record.node);
-    }
+    f.num("node", record.node);
     f.text("origin_kind", record.origin_kind);
     f.text_fmt(
         "outcome",
@@ -247,16 +202,7 @@ pub(crate) fn visit_content(record: &crate::record::AuditRecord, f: &mut impl Fi
     f.num("lines_count", record.usage.lines.len() as u64);
     for line in &record.usage.lines {
         f.text("lines[].class", line.class.as_str());
-        if record.recipe.exact_quantities() {
-            f.text_fmt("lines[].quantity", format_args!("{}", line.quantity));
-        } else {
-            f.num(
-                "lines[].quantity",
-                line.quantity
-                    .whole_u64()
-                    .expect("legacy recipe has whole quantities"),
-            );
-        }
+        f.text_fmt("lines[].quantity", format_args!("{}", line.quantity));
         f.text_fmt(
             "lines[].source",
             format_args!("{}", QuantitySourceTag(&line.source)),
@@ -265,30 +211,13 @@ pub(crate) fn visit_content(record: &crate::record::AuditRecord, f: &mut impl Fi
     }
     f.num("tier_bp", u64::from(record.usage.tier_bp));
     f.num("fee_count", u64::from(record.usage.fee_count));
-
-    if let Recipe::V2 { currency, .. } = &record.recipe {
-        f.text("currency", currency);
-    }
-    match record.recipe {
-        Recipe::V2 {
-            legacy_rate_card_version,
-            ..
-        }
-        | Recipe::V4 {
-            legacy_rate_card_version,
-        } => {
-            f.num("rate_card_version", legacy_rate_card_version);
-        }
-        Recipe::V5 | Recipe::V6 | Recipe::V7 | Recipe::V8 | Recipe::V9 => {
-            f.num(
-                "rate_card_key_present",
-                u64::from(record.usage.rate_card_version.is_some()),
-            );
-            match &record.usage.rate_card_version {
-                Some(key) => f.text_fmt("rate_card_version", format_args!("{}", HexBytes(key))),
-                None => f.text("rate_card_version", ""),
-            }
-        }
+    f.num(
+        "rate_card_key_present",
+        u64::from(record.usage.rate_card_version.is_some()),
+    );
+    match &record.usage.rate_card_version {
+        Some(key) => f.text_fmt("rate_card_version", format_args!("{}", HexBytes(key))),
+        None => f.text("rate_card_version", ""),
     }
     f.text("bucket_chain_ref", &record.usage.bucket_chain_ref);
     f.text(
@@ -312,11 +241,8 @@ pub(crate) fn visit_content(record: &crate::record::AuditRecord, f: &mut impl Fi
     f.num("hooks_count", record.controls.hooks_applied.len() as u64);
     for hook in &record.controls.hooks_applied {
         f.text("hooks[].hook", &hook.hook);
-
-        if record.recipe.keyed_frame() {
-            f.text("hooks[].head", hook.head.as_str());
-            f.num("hooks[].failed", u64::from(hook.failed));
-        }
+        f.text("hooks[].head", hook.head.as_str());
+        f.num("hooks[].failed", u64::from(hook.failed));
     }
     f.num("replayed", u64::from(record.controls.replayed));
     f.num("children_count", record.controls.children.len() as u64);

@@ -74,108 +74,21 @@ fn inputs(unit: u64) -> AuditInputs {
     }
 }
 
-fn frozen_record() -> busbar_kernel_audit::record::AuditRecord {
-    let mut chain = AuditChain::new().sealing_as(FROZEN_NODE);
+/// A record with every payload populated, as this build seals it: a link line.
+fn populated_record() -> busbar_kernel_audit::record::AuditRecord {
+    let mut chain = AuditChain::new().sealing_as(POPULATED_NODE);
     let mut with_payloads = inputs(1);
     with_payloads.outcome.unit_end = Outcome::Refused(StepName::Admit, ReasonCode::OverBudget);
     with_payloads.outcome.step = Some(StepName::Admit);
     with_payloads.outcome.finish = FinishClass::Error;
     with_payloads.what.incarnation = 3;
-    let mut record = chain.seal(
+    chain.seal(
         with_payloads,
         &Pass::<AuditStep>::mint(&crate::seal::acquire()),
-    );
-    // An older recipe carries no link date (SEALING-FIX §3.1: `linked_ms` is 0 on every recipe
-    // before the link line), so the frozen v4 record is the one its fixed journal bytes decode to.
-    record.chained_ms = 0;
-    record.usage.rate_card_version = None;
-    record.recipe = busbar_kernel_audit::recipe::Recipe::V4 {
-        legacy_rate_card_version: 3,
-    };
-    record.hash = AuditChain::digest_of(&record);
-    record
+    )
 }
 
-const FROZEN_NODE: u64 = 9;
-
-const FROZEN_V2: &str = "ea279d25a42d6345875b06b44fa7bb558f0d05655f985d376cd37fe2e0422293";
-
-fn frozen_v2_record() -> busbar_kernel_audit::record::AuditRecord {
-    let mut record = frozen_record();
-    record.recipe = busbar_kernel_audit::recipe::Recipe::V2 {
-        currency: "USD".into(),
-        legacy_rate_card_version: 3,
-    };
-    record.hash = FROZEN_V2.to_string();
-    record
-}
-
-#[test]
-fn the_sealed_digest_of_a_fully_populated_record_is_the_frozen_hex() {
-    let record = frozen_record();
-    assert_eq!(
-        record.recipe,
-        busbar_kernel_audit::recipe::Recipe::V4 {
-            legacy_rate_card_version: 3
-        }
-    );
-    assert_eq!(record.node, FROZEN_NODE);
-    assert_eq!(
-        record.hash, "c52e40669e4afb81c8a244a7dfbd9142281e3b74179d51426075ad2564b2668b",
-        "the sealed digest moved: every persisted chain would now report itself tampered"
-    );
-}
-
-#[test]
-fn legacy_v4_retains_its_original_preimage_relative_to_v2() {
-    use super::digest_fields;
-    use busbar_kernel_audit::recipe::DigestValue;
-    let v4 = digest_fields(&frozen_record());
-    let v4_names: Vec<_> = v4.iter().map(|f| f.name).collect();
-    let v2: Vec<_> = digest_fields(&frozen_v2_record())
-        .into_iter()
-        .map(|f| f.name)
-        .collect();
-    assert!(
-        !v4_names.contains(&"currency"),
-        "a v4 preimage still frames a currency: {v4_names:?}"
-    );
-    let mut expected: Vec<_> = v2.iter().copied().filter(|n| *n != "currency").collect();
-    let after = |names: &[&str], name: &str| {
-        names
-            .iter()
-            .position(|n| *n == name)
-            .unwrap_or_else(|| panic!("v2 frames {name}"))
-            + 1
-    };
-    let at = after(&expected, "mono");
-    expected.insert(at, "node");
-    let at = after(&expected, "unit_key");
-    expected.insert(at, "incarnation");
-    let at = after(&expected, "hooks[].hook");
-    expected.insert(at, "hooks[].failed");
-    expected.insert(at, "hooks[].head");
-    assert_eq!(
-        v4_names, expected,
-        "v4 is not v2 less `currency` plus `incarnation`, `node` and each hook's head and failure"
-    );
-    let node = v4
-        .iter()
-        .find(|f| f.name == "node")
-        .expect("v4 frames the node");
-    assert_eq!(
-        node.value,
-        DigestValue::Num(FROZEN_NODE),
-        "the node is framed as a number"
-    );
-    assert_eq!(
-        frozen_record().recipe,
-        busbar_kernel_audit::recipe::Recipe::V4 {
-            legacy_rate_card_version: 3
-        }
-    );
-    assert!(AuditChain::verify_chain(std::slice::from_ref(&frozen_record())).is_ok());
-}
+const POPULATED_NODE: u64 = 9;
 
 #[test]
 fn a_record_names_the_node_that_sealed_it_in_its_digest_and_its_range_read() {
@@ -228,95 +141,6 @@ fn two_boots_minting_the_same_unit_key_seal_distinct_verified_records() {
         Err(AuditBreakKind::DigestMismatch),
         "a record relabelled to another boot still verifies"
     );
-}
-
-#[test]
-fn a_record_sealed_under_v2_still_verifies_by_the_v2_rules() {
-    let record = frozen_v2_record();
-    assert_eq!(AuditChain::digest_of(&record), FROZEN_V2);
-    assert!(AuditChain::verify_chain(std::slice::from_ref(&record)).is_ok());
-}
-
-#[test]
-fn tampering_fails_under_either_recipe_and_so_does_relabelling_one() {
-    use busbar_kernel_audit::recipe::Recipe;
-    type Edit = fn(&mut busbar_kernel_audit::record::AuditRecord);
-    let arms: Vec<(&str, busbar_kernel_audit::record::AuditRecord, Edit)> = vec![
-        ("a v2 record's currency text", frozen_v2_record(), |r| {
-            r.recipe = Recipe::V2 {
-                currency: "EUR".into(),
-                legacy_rate_card_version: 3,
-            }
-        }),
-        ("a v2 record relabelled v4", frozen_v2_record(), |r| {
-            r.recipe = Recipe::V4 {
-                legacy_rate_card_version: 3,
-            }
-        }),
-        ("a v4 record relabelled v2", frozen_record(), |r| {
-            r.recipe = Recipe::V2 {
-                currency: "USD".into(),
-                legacy_rate_card_version: 3,
-            }
-        }),
-        ("a v4 record's incarnation", frozen_record(), |r| {
-            r.what.incarnation += 1
-        }),
-        ("a v4 record's node", frozen_record(), |r| r.node += 1),
-        ("a v2 record's count", frozen_v2_record(), |r| {
-            r.usage.lines[0].quantity = r.usage.lines[0]
-                .quantity
-                .checked_add(busbar_contract::Count::ONE)
-                .unwrap()
-        }),
-        ("a v4 record's count", frozen_record(), |r| {
-            r.usage.lines[0].quantity = r.usage.lines[0]
-                .quantity
-                .checked_add(busbar_contract::Count::ONE)
-                .unwrap()
-        }),
-    ];
-    for (what, mut record, edit) in arms {
-        assert!(AuditChain::verify_chain(std::slice::from_ref(&record)).is_ok());
-        edit(&mut record);
-        assert_eq!(
-            AuditChain::verify_chain(std::slice::from_ref(&record)).map_err(|b| b.kind),
-            Err(AuditBreakKind::DigestMismatch),
-            "{what}: the edited record still verifies"
-        );
-    }
-}
-
-#[test]
-fn the_v1_frozen_digest_is_reproduced_by_v1_rules_from_a_v2_record() {
-    use super::digest_fields;
-    use busbar_kernel_audit::recipe::{digest_over, DigestField, DigestValue};
-    let text = |name: &'static str, v: &str| DigestField {
-        name,
-        value: DigestValue::Text(v.to_string()),
-    };
-    let record = frozen_v2_record();
-    let mut v1 = Vec::new();
-    for field in digest_fields(&record) {
-        match field.name {
-            "tier_bp" => {
-                v1.push(text("pre_tier", "600"));
-                v1.push(text("priced", "540"));
-                v1.push(field);
-            }
-            "hooks[].hook" => {
-                v1.push(field);
-                v1.push(text("hooks[].priced_delta", "-10"));
-            }
-            _ => v1.push(field),
-        }
-    }
-    assert_eq!(
-        digest_over(&v1),
-        "0161f86736b3ed067dcdbaa80259c52ceb25946076879a8968e3f84570626358",
-        "the v1 digest is no longer reproducible: a v1 record would stop verifying"
-    );
-    assert_ne!(digest_over(&v1), record.hash, "v2 is its own recipe");
 }
 
 #[test]
@@ -557,68 +381,6 @@ type Edit = fn(&mut busbar_kernel_audit::record::AuditRecord);
 mod break_reporting_tests;
 
 #[test]
-fn old_v2_and_v4_fixed_journal_bytes_keep_their_original_hashes_and_ordinal_metadata() {
-    use busbar_kernel_audit::journal::{from_journal_body, head_from_journal_body, journal_body};
-    for (bytes, expected) in [
-        (
-            include_bytes!("fixtures/legacy-v2.bin").as_slice(),
-            frozen_v2_record(),
-        ),
-        (
-            include_bytes!("fixtures/legacy-v4.bin").as_slice(),
-            frozen_record(),
-        ),
-    ] {
-        let back = from_journal_body(bytes, &declared_for_keyed_audit)
-            .unwrap()
-            .unwrap();
-        assert_eq!(back, expected);
-        assert_eq!(journal_body(&back).unwrap(), bytes);
-        assert_eq!(AuditChain::digest_of(&back), expected.hash);
-        assert_eq!(
-            back.usage.rate_card_version, None,
-            "an old ordinal never invents a key"
-        );
-        let head = head_from_journal_body(bytes).unwrap().unwrap();
-        assert_eq!(head.head.hash, expected.hash);
-        assert_eq!(head.node, expected.node);
-        let signer = busbar_kernel_audit::AuditSigningKey::from_seed(&[42; 32]);
-        let mut signed = back.clone();
-        signed.signature = Some(signer.sign_digest(&signed.hash));
-        signed.key_id = Some(signer.key_id().into());
-        let signed_bytes = journal_body(&signed).unwrap();
-        assert!(from_journal_body(&signed_bytes, &|_| None).is_err());
-        let signed_head = head_from_journal_body(&signed_bytes).unwrap().unwrap();
-        assert_eq!(signed_head.head.signature, signed.signature);
-        assert_eq!(signed_head.head.key_id, signed.key_id);
-        assert_eq!(signed_head.head.hash, signed.hash);
-        let signed_back = from_journal_body(&signed_bytes, &declared_for_keyed_audit)
-            .unwrap()
-            .unwrap();
-        assert_eq!(signed_back, signed);
-        let key =
-            busbar_kernel_audit::AuditVerifyingKey::from_hex(&signer.public_key_hex()).unwrap();
-        assert!(AuditChain::verify_signature(&signed_back, &key).is_ok());
-        let mut wrong_tag = bytes.to_vec();
-        wrong_tag[11] = b'5';
-        assert!(head_from_journal_body(&wrong_tag).is_err());
-        assert!(from_journal_body(&wrong_tag, &declared_for_keyed_audit).is_err());
-        let mut edited = back;
-        match &mut edited.recipe {
-            busbar_kernel_audit::Recipe::V2 {
-                legacy_rate_card_version,
-                ..
-            }
-            | busbar_kernel_audit::Recipe::V4 {
-                legacy_rate_card_version,
-            } => *legacy_rate_card_version += 1,
-            _ => panic!("a frozen old recipe"),
-        }
-        assert_ne!(AuditChain::digest_of(&edited), expected.hash);
-    }
-}
-
-#[test]
 fn v5_key_presence_and_every_key_byte_survive_seal_journal_and_publication() {
     use busbar_kernel_audit::{
         journal::{from_journal_body, journal_body},
@@ -693,37 +455,12 @@ fn v5_journal_rejects_wrong_key_lengths_presence_tags_and_trailing_bytes() {
     let mut bad = body.clone();
     bad.push(0);
     assert!(from_journal_body(&bad, &declared_for_keyed_audit).is_err());
+    // FORMATS2: the link line under another link recipe (its recipe text edited) is refused.
+    let recipe_end = 4 + "audit.link_line.v1".len() + 4 + busbar_kernel_audit::LINK_RECIPE.len();
     let mut bad = body;
-    bad[11] = b'4';
+    bad[recipe_end - 1] = b'2';
     assert!(head_from_journal_body(&bad).is_err());
     assert!(from_journal_body(&bad, &declared_for_keyed_audit).is_err());
-}
-
-#[test]
-fn a_mixed_old_and_keyed_chain_preserves_original_old_heads() {
-    use busbar_kernel_audit::Recipe;
-    let first = frozen_v2_record();
-    let mut second = frozen_record();
-    second.seq = 2;
-    second.prev_hash = first.hash.clone();
-    second.recipe = Recipe::V4 {
-        legacy_rate_card_version: u64::MAX,
-    };
-    second.hash = AuditChain::digest_of(&second);
-    let mut chain = AuditChain::resume(&[first.clone(), second.clone()]);
-    let third = chain.seal(inputs(3), &Pass::<AuditStep>::mint(&crate::seal::acquire()));
-    let records = [first, second, third];
-    assert_eq!(records[0].hash, FROZEN_V2);
-    assert_eq!(records[2].recipe, Recipe::V8);
-    assert!(AuditChain::verify_chain(&records).is_ok());
-    for record in &records {
-        let bytes = busbar_kernel_audit::journal_body(record).unwrap();
-        let back = busbar_kernel_audit::from_journal_body(&bytes, &declared_for_keyed_audit)
-            .unwrap()
-            .unwrap();
-        assert_eq!(back, *record);
-        assert_eq!(busbar_kernel_audit::journal_body(&back).unwrap(), bytes);
-    }
 }
 
 fn declared_for_keyed_audit(name: &str) -> Option<busbar_contract::ids::MeterClassId> {
@@ -743,9 +480,9 @@ fn hook(name: &'static str, head: HookHead, failed: bool) -> HookApplied {
     }
 }
 
-/// [`frozen_record`] with three hook rows: what a record with hooks stores.
+/// [`populated_record`] with three hook rows: what a record with hooks stores.
 fn hooked_record() -> busbar_kernel_audit::record::AuditRecord {
-    let mut record = frozen_record();
+    let mut record = populated_record();
     record.controls.hooks_applied = vec![
         hook("compress", HookHead::Modify, false),
         hook("guard", HookHead::Veto, false),
@@ -755,31 +492,16 @@ fn hooked_record() -> busbar_kernel_audit::record::AuditRecord {
     record
 }
 
-/// The journal body of [`hooked_record`], hex, as the base commit (`HookApplied.hook: String`)
-/// wrote it.
-const FROZEN_HOOKED_BODY: &str = "0000000861756469742e7634000000166275736261722e61756469742e6469676573742e7634000000000000000100000000000000406136306237333239306135653963613663363762336131373036616461636235663965376134323766306536613935313565653161366131306564343138653900000000000000000000000000000000000000097072696e636970616c0000000b70736575646f6e796d2d31000000000000000100000000000000030000000f636861742e636f6d706c6574696f6e00000000000000010000000a757073747265616d2d610000000000000000000000000000000100000010686f6f6b2d686561642d6265666f726500000000000000010000000f686f6f6b2d686561642d6166746572000000006553f10100000000000003e8000000000000000900000006636c69656e740000001a526566757365642841646d69742c204f7665724275646765742900000000000000010000000541646d6974000000054572726f7200000000000000000000000130000000000000000000000000000000010000000a746f6b656e735f6f75740000000000000078000000000000000500000008526573706f6e7365000000142f75736167652f6f75747075745f746f6b656e7300000000000000000000000000002328000000000000000100000000000000030000000f636861696e3a667265653e70616964000000000000000100000006686f6c642d31000000000000000100000008736574746c652d31000000000000000100000007736c6963652d310000000000000001000000076c656173652d3100000000000000040000000000000007000000000000000300000008636f6d7072657373000000066d6f646966790000000000000000000000056775617264000000047665746f00000000000000000000000672616e6b6572000000047061737300000000000000010000000000000000000000000000000100000000000003e900000000000000010000004037326537623834353831626336663433363263623364396564343462663133663865623233376236666533323266323865643936616537626364666434336532";
-
-/// The digest of [`hooked_record`], as the base commit sealed it.
-const FROZEN_HOOKED_DIGEST: &str =
-    "a60b73290a5e9ca6c67b3a1706adacb5f9e7a427f0e6a9515ee1a6a10ed418e9";
-
+/// FORMATS2 (designer 1A-switch (a)): the frozen bytes and digest this test pinned were a `v4`
+/// record's, a recipe no build reads now; what a record with hooks stores still round-trips, each
+/// hook row's name, head and failure intact.
 #[test]
-fn the_stored_bytes_of_a_record_with_hooks_are_frozen() {
-    use std::fmt::Write as _;
+fn a_record_with_hooks_round_trips_its_hook_rows() {
     let record = hooked_record();
     let body = busbar_kernel_audit::journal_body(&record).expect("the body fits");
-    let hex = body.iter().fold(String::new(), |mut hex, b| {
-        let _ = write!(hex, "{b:02x}");
-        hex
-    });
-    assert_eq!(
-        hex, FROZEN_HOOKED_BODY,
-        "the stored journal body of a record with hooks moved"
-    );
-    assert_eq!(
-        AuditChain::digest_of(&record),
-        FROZEN_HOOKED_DIGEST,
-        "the digest of a record with hooks moved"
+    assert!(
+        AuditChain::verify_chain(std::slice::from_ref(&record)).is_ok(),
+        "a record with hooks verifies"
     );
     let declared = |name: &str| {
         (name == "tokens_out").then(|| busbar_contract::caps::MeterClassId::new("tokens_out"))

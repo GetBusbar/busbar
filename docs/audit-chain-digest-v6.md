@@ -3,6 +3,12 @@
 
 # The busbar audit chain, `busbar.audit.digest.v6`
 
+> **Retired in 1.6.0 (FORMATS-PUBLISHED-NAMES).** No release sealed this recipe: only 1.6.0
+> development builds did, and 1.6.0 refuses their stores at boot. 1.6.0 neither reads nor verifies
+> a record under it (`busbar-audit-verify` refuses it as an unknown recipe). This page is kept as
+> history; the recipes 1.6.0 publishes are [`v7`](audit-chain-digest-v7.md),
+> [`link.v1`](audit-link-v1.md) and [`billing_link.v1`](audit-billing-link-v1.md).
+
 V6 records exact scale-six quantities as canonical nonnegative decimal text. It is
 verify-only: it was selected only when a quantity could not be encoded as a whole u64, and
 1.6.0 seals every new line as a [link line](audit-link-v1.md). The field names and order remain V5, and only the

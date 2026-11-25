@@ -289,7 +289,7 @@ unknown fee withholds the total. Exact component amounts are summed before one
 nano-unit projection. Component `priced_by` identities remain separate; the
 legacy scalar is set only when every priced term uses the same entry.
 
-V2/V4/V5/V6/V7/V8 framing and journal bytes remain unchanged. Their optional
+V7/V8 framing and journal bytes remain unchanged. Their optional
 records tail remains optional. Old item JSON omits `billing` entirely.
 
 Selected activation also requires the explicit backend v2 registration,

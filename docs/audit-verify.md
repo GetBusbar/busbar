@@ -2,10 +2,12 @@
 
 `busbar-audit-verify` verifies captured audit API responses without starting the busbar server,
 loading plugins, contacting a node, or reading any signing secret. It uses the published
-[v2](audit-chain-digest-v2.md), [v4](audit-chain-digest-v4.md), [v5](audit-chain-digest-v5.md),
-[v6](audit-chain-digest-v6.md), [v7](audit-chain-digest-v7.md),
-[link-v1](audit-link-v1.md) and [billing-link-v1](audit-billing-link-v1.md) digest contracts, SHA-256 and strict
-Ed25519 verification.
+[v7](audit-chain-digest-v7.md), [link-v1](audit-link-v1.md) and
+[billing-link-v1](audit-billing-link-v1.md) digest contracts, SHA-256 and strict Ed25519
+verification. The older recipe pages ([v2](audit-chain-digest-v2.md), [v4](audit-chain-digest-v4.md),
+[v5](audit-chain-digest-v5.md), [v6](audit-chain-digest-v6.md)) describe what 1.6.0 development
+builds sealed; no release wrote them (1.5.5 named no recipe), and the verifier refuses a record
+naming one as an unknown recipe.
 The recipe pages are embedded in the executable. Linked windows support page stamps signed by
 the Bootstrap key, `live` and `final` pages signed by a per-boot notary key the Bootstrap key
 certified, break notices, and the node's seal row.
@@ -105,9 +107,7 @@ record recipe and linked like any line. Supersession outside the downloaded evid
 seen; verify the whole retained chain to apply the key map completely. A non-null `seal_row` must
 decode; a `stamp` outcome must be an `after_restart` page naming the row's sealer and is checked
 like a journal page, a `break` outcome like a break notice, and `clean` authenticates nothing.
-V2 records may inherit
-their recipe from a v2 envelope, as in the original published API. V4 to V7 and mixed windows require
-each record's recipe. Recipe numbers must be canonical decimal strings, preserving full u64
+Every record names its own recipe. Recipe numbers must be canonical decimal strings, preserving full u64
 precision; group counts must match array lengths. A linked fingerprint includes the optional v7
 records tail when present. Unsigned linked records cannot pass authentication without a checked page.
 A line with its own `recipe:"busbar.audit.billing_link.v1"` (journal tag `audit.billing_line.v1`, the line a unit seals

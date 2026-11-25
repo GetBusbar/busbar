@@ -324,18 +324,9 @@ pub(crate) fn project(record: &AuditRecord, planes: Planes<'_>) -> (UnitRecord, 
     for line in &record.usage.lines {
         classes.insert(line.class.as_str().to_string(), line.quantity);
     }
-    let rate_card_version = match &record.recipe {
-        Recipe::V2 {
-            legacy_rate_card_version,
-            ..
-        }
-        | Recipe::V4 {
-            legacy_rate_card_version,
-        } => Some(legacy_rate_card_version.to_string()),
-        _ => record.usage.rate_card_version.map(hex::encode),
-    };
+    let rate_card_version = record.usage.rate_card_version.map(hex::encode);
     let priceable = match (&record.recipe, record.usage.rate_card_version, target) {
-        (Recipe::V5 | Recipe::V6 | Recipe::V7 | Recipe::V8, Some(key), Some(lane)) => {
+        (Recipe::V7 | Recipe::V8, Some(key), Some(lane)) => {
             Some(Priceable::Legacy(LegacyPriceable {
                 key,
                 lane: lane.to_string(),

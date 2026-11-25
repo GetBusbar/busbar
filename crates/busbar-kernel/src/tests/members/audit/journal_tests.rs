@@ -6,7 +6,7 @@ use busbar_contract::caps::{Audit as AuditStep, MeterClassId};
 use busbar_contract::json;
 use busbar_contract::json::JsonValueTrait as _;
 
-use busbar_kernel_audit::journal::{from_journal_body, journal_body, JOURNAL_TAG};
+use busbar_kernel_audit::journal::{from_journal_body, journal_body};
 use busbar_kernel_audit::record::{AuditBreakKind, AuditChain};
 use busbar_kernel_audit::sign::AuditSigningKey;
 
@@ -61,81 +61,10 @@ fn a_signed_record_round_trips_through_its_journal_body() {
 }
 
 #[test]
-fn whole_fractional_whole_chain_keeps_v5_bytes_and_verifies_v6() {
-    use busbar_kernel_audit::{Audit, AuditVerifyingKey, Recipe};
-    let signer = AuditSigningKey::from_seed(&[73; 32]);
-    let verify = AuditVerifyingKey::from_hex(&signer.public_key_hex()).unwrap();
-    let mut chain = AuditChain::new()
-        .signing_with(signer)
-        .sealing_as(SEALING_NODE);
-    let counts = ["120", "27.5", "121"];
-    // V5 and V6 are verify-only since v7 (ADMIN-API-1.6 §3.2): this build seals v7, so the chain a
-    // previous build left is rebuilt here as it was sealed, each record under the recipe that
-    // build chose (v5 whole, v6 fractional), linked and signed again.
-    let legacy = AuditSigningKey::from_seed(&[73; 32]);
-    let mut previous = String::new();
-    let records: Vec<_> = counts
-        .iter()
-        .enumerate()
-        .map(|(index, count)| {
-            let mut inputs = super::sign_tests::rich_inputs(index as u64 + 1);
-            inputs.usage.lines[0].quantity = busbar_contract::Count::parse(count).unwrap();
-            let mut record = Audit::seal(
-                &mut chain,
-                inputs,
-                &Pass::<AuditStep>::mint(&crate::seal::acquire()),
-            );
-            record.recipe = if index == 1 { Recipe::V6 } else { Recipe::V5 };
-            record.unit = busbar_kernel_audit::UnitFacts::default();
-            // A v5/v6 line carries no link date: since SF-4 part 2 (4bc8cfec86) `seal` makes a link line,
-            // whose `linked_ms` the legacy recipe neither frames nor journals.
-            record.chained_ms = 0;
-            record.prev_hash = std::mem::take(&mut previous);
-            record.hash = AuditChain::digest_of(&record);
-            record.signature = Some(legacy.sign_digest(&record.hash));
-            previous.clone_from(&record.hash);
-            record
-        })
-        .collect();
-    assert_eq!(
-        records.iter().map(|r| r.recipe.clone()).collect::<Vec<_>>(),
-        vec![Recipe::V5, Recipe::V6, Recipe::V5]
-    );
-    let mut decoded = Vec::new();
-    for (index, record) in records.iter().enumerate() {
-        let bytes = journal_body(record).unwrap();
-        if index != 1 {
-            let whole = record.usage.lines[0]
-                .quantity
-                .whole_u64()
-                .unwrap()
-                .to_be_bytes();
-            assert!(bytes.windows(8).any(|window| window == whole));
-            assert!(bytes
-                .windows(JOURNAL_TAG.len())
-                .any(|window| window == JOURNAL_TAG.as_bytes()));
-        }
-        let back = from_journal_body(&bytes, &declared).unwrap().unwrap();
-        assert_eq!(&back, record);
-        assert_eq!(journal_body(&back).unwrap(), bytes);
-        AuditChain::verify_signature(&back, &verify).unwrap();
-        decoded.push(back);
-    }
-    AuditChain::verify_chain(&decoded).unwrap();
-    let mut forged = journal_body(&records[1]).unwrap();
-    let at = forged.windows(8).position(|b| b == b"audit.v6").unwrap();
-    forged[at + 7] = b'5';
-    assert!(
-        from_journal_body(&forged, &declared).is_err(),
-        "a tag never selects another recipe's quantity framing"
-    );
-}
-
-#[test]
 fn a_body_that_is_not_an_audit_record_is_none_and_a_torn_one_is_an_error() {
     assert_eq!(from_journal_body(b"posting/counts", &declared), Ok(None));
     let body = journal_body(&sealed(1)[0]).expect("the body fits");
-    assert!(body.starts_with(&(JOURNAL_TAG.len() as u32).to_be_bytes()));
+    assert!(body.starts_with(&("audit.link_line.v1".len() as u32).to_be_bytes()));
     assert!(from_journal_body(&body[..body.len() - 1], &declared).is_err());
     let mut longer = body.clone();
     longer.push(0);
@@ -759,8 +688,6 @@ fn unit_id_null_without_boot_nonce() {
             record.what.unit_key.get()
         ))
     );
-    record.recipe = busbar_kernel_audit::Recipe::V6;
-    assert_eq!(record.unit_id(), None, "a record sealed before v7");
 }
 
 /// RED (A2 v2 section 9, tests 10): a unit admitted on a delegated token seals the delegate tail
