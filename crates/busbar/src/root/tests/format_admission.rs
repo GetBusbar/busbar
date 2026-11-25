@@ -242,7 +242,11 @@ fn a_store_a_pre_release_build_wrote_is_refused_at_boot() {
                 Ok(_) => panic!("{case}: a store a pre-release build wrote was admitted"),
                 Err(refused) => refused,
             };
-            for part in ["PRE-RELEASE", "pre-release", "nothing was written"] {
+            for part in [
+                crate::root::boot::PRE_RELEASE_STORE_REFUSAL,
+                "pre-release",
+                "nothing was written",
+            ] {
                 assert!(
                     refused.contains(part),
                     "{case}: {part:?} missing from {refused}"
@@ -601,7 +605,11 @@ fn dev_store_refused_and_untouched(
         Ok(_) => panic!("a store a pre-release build wrote at format 2 was admitted as current"),
         Err(refused) => refused,
     };
-    for part in ["PRE-RELEASE", "pre-release", "nothing was written"] {
+    for part in [
+        crate::root::boot::PRE_RELEASE_STORE_REFUSAL,
+        "pre-release",
+        "nothing was written",
+    ] {
         assert!(refused.contains(part), "{part:?} missing from {refused}");
     }
     assert_eq!(
@@ -704,12 +712,12 @@ fn a_format_two_dev_store_with_a_live_dev_lease_is_refused_at_boot_and_nothing_i
 
 /// B6 follow-up (money doctor; FX-FLEET deleted hydrate's copy, so the book's scan is the boot's
 /// only BUSBAR-9029 scan): a store at THIS build's format, its manifest in this build's own
-/// namespace (so admission admits it: not PRE-RELEASE), that still carries pre-release custody (a
-/// recovery head without a ledger receipt) is refused by the boot book with BUSBAR-9029 BEFORE the
-/// book writes anything: no commit is attempted through the store from the book's start to its
-/// refusal (no node taken, no deployment id kept, no generation advanced, no journal), and the
-/// custody row reads as it was written. Red at bf4ed858a4, where the scan ran after take_node,
-/// keep_deployment_id and advance_generation.
+/// namespace (so admission admits it, never with the pre-release refusal), that still carries
+/// pre-release custody (a recovery head without a ledger receipt) is refused by the boot book with
+/// BUSBAR-9029 BEFORE the book writes anything: no commit is attempted through the store from the
+/// book's start to its refusal (no node taken, no deployment id kept, no generation advanced, no
+/// journal), and the custody row reads as it was written. Red at bf4ed858a4, where the scan ran
+/// after take_node, keep_deployment_id and advance_generation.
 #[test]
 fn a_current_store_with_pre_release_custody_is_refused_by_the_boot_book_before_any_write() {
     const RECOVERY_HEADS: &[u8; 16] = b"busbar.recover1\0";
