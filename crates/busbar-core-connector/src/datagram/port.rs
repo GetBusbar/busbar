@@ -28,7 +28,6 @@ use std::task::Poll;
 use std::time::Instant;
 
 use busbar_kernel::media::{LegPiece, Lines};
-use busbar_kernel::plugin_records::RecordsDenied;
 use socket2::{Domain, Protocol, Socket, Type};
 
 use super::session::{DatagramSession, Effect};
@@ -117,90 +116,9 @@ pub(crate) fn bind(ip: IpAddr) -> io::Result<UdpSocket> {
     Ok(socket.into())
 }
 
-/// One datagram session as its task drives it: the session row's [`DatagramSession`] (a fake in tests).
-pub(crate) trait Engine: Send + 'static {
-    fn rendezvous(
-        &mut self,
-        description: &str,
-        now: Instant,
-        mono_ns: u64,
-        fx: &mut Vec<Effect>,
-    ) -> Result<(), RecordsDenied>;
-    fn datagram(
-        &mut self,
-        from: SocketAddr,
-        bytes: &[u8],
-        now: Instant,
-        mono_ns: u64,
-        fx: &mut Vec<Effect>,
-    );
-    fn timer(&mut self, now: Instant, mono_ns: u64, fx: &mut Vec<Effect>);
-    fn deadline(&self) -> Option<Instant>;
-    fn send(
-        &mut self,
-        stream: u64,
-        flags: u32,
-        payload: &[u8],
-        now: Instant,
-        mono_ns: u64,
-        fx: &mut Vec<Effect>,
-    ) -> Result<bool, RecordsDenied>;
-    fn stream_kind(&self, stream: u64) -> Option<u32>;
-    fn close(&mut self, now: Instant, mono_ns: u64, fx: &mut Vec<Effect>);
-    fn is_closed(&self) -> bool;
-}
-
-impl Engine for DatagramSession {
-    fn rendezvous(
-        &mut self,
-        description: &str,
-        now: Instant,
-        mono_ns: u64,
-        fx: &mut Vec<Effect>,
-    ) -> Result<(), RecordsDenied> {
-        DatagramSession::rendezvous(self, description, now, mono_ns, fx)
-    }
-    fn datagram(
-        &mut self,
-        from: SocketAddr,
-        bytes: &[u8],
-        now: Instant,
-        mono_ns: u64,
-        fx: &mut Vec<Effect>,
-    ) {
-        DatagramSession::datagram(self, from, bytes, now, mono_ns, fx);
-    }
-    fn timer(&mut self, now: Instant, mono_ns: u64, fx: &mut Vec<Effect>) {
-        DatagramSession::timer(self, now, mono_ns, fx);
-    }
-    fn deadline(&self) -> Option<Instant> {
-        DatagramSession::deadline(self)
-    }
-    fn send(
-        &mut self,
-        stream: u64,
-        flags: u32,
-        payload: &[u8],
-        now: Instant,
-        mono_ns: u64,
-        fx: &mut Vec<Effect>,
-    ) -> Result<bool, RecordsDenied> {
-        DatagramSession::send(self, stream, flags, payload, now, mono_ns, fx)
-    }
-    fn stream_kind(&self, stream: u64) -> Option<u32> {
-        DatagramSession::stream_kind(self, stream)
-    }
-    fn close(&mut self, now: Instant, mono_ns: u64, fx: &mut Vec<Effect>) {
-        DatagramSession::close(self, now, mono_ns, fx);
-    }
-    fn is_closed(&self) -> bool {
-        DatagramSession::is_closed(self)
-    }
-}
-
 /// The session's state, under its one lock.
 pub(crate) struct State {
-    engine: Box<dyn Engine>,
+    engine: DatagramSession,
     /// The effects of one call, reused.
     fx: Vec<Effect>,
     route: u32,
@@ -329,7 +247,7 @@ impl Shared {
     /// The state of a session just begun, with `fx` (what `begin` said) applied.
     pub(crate) fn new(
         route: u32,
-        engine: Box<dyn Engine>,
+        engine: DatagramSession,
         fx: Vec<Effect>,
         audit: Arc<DatagramAudit>,
         now: Instant,
@@ -374,7 +292,7 @@ impl Shared {
     fn call<R>(
         &self,
         from_task: bool,
-        f: impl FnOnce(&mut dyn Engine, Instant, u64, &mut Vec<Effect>) -> R,
+        f: impl FnOnce(&mut DatagramSession, Instant, u64, &mut Vec<Effect>) -> R,
     ) -> Option<R> {
         let got = {
             let mut guard = self.lock();
@@ -384,7 +302,7 @@ impl Shared {
             }
             let mono_ns = crate::clock::now_ns();
             let now = crate::clock::instant_of(mono_ns);
-            let got = f(&mut *state.engine, now, mono_ns, &mut state.fx);
+            let got = f(&mut state.engine, now, mono_ns, &mut state.fx);
             state.settle(&*self.audit, now, mono_ns);
             got
         };
@@ -398,7 +316,7 @@ impl Shared {
     /// A call off the session task (the carrier or the leg).
     pub(crate) fn step<R>(
         &self,
-        f: impl FnOnce(&mut dyn Engine, Instant, u64, &mut Vec<Effect>) -> R,
+        f: impl FnOnce(&mut DatagramSession, Instant, u64, &mut Vec<Effect>) -> R,
     ) -> Option<R> {
         self.call(false, f)
     }
