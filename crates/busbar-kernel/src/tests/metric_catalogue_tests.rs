@@ -50,8 +50,7 @@ busbar_audit_cursor_refused_total counter [reason] - -\n\
 busbar_audit_late_rows_served_total counter [view] - -\n\
 busbar_audit_queue_refusals_total counter [class] - -\n\
 busbar_audit_stage_failures_total counter [] - -\n\
-busbar_billing_tap_decode_fail_total counter [protocol,reason] - plane_carried\n\
-busbar_billing_truncated_total counter [] - plane_carried\n\
+busbar_billing_truncated_total counter [] - -\n\
 busbar_breaker_trips_total counter [lane,pool] - plane_carried\n\
 busbar_bucket_budget_remaining_cents gauge [bucket,group,window] count -\n\
 busbar_bucket_spend_cents gauge [bucket,group,window] count -\n\
@@ -167,8 +166,6 @@ fn the_plane_carried_series_are_the_catalogue_rows_with_their_labels() {
     assert_eq!(
         names,
         [
-            "busbar_billing_tap_decode_fail_total",
-            "busbar_billing_truncated_total",
             "busbar_breaker_trips_total",
             "busbar_failovers_total",
             "busbar_file_logs_dropped_total",
@@ -181,6 +178,40 @@ fn the_plane_carried_series_are_the_catalogue_rows_with_their_labels() {
             "busbar_upstream_failures_total",
             "busbar_webhook_logs_dropped_total",
         ]
+    );
+}
+
+/// X4U-UNREAD point 3: `busbar_billing_truncated_total` keeps its 1.5.5 name and is core's own count
+/// (a plane carries it no more): a unit whose plane stated its answer truncated before its usage,
+/// each also a `plane-usage-unread` row. Its help no longer states the 1.5.5 billing buffer.
+#[test]
+fn the_truncated_family_is_core_counted_and_its_help_says_what_moves_it() {
+    let d = HOST_METRICS
+        .iter()
+        .find(|d| d.name == BILLING_TRUNCATED_TOTAL)
+        .expect("declared");
+    assert!(!d.plane_carried, "core counts it");
+    assert!(d.help.contains("plane-usage-unread"), "{}", d.help);
+    for gone in ["translate-body", "billing-side buffer", "billed zero"] {
+        assert!(!d.help.contains(gone), "{gone}: {}", d.help);
+    }
+}
+
+/// X4U-UNREAD point 4 (reviewer 1 RULING X4 Q-A): the usage tap's decode-failure family is gone, not
+/// described at zero. Core reads no response body (the plane owns its usage tap and states the usage
+/// it read, or USAGE_UNREAD), so a tap decode failure is no event core sees, and no plane carries it.
+#[test]
+fn the_dead_usage_tap_decode_family_is_not_declared() {
+    let gone = "busbar_billing_tap_decode_fail_total";
+    assert!(
+        HOST_METRICS.iter().all(|d| d.name != gone),
+        "{gone} is declared but nothing in core increments it"
+    );
+    assert!(
+        plane_carried_series(FALLBACK)
+            .iter()
+            .all(|(n, _)| *n != gone),
+        "{gone} is still reserved for a plane to carry"
     );
 }
 

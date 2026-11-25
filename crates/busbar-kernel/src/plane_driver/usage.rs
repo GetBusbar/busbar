@@ -90,6 +90,41 @@ pub struct SessionUsage {
     /// How many times a USAGE changed the kept set (0 = never): two reads of one session's usage
     /// at the same revision are the same set.
     revision: u64,
+    /// INTERFACE-MOVE row 11: the first USAGE_UNREAD an answer of this session stated. A mark, not
+    /// a usage figure: it changes no kept value and no revision (LEDGER-PLANE-DECIDES).
+    unread: Option<StatedUnread>,
+}
+
+/// Why the plane said a session's usage could not be read (USAGE_UNREAD, INTERFACE-MOVE row 11),
+/// in core's words: the wire set is closed (UR_UNREADABLE, UR_TRUNCATED; the adapter refuses any
+/// other byte).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatedUnread {
+    /// UR_UNREADABLE: the answer carried no usage the plane could read.
+    Unreadable,
+    /// UR_TRUNCATED: the answer was cut before its usage was read.
+    Truncated,
+}
+
+impl StatedUnread {
+    /// The reason byte's word; `None` for a byte outside the wire set.
+    #[must_use]
+    pub const fn from_wire(reason: u8) -> Option<Self> {
+        match reason {
+            busbar_plugin_abi::plane::UR_UNREADABLE => Some(Self::Unreadable),
+            busbar_plugin_abi::plane::UR_TRUNCATED => Some(Self::Truncated),
+            _ => None,
+        }
+    }
+
+    /// Core's word for it, as the `plane-usage-unread` row names it.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Unreadable => "unreadable",
+            Self::Truncated => "truncated",
+        }
+    }
 }
 
 /// A refused class as an audit row may name it: at most [`MAX_CLASS`] bytes (the describe's name
@@ -123,7 +158,22 @@ impl SessionUsage {
             declared: Arc::new(declared),
             undeclared: None,
             revision: 0,
+            unread: None,
         }
+    }
+
+    /// Note the plane's USAGE_UNREAD `reason` (a UR_* byte). Only the first is kept; a byte outside
+    /// the wire set is never kept.
+    pub fn state_unread(&mut self, reason: u8) {
+        if self.unread.is_none() {
+            self.unread = StatedUnread::from_wire(reason);
+        }
+    }
+
+    /// The USAGE_UNREAD the plane stated for this session, if it stated one.
+    #[must_use]
+    pub fn unread(&self) -> Option<StatedUnread> {
+        self.unread
     }
 
     /// Tests: a session whose plane declared exactly `classes` (token units, no expected count).
