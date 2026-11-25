@@ -110,6 +110,9 @@ pub(crate) enum ResponseRecord {
     /// `advanced.wait_for_commit`: this line goes to the core's outbox and the release waits for
     /// the group commit that holds it.
     Committed(Box<AuditInputs>),
+    /// A verified answer with no unit: its one line goes to the core's outbox at release and the
+    /// release does not wait; the flusher's group commit takes it.
+    Staged(Box<AuditInputs>),
 }
 
 /// One root service for this actual journal incarnation: response identities only.
@@ -355,8 +358,33 @@ impl ResponseScope {
 
 impl Drop for ResponseScope {
     fn drop(&mut self) {
-        if !self.state.get_mut().published {
+        let state = self.state.get_mut();
+        // The stop that ended the response, read before this end adds its own.
+        let stopped = self.watch.cancellation();
+        if !state.published {
             self.cancel.cancel(ResponseStop::Cancelled);
+        }
+        // A line no release took (the answer was cut before its head froze, or its release
+        // failed before recording it) is still sealed, once, as the cut it was: handed to the
+        // core's outbox here, with no wait.
+        if let Some(ResponseRecord::Staged(mut line) | ResponseRecord::Committed(mut line)) =
+            state.record.take()
+        {
+            if line.outcome.unit_end == busbar_contract::caps::Outcome::Completed {
+                let reason = match stopped {
+                    Some(ResponseStop::Deadline) => ReasonCode::DeadlineExceeded,
+                    Some(ResponseStop::Cancelled | ResponseStop::CarrierRetired) => {
+                        ReasonCode::ClientGone
+                    }
+                    // No earlier stop: the server's own send failed.
+                    Some(_) | None => ReasonCode::Internal,
+                };
+                line.outcome.unit_end =
+                    busbar_contract::caps::Outcome::Failed(StepName::Encode, reason);
+                line.outcome.step = Some(StepName::Encode);
+            }
+            line.outcome.finish = busbar_kernel_audit::FinishClass::Error;
+            self.core.records().append(*line);
         }
     }
 }
@@ -474,6 +502,29 @@ impl ResponseFinalizer {
                     line.unit.status = status;
                 }
                 state.ticket = Some(self.scope.core.records().append_and_ask(*line));
+            }
+            Some(ResponseRecord::Staged(mut line)) => {
+                if let ResponseDisposition::End {
+                    status: Some(status),
+                }
+                | ResponseDisposition::Refuse { status, .. } = intent.disposition
+                {
+                    line.unit.status = status;
+                }
+                // A refusal decided at serve is staged with its outcome. A line staged as served
+                // whose release states an error status carries no decision to read a reason
+                // from: it is sealed failed, never Completed and never a refusal it did not earn.
+                if line.unit.status >= 400
+                    && line.outcome.unit_end == busbar_contract::caps::Outcome::Completed
+                {
+                    line.outcome.unit_end = busbar_contract::caps::Outcome::Failed(
+                        StepName::Admit,
+                        ReasonCode::Internal,
+                    );
+                    line.outcome.step = Some(StepName::Admit);
+                    line.outcome.finish = busbar_kernel_audit::FinishClass::Error;
+                }
+                self.scope.core.records().append(*line);
             }
         }
         if let Some(ticket) = state.ticket {

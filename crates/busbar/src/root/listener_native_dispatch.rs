@@ -162,6 +162,9 @@ fn unbilled(served: UnbilledResponse) -> Answered {
             UnbilledAuthority::HookRefused(owner, hooks) => {
                 ResponseAuthority::UnbilledHookRefused { owner, hooks }
             }
+            UnbilledAuthority::PlaneRefused(owner, outcome) => {
+                ResponseAuthority::UnbilledRefused { owner, outcome }
+            }
             UnbilledAuthority::Refused(owner) => ResponseAuthority::Refused(owner),
         },
         Some(Settlement::Unbilled(work)),
