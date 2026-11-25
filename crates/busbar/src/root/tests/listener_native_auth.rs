@@ -5114,8 +5114,8 @@ mod admitted_units {
     use super::*;
 
     use crate::native_listener_fixture::{
-        the_rest_free, with_native_fixture_serving, NativeFixture, RateCard, ScriptedUpstream,
-        CHAT_ANSWER, MODEL, SERVING_POOL,
+        charged, the_rest_free, with_native_fixture_serving, NativeFixture, RateCard,
+        ScriptedUpstream, CHAT_ANSWER, MODEL, SERVING_POOL,
     };
     use crate::root::listener_native::data;
     use busbar_contract::caps::Outcome;
@@ -5163,6 +5163,45 @@ mod admitted_units {
             .iter()
             .map(|record| record.outcome.unit_end.clone())
             .collect()
+    }
+
+    /// The tokens [`CHAT_ANSWER`] reports (`prompt_tokens` 7 + `completion_tokens` 3).
+    const ANSWERED_TOKENS: u64 = 10;
+
+    /// The exact figure the cut rule leaves in the key's whole-life budget cell
+    /// ([`charged`]: admission count, token count, spend in cents) once the unit's money closed.
+    /// The rule, as dev bills a 502 cut of an admitted ordinary unit:
+    /// - the request was dialled, so its admission is never released: `requests` is 1
+    ///   (`Open::releases_request`, busbar-kernel `plane_driver/money.rs`);
+    /// - every unit the plane reported bills; nothing is estimated (`cut_end`);
+    /// - the flat fee is refunded unless the plane reported its fee unit
+    ///   (`FeeRefund::PlaneFeeUnits`, the one fee decider); the llm plane reports it once the
+    ///   client's answer opened under a 2xx status;
+    /// - spend is truncated to whole cents, so the card's 1 micro-unit per token adds nothing to
+    ///   a 10-token answer: spend is the fee kept, or 0.
+    ///
+    /// A double refund (spend below the figure), a fee left charged (spend above it) or a second
+    /// count (requests or tokens above it) fails it.
+    struct Bill {
+        key: String,
+        requests: u64,
+        tokens: u64,
+        spend: i64,
+    }
+
+    impl Bill {
+        /// What the cell holds now: (requests, tokens, spend).
+        async fn read(&self, fixture: &NativeFixture) -> (u64, busbar_contract::Count, i64) {
+            charged(fixture, &self.key).await
+        }
+
+        fn expected(&self) -> (u64, busbar_contract::Count, i64) {
+            (
+                self.requests,
+                busbar_contract::Count::from(self.tokens),
+                self.spend,
+            )
+        }
     }
 
     /// The fixture before a case's request: its admission places in use, its installed native
@@ -5240,8 +5279,10 @@ mod admitted_units {
     /// retires it; exactly one line is sealed for it (sealed only once its money terminal is
     /// accepted), as the cut it is; no money unit and no record-to-be is left open; the request's
     /// admission place is back and no unit stays installed; and a second sweep retires and seals
-    /// nothing more.
-    async fn closed_once(fixture: &NativeFixture, start: &AtRest, case: &str) {
+    /// nothing more. The key's budget cell holds exactly the cut rule's figure `bill` once the
+    /// money closed, and the same figure after the second sweep: counts alone would pass a
+    /// double refund (designer 1A-reds 19:18, c1).
+    async fn closed_once(fixture: &NativeFixture, start: &AtRest, bill: &Bill, case: &str) {
         let retired = tokio::time::timeout(SETTLE, async {
             let mut cursor = None;
             while fixture.node.native_pending() != start.installed
@@ -5307,6 +5348,13 @@ mod admitted_units {
             start.installed,
             "{case}: no unit stays installed"
         );
+        let closed = bill.read(fixture).await;
+        assert_eq!(
+            closed,
+            bill.expected(),
+            "{case}: the key's budget cell (requests, tokens, spend cents) holds exactly what the \
+             cut rule bills: no fee left charged, none refunded twice, nothing counted twice"
+        );
         let mut cursor = None;
         assert_eq!(
             fixture.node.drive_native_sweep(&mut cursor).await,
@@ -5324,6 +5372,11 @@ mod admitted_units {
             0,
             "{case}: and opens no money again"
         );
+        assert_eq!(
+            bill.read(fixture).await,
+            closed,
+            "{case}: and the key's budget cell is unchanged: the money closed once"
+        );
     }
 
     /// SETTLE-ON-DROP c1 (designer 1A-reds 16:16): a settlement dropped before its terminal, of a
@@ -5337,9 +5390,17 @@ mod admitted_units {
         let url = format!("http://127.0.0.1:{}", upstream.port);
         with_native_fixture_serving(card(), MODEL, &url, |fixture| async move {
             audit_ready(&fixture).await;
-            let token = fixture
-                .mint("admitted-settle-on-drop", &[SERVING_POOL])
+            let (key, token) = fixture
+                .mint_key("admitted-settle-on-drop", &[SERVING_POOL])
                 .await;
+            // The answer opened 200 whole before the drop: the plane reported its fee unit and
+            // the answer's tokens, so the cut keeps the fee and bills the tokens.
+            let bill = Bill {
+                key: key.id,
+                requests: 1,
+                tokens: ANSWERED_TOKENS,
+                spend: PER_REQUEST_FEE,
+            };
             let connection = Rig::connect_on(&fixture.listener().physical, &fixture.admission);
             let start = AtRest::of(&fixture);
             let (request, owner) = chat_arrival(&fixture, &connection, 1, &token);
@@ -5380,7 +5441,7 @@ mod admitted_units {
             drop(response);
             drop(pending);
             drop(settlement);
-            closed_once(&fixture, &start, "dropped settlement").await;
+            closed_once(&fixture, &start, &bill, "dropped settlement").await;
             drop(connection);
         })
         .await;
@@ -5431,7 +5492,15 @@ mod admitted_units {
         let reached = Arc::clone(&upstream.reached);
         with_native_fixture_serving(card(), MODEL, &url, |fixture| async move {
             audit_ready(&fixture).await;
-            let token = fixture.mint("admitted-pre-head", &[SERVING_POOL]).await;
+            let (key, token) = fixture.mint_key("admitted-pre-head", &[SERVING_POOL]).await;
+            // No answer ever opened: the plane reported no unit and no fee, so the cut refunds
+            // the fee charged at admission and bills nothing; the dialled request stays counted.
+            let bill = Bill {
+                key: key.id,
+                requests: 1,
+                tokens: 0,
+                spend: 0,
+            };
             let connection = Rig::connect_on(&fixture.listener().physical, &fixture.admission);
             let start = AtRest::of(&fixture);
             let (request, owner) = chat_arrival(&fixture, &connection, 1, &token);
@@ -5467,7 +5536,7 @@ mod admitted_units {
             );
             // The preparation's future is dropped while it waits for its head.
             drop(preparing);
-            closed_once(&fixture, &start, "pre-head drop").await;
+            closed_once(&fixture, &start, &bill, "pre-head drop").await;
             drop(connection);
         })
         .await;
