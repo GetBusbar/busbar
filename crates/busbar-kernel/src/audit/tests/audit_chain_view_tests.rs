@@ -2042,3 +2042,20 @@ fn the_held_back_refusals_are_written_at_shutdown() {
         "four held-back refusals are one owed row, written once"
     );
 }
+
+/// FORMATS (VERSIONS-ARE-155-PLUS-ONE): the audit cursor is born in 1.6.0 (1.5.5's admin cursor
+/// was `k1`), so every key this build mints is version 1: `v1:` and base64url of a body whose
+/// first byte is 1.
+#[test]
+fn every_minted_audit_cursor_is_version_one() {
+    let key = AuditPosition::walk_start().key();
+    let body = key.strip_prefix("v1:");
+    assert!(body.is_some(), "minted as v1: {key}");
+    let bytes = base64::Engine::decode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        body.unwrap_or_default(),
+    )
+    .unwrap_or_default();
+    assert_eq!(bytes.first(), Some(&1), "the body is version 1");
+    assert!(AuditPosition::parse(&key).is_some(), "it reads back");
+}
