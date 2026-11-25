@@ -1182,6 +1182,12 @@ fn caller_carrier(
     if !word_ok(word, 128)
         || carrier.place != busbar_ports::auth::CarrierPlace::Header
         || carrier.proof
+        // DC_SCHEME is only `Bearer`, and only on `authorization` (kinds/plane.rs D_PROTOCOL_CALLER_CARRIER): the
+        // reading core's carrier parser gives that field and no other.
+        || carrier
+            .scheme
+            .as_deref()
+            .is_some_and(|scheme| scheme != "Bearer" || &*carrier.field != "authorization")
     {
         return Err(bad);
     }
