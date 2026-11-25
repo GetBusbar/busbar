@@ -166,7 +166,7 @@ async fn begin(
         LoginKind::Redirect => {
             source.and_then(|source| app.login_guard().begin_throttled(method, source, now))
         }
-        LoginKind::Credential => credential_throttled(&AppDoor(app, source), method, now),
+        LoginKind::Credential => credential_throttled(&AppDoor::serving(app, source), method, now),
     };
     if let Some(retry_after_secs) = throttled {
         return too_many_attempts(retry_after_secs);
@@ -211,7 +211,7 @@ async fn begin(
                 nonce: None,
                 scopes: Vec::new(),
             };
-            credential_step(&AppDoor(app, source), method, begin).await
+            credential_step(&AppDoor::serving(app, source), method, begin).await
         }
     };
     let seal = CookieSeal::at(app, now);
@@ -233,7 +233,7 @@ async fn begin(
 /// [`credential_step`].
 #[cfg(test)]
 async fn credential_begun(
-    door: &dyn FormDoor,
+    door: &AppDoor<'_>,
     method: &str,
     begin: BeginLogin,
     now: u64,
@@ -248,14 +248,14 @@ async fn credential_begun(
 /// credential begin ceiling and then the sender's per-source budget (2B-features 16:16: as the
 /// redirect begins and callbacks take theirs) refuse it; else `None`, and it is counted. Judged
 /// before the begin draws its state and nonce.
-fn credential_throttled(door: &dyn FormDoor, method: &str, now: u64) -> Option<u64> {
+fn credential_throttled(door: &AppDoor<'_>, method: &str, now: u64) -> Option<u64> {
     door.guard()
         .credential_begin_throttled(method, door.source(), now)
 }
 
 /// A credential login's begin step through `door`, once [`credential_throttled`] admitted it: the
 /// plugin's form, kept as the one the method declares, or no start at all.
-async fn credential_step(door: &dyn FormDoor, method: &str, begin: BeginLogin) -> Begun {
+async fn credential_step(door: &AppDoor<'_>, method: &str, begin: BeginLogin) -> Begun {
     match door.begin(method, begin).await {
         LoginOutcome::Prompt(form) => {
             door.remember(method, &form);
@@ -467,7 +467,7 @@ async fn callback(
         principal,
         public_url,
     } = match redirect_callback(
-        &AppDoor(app, source),
+        &AppDoor::serving(app, source),
         &seal,
         cookie_raw,
         callback_query,
@@ -498,13 +498,78 @@ struct SignedIn {
     public_url: Arc<str>,
 }
 
-/// What a redirect callback asks of the generation it completes under: [`AppDoor`] in service.
-trait CallbackDoor: Sync {
+/// What a redirect callback, and a credential login's begin and form submission, ask of the
+/// generation they run under, and who sent the request: one concrete door (§3.1), its order of
+/// checks the flow functions' own.
+struct AppDoor<'g> {
+    generation: Generation<'g>,
+    source: Option<ClientSource>,
+}
+
+/// The generation a door reaches. In service it is always the serving one. Under test a scripted
+/// generation (`hosted_login_tests::Scripted`) answers what reaches past core (the bound method,
+/// the claim store, the plugin's COMPLETE, begin and attempt, the audit log) and carries the
+/// login guard and the clock as values; the door's throttle and its audit gate are this type's.
+#[derive(Clone, Copy)]
+enum Generation<'g> {
+    Serving(&'g App),
+    #[cfg(test)]
+    Scripted(&'g hosted_login_tests::Scripted),
+}
+
+impl<'g> AppDoor<'g> {
+    /// The serving generation `app`, and who sent the request.
+    fn serving(app: &'g App, source: Option<ClientSource>) -> Self {
+        Self {
+            generation: Generation::Serving(app),
+            source,
+        }
+    }
+
     /// The public URL its bind checked, while `method` is still a configured method with a
     /// button; `None` once it is not.
-    fn bound(&self, method: &str) -> Option<Arc<str>>;
-    /// Spend the login's state: a cookie completes at most once, fleet-wide.
-    fn claim<'a>(&'a self, cookie: &'a LoginCookie) -> DoorFuture<'a, StateClaim>;
+    fn bound(&self, method: &str) -> Option<Arc<str>> {
+        match self.generation {
+            Generation::Serving(app) => login_method(app, method)
+                .filter(|m| m.has_button)
+                .map(|m| m.public_url),
+            #[cfg(test)]
+            Generation::Scripted(script) => script.bound(),
+        }
+    }
+
+    /// `method`'s login kind and the public URL its bind checked, while it is still a configured
+    /// method with a button; `None` once it is not.
+    fn kind_of(&self, method: &str) -> Option<(LoginKind, Arc<str>)> {
+        match self.generation {
+            Generation::Serving(app) => login_method(app, method)
+                .filter(|m| m.has_button)
+                .map(|m| (m.login_kind, m.public_url)),
+            #[cfg(test)]
+            Generation::Scripted(script) => script.kind_of(),
+        }
+    }
+
+    /// Spend the login's state (a core store call): a cookie completes at most once, fleet-wide.
+    fn claim<'a>(&'a self, cookie: &'a LoginCookie) -> DoorFuture<'a, StateClaim> {
+        match self.generation {
+            Generation::Serving(app) => {
+                let expires_at = cookie.iat.saturating_add(u64::from(LOGIN_COOKIE_MAX_AGE));
+                Box::pin(claim_login_state(
+                    app,
+                    &cookie.state,
+                    cookie.iat,
+                    expires_at,
+                ))
+            }
+            #[cfg(test)]
+            Generation::Scripted(script) => {
+                let claim = script.claim();
+                Box::pin(async move { claim })
+            }
+        }
+    }
+
     /// COMPLETE of the cookie's method through its native door: the raw callback query, the
     /// cookie's sealed plugin STATE, state and nonce, and the redirect URI.
     fn complete<'a>(
@@ -512,85 +577,81 @@ trait CallbackDoor: Sync {
         cookie: &'a LoginCookie,
         callback_query: &'a str,
         redirect_uri: &'a str,
-    ) -> DoorFuture<'a, LoginJudged>;
-    /// `Some(retry_after_secs)` when the sender has spent its per-source budget: this callback is
-    /// refused before the claim (a store call) and any plugin call.
-    fn throttled(&self, method: &str) -> Option<u64>;
-    /// Write one audit row, through the login audit gate.
-    fn audit(&self, row: &LoginAudit);
-}
-
-/// The serving generation, and who sent the callback.
-struct AppDoor<'a>(&'a App, Option<ClientSource>);
-
-impl CallbackDoor for AppDoor<'_> {
-    fn bound(&self, method: &str) -> Option<Arc<str>> {
-        login_method(self.0, method)
-            .filter(|m| m.has_button)
-            .map(|m| m.public_url)
-    }
-
-    fn claim<'a>(&'a self, cookie: &'a LoginCookie) -> DoorFuture<'a, StateClaim> {
-        let expires_at = cookie.iat.saturating_add(u64::from(LOGIN_COOKIE_MAX_AGE));
-        Box::pin(claim_login_state(
-            self.0,
-            &cookie.state,
-            cookie.iat,
-            expires_at,
-        ))
-    }
-
-    fn complete<'a>(
-        &'a self,
-        cookie: &'a LoginCookie,
-        callback_query: &'a str,
-        redirect_uri: &'a str,
     ) -> DoorFuture<'a, LoginJudged> {
-        Box::pin(async move {
-            let (judged, _) = complete_redirect(
-                self.0,
-                &cookie.method,
-                callback_query,
-                &cookie.plugin_state,
-                &cookie.state,
-                &cookie.nonce,
-                redirect_uri,
-            )
-            .await;
-            judged
-        })
+        match self.generation {
+            Generation::Serving(app) => Box::pin(async move {
+                let (judged, _) = complete_redirect(
+                    app,
+                    &cookie.method,
+                    callback_query,
+                    &cookie.plugin_state,
+                    &cookie.state,
+                    &cookie.nonce,
+                    redirect_uri,
+                )
+                .await;
+                judged
+            }),
+            #[cfg(test)]
+            Generation::Scripted(script) => {
+                let judged = script.complete(cookie, callback_query, redirect_uri);
+                Box::pin(async move { judged })
+            }
+        }
     }
 
+    /// `Some(retry_after_secs)` when the sender has spent its per-source budget: a callback is
+    /// refused before the claim (a store call) and any plugin call. An unattributed sender is
+    /// never throttled here.
     fn throttled(&self, method: &str) -> Option<u64> {
-        let source = self.1?;
-        self.0
-            .login_guard()
-            .callback_throttled(method, source, busbar_kernel::store::now())
+        let source = self.source?;
+        self.guard().callback_throttled(method, source, self.now())
     }
 
-    fn audit(&self, row: &LoginAudit) {
-        record_gated(self.0, self.1, row);
-    }
-}
-
-/// What a credential login's begin and form submission ask of the generation they run under:
-/// [`AppDoor`] in service.
-trait FormDoor: Sync {
     /// The node's login limiter state: its ceilings and its audit gate.
-    fn guard(&self) -> &LoginGuard;
+    fn guard(&self) -> &LoginGuard {
+        match self.generation {
+            Generation::Serving(app) => app.login_guard(),
+            #[cfg(test)]
+            Generation::Scripted(script) => script.guard(),
+        }
+    }
+
     /// Who sent the request, as the listener recorded it.
-    fn source(&self) -> Option<ClientSource>;
+    fn source(&self) -> Option<ClientSource> {
+        self.source
+    }
+
     /// Now, Unix seconds.
-    fn now(&self) -> u64;
-    /// BEGIN of `method`: the step its form comes from (in service, the kernel's `login_step`).
-    fn begin<'a>(&'a self, method: &'a str, begin: BeginLogin) -> DoorFuture<'a, LoginOutcome>;
+    fn now(&self) -> u64 {
+        match self.generation {
+            Generation::Serving(_) => busbar_kernel::store::now(),
+            #[cfg(test)]
+            Generation::Scripted(script) => script.now(),
+        }
+    }
+
+    /// BEGIN of `method`: the step its form comes from (the kernel's `login_step`).
+    fn begin<'a>(&'a self, method: &'a str, begin: BeginLogin) -> DoorFuture<'a, LoginOutcome> {
+        match self.generation {
+            Generation::Serving(app) => Box::pin(login_step(app, method, LoginStep::Begin(begin))),
+            #[cfg(test)]
+            Generation::Scripted(script) => {
+                let outcome = script.begin();
+                Box::pin(async move { outcome })
+            }
+        }
+    }
+
     /// Keep `form` as the one `method` declares.
-    fn remember(&self, method: &str, form: &LoginForm);
-    /// `method`'s login kind and the public URL its bind checked, while it is still a configured
-    /// method with a button; `None` once it is not.
-    fn kind_of(&self, method: &str) -> Option<(LoginKind, Arc<str>)>;
-    /// Spend the login's state (a core store call): a cookie completes at most once, fleet-wide.
-    fn claim<'a>(&'a self, cookie: &'a LoginCookie) -> DoorFuture<'a, StateClaim>;
+    fn remember(&self, method: &str, form: &LoginForm) {
+        match self.generation {
+            Generation::Serving(app) => remember_login_form(app, method, form),
+            #[cfg(test)]
+            Generation::Scripted(_) => {}
+        }
+    }
+
     /// Judge and run one submission whose per-source step `admitted` was taken before its claim:
     /// the limiter's per-account step, then the plugin, at `now` (the submission's clock read).
     fn attempt(
@@ -598,59 +659,31 @@ trait FormDoor: Sync {
         attempt: CredentialAttempt,
         admitted: SourceAdmission,
         now: u64,
-    ) -> DoorFuture<'_, CredentialVerdict>;
+    ) -> DoorFuture<'_, CredentialVerdict> {
+        match self.generation {
+            Generation::Serving(app) => Box::pin(credential_attempt(app, attempt, admitted, now)),
+            #[cfg(test)]
+            Generation::Scripted(script) => {
+                let verdict = script.attempt();
+                Box::pin(async move { verdict })
+            }
+        }
+    }
+
     /// Write one audit row the login audit gate admitted.
-    fn record(&self, row: &LoginAudit);
+    fn record(&self, row: &LoginAudit) {
+        match self.generation {
+            Generation::Serving(_) => record_audit(row),
+            #[cfg(test)]
+            Generation::Scripted(script) => script.record(row),
+        }
+    }
+
     /// Write one audit row, through the login audit gate.
     fn audit(&self, row: &LoginAudit) {
         if gate_admits(self.guard(), self.source(), row, self.now()) {
             self.record(row);
         }
-    }
-}
-
-impl FormDoor for AppDoor<'_> {
-    fn guard(&self) -> &LoginGuard {
-        self.0.login_guard()
-    }
-
-    fn source(&self) -> Option<ClientSource> {
-        self.1
-    }
-
-    fn now(&self) -> u64 {
-        busbar_kernel::store::now()
-    }
-
-    fn begin<'a>(&'a self, method: &'a str, begin: BeginLogin) -> DoorFuture<'a, LoginOutcome> {
-        Box::pin(login_step(self.0, method, LoginStep::Begin(begin)))
-    }
-
-    fn remember(&self, method: &str, form: &LoginForm) {
-        remember_login_form(self.0, method, form);
-    }
-
-    fn kind_of(&self, method: &str) -> Option<(LoginKind, Arc<str>)> {
-        login_method(self.0, method)
-            .filter(|m| m.has_button)
-            .map(|m| (m.login_kind, m.public_url))
-    }
-
-    fn claim<'a>(&'a self, cookie: &'a LoginCookie) -> DoorFuture<'a, StateClaim> {
-        CallbackDoor::claim(self, cookie)
-    }
-
-    fn attempt(
-        &self,
-        attempt: CredentialAttempt,
-        admitted: SourceAdmission,
-        now: u64,
-    ) -> DoorFuture<'_, CredentialVerdict> {
-        Box::pin(credential_attempt(self.0, attempt, admitted, now))
-    }
-
-    fn record(&self, row: &LoginAudit) {
-        record_audit(row);
     }
 }
 
@@ -662,7 +695,7 @@ impl FormDoor for AppDoor<'_> {
 /// check on writes one audit row, through the login audit gate (so a replayed cookie writes a
 /// bounded number of rows, its repeats counted in the gate's summary).
 async fn redirect_callback(
-    door: &dyn CallbackDoor,
+    door: &AppDoor<'_>,
     seal: &CookieSeal,
     cookie_raw: Option<String>,
     callback_query: &str,
@@ -999,7 +1032,7 @@ async fn credential_submit(
         principal,
         public_url,
     } = match credential_signed_in(
-        &AppDoor(app, Some(source)),
+        &AppDoor::serving(app, Some(source)),
         &seal,
         &cookie_raw,
         form,
@@ -1026,10 +1059,10 @@ async fn credential_submit(
 /// node's credential submission ceiling and the sender's per-source step, the ceiling spent only
 /// when the source is within its own budget ([`LoginGuard::credential_submit_admitted`]); then the
 /// state and kind checks ([`credential_precheck`]), the single-use claim, and the limiter's
-/// per-account step and the plugin ([`FormDoor::attempt`]). Every refusal clears the cookie. The
+/// per-account step and the plugin ([`AppDoor::attempt`]). Every refusal clears the cookie. The
 /// seal's `now` is the submission's one clock read.
 async fn credential_signed_in(
-    door: &dyn FormDoor,
+    door: &AppDoor<'_>,
     seal: &CookieSeal,
     cookie_raw: &str,
     form: Vec<(String, String)>,
@@ -1184,7 +1217,7 @@ fn session_expired() -> Response {
 /// sender's per-source reservation `admitted` (it counts as the source's failure); an outage
 /// returns it (no failure of the sender's).
 async fn claim_once(
-    door: &dyn FormDoor,
+    door: &AppDoor<'_>,
     cookie: &LoginCookie,
     admitted: &SourceAdmission,
 ) -> Result<(), Box<Response>> {
