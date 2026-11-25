@@ -99,18 +99,35 @@ impl NativeVerdicts {
 
 impl NativeVerdicts {
     /// A candidate's partitions, held for its life (`App::native_verdicts`) and reachable by
-    /// [`flush_stopped`] while it is held.
+    /// [`flush_stopped`] while it is held (a weak reference: a retired candidate's go with it).
     pub fn live(self) -> std::sync::Arc<Self> {
-        std::sync::Arc::new(self)
+        let held = std::sync::Arc::new(self);
+        let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        live.retain(|one| one.strong_count() > 0);
+        live.push(std::sync::Arc::downgrade(&held));
+        held
     }
 }
+
+/// Every candidate's partitions still held ([`NativeVerdicts::live`]). Touched only when a candidate is built
+/// and when an instance is stopped, never on a request.
+static LIVE: std::sync::Mutex<Vec<std::sync::Weak<NativeVerdicts>>> =
+    std::sync::Mutex::new(Vec::new());
 
 /// PLUGIN-FAULT-POLICY v3 S6: the auth instance configured as `name` was stopped on integrity evidence; every
 /// identity it cached is dropped, in every candidate's partitions still held (a cache hit admits without calling
 /// the instance). Answers how many were dropped. An open instance (a transient fault) keeps its cache.
 pub fn flush_stopped(name: &str) -> u64 {
-    let _ = name;
-    0
+    // Upgraded off the lock: a flush takes the cache's own locks.
+    let held: Vec<std::sync::Arc<NativeVerdicts>> = LIVE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter_map(std::sync::Weak::upgrade)
+        .collect();
+    held.iter()
+        .map(|verdicts| verdicts.flush(Some(name)))
+        .fold(0, u64::saturating_add)
 }
 
 #[cfg(test)]
