@@ -176,6 +176,21 @@ longer carries its admin grant) and `binding_or_ceiling_changed` (the provider's
 changed, or the bindings or ceiling no longer admit the write). The row never carries a
 credential, header or token.
 
+A plane's own rejected rows (for example, an A2A browser line that refuses an
+unlisted `Origin` or an unparsable body before any credential is judged) are limited
+per plane instance by two gates: one for rows with no verified principal (including
+a caller an open chain admits as `anonymous`) and one for rows about a verified
+principal. Each gate has its own budget of 60 rows a minute and
+writes the first row of an identical (action, resource, principal) once per minute,
+so anonymous traffic can never use up the budget for rows about verified principals.
+Every row a gate holds back is counted. The count is written as one
+`plane_audit_suppressed` row: `resource` is the count, `principal` is
+`plane-audit-limiter/<instance>/anonymous` or `.../verified`. That row is written at
+the gate's next rejected row in a later minute, when a reload retires the instance,
+or at a graceful node stop, before the stop's final audit flush. A killed process
+(SIGKILL, crash, out of memory) loses the counts it still holds: at most one minute
+of held-back repeats per gate. No first row is lost.
+
 `GET /audit` is the newest-first (or, with `order=asc`, oldest-first feed), filtered
 keyset list of the admin audit (`semantics: "keyset"`). Its `returned_from` and
 `returned_to` identify the actual page bounds; `retained_from`, `retained_to` and
