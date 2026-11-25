@@ -12,9 +12,9 @@
 //!    answer is a plugin FAULT (the settled decoder and every other auth decoder refuse the tag);
 //! 2. a statement beside an operator value at a browser-redirect position refuses the open: the origin is taken
 //!    from one of the two, never both;
-//! 3. a usable statement is an absolute `https` URL (`http` only on a loopback host, `busbar_contract::net::
-//!    host_is_loopback`), with no user info, a host and a port other than 0, at most `AUTHORIZATION_ENDPOINT_MAX`
-//!    bytes. Core pins its ORIGIN for the generation ([`AuthorizationOrigins`]), and that pin grants nothing else:
+//! 3. a usable statement is an absolute `https` URL (`http` only on a loopback host by the GRANT reading,
+//!    `busbar_contract::net::host_is_loopback`: 127/8, `::1`, IPv4-mapped, exactly `localhost`), with no user
+//!    info, a host and a port other than 0, at most `AUTHORIZATION_ENDPOINT_MAX` bytes. Core pins its ORIGIN for the generation ([`AuthorizationOrigins`]), and that pin grants nothing else:
 //!    no fetch reach, no private reach, never an operator-named host, never written back into the operator's file
 //!    (the settle check refuses a write-back that introduces one). A statement that is not usable is IdP data:
 //!    the open proceeds with no pin and one warn. The pin has no reader yet: g4's Location check (2A R9) is its one
@@ -36,7 +36,7 @@ use busbar_plugin_abi::types::KindCode;
 use busbar_ports::codec::auth::decode_authorization_statement;
 use busbar_ports::codec::endpoint_paths::{EndpointPath, Purpose};
 
-use super::operator_hosts::at_browser_redirect_positions;
+use super::operator_hosts::{at_browser_redirect_positions, every_browser_redirect_value};
 use super::{Described, InstanceSpec, OpenError, Registry};
 
 /// What one auth instance's open pinned for its generation (INTERFACE-MOVE row 26).
@@ -165,7 +165,8 @@ pub(crate) fn settled_unwritten_origin(
         .iter()
         .filter_map(|node| node.as_str().and_then(|text| pinned_origin(text).ok()))
         .collect();
-    at_browser_redirect_positions(settled, paths)
+    // R11: every occurrence the bag holds, a repeated member included.
+    every_browser_redirect_value(settled, paths)
         .into_iter()
         .find(|(_, node)| {
             if matches!(node.get_type(), JsonType::Null) {
