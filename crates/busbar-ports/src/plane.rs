@@ -734,7 +734,7 @@ pub trait PlanePort: Send + Sync + 'static {
         })
     }
     /// Round 18: the adapter accepts Forward/Want/Expect in a FROM_CORE answer only and FAULTs them beside an intent
-    /// or in a FROM_CLIENT/FROM_UPSTREAM answer; K8's session task, which alone knows whether this session already
+    /// other than ONE WORK_OPEN (ruling XD-REC259 (a), c1) or in a FROM_CLIENT/FROM_UPSTREAM answer; K8's session task, which alone knows whether this session already
     /// forwarded or began its response, applies the once rule (a second or late Forward is handled exactly as an
     /// adapter FAULT: the session ends, the image is charged, §8.6 deferred FORWARD).
     fn piece(

@@ -56,6 +56,8 @@ enum It {
     Finish,
     /// An item a later slice drives.
     Lookup,
+    /// WORK(WORK_OPEN) with its target and run lifetime.
+    WorkOpen,
     Usage(&'static str, u64, u32, u32),
     Expect(&'static str),
     Attempt(u32),
@@ -149,6 +151,13 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 flags: 0,
                 limit: 1,
                 key: b"k",
+            },
+            It::WorkOpen => PlaneOut::Work {
+                check: 9,
+                op: busbar_plugin_abi::plane::WORK_OPEN,
+                target: Some("/poll"),
+                reference: None,
+                lifetime_s: Some(3_600),
             },
             It::Usage(class, amount, scale, source) => PlaneOut::Usage {
                 class,
@@ -700,6 +709,75 @@ fn c_plane_deferred_forward_beside_an_intent_is_a_fault() {
     assert!(answer.forward.is_some());
     assert!(answer.intents.is_empty());
     assert!(task.open());
+}
+
+/// The 2A-move + 2A-sec ruling (a), extended by c1 (XD-REC259): the session's one FORWARD, deferred to a
+/// `piece(FROM_CORE)` answer before the response (here the answer to the `request` answer's LOOKUP: a
+/// continuation's walk is known only after it), may carry ONE WORK_OPEN, in either order, held with the writes
+/// for the one admission on that walk. A second WORK_OPEN, or the WORK_OPEN beside another intent, is FAULT and
+/// the session is cancelled.
+#[test]
+fn a_deferred_forward_before_the_response_may_carry_one_work_open() {
+    use busbar_plugin_abi::plane::{P_LOOKUP, W_MEMBER};
+    let deferred = |answer: Vec<It>| {
+        let script = Script {
+            request: vec![It::Lookup],
+            ..Script::default()
+        };
+        pieces(&script, vec![answer]);
+        let fx = Emitted::default();
+        let (mut task, _) = Task::begin(&script, &req(), b"", &fx).unwrap();
+        let answer = task.piece(FROM_CORE, 0, P_LOOKUP, b"", &fx);
+        let open = task.open();
+        (answer, open)
+    };
+    for (order, answer) in [
+        (
+            "work then FORWARD",
+            vec![It::WorkOpen, It::Forward, It::WantText(W_MEMBER, "m")],
+        ),
+        (
+            "FORWARD then work",
+            vec![It::Forward, It::WantText(W_MEMBER, "m"), It::WorkOpen],
+        ),
+    ] {
+        let (answer, open) = deferred(answer);
+        let answer = answer.unwrap_or_else(|err| panic!("{order}: {err:?}"));
+        assert!(answer.forward.is_some(), "{order}: the session's FORWARD");
+        assert_eq!(answer.intents.len(), 1, "{order}: the one WORK_OPEN");
+        assert!(open, "{order}: the session goes on");
+    }
+    for (what, answer) in [
+        (
+            "two WORK_OPENs",
+            vec![
+                It::WorkOpen,
+                It::WorkOpen,
+                It::Forward,
+                It::WantText(W_MEMBER, "m"),
+            ],
+        ),
+        (
+            "a WORK_OPEN and a LOOKUP",
+            vec![
+                It::WorkOpen,
+                It::Forward,
+                It::WantText(W_MEMBER, "m"),
+                It::Lookup,
+            ],
+        ),
+    ] {
+        let (answer, open) = deferred(answer);
+        assert!(
+            matches!(
+                answer,
+                Err(SessionError::Violation(Violation::ForwardBesideIntent))
+            ),
+            "{what}: FAULT: {:?}",
+            answer.err()
+        );
+        assert!(!open, "{what}: the session ends");
+    }
 }
 
 /// C-PLANE-DEFERRED-FORWARD: UP_NEW opens an exchange "on the session's current target (round 18: set by FORWARD,
