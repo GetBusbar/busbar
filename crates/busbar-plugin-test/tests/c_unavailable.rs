@@ -159,7 +159,6 @@ zerocopy = {{ version = "0.8", features = ["derive"] }}
 busbar-ffi = {{ path = '{ffi}', features = ["host"] }}
 busbar-secure = {{ path = '{secure}' }}
 busbar-crypto = {{ path = "../facade" }}
-aho-corasick = "1"
 arc-swap = "1"
 base64 = "0.22"
 percent-encoding = "2.3.2"

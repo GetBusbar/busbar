@@ -5,10 +5,10 @@
 //! for the REFUSED arm through the auth adapter, W1-L5.
 //!
 //! The REFUSED arm's text path (round 16/17): an auth `verify` answering REFUSED with a 60-byte text costs one
-//! `scrub::fail_text` on the worker: one snapshot load and one automaton scan, no lock, no free, and a `register`
+//! `scrub::fail_text` on the worker: one snapshot load and one index scan, no lock, no free, and a `register`
 //! rebuild on another thread never blocks it. This bench times that path on an instance with 1,024 bindings
 //! registered (about 14 needles each): `Scrub::text` alone on one thread, then on 16 threads while a 17th
-//! registers a changing value in a loop (a whole-automaton rebuild each time) both `fail_text` alone and the auth
+//! registers a changing value in a loop (a whole-index rebuild each time) both `fail_text` alone and the auth
 //! adapter's REFUSED BAD_CREDENTIAL mapping to `Verdict::Rejected` (`adapters::auth::rejected`, the exact
 //! function the adapter's `verify` runs on that answer). It prints the median and p99 per call and the clock's
 //! own cost per timed call, for the IF §14 gate: median ≤ the OK arm plus `text` alone plus 22 ns, p99 ≤ 2 µs
@@ -154,7 +154,7 @@ fn main() {
     );
 }
 
-/// `call` on 16 reader threads, `calls` times each, while a 17th thread rebuilds the automaton in a loop.
+/// `call` on 16 reader threads, `calls` times each, while a 17th thread rebuilds the index in a loop.
 fn contended(name: &str, scrub: &Scrub, calls: usize, call: fn(&Scrub)) {
     // Both arms begin with the same 1,024 bindings. In particular, the first registration
     // in the second arm must rebuild even when the first arm completed exactly one.

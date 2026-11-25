@@ -53,8 +53,6 @@ busbar-contract = { path = "crates/busbar-contract" }
 busbar-crypto-backend = { path = "crates/busbar-crypto-backend" }
 # Datagram TLS (core #288): the published 0.7.6, patched in-tree to third_party/dimpl by [patch.crates-io].
 dimpl = { version = "=0.7.6", default-features = false }
-# The plugin host's scrubber automaton (busbar-plugin-abi[host], IF §12.16); already in the lock.
-aho-corasick = "1"
 arc-swap = "1"
 # The accept-error backoff (core-connector listen.rs, shared by the root listener). No default
 # features: no sleeper, no std rng; only the ExponentialBuilder iterator, as a const.
