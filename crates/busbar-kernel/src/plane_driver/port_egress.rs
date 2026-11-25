@@ -472,6 +472,26 @@ impl<F: FarEnd> Shared<'_, F> {
     fn attempt_failed(&self, far: &F) {
         failed_over(far, self.token, Some(&self.attempt));
     }
+    /// Whether the walk is refused for `word`, the provider its request names: already refused, or no
+    /// candidate of `far` is served by it ([`serves`]), which is then recorded and audited, once.
+    fn refuse_unserved(&self, far: &F, word: &str) -> bool {
+        if self.unserved.get() {
+            return true;
+        }
+        if serves(far, self.token, word) {
+            return false;
+        }
+        self.unserved.set(true);
+        let set = far.scope(self.token).map(|scope| scope.member_set);
+        self.verify.audit.record(
+            AUDIT_PROVIDER_UNSERVED,
+            &self.verify.plane,
+            bounded_word(word),
+            set.as_ref().map_or("", Text::as_str),
+        );
+        true
+    }
+
     fn far(&self, wants: &Wants) -> Option<&F> {
         if self.request_walk.is_some() && !self.admitted.get().is_some_and(AdmittedRequest::is_live)
         {
@@ -654,6 +674,14 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         self.0.far.set(far).is_ok()
     }
 
+    fn provider_unserved(&mut self, wants: &Wants) -> bool {
+        let s = self.0;
+        let (Some(word), Some(far)) = (wants.provider.as_deref(), s.far.get()) else {
+            return false;
+        };
+        s.refuse_unserved(far, word)
+    }
+
     fn admit_request(&mut self, request: &AdmittedRequest) -> bool {
         let Some(walk) = self.0.request_walk.as_ref() else {
             return false;
@@ -727,21 +755,12 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
         }
         let far = s.far(wants)?;
         // The provider the request names (W_PROVIDER) and no member of its walk served by it: refused before any
-        // member is picked or dialled, audited once (2A-sec RULING S-LLM-PROVIDER-MISMATCH). The walk's own grants
-        // confine every later pick to that provider's members (`UnitRoute::provider`).
+        // member is picked or dialled, audited once (2A-sec RULING S-LLM-PROVIDER-MISMATCH). A request's own walk
+        // was already refused at its resolution, before the money (`provider_unserved`); this is the walk with no
+        // request admission. The walk's own grants confine every later pick to that provider's members
+        // (`UnitRoute::provider`).
         if let Some(word) = wants.provider.as_deref() {
-            if s.unserved.get() {
-                return None;
-            }
-            if s.picks.get() == 0 && !serves(far, s.token, word) {
-                s.unserved.set(true);
-                let set = far.scope(s.token).map(|scope| scope.member_set);
-                s.verify.audit.record(
-                    AUDIT_PROVIDER_UNSERVED,
-                    &s.verify.plane,
-                    bounded_word(word),
-                    set.as_ref().map_or("", Text::as_str),
-                );
+            if s.unserved.get() || (s.picks.get() == 0 && s.refuse_unserved(far, word)) {
                 return None;
             }
         }
