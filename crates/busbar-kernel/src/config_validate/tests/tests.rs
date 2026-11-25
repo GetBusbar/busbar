@@ -714,8 +714,11 @@ fn test_validate_limits_request_body_max_bytes_floor_and_ceiling_are_exact() {
 
 #[test]
 fn test_validate_limits_max_inbound_concurrent_ceiling_is_exact() {
+    // CAPACITY-SHED-b: the key counts Data requests in flight and the Operator reserve (up to 32)
+    // sits above it, so the ceiling is max + 32 <= Semaphore::MAX_PERMITS.
+    let ceiling = MAX_SEMAPHORE_PERMITS - 32;
     let at_cap = config::LimitsResolved {
-        max_inbound_concurrent: MAX_SEMAPHORE_PERMITS,
+        max_inbound_concurrent: ceiling,
         ..config::LimitsResolved::default()
     };
     let mut errs = Vec::new();
@@ -724,20 +727,30 @@ fn test_validate_limits_max_inbound_concurrent_ceiling_is_exact() {
         !errs
             .iter()
             .any(|e| e.contains("max_inbound_concurrent must be <=")),
-        "exactly MAX_SEMAPHORE_PERMITS must be accepted; got {errs:?}"
+        "exactly MAX_SEMAPHORE_PERMITS - 32 must be accepted; got {errs:?}"
     );
+    // The accepted ceiling builds: Data and total semaphores both fit.
+    drop(crate::limits::process_admission::ProcessAdmission::new(
+        ceiling,
+    ));
 
-    let over_cap = config::LimitsResolved {
-        max_inbound_concurrent: MAX_SEMAPHORE_PERMITS + 1,
-        ..config::LimitsResolved::default()
-    };
-    let mut errs = Vec::new();
-    validate_limits(&over_cap, &mut errs);
-    assert!(
-        errs.iter()
-            .any(|e| e.contains("max_inbound_concurrent must be <=")),
-        "MAX_SEMAPHORE_PERMITS + 1 must be rejected; got {errs:?}"
-    );
+    for over in [
+        ceiling + 1,
+        MAX_SEMAPHORE_PERMITS,
+        MAX_SEMAPHORE_PERMITS + 1,
+    ] {
+        let over_cap = config::LimitsResolved {
+            max_inbound_concurrent: over,
+            ..config::LimitsResolved::default()
+        };
+        let mut errs = Vec::new();
+        validate_limits(&over_cap, &mut errs);
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("max_inbound_concurrent must be <=")),
+            "{over} leaves no room for the operator reserve and must be rejected; got {errs:?}"
+        );
+    }
 }
 
 fn parse_auth(yaml: &str) -> config::AuthCfg {

@@ -47,7 +47,7 @@ fn cloned_admin_carrier_keeps_original_empty_request_and_exact_query_presence() 
     use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
     use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 
-    let process = ProcessAdmission::new(2);
+    let process = ProcessAdmission::new(1);
     let lease = process.try_enter(AdmissionClass::Data).unwrap();
     let fields = [
         ("x-original", b"\xff".as_slice()),
@@ -88,7 +88,7 @@ fn admin_http_body_projection_retains_same_snapshot_without_copying() {
     use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
     use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 
-    let process = ProcessAdmission::new(2);
+    let process = ProcessAdmission::new(1);
     let lease = process.try_enter(AdmissionClass::Data).unwrap();
     let snapshot = ChargedRequestSnapshot::capture(
         SnapshotInput {
