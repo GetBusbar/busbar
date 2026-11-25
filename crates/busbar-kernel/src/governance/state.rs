@@ -198,15 +198,11 @@ impl GovState {
         busbar_contract::crypto::fill(&mut boot_caller_ref[..])
             .expect("OS randomness for the per-boot caller-reference key");
         let signer = keys.as_ref().map(|k| &k.signer);
-        if let Some(signer) = signer {
-            // Audit cursors are tagged under a key derived from the signing key (M6-audit-late-fork).
-            crate::audit::cursor::install_key(Some(&signer.secret_bytes()[..]));
+        // Audit cursors are tagged under keys derived from the signing keys (M6-audit-late-fork).
+        if keys.is_some() {
+            install_cursor_keys(keys.as_ref());
         }
-        let at_rest = signer.map(|s| {
-            Arc::new(super::at_rest::AtRestKeys::from_signing_secret(
-                s.secret_bytes(),
-            ))
-        });
+        let at_rest = keys.as_ref().map(|k| Arc::new(at_rest_keys_of(k)));
         let unit_checkpoints = unit_checkpoint::UnitCheckpointBook::default();
         let admissions = Arc::new(super::drain::AdmissionGate::over(
             unit_checkpoints.terminal_counter(),
@@ -1169,15 +1165,11 @@ impl GovState {
     /// boot and on every reload: the delegate keyset is rebuilt from both, so a delegate signed under a
     /// verify-only key verifies exactly while that key is listed.
     pub fn set_signing_keys(&self, keys: Option<SigningKeys>) {
-        // The audit cursor key moves with the signing key: `None` drops it (Designer 2A 14:22 B2).
-        let material = keys.as_ref().map(|keys| keys.signer.secret_bytes());
-        crate::audit::cursor::install_key(material.as_ref().map(|material| &material[..]));
-        // The at-rest key is derived from the signing secret, so the two move together.
-        let at_rest = keys.as_ref().map(|k| {
-            Arc::new(super::at_rest::AtRestKeys::from_signing_secret(
-                k.signer.secret_bytes(),
-            ))
-        });
+        // The audit cursor keys and the at-rest keys move with the config's signing keys, together:
+        // `None` drops both, and a previous key the config no longer names leaves both (Designer 2A
+        // 14:22 B2, 15:08 point 4).
+        install_cursor_keys(keys.as_ref());
+        let at_rest = keys.as_ref().map(|k| Arc::new(at_rest_keys_of(k)));
         let next = keys.map(|k| Arc::new(SigningMaterial::new(k)));
         *self.signing.write().unwrap_or_else(|e| e.into_inner()) = next;
         *self.at_rest.write().unwrap_or_else(|e| e.into_inner()) = at_rest;
@@ -3491,6 +3483,30 @@ impl std::fmt::Display for Joined<'_> {
         }
         Ok(())
     }
+}
+
+/// The at-rest keys of a config's signing keys: the signing key's, and, while a rotation is in
+/// progress, the previous key's (the first of `auth.signing_keys_verify_only`), under which rows
+/// sealed before the rotation still open until the re-wrap pass re-seals them (Designer 2A 15:08).
+fn at_rest_keys_of(keys: &SigningKeys) -> super::at_rest::AtRestKeys {
+    let previous = keys.verify_only.first();
+    super::at_rest::AtRestKeys::new(
+        keys.signer.secret_bytes(),
+        previous.map(|previous| &previous[..]),
+    )
+}
+
+/// The audit cursor keys of a config's signing keys, exactly: the signing key (it mints) and the
+/// verify-only keys; `None` drops them all.
+fn install_cursor_keys(keys: Option<&SigningKeys>) {
+    let Some(keys) = keys else {
+        crate::audit::cursor::install_keys(&[]);
+        return;
+    };
+    let signer = keys.signer.secret_bytes();
+    let mut materials: Vec<&[u8]> = vec![&signer[..]];
+    materials.extend(keys.verify_only.iter().map(|key| &key[..]));
+    crate::audit::cursor::install_keys(&materials);
 }
 
 /// Test seam: one step run on this thread between admission's read of the unresolved-target marks

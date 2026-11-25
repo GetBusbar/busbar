@@ -2401,6 +2401,8 @@ pub async fn run_budget_flusher(
                         "flush_unit_checkpoints failed; retrying next tick");
                 }
                 gov.flush_budgets().await;
+                // FC-r6: credit a restarted lease or a refused answer owes goes back on this trip.
+                return_current_fleet_credit(&gov, app.as_ref()).await;
                 gov.flush_metering().await;
                 sweep_current_budgets(&gov, app.as_ref());
             }
@@ -2461,6 +2463,27 @@ async fn drain_money(
 
 /// BUDGET-FLEET-CAP: at graceful shutdown, hand the fleet back the credit this node was granted
 /// and never spent, against the cost scheme of the generation this ledger serves.
+/// FC-r6 (designer 1A-reds 19:07): the housekeeping tick returns what this node's leases owe back (a
+/// restarted lease's unspent grant, an answer refused by generation), floored, through the one
+/// return function the shutdown release uses. Only the current generation's governance returns.
+async fn return_current_fleet_credit(
+    gov: &Arc<GovState>,
+    app: Option<&Arc<crate::state::AppHandle>>,
+) {
+    let Some(app) = app else {
+        return;
+    };
+    let snapshot = app.load();
+    if snapshot
+        .governance
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, gov))
+    {
+        gov.return_fleet_credit(&snapshot.cost, crate::store::now())
+            .await;
+    }
+}
+
 async fn release_current_fleet_caps(
     gov: &Arc<GovState>,
     app: Option<&Arc<crate::state::AppHandle>>,
