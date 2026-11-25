@@ -43,8 +43,11 @@ pub(crate) fn run(
     convert_by_protocol(root, resolved, catalog, facts, report)?;
     drop_hostless_metadata_entries(root, resolved, report);
     price_open_units(root, facts, report)?;
-    write_absent_auth(root, resolved, report);
-    let opened = open_empty_chain(root, resolved, report);
+    // One predicate for every 1.5.5 spelling of the empty chain (no `auth:`, a bare `chain:`,
+    // `chain: []`): the same open relay. The caller-credential grant follows only a passthrough member.
+    let wrote_absent = write_absent_auth(root, resolved, report);
+    let wrote_empty = open_empty_chain(root, resolved, report);
+    let opened = (wrote_absent || wrote_empty) && has_passthrough_member(resolved);
     let grant = group_grant(facts);
     bind_ungoverned_principals(
         root,
@@ -572,11 +575,11 @@ fn retire_metadata_carve_outs(root: &mut Pairs, report: &mut Vec<String>) {
 /// keeps the 1.5.5 reach (`role_bindings.anonymous."*": { <group grant>: ["*"] }`). One loud
 /// BUSBAR-8014 line says the node still serves callers that present no credential and how to close
 /// it. Decided on the resolved document, as 1.5.5 decided it.
-fn write_absent_auth(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) {
+fn write_absent_auth(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) -> bool {
     const CODE: busbar_contract::diagnostic::Banner =
         busbar_kernel::diagnostics::OPEN_RELAY_NO_AUTH.banner();
     if resolved.get("auth").is_some_and(|auth| !auth.is_null()) {
-        return;
+        return false;
     }
     let mut auth = Pairs::new();
     auth.insert_key("chain", Value::Array(vec![Value::from("anonymous")]));
@@ -595,26 +598,53 @@ fn write_absent_auth(root: &mut Pairs, resolved: &Value, report: &mut Vec<String
          Anyone who can reach the listener can spend the configured provider credentials: {}",
         busbar_kernel::config_validate::OPEN_RELAY_REMEDY
     ));
+    true
 }
 
-/// 1.5.5's open front door was written `auth.chain: []` (docs/configuration.md, "`[]` =
+/// Whether the 1.5.5 config has a passthrough member: a pool whose `upstream_credentials` is
+/// `passthrough`, stated on the pool or inherited from the all-pools default `pools.upstream_credentials`
+/// (a pool's own scalar replaces the default). BYOK-MODEL rule 3: only such a config gets the
+/// caller-credential grant on the open relay's binding; a set added later is the operator's decision.
+fn has_passthrough_member(resolved: &Value) -> bool {
+    const PASSTHROUGH: &str = "passthrough";
+    let Some(pools) = resolved.get("pools").and_then(|pools| pools.as_mapping()) else {
+        return false;
+    };
+    let default = pools
+        .get_key("upstream_credentials")
+        .and_then(|mode| mode.as_str());
+    pools.iter().any(|(name, pool)| {
+        name.as_str() != Some("upstream_credentials")
+            && name.as_str() != Some("hooks")
+            && pool.as_mapping().is_some()
+            && pool
+                .get("upstream_credentials")
+                .filter(|mode| !mode.is_null())
+                .map_or(default, |mode| mode.as_str())
+                == Some(PASSTHROUGH)
+    })
+}
+
+/// 1.5.5's open front door was written `auth.chain: []` or a bare `auth.chain:` (docs/configuration.md, "`[]` =
 /// open/anonymous"; its BYOK recipe, docs/protocols.md Track A, is `chain: []` with
 /// `pools.upstream_credentials: passthrough`). 1.6.0 refuses an empty chain (nobody could be
 /// admitted), and names the open relay `anonymous`. The upgrade writes that spelling of what 1.5.5
 /// served, `auth.chain: [anonymous]`, and [`bind_ungoverned_principals`] then writes the binding that
 /// keeps the 1.5.5 reach and, BYOK-MODEL rule 3, the caller-credential grant
-/// (`allow_caller_credential: ["*"]`). Only an empty data chain is converted: a chain naming any member
+/// (`allow_caller_credential: ["*"]`), only when the config has a passthrough member ([`has_passthrough_member`]). Only an empty data chain is converted: a chain naming any member
 /// is the operator's and is kept as written, and `auth.admin_auth` is never touched. One loud
 /// BUSBAR-8014 line says the node still serves every caller and how to close it. Answers whether it
 /// converted.
 fn open_empty_chain(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>) -> bool {
     const CODE: busbar_contract::diagnostic::Banner =
         busbar_kernel::diagnostics::OPEN_RELAY_NO_AUTH.banner();
-    let empty = resolved
-        .at("auth")
-        .at("chain")
-        .as_sequence()
-        .is_some_and(|members| members.is_empty());
+    let chain = resolved.get("auth").and_then(|auth| auth.get("chain"));
+    let empty = chain.is_some_and(|chain| {
+        chain.is_null()
+            || chain
+                .as_sequence()
+                .is_some_and(|members| members.is_empty())
+    });
     if !empty {
         return false;
     }
@@ -628,12 +658,19 @@ fn open_empty_chain(root: &mut Pairs, resolved: &Value, report: &mut Vec<String>
         Some(slot) => *slot = anonymous,
         None => auth.insert_key("chain", anonymous),
     }
+    let (forwarded, grant) = if has_passthrough_member(resolved) {
+        (
+            ", and with `upstream_credentials: passthrough` forwarded the caller's own credential",
+            " and every passthrough member set (`allow_caller_credential: [\"*\"]`)",
+        )
+    } else {
+        ("", "")
+    };
     report.push(format!(
         "{CODE}: `auth.chain: []`: 1.5.5 ran this config as an open relay (an empty chain admitted \
-         every caller, and with `upstream_credentials: passthrough` forwarded the caller's own \
-         credential), and 1.6.0 refuses an empty chain, so the upgrade wrote \
+         every caller{forwarded}), and 1.6.0 refuses an empty chain, so the upgrade wrote \
          `auth: {{ chain: [anonymous] }}` and a `role_bindings.anonymous` binding granting every \
-         item and every passthrough member set (`allow_caller_credential: [\"*\"]`), which keeps \
+         item{grant}, which keeps \
          serving callers as 1.5.5 did. Anyone who can reach the listener can spend the configured \
          provider credentials: {}",
         busbar_kernel::config_validate::OPEN_RELAY_REMEDY
