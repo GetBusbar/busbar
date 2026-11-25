@@ -30,9 +30,7 @@ const NAMESPACE: NamespaceId = witness::FORMAT_NAMESPACE;
 const KEY: &[u8] = b"active";
 /// The record-format cursor's key (`busbar_migrate::records::CURSOR_KEY` names the same bytes).
 const CURSOR_KEY: &[u8] = b"step";
-/// 3: THE MONEY SWITCH (see `busbar_migrate::records::RECORD_FORMAT`): an old build refuses a
-/// store this build opened.
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 2;
 
 /// Base stall window: longer than the longest legitimate gap between two progress writes of an
 /// owner that resumes nothing: one READY plus margin for opens, driver builds and the
@@ -205,13 +203,6 @@ pub enum Format {
 /// is whether the record-format chain has a step from `f`.
 #[must_use]
 pub fn classify(bytes: &[u8], has_step: impl Fn(u32) -> bool) -> Format {
-    classify_as(bytes, RECORD_FORMAT, has_step)
-}
-
-/// [`classify`] as a build that writes record format `reader` judges it: the same rule every build
-/// runs, so a test can show what a build at the previous format (2, before THE MONEY SWITCH) makes
-/// of a store this build opened ([`Format::Newer`]: refused before any write).
-fn classify_as(bytes: &[u8], reader: u32, has_step: impl Fn(u32) -> bool) -> Format {
     if bytes.len() != 80 {
         return Format::Corrupt;
     }
@@ -230,11 +221,11 @@ fn classify_as(bytes: &[u8], reader: u32, has_step: impl Fn(u32) -> bool) -> For
         return Format::Corrupt;
     }
     let tail = word(72);
-    if format > reader || tail > reader {
+    if format > RECORD_FORMAT || tail > RECORD_FORMAT {
         return Format::Newer;
     }
     match tail {
-        0 if format == reader => Format::Current,
+        0 if format == RECORD_FORMAT => Format::Current,
         0 if has_step(format) => Format::Older(format),
         to if to == format + 1 && has_step(format) => Format::Migrating { from: format, to },
         0 => Format::Unsupported,

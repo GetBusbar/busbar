@@ -203,6 +203,10 @@ fn a_record_readable_before_is_readable_after_admission_under_a_declared_commit_
     assert_eq!(rows.len(), 1, "scanned after");
 }
 
+/// The record format the one record-format step converts (VERSIONS-ARE-155-PLUS-ONE: 1 -> 2, the
+/// switch's 2 -> 3 step folded into it): the format every SW-BRICK and LEASE fixture is written at.
+const OLDER: u32 = busbar_migrate::records::RECORD_FORMAT - 1;
+
 /// `persistence/fleet_caps.rs` `NS`: one of the pre-release custody families the boot refuses
 /// (BUSBAR-9029, `custody_leftover`). Not partitioned, so a root test can plant a record in it.
 const FLEET_CAPS_NS: NamespaceId = NamespaceId(*b"busbar.fleetcap1");
@@ -216,10 +220,11 @@ const PRE_RELEASE_FLEET_RECORD: &[u8] =
 const CURRENT_FLEET_RECORD: &[u8] =
     br#"{"version":3,"requests":0,"spend":0,"units":[{"unit":"widgets","granted":1}]}"#;
 
-/// A store this build initialized, its manifest put back to record format 2 (the format the
-/// pre-switch build reads and writes) with `fleet` planted beside it. Returns the old process's
-/// store, the manifest's namespace and key, and the format-2 manifest bytes as written.
-fn format_two_store(
+/// A store this build initialized, its manifest put back to the record format the one step
+/// converts ([`OLDER`], the format the older build reads and writes) with `fleet` planted beside
+/// it. Returns the old process's store, the manifest's namespace and key, and the older-format
+/// manifest bytes as written.
+fn older_format_store(
     rt: &tokio::runtime::Runtime,
     backend: &std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend>,
     fleet: &[u8],
@@ -232,7 +237,7 @@ fn format_two_store(
     let ns = NamespaceId(manifest.namespace);
     let mut bytes = old.read(ns, &manifest.key).unwrap().unwrap().to_vec();
     for at in [8, 12, 16, 20] {
-        bytes[at..at + 4].copy_from_slice(&2u32.to_le_bytes());
+        bytes[at..at + 4].copy_from_slice(&OLDER.to_le_bytes());
     }
     assert_eq!(bytes[72..76], [0; 4], "no step under way");
     let mut c = Candidate::default();
@@ -249,17 +254,19 @@ fn format_two_store(
     (old, ns, manifest.key, bytes)
 }
 
-/// SW-BRICK (designer 1A-switch 15:39 BLOCKER 1, pre-check 15:57 OPEN 1): a format-2 store that
-/// still holds pre-switch custody is refused BUSBAR-9029 BEFORE the 2 -> 3 step, and nothing is
-/// written: no commit is even attempted through the store (the whole store, not only the manifest),
-/// the manifest still reads format 2 with no step under way, no step cursor exists, and the old
-/// process's epoch is not fenced. The build that wrote the store can still open it and settle
-/// (BUSBAR-9029's own remedy); a store stamped 3 first would be refused by both builds.
+/// SW-BRICK (designer 1A-switch 15:39 BLOCKER 1, pre-check 15:57 OPEN 1): an older-format store
+/// that still holds pre-release custody is refused BUSBAR-9029 BEFORE the 1 -> 2 step, and nothing
+/// is written: no commit is even attempted through the store (the whole store, not only the
+/// manifest), the manifest still reads its older format with no step under way, no step cursor
+/// exists, and the old process's epoch is not fenced. The build that wrote the store can still
+/// open it and settle (BUSBAR-9029's own remedy); a store stamped current first would be refused
+/// by both builds.
 #[test]
-fn a_format_two_store_with_leftover_custody_is_refused_and_still_reads_format_two() {
+fn an_older_format_store_with_leftover_custody_is_refused_and_still_reads_its_format() {
     let rt = runtime();
     let backend = rt.block_on(crate::root::real_store::native_backend());
-    let (old, ns, key, format_two) = format_two_store(&rt, &backend, PRE_RELEASE_FLEET_RECORD);
+    let (old, ns, key, older_manifest) =
+        older_format_store(&rt, &backend, PRE_RELEASE_FLEET_RECORD);
 
     let refused = refused_and_untouched(
         &rt,
@@ -267,24 +274,25 @@ fn a_format_two_store_with_leftover_custody_is_refused_and_still_reads_format_tw
         &old,
         ns,
         &key,
-        format_two,
+        older_manifest,
     );
     for part in ["BUSBAR-9029", "busbar.fleetcap1"] {
         assert!(refused.contains(part), "{part:?} missing from {refused}");
     }
 }
 
-/// SW-BRICK: the scan before the step refuses custody only. A format-2 store with no pre-switch
-/// custody (a current fleet cap record is settled history) still advances to format 3 and admits.
+/// SW-BRICK: the scan before the step refuses custody only. An older-format store with no
+/// pre-release custody (a current fleet cap record is settled history) still advances to the
+/// current format and admits.
 #[test]
-fn a_clean_format_two_store_still_advances_to_format_three() {
+fn a_clean_older_format_store_still_advances_to_the_current_format() {
     let rt = runtime();
     let backend = rt.block_on(crate::root::real_store::native_backend());
-    let (old, ns, key, _) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let (old, ns, key, _) = older_format_store(&rt, &backend, CURRENT_FLEET_RECORD);
 
     let startup = rt
         .block_on(crate::root::boot::admit_format(backend, false))
-        .expect("a clean format-2 store is converted and admitted");
+        .expect("a clean older-format store is converted and admitted");
     let now = Store::new(
         startup
             .store()
@@ -292,7 +300,7 @@ fn a_clean_format_two_store_still_advances_to_format_three() {
         rt.handle().clone(),
     );
     let published = now.read(ns, &key).unwrap().unwrap().to_vec();
-    assert_eq!(published[8..12], 3u32.to_le_bytes());
+    assert_eq!(published[8..12], (OLDER + 1).to_le_bytes());
     assert_eq!(
         published[8..12],
         busbar_migrate::records::RECORD_FORMAT.to_le_bytes()
@@ -427,7 +435,7 @@ impl busbar_contract::persistence::PersistenceBackend for Watched {
     }
 }
 
-/// `rows` committed raw by the old (format-2) process, beside what it already holds.
+/// `rows` committed raw by the old (older-format) process, beside what it already holds.
 fn plant(old: &Store, rows: Vec<(NamespaceId, Vec<u8>, Vec<u8>)>) {
     let mut c = Candidate::default();
     for (ns, key, value) in rows {
@@ -471,14 +479,15 @@ fn store_now_ms(
 /// THE SWITCH, freeze bar 1 (designer 1A-switch, SW-BRICK CHANGE): a node of the build that wrote
 /// the store, still RUNNING (its lease live in the boot identity's node registry), could commit
 /// custody after the custody scan and before the opening, which then fences it and strands its
-/// custody at format 3. The one-way step is refused while another node's lease is live, coded,
-/// saying to stop every node of the older build first, and NOTHING is written: no commit is even
-/// attempted, the manifest still reads format 2, no step cursor exists, the old epoch still commits.
+/// custody at the current format. The one-way step is refused while another node's lease is live,
+/// coded, saying to stop every node of the older build first, and NOTHING is written: no commit is
+/// even attempted, the manifest still reads its older format, no step cursor exists, the old epoch
+/// still commits.
 #[test]
-fn a_live_older_node_refuses_the_format_step_and_the_store_still_reads_format_two() {
+fn a_live_older_node_refuses_the_format_step_and_the_store_still_reads_its_format() {
     let rt = runtime();
     let backend = rt.block_on(crate::root::real_store::native_backend());
-    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let (old, ns, key, older_manifest) = older_format_store(&rt, &backend, CURRENT_FLEET_RECORD);
     let live_until = store_now_ms(&rt, &backend) + 60_000;
     plant(
         &old,
@@ -501,8 +510,8 @@ fn a_live_older_node_refuses_the_format_step_and_the_store_still_reads_format_tw
     assert_eq!(watched.commits(), 0, "the refusal attempted no commit");
     assert_eq!(
         old.read(ns, &key).unwrap().map(|m| m.to_vec()),
-        Some(format_two),
-        "the manifest still reads format 2, no step under way"
+        Some(older_manifest),
+        "the manifest still reads its older format, no step under way"
     );
     assert_eq!(old.read(ns, b"step").unwrap().map(|c| c.to_vec()), None);
     let mut late = Candidate::default();
@@ -517,7 +526,7 @@ fn a_live_older_node_refuses_the_format_step_and_the_store_still_reads_format_tw
 fn a_stopped_older_node_does_not_hold_the_format_step_back() {
     let rt = runtime();
     let backend = rt.block_on(crate::root::real_store::native_backend());
-    let (old, ns, key, _) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let (old, ns, key, _) = older_format_store(&rt, &backend, CURRENT_FLEET_RECORD);
     let lapsed = store_now_ms(&rt, &backend).saturating_sub(60_000);
     plant(
         &old,
@@ -537,12 +546,12 @@ fn a_stopped_older_node_does_not_hold_the_format_step_back() {
         rt.handle().clone(),
     );
     let published = now.read(ns, &key).unwrap().unwrap().to_vec();
-    assert_eq!(published[8..12], 3u32.to_le_bytes());
+    assert_eq!(published[8..12], (OLDER + 1).to_le_bytes());
 }
 
-/// LEASE (freeze bars 1 + 3, BAR13 NEEDS): `admit_format` over `watched` (a format-2 store whose
-/// node registry an older node writes while the boot is under way) refuses the step, coded, with
-/// its way out, and the store is as the older build left it: its manifest, no step cursor, the
+/// LEASE (freeze bars 1 + 3, BAR13 NEEDS): `admit_format` over `watched` (an older-format store
+/// whose node registry an older node writes while the boot is under way) refuses the step, coded,
+/// with its way out, and the store is as the older build left it: its manifest, no step cursor, the
 /// old epoch not fenced, and the older node's write in place. Returns the refusal.
 fn refused_by_a_moving_registry(
     rt: &tokio::runtime::Runtime,
@@ -550,7 +559,7 @@ fn refused_by_a_moving_registry(
     old: &Store,
     ns: NamespaceId,
     key: &[u8],
-    format_two: Vec<u8>,
+    older_manifest: Vec<u8>,
     written: &(NamespaceId, Vec<u8>, Vec<u8>),
 ) -> String {
     let admitting: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend> =
@@ -570,8 +579,8 @@ fn refused_by_a_moving_registry(
     }
     assert_eq!(
         old.read(ns, key).unwrap().map(|m| m.to_vec()),
-        Some(format_two),
-        "the manifest still reads format 2, no step under way"
+        Some(older_manifest),
+        "the manifest still reads its older format, no step under way"
     );
     assert_eq!(old.read(ns, b"step").unwrap().map(|c| c.to_vec()), None);
     let (lease_ns, lease_key, lease) = written;
@@ -601,7 +610,7 @@ fn refused_by_a_moving_registry(
 fn an_older_node_renewing_its_lease_between_the_check_and_the_opening_refuses_the_step() {
     let rt = runtime();
     let backend = rt.block_on(crate::root::real_store::native_backend());
-    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let (old, ns, key, older_manifest) = older_format_store(&rt, &backend, CURRENT_FLEET_RECORD);
     let now = store_now_ms(&rt, &backend);
     let lease = writer_lease_key(1, 0x42);
     plant(&old, vec![lease_row(&lease, now.saturating_sub(60_000))]);
@@ -613,7 +622,7 @@ fn an_older_node_renewing_its_lease_between_the_check_and_the_opening_refuses_th
         let write: Box<dyn FnOnce() + Send> = Box::new(move || plant(&old, vec![renewed]));
         *watched.before_first_commit.lock().unwrap() = Some(write);
     }
-    refused_by_a_moving_registry(&rt, watched, &old, ns, &key, format_two, &renewed);
+    refused_by_a_moving_registry(&rt, watched, &old, ns, &key, older_manifest, &renewed);
 }
 
 /// LEASE: the same for a node of the older build that STARTS between the check and the opening
@@ -623,7 +632,7 @@ fn an_older_node_renewing_its_lease_between_the_check_and_the_opening_refuses_th
 fn an_older_node_starting_on_a_known_host_between_the_check_and_the_opening_refuses_the_step() {
     let rt = runtime();
     let backend = rt.block_on(crate::root::real_store::native_backend());
-    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let (old, ns, key, older_manifest) = older_format_store(&rt, &backend, CURRENT_FLEET_RECORD);
     let now = store_now_ms(&rt, &backend);
     plant(&old, vec![lease_row(b"lease:older-host", 0)]);
     let taken = lease_row(b"lease:older-host", now + 60_000);
@@ -634,7 +643,7 @@ fn an_older_node_starting_on_a_known_host_between_the_check_and_the_opening_refu
         let write: Box<dyn FnOnce() + Send> = Box::new(move || plant(&old, vec![taken]));
         *watched.before_first_commit.lock().unwrap() = Some(write);
     }
-    refused_by_a_moving_registry(&rt, watched, &old, ns, &key, format_two, &taken);
+    refused_by_a_moving_registry(&rt, watched, &old, ns, &key, older_manifest, &taken);
 }
 
 /// LEASE: the custody scan runs between the registry read and the opening, and on a large store it
@@ -647,7 +656,7 @@ fn an_older_node_starting_on_a_known_host_between_the_check_and_the_opening_refu
 fn an_older_node_starting_on_a_new_host_during_the_custody_scan_refuses_the_step() {
     let rt = runtime();
     let backend = rt.block_on(crate::root::real_store::native_backend());
-    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let (old, ns, key, older_manifest) = older_format_store(&rt, &backend, CURRENT_FLEET_RECORD);
     let now = store_now_ms(&rt, &backend);
     // Its writer lease already lapsed by the time the registry is read again (it started, wrote
     // and stopped while the scan ran): not live, still a row the first read did not hold.
@@ -659,7 +668,7 @@ fn an_older_node_starting_on_a_new_host_during_the_custody_scan_refuses_the_step
         let write: Box<dyn FnOnce() + Send> = Box::new(move || plant(&old, vec![started]));
         watched.during_scan = Some((FLEET_CAPS_NS, std::sync::Mutex::new(Some(write))));
     }
-    refused_by_a_moving_registry(&rt, watched, &old, ns, &key, format_two, &started);
+    refused_by_a_moving_registry(&rt, watched, &old, ns, &key, older_manifest, &started);
 }
 
 /// `persistence/partition.rs` `namespace`, mirrored: the derived namespace of a partitioned
@@ -681,7 +690,7 @@ fn partition(owner: &[u8; 16], parts: &[&[u8]]) -> NamespaceId {
     NamespaceId(bytes)
 }
 
-/// `admit_format` over `watched` refuses, attempting no commit, and the format-2 store is as it
+/// `admit_format` over `watched` refuses, attempting no commit, and the older-format store is as it
 /// was: its manifest, no step cursor, and the old epoch still commits. Returns the refusal.
 fn refused_and_untouched(
     rt: &tokio::runtime::Runtime,
@@ -689,7 +698,7 @@ fn refused_and_untouched(
     old: &Store,
     ns: NamespaceId,
     key: &[u8],
-    format_two: Vec<u8>,
+    older_manifest: Vec<u8>,
 ) -> String {
     let admitting: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend> =
         watched.clone();
@@ -708,8 +717,8 @@ fn refused_and_untouched(
     );
     assert_eq!(
         old.read(ns, key).unwrap().map(|m| m.to_vec()),
-        Some(format_two),
-        "the manifest still reads format 2, no step under way"
+        Some(older_manifest),
+        "the manifest still reads its older format, no step under way"
     );
     assert_eq!(old.read(ns, b"step").unwrap().map(|c| c.to_vec()), None);
     let mut late = Candidate::default();
@@ -722,11 +731,11 @@ fn refused_and_untouched(
 /// SW-BRICK CHANGE (designer 1A-switch): one admit_format fixture per custody kind. A unit
 /// checkpoint (`busbar.unitcp.v1`, in its registered node's partition: ANY row is pending).
 #[test]
-fn a_format_two_store_with_a_unit_checkpoint_is_refused_and_nothing_is_written() {
+fn an_older_format_store_with_a_unit_checkpoint_is_refused_and_nothing_is_written() {
     const UNIT_CHECKPOINTS: &[u8; 16] = b"busbar.unitcp.v1";
     let rt = runtime();
     let backend = rt.block_on(crate::root::real_store::native_backend());
-    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let (old, ns, key, older_manifest) = older_format_store(&rt, &backend, CURRENT_FLEET_RECORD);
     let node = 0x0123_4567_89ab_cdefu64;
     // The node as a 1.5.5-shaped registration (`host:` -> its 8-byte id), then its checkpoint.
     let registered = busbar_kernel::persistence::scoped::migration_address(
@@ -757,7 +766,7 @@ fn a_format_two_store_with_a_unit_checkpoint_is_refused_and_nothing_is_written()
         &old,
         ns,
         &key,
-        format_two,
+        older_manifest,
     );
     for part in ["BUSBAR-9029", "busbar.unitcp.v1"] {
         assert!(refused.contains(part), "{part:?} missing from {refused}");
@@ -767,11 +776,12 @@ fn a_format_two_store_with_a_unit_checkpoint_is_refused_and_nothing_is_written()
 /// SW-BRICK CHANGE: a recovery head WITHOUT a ledger receipt (`busbar.recover1`, partitioned by
 /// the operation's first byte): an undecided operation, pending custody.
 #[test]
-fn a_format_two_store_with_a_recovery_head_without_a_receipt_is_refused_and_nothing_is_written() {
+fn an_older_format_store_with_a_recovery_head_without_a_receipt_is_refused_and_nothing_is_written()
+{
     const RECOVERY_HEADS: &[u8; 16] = b"busbar.recover1\0";
     let rt = runtime();
     let backend = rt.block_on(crate::root::real_store::native_backend());
-    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let (old, ns, key, older_manifest) = older_format_store(&rt, &backend, CURRENT_FLEET_RECORD);
     let operation = [0x5Au8; 16];
     plant(
         &old,
@@ -787,7 +797,7 @@ fn a_format_two_store_with_a_recovery_head_without_a_receipt_is_refused_and_noth
         &old,
         ns,
         &key,
-        format_two,
+        older_manifest,
     );
     for part in ["BUSBAR-9029", "busbar.recover1"] {
         assert!(refused.contains(part), "{part:?} missing from {refused}");
@@ -797,10 +807,10 @@ fn a_format_two_store_with_a_recovery_head_without_a_receipt_is_refused_and_noth
 /// SW-BRICK CHANGE: a custody scan that cannot complete refuses ("cannot be proven free"), never
 /// reads as "none found", and writes nothing.
 #[test]
-fn a_format_two_store_whose_custody_scan_fails_is_refused_and_nothing_is_written() {
+fn an_older_format_store_whose_custody_scan_fails_is_refused_and_nothing_is_written() {
     let rt = runtime();
     let backend = rt.block_on(crate::root::real_store::native_backend());
-    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let (old, ns, key, older_manifest) = older_format_store(&rt, &backend, CURRENT_FLEET_RECORD);
     let mut watched = Watched::over(backend);
     watched.failing_scans = Some(FLEET_CAPS_NS);
     let refused = refused_and_untouched(
@@ -809,7 +819,7 @@ fn a_format_two_store_whose_custody_scan_fails_is_refused_and_nothing_is_written
         &old,
         ns,
         &key,
-        format_two,
+        older_manifest,
     );
     assert!(
         refused.contains("custody scan could not complete"),
@@ -824,7 +834,7 @@ fn a_format_two_store_whose_custody_scan_fails_is_refused_and_nothing_is_written
 fn a_format_record_read_under_a_foreign_clock_authority_refuses_the_step() {
     let rt = runtime();
     let backend = rt.block_on(crate::root::real_store::native_backend());
-    let (old, ns, key, format_two) = format_two_store(&rt, &backend, CURRENT_FLEET_RECORD);
+    let (old, ns, key, older_manifest) = older_format_store(&rt, &backend, CURRENT_FLEET_RECORD);
     let watched = Watched::over(backend);
     watched
         .foreign_first_read
@@ -835,7 +845,7 @@ fn a_format_record_read_under_a_foreign_clock_authority_refuses_the_step() {
         &old,
         ns,
         &key,
-        format_two,
+        older_manifest,
     );
     assert!(
         refused.contains("clock authority"),

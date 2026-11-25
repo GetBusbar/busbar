@@ -2390,13 +2390,11 @@ async fn a_current_manifest_with_a_migration_cursor_is_refused() {
     assert!(backend.0.lock().unwrap().rows.contains_key(&cursor));
 }
 
-// The test chain exercises the 1 -> 2 opening, owner handoff and publication. It claims every
-// step from 1 to RECORD_FORMAT (admission opens a format only when the whole chain to the current
-// one is there; 3 since THE MONEY SWITCH), and the tests publish straight from the 1 -> 2 step.
+// The test chain exercises the 1 -> 2 opening, owner handoff and publication.
 struct OneToTwo;
 impl FormatChain for OneToTwo {
     fn has_step(&self, from: u32) -> bool {
-        (1..RECORD_FORMAT).contains(&from)
+        from == 1
     }
     fn initial_cursor(&self, from: u32) -> Option<Vec<u8>> {
         (from == 1).then(|| b"cursor@0".to_vec())
