@@ -3468,10 +3468,11 @@ fn test_validate_all_zero_rate_card_warns_but_does_not_fail() {
 }
 
 /// #77(5), inverted by the 1.6.0 card (docs/configuration.md "Per-plane rate cards"): a lane that
-/// leaves a declared class out leaves it UNPRICED (a warning at boot; `409 unpriced_class` when
-/// usage of it is priced), never a silent zero. Migrate writes the explicit 0 that 1.5.5 billed.
+/// leaves a declared price-required class out is REFUSED at config apply (INTERFACE-MOVE row 10,
+/// RULING lane 1A money 24 Nov 20:5x: it replaces the warning this test asserted), and the money
+/// layer never prices such a lane at a silent zero. Migrate writes the explicit 0 that 1.5.5 billed.
 #[test]
-fn test_validate_rate_card_entry_omitting_a_class_is_accepted_and_never_bills_it_at_zero() {
+fn test_validate_rate_card_entry_omitting_a_class_is_refused_and_never_bills_it_at_zero() {
     let partial: std::collections::BTreeMap<String, config::RateEntryCfg> =
         busbar_contract::yaml::from_str("claude-sonnet:\n  units: { input: 3, output: 15 }\n")
             .expect("the two-class card must parse");
@@ -3479,10 +3480,16 @@ fn test_validate_rate_card_entry_omitting_a_class_is_accepted_and_never_bills_it
         "rate_card",
         serde_json::json!({ "claude-sonnet": { "units": { "input": 3, "output": 15 } } }),
     );
+    let refused = doc
+        .refusals()
+        .expect_err("boot REFUSES a card that leaves price-required classes unpriced")
+        .join("\n");
     assert!(
-        doc.refusals().is_ok(),
-        "boot ACCEPTS a card that leaves classes unpriced (each is a warning, not a refusal): {:?}",
-        doc.refusals()
+        refused.contains("BUSBAR-3118")
+            && refused.contains(
+                "pools.rate_card['claude-sonnet'] leaves price-required class(es) cache_read"
+            ),
+        "refused by code, lane and class: {refused}"
     );
 
     let priced = |card: &std::collections::BTreeMap<String, config::RateEntryCfg>,
