@@ -239,6 +239,14 @@ pub const ISSUED: &str = "issuer";
 pub const EMPTY_CHAIN_REFUSED: &str = "auth.chain is empty: no verifier, so nobody could be admitted. To run an open relay, name it: \
      `chain: [anonymous]`, and grant it under `role_bindings.anonymous`";
 
+/// BUSBAR-3181 for a chain member that declares the proof field as a credential header. Spelled
+/// whole here because a chain refusal is a `&'static str`; the text is the catalog template's
+/// (`diagnostics::coded::config_auth_carrier_proof_field`) with this member's place in it.
+pub const CARRIER_IS_PROOF_FIELD: &str = "BUSBAR-3181: a data chain member's declared credential \
+     headers name the field a proof of possession is carried in; a proof is not a credential, so \
+     use a member that reads its credential from another header. See \
+     https://getbusbar.com/docs/1.6/errors/BUSBAR-3181";
+
 impl NativeChain {
     /// Assemble the existing operator preparation from actual opened owners and frozen policy.
     pub fn operator(
@@ -358,6 +366,21 @@ impl NativeChain {
         let (responders, instances): (Vec<_>, Vec<_>) = instances
             .into_iter()
             .partition(|instance| instance.opened.port.responder().is_some());
+        // A member that reads a CREDENTIAL from the proof-of-possession field is refused here, when
+        // the chain is assembled (boot and apply), never as a refusal of each request. The same
+        // field declared as the member's proof carrier (CF_PROOF) is the legal shape.
+        if let Some(field) = crate::issuer::seam::proof_field() {
+            let reads_proof_as_credential = instances.iter().any(|instance| {
+                instance.opened.port.carriers().iter().any(|carrier| {
+                    carrier.place == busbar_ports::auth::CarrierPlace::Header
+                        && !carrier.proof
+                        && carrier.field.eq_ignore_ascii_case(field)
+                })
+            });
+            if reads_proof_as_credential {
+                return Err(CARRIER_IS_PROOF_FIELD);
+            }
+        }
         Ok(Self {
             facts: InstanceFacts::of(&instances),
             instances,
