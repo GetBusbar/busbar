@@ -157,6 +157,56 @@ A hook plugin that requests signals, and an export plugin that names streams or 
 | hook-budget | `window_start` | `window_start` | 5 | unchanged |
 | hook-budget | `budget_period` | `budget_period` | 6 | unchanged |
 
+## The interface move: what a plugin edits, per row
+
+The 1.6.0 interface changed once, in one prepared move, and is then frozen. Each line names what a plugin
+built against an earlier 1.6.0 development SDK changes; the identifiers and values are in
+[plugin interface 1.6 growth](plugin-interface-1.6-growth.md), "The interface move: one line per row".
+
+- Row 2: delete every use of `plane::tag::OBS_*`, `ObsScopeRec`, `ObsScopeAns`, `ObserveRec`, `ObsReceipt` and
+  the `OBS_*` constants (and `FakeNeeds::observe` in tests). A plane that bills a background run states its final
+  usage once with `RUN_USAGE` (nested `WK_REF`, then `RU_EVIDENCE`), and every `WORK_OPEN` states `WK_LIFETIME`.
+- Row 3: `section::POOL_MEMBER_NAME_KEY` and `section::POOL_MEMBER_MODEL_KEY` are gone; a plane that read those keys
+  names its own.
+- Row 4: `F_TOOL` is `F_NAMED_UNIT`.
+- Row 5: import `RefusalCode` from `busbar_contract::caps`, not `busbar_contract::plane::codes`.
+- Row 6: `BudgetBucketState.pool` is `member_set`.
+- Row 7: a conformance `shapes.tsv` names its first column `protocol`, and the kit's `ShapeRow.dialect` is
+  `ShapeRow.protocol`.
+- Row 8: delete `SIGN`, `SIGNED`, `SG_*`, `SignRec`, `SignedRec` and `SIGN_JWS_*` (tests too: `tag::SIGN`,
+  `PlaneOut::Sign`); a plane stating them is refused.
+- Row 9: a plane that pushes on a caller's behalf states `plane::held_push(d)` and sets the target once with
+  `PUSH_TARGET` (`PushTargetRec`, `PT_DELETE` to remove it); a later push names the reference core answered, never
+  a URL or a header. A DATA unit's push that carries its own address is refused (BUSBAR-7120).
+- Row 10: `UsageClassRec { _r }` is `UsageClassRec { flags }`: 0 (the price is required) unless the class may be
+  unpriced (`UC_PRICE_OPTIONAL`).
+- Row 11: usage a plane cannot read is one `USAGE_UNREAD` record (`UR_UNREADABLE` or `UR_TRUNCATED`).
+- Row 12: a store states `FB_ATOMIC_COMMIT` in its one `facts` call (`facts(.. | store::FB_ATOMIC_COMMIT)`) and its
+  conformance subject implements `Subject::interrupt_next_commit`, so the kit's crash case
+  (`interrupted_commit_is_all_or_nothing`) runs natively. A store without the bit is refused at open (BUSBAR-3180).
+- Row 14: a C plugin initialises the `bb_call` `pairs` word and reads pair lists only through `bb_call_pairs`.
+- Row 15: a plane whose protocol can carry the caller's credential states it with
+  `plane::protocol_caller_carrier(d, word, field, scheme)`; the scheme is `Bearer`, on the `authorization` field only.
+- Row 16: no code change; a running `USAGE` report is cumulative and never lower than the last one.
+- Row 17: every config position whose operator-written value names a host core dials is declared with
+  `Describe::endpoint_path(records::endpoint_purpose::FETCH, "/pointer")`; a browser-login target with
+  `BROWSER_REDIRECT`. Never declare a position core writes (a plane's `public_url_path`: admission refuses an
+  endpoint path at, above or under it) and never a position that is only compared.
+- Row 18: a transport's `ingest` and `timer` answers start with one `transport::tag::TAKEN` record: the bytes it
+  actually framed (0 on a timer). Bytes it will never frame are not taken: core closes on the residue.
+- Row 19: delete any `LendCredential` impl.
+- Row 20: `SRC_ESTIMATED` and `SRC_FLOOR` are gone: usage is `SRC_REPORTED` or `USAGE_UNREAD`, never a guess stated
+  as reported usage; `EXPECT`'s `source` is 0.
+- Row 21: an export plugin that is an audit destination states `D_AUDIT` and answers `deliver(STREAM_AUDIT)`. In
+  1.6.0 no plugin is an audit destination (the audit feature is not in 1.6.0); `busbar-export-file` takes only the pin.
+- Row 22: `h.digest(..)?` becomes `let mut d = Digest::empty(); h.digest_into(.., &mut d)?` (the same for `hmac`,
+  `hmac_parts`, `pbkdf2_sha256`); `d.clone()` becomes `d.copy_into(&mut e)`. No plugin function returns a `Digest`
+  or 32-byte key material by value.
+- Row 24: Rust plugins change nothing (the stamp takes `<kind>::REVISION`); a C plugin sets
+  `.kind_revision = BB_SECRET_REVISION` (a stamp stating 0 is refused).
+- Row 25: a plane states `W_MEMBER` right after `rendezvous(RV_ACCEPT)` in the same answer, and the later FORWARD
+  restates the same walk (every want equal), or it is refused.
+
 ## Build and test
 
 Pin `busbar-plugin-abi` and `busbar-plugin-test` to one immutable engine revision, and record it in
