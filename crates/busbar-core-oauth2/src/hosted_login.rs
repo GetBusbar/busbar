@@ -22,7 +22,7 @@ use busbar_kernel::auth::login_limits::key::StateKey;
 use busbar_kernel::auth::login_limits::source::SourceBucket;
 use busbar_kernel::auth::login_limits::{
     claim_login_state, credential_attempt, ClientSource, CredentialAttempt, CredentialVerdict,
-    DoorFuture, LoginGuard, StateClaim,
+    DoorFuture, LoginGuard, SourceAdmission, StateClaim,
 };
 use busbar_kernel::diagnostics::{
     diag_warn, LOGIN_AUTHORIZE_URL_REFUSED, LOGIN_PLUGIN_NOT_RUN, LOGIN_STATE_TOO_LARGE,
@@ -150,15 +150,14 @@ async fn begin(
             "That sign-in method isn't available here. Head back and choose one of the listed options.",
         );
     };
+    // The begin's one clock read: its limiter, and the login cookie's issue time.
+    let now = busbar_kernel::store::now();
     // Design-review condition (5): a redirect BEGIN calls the plugin under one of the node's few
     // offload permits, so each source begins at most `per_source.max_submissions_per_minute` a
     // minute; the next is throttled before any plugin call.
     if view.login_kind == LoginKind::Redirect {
         if let Some(source) = source {
-            if let Some(retry_after_secs) =
-                app.login_guard()
-                    .begin_throttled(method, source, busbar_kernel::store::now())
-            {
+            if let Some(retry_after_secs) = app.login_guard().begin_throttled(method, source, now) {
                 return too_many_attempts(retry_after_secs);
             }
         }
@@ -203,10 +202,10 @@ async fn begin(
                 nonce: None,
                 scopes: Vec::new(),
             };
-            credential_begun(&AppDoor(app, source), method, begin).await
+            credential_begun(&AppDoor(app, source), method, begin, now).await
         }
     };
-    let seal = CookieSeal::of(app);
+    let seal = CookieSeal::at(app, now);
     begin_answer(
         &seal,
         method,
@@ -224,10 +223,10 @@ async fn begin(
 /// declares, or no start at all. First the node's credential begin ceiling and then the sender's
 /// per-source budget (2B-features 16:16: as the redirect begins and callbacks take theirs); only
 /// then the begin step.
-async fn credential_begun(door: &dyn FormDoor, method: &str, begin: BeginLogin) -> Begun {
+async fn credential_begun(door: &dyn FormDoor, method: &str, begin: BeginLogin, now: u64) -> Begun {
     if let Some(retry_after_secs) =
         door.guard()
-            .credential_begin_throttled(method, door.source(), door.now())
+            .credential_begin_throttled(method, door.source(), now)
     {
         return Begun::Throttled { retry_after_secs };
     }
@@ -575,9 +574,14 @@ trait FormDoor: Sync {
     fn kind_of(&self, method: &str) -> Option<(LoginKind, Arc<str>)>;
     /// Spend the login's state (a core store call): a cookie completes at most once, fleet-wide.
     fn claim<'a>(&'a self, cookie: &'a LoginCookie) -> DoorFuture<'a, StateClaim>;
-    /// Judge and run one submission: the limiter's per-source and per-account steps, then the
-    /// plugin.
-    fn attempt(&self, attempt: CredentialAttempt) -> DoorFuture<'_, CredentialVerdict>;
+    /// Judge and run one submission whose per-source step `admitted` was taken before its claim:
+    /// the limiter's per-account step, then the plugin, at `now` (the submission's clock read).
+    fn attempt(
+        &self,
+        attempt: CredentialAttempt,
+        admitted: SourceAdmission,
+        now: u64,
+    ) -> DoorFuture<'_, CredentialVerdict>;
     /// Write one audit row the login audit gate admitted.
     fn record(&self, row: &LoginAudit);
     /// Write one audit row, through the login audit gate.
@@ -619,8 +623,13 @@ impl FormDoor for AppDoor<'_> {
         CallbackDoor::claim(self, cookie)
     }
 
-    fn attempt(&self, attempt: CredentialAttempt) -> DoorFuture<'_, CredentialVerdict> {
-        Box::pin(credential_attempt(self.0, attempt))
+    fn attempt(
+        &self,
+        attempt: CredentialAttempt,
+        admitted: SourceAdmission,
+        now: u64,
+    ) -> DoorFuture<'_, CredentialVerdict> {
+        Box::pin(credential_attempt(self.0, attempt, admitted, now))
     }
 
     fn record(&self, row: &LoginAudit) {
@@ -995,10 +1004,13 @@ async fn credential_submit(
     .await
 }
 
-/// A credential form submission through `door`, up to the verified principal. In this order: the
-/// form's checks ([`credential_precheck`]), the node's credential submission ceiling, the
-/// single-use claim, then the limiter's per-source and per-account steps and the plugin
-/// ([`FormDoor::attempt`]). Every refusal clears the cookie.
+/// A credential form submission through `door`, up to the verified principal. In this order, the
+/// redirect callback's (2B-features 17:20 C1/C2, R5-FINDINGS 11): the cookie (MAC and age), the
+/// node's credential submission ceiling and the sender's per-source step, the ceiling spent only
+/// when the source is within its own budget ([`LoginGuard::credential_submit_admitted`]); then the
+/// state and kind checks ([`credential_precheck`]), the single-use claim, and the limiter's
+/// per-account step and the plugin ([`FormDoor::attempt`]). Every refusal clears the cookie. The
+/// seal's `now` is the submission's one clock read.
 async fn credential_signed_in(
     door: &dyn FormDoor,
     seal: &CookieSeal,
@@ -1006,39 +1018,36 @@ async fn credential_signed_in(
     form: Vec<(String, String)>,
     source: ClientSource,
 ) -> Result<SignedIn, Box<Response>> {
+    let now = seal.now;
     let submitted_state = form
         .iter()
         .find(|(k, _)| k == FORM_STATE_FIELD)
         .map(|(_, v)| v.as_str())
         .unwrap_or("");
-    let (cookie, public_url) = credential_precheck(
+    let (cookie, public_url, admitted) = credential_precheck(
         seal,
         cookie_raw,
         submitted_state,
+        |method| door.guard().credential_submit_admitted(method, source, now),
         |method| door.kind_of(method),
         &|row: &LoginAudit| door.audit(row),
     )?;
-    // 2B-features 16:16: the node's credential submission ceiling, before the claim (a store
-    // call), the limiter's per-account store calls and the plugin, also with the per-source
-    // limiter off. Every submission past its checks spends one, a replayed one included.
-    if let Some(retry_after_secs) = door
-        .guard()
-        .credential_submit_throttled(&cookie.method, door.now())
-    {
-        return Err(Box::new(clear_and(too_many_attempts(retry_after_secs))));
-    }
-    claim_once(door, &cookie).await?;
+    claim_once(door, &cookie, &admitted).await?;
 
     let verdict = door
-        .attempt(CredentialAttempt {
-            method: cookie.method.clone(),
-            state: cookie.state.clone(),
-            form: form
-                .into_iter()
-                .filter(|(k, _)| k != FORM_STATE_FIELD)
-                .collect(),
-            source,
-        })
+        .attempt(
+            CredentialAttempt {
+                method: cookie.method.clone(),
+                state: cookie.state.clone(),
+                form: form
+                    .into_iter()
+                    .filter(|(k, _)| k != FORM_STATE_FIELD)
+                    .collect(),
+                source,
+            },
+            admitted,
+            now,
+        )
         .await;
     let principal = verdict_response(&cookie.method, verdict)?;
     Ok(SignedIn {
@@ -1048,22 +1057,31 @@ async fn credential_signed_in(
     })
 }
 
-/// The credential form's checks before its single-use claim: the cookie (MAC and age), the
-/// submitted state against the cookie's (constant time), the cookie's method still bound with a
-/// button (`kind_of` answers its login kind and the public URL its bind checked, which a passing
-/// submission is answered under), and that method a credential login. Every refusal
-/// clears the cookie; each one past the cookie writes one audit row through `audit` (the login
-/// audit gate in service). A cookie that does not decode names no method and writes none, as on
-/// the redirect callback.
-fn credential_precheck(
+/// The credential form's checks before its single-use claim: the cookie (MAC and age); then
+/// `admit`, the node's ceiling and the sender's per-source step (`Err(retry_after_secs)`: 429,
+/// audited by the limiter), before any cheaper check writes a row, as the redirect callback takes
+/// its limiter; then the submitted state against the cookie's (constant time), the cookie's
+/// method still bound with a button (`kind_of` answers its login kind and the public URL its bind
+/// checked, which a passing submission is answered under), and that method a credential login.
+/// Every refusal clears the cookie; each one past the limiter writes one audit row through `audit`
+/// (the login audit gate in service). A cookie that does not decode names no method and writes
+/// none, as on the redirect callback.
+fn credential_precheck<T>(
     seal: &CookieSeal,
     cookie_raw: &str,
     submitted_state: &str,
+    admit: impl FnOnce(&str) -> Result<T, u64>,
     kind_of: impl Fn(&str) -> Option<(LoginKind, Arc<str>)>,
     audit: &dyn Fn(&LoginAudit),
-) -> Result<(LoginCookie, Arc<str>), Box<Response>> {
+) -> Result<(LoginCookie, Arc<str>, T), Box<Response>> {
     let Some(cookie) = LoginCookie::decode(cookie_raw, seal) else {
         return Err(Box::new(clear_and(session_expired())));
+    };
+    let admitted = match admit(&cookie.method) {
+        Ok(admitted) => admitted,
+        Err(retry_after_secs) => {
+            return Err(Box::new(clear_and(too_many_attempts(retry_after_secs))))
+        }
     };
     let failed = |reason: FailReason| {
         audit(&LoginAudit::Failed {
@@ -1092,7 +1110,7 @@ fn credential_precheck(
             "This sign-in method can't be completed here. Please head back and start again.",
         ))));
     }
-    Ok((cookie, public_url))
+    Ok((cookie, public_url, admitted))
 }
 
 /// Render what the limiter and the plugin came to.
@@ -1145,8 +1163,14 @@ fn session_expired() -> Response {
 }
 
 /// Spend the login's state: a cookie completes at most once, fleet-wide. A replay or an outage of
-/// the claim store writes one audit row through `door`'s login audit gate.
-async fn claim_once(door: &dyn FormDoor, cookie: &LoginCookie) -> Result<(), Box<Response>> {
+/// the claim store writes one audit row through `door`'s login audit gate. A replay keeps the
+/// sender's per-source reservation `admitted` (it counts as the source's failure); an outage
+/// returns it (no failure of the sender's).
+async fn claim_once(
+    door: &dyn FormDoor,
+    cookie: &LoginCookie,
+    admitted: &SourceAdmission,
+) -> Result<(), Box<Response>> {
     let failed = |reason: FailReason| {
         door.audit(&LoginAudit::Failed {
             method: cookie.method.clone(),
@@ -1160,6 +1184,7 @@ async fn claim_once(door: &dyn FormDoor, cookie: &LoginCookie) -> Result<(), Box
             Err(clear_and(session_expired()))
         }
         StateClaim::Unavailable => {
+            door.guard().refund_admission(admitted);
             failed(FailReason::Outage);
             Err(clear_and(provider_unreachable(None)))
         }
@@ -1220,9 +1245,14 @@ struct CookieSeal {
 
 impl CookieSeal {
     fn of(app: &App) -> Self {
+        Self::at(app, busbar_kernel::store::now())
+    }
+
+    /// The seal at `now`, the clock read its request already took.
+    fn at(app: &App, now: u64) -> Self {
         Self {
             key: busbar_kernel::auth::login_limits::state_key(app),
-            now: busbar_kernel::store::now(),
+            now,
         }
     }
 }
