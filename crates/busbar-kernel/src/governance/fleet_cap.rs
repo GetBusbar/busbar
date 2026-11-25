@@ -118,6 +118,14 @@ struct Lease {
     /// installed: [`FleetCaps::others_merged`]). Off the request path; no store call. A restart in
     /// the same window keeps it ([`Lease::reopened`]).
     cell: Option<std::sync::Weak<super::LiveAdmissions>>,
+    /// R10-GRANT, THE FEE THE LEASE IS RENEWED FOR: the largest per-request fee an admission on
+    /// this bucket judged against the lease ([`FleetCaps::check`], with the fee its plane is
+    /// charged). Decided at admission and only read here: the tick's renewal asks room for one
+    /// more admission at exactly this fee ([`GovState::renew_fleet_grants`]), never a fee of its
+    /// own. Kept by every restart ([`Lease::reopened`]): the bucket's admissions still pay it in
+    /// the next window. 0 until an admission judged on the lease (the renewal then asks for one
+    /// minor unit, [`demand`]).
+    fee: i64,
 }
 
 /// How many cold-read merges a lease holds unsettled. Every admission check and every tick settles
@@ -297,6 +305,10 @@ impl FleetCaps {
         else {
             return Err(first);
         };
+        // R10-GRANT: the fee this admission pays is the one the tick renews the lease for
+        // ([`Lease::fee`]); recorded before any refusal, so a lease no grant reached yet is
+        // renewed for the fee its admissions need.
+        lease.fee = lease.fee.max(fee);
         lease.settle(cost);
         if lease.blind {
             return Err(Short {
@@ -1098,8 +1110,9 @@ impl GovState {
 
     /// M10 COLD PATH (live since the switch): THE TICK'S FLEET GRANT RENEWAL. From this node's
     /// in-memory spend on each lease it holds for the current window, ask the fleet ledger for what
-    /// one more admission charging `fee` needs plus as much again as the node has used (renewing
-    /// AHEAD, so admission finds credit already held and makes no store call), and commit every
+    /// one more admission charging the lease's fee ([`Lease::fee`], decided at admission, never a
+    /// fee of the tick's own) needs plus as much again as the node has used (renewing AHEAD, so
+    /// admission finds credit already held and makes no store call), and commit every
     /// ask as ONE candidate of its own, fleet cap rows only, keyed by (bucket, window) with every
     /// count under its unit's name ([`FleetCapStore::renew_retaining`]): grants never ride the
     /// line batch, and a conflict re-reads and retries those rows alone. Answers how many leases
@@ -1119,7 +1132,6 @@ impl GovState {
     pub async fn renew_fleet_grants(
         &self,
         cost: &crate::cost::CostBasis,
-        fee: i64,
         now: u64,
     ) -> Result<usize, crate::persistence::fleet_caps::Error> {
         if !self.fleet.enabled() {
@@ -1187,7 +1199,8 @@ impl GovState {
                 continue;
             };
             let used = current.less(&lease.base);
-            let Some(ask) = renewal_ask(&lease.caps, &lease.extras, &used, &lease.granted, fee)
+            let Some(ask) =
+                renewal_ask(&lease.caps, &lease.extras, &used, &lease.granted, lease.fee)
             else {
                 continue;
             };
@@ -1406,6 +1419,7 @@ impl Lease {
             merged: Merged::default(),
             blind: false,
             cell: None,
+            fee: 0,
         }
     }
 
@@ -1535,6 +1549,8 @@ impl Lease {
     ) -> Self {
         let mut lease = Self::open_with(window, kind, caps, unit, extras, current);
         lease.generation = self.generation.wrapping_add(1);
+        // The fee the bucket's admissions pay is no fact of the window: kept by every restart.
+        lease.fee = self.fee;
         if self.window != window || self.kind != kind {
             return lease;
         }
@@ -2217,3 +2233,7 @@ mod cold_read_cases;
 #[cfg(test)]
 #[path = "tests/fleet_cap_lease_open_cases.rs"]
 mod lease_open_cases;
+
+#[cfg(test)]
+#[path = "tests/fleet_cap_fee_renewal_cases.rs"]
+mod fee_renewal_cases;

@@ -1123,7 +1123,7 @@ fn work_held(node: &GovState, cm: &CostBasis, key: &VirtualKey, now: u64) -> boo
 
 /// The tick's grant renewal on `node` at `now`.
 async fn tick(node: &GovState, cm: &CostBasis, now: u64) {
-    node.renew_fleet_grants(cm, 0, now)
+    node.renew_fleet_grants(cm, now)
         .await
         .expect("the tick's renewal settles");
 }
