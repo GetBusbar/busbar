@@ -2006,8 +2006,9 @@ impl HttpIn {
     pub(crate) fn caller_head(
         &self,
         fields: &[Box<str>],
+        unit: crate::auth_bindings::caller_source::CallerUnit,
     ) -> crate::auth_bindings::caller_source::AdmittedHead {
-        crate::auth_bindings::caller_source::AdmittedHead::capture(fields, |keep| {
+        crate::auth_bindings::caller_source::AdmittedHead::capture(fields, unit, |keep| {
             self.each_field(|name, value| keep(name, value));
         })
     }

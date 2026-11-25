@@ -441,7 +441,10 @@ fn phase_b_every_declared_caller_carrier_is_withheld_from_the_plane() {
         vec![("content-type".to_owned(), b"application/json".to_vec())],
         "no declared caller carrier is lent to the plane"
     );
-    let captured = http.caller_head(&[Box::from("x-byok-chosen")]);
+    let captured = http.caller_head(
+        &[Box::from("x-byok-chosen")],
+        crate::auth_bindings::caller_source::CallerUnit::default(),
+    );
     let carrier = |field: &str| {
         crate::auth_bindings::caller_source::choose_carrier(
             &[busbar_ports::auth::DeclaredCarrier {
@@ -656,7 +659,12 @@ fn t5_a_seat_with_no_caller_member_executes_nothing_of_this() {
             .caller_fields
             .as_deref()
             .and_then(|routes| routes.fields(POOL))
-            .map(|fields| http.caller_head(fields))
+            .map(|fields| {
+                http.caller_head(
+                    fields,
+                    crate::auth_bindings::caller_source::CallerUnit::default(),
+                )
+            })
     };
     let http = || {
         HttpIn::new(

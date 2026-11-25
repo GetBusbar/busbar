@@ -1792,7 +1792,21 @@ impl PortEgress {
                     .as_deref()
                     .and_then(|routes| routes.fields(set)),
             )
-            .map(|(http, fields)| http.caller_head(fields));
+            .map(|(http, fields)| {
+                // The unit the walk serves, for its one audit row (designer 2A-sec Q1, Q3): its verified principal
+                // (anonymous when none) and the configured name of its member set.
+                http.caller_head(
+                    fields,
+                    crate::auth_bindings::caller_source::CallerUnit {
+                        unit: facts.unit.get(),
+                        principal: facts
+                            .subject
+                            .as_deref()
+                            .map_or_else(|| crate::auth::native_chain::ANONYMOUS.into(), Box::from),
+                        set: route.member_set.as_str().into(),
+                    },
+                )
+            });
         if let Some(receipt) = receipt {
             route.native_member_grants = Some(Arc::clone(receipt.shared_member_grants()));
         }

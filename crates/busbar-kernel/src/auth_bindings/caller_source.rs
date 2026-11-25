@@ -313,19 +313,24 @@ pub struct CallerUnit {
     pub set: Box<str>,
 }
 
-/// The held carrier lines (lowercase field, the line's value as wiped secret bytes), and the unit's one-time
-/// audit latch.
+/// The held carrier lines (lowercase field, the line's value as wiped secret bytes), the unit they belong to, and
+/// the unit's one-time audit latch.
 struct AdmittedInner {
     lines: Vec<(Box<str>, busbar_contract::secure::SecureVec)>,
+    unit: CallerUnit,
     audited: std::sync::atomic::AtomicBool,
 }
 
 impl AdmittedHead {
     /// The lines of `fields` (lowercase) that `each` hands over (each head field, name and value, in the head's
     /// order): the first header line of each field, its value copied once into wiped bytes; any later line of
-    /// the field is not kept (the grammar reads the first).
+    /// the field is not kept (the grammar reads the first). `unit`: the unit the walk serves, for its one audit row.
     #[must_use]
-    pub fn capture(fields: &[Box<str>], each: impl FnOnce(&mut dyn FnMut(&str, &[u8]))) -> Self {
+    pub fn capture(
+        fields: &[Box<str>],
+        unit: CallerUnit,
+        each: impl FnOnce(&mut dyn FnMut(&str, &[u8])),
+    ) -> Self {
         tally_caller_work();
         let mut lines: Vec<(Box<str>, busbar_contract::secure::SecureVec)> =
             Vec::with_capacity(fields.len());
@@ -346,28 +351,38 @@ impl AdmittedHead {
         });
         Self(std::sync::Arc::new(AdmittedInner {
             lines,
+            unit,
             audited: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 
-    /// A test's admitted head of unit `unit` (RED STUB, byok audit Q1-Q3: the unit is not kept yet).
+    /// A test's admitted head of unit `unit`: every field of `head`, captured as a walk captures its carriers.
     #[cfg(test)]
     #[must_use]
     pub fn for_unit(head: http::HeaderMap, unit: CallerUnit) -> Self {
-        let _ = unit;
-        Self::new(head)
-    }
-
-    /// A test's admitted head: every field of `head`, captured as a walk captures its carriers.
-    #[cfg(test)]
-    #[must_use]
-    pub fn new(head: http::HeaderMap) -> Self {
         let fields: Vec<Box<str>> = head.keys().map(|name| name.as_str().into()).collect();
-        Self::capture(&fields, |keep| {
+        Self::capture(&fields, unit, |keep| {
             for (name, value) in &head {
                 keep(name.as_str(), value.as_bytes());
             }
         })
+    }
+
+    /// A test's admitted head of no particular unit ([`Self::for_unit`]).
+    #[cfg(test)]
+    #[must_use]
+    pub fn new(head: http::HeaderMap) -> Self {
+        Self::for_unit(head, CallerUnit::default())
+    }
+
+    /// Rule 8, audit half (designer 2A-sec Q1): the unit's ONE audit row, written by the resolution point's Caller
+    /// arm with the value it already holds (no second read, no second source test), once per unit
+    /// ([`Self::first_audit`]), under the unit's principal and naming its member set.
+    pub fn audit(&self, value: &[u8]) {
+        if self.first_audit() {
+            let unit = &self.0.unit;
+            audit_unit(unit.unit, &unit.set, value, &unit.principal);
+        }
     }
 
     /// Whether this is the first time the unit asks to be audited (sets the latch; no lock).
@@ -832,9 +847,14 @@ impl FingerprintKey {
 #[must_use]
 pub fn audit_resource(unit: u64, key: Option<&FingerprintKey>, value: &[u8]) -> String {
     let mut out = format!("unit:{unit} source=caller");
-    if let Some((key, print)) = key.and_then(|k| k.fingerprint(value).map(|p| (k, p))) {
+    if let Some(key) = key {
+        // A key is held: the fingerprint, or `unavailable` when the MAC could not be made (never a row that reads
+        // as the no-key one).
         out.push_str(" fp=");
-        out.push_str(&print);
+        match key.fingerprint(value) {
+            Some(print) => out.push_str(&print),
+            None => out.push_str("unavailable"),
+        }
         out.push_str(" keygen=");
         out.push_str(key.generation());
     }
@@ -851,12 +871,20 @@ pub fn warn_if_no_fingerprint_key() {
     }
 }
 
+/// The most characters of a member set's name a caller-credential audit row carries.
+const AUDIT_SET_CHARS: usize = 128;
+
 /// THE ONE AUDIT ROW OF A CALLER-SOURCE UNIT, written where its key is in hand (the resolution point), once per
 /// unit (the latch is [`AdmittedHead::first_audit`]): `source=caller`, and the keyed fingerprint with its generation. Only here: never a metric label, a log
 /// line, a usage row or an error text. No deployment key: no fingerprint (the boot said so, [`warn_if_no_fingerprint_key`]).
-pub fn audit_unit(unit: u64, value: &[u8], principal: &str) {
+/// The row names the member set the unit served (`set=<configured name>`, at most 128 characters;
+/// designer 2A-sec Q3): with B1 (a fallback never crosses a source or a provider) one row per unit says whose key
+/// was used where. Its principal is the unit's verified one (anonymous when none).
+pub fn audit_unit(unit: u64, set: &str, value: &[u8], principal: &str) {
     let key = FINGERPRINT_KEY.get();
-    let resource = audit_resource(unit, key, value);
+    let mut resource = audit_resource(unit, key, value);
+    resource.push_str(" set=");
+    resource.extend(set.chars().take(AUDIT_SET_CHARS));
     #[cfg(test)]
     CALLER_AUDIT_ROWS.with(|rows| {
         rows.borrow_mut()

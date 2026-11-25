@@ -2366,7 +2366,7 @@ impl EgressFarEnd<'_> {
             min_valid_s: 0,
             framed: binding.framed() && (request.open_body || request.need == RIDE_MESSAGES),
         };
-        let credential = binding
+        binding
             .credential(
                 busbar_ports::CallCx {
                     deadline: now.at + Duration::from_millis(self.attempt_cap(now.millis)),
@@ -2380,20 +2380,7 @@ impl EgressFarEnd<'_> {
                 // egress.
                 self.route.admitted.as_ref(),
             )
-            .await;
-        if credential.is_ok() {
-            // Rule 8, audit half: the unit's one row, under its verified principal (anonymous when it has none).
-            let anonymous = busbar_contract::caps::PrincipalId::anonymous();
-            binding.audit_caller_unit(
-                self.route.admitted.as_ref(),
-                self.route.unit.get(),
-                self.route
-                    .subject
-                    .as_deref()
-                    .unwrap_or_else(|| anonymous.as_str()),
-            );
-        }
-        credential
+            .await
     }
 
     /// A caller-mode member's credential for this attempt: the walk's verified subject's own grant,
