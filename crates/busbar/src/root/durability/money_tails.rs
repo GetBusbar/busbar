@@ -465,7 +465,16 @@ impl TailBook {
     /// unsaved stamp is set by the first tail since the flusher took the outbox (one load
     /// otherwise). IT READS NO CLOCK: the stamp is the last committed batch (the doctor's 15:4x
     /// point; the request's one decision reading is the gate's). A refused tail is counted here
-    /// as well as by the seam.
+    /// as well as by the seam (coded and counted there once, `seam::finish`, site `tail_refused`).
+    ///
+    /// AN EMPTY TAIL IS NOT HELD (R40490 kept): the seam hands one only for a unit end that nets
+    /// to zero and is kept (`seam::UnitEnd::kept`, the native ordinary transfer), so every unit end
+    /// emits its one tail; it carries no money, so nothing here needs it: the writer would commit
+    /// it with no row (`MoneyWriter::tick`: an empty tail is committed at once, writing nothing),
+    /// no per-unit commit signal is taken from the outbox (its unit is never read, see `take`),
+    /// and the native entry's retirement is its money GENERATION, stamped when its transfer
+    /// answered `Ok(true)` (root `plane_node::native`, `tail_handed`), whether a tail was held or
+    /// not. Holding it would only stamp the latch and take an outbox place for nothing.
     pub(crate) fn hand(&self, built: Built) {
         match built.tail {
             Ok(tail) if !tail.is_empty() => {
@@ -486,6 +495,7 @@ impl TailBook {
                     bound.latch.unsaved_since_last_commit();
                 }
             }
+            // Empty (a kept net-zero unit end): no money, nothing to hold (above).
             Ok(_) => {}
             Err(_) => {
                 self.refused.fetch_add(1, Ordering::Relaxed);

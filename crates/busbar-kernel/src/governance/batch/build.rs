@@ -17,10 +17,13 @@
 //!   `released`): a clamped refund (nothing left to take back) adds nothing;
 //! - metering: the identity and counts the pending accumulator took ([`metered`]).
 //!
-//! A HELD SESSION reports cumulative usage. Today a running report publishes nothing (the end
-//! bills the last report once), so the dark seam tails nothing at a running report and the end's
-//! tail carries the whole session. [`SessionCursor`] is how a running report tails only its
-//! DELTA since the session's last tail, once the switch decides that running reports publish.
+//! A HELD SESSION reports cumulative usage. M10 B2b (money doctor's ruling, ported onto the
+//! switch's cold path): every accepted running report publishes its DELTA since the session's last
+//! published total ([`SessionCursor::advance`]) to the cells, the metering rows and a tail-only
+//! item, and the end publishes only the SIGNED remainder ([`SessionCursor::remainder`], negative
+//! where the end bills less than was published; `session_returned`): the sum of a session's
+//! tails is exactly its end bill. A report that lowers a class below what was published is refused
+//! ([`SessionCursor::lowers`], [`LOWERED_REASON`]).
 
 use std::collections::BTreeMap;
 
@@ -100,6 +103,30 @@ pub(crate) fn accrued(
                 tail.add_cell(key(bucket, window, segment), n.micros())?;
             }
         }
+    }
+    Ok(())
+}
+
+/// A HELD SESSION'S NEGATIVE REMAINDER AS RETURNED (`GovState::record_session_returned`): per
+/// class, the micro-units actually given back on `(bucket, window)` (negative), on the lane and in
+/// the cohort its running reports were [`accrued`] under, so they net against them exactly. A
+/// clamped class carries only what was returned.
+pub(crate) fn session_returned(
+    tail: &mut MoneyTail,
+    bucket: &str,
+    window: u64,
+    lane: &str,
+    era: BudgetEra,
+    applied: &BTreeMap<&str, i128>,
+) -> Result<(), TailError> {
+    let tag = era_tag(era);
+    for (unit, change) in applied {
+        let segment = Segment::Unit {
+            lane: String::from(lane),
+            unit: String::from(*unit),
+            era: tag.clone(),
+        };
+        tail.add_cell(key(bucket, window, segment), *change)?;
     }
     Ok(())
 }
@@ -246,8 +273,9 @@ pub fn metered(
 /// A HELD SESSION'S TAIL CURSOR: the cumulative counts its tails have carried so far, so each
 /// cumulative report tails only its delta. Exact (micro-unit `Count`s), by value, owned by the
 /// session's unit. A report that lowers a class tails nothing and leaves the cursor as it was
-/// (metering rows are never negative); the next report at or above the tailed counts tails the
-/// whole difference, and the session's end tails what its billed counts add beyond the cursor.
+/// (the money refuses it); the next report at or above the tailed counts tails the whole
+/// difference, and the session's end tails the SIGNED difference of its billed counts over the
+/// cursor ([`Self::remainder`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionCursor {
     tailed: BTreeMap<String, Count>,
@@ -299,6 +327,79 @@ impl SessionCursor {
         self.tailed = tailed;
         Ok(delta)
     }
+
+    /// Whether `cumulative` states a class below what this cursor already published (a class it
+    /// published and no longer names counts as zero). Such a report cannot be honoured: published
+    /// money is not unpublished by a tail, so the money refuses it ([`LOWERED_REASON`]).
+    pub fn lowers(&self, cumulative: &BTreeMap<String, Count>) -> bool {
+        self.tailed
+            .iter()
+            .any(|(class, held)| cumulative.get(class).copied().unwrap_or_default() < *held)
+    }
+
+    /// THE END'S SIGNED REMAINDER (designer M10-SESSION-END-BELOW-PUBLISHED option 1): per class,
+    /// `total` (a held session's final billed counts) minus what its running reports already
+    /// published, NEGATIVE where the end bills less (a published class `total` leaves out returns
+    /// all of it); zero classes left out. The session's tails then sum to exactly `total`. A
+    /// negative class only ever returns what this cursor published, so it is bounded by the
+    /// session's own published count of that class (designer binding 2). Refused only out of range.
+    pub fn remainder(
+        &self,
+        total: &BTreeMap<String, Count>,
+    ) -> Result<BTreeMap<String, Count>, TailError> {
+        let mut rest = BTreeMap::new();
+        for (class, n) in total {
+            let held = self.tailed.get(class).copied().unwrap_or_default();
+            let left = n.checked_sub(held).map_err(TailError::Meter)?;
+            if !left.is_zero() {
+                rest.insert(class.clone(), left);
+            }
+        }
+        for (class, held) in &self.tailed {
+            if !total.contains_key(class) && !held.is_zero() {
+                let left = Count::ZERO.checked_sub(*held).map_err(TailError::Meter)?;
+                rest.insert(class.clone(), left);
+            }
+        }
+        Ok(rest)
+    }
+}
+
+/// The coded reason a held session's report that LOWERS a class below its published total is
+/// refused with (M10 B2b): the report is rejected as invalid usage (`Checkpoint::Unpriced`) and the
+/// session runs on its previous totals. Logged with this reason and counted ([`lowered_total`]).
+pub const LOWERED_REASON: &str = "session_usage_lowered";
+
+static LOWERED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many held-session reports stated a class below what was already published, in this
+/// process ([`LOWERED_REASON`]).
+pub fn lowered_total() -> u64 {
+    LOWERED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Count one lowered report ([`lowered_total`]).
+pub fn count_lowered() {
+    LOWERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The reason a held session's negative remainder that could NOT be returned in full to a budget
+/// cell is logged with: the cell no longer held what the session published there (a correction
+/// took it, or the cell was released). Never below zero, never silent: what could not be returned
+/// is counted ([`session_clamped_total`]) and the tail carries only what was returned.
+pub const SESSION_CLAMP_REASON: &str = "session_remainder_clamped";
+
+static SESSION_CLAMPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many (cell, class) returns of a held session's negative remainder were clamped at zero in
+/// this process ([`SESSION_CLAMP_REASON`]).
+pub fn session_clamped_total() -> u64 {
+    SESSION_CLAMPED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Count one clamped return ([`session_clamped_total`]).
+pub fn count_session_clamped() {
+    SESSION_CLAMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// RULING 5, the unit side: the usage counts a unit's tail moves, per class, on each
