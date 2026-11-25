@@ -493,12 +493,14 @@ async fn a_renewal_the_store_never_answers_is_adopted_once_when_the_store_recove
 
 // --- (3) two ticks race the same renewal --------------------------------------------------------
 
-/// A second tick starts while the first tick's renewal is in flight. It must not plan a renewal
-/// of its own on the record the first is about to change: it finds the first attempt retained,
-/// is told that attempt is being driven, and adopts nothing. The first adopts its answer once.
-/// One crossing, one grant, in the record and in memory.
+/// A second tick starts while the first tick's renewal is in flight. The two are SERIALIZED by
+/// the one claim lock (`FleetCaps::claiming`, held by a renewal from its first lease read through
+/// the adoption of its answers): the second waits on it, sending and reading nothing, while the
+/// first's send is parked unanswered. Released, the first adopts its answer once; the second then
+/// runs on the adopted lease and plans nothing new for the same window. One crossing, one grant,
+/// in the record and in memory.
 #[tokio::test]
-async fn two_ticks_racing_one_renewal_grant_it_once() {
+async fn two_ticks_racing_serialize_on_the_claim_lock_and_grant_it_once() {
     install_fixture();
     let faulty = Faulty::new();
     let store = started_over(&faulty).await;
@@ -511,19 +513,37 @@ async fn two_ticks_racing_one_renewal_grant_it_once() {
     let first = a.renew_fleet_grants(&cm, NOW);
     let second = async {
         faulty.entered.notified().await;
-        let raced = a.renew_fleet_grants(&cm, NOW).await;
+        // The first tick's send is parked in flight, under the claim lock.
+        assert!(
+            a.fleet.claiming.try_lock().is_err(),
+            "the first tick holds the claim lock across its parked send"
+        );
+        let mut raced = std::pin::pin!(a.renew_fleet_grants(&cm, NOW));
+        assert!(
+            futures::FutureExt::now_or_never(raced.as_mut()).is_none(),
+            "the second tick waits on the claim lock while the first renewal is in flight"
+        );
+        assert!(
+            faulty.crossings().is_empty(),
+            "nothing crossed while the first send is parked: the waiting tick sent nothing"
+        );
         faulty.release.notify_one();
-        raced
+        raced.await
     };
-    let (first, _second) = tokio::join!(first, second);
+    let (first, second) = tokio::join!(first, second);
     assert!(first.is_ok(), "the first tick settles: {first:?}");
+    assert!(
+        second.is_ok(),
+        "the second tick settles after it: {second:?}"
+    );
     let granted = record_micros(&store).await;
     assert!(granted > 0);
     assert_eq!(
         faulty.crossings(),
         [Seen::Applied],
-        "one renewal crossed: the racing tick sent nothing of its own"
+        "one renewal crossed: the serialized tick sent nothing of its own"
     );
+    assert_eq!(faulty.generation(), 1, "exactly one grant applied");
     assert_eq!(held_micros(&a), granted, "one grant, adopted once");
 
     tick(&a, &cm).await;
