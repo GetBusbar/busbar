@@ -790,6 +790,135 @@ fn e2e_xdialect_selftest_judges_aip193_bare_refusals_and_the_unheld_outcome() {
     assert_eq!(xdialect::unheld_pinned("llm"), 0);
 }
 
+/// A signed webhook route through core: a caller with no verified signature is told core's one
+/// unverified answer before admission (nothing dialled, no unit), and a signed delivery is
+/// acknowledged by the plane itself (nothing dialled, no unit). Each planted fault is reported.
+#[test]
+fn e2e_xdialect_selftest_judges_core_refusals_and_the_planes_own_answers() {
+    // The Standard Webhooks specification's own example delivery and its signature.
+    let secret = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        "MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw",
+    )
+    .expect("the example secret");
+    assert_eq!(
+        xdialect::standard_webhooks_signature(
+            &secret,
+            "msg_p5jXN8AQM9LWM0D4loKWxJek",
+            "1614265330",
+            br#"{"test": 2432232314}"#,
+        ),
+        "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE="
+    );
+
+    let cell = selftest_cell("alpha");
+    let refusal = spec::Refusal {
+        status: 401,
+        kind: "authentication_error".to_owned(),
+        words: "the OpenAI webhook receiver accepts only a delivery whose signature was verified"
+            .to_owned(),
+        audit: None,
+    };
+    let answered = |status: u16, media: &str, body: &[u8]| Answered {
+        status,
+        headers: vec![("content-type".to_owned(), media.to_owned())],
+        body: body.to_vec(),
+        complete: true,
+        ..Answered::default()
+    };
+    let clean = Aftermath {
+        dialled: 0,
+        records: &[],
+        audit: &[],
+    };
+    let core = answered(401, "application/json", e2e_support::UNVERIFIED_BODY);
+    assert!(
+        xdialect::core_refusal_holds(&refusal, &core, &clean).is_empty(),
+        "core's one unverified answer holds"
+    );
+    // The plane's own 401 is not core's answer: the caller reached the plane.
+    let planes = answered(
+        401,
+        "application/json",
+        br#"{"error":{"type":"authentication_error","message":"the OpenAI webhook receiver accepts only a delivery whose signature was verified"}}"#,
+    );
+    reported(
+        &cell,
+        &xdialect::core_refusal_holds(&refusal, &planes, &clean),
+        4,
+        &["not core's one unverified answer"],
+    );
+    // An unserved route's 404 (loop 40576: the route was bound to no verifier).
+    let unserved = answered(
+        404,
+        "application/json",
+        br#"{"error":{"code":"not_found","message":"the requested resource was not found"}}"#,
+    );
+    reported(
+        &cell,
+        &xdialect::core_refusal_holds(&refusal, &unserved, &clean),
+        4,
+        &["status 404"],
+    );
+    let record = tree(r#"{"unit":"u-1","usage":{"classes":{},"fee_count":0}}"#);
+    let sealed = Aftermath {
+        dialled: 1,
+        records: std::slice::from_ref(&record),
+        audit: &[],
+    };
+    let leaked = xdialect::core_refusal_holds(&refusal, &core, &sealed);
+    reported(&cell, &leaked, 4, &["dialled the far ends 1"]);
+    reported(&cell, &leaked, 4, &["sealed 1 unit record"]);
+
+    // The plane's own acknowledgement of a signed delivery.
+    let side = tree(
+        r#"{"local_answer":{"received":true,"response_id":"resp_abc","type":"response.completed"}}"#,
+    );
+    let ack = answered(
+        200,
+        "application/json",
+        br#"{"received":true,"response_id":"resp_abc","type":"response.completed"}"#,
+    );
+    assert!(
+        xdialect::local_answer_holds(&side, &ack, 0, &[]).is_empty(),
+        "the plane's own acknowledgement holds"
+    );
+    reported(
+        &cell,
+        &xdialect::local_answer_holds(&side, &core, 0, &[]),
+        3,
+        &["status 401"],
+    );
+    let other = answered(
+        200,
+        "application/json",
+        br#"{"received":true,"response_id":"resp_other","type":"response.completed"}"#,
+    );
+    reported(
+        &cell,
+        &xdialect::local_answer_holds(&side, &other, 0, &[]),
+        3,
+        &["resp_other"],
+    );
+    reported(
+        &cell,
+        &xdialect::local_answer_holds(&side, &ack, 2, &[]),
+        2,
+        &["dialled the far ends 2"],
+    );
+    reported(
+        &cell,
+        &xdialect::local_answer_holds(&side, &ack, 0, std::slice::from_ref(&record)),
+        3,
+        &["sealed 1 unit record"],
+    );
+    let unstated = xdialect::local_answer_holds(&tree("{}"), &ack, 0, &[]);
+    assert!(
+        unstated.iter().any(|f| f.bad_case),
+        "a local row that states no answer is a bad case: {unstated:?}"
+    );
+}
+
 #[test]
 fn e2e_xdialect_selftest_framings_round_trip_and_see_a_cut() {
     // The CRC catalogue's check value of CRC-32/ISO-HDLC.
