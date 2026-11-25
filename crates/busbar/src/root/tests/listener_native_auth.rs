@@ -5735,3 +5735,144 @@ async fn a_snapshot_that_cannot_be_paid_for_is_not_an_unpaid_credential_head() {
     );
     drop(held);
 }
+
+// ----------------------------------------------------------------------------------------------
+// MEDIA-OWNED (REALTIME-CALLS-CORE, 2A-sec r4): a call whose life is its media session's outlives
+// its connection's stop (`serving::stop_slots`), so a revocation or a drain ends it explicitly
+// (`serving::MediaCalls`). Per slot it is told or cancelled, never skipped: a request that becomes
+// media-owned after the connection's calls were ended (a sibling's answer checked during the drain;
+// or between the revocation's end and the connection's stop) is ended too, and while calls are held
+// a revocation is still waited on after a drain.
+
+/// Two requests on a connection of their own (streams 1 and 3), its ingress holding both as its
+/// supervisor holds them, and the requests (alive, so neither is cancelled by its drop).
+fn two_calls(
+    rig: &Rig,
+) -> (
+    NativeIngress,
+    CompletingPhysicalRequest,
+    CompletingPhysicalRequest,
+) {
+    let connection = rig.connect();
+    let (first, first_owner) = Rig::arrive_classed(
+        &connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        1,
+        KEYED,
+        Vec::new(),
+    );
+    let (second, second_owner) = Rig::arrive_classed(
+        &connection,
+        &rig.budget,
+        AdmissionClass::Data,
+        3,
+        KEYED,
+        Vec::new(),
+    );
+    let mut ingress = NativeIngress::new(
+        connection,
+        Arc::clone(&rig.budget),
+        AdmissionClass::Data,
+        1024,
+        None,
+        None,
+    );
+    for (stream, owner) in [(1, first_owner), (3, second_owner)] {
+        ingress.slots.push(InputSlot {
+            stream,
+            deadline: None,
+            body_started: tokio::time::Instant::now(),
+            body_deadline: Instant::now() + Duration::from_secs(5),
+            pending: None,
+            body: None,
+            owner: Arc::new(owner),
+            node: None,
+            carrier_reported: false,
+            refused: None,
+            answered_at_head: false,
+        });
+    }
+    (ingress, first, second)
+}
+
+/// The end core told `request`'s call (its plane's END_* word), if it was told one.
+fn told_end(request: &CompletingPhysicalRequest) -> Option<u32> {
+    let ending = request.binding().ending();
+    let told = *ending.borrow();
+    told.map(|ending| ending.reason)
+}
+
+/// Whether `request` was cancelled.
+fn cancelled_call(request: &CompletingPhysicalRequest) -> bool {
+    matches!(
+        request.binding().check_live(),
+        Err(busbar_kernel::inbound::native::ArrivalRefusal::Cancelled)
+    )
+}
+
+/// r4, the revocation: the second call's answer is checked (it becomes media-owned) after the
+/// revocation told the connection's calls and before the connection's stop, which then spares it.
+/// It is still ended as revoked (or cancelled) on the supervisor's next pass: a revoked key keeps
+/// no call.
+#[tokio::test]
+async fn a_call_media_owned_after_its_connections_revocation_is_ended_too() {
+    let rig = Rig::new().await;
+    let (ingress, first, second) = two_calls(&rig);
+    let grace = Duration::from_secs(5);
+    let mut media = super::serving::MediaCalls::default();
+    first.binding().media_owns();
+
+    media.revoked(&ingress, grace);
+    assert_eq!(
+        told_end(&first),
+        Some(busbar_plugin_abi::plane::END_REVOKED),
+        "the call media-owned at the revocation is told it is revoked"
+    );
+    second.binding().media_owns();
+    super::serving::stop_slots(&ingress);
+    media.pass(&ingress, false, grace);
+    assert!(
+        told_end(&second) == Some(busbar_plugin_abi::plane::END_REVOKED) || cancelled_call(&second),
+        "a call media-owned after the revocation was neither told nor cancelled: it outlives its \
+         revoked key (told {:?})",
+        told_end(&second)
+    );
+    drop((ingress, first, second));
+}
+
+/// r4, the drain: the drain told the connection's one media-owned call; a sibling's answer is
+/// checked during the drain, and that call is ended as draining too. While the calls are held, the
+/// connection still waits on a revocation (a revoked key ends them), once.
+#[tokio::test]
+async fn a_call_media_owned_during_a_drain_is_ended_too_and_a_revocation_still_ends_it() {
+    let rig = Rig::new().await;
+    let (ingress, first, second) = two_calls(&rig);
+    let grace = Duration::from_secs(5);
+    let mut media = super::serving::MediaCalls::default();
+    first.binding().media_owns();
+
+    media.pass(&ingress, true, grace);
+    assert_eq!(
+        told_end(&first),
+        Some(busbar_plugin_abi::plane::END_DRAINING),
+        "the drain tells the held call"
+    );
+    second.binding().media_owns();
+    let watched = media.pass(&ingress, true, grace);
+    assert_eq!(
+        told_end(&second),
+        Some(busbar_plugin_abi::plane::END_DRAINING),
+        "a call media-owned during the drain is ended as draining too"
+    );
+    assert!(
+        watched,
+        "while its media-owned calls are held, the connection still waits on a revocation"
+    );
+    media.revoked(&ingress, grace);
+    assert!(
+        !media.pass(&ingress, true, grace),
+        "the revocation is handled once: it is not waited on again"
+    );
+    drop((ingress, first, second));
+}
