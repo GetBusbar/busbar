@@ -64,6 +64,12 @@ pub const REFUSAL: &str = "BUSBAR-8040 signing-key-in-use: this configuration re
      key first in auth.signing_keys_verify_only, apply it so the sealed state is re-sealed under \
      the new key, then remove the old key";
 
+/// The log line of a completed rotation ([`AtRestMarker::keep`] answered `true`): what the
+/// documented rotation waits for before it removes the previous key. Fixed text, no key, no id.
+pub const ROTATION_COMPLETE: &str = "auth.signing_key rotation complete: every state the store \
+     kept sealed under the previous key is re-sealed under the current one; the previous key may \
+     now be removed from auth.signing_keys_verify_only";
+
 fn encode(kids: &[String]) -> Vec<u8> {
     kids.join(",").into_bytes()
 }
@@ -177,8 +183,7 @@ impl AtRestMarker {
                 )
                 .await?;
             if applied {
-                // Red scaffolding: a completed rotation is not reported yet.
-                return Ok(false);
+                return Ok(completed && marked.iter().any(|kid| kid != current));
             }
         }
     }
