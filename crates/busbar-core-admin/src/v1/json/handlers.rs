@@ -4257,7 +4257,7 @@ where
     B: Into<Bytes> + Send + 'static,
 {
     match tokio::task::spawn_blocking(build).await {
-        Ok(body) => openapi_document_response(body),
+        Ok(body) => committed_openapi_response(body),
         Err(join_err) => {
             diag_error!(
                 busbar_kernel::diagnostics::ADMIN_STORE_TASK_JOIN_FAILED,
@@ -4270,7 +4270,7 @@ where
     }
 }
 
-pub(super) fn openapi_document_response(body: impl Into<Bytes>) -> Response {
+pub(super) fn committed_openapi_response(body: impl Into<Bytes>) -> Response {
     (
         StatusCode::OK,
         [(CONTENT_TYPE, busbar_contract::protocol::APPLICATION_JSON)],

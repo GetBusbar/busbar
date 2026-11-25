@@ -2686,9 +2686,10 @@ impl<N: Needs> PlaneAdapter<N> {
         &self.proxy
     }
 
+    /// The early check before a call is prepared: LIVE, or PROBE (the call gate lets the one probe in).
     fn live(&self) -> Result<usize, PortError> {
         let inst = self.proxy.instance();
-        if inst.is_live() {
+        if inst.may_enter() {
             Ok(inst.max_out)
         } else {
             Err(PortError::Call(CallError::Quarantined))

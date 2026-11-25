@@ -111,4 +111,27 @@ mod tests {
             );
         }
     }
+
+    /// PLUGIN-FAULT-POLICY N3 point 6: `plugins.breakers.<instance>` refusals reuse BUSBAR-3110, so
+    /// the code's published page (summary and action) says so and names the block, its one-hour
+    /// ceiling and the instance-name refusals: an operator who reads the page for a plugin refusal
+    /// finds the key they wrote.
+    #[test]
+    fn the_breaker_code_page_names_the_plugin_breaker_block() {
+        let page = &super::super::CONFIG_MEMBER_SET_BREAKER_INVALID;
+        assert_eq!(page.code, 3110);
+        for (field, text) in [("summary", page.summary), ("action", page.action)] {
+            assert!(
+                text.contains("plugins.breakers.<instance>"),
+                "BUSBAR-3110 {field} names the plugin block: {text}"
+            );
+        }
+        for words in ["3600", "two kinds", "no configured plugin instance"] {
+            assert!(
+                page.summary.contains(words),
+                "BUSBAR-3110 summary states `{words}`: {}",
+                page.summary
+            );
+        }
+    }
 }
