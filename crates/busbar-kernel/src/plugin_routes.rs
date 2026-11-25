@@ -465,6 +465,29 @@ pub fn plane_routes(seats: &[crate::plane_driver::port::PortSeat]) -> Vec<PlaneR
         .collect()
 }
 
+/// The routes a plane image's describe states that core mounts on the data listeners, as claims
+/// of `instance` (RED STUB: none yet).
+#[must_use]
+pub fn described_plane_routes<'a>(
+    instance: &'a str,
+    routes: &'a [busbar_ports::plane::RouteInfo],
+) -> Vec<PlaneRoute<'a>> {
+    let _ = (instance, routes);
+    Vec::new()
+}
+
+/// Publish the described plane routes the configuration check judges (RED STUB: nothing kept).
+pub fn publish_described_plane_routes(routes: &[PlaneRoute<'_>]) {
+    let _ = routes;
+}
+
+/// [`build_route_table`] beside the published described plane routes (RED STUB: no planes).
+pub fn build_route_table_beside_described(
+    decls: Vec<RouteDecl>,
+) -> Result<PluginRouteTable, String> {
+    build_route_table(decls)
+}
+
 /// Judge every declaration by the one path-claim rule ([`confine`] for placement, then
 /// [`crate::path_claims::first_overlap`] across all of them), then index them. Called once per
 /// configuration generation at assembly (`appbuild`, boot preflight, and the opened export routes of
