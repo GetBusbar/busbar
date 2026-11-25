@@ -1198,38 +1198,30 @@ async fn self_mint_mode_policy_gates_exchange_login_and_refresh_before_mutation(
     }
 }
 
-/// One `POST /auth/token` over `router` presenting the fixture token `credential`: its status and
-/// JSON body.
+/// One `POST /auth/token` to the served data listener at `base`, presenting the fixture token
+/// `credential`: its status and JSON body.
 async fn exchange_once(
-    router: axum::Router,
+    client: &reqwest::Client,
+    base: &str,
     credential: &str,
 ) -> (axum::http::StatusCode, json::Value) {
     let response = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        tower::ServiceExt::oneshot(
-            router,
-            super::auth_admit_tests::charged(
-                axum::http::Request::builder()
-                    .method("POST")
-                    .uri("/auth/token")
-                    .header("authorization", format!("Bearer {credential}"))
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            ),
-        ),
+        client
+            .post(format!("{base}/auth/token"))
+            .bearer_auth(credential)
+            .send(),
     )
     .await
     .expect("the actual exchange is bounded")
-    .unwrap();
-    let status = response.status();
-    let body = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        axum::body::to_bytes(response.into_body(), 64 * 1024),
-    )
-    .await
-    .expect("the actual exchange body is bounded")
-    .unwrap();
-    (status, json::parse_value(&body).unwrap())
+    .expect("the data listener answers the exchange");
+    let status = axum::http::StatusCode::from_u16(response.status().as_u16())
+        .expect("the exchange answers an HTTP status");
+    let body = tokio::time::timeout(std::time::Duration::from_secs(10), response.bytes())
+        .await
+        .expect("the actual exchange body is bounded")
+        .expect("the exchange body reads");
+    (status, json::parse_value(&body[..]).unwrap())
 }
 
 /// Every `self_serve.mint` row of the admin audit log, once the pending rows are published.
@@ -1252,6 +1244,12 @@ async fn self_mint_rows() -> Vec<busbar_kernel::audit_ring::AuditEntry> {
 /// `self_serve.mint` / applied row on `subject:<sub>`, under the subject, naming the token-exchange
 /// path and never carrying the key. A refused headless mint still writes its rejected row, and no
 /// applied one.
+///
+/// The deployment boots in the production order (`native_admin`) and every exchange goes to its
+/// data listener: the first exchange provisions `user:<sub>` by publishing a new generation, and
+/// that generation is prepared by the boot's native candidate factory, which installs its data
+/// chain (`min3_admin_auth::install`) exactly as `main` wires it. A hand-built App whose rules carry
+/// no factory publishes a generation with no data chain, and its next exchange is the one 401.
 #[tokio::test]
 async fn a_headless_self_mint_is_audited_applied_without_the_key_and_a_refusal_rejected() {
     if !isolated_native_case("headless-mint-audit".to_string()).await {
@@ -1272,7 +1270,9 @@ async fn a_headless_self_mint_is_audited_applied_without_the_key_and_a_refusal_r
         .expect("stage the actual store archive");
     let settings = crate::root::test_plugins::application_store_settings(&directory);
     let verifier_module = crate::distribution::fixture_verifier::install(&directory);
-    let operator = crate::root::test_plugins::bind_operator_with_plugins(
+    // The start stage over the staged images, then the operator's binding, as `main` runs them
+    // before any configuration is read.
+    let operator = crate::distribution::rig::native_admin::bind_operator(
         &crate::root::test_plugins::trusted_config(&directory),
     );
     let operator_secret = directory.join("operator-token");
@@ -1280,8 +1280,10 @@ async fn a_headless_self_mint_is_audited_applied_without_the_key_and_a_refusal_r
     let signing = directory.join("signing-key");
     std::fs::write(&signing, hex::encode([9u8; 32]))
         .expect("write the actual configured signing key");
-    let deploy = busbar_kernel::config::deploy_from_deserializer(on_disk(&directory, serde_json::json!({
+    let mut document = json::json!({
         "providers": {},
+        // The file a generation is rebuilt from states the plaintext test listener's acceptance.
+        "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "identity-providers": {
             "corp": { "module": verifier_module, "settings": crate::distribution::fixture_verifier::settings("api://auth-self-groups") },
             (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
@@ -1294,69 +1296,33 @@ async fn a_headless_self_mint_is_audited_applied_without_the_key_and_a_refusal_r
         "groups": { "team": { "child_default": { "limits": [{ "budget": 500, "per": "month" }] } } },
         "store": { "module": module, "settings": settings },
         "advanced": {  },
-    })), &crate::root::boot::axis_test_grammar())
-    .expect("the product deployment parses");
-    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
-        .expect("the product deployment resolves");
-    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
-    let fresh = crate::root::test_plugins::provision_fresh_application_store(
-        &config,
-        &plugin_config,
-        &directory,
+    });
+    // Booted from its configuration file, as `main` boots: the exchange provisions the caller's
+    // personal group by building a fresh generation over that file.
+    document["plugins"] = crate::root::test_plugins::trusted_config_document(&directory);
+    let config_path = directory.join(CONFIG_FILE);
+    let providers_path = directory.join("providers.json");
+    std::fs::write(
+        &config_path,
+        json::to_string(&document).expect("the document serializes"),
     )
-    .await
-    .expect("the actual Store is provisioned");
-    let serving = fresh.serving();
-    let crate::root::min3_boot::fixture::Admitted {
-        core: anchor,
-        rules,
-    } = fresh
-        .initialize_unmarked(&config, &plugin_config)
-        .await
-        .expect("the actual Store bootstraps its config authority");
-    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
-        .expect("the actual Store supports conditional config records");
-    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
-        crate::root::test_plugins::plaintext_listeners(config),
-        plugin_config,
-        Some(overlay),
-        Default::default(),
-        Default::default(),
-        (Some(directory.join(CONFIG_FILE)), None),
-        None,
-        &rules,
-        Some(anchor),
-        true,
-    )
-    .await
-    .expect("the actual product builds the session deployment");
-    limits.stage_boot();
-    let _book = crate::root::boot::book(&app, &module)
-        .await
-        .expect("the actual Store binds rate-card history and usage recovery before activation");
-    limits.keep().await.expect("the product limits commit");
-    if let Some(rotate) = rotate {
-        rotate.await;
-    }
-    let (app, _native) = super::auth_admit_tests::with_native_data_warming(
-        app,
-        &busbar_kernel::config::resolve(&deploy, &Default::default())
-            .expect("the product deployment resolves"),
-        serving,
-        &["corp"],
-        // The fixture verifier holds no fetched key set, so no instance is warmed.
-        &[],
-    )
+    .expect("write the configuration file");
+    std::fs::write(&providers_path, b"{}").expect("write the providers file");
+    let served = Box::pin(crate::distribution::rig::native_admin::serve(
+        crate::distribution::rig::native_admin::AdminServing::new(
+            document,
+            crate::root::test_plugins::trusted_config(&directory),
+        )
+        .config_paths(Some(config_path), Some(providers_path)),
+    ))
     .await;
-    let gov = app
-        .governance
-        .as_ref()
-        .expect("the actual Store supplies governance")
-        .clone();
-    // Boot installs the native admin audit owner (`hydrate_all`); this hand-built app does the same.
-    busbar_kernel::audit::auditlog::register_test_audit_stream(&app).await;
-    let (router, _handle) =
-        busbar_kernel::router::build_router_with_limits(app, 64 * 1024, 1, false);
+    let base = format!("http://{}", served.data_addr);
+    let client = reqwest::Client::new();
+    let booted = served.current();
+    assert!(
+        booted.native_data.is_some(),
+        "precondition: the boot installs the configured data chain"
+    );
     let subject = format!("subject:{SUBJECT_PRINCIPAL}");
 
     // (1) A successful headless exchange: one applied row on the subject, without the key.
@@ -1366,8 +1332,19 @@ async fn a_headless_self_mint_is_audited_applied_without_the_key_and_a_refusal_r
         "api://auth-self-groups",
         json::json!({ "jti": "headless-mint-audit-1" }),
     );
-    let (status, body) = exchange_once(router.clone(), &first).await;
+    let (status, body) = exchange_once(&client, &base, &first).await;
     assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    // The mint provisioned `user:<sub>` by publishing a new generation, prepared as every
+    // production generation is: with its own data chain installed.
+    let provisioned = served.current();
+    assert!(
+        !Arc::ptr_eq(&booted, &provisioned),
+        "the first exchange's provision publishes a new generation"
+    );
+    assert!(
+        provisioned.native_data.is_some(),
+        "the provisioned generation carries its data chain"
+    );
     let api_key = body["api_key"]
         .as_str()
         .expect("the exchange issues a key")
@@ -1408,6 +1385,11 @@ async fn a_headless_self_mint_is_audited_applied_without_the_key_and_a_refusal_r
     );
 
     // (2) An admin disables the key: the next headless exchange is refused, and audited rejected.
+    let gov = provisioned
+        .governance
+        .as_ref()
+        .expect("the actual Store supplies governance")
+        .clone();
     gov.update_key_outcome_async(&key_id, Some(false), None)
         .await
         .expect("the disable commits")
@@ -1418,7 +1400,7 @@ async fn a_headless_self_mint_is_audited_applied_without_the_key_and_a_refusal_r
         "api://auth-self-groups",
         json::json!({ "jti": "headless-mint-audit-2" }),
     );
-    let (status, body) = exchange_once(router, &second).await;
+    let (status, body) = exchange_once(&client, &base, &second).await;
     assert_eq!(status, axum::http::StatusCode::FORBIDDEN, "{body}");
     assert!(body.get("api_key").is_none(), "a refusal issues no key");
     let rows = self_mint_rows().await;
@@ -1445,4 +1427,5 @@ async fn a_headless_self_mint_is_audited_applied_without_the_key_and_a_refusal_r
             .all(|row| !format!("{row:?}").contains(&api_key)),
         "no row carries the key: {rows:?}"
     );
+    served.stop().await;
 }
