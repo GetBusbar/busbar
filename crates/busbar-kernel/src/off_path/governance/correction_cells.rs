@@ -532,21 +532,73 @@ impl<'a> NodeCorrectionCells<'a> {
         *snapshot = Some(snapshot.map_or(generation, |seen| seen.max(generation)));
     }
 
-    /// Whether `candidate` debits a row below zero on the committed rows alone: it leans on
-    /// counts this node still holds in memory.
+    /// Whether `candidate` debits a segment below zero on the committed rows alone: it leans on
+    /// counts this node still holds in memory. Every segment is judged (CH4): each dated era on
+    /// its dated row, and the undated segment, which no row names: what the plain row holds
+    /// beyond its dated eras, moved by what the plain delta moves beyond the dated deltas. The
+    /// plain row alone is not enough: another era's counts can cover it while the undated segment
+    /// is debited past what it holds, and the below-zero repair would then erase the correction.
     fn leans_on_memory(candidate: &CorrectionCandidate<RowsSeen>) -> RecordStoreResult<bool> {
-        for delta in candidate.deltas.iter().filter(|delta| delta.micros < 0) {
-            let stored = candidate.guards.iter().find_map(|seen| {
+        // The row at `address` as the Store alone holds it, when the plan read memory into it.
+        fn stored<'c>(
+            candidate: &'c CorrectionCandidate<RowsSeen>,
+            address: &UsageAddress,
+        ) -> Option<&'c UsageLedger> {
+            candidate.guards.iter().find_map(|seen| {
                 seen.stored
                     .as_ref()
-                    .filter(|(at, _)| *at == delta.address)
+                    .filter(|(at, _)| at == address)
                     .map(|(_, row)| row)
-            });
-            let Some(row) = stored else {
+            })
+        }
+        // The lane a dated row's lane dates (`tag<SEP>lane`), none for its fee lanes.
+        let dated_lane = |lane: &str| {
+            lane.split_once(ERA_LANE_SEP)
+                .map(|(_, lane)| lane.to_owned())
+        };
+        for delta in candidate.deltas.iter().filter(|delta| delta.micros < 0) {
+            let Some(row) = stored(candidate, &delta.address) else {
                 continue;
             };
             let held = lane_count(row, &delta.lane, &delta.unit)?;
             if held.checked_add(delta.micros).is_none_or(|left| left < 0) {
+                return Ok(true);
+            }
+        }
+        for delta in &candidate.deltas {
+            let Some(plain) = stored(candidate, &delta.address) else {
+                continue;
+            };
+            let dated_at = UsageAddress {
+                bucket_id: era_bucket(&delta.address.bucket_id),
+                window_start: delta.address.window_start,
+            };
+            // A row read with no dated row beside it is a dated row itself: judged above.
+            let Some(dated) = stored(candidate, &dated_at) else {
+                continue;
+            };
+            let mut moved = delta.micros;
+            for era in candidate.deltas.iter().filter(|era| {
+                era.address == dated_at
+                    && era.unit == delta.unit
+                    && dated_lane(&era.lane).as_deref() == Some(delta.lane.as_str())
+            }) {
+                moved = moved.checked_sub(era.micros).ok_or_else(corrupt)?;
+            }
+            if moved >= 0 {
+                continue;
+            }
+            let mut held = lane_count(plain, &delta.lane, &delta.unit)?;
+            for era in dated
+                .lanes
+                .iter()
+                .filter(|era| dated_lane(&era.lane).as_deref() == Some(delta.lane.as_str()))
+            {
+                held = held
+                    .checked_sub(lane_count(dated, &era.lane, &delta.unit)?)
+                    .ok_or_else(corrupt)?;
+            }
+            if held.checked_add(moved).is_none_or(|left| left < 0) {
                 return Ok(true);
             }
         }
