@@ -26,7 +26,8 @@ use crate::governance::batch::run_tail::RUN_RIDER_IDS;
 use crate::governance::persistence::node_cells::read_bucket;
 use crate::governance::{cohort_tag, BudgetEra};
 use crate::persistence::facade::Limits;
-use crate::real_store::{memory_backend::MemoryBackend, take_over};
+use crate::real_store::memory_backend::MemoryBackend;
+use crate::writer_takeover::take_over;
 
 const NOW: u64 = 1_700_000_000;
 const WINDOW: u64 = 86_400 * 19_675;

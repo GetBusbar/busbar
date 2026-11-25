@@ -66,6 +66,24 @@ pub(crate) async fn take_over(
     }
 }
 
+/// A writer over `backend` as a node's boot leaves it: admitted, with its first start published,
+/// so a second writer registers over the same backend at once instead of waiting out the first
+/// start's stall window (the `boot_identity_tests` `started` shape).
+#[cfg(test)]
+pub(crate) async fn started_over(
+    backend: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+) -> Arc<crate::persistence::facade::CoreStore> {
+    let core = crate::real_store::core_over(backend).await;
+    if let Some(proof) = core.first_start() {
+        proof
+            .freeze(Vec::new())
+            .await
+            .expect("freeze an empty plan");
+        proof.publish().await.expect("publish the first start");
+    }
+    core
+}
+
 #[cfg(test)]
 #[path = "writer_takeover_tests.rs"]
 mod writer_takeover_tests;

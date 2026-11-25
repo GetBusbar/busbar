@@ -298,7 +298,7 @@ impl PersistenceBackend for Faulty {
 /// published (TS `started_over`).
 async fn process(faulty: &Arc<Faulty>) -> Arc<CoreStore> {
     let backend: Arc<dyn PersistenceBackend> = faulty.clone();
-    crate::real_store::started_over(backend).await
+    crate::writer_takeover::started_over(backend).await
 }
 
 // --- The journal layout and the batch candidate -----------------------------------------------
@@ -1088,7 +1088,7 @@ async fn a_zombie_batch_arriving_after_the_takeover_is_fenced_and_lands_nothing(
     let (late, after) = tokio::join!(commit(&zombie, &unacknowledged), async {
         faulty.entered.notified().await;
         let successor = process(&faulty).await;
-        crate::real_store::take_over(&successor, zombie.authority().expect("authority"))
+        crate::writer_takeover::take_over(&successor, zombie.authority().expect("authority"))
             .await
             .expect("the successor fences the zombie");
         assert_eq!(fleet(&successor).await, totals(WIDGET, 1), "hydrate");
@@ -1139,7 +1139,7 @@ async fn a_zombie_batch_that_landed_before_the_first_tick_is_counted_once_after_
         old.adopt(&batch);
     }
     let successor = process(&faulty).await;
-    crate::real_store::take_over(&successor, zombie.authority().expect("authority"))
+    crate::writer_takeover::take_over(&successor, zombie.authority().expect("authority"))
         .await
         .expect("takeover");
     let hydrated = read_bucket(&successor, BUCKET, WINDOW)
@@ -1224,7 +1224,7 @@ async fn a_takeover_refuses_the_fenced_writers_retained_batch_whole() {
         ));
 
         let successor = process(&faulty).await;
-        crate::real_store::take_over(&successor, fenced.authority().expect("authority"))
+        crate::writer_takeover::take_over(&successor, fenced.authority().expect("authority"))
             .await
             .expect("takeover");
         let rows = faulty.rows();
