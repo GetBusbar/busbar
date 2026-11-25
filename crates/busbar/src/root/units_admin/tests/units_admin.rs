@@ -1981,7 +1981,6 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
         1_000u64,
     )]);
     gov.record_usage(&app.cost, &key, "", &lane, &input, now);
-    gov.flush_budgets().await;
 
     let stored = core
         .ledger()
@@ -2053,7 +2052,7 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
             .expect("governance builds"),
     );
     restarted
-        .hydrate_budgets_async(&app.cost, now)
+        .hydrate_node_budgets(&app.cost, 9_001, now)
         .await
         .expect("the boot hydrates");
     assert_eq!(

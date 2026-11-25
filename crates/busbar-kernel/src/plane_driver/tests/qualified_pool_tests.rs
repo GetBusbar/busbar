@@ -146,6 +146,13 @@ fn usage(r: &Rig, bucket: &str) -> (u64, i64) {
 fn admitted_qualified_pool_accrues_and_refunds_the_same_scope_as_a_bare_pool() {
     for (pool, lane) in [("tier-a", "m"), ("tp\u{1f}tier-a", "tp\u{1f}m")] {
         let r = rig();
+        // THE COLD COMMIT (FX-B8; was `flush_budgets`, a no-op since the switch): this thread's
+        // tails, committed by the money writer as node 1's rows, on a runtime of its own.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime for the cold commit");
+        let mut cold = rt.block_on(crate::governance::cold_commit::ColdNode::open(&r.store, 1));
         let grant = r.gov.try_admit(&r.cost, &r.key, pool, NOW).unwrap();
         for bucket in ["k", A, ROOT] {
             assert_eq!(usage(&r, bucket), (1, 2), "{pool}: admission fee");
@@ -208,9 +215,11 @@ fn admitted_qualified_pool_accrues_and_refunds_the_same_scope_as_a_bare_pool() {
                 0
             );
         }
-        ready(r.gov.flush_budgets());
+        // The admission ends: its charge's one tail, after the refund's.
+        drop(grant);
+        rt.block_on(cold.commit());
         for bucket in ["k", A, ROOT] {
-            let row = ready(r.store.ledger().get_usage(bucket, 0)).unwrap();
+            let row = rt.block_on(crate::governance::cold_commit::stored(&r.store, bucket, 0));
             assert_eq!((row.requests, row.billable_requests), (1, 0));
             let held = row
                 .lanes
@@ -309,6 +318,13 @@ fn published(
 
 fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
     let r = rig();
+    // THE COLD COMMIT (FX-B8; was `flush_metering`, a no-op since the switch): this thread's
+    // tails, committed by the money writer as node 1's rows, on a runtime of its own.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime for the cold commit");
+    let mut cold = rt.block_on(crate::governance::cold_commit::ColdNode::open(&r.store, 1));
 
     let _prior = r.gov.try_admit(&r.cost, &r.key, pool, NOW).unwrap();
     r.gov.record_usage_served(
@@ -441,7 +457,7 @@ fn scoped_headroom(session: bool, pool: &str, lane: &str, other: &str) {
     if pool.contains('\u{1f}') {
         assert_eq!(counts(&r, A, "tp\u{1f}")["per_request"], 2);
         assert_eq!(counts(&r, B, "tp\u{1f}")["per_request"], 1);
-        ready(r.gov.flush_metering());
+        rt.block_on(cold.commit());
         let rows = ready(
             r.gov
                 .metering_for_async(crate::governance::metering_bucket(NOW)),

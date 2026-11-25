@@ -356,7 +356,8 @@ async fn cold_principal_transition_preserves_raw_budget_and_self_key_identity() 
     let mut groups = f.groups.clone();
     groups.insert(group(NEW), groups[&group(OLD)].clone());
     let cost = crate::cost::CostBasis::resolve_parts(None, 0, &groups);
-    gov.hydrate_budgets_async(&cost, NOW).await.unwrap();
+    // The production boot hydrate (FX-B8: hydrate_budgets_async is deleted), as a fresh node.
+    gov.hydrate_node_budgets(&cost, 7_001, NOW).await.unwrap();
     assert!(
         gov.try_admit(&cost, &retained, "", NOW).is_err(),
         "copied exhausted request quota must reject"

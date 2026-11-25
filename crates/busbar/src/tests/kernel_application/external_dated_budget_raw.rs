@@ -192,8 +192,6 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
             TOTAL_CENTS - OPENING_FEE
         )
     );
-    gov.flush_budgets().await;
-    gov.flush_metering_final().await;
     let rows = gov
         .metering_for_async(metering_bucket(later))
         .await
@@ -267,7 +265,7 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
         )
     );
     restarted
-        .hydrate_budgets_async(&second, later)
+        .hydrate_node_budgets(&second, 9_001, later)
         .await
         .unwrap();
     assert_eq!(
@@ -309,10 +307,12 @@ async fn exact_opening_and_same_timestamp_cards_survive_later_day_and_restart() 
             .spend_cents,
         TOTAL_CENTS - OPENING_FEE + 30
     );
-    restarted.flush_budgets_final().await;
     drop(restarted);
     let mixed = GovState::new_with_core(store, None, None).await.unwrap();
-    mixed.hydrate_budgets_async(&second, later).await.unwrap();
+    mixed
+        .hydrate_node_budgets(&second, 9_001, later)
+        .await
+        .unwrap();
     assert_eq!(
         mixed
             .derived_bucket_usage_async(&second, &group.bucket_id, WINDOW_DAY, true, later)
@@ -395,13 +395,12 @@ async fn day_amendment_reprices_only_the_matching_part_of_month_and_lifetime_bud
     drop(first_grant);
     drop(second_grant);
     assert_spend(&gov, 39).await;
-    gov.flush_budgets_final().await;
     drop(gov);
 
     let restarted = GovState::new_with_core(store, None, None).await.unwrap();
     assert_spend(&restarted, 39).await;
     restarted
-        .hydrate_budgets_async(&cost, second)
+        .hydrate_node_budgets(&cost, 9_001, second)
         .await
         .unwrap();
     assert_spend(&restarted, 39).await;
@@ -468,7 +467,7 @@ async fn malformed_versioned_budget_provenance_refuses_instead_of_repricing_as_l
         .to_string()
         .contains("malformed versioned raw rate provenance"));
     assert!(gov
-        .hydrate_budgets_async(&cost, busbar_kernel::store::now())
+        .hydrate_node_budgets(&cost, 9_001, busbar_kernel::store::now())
         .await
         .is_err());
 }
@@ -577,8 +576,6 @@ async fn open_route_cancel_and_session_cleanup_keep_the_admissions_original_entr
         ),
         (busbar_contract::Count::from(4 * RAW_COUNT), 4, 81)
     );
-    gov.flush_budgets_final().await;
-    gov.flush_metering_final().await;
     let rows = gov
         .metering_for_async(metering_bucket(arrived))
         .await
@@ -674,8 +671,6 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
         1,
     );
     let current = raw_cost(3.0, SECOND_FEE).with_groups(&groups);
-    gov.flush_budgets().await;
-    gov.flush_metering_final().await;
     let metered = gov.metering_for_async(metering_bucket(now)).await.unwrap();
     assert_eq!(metered.len(), 1);
     assert_eq!(metered[0].scale, busbar_contract::count::SCALE_MICRO_UNITS);
@@ -734,10 +729,9 @@ async fn scoped_pool_and_ancestor_buckets_keep_exact_raw_counts_and_partial_corr
     assert_eq!(adjustment[0].entry_id, era.entry_id);
     assert_eq!(adjustment[0].era, era.effective_from);
     assert_eq!(adjustment[0].delta.get(UNIT_INPUT), Some(&-10_000));
-    gov.flush_budgets_final().await;
     let restarted = GovState::new_with_core(store, None, None).await.unwrap();
     restarted
-        .hydrate_budgets_async(&current, now)
+        .hydrate_node_budgets(&current, 9_001, now)
         .await
         .unwrap();
     let usage = restarted

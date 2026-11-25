@@ -478,17 +478,3 @@ impl SegmentedUsage {
         crate::off_path::governance::runtime::exact_debt_all_zero(&self.0)
     }
 }
-
-/// The budget flush's owner lock. Since D3 no flight exists and nothing enters it, so
-/// `is_running` reads false; kept for the drain's and the exit check's readers (manifest: moves to
-/// governance/flush_runner.rs).
-#[derive(Default)]
-pub(crate) struct BudgetFlushRunner {
-    owner: tokio::sync::Mutex<()>,
-}
-
-impl BudgetFlushRunner {
-    pub(crate) fn is_running(&self) -> bool {
-        self.owner.try_lock().is_err()
-    }
-}

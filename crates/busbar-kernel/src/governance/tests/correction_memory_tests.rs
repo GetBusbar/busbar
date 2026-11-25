@@ -375,8 +375,7 @@ async fn a_correction_sees_the_counts_still_in_memory() {
             "{bucket}: the usage after restart and hydrate"
         );
     }
-    // The flush: nothing is left to commit, and the rows are unchanged.
-    r.g.flush_budgets().await;
+    // The money tick: nothing is left to commit, and the rows are unchanged.
     flush(&mut writer, tails(&capture)).await;
     r.g.release_tailed_budgets();
     for ((bucket, window), before) in targets.iter().zip(&rows) {
