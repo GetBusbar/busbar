@@ -229,3 +229,88 @@ async fn a_stalled_writer_with_unsaved_tails_is_not_cleared_by_an_empty_take() {
         "admitted again"
     );
 }
+
+/// A RELOAD THAT SHRINKS THE INTERVAL MUST NOT REFUSE MONEY (designer 1A, 16:00 FREEZE ITEM): the
+/// latch's limit follows the published interval at once, but a money flusher still inside its old
+/// 30 s sleep would leave the last commit up to 30 s old against a 2 s limit, and every billable
+/// request would be refused with a healthy store. The flusher wakes on the publish, ticks at once
+/// and sleeps the new period. The interval is process-wide, so the case runs in a process of its
+/// own (as the limits cases do).
+#[test]
+fn a_reload_to_a_shorter_interval_wakes_the_money_flusher_at_once() {
+    const NAME: &str = "a_reload_to_a_shorter_interval_wakes_the_money_flusher_at_once";
+    let case = format!(
+        "{}::{NAME}",
+        module_path!().split_once("::").map_or("", |(_, rest)| rest)
+    );
+    if std::env::var("BUSBAR_MONEY_RELOAD_CASE").ok().as_deref() != Some(NAME) {
+        let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+            .args(["--exact", &case, "--nocapture"])
+            .env("BUSBAR_MONEY_RELOAD_CASE", NAME)
+            .output()
+            .expect("run this case in its own process");
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed;"),
+            "the isolated process must actually run the exact case"
+        );
+        return;
+    }
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    busbar_kernel::detached::set_worker_shutdown(stopped);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("a paused runtime")
+        .block_on(reload_shortens_the_sleep(stop));
+}
+
+async fn reload_shortens_the_sleep(stop: tokio::sync::watch::Sender<bool>) {
+    use busbar_kernel::config::limits::{publish, LimitsResolved};
+    let publish_ms = |ms: u64| {
+        publish(&LimitsResolved {
+            usage_flush_interval_ms: ms,
+            ..LimitsResolved::default()
+        });
+    };
+    publish_ms(30_000);
+    let faults = NativeFaults::open().await;
+    let core = crate::root::real_store::core_over(faults.clone()).await;
+    let latch = crate::root::durability::money_tails::new_latch();
+    let writer = MoneyWriter::open(core, 9302, Arc::clone(&latch))
+        .await
+        .expect("a fresh money node");
+    let node = Node::new();
+    node.tails
+        .bind(writer, Arc::clone(&latch))
+        .expect("bound once");
+    let node = Arc::new(node);
+    let flusher = tokio::spawn(Arc::clone(&node).run_core_flusher());
+
+    // The flusher is inside its 30 s sleep. A tail is handed, still well inside the 90 s limit.
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(latch.limit(), Duration::from_secs(90));
+    assert!(node.money_gate(tokio::time::Instant::now()).is_ok());
+    node.tails.hand(tail());
+
+    // The reload: 100 ms, so the limit is 2 s against a last commit 10 s old.
+    publish_ms(100);
+    assert_eq!(latch.limit(), Duration::from_secs(2));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        node.money_gate(tokio::time::Instant::now()).is_ok(),
+        "the flusher woke on the publish, committed and kept ticking at the new period"
+    );
+    assert!(!node.tails.holds(), "the tail committed");
+    assert_eq!(faults.applied(), 1, "applied exactly once");
+    assert_eq!(node.money_refusals(), 0, "nothing refused");
+
+    stop.send(true).expect("the flusher's watch is live");
+    flusher.await.expect("the flusher ended");
+}
