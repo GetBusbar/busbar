@@ -7,8 +7,9 @@
 //! `<from>..<to>` that changes any [`GUARDED`] path is a finding unless its message carries an
 //! `Owner-Ruling: <inbox id>` trailer naming the owner's ruling for that change. The guarded paths are the
 //! frozen file, the pin, the tests that compare them to the code, the fingerprint code, the C header asserts,
-//! this rule with its tests and wiring, and the released lines under `pins/` (designer 2A-move Z1: a rule that
-//! guarded only the frozen file let one push delete the test that compares it, and pass).
+//! this rule and its tests (a test there holds the abi-frozen arm in main.rs, which is not guarded whole: Z1a),
+//! and the released lines under `pins/` (designer 2A-move Z1: a rule that guarded only the frozen file let one
+//! push delete the test that compares it, and pass).
 //!
 //! "Changes" is judged against every parent: a commit whose blob at the path (its tree, for a directory)
 //! differs from each of its parents' (a plain commit that edits or deletes it, a root commit that adds it, a
@@ -27,7 +28,7 @@ use crate::Outcome;
 pub(crate) const FROZEN: &str = "ci/abi.frozen";
 /// Every path a commit may change only with the owner's ruling, the frozen file first. A directory entry
 /// (`pins`) is judged by its tree: any file added, edited or deleted under it.
-pub(crate) const GUARDED: [&str; 13] = [
+pub(crate) const GUARDED: [&str; 12] = [
     FROZEN,
     "ci/abi.pin",
     "crates/busbar-plugin-abi/tests/abi_frozen.rs",
@@ -39,7 +40,6 @@ pub(crate) const GUARDED: [&str; 13] = [
     "crates/busbar-plugin-abi/tests/c_header/asserts.rs",
     "tools/ci-checks/src/abi_frozen.rs",
     "tools/ci-checks/src/abi_frozen_tests.rs",
-    "tools/ci-checks/src/main.rs",
     "pins",
 ];
 /// The trailer that carries the owner's ruling.

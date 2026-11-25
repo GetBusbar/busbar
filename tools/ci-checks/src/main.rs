@@ -41,8 +41,8 @@
 //!   `known_red.rs`).
 //! - `abi-frozen <from> <to>`: after the freeze, no commit of the pushed range changes `ci/abi.frozen` (the
 //!   frozen plugin interface) or any other guarded path (the pin, the freeze and pin tests, fp.rs, kind.rs, the
-//!   C header asserts, this rule with its tests and wiring, `pins/`) without an `Owner-Ruling: <inbox id>`
-//!   trailer (INTERFACE-MOVE freeze; `abi_frozen.rs` `GUARDED`). Run on
+//!   C header asserts, this rule and its tests (a test there holds this file's abi-frozen arm), `pins/`)
+//!   without an `Owner-Ruling: <inbox id>` trailer (INTERFACE-MOVE freeze; `abi_frozen.rs` `GUARDED`). Run on
 //!   the dev pipeline over the pushed range and on the green-tag move over the range the tag moves across.
 //! - `no-uncompiled-tests`: every `.rs` file under `dist/default/tests` and `crates/*/tests` is compiled by a Cargo target (`uncompiled_tests.rs`).
 //! - `no-stubs`: no `todo!(` or `unimplemented!(` in crates/ or the repo's utility crates, no `#[ignore` in crates/ beyond the named
