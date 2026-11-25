@@ -1008,14 +1008,17 @@ mod carriers {
         .unwrap()
     }
 
-    /// Every head field core withholds whatever is admitted: its own (`CLIENT_CREDENTIAL_FIELDS`)
+    /// Every head field core withholds whatever is admitted: its own (`CLIENT_CREDENTIAL_FIELDS`),
+    /// the client credential fields the distribution states (stated as the root states them at assembly)
     /// and the issuer owner's proof field (`issuer::seam::proof_field`), with the kernel's one test
     /// owner installed as a build installs the real one.
     fn withheld_by_core() -> impl Iterator<Item = &'static str> {
         crate::issuer::issuer_seam_tests::owner();
+        let stated = crate::plane_driver::port::distribution_credentials::stated();
         CLIENT_CREDENTIAL_FIELDS
             .iter()
             .copied()
+            .chain(stated.iter().map(|field| &**field))
             .chain(crate::issuer::seam::proof_field())
     }
 
