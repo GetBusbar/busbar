@@ -2450,7 +2450,9 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                     check(life._r == 0 && run_lifetime_ok(life.value))?;
                     (Some(target), None, Some(life.value))
                 }
-                p::WORK_FIND | p::WORK_SETTLE => (None, Some(n.bounded(t::WK_REF, 128)?), None),
+                p::WORK_FIND | p::WORK_SETTLE => {
+                    (None, Some(n.bounded(t::WK_REF, p::WK_REF_MAX)?), None)
+                }
                 _ => return Err(RecErr::Size),
             };
             n.done()?;

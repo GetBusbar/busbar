@@ -1641,6 +1641,10 @@ crate::kind! {
             /// The most D_PROTOCOL_CALLER_CARRIER items one protocol word may state (see the tag).
             pub const CALLER_CARRIERS_PER_PROTOCOL: usize = 4;
 
+            /// The most bytes one WK_REF text holds (a run's work reference; §12.24): the one bound core reads
+            /// WORK_FIND, WORK_SETTLE and RUN_USAGE with and a plane sizes its own reference check by.
+            pub const WK_REF_MAX: usize = 128;
+
             /// States one D_PROTOCOL_CALLER_CARRIER item: protocol `word`'s callers may present their own upstream
             /// credential on head field `field` (`scheme`: the word its value starts with), in preference order (see
             /// the tag).
