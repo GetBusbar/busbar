@@ -586,9 +586,10 @@ impl LoginGuard {
         // (4070); the node's callback or credential submission ceiling, or a source's callback
         // budget (4071); or a source's begin budget, redirect or credential (4033). The node's
         // ceilings all audit under `source:node`, each with its own latch (no ceiling's refusal
-        // hides another's in the same minute). The begin and callback ceilings' rows are outside
-        // every budget: their latches bound them to one row a minute each, and the node-wide
-        // refusal is the one row the operator must get. A source's row spends the shared budget.
+        // hides another's in the same minute). All four ceilings' rows (begin, callback, credential
+        // begin, credential submission) are outside every budget: their latches bound them to one
+        // row a minute each, and the node-wide refusal is the one row the operator must get. A
+        // source's row spends the shared budget.
         let (code, budget, subject) = match limiter {
             "ceiling" => (
                 LOGIN_BEGIN_CEILING,
@@ -602,12 +603,12 @@ impl LoginGuard {
             ),
             "credential_begin_ceiling" => (
                 LOGIN_BEGIN_CEILING,
-                node::AuditBudget::Shared,
+                node::AuditBudget::Exempt,
                 "source:node:credential_begin",
             ),
             "credential_submit_ceiling" => (
                 LOGIN_CALLBACK_THROTTLED,
-                node::AuditBudget::Shared,
+                node::AuditBudget::Exempt,
                 "source:node:credential_submit",
             ),
             "callback" => (
