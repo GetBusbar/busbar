@@ -448,7 +448,47 @@ step_d2() {
 
 step_d3() {
     echo "D3: flights"
-    dead FeeDebtObserver "$K/governance/fee_debt.rs"
+    # DEL6 (money shift 5): FeeDebtObserver is an OLD-PATH arm, not the cold path's, so D3 removes
+    # its callers in this same commit (not UNWIRE). Evidence: fee_debt.rs:4-11 (the budget flusher's
+    # flights, deleted here, are its only executor); FeeDebtObserver::status (fee_debt.rs ~575-590)
+    # is Complete once prepared ("no flush capture ever arrives"); the retire join that read it is
+    # cfg(test) (root plane_node/native.rs MoneyJoin, ~465): the cold join is SW-A3's; the release
+    # and refund write their money tail unconditionally (state.rs release_request_observed /
+    # refund_charge_observed: seam::add before the marker) and the observer only adds markers
+    # (fee_marker, fee_refund_marker) and fee_obligations, whose cell retention the cold path holds
+    # with LiveAdmissions (governance/mod.rs `live`). Without the observer every admission goes
+    # through try_admit_estimated / _counted / _estimated_as, the same admit_checked call with
+    # observer None. The callers are cut here and not before: alone, the unwire would leave
+    # fee_debt.rs's observer API dead under -D warnings.
+    cut "$K/governance/state.rs" admit_checked "drop the observer parameter and the fee_marker call; the five callers pass no observer" fee_marker
+    cut "$K/governance/state.rs" refund_charge_observed "fold into refund_charge without the observer (keep the mutation and its seam::add exactly)" fee_refund_marker
+    cut "$K/governance/state.rs" release_request_observed "fold into release_request without the observer (keep the mutation and its seam::add exactly: SEG3/NET2's owed release rides the same tail)" fee_refund_marker
+    del "$K/governance/state.rs" fee_marker fee_refund_marker release_fee_obligation
+    cut "$K/governance/state.rs" with_fee_debt_owner "delete it with FeeDebtAssociate; appbuild.rs build_app_native's `rules.fee_debt_owner()` match goes (at below)"
+    cut "$K/plane_driver/money.rs" FeeAccount "drop the field \`observer\`"
+    at "$K/plane_driver/money.rs" "self.account.observer.as_deref()" \
+        "FeeParticipation's drop: release_request / refund_charge (same order, same grouped tail)"
+    at "$K/plane_driver/money.rs" "observer: None," "drop the FeeAccount field init"
+    cut "$K/plane_driver/money/native_admission.rs" PendingAdmission "drop the field \`observer\`; its drop calls refund_charge / release_request"
+    cut "$K/plane_driver/money/native_admission.rs" admit_existing "the observed admission goes (below)" try_admit_observed_as
+    at "$K/plane_driver/money/native_admission.rs" "FeeDebtObserver::reserve" \
+        "admit_existing: no observer; the ordinary route takes the None arms (try_admit_estimated / _counted / _estimated_as: the same admit_checked as before with observer None)"
+    at "$K/plane_driver/money/native_admission.rs" "pending.observer = observer;" "drop it"
+    at "$K/plane_driver/money/native_admission.rs" "state.fee.clone_from(&open.fee.account.observer);" "drop it"
+    at "$K/plane_driver/money/native_admission.rs" "observer: pending.observer.clone()," "drop the FeeAccount field init"
+    at "$K/plane_driver/money/native_admission.rs" "impl From<crate::governance::fee_debt::FeeDebtRefusal> for NativeAdmissionError" "drop the impl"
+    cut "$K/plane_driver/money/native_ordinary.rs" OrdinaryState "drop the field \`fee\` (and its init)"
+    at "$K/plane_driver/money/native_ordinary.rs" "removed.fee.account.observer.as_deref()," \
+        "both owner-end releases: release_request (unchanged order and tail)"
+    del "$K/plane_driver/money/native_ordinary.rs" fee_join_complete fee_status offer_fee_capture fee_observer
+    cut "$R/plane_node/native.rs" associate "delete the whole \`impl FeeDebtAssociate for Node\` and fee_debt_owner (and the plane_node.rs re-export)" offer_fee_capture
+    at "$K/governance/raw_recovery.rs" "pub(crate) async fn resolve_fee_transfers" \
+        "delete GovState::resolve_fee_transfers (it takes a FeeDebtObserver; raw_recovery.rs goes whole at D4, after D3); PortBilling's no-op of the same name stays"
+    cut "$K/plane_driver/tests/request_registration_tests.rs" native_fee_join_waits_for_the_original_fee_store_operation \
+        "delete the test (FEE-DEBT r1 observer receipt; parity-partial.tsv row)"
+    cut "$K/plane_driver/tests/request_registration_tests.rs" a_refunded_native_fee_settles_through_the_original_flusher \
+        "delete the test (FEE-DEBT r1 observer receipt; parity-partial.tsv row)"
+    cut "$K/plane_driver/tests/request_registration_tests.rs" ordinary_rig_owned "drop the fee owner parameter (with_fee_debt_owner is deleted here)"
     rm_file "$K/governance/metering_flush.rs"
     drop_mod "$K/governance/mod.rs" metering_flush
     rm_file "$K/governance/tests/fee_debt_tests.rs"
