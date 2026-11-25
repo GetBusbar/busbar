@@ -55,16 +55,16 @@
     }
   ],
   "counts": {
-    "total": 2524,
+    "total": 2522,
     "by_plane": {
       "agents": 468,
-      "core": 941,
+      "core": 939,
       "models": 203,
       "tools": 912
     },
     "by_family": {
       "a2a": 1,
-      "admin.ops": 265,
+      "admin.ops": 263,
       "admin.plugins": 7,
       "agents": 468,
       "auth.lifecycle": 4,
@@ -8032,42 +8032,6 @@
         "path": "/api/v1/admin/tools/{name}/settings",
         "headers": {},
         "body": null,
-        "auth": "none",
-        "listener": "admin"
-      },
-      "why": "no credential -> 401 envelope"
-    },
-    {
-      "id": "admin.ops|PostAdjust|ok",
-      "plane": "core",
-      "family": "admin.ops",
-      "driver": "http",
-      "outcome": "ok",
-      "request": {
-        "method": "POST",
-        "path": "/api/v1/admin/adjust",
-        "headers": {
-          "Content-Type": "application/json"
-        },
-        "body": "{\"amends\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"now\":{\"input_tokens\":\"1\"},\"reason\":\"oracle count correction\"}",
-        "auth": "admin",
-        "listener": "admin"
-      },
-      "why": "Owner ruling Q9: a correction to a recorded unit's COUNTS (decimal text per class), never money; answers 200 {seq,hash,amends,lane,card_epoch_ms,now}. A plain s"
-    },
-    {
-      "id": "admin.ops|PostAdjust|unauth",
-      "plane": "core",
-      "family": "admin.ops",
-      "driver": "http",
-      "outcome": "ok",
-      "request": {
-        "method": "POST",
-        "path": "/api/v1/admin/adjust",
-        "headers": {
-          "Content-Type": "application/json"
-        },
-        "body": "{\"amends\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"now\":{\"input_tokens\":\"1\"},\"reason\":\"oracle count correction\"}",
         "auth": "none",
         "listener": "admin"
       },

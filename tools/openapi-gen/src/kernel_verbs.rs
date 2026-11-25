@@ -485,65 +485,6 @@ pub(crate) struct AuditChainKeyView {
     public_key: String,
 }
 
-/// `POST /adjust`: a SIGNED correction to a key's COUNTS on the one ledger, never to a money
-/// figure. It names the key, the lane the counts were earned on, the rate-card history entry they
-/// were priced with, and the member set the unit was dispatched through.
-#[derive(Deserialize, JsonSchema)]
-pub(crate) struct AdjustReq {
-    /// The key whose counts are corrected.
-    #[serde(rename = "key")]
-    _key: String,
-    /// The lane (member) the counts were earned on.
-    #[serde(rename = "lane")]
-    _lane: String,
-    /// The rate-card history entry key the counts were priced with, as 40 hexadecimal digits.
-    #[schemars(regex(pattern = r"^[0-9a-fA-F]{40}$"))]
-    #[serde(rename = "entry")]
-    _entry: String,
-    /// The corrected unit's rate-card epoch: its arrival instant, unix milliseconds. The
-    /// correction lands in the budget windows, the rate-card entry and the metering day holding it,
-    /// never in those current when it is made, and `entry` must be the entry in force at it.
-    #[serde(rename = "rate_card_epoch_ms")]
-    _rate_card_epoch_ms: u64,
-    /// The signed delta per billable class: whole counts, never a money figure. At least one class.
-    #[serde(rename = "delta")]
-    _delta: BTreeMap<String, i64>,
-    /// Why. Required and non-blank.
-    #[serde(rename = "reason")]
-    _reason: String,
-    /// The member set the corrected unit was dispatched through, under exactly one key: a scope
-    /// kind a loaded plane declares (the key a set-scoped group limit names). Required, and it must
-    /// name a member set this node has configured: a group budget scoped to that member set takes
-    /// the correction as well as the group-wide budgets do. The key is the plane's declared word,
-    /// not a core name, so the document names no fixed property for it: the runtime refuses a body
-    /// naming no declared scope kind, or more than one.
-    #[serde(flatten)]
-    _scope: BTreeMap<String, String>,
-}
-
-/// `POST /adjust`'s answer: the correction as applied.
-#[derive(Serialize, JsonSchema)]
-pub(crate) struct AdjustView {
-    /// Always true: a refused correction is a `400`, and nothing of it is applied.
-    applied: bool,
-    /// The key corrected.
-    key: String,
-    /// The lane corrected.
-    lane: String,
-    /// The rate-card history entry key, as 40 lowercase hexadecimal digits.
-    #[schemars(regex(pattern = r"^[0-9a-f]{40}$"))]
-    entry: String,
-    /// The corrected unit's rate-card epoch, unix milliseconds: where the correction landed.
-    #[serde(rename = "rate_card_epoch_ms")]
-    rate_card_epoch_ms: u64,
-    /// The member set the correction names, under the declared scope kind the request named it
-    /// under (one key, the plane's declared word).
-    #[serde(flatten)]
-    scope: BTreeMap<String, String>,
-    /// The signed delta applied, per class.
-    delta: BTreeMap<String, i64>,
-}
-
 /// `POST /ledger/amend-rate-history`: a back-dated correction to the dated rate-card
 /// history. It out-ranks the entry it corrects and rewrites nothing.
 #[derive(Deserialize, JsonSchema)]
@@ -1242,49 +1183,6 @@ fn doc_for(
                 ),
                 unavailable_503(
                     "the node could not take the unit, or no journal will record the commit",
-                ),
-            ],
-        },
-
-        KernelVerb::Adjust => VerbDoc {
-            summary: "Correct a key's COUNTS by a signed delta, never a money figure",
-            description: "Money is the one ledger's counts x the rate card, so a correction moves \
-                          counts: a signed delta per class on the key's counts for one lane and \
-                          one history entry, applied at once, all or nothing, to the key's own \
-                          budget bucket and each group bucket the named member set takes part in, and \
-                          kept beside the day's metering rows so `GET /admin/usage` serves the \
-                          counts as adjusted. A delta that would take any count below zero, or \
-                          names counts the day's metering does not hold, is refused and nothing \
-                          is applied."
-                .to_string(),
-            success: Success::Json(
-                schema_of(gen.subschema_for::<AdjustView>()),
-                "The correction as applied",
-            ),
-            request: Some(schema_of(req_gen.subschema_for::<AdjustReq>())),
-            query: Vec::new(),
-            errors: vec![
-                (
-                    "400",
-                    format!(
-                        "`invalid_request`: malformed body, a blank `key`, `lane` or `reason`, \
-                         an empty `delta` or a delta that is not a whole number, an `entry` the \
-                         history does not hold, a missing rate-card epoch or one no history \
-                         entry covers or at which `entry` is not in force, a delta that would \
-                         take a count below zero or that the epoch's metering day or budget \
-                         window does not hold, a missing or blank member set or \
-                         one naming no configured member set (the message says which), a scope below \
-                         `full`, or {BODY_UNREADABLE}"
-                    ),
-                ),
-                gated_403(),
-                (
-                    "404",
-                    "`not_found`: no key by that id".to_string(),
-                ),
-                unavailable_503(
-                    "the node could not take the unit, or the store could not take the \
-                     correction",
                 ),
             ],
         },
