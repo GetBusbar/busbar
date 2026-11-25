@@ -818,33 +818,40 @@ fn authority_debug_omits_credentials_and_query_values() {
     );
 }
 
-/// INTERFACE-MOVE row 26 R2: the one loopback rule, decided once for every site (the connector's dial guard, the
-/// provider plaintext acceptance, the stated authorization endpoint).
+/// Designer 2A R2a: two named readings of loopback, each fact once. GRANT (`*_is_loopback`: the http pin, the
+/// provider plaintext acceptance, the credential-in-clear rule, the listener exemption) is narrow; DENY
+/// (`*_may_be_loopback`: the egress guard's refusals) adds what may reach loopback without being it.
 #[test]
-fn the_one_loopback_rule_decides_each_spelling_once() {
-    for (host, loopback) in [
-        ("127.0.0.1", true),
-        ("127.9.8.7", true),
-        ("[::1]", true),
-        ("::1", true),
-        ("::ffff:127.0.0.1", true),
-        ("[::ffff:127.0.0.1]", true),
-        ("::127.0.0.1", true),
-        ("localhost", true),
-        ("LocalHost", true),
-        ("localhost.", true),
-        ("app.localhost", true),
-        ("a.b.LOCALHOST", true),
-        ("10.0.0.1", false),
-        ("::ffff:10.0.0.1", false),
-        ("[::2]", false),
-        ("localhost.example", false),
-        ("evil-localhost", false),
-        ("127.0.0.1.example.com", false),
-        ("", false),
+fn the_grant_and_deny_readings_of_loopback_decide_each_spelling_once() {
+    // (host, grant, deny)
+    for (host, grant, deny) in [
+        ("127.0.0.1", true, true),
+        ("127.9.8.7", true, true),
+        ("[::1]", true, true),
+        ("::1", true, true),
+        ("::ffff:127.0.0.1", true, true),
+        ("[::ffff:127.0.0.1]", true, true),
+        ("localhost", true, true),
+        ("LocalHost", true, true),
+        ("localhost.", true, true),
+        ("::127.0.0.1", false, true),
+        ("[::127.0.0.1]", false, true),
+        ("app.localhost", false, true),
+        ("a.b.LOCALHOST", false, true),
+        ("10.0.0.1", false, false),
+        ("::ffff:10.0.0.1", false, false),
+        ("[::2]", false, false),
+        ("localhost.example", false, false),
+        ("evil-localhost", false, false),
+        ("127.0.0.1.example.com", false, false),
+        ("", false, false),
     ] {
-        assert_eq!(host_is_loopback(host), loopback, "{host:?}");
+        assert_eq!(host_is_loopback(host), grant, "grant {host:?}");
+        assert_eq!(host_may_be_loopback(host), deny, "deny {host:?}");
     }
-    assert!(ip_is_loopback("::ffff:127.0.0.1".parse().unwrap()));
-    assert!(!ip_is_loopback("::ffff:10.0.0.1".parse().unwrap()));
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    assert!(ip_is_loopback(ip("::ffff:127.0.0.1")));
+    assert!(!ip_is_loopback(ip("::127.0.0.1")));
+    assert!(ip_may_be_loopback(ip("::127.0.0.1")));
+    assert!(!ip_may_be_loopback(ip("::ffff:10.0.0.1")));
 }
