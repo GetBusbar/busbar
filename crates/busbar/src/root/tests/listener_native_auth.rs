@@ -3730,6 +3730,148 @@ async fn a_finish_that_fails_before_its_terminal_settles_once_and_retires() {
     println!("{TERMINAL_WITNESS}");
 }
 
+/// A settlement dropped before its finish was handed a delivery verdict elects its unit's end
+/// itself; its physical half is the connection supervisor's carrier receipt, sent for every slot
+/// that holds the unit's node handle once the connection's driver is done. That receipt can be
+/// made by the supervisor only, so here it is stood in for by the cut delivery a carrier gone
+/// mid-answer reports (`Failed(Cancelled)`, nothing written). The stand-in elects nothing once the
+/// drop elected (the first election stands): the one line seals the drop's end, never the
+/// stand-in's `Aborted(ClientGone)`. Then [`settled_once`].
+async fn settled_once_after_its_carrier(
+    rig: &Rig,
+    installer: &Installer,
+    handle: &crate::root::plane_node::NativeNodeHandle,
+    places: usize,
+) {
+    use busbar_contract::response_delivery::{DeliverySnapshot, DeliveryTerminal, ResponseStop};
+    // The drop's task runs at the test's next await (nothing in it waits).
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let arrived = busbar_kernel::store::monotonic_ns();
+    let carrier = handle.delivered(
+        &DeliverySnapshot {
+            first_payload_written: false,
+            terminal: Some(DeliveryTerminal::Failed(ResponseStop::Cancelled)),
+        },
+        None,
+        crate::root::plane_node::Measured::of(
+            200,
+            arrived,
+            None,
+            busbar_kernel::store::monotonic_ns(),
+        ),
+        0,
+        false,
+        false,
+    );
+    assert!(
+        carrier.is_ok(),
+        "the unit's carrier retires on its entry: {carrier:?}"
+    );
+    settled_once(rig, installer, places).await;
+}
+
+/// SETTLE-ON-DROP c2, a panic in the delivery (path p2): the delivery future holding the unit's
+/// settlement panics before its finish; the unwind drops the settlement, which settles its unit
+/// once, as the cut it is, and the unit retires on its carrier.
+#[tokio::test]
+async fn a_settlement_dropped_by_a_panic_in_its_delivery_settles_once_and_retires() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("settle-on-drop-panic").await;
+    let places = rig.budget.places_in_use();
+    let settlement = settlement_after_head(
+        &rig,
+        &installer,
+        &token,
+        1,
+        None,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+    let handle = settlement
+        .native_node_handle()
+        .expect("the settlement names its unit's entry");
+    let delivery = tokio::spawn(async move {
+        let _settlement = settlement;
+        panic!("the delivery panicked before its finish");
+    });
+    assert!(
+        delivery
+            .await
+            .expect_err("the delivery panicked")
+            .is_panic(),
+        "the delivery ended by its panic"
+    );
+    settled_once_after_its_carrier(&rig, &installer, &handle, places).await;
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// SETTLE-ON-DROP c2, a prepared answer with no feed (path p3): the prepared request, its
+/// settlement inside it, is dropped unsent (the connection found no lane feeds). The settlement
+/// settles its unit once, as the cut it is, and the unit retires on its carrier.
+#[tokio::test]
+async fn a_prepared_answer_dropped_unsent_settles_once_and_retires() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("settle-on-drop-unsent").await;
+    let places = rig.budget.places_in_use();
+    let settlement = settlement_after_head(
+        &rig,
+        &installer,
+        &token,
+        1,
+        None,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+    let handle = settlement
+        .native_node_handle()
+        .expect("the settlement names its unit's entry");
+    drop(settlement);
+    settled_once_after_its_carrier(&rig, &installer, &handle, places).await;
+    println!("{TERMINAL_WITNESS}");
+}
+
+/// SETTLE-ON-DROP c2, a failed registration: `registration_failed` elects the unregistered end and
+/// returns its error before its money terminal (here the unit was never admitted), so the
+/// settlement is dropped still armed. Its drop replaces nothing: the unit is settled once and
+/// retires on its carrier.
+#[tokio::test]
+async fn a_failed_registration_settles_once_and_retires() {
+    if !in_own_process() {
+        return;
+    }
+    let rig = Rig::new().await;
+    let installer = Installer::new(&rig, crate::root::plane_node::Node::new()).await;
+    let (_, token) = rig.mint("settle-on-drop-registration").await;
+    let places = rig.budget.places_in_use();
+    let settlement = settlement_after_head(
+        &rig,
+        &installer,
+        &token,
+        1,
+        None,
+        tokio_util::sync::CancellationToken::new(),
+    )
+    .await;
+    let handle = settlement
+        .native_node_handle()
+        .expect("the settlement names its unit's entry");
+    let failed = settlement.registration_failed().await;
+    assert!(
+        matches!(failed, Err(InputError::Invalid)),
+        "a registration of a unit never admitted fails before its money: {failed:?}"
+    );
+    settled_once_after_its_carrier(&rig, &installer, &handle, places).await;
+    println!("{TERMINAL_WITNESS}");
+}
+
 /// MONEY-KEY-POLICY (NEEDS 1064), MONEY. Binding the money book keeps a core-signed key's
 /// standing. The book's boot publication advances the deployment's generation, so a listener slot
 /// assembled before the book (its chain on the old generation's epoch) is refused at the DATA gate;
