@@ -46,7 +46,7 @@ fn policy(surface: Surface) -> BindingsPolicy {
                     "allowed_pools".into(),
                     vec!["chat".into()],
                 )]),
-                allow_caller_credential: Vec::new(),
+                caller_credential_sets: Vec::new(),
             },
         )]),
     )]);
