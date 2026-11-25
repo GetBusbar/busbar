@@ -834,6 +834,13 @@ fn the_grant_and_deny_readings_of_loopback_decide_each_spelling_once() {
         ("localhost", true, true),
         ("LocalHost", true, true),
         ("localhost.", true, true),
+        // Designer 2A-move 17:19 RC2: a short spelling of 127.0.0.1 (as host_ip and a browser read it) IS
+        // loopback; the unspecified addresses are neither reading (no grant: a listener or dial on them is not
+        // loopback-only; the guard refuses them in every class by its own never-dial set, guard.rs `never_a_destination`).
+        ("127.1", true, true),
+        ("0.0.0.0", false, false),
+        ("::", false, false),
+        ("[::]", false, false),
         ("::127.0.0.1", false, true),
         ("[::127.0.0.1]", false, true),
         ("app.localhost", false, true),
