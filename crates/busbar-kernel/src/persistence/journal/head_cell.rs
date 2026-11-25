@@ -8,12 +8,16 @@
 //! recovery's publish) and one reader (the notary task). The fields are a seqlock over plain
 //! atomics: no `unsafe`, no allocation, a few nanoseconds per publish.
 //!
-//! The PARK HANDSHAKE is sequentially consistent, so a wake-up is never lost: the reader parks by
-//! storing `parked` and then loading `version`, both `SeqCst`; the writer stores `version` and then
-//! loads `parked`, both `SeqCst`. In the one total order either the reader sees the new version (and
-//! does not sleep), or the writer sees `parked` (and the caller wakes it). [`HeadCell::publish`]
-//! returns that answer; the caller owns the wake mechanism (a `tokio::sync::Notify`, whose stored
-//! permit covers a wake issued before the reader awaits).
+//! The PARK HANDSHAKE is a Dekker pair over two `SeqCst` FENCES, so a wake-up is never lost: the
+//! reader parks by storing `parked`, a `fence(SeqCst)`, then loading `version`; the writer stores
+//! `version` (`Release`), a `fence(SeqCst)`, then loads `parked`. The two fences are totally
+//! ordered: whichever runs second sees the store made before the first, so either the reader sees
+//! the new version (and does not sleep), or the writer sees `parked` (and the caller wakes it).
+//! Fences, not `SeqCst` accesses: loom treats a `SeqCst` load or store as `AcqRel` (README,
+//! "unsupported features"), so the access form cannot be model-checked; the fence form can, at the
+//! same one full barrier per publish on x86. [`HeadCell::publish`] returns that answer; the caller
+//! owns the wake mechanism (a `tokio::sync::Notify`, whose stored permit covers a wake issued
+//! before the reader awaits).
 //!
 //! Under the crate's loom feature (Cargo.toml) in tests the atomics are loom's, and
 //! `tests/head_cell_loom.rs` exhaustively checks every interleaving of both the torn-read
@@ -95,9 +99,11 @@ impl HeadCell {
             word.store(u64::from_le_bytes(*chunk), Ordering::Relaxed);
         }
         self.wall_ms.store(head.wall_ms, Ordering::Relaxed);
-        // A release store that also joins the single total order of the park handshake.
-        self.version.store(v.wrapping_add(2), Ordering::SeqCst);
-        self.parked.load(Ordering::SeqCst)
+        // Close the seqlock (release), then the writer's half of the park handshake: the SeqCst
+        // fence orders this version store before the `parked` load against the reader's fence.
+        self.version.store(v.wrapping_add(2), Ordering::Release);
+        fence(Ordering::SeqCst);
+        self.parked.load(Ordering::Relaxed)
     }
 
     /// PUBLISH `head` only if it is newer than the head already published (recovery's publish,
@@ -152,8 +158,11 @@ impl HeadCell {
     /// `false` when the head moved (the reader works instead; `parked` is cleared).
     #[must_use]
     pub fn park(&self, seen: u64) -> bool {
-        self.parked.store(true, Ordering::SeqCst);
-        if self.version.load(Ordering::SeqCst) != seen {
+        // The reader's half of the park handshake: the SeqCst fence orders the `parked` store
+        // before the `version` load against the writer's fence.
+        self.parked.store(true, Ordering::Relaxed);
+        fence(Ordering::SeqCst);
+        if self.version.load(Ordering::Acquire) != seen {
             self.parked.store(false, Ordering::SeqCst);
             return false;
         }
