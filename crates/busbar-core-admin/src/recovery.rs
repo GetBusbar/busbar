@@ -28,7 +28,7 @@ const CURSOR_PREFIX: &str = "ledger-recovery:v1:";
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub(crate) struct ListRequest {
+pub struct ListRequest {
     #[cfg_attr(feature = "openapi-schema", schemars(range(min = 1, max = 1000)))]
     limit: Option<usize>,
     cursor: Option<String>,
@@ -79,7 +79,7 @@ pub(crate) enum StateView {
 /// A safe observation of custody. The raw payload and operator evidence stay in the Store.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub(crate) struct ItemView {
+pub struct ItemView {
     /// The foreign sender's node as exact lower-case hex; omitted for this node's own work.
     #[serde(skip_serializing_if = "Option::is_none")]
     owner_node: Option<String>,
@@ -94,7 +94,7 @@ pub(crate) struct ItemView {
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub(crate) struct ListView {
+pub struct ListView {
     items: Vec<ItemView>,
     next_cursor: Option<String>,
 }
@@ -247,7 +247,7 @@ pub(crate) enum Verdict {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
-pub(crate) struct ResolveRequest {
+pub struct ResolveRequest {
     /// The original operation id as 32 lower-case hexadecimal characters.
     #[cfg_attr(
         feature = "openapi-schema",

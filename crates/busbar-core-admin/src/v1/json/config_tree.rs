@@ -35,68 +35,6 @@ use crate::v1::secret_rule::Rule;
 /// The query parameters this read takes; any other is refused.
 const PARAMS: &[&str] = &["view", "layer", "section"];
 
-/// The OpenAPI parameter objects of [`PARAMS`], as the generated document carries them.
-#[cfg(feature = "openapi-schema")]
-pub(crate) const QUERY_DOC: [&str; 3] = [
-    r#"{"name":"view","in":"query","required":false,"schema":{"type":"string","enum":["effective","declared"]},"description":"`effective` (default): the resolved generation. `declared`: the configuration as written."}"#,
-    r#"{"name":"layer","in":"query","required":false,"schema":{"type":"string","enum":["base","overlay","merged"]},"description":"With `view=declared`: `base` (the file as written), `overlay` (the Store overlay) or `merged` (both, the default). The effective view is `merged` only."}"#,
-    r#"{"name":"section","in":"query","required":false,"schema":{"type":"string","pattern":"^[^.]+(\\.[^.]+)*$"},"description":"A dotted key (`limits.request_body_max_bytes`) narrowing the sections served; `404` when no layer holds it."}"#,
-];
-
-/// The documented shape of `GET /config/tree`.
-#[cfg(feature = "openapi-schema")]
-pub(crate) struct ConfigTreeView;
-
-#[cfg(feature = "openapi-schema")]
-impl schemars::JsonSchema for ConfigTreeView {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        "ConfigTreeView".into()
-    }
-
-    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        schemars::json_schema!({
-            "type": "object",
-            "required": ["view", "layer", "config_version", "config_generation"],
-            "properties": {
-                "view": {"enum": ["effective", "declared"]},
-                "layer": {"enum": ["base", "overlay", "merged"]},
-                "config_version": {"type": "integer", "minimum": 0},
-                "config_generation": {"type": "integer", "minimum": 0},
-                "state": {"type": "string", "description": "effective: `configured`, `restart_pending` or `unavailable`"},
-                "meaning": {"type": "string"},
-                "unavailable_from_resolved": {"type": "array", "items": {"type": "string"}},
-                "reload_to_apply": {"type": "array", "items": {"type": "string"}},
-                "sections": {
-                    "type": "object",
-                    "description": "effective: section name to its projected value; `process.inputs` lists the command-line and environment inputs ({name, source, set, shown, value})",
-                    "additionalProperties": {}
-                },
-                "layers": {
-                    "type": "object",
-                    "description": "declared: `base` and/or `overlay`, each {state, source, digest, sections} (`overlay` adds `version`), or {state, reason} when not served",
-                    "additionalProperties": {"type": "object"}
-                },
-                "digest": {
-                    "type": "object",
-                    "description": "AR-20: sha256 over the projected document and each projected section",
-                    "properties": {
-                        "document": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-                        "sections": {"type": "object", "additionalProperties": {"type": "string"}}
-                    }
-                }
-            },
-            "x-busbar-secret-position": {
-                "type": "object",
-                "required": ["set", "secret_ref"],
-                "properties": {
-                    "set": {"type": "boolean"},
-                    "secret_ref": {"type": ["string", "null"], "description": "The reference text (`env:VAR`, `file:/path`, a secret module) when configured as one; null for an inline value"}
-                }
-            }
-        })
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Declared,
