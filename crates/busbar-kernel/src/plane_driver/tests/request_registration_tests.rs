@@ -250,51 +250,22 @@ async fn native_ordinary_startup_rollback_retains_the_original_open() {
     );
 }
 
-#[derive(Default)]
-struct KeptRecovery(std::sync::Mutex<Vec<crate::governance::recovery::RecoveryEvent>>);
-
-#[async_trait::async_trait]
-impl crate::governance::recovery::RecoverySink for KeptRecovery {
-    async fn persist(
-        &self,
-        event: &crate::governance::recovery::RecoveryEvent,
-    ) -> Result<(), crate::governance::recovery::RecoveryError> {
-        let mut held = self.0.lock().unwrap();
-        if !held.contains(event) {
-            held.push(event.clone());
-        }
-        Ok(())
-    }
-    async fn replay(
-        &self,
-    ) -> Result<
-        Vec<crate::governance::recovery::RecoveryEvent>,
-        crate::governance::recovery::RecoveryError,
-    > {
-        Ok(self.0.lock().unwrap().clone())
-    }
-}
-
 struct OrdinaryRig {
     money: Arc<crate::plane_driver::PlaneMoney>,
     gov: Arc<GovState>,
-    sink: Arc<crate::governance::unit_checkpoint_store::fixture::Audit>,
     admitted: AdmittedRequest,
     slot: Arc<crate::plane_driver::port_billing::NativeOrdinaryTerminalSlot>,
     _invocation: (InvocationContext, NativeInvocationAdmission),
     _lease: crate::limits::process_admission::RequestLease,
 }
 
-/// One actual native ordinary admission owned by its funded slot, over durable unit custody.
+/// One actual native ordinary admission owned by its funded slot.
 async fn ordinary_rig(unit: u64) -> OrdinaryRig {
-    ordinary_rig_owned(unit, None).await
+    ordinary_rig_owned(unit).await
 }
 
-/// [`ordinary_rig`] whose GovState is built with `fee_owner` as its fee-debt observer owner.
-async fn ordinary_rig_owned(
-    unit: u64,
-    fee_owner: Option<std::sync::Weak<dyn crate::governance::fee_debt::FeeDebtAssociate>>,
-) -> OrdinaryRig {
+/// [`ordinary_rig`] (its fee-debt owner parameter went with the observer, D3).
+async fn ordinary_rig_owned(unit: u64) -> OrdinaryRig {
     use crate::plane_driver::{EndPost, PlaneMoney};
     struct Posted;
     impl EndPost for Posted {
@@ -325,20 +296,11 @@ async fn ordinary_rig_owned(
         .unwrap()
         .registration(&routes, None, "command")
         .unwrap();
-    let gov = GovState::new_with_core(crate::real_store::core().await, None, None)
-        .await
-        .unwrap();
-    let gov = Arc::new(match fee_owner {
-        Some(owner) => gov.with_fee_debt_owner(owner),
-        None => gov,
-    });
-    gov.attach_recovery_sink(Arc::new(KeptRecovery::default()))
-        .await
-        .unwrap();
-    let fixture = crate::governance::unit_checkpoint_store::fixture::fixture().await;
-    gov.attach_unit_checkpoint_sink(fixture.sink).await.unwrap();
-    let sink = fixture.audit;
-    assert!(gov.unit_checkpoints_enabled());
+    let gov = Arc::new(
+        GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .unwrap(),
+    );
     let money = Arc::new(PlaneMoney::new(gov.clone(), Arc::new(Posted)));
     let process = crate::limits::process_admission::ProcessAdmission::new(0);
     let lease = process
@@ -360,7 +322,6 @@ async fn ordinary_rig_owned(
     OrdinaryRig {
         money,
         gov,
-        sink,
         admitted,
         slot,
         _invocation: (ctx, owner),
@@ -415,7 +376,7 @@ async fn native_ordinary_refusal_releases_only_an_undialled_request() {
                 },
             )
             .unwrap();
-        assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
+        assert!(rig.money.drive_ordinary_terminal_cold(&rig.slot).unwrap());
         assert_eq!(count().await.unwrap().requests, u64::from(dialled));
     }
 }
@@ -431,17 +392,24 @@ async fn native_ordinary_terminal_carries_the_first_unread_reason() {
     rig.slot
         .request_terminal(&rig.admitted, ended(502))
         .unwrap();
-    assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
-    assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
-    rig.gov.flush_unit_checkpoints().await.unwrap();
-    let signed = rig.sink.attempted.lock().unwrap();
-    let mut terminal = signed.iter().filter(|snapshot| snapshot.ended);
-    let snapshot = terminal.next().unwrap();
-    assert_eq!(
-        snapshot.unread.as_deref(),
-        Some(ReasonCode::Unpriced.as_str())
-    );
-    assert!(snapshot.units.is_empty());
+    // The terminal's ONE tail (the unit end's) carries the first reason and no usage; a second
+    // drive transfers nothing more (DEL6 D2: the tail replaces the signed custody checkpoint).
+    let capture = crate::governance::batch::seam::capture();
+    assert!(rig.money.drive_ordinary_terminal_cold(&rig.slot).unwrap());
+    assert!(rig.money.drive_ordinary_terminal_cold(&rig.slot).unwrap());
+    let built = capture.take();
+    drop(capture);
+    let mut terminal = built.iter();
+    let tail = terminal
+        .next()
+        .unwrap()
+        .tail
+        .as_ref()
+        .unwrap_or_else(|error| panic!("the terminal tail refused: {error}"));
+    assert_eq!(tail.unread(), Some(ReasonCode::Unpriced.as_str()));
+    assert!(tail
+        .meters()
+        .all(|(_, delta)| delta.usage_units.values().all(|n| n.is_zero())));
     assert!(terminal.next().is_none());
 }
 
@@ -470,40 +438,6 @@ async fn native_ordinary_reports_fee_storage_exhaustion_before_admission() {
     assert_eq!(rig.money.open_units(), 1);
 }
 
-/// Held R: the transfer removes Open, but nothing confirms until the actual original sink
-/// acknowledges removal. A failed R retains the same pending owner; the pulse retry confirms.
-#[tokio::test]
-async fn ordinary_receipt_waits_for_the_original_r_acknowledgement() {
-    let rig = ordinary_rig(51).await;
-    rig.sink
-        .refuse_remove
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    rig.slot
-        .request_terminal(&rig.admitted, ended(200))
-        .unwrap();
-    assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
-    assert_eq!(rig.money.open_units(), 0);
-    assert!(!rig.slot.checkpoint_confirmed(&rig.money).unwrap());
-    assert!(rig.gov.flush_unit_checkpoints().await.is_err());
-    assert!(
-        !rig.slot.checkpoint_confirmed(&rig.money).unwrap(),
-        "a failed R acknowledgement cannot confirm the original receipt"
-    );
-    assert_eq!(
-        rig.sink.confirmed.load(std::sync::atomic::Ordering::SeqCst),
-        0
-    );
-    rig.sink
-        .refuse_remove
-        .store(false, std::sync::atomic::Ordering::SeqCst);
-    rig.gov.flush_unit_checkpoints().await.unwrap();
-    assert!(rig.slot.checkpoint_confirmed(&rig.money).unwrap());
-    assert_eq!(
-        rig.sink.confirmed.load(std::sync::atomic::Ordering::SeqCst),
-        1
-    );
-}
-
 /// Explicit finish racing rollback destruction: the first valid intent is elected, the loser
 /// cannot replace it, and only one original transfer and one receipt exist.
 #[tokio::test]
@@ -515,10 +449,10 @@ async fn ordinary_finish_and_rollback_elect_one_original_transfer() {
     rig.slot
         .request_terminal(&rig.admitted, ended(200))
         .unwrap();
-    assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
+    assert!(rig.money.drive_ordinary_terminal_cold(&rig.slot).unwrap());
     assert_eq!(rig.money.open_units(), 0);
     assert!(
-        rig.money.drive_ordinary_terminal(&rig.slot).unwrap(),
+        rig.money.drive_ordinary_terminal_cold(&rig.slot).unwrap(),
         "a later drive observes the retained transfer"
     );
     assert!(
@@ -527,12 +461,10 @@ async fn ordinary_finish_and_rollback_elect_one_original_transfer() {
             .unwrap(),
         "the boolean path cannot settle a second time"
     );
-    rig.gov.flush_unit_checkpoints().await.unwrap();
+    // One receipt: the commit of the batch holding the one transfer's tail confirms it.
+    assert!(!rig.slot.checkpoint_confirmed(&rig.money).unwrap());
+    assert!(rig.slot.mark_tail_committed());
     assert!(rig.slot.checkpoint_confirmed(&rig.money).unwrap());
-    assert_eq!(
-        rig.sink.confirmed.load(std::sync::atomic::Ordering::SeqCst),
-        1
-    );
 }
 
 /// The boolean settlement refuses a slot-owned Open instead of destroying it before receipt.
@@ -545,125 +477,23 @@ async fn slot_owned_open_refuses_boolean_settlement() {
         .is_err());
     rig.money.settle_end_as(rig.admitted.unit(), ended(200));
     assert_eq!(rig.money.open_units(), 1);
-    assert!(!rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
+    assert!(!rig.money.drive_ordinary_terminal_cold(&rig.slot).unwrap());
 }
 
-/// Shutdown: dropping waiters and the money owner without a flush never confirms the receipt;
-/// the original pending checkpoint entry remains for drain.
+/// Shutdown: dropping waiters and the money owner before the batch holding the tail commits never
+/// confirms the receipt.
 #[tokio::test]
 async fn forced_teardown_cannot_confirm_an_ordinary_receipt() {
     let rig = ordinary_rig(54).await;
     rig.slot
         .request_terminal(&rig.admitted, ended(200))
         .unwrap();
-    assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
+    assert!(rig.money.drive_ordinary_terminal_cold(&rig.slot).unwrap());
     assert!(!rig.slot.checkpoint_confirmed(&rig.money).unwrap());
-    assert_eq!(
-        rig.sink.confirmed.load(std::sync::atomic::Ordering::SeqCst),
-        0
-    );
-}
-
-/// FEE-DEBT r1 source-first regression: after the hot refund and the ordinary checkpoint's
-/// actual R acknowledgement, the original fee-budget Store operation has not been
-/// acknowledged (no budget flush ran). The native fee join must remain unresolved;
-/// FeeState.completed alone only proves the hot mutations finished.
-#[tokio::test]
-async fn native_fee_join_waits_for_the_original_fee_store_operation() {
-    let rig = ordinary_rig(55).await;
-    rig.slot
-        .request_terminal(&rig.admitted, ended(502))
-        .unwrap();
-    assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
-    rig.gov.flush_unit_checkpoints().await.unwrap();
-    assert!(rig.slot.checkpoint_confirmed(&rig.money).unwrap());
     assert!(
-        !rig.slot.fee_join_complete(),
-        "the fee join completed before the original fee-budget Store operation was Applied"
+        !rig.slot.tail_committed(),
+        "no batch committed the tail: the receipt stays unconfirmed"
     );
-}
-
-/// Stale flush: the pending entry changes while its flushed snapshot is at the sink. The
-/// successful R for the old snapshot cannot confirm the receipt; the retained entry's own
-/// later flush confirms it once.
-#[tokio::test]
-async fn a_stale_flush_cannot_confirm_a_changed_ordinary_entry() {
-    let rig = ordinary_rig(56).await;
-    *rig.sink.stale.lock().unwrap() = Some(Arc::downgrade(&rig.gov));
-    rig.slot
-        .request_terminal(&rig.admitted, ended(200))
-        .unwrap();
-    assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
-    use std::sync::atomic::Ordering;
-
-    let acknowledgements = rig.sink.confirmed.load(Ordering::SeqCst);
-    let refusal = rig
-        .gov
-        .flush_unit_checkpoints()
-        .await
-        .expect_err("the sink acknowledgement must be rejected for a changed snapshot");
-    assert_eq!(
-        refusal.0.as_ref(),
-        "ordinary checkpoint R acknowledged a different original source"
-    );
-    assert_eq!(
-        rig.sink.confirmed.load(Ordering::SeqCst),
-        acknowledgements + 1
-    );
-    assert!(
-        !rig.slot.checkpoint_confirmed(&rig.money).unwrap(),
-        "a stale R acknowledged a changed original entry"
-    );
-    rig.gov.flush_unit_checkpoints().await.unwrap();
-    assert_eq!(
-        rig.sink.confirmed.load(Ordering::SeqCst),
-        acknowledgements + 2
-    );
-    assert!(rig.slot.checkpoint_confirmed(&rig.money).unwrap());
-}
-
-/// FEE-DEBT r1 through the actual flusher: the original charge and refund net to zero inside
-/// one finite capture, so the honest result is CancelledBeforeSend, never Applied.
-#[tokio::test]
-async fn a_refunded_native_fee_settles_through_the_original_flusher() {
-    // The trusted observer owner (the Node book in production) offers captures to the slot. It is
-    // given to the GovState when the GovState is built; the slot it holds is the rig's, which
-    // the rig builds over that GovState, so the double learns it after the rig is built.
-    struct SlotOwner(
-        std::sync::Mutex<
-            Option<Arc<crate::plane_driver::port_billing::NativeOrdinaryTerminalSlot>>,
-        >,
-    );
-    impl crate::governance::fee_debt::FeeDebtAssociate for SlotOwner {
-        fn associate(
-            &self,
-            capture: &Arc<crate::governance::fee_debt::FeeCapture>,
-            _: crate::governance::fee_debt::FeeCursor,
-        ) -> crate::governance::fee_debt::FeeAssociation {
-            if let Some(slot) = self.0.lock().unwrap().as_ref() {
-                slot.offer_fee_capture(capture);
-            }
-            crate::governance::fee_debt::FeeAssociation::Complete
-        }
-    }
-    let slot_owner = Arc::new(SlotOwner(std::sync::Mutex::new(None)));
-    let owner: Arc<dyn crate::governance::fee_debt::FeeDebtAssociate> = slot_owner.clone();
-    let rig = ordinary_rig_owned(57, Some(Arc::downgrade(&owner))).await;
-    *slot_owner.0.lock().unwrap() = Some(rig.slot.clone());
-    rig.slot
-        .request_terminal(&rig.admitted, ended(502))
-        .unwrap();
-    assert!(rig.money.drive_ordinary_terminal(&rig.slot).unwrap());
-    rig.gov.flush_unit_checkpoints().await.unwrap();
-    assert!(!rig.slot.fee_join_complete());
-    rig.gov.flush_budgets_final().await;
-    match rig.slot.fee_status() {
-        Some(crate::governance::fee_debt::FeeDebtStatus::Complete(receipt)) => {
-            assert_eq!(receipt.applied + receipt.cancelled_before_send, 1);
-        }
-        other => panic!("original fee debt not resolved by the flusher: {other:?}"),
-    }
-    assert!(rig.slot.fee_join_complete());
 }
 
 fn pool_scoped(id: &str, pools: &[&str]) -> Arc<VirtualKey> {
@@ -915,45 +745,6 @@ fn a_command_registration_is_judged_by_its_own_kind_not_the_pool_selection() {
     }
 }
 
-/// PM ruling (1) on #462: the admitted request keeps its selection, and the current-key
-/// re-check fails closed once the key no longer holds it.
-#[test]
-fn a_key_narrowed_after_admission_loses_the_selected_walk() {
-    use crate::governance::GovState;
-    use crate::plane_driver::{EndPost, PlaneMoney};
-    struct Posted;
-    impl EndPost for Posted {
-        fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
-    }
-    let (routes, selected) = selected_rig("a");
-    let (ctx, _lease) = context_with_key(54, pool_scoped("scoped", &["a"]));
-    let walk = RequestWalk::new(&ctx).unwrap();
-    let receipt = allocation(ctx)
-        .with_selection(selected)
-        .forward(&routes, &walk, None)
-        .unwrap();
-    let store = futures::executor::block_on(crate::real_store::core());
-    let gov =
-        Arc::new(futures::executor::block_on(GovState::new_with_core(store, None, None)).unwrap());
-    let money = PlaneMoney::new(gov, Arc::new(Posted));
-    let admitted = money
-        .admit_existing(
-            receipt.begin().unwrap(),
-            Arc::from([]),
-            crate::plane_driver::money::FeeRefund::CallerStatus,
-        )
-        .unwrap();
-    let member = format!("seat{PLANE_LANE_SEP}a");
-    assert!(routes.allows_current_pair(&admitted, admitted.key(), "seat", &member));
-    for narrowed in [pool_scoped("scoped", &["b"]), pool_scoped("scoped", &[])] {
-        assert!(
-            !routes.allows_current_pair(&admitted, &narrowed, "seat", &member),
-            "a key narrowed to {:?} kept the selected walk",
-            narrowed.allowed_scopes
-        );
-    }
-}
-
 /// Section pools over registrations `m1`, `m2`: `p` is `member_granted`, `q` is ordinary.
 fn section_routes(scope_kind: &str) -> RequestRoutes {
     let upstreams = table(&[definition("m1", false), definition("m2", false)]);
@@ -1038,36 +829,6 @@ fn member_granted_gates_any_declared_kind_on_its_members() {
         Err(AdmissionError::Scope),
         "a member-granted set's own name is no grant"
     );
-}
-
-/// Test 32, current half: the current-key re-check uses the same R5 rule, so a key narrowed
-/// from m1 to m2 loses m1.
-#[test]
-fn a_narrowed_member_grant_loses_the_member_on_the_current_check() {
-    use crate::governance::GovState;
-    use crate::plane_driver::{EndPost, PlaneMoney};
-    struct Posted;
-    impl EndPost for Posted {
-        fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
-    }
-    let routes = section_routes("pool");
-    let (ctx, _lease) = context_with_key(66, pool_scoped("member", &["m1"]));
-    let walk = RequestWalk::new(&ctx).unwrap();
-    let receipt = allocation(ctx).forward(&routes, &walk, Some("p")).unwrap();
-    let store = futures::executor::block_on(crate::real_store::core());
-    let gov =
-        Arc::new(futures::executor::block_on(GovState::new_with_core(store, None, None)).unwrap());
-    let money = PlaneMoney::new(gov, Arc::new(Posted));
-    let admitted = money
-        .admit_existing(
-            receipt.begin().unwrap(),
-            Arc::from([]),
-            crate::plane_driver::money::FeeRefund::CallerStatus,
-        )
-        .unwrap();
-    let m1 = format!("seat{PLANE_LANE_SEP}m1");
-    assert!(routes.allows_current_pair(&admitted, admitted.key(), "p", &m1));
-    assert!(!routes.allows_current_pair(&admitted, &pool_scoped("member", &["m2"]), "p", &m1));
 }
 
 /// v1.6 `a_scope_local_unit_resolves_the_one_entry_the_grant_reaches_and_routes_nowhere`

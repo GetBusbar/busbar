@@ -1,0 +1,307 @@
+diff --git a/crates/busbar-kernel/src/governance/batch/tests/ported_host.rs b/crates/busbar-kernel/src/governance/batch/tests/ported_host.rs
+index 7508aae61e1a51dbdc62e6579bb876fcaafe1668..8633cfd0c75f06f4e31b3adc4912469174220881 100644
+--- a/crates/busbar-kernel/src/governance/batch/tests/ported_host.rs
++++ b/crates/busbar-kernel/src/governance/batch/tests/ported_host.rs
+@@ -31,15 +31,14 @@
+ //! writer's own: an uncertain batch is retained and re-driven identical, and a restart resends
+ //! nothing.
+ //!
+-//! PATH NOTE for D5: `UnitTarget` and `UnitCheckpoint` move from governance::unit_checkpoint to
+-//! governance::selected.
++//! `UnitTarget` and `UnitCheckpoint` live in governance::selected since D5.
+ 
+ use std::collections::{BTreeMap, BTreeSet};
+ 
+ use super::ported_support::*;
+ use crate::governance::batch::seam::{self, Built};
+ use crate::governance::batch::{unit_counts, MeterDelta, MoneyTail};
+-use crate::governance::unit_checkpoint::{UnitCheckpoint, UnitTarget};
++use crate::governance::selected::{UnitCheckpoint, UnitTarget};
+ use crate::governance::{metering_bucket, MeterCounts, MeterIdentity};
+ use crate::host_measurement::{
+     MeasurementBinding, MeasurementContext, MeasurementEvidence, MeasurementRuntime, Refusal,
+@@ -530,7 +529,6 @@ async fn a_system_measurement_never_lands_on_a_user_budget() {
+             targets: Vec::new(),
+             metered: false,
+             ended: false,
+-            terminal: None,
+             audit: None,
+             measurement: Some(system_evidence(*kind)),
+             unread: None,
+diff --git a/crates/busbar-kernel/src/governance/mod.rs b/crates/busbar-kernel/src/governance/mod.rs
+index 0b86698328502bf14ce8031b01ca349c81254677..aea543f79d6455cee037db004f03a4f3b06b0a92 100644
+--- a/crates/busbar-kernel/src/governance/mod.rs
++++ b/crates/busbar-kernel/src/governance/mod.rs
+@@ -56,7 +56,7 @@ pub mod principal_transition;
+ pub mod recovery;
+ use exact_debt::{BudgetFlushRunner, ExactUsageDelta};
+ pub(crate) mod raw_recovery;
+-pub mod unit_checkpoint;
++pub mod selected;
+ mod unit_checkpoint_counts;
+ pub mod unit_window;
+ pub mod units;
+diff --git a/crates/busbar-kernel/src/governance/unit_checkpoint.rs b/crates/busbar-kernel/src/governance/selected/mod.rs
+similarity index 91%
+rename from crates/busbar-kernel/src/governance/unit_checkpoint.rs
+rename to crates/busbar-kernel/src/governance/selected/mod.rs
+index 208d6cbeb3e39b20b4b1a9de7e5c14972b4fc6e9..85cddad804dc0b18594fe47603d9f07c913820bb 100644
+--- a/crates/busbar-kernel/src/governance/unit_checkpoint.rs
++++ b/crates/busbar-kernel/src/governance/selected/mod.rs
+@@ -1,9 +1,10 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // Copyright (C) 2026 Busbar Inc and contributors
+ 
+-//! A unit's checkpoint snapshot, its targets and its stored form. The custody book that staged,
+-//! flushed and replayed these snapshots is deleted (DEL6 D2); the host measurement still bills a
+-//! measured unit from its snapshot (`accrue_measured_terminal`).
++//! A unit's checkpoint snapshot, its targets and its stored form, and the fee result partitions
++//! (moved here from `governance::unit_checkpoint`, D5). The custody book that staged, flushed and
++//! replayed these snapshots is deleted (D2), and with it the snapshot's terminal operations (D5);
++//! the host measurement still bills a measured unit from its snapshot (`accrue_measured_terminal`).
+ 
+ use std::collections::BTreeMap;
+ use std::sync::Arc;
+@@ -12,7 +13,6 @@ use busbar_contract::Count;
+ use busbar_kernel_ledger::cost::{EntryId, RawRateEra};
+ use serde::{Deserialize, Serialize};
+ 
+-use super::recovery::RecoveryEvent;
+ use super::RecordStoreResult;
+ 
+ pub mod partitions;
+@@ -95,7 +95,6 @@ pub struct UnitCheckpoint {
+     pub targets: Vec<UnitTarget>,
+     pub metered: bool,
+     pub ended: bool,
+-    pub terminal: Option<Vec<RecoveryEvent>>,
+     pub audit: Option<AuditFacts>,
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub measurement: Option<crate::host_measurement::MeasurementEvidence>,
+@@ -127,7 +126,11 @@ struct UnitCheckpointRecord {
+     targets: Vec<UnitTarget>,
+     metered: bool,
+     ended: bool,
+-    terminal: Option<Vec<RecoveryEvent>>,
++    /// The terminal operations a pre-release custody record carried: read and ignored (nothing
++    /// replays custody any more).
++    #[serde(default)]
++    #[allow(dead_code)]
++    terminal: Option<serde::de::IgnoredAny>,
+     audit: Option<AuditFacts>,
+     #[serde(default)]
+     measurement: Option<crate::host_measurement::MeasurementEvidence>,
+@@ -159,7 +162,7 @@ impl<'de> Deserialize<'de> for UnitCheckpoint {
+             targets,
+             metered,
+             ended,
+-            terminal,
++            terminal: _,
+             audit,
+             measurement,
+             unread,
+@@ -181,7 +184,6 @@ impl<'de> Deserialize<'de> for UnitCheckpoint {
+             targets,
+             metered,
+             ended,
+-            terminal,
+             audit,
+             measurement,
+             unread,
+diff --git a/crates/busbar-kernel/src/governance/tests/switch_flip_tests.rs b/crates/busbar-kernel/src/governance/tests/switch_flip_tests.rs
+index 4f8b91d7c56fea9d31819e31208f4409dd98b95f..7f5332fed05c77909c073f40ec52b4c760c7a185 100644
+--- a/crates/busbar-kernel/src/governance/tests/switch_flip_tests.rs
++++ b/crates/busbar-kernel/src/governance/tests/switch_flip_tests.rs
+@@ -276,7 +276,7 @@ async fn ported_a_cold_host_measurement_keeps_revisions_atomic_and_its_terminal_
+         5,
+         "vk_widgets".into(),
+         String::new(),
+-        vec![crate::governance::unit_checkpoint::UnitTarget {
++        vec![crate::governance::selected::UnitTarget {
+             bucket: "vk_widgets".into(),
+             window: 0,
+             group: None,
+diff --git a/crates/busbar-kernel/src/governance/tests/tests.rs b/crates/busbar-kernel/src/governance/tests/tests.rs
+index 5aeedc206b78354e41548cb905e0e22dec9d0584..b9ccf877bb8a43acf3a98b2e4ccde73b11e00c38 100644
+--- a/crates/busbar-kernel/src/governance/tests/tests.rs
++++ b/crates/busbar-kernel/src/governance/tests/tests.rs
+@@ -6679,8 +6679,8 @@ fn exhausted_unit(
+     era: RawRateEra,
+     arrived: u64,
+     id: u8,
+-) -> super::unit_checkpoint::UnitCheckpoint {
+-    super::unit_checkpoint::UnitCheckpoint {
++) -> super::selected::UnitCheckpoint {
++    super::selected::UnitCheckpoint {
+         id: [id; 16],
+         revision: 0,
+         unit: u64::from(id),
+@@ -6693,14 +6693,13 @@ fn exhausted_unit(
+         era_entry: era.entry_id.map(|entry| entry.0),
+         budget_by_arrival_day: true,
+         units: std::collections::BTreeMap::new(),
+-        targets: vec![super::unit_checkpoint::UnitTarget {
++        targets: vec![super::selected::UnitTarget {
+             bucket: key.id.clone(),
+             window: 0,
+             group: None,
+         }],
+         metered: true,
+         ended: false,
+-        terminal: None,
+         audit: Some(b"{}".to_vec().into()),
+         measurement: None,
+         unread: None,
+diff --git a/crates/busbar-kernel/src/governance/tests/unit_checkpoint_record_tests.rs b/crates/busbar-kernel/src/governance/tests/unit_checkpoint_record_tests.rs
+index 829d59242b872cd09694b8a36f8f534721c7ff2f..dd196cd7b3967612885e3f5d38f0eec776c2ca8d 100644
+--- a/crates/busbar-kernel/src/governance/tests/unit_checkpoint_record_tests.rs
++++ b/crates/busbar-kernel/src/governance/tests/unit_checkpoint_record_tests.rs
+@@ -7,7 +7,7 @@
+ 
+ use busbar_contract::json;
+ 
+-use crate::governance::unit_checkpoint::UnitCheckpoint;
++use crate::governance::selected::UnitCheckpoint;
+ 
+ /// A selected checkpoint as a pre-release build stored it (the bytes the selected suite pinned
+ /// at a3456db589), up to its partitions.
+diff --git a/crates/busbar-kernel/src/governance/unit_checkpoint_counts.rs b/crates/busbar-kernel/src/governance/unit_checkpoint_counts.rs
+index 862c918407f827b61725b886565d4ae6aeb0861a..33837d1a3dee6b39ee55cea4aef263fb9f368b5c 100644
+--- a/crates/busbar-kernel/src/governance/unit_checkpoint_counts.rs
++++ b/crates/busbar-kernel/src/governance/unit_checkpoint_counts.rs
+@@ -4,7 +4,7 @@
+ //! A unit's counts accrued to its budget targets: the ordinary accrual and the host
+ //! measurement's terminal (its cells and its metering row).
+ 
+-use super::unit_checkpoint::UnitCheckpoint;
++use super::selected::UnitCheckpoint;
+ use super::*;
+ 
+ impl GovState {
+@@ -323,7 +323,7 @@ impl CountTarget for (String, u64, Option<String>) {
+     }
+ }
+ 
+-impl CountTarget for super::unit_checkpoint::UnitTarget {
++impl CountTarget for super::selected::UnitTarget {
+     fn bucket(&self) -> &str {
+         &self.bucket
+     }
+diff --git a/crates/busbar-kernel/src/host_measurement.rs b/crates/busbar-kernel/src/host_measurement.rs
+index 78f5debbbc6b10fcbaeba62aed1304d21125eb46..6d9f86532658e21e2cf9a5fcdb916b66f49f2ec8 100644
+--- a/crates/busbar-kernel/src/host_measurement.rs
++++ b/crates/busbar-kernel/src/host_measurement.rs
+@@ -3,7 +3,7 @@
+ //! Host-attributed raw measurements. Plugins supply indexed cumulative quantities;
+ //! identity, operation lineage, accounting targets and the rate era stay in the host.
+ use crate::governance::{
+-    unit_checkpoint::{UnitCheckpoint, UnitTarget},
++    selected::{UnitCheckpoint, UnitTarget},
+     GovState,
+ };
+ use crate::hashing::Sha256;
+@@ -382,7 +382,6 @@ impl MeasurementRuntime {
+             targets,
+             metered: false,
+             ended: false,
+-            terminal: None,
+             audit: None,
+             measurement: Some(MeasurementEvidence {
+                 version: 1,
+diff --git a/crates/busbar-kernel/src/off_path/governance/runtime.rs b/crates/busbar-kernel/src/off_path/governance/runtime.rs
+index d4d8f20eb135f98ab15804b106f51cd5f86ab30b..7ef8a3ac3e166c5db56369faaf598f4cdfe10153 100644
+--- a/crates/busbar-kernel/src/off_path/governance/runtime.rs
++++ b/crates/busbar-kernel/src/off_path/governance/runtime.rs
+@@ -333,11 +333,11 @@ pub(crate) fn exact_debt_all_zero<K>(segments: &std::collections::BTreeMap<K, i1
+     segments.values().all(|count| *count == 0)
+ }
+ 
+-use crate::governance::unit_checkpoint::UnitCheckpoint;
++use crate::governance::selected::UnitCheckpoint;
+ use busbar_contract::records::{RecordStoreError, RecordStoreResult};
+ 
+-/// `unit_checkpoint`: a running-unit checkpoint's shape checked (boot replay, the flusher, the
+-/// checkpoint Store).
++/// `selected`: a unit checkpoint's shape checked (`UnitCheckpoint::validate`: the host
++/// measurement's snapshot).
+ pub(crate) fn unit_checkpoint_validate(snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
+     let error = |message: &'static str| RecordStoreError::fixed(message);
+     if let Some(evidence) = &snapshot.measurement {
+@@ -361,20 +361,6 @@ pub(crate) fn unit_checkpoint_validate(snapshot: &UnitCheckpoint) -> RecordStore
+     {
+         return Err(error("duplicate or empty running money target"));
+     }
+-    if let Some(events) = &snapshot.terminal {
+-        if !snapshot.ended {
+-            return Err(error("running checkpoint contains terminal operations"));
+-        }
+-        let mut operations = std::collections::BTreeSet::new();
+-        for event in events {
+-            event
+-                .follows(None)
+-                .map_err(|e| RecordStoreError::from(e.to_string()))?;
+-            if !operations.insert(event.operation_id) {
+-                return Err(error("duplicate unit terminal operation"));
+-            }
+-        }
+-    }
+     Ok(())
+ }
+ 
+diff --git a/crates/busbar-kernel/src/plane_driver/money.rs b/crates/busbar-kernel/src/plane_driver/money.rs
+index e81098cc707e3596cb554fa0ec5f7522db98e6c5..93d62f489d4b14b825b0a21d6a9b1e559f1fdac8 100644
+--- a/crates/busbar-kernel/src/plane_driver/money.rs
++++ b/crates/busbar-kernel/src/plane_driver/money.rs
+@@ -15,7 +15,7 @@ use busbar_contract::{Count, UnitKey};
+ use super::cancel::{CancelBill, Checkpoint, MoneySeam};
+ use super::AuditSink as _;
+ use crate::cost::CostBasis;
+-use crate::governance::unit_checkpoint::AuditFacts;
++use crate::governance::selected::AuditFacts;
+ use crate::governance::{AdmitGrant, GovState};
+ use crate::teller::{Ended, UnitCtx};
+ 
+@@ -494,7 +494,7 @@ struct FeeAccount {
+     money: Arc<UnitMoney>,
+     state: Mutex<FeeState>,
+     /// Where the final fee result is published (read by the native ordinary terminal without participating).
+-    completion: Arc<crate::governance::unit_checkpoint::partitions::SelectedFeeCompletion>,
++    completion: Arc<crate::governance::selected::partitions::SelectedFeeCompletion>,
+     /// The admission's grant, whose `concurrent` slots are freed when its last participant (the
+     /// owner and every child or reservation sharing it) has settled: the same step that settles
+     /// the fee (SESSION-SLOT-ORDER). Weak: the account never keeps the grant, nor its drain hold;
+@@ -534,7 +534,7 @@ impl FeeParticipation {
+ 
+ impl Drop for FeeParticipation {
+     fn drop(&mut self) {
+-        use crate::governance::unit_checkpoint::partitions::FeeResult;
++        use crate::governance::selected::partitions::FeeResult;
+         // ONE admission, ONE tail (designer 1A-SWITCH SW-NET BLOCKER): the charge, the owed
+         // release and the refund the last participant applies below ride the unit end open here,
+         // or, with none open (a reservation or a child ending last outside a unit end), ONE tail
+diff --git a/crates/busbar-kernel/src/plane_driver/money/native_admission_tests.rs b/crates/busbar-kernel/src/plane_driver/money/native_admission_tests.rs
+index 4ef79635be971cd04e22fae81d7d2c168280782a..652e27effbe1c80aadbeb481d80830e52a1677bc 100644
+--- a/crates/busbar-kernel/src/plane_driver/money/native_admission_tests.rs
++++ b/crates/busbar-kernel/src/plane_driver/money/native_admission_tests.rs
+@@ -146,7 +146,7 @@ async fn failed_phase_activation_removes_only_the_new_open_and_rolls_back_once()
+ 
+ #[tokio::test]
+ async fn the_fee_completion_observer_neither_participates_nor_retains_the_admission_hold() {
+-    use crate::governance::unit_checkpoint::partitions::FeeResult;
++    use crate::governance::selected::partitions::FeeResult;
+ 
+     for child_incurred in [false, true] {
+         let (gov, money, unit) = fixture().await;
+diff --git a/crates/busbar-kernel/src/plane_driver/money/native_ordinary.rs b/crates/busbar-kernel/src/plane_driver/money/native_ordinary.rs
+index 22b3154264cc38ca48ad83f360468c67ff58d7c3..17514a7aef0ae117ebfd8f2ad61f7d286ac44e3a 100644
+--- a/crates/busbar-kernel/src/plane_driver/money/native_ordinary.rs
++++ b/crates/busbar-kernel/src/plane_driver/money/native_ordinary.rs
+@@ -332,7 +332,7 @@ impl NativeOrdinaryTerminalSlot {
+     /// while a participant still holds it); a child riding its parent's admission charged
+     /// nothing and counts 0. None before the single transfer.
+     pub fn ordinary_fee(&self) -> Option<(super::FeeRefund, Option<u32>)> {
+-        use crate::governance::unit_checkpoint::partitions::FeeResult;
++        use crate::governance::selected::partitions::FeeResult;
+         let state = locked(&self.state);
+         let owner = state.terminal.as_ref()?;
+         let count = if owner.fee_owner {

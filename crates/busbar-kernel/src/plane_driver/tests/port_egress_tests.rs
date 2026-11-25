@@ -22,7 +22,7 @@ use busbar_plugin_abi::plane::{
 };
 use busbar_ports::plane::core_carrier;
 
-use super::{is_request_of, request_of, route_of, EgressWalk, MemberTarget, WalkMembers, WalkSend};
+use super::{request_of, route_of, EgressWalk, MemberTarget, WalkMembers, WalkSend};
 use crate::plane_driver::far_end::{dial_admitted, UnitRoute};
 use crate::plane_driver::port_session::{finish, UpExchange};
 use crate::plane_driver::port_upstream::{
@@ -39,7 +39,7 @@ fn member(name: &str) -> Pick {
     Pick::Member {
         name: name.into(),
         member_set: "pool".into(),
-        passthrough: false,
+        caller_owned: false,
         provider: "p".into(),
     }
 }
@@ -209,7 +209,7 @@ fn the_same_member_in_two_pools_uses_each_pools_resolved_target() {
         fake.picks.lock().unwrap().push_back(Pick::Member {
             name: "seat\u{1f}model".into(),
             member_set: pool.into(),
-            passthrough: false,
+            caller_owned: false,
             provider: "configured".into(),
         });
     }
@@ -537,81 +537,6 @@ fn request_of_allocates_nothing_for_a_waived_scoped_exchange() {
     let allocated = crate::ThreadAllocated::bytes();
     assert!(request.is_some());
     assert_eq!(allocated, 0, "request_of allocated {allocated} bytes");
-}
-
-#[test]
-fn is_request_of_agrees_with_building_the_request_and_comparing_it() {
-    for outbound in [OUTBOUND_NONE, 0] {
-        let rich = UpExchange {
-            outbound,
-            scope: Some("tenant-1".into()),
-            ..exchange()
-        };
-        let built = request_of(&"lane:a".into(), &"pool".into(), 3, rich.clone()).unwrap();
-        // The old form: build a whole request from the parts and compare it.
-        let agrees = |request: &OutboundRequest| {
-            is_request_of(request, "lane:a", "pool", &rich)
-                == (request_of(
-                    &"lane:a".into(),
-                    &"pool".into(),
-                    request.attempt_no,
-                    rich.clone(),
-                )
-                .as_ref()
-                    == Some(request))
-        };
-        assert!(is_request_of(&built, "lane:a", "pool", &rich));
-        assert!(agrees(&built));
-        // One difference in each of the other fields.
-        let mut differs: Vec<OutboundRequest> = Vec::new();
-        for edit in [
-            (|r: &mut OutboundRequest| r.member = format!("{}x", r.member).as_str().into())
-                as fn(&mut OutboundRequest),
-            |r| r.member_set = format!("{}x", r.member_set).as_str().into(),
-            |r| r.verb.push(b'x'),
-            |r| r.target.push(b'x'),
-            |r| r.fields.push((b"x".to_vec(), b"y".to_vec())),
-            |r| {
-                r.fields.pop();
-            },
-            |r| r.fields[0].1.push(b'x'),
-            |r| r.body.push(b'x'),
-            |r| r.need = 1,
-            |r| r.text = true,
-            |r| r.scope = None,
-            |r| r.scope.get_or_insert_with(Vec::new).push(b'x'),
-            |r| r.no_member_auth = !r.no_member_auth,
-            // A marker field a request carries in its head is not the exchange's typed fact.
-            |r| {
-                r.fields
-                    .push((NO_MEMBER_AUTH_FIELD.as_bytes().to_vec(), b"1".to_vec()))
-            },
-        ] {
-            let mut other = built.clone();
-            edit(&mut other);
-            differs.push(other);
-        }
-        // The attempt number is taken from the request itself, so it always matches.
-        let mut later = built.clone();
-        later.attempt_no += 1;
-        assert!(is_request_of(&later, "lane:a", "pool", &rich));
-        assert!(agrees(&later));
-        for other in &differs {
-            assert!(!is_request_of(other, "lane:a", "pool", &rich), "{other:?}");
-            assert!(agrees(other));
-        }
-        // Carrier and missing parts: nothing is built, nothing matches.
-        let grpc = UpExchange {
-            carrier: core_carrier::FRAMED_MESSAGES,
-            ..rich.clone()
-        };
-        assert!(!is_request_of(&built, "lane:a", "pool", &grpc));
-        let no_path = UpExchange {
-            path: None,
-            ..rich.clone()
-        };
-        assert!(!is_request_of(&built, "lane:a", "pool", &no_path));
-    }
 }
 
 #[test]
@@ -1751,6 +1676,7 @@ async fn an_operator_egress_reaches_only_the_one_named_member_an_operator_may_re
             scope: None,
             no_member_auth: false,
             open_body: false,
+            origin_path: false,
         }
     }
 
@@ -1780,8 +1706,8 @@ async fn an_operator_egress_reaches_only_the_one_named_member_an_operator_may_re
     assert_eq!(opened.len(), 1, "one dial: {opened:?}");
     assert!(opened[0].starts_with("https://a.test/"), "{opened:?}");
 
-    // No name, an unknown name, a member whose binding relays the caller's credential: no member.
-    for named in ["", "nobody", "m1"] {
+    // No name, an unknown name: no member.
+    for named in ["", "nobody"] {
         let rig = ProbeEgress::pair();
         let walk = walk_over(&rig);
         let far = walk.operator_far_end(named, &wants);
@@ -1795,19 +1721,20 @@ async fn an_operator_egress_reaches_only_the_one_named_member_an_operator_may_re
         );
     }
 
-    // A pool member marked passthrough is never reached by an operator, whatever its binding.
+    // A Caller-source member (the caller brings the key; BYOK-MODEL) is never reached by an operator: the
+    // operator egress has no caller, and its source is read off its selected row.
     let mut rig = ProbeEgress::pair();
     Arc::get_mut(&mut rig.egress)
         .expect("the rig's walk is not shared yet")
-        .member_sets
-        .get_mut("p")
+        .routes
+        .get_mut(&busbar_kernel_egress::ports::DestinationId::new(1))
         .unwrap()
-        .edit_members(|members| members[0].passthrough = true);
+        .auth = Some(crate::plane_driver::far_end::tests::byok_far_end_tests::caller_binding(0).0);
     let walk = walk_over(&rig);
     let far = walk.operator_far_end("m0", &wants);
     assert!(
         !matches!(far.member(&t, 1).await, Pick::Member { .. }),
-        "a passthrough pool member is never an operator's far end"
+        "a Caller-source pool member is never an operator's far end"
     );
     assert!(rig.opened_urls().is_empty(), "nothing is dialled");
 }
@@ -1843,6 +1770,7 @@ mod staged_attempt_caps {
             },
             want_keys: vec!["context_max".into()],
             settings_schema: Some(super::LLM_SETTINGS_SCHEMA.into()),
+            caller_carriers: Vec::new(),
         }];
         let resolved = crate::config::resolve_with_provider_planes(&deploy, &definitions, &planes)
             .unwrap_or_else(|errors| panic!("{errors:?}"));
@@ -2141,7 +2069,7 @@ mod walked_breaker {
             stated_ceiling_secs: e.stated_ceiling_secs,
             error_body_max: e.error_body_max,
             request_body_max: e.request_body_max,
-            passthrough_admitted: e.passthrough_admitted,
+            caller_fields: e.caller_fields.clone(),
         })
     }
 
@@ -2191,6 +2119,7 @@ mod walked_breaker {
             scope: None,
             no_member_auth: false,
             open_body: false,
+            origin_path: false,
         }
     }
 
@@ -2782,4 +2711,123 @@ fn a_sighting_fetch_sends_a_further_plain_exchange_and_nothing_else() {
     let sent = walk.far().unwrap().sent.lock().unwrap();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[1].verb, b"POST".to_vec());
+}
+
+/// A Caller source reading `x-api-key` (as assembly fixes it from a plane's declaration).
+fn caller_source() -> crate::auth_bindings::caller_source::UpstreamCredentialSource {
+    crate::auth_bindings::caller_source::UpstreamCredentialSource::Caller(
+        crate::auth_bindings::caller_source::choose_carrier(
+            &[busbar_ports::auth::DeclaredCarrier {
+                place: busbar_ports::auth::CarrierPlace::Header,
+                field: "x-api-key".into(),
+                scheme: None,
+                proof: false,
+            }],
+            &[],
+        )
+        .unwrap(),
+    )
+}
+
+/// BYOK-MODEL rule 5 (designer 2A-sec P1): what a walk captures of the admitted head is a fact of its ROUTE, fixed
+/// at assembly: a walk of a Caller-source member set captures that set's carrier; a walk of an Operator-source set
+/// on the same seat captures nothing; a seat with no Caller-source member holds no routes at all (rule 9).
+#[test]
+fn only_a_walk_of_a_caller_source_set_captures_the_admitted_head() {
+    use crate::auth_bindings::caller_source::UpstreamCredentialSource;
+    use crate::plane_driver::CallerRoutes;
+    let (caller, operator) = (caller_source(), UpstreamCredentialSource::Operator);
+    let routes = CallerRoutes::of([("byok", &caller), ("byok", &caller), ("own", &operator)])
+        .expect("a seat with a Caller-source member holds its routes");
+    assert_eq!(
+        routes.fields("byok"),
+        Some(&[Box::<str>::from("x-api-key")][..]),
+        "the Caller-source set's walk captures its carrier, once"
+    );
+    assert_eq!(
+        routes.fields("own"),
+        None,
+        "a walk of an Operator-source set captures nothing of the head"
+    );
+    assert!(
+        CallerRoutes::of([("own", &operator)]).is_none(),
+        "a seat with no Caller-source member holds no routes"
+    );
+}
+
+/// The WARN lines written while it is the thread's subscriber.
+#[derive(Clone, Default)]
+struct WarnLines(std::sync::Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for WarnLines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl WarnLines {
+    fn carrying(&self, needle: &str) -> usize {
+        String::from_utf8_lossy(&self.0.lock().unwrap())
+            .lines()
+            .filter(|line| line.contains(needle))
+            .count()
+    }
+}
+
+/// BYOK-MODEL rule 8 (designer 2A-sec P4): the refusal latch is per ROUTE (member set): two sets' refusals in one
+/// minute are two rows, each naming the set it counts; a set's repeats are its own.
+#[test]
+fn each_caller_route_counts_and_names_its_own_refusals() {
+    use crate::plane_driver::CallerRoutes;
+    const MINUTE: u64 = 60_000_000_000;
+    let lines = WarnLines::default();
+    let writer = lines.clone();
+    let _logging = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::WARN)
+            .finish(),
+    );
+    let caller = caller_source();
+    let routes =
+        CallerRoutes::of([("p4-set-a", &caller), ("p4-set-b", &caller)]).expect("two routes");
+    let refuse = |set: &str, at: u64| {
+        crate::cold::far_end::caller_credential_refused(
+            routes
+                .refusals(set)
+                .expect("a Caller-source route has its latch"),
+            set,
+            "p4-provider",
+            "x-api-key",
+            false,
+            "anonymous",
+            at,
+        );
+    };
+    refuse("p4-set-a", 5);
+    refuse("p4-set-a", 6);
+    refuse("p4-set-b", 7);
+    assert_eq!(
+        lines.carrying("egress.caller_credential_refused"),
+        2,
+        "one row per route in the minute"
+    );
+    assert_eq!(lines.carrying("p4-set-a"), 1, "set A's row");
+    assert_eq!(
+        lines.carrying("p4-set-b"),
+        1,
+        "set B's row, under its own name"
+    );
+    refuse("p4-set-b", MINUTE + 5);
+    assert_eq!(
+        lines.carrying("repeats=0"),
+        3,
+        "set B's next row counts no repeat of set A's"
+    );
 }

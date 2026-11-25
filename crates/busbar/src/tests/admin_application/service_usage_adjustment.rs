@@ -186,11 +186,48 @@ async fn an_adjust_of_a_units_counts_moves_the_served_usage_figure() {
         served_at,
         busbar_kernel::cost::RawRateEra::legacy(0),
     );
-    assert!(
-        gov.flush_budgets_final().await > 0,
-        "the actual Store confirms the recorded budget before correction"
-    );
     let served = prepared.serve(app).await;
+    // THE COLD PATH (FX-B8, BLOCKER 8; was `assert!(flush_budgets_final() > 0)` on a no-op that
+    // answered 0): the recorded budget left in a money tail to the node's book, and the served
+    // node's money flusher commits it as the node's own rows. The actual Store confirms it through
+    // the one reader before any correction.
+    let recorded = busbar_contract::count::Count::from(TOKENS).micros();
+    let mut attempts = 0;
+    loop {
+        let row = busbar_kernel::governance::batch::bucket_totals(&store, ADJUSTED_KEY, 0)
+            .await
+            .expect("the actual Store reads the key's bucket")
+            .plain;
+        let input = row
+            .lanes
+            .iter()
+            .filter(|held| held.lane == lane)
+            .map(|held| {
+                busbar_contract::count::Count::from_stored(
+                    held.usage_units
+                        .get(busbar_contract::test_units::UNIT_INPUT)
+                        .copied()
+                        .unwrap_or(0),
+                    held.scale,
+                )
+                .expect("a stored count decodes")
+                .micros()
+            })
+            .sum::<i128>();
+        if input == recorded {
+            break;
+        }
+        assert!(
+            input < recorded,
+            "the actual Store holds more than the recorded budget: {row:?}"
+        );
+        attempts += 1;
+        assert!(
+            attempts < 200,
+            "the actual Store never confirmed the recorded budget before correction: {row:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     let addr = served.addr;
     let client = reqwest::Client::new();
     async fn total(client: &reqwest::Client, addr: std::net::SocketAddr, day: u64) -> json::Value {

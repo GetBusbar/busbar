@@ -36,6 +36,11 @@ pub(super) struct NativeUnit {
     delivery: Option<busbar_kernel_audit::DeliveryFacts>,
     frozen: Option<crate::root::durability::FrozenNativeAudit>,
     journal_confirmed: bool,
+    // THE SWITCH (A3): the money generation (`batch::seam::generation`) the cold terminal read
+    // when it handed this unit's money tail off; `None` before. The entry's money joins once the
+    // money writer's committed generation passes it (designer M10-SW-Q1 option 1; condition 4:
+    // the MONEY commit, never the audit flush).
+    tail_handed: Option<u64>,
     stream: Arc<StreamOwner>,
     post: Arc<NodeEndPost>,
     pending: Option<Arc<NativeDataPending>>,
@@ -160,8 +165,6 @@ impl Node {
         if self.dial_storage().is_none() {
             return Err(failure(InputError::Invalid));
         }
-        // The book that will own this entry's fee observer receives original captures: it is the
-        // fee-debt owner every root-built GovState is given (`fee_debt_owner`).
         busbar_contract::work_count::tally(busbar_contract::work_count::Work::SharedLock);
         let ready = self
             .book
@@ -225,6 +228,7 @@ impl Node {
                     delivery: None,
                     frozen: None,
                     journal_confirmed: false,
+                    tail_handed: None,
                     stream,
                     post,
                     pending: None,
@@ -469,44 +473,16 @@ pub(crate) fn deliver_original_page(
 /// THE MONEY JOIN of one native entry's retirement, read under the entry lock: the facts an
 /// admitted entry must hold before it may leave the Node book. An entry that was never admitted
 /// holds no money and has nothing to join.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct MoneyJoin {
-    /// The entry's terminal carries an admission: money was opened for it.
-    pub(super) admitted: bool,
-    /// The ordinary checkpoint's removal was acknowledged by the Store
-    /// (`PortBilling::ordinary_checkpoint_confirmed`).
-    pub(super) checkpoint_confirmed: bool,
-    /// Every original fee target is Applied or honestly CancelledBeforeSend
-    /// (`NativeOrdinaryTerminalSlot::fee_join_complete`, FEE-DEBT r1).
-    pub(super) fee_join_complete: bool,
-}
-
-impl MoneyJoin {
-    /// Whether the money side lets the entry retire.
-    pub(super) fn complete(self) -> bool {
-        if !self.admitted {
-            return true;
-        }
-        // The fee receipt is FEE-DEBT r1's: the budget flusher freezes a capture per original cell,
-        // this Node offers it to each installed entry's observer (`FeeDebtAssociate for Node`) and
-        // the flusher finishes it Applied or CancelledBeforeSend. No checkpoint receipt, FeeAccount
-        // completion or global zero stands in for it.
-        self.checkpoint_confirmed && self.fee_join_complete
-    }
-}
-
+///
 /// M10 SW-A3, THE COLD-PATH MONEY JOIN (designer M10-SW-Q1 option 1): once the switch carries a
 /// native unit's money in the batch, an admitted entry retires when the batch that holds its
 /// unit's money tail is COMMITTED. The outbox line is the only thing ever re-sent, so nothing
 /// after the commit can need the entry; before it, the entry stays (a tail handed off but not yet
 /// committed is not a receipt). The fee rides the same tail, so no separate fee receipt joins.
 ///
-/// Wired at SW in place of [`MoneyJoin`] in `join_native`:
-/// `ColdMoneyJoin { admitted, tail_committed: admitted && native.ordinary.tail_committed() }`
-/// (`NativeOrdinaryTerminalSlot::tail_committed`, set by `mark_tail_committed`). Test-only until
-/// then, as the dead-code escape ratchet admits no new item-level escape of the dead-code lint
-/// (the C1 form).
-#[cfg(test)]
+/// `join_native` builds `ColdMoneyJoin { admitted, tail_committed: admitted &&
+/// native.ordinary.tail_committed() }` (`NativeOrdinaryTerminalSlot::tail_committed`, set by
+/// `mark_tail_committed`); the custody join it replaced is deleted (DEL6R D3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ColdMoneyJoin {
     /// The entry's terminal carries an admission: money was opened for it.
@@ -515,7 +491,6 @@ pub(super) struct ColdMoneyJoin {
     pub(super) tail_committed: bool,
 }
 
-#[cfg(test)]
 impl ColdMoneyJoin {
     /// Whether the money side lets the entry retire.
     pub(super) fn complete(self) -> bool {
@@ -750,10 +725,7 @@ impl NativeUnit {
             lane,
             attribution,
             usage,
-        } = self.ordinary.ordinary_usage()?
-        else {
-            return None;
-        };
+        } = self.ordinary.ordinary_usage()?;
         let classes = self.ordinary.ordinary_classes()?;
         // The fee's one result: until every participant ended it is not known, and the line
         // waits for the next pulse rather than freeze a fee it cannot state.
@@ -823,8 +795,8 @@ enum Unjoined {
     Held,
 }
 
-/// A unit taken for its join, with the money owners its fee transfers resolve against.
-type JoinOwner = (Item, Arc<NativeOrdinaryTerminalSlot>, PortBilling);
+/// A unit taken for its join.
+type JoinOwner = Item;
 
 /// Where the journal marking of the chain order's front stopped.
 enum JournalFront {
@@ -911,7 +883,7 @@ fn join_owner(book: &mut super::terminal_book::TerminalBook, item: Item) -> Opti
         );
         return None;
     }
-    Some((item, native.ordinary.clone(), native.billing.clone()))
+    Some(item)
 }
 
 impl Node {
@@ -1054,10 +1026,9 @@ impl Node {
 
     /// Join the units both of whose chain joins hold (`joinable`, after the decided front of the
     /// chain order is moved there) or, on the tick (`awaiting`), the units money or their carrier
-    /// held at their join: at most the adopted 64 per lock hold. Each unit's fee transfers
-    /// resolve ONCE, outside every lock (after its journal confirmation, before its retirement),
-    /// then the join block of the sweep, unchanged; a unit a join still holds waits in
-    /// `awaiting` for the next tick.
+    /// held at their join: at most the adopted 64 per lock hold, then the join block of the
+    /// sweep; a unit a join still holds waits in `awaiting` for the next tick. No fee transfer
+    /// resolves here: a unit's fee rides its money tail (THE SWITCH, C2).
     async fn retire_joined(&self, awaiting: bool) -> usize {
         let mut retired = 0;
         // The tick re-examines each unit held when it began once: a unit held again goes back.
@@ -1099,16 +1070,10 @@ impl Node {
                     return retired;
                 }
             }
-            for (_, ordinary, billing) in owners.iter().flatten() {
-                #[cfg(test)]
-                self.retire_awaits
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                billing.resolve_fee_transfers(ordinary).await;
-            }
             let mut released = Vec::new();
             {
                 let mut guard = self.retire_lock();
-                for (item, ..) in owners.into_iter().flatten() {
+                for item in owners.into_iter().flatten() {
                     match self.join_native(&mut guard, item.class, item.key, item.call) {
                         Ok(unit) => {
                             retired += 1;
@@ -1148,14 +1113,18 @@ impl Node {
             return Err(Unjoined::Held);
         };
         let admitted = terminal.admission().is_some();
-        let money = MoneyJoin {
+        // THE SWITCH (A3, one-way): retire on the MONEY commit that holds the unit's tail.
+        if admitted
+            && !native.ordinary.tail_committed()
+            && native.tail_handed.is_some_and(|handed| {
+                handed < busbar_kernel::governance::batch::seam::committed_before()
+            })
+        {
+            native.ordinary.mark_tail_committed();
+        }
+        let money = ColdMoneyJoin {
             admitted,
-            checkpoint_confirmed: admitted
-                && native
-                    .billing
-                    .ordinary_checkpoint_confirmed(&native.ordinary)
-                    .unwrap_or(false),
-            fee_join_complete: admitted && native.ordinary.fee_join_complete(),
+            tail_committed: admitted && native.ordinary.tail_committed(),
         }
         .complete();
         let notary = native
@@ -1326,12 +1295,22 @@ impl Node {
         let admitted = terminal.admission().is_some();
         if admitted {
             // Lock order Node entry -> slot -> money -> checkpoint. Failure retains intent.
+            // THE SWITCH (A4): an Err means the unit's money was NOT carried. It is money/SWA-A4's
+            // arm (BUSBAR-8034 MONEY_RESULT_REFUSED + busbar_money_results_refused_total{site});
+            // RULING (designer 1, condition 3): a DETERMINISTIC accrual refusal retires the unit,
+            // coded and counted, never installed for ever. NEEDS: that disposition at SWA-A4's arm.
+            let result = native.billing.drive_ordinary_terminal(&native.ordinary);
             crate::root::money_result::money_result(
                 &crate::root::money_result::SITE_NODE_STAGE,
                 key,
                 native.ordinary.money_refusals_logged(),
-                &native.billing.drive_ordinary_terminal(&native.ordinary),
+                &result,
             );
+            if let Ok(true) = result {
+                native
+                    .tail_handed
+                    .get_or_insert_with(busbar_kernel::governance::batch::seam::generation);
+            }
         }
         if native.frozen.is_none() && native.staged.is_none() {
             let report = if admitted {
@@ -1375,9 +1354,6 @@ impl Node {
             .is_err()
             {
                 return false;
-            }
-            if let Some(staged) = native.staged.as_ref() {
-                staged.note_on_checkpoint(durability, key);
             }
         }
         if !was_staged {
@@ -1446,7 +1422,7 @@ impl Node {
             native.journal_confirmed = true;
         }
         // Whether a receipt can still arrive: a stopped, exited or invalidated notary delivers none
-        // (the shutdown drain's case), and then fees resolve as before, receipt or not.
+        // (the shutdown drain's case), and then the entry is joined receipt or not.
         let receipts_live = self.book.get().is_some_and(|book| {
             book.lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1454,17 +1430,15 @@ impl Node {
                 .original_ready()
                 .is_some()
         });
-        // Transferred fee obligations resolve against their exact pinned owners, outside locks.
-        let money_owner = {
+        // Every original join, then the single retirement of this exact entry.
+        let removed = {
             let mut guard = self.retire_lock();
             let Some(native) = native_mut(&mut guard, class, key, call) else {
                 return false;
             };
             // PERF-1b: the notary's original receipt is a join this entry cannot retire without,
             // and nothing this sweep does produces it. Until it arrives the entry is left exactly
-            // as it is, before any awaited money work: a sweep then costs a lock per waiting entry,
-            // not a fee resolution per held entry. Its fee transfers resolve on the first sweep
-            // after the receipt, still after its journal confirmation and before its retirement.
+            // as it is: a sweep then costs a lock per waiting entry.
             let receipted = native
                 .staged
                 .as_ref()
@@ -1473,20 +1447,6 @@ impl Node {
             if receipts_live && !receipted {
                 return false;
             }
-            #[cfg(test)]
-            if native.original_receipt.is_none() {
-                self.fees_resolved_unreceipted
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-            (native.ordinary.clone(), native.billing.clone())
-        };
-        #[cfg(test)]
-        self.retire_awaits
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        money_owner.1.resolve_fee_transfers(&money_owner.0).await;
-        // Every original join, then the single retirement of this exact entry.
-        let removed = {
-            let mut guard = self.retire_lock();
             match self.join_native(&mut guard, class, key, call) {
                 Ok(removed) => removed,
                 Err(Unjoined::Gone | Unjoined::Held) => return false,
@@ -1496,51 +1456,6 @@ impl Node {
         Self::release_retired(key, removed);
         true
     }
-}
-
-use busbar_kernel::governance::fee_debt::{
-    FeeAssociation, FeeCapture, FeeCursor, FeeDebtAssociate, ASSOCIATION_CANDIDATES,
-};
-
-/// FEE-DEBT r1: the original observer owner. One slice examines at most the adopted 64
-/// candidates within the capture's finite UnitKey horizon; it performs no Store I/O and is
-/// entered by the flusher only after every budget, money and checkpoint lock is released.
-impl FeeDebtAssociate for Node {
-    fn associate(&self, capture: &Arc<FeeCapture>, cursor: FeeCursor) -> FeeAssociation {
-        let guard = self
-            .lost
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(book) = guard.as_ref() else {
-            return FeeAssociation::Complete;
-        };
-        let upper = cursor.upper.unwrap_or_else(|| book.max_key());
-        let mut last = cursor.last;
-        for _ in 0..ASSOCIATION_CANDIDATES {
-            let Some((class, key)) = book.next(last, upper) else {
-                return FeeAssociation::Complete;
-            };
-            last = Some(key.get());
-            if let Some(RetainedUnit {
-                state: RetainedState::Native(native),
-                ..
-            }) = book.get(class, key)
-            {
-                native.ordinary.offer_fee_capture(capture);
-            }
-        }
-        FeeAssociation::Pending(FeeCursor {
-            last,
-            upper: Some(upper),
-        })
-    }
-}
-
-/// The process Node book as the original fee-debt observer owner, weakly: what every GovState the
-/// composition root builds is given (`RootRules::fee_debt_owner`).
-pub(crate) fn fee_debt_owner() -> std::sync::Weak<dyn FeeDebtAssociate> {
-    let owner: Arc<dyn FeeDebtAssociate> = super::node();
-    Arc::downgrade(&owner)
 }
 
 /// A real retained table for the original notary's tests: reserved entries and originals.

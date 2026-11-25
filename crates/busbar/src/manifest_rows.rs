@@ -5,7 +5,9 @@
 // `src/linked_gen.rs` (which `include!`s it), and mounted alone by the test-source generator
 // test, which reads rows and nothing else.
 
-pub fn metadata_map(manifest: &str, table: &str) -> Vec<(String, String)> {
+/// The rows of `[table]` in manifest order, and whether the table is present at all: no table and a table with
+/// no row both give no row. [`metadata_map`] refuses the second; a table that may be empty reads this.
+pub fn metadata_rows(manifest: &str, table: &str) -> (bool, Vec<(String, String)>) {
     let header = format!("[{table}]");
     let (mut in_table, mut present) = (false, false);
     let mut rows = Vec::new();
@@ -26,10 +28,14 @@ pub fn metadata_map(manifest: &str, table: &str) -> Vec<(String, String)> {
             ));
         }
     }
+    (present, rows)
+}
 
+pub fn metadata_map(manifest: &str, table: &str) -> Vec<(String, String)> {
+    let (present, rows) = metadata_rows(manifest, table);
     assert!(
         !present || !rows.is_empty(),
-        "Cargo.toml: `{header}` is empty"
+        "Cargo.toml: `[{table}]` is empty"
     );
     rows
 }

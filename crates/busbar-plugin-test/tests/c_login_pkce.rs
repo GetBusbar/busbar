@@ -8,8 +8,9 @@
 //! W1-K10's arms: for a caller-connection BEGIN, BEGIN carries core's L_NONCE and state key, the plugin's REDIRECT URL
 //! carries the challenge it minted, COMPLETE carries the same L_NONCE and the plugin's own STATE back, from which
 //! it reads the verifier whose S256 is that challenge; no STATE holds core's nonce; and core's two minting
-//! functions have exactly one definition, the S256 one called by core's own hosted login. The hosted REDIRECT login half (BEGIN/COMPLETE
-//! through an auth port) lands with the auth switch-over.
+//! functions have exactly one definition, and no production code in core calls the S256 one or mints a verifier
+//! (since a71ebdc5f5 the hosted login drives the native doors and mints only its state and nonce). The hosted
+//! REDIRECT login half (BEGIN/COMPLETE through an auth port) lands with the auth switch-over.
 //!
 //! WBS rule 10: each arm is ignored for the task that lands the last piece it needs; that task writes
 //! the arm's body and un-ignores it in its own MR (red first, then green).
@@ -91,6 +92,9 @@ fn core_mints_pkce_in_exactly_one_place() {
     }
     let mut definitions: Vec<(String, &str)> = Vec::new();
     let mut callers: Vec<String> = Vec::new();
+    let mut verifier_minters: Vec<String> = Vec::new();
+    let mut s256_hashers: Vec<String> = Vec::new();
+    let mut state_minters: Vec<String> = Vec::new();
     for file in &files {
         let text = std::fs::read_to_string(file)
             .unwrap_or_else(|error| panic!("cannot read {}: {error}", file.display()));
@@ -99,8 +103,29 @@ fn core_mints_pkce_in_exactly_one_place() {
                 definitions.push((file.display().to_string(), name));
             }
         }
-        if text.contains("pkce::code_challenge_s256(") {
-            callers.push(file.display().to_string());
+        // A `#[cfg(test)]` module file under src/ (`tests.rs`, `*_tests.rs`) is test code, not a production caller.
+        let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+        if stem == "tests" || stem.ends_with("_tests") {
+            continue;
+        }
+        let shown = file.display().to_string();
+        if text
+            .replace("fn code_challenge_s256(", "")
+            .contains("code_challenge_s256(")
+        {
+            callers.push(shown.clone());
+        }
+        if text.contains("VERIFIER_BYTES)") {
+            verifier_minters.push(shown.clone());
+        }
+        if text
+            .lines()
+            .any(|line| line.contains("sha256(") && line.contains("verifier.as_bytes()"))
+        {
+            s256_hashers.push(shown.clone());
+        }
+        if text.contains("pkce::random_b64url(pkce::STATE_BYTES)") {
+            state_minters.push(shown);
         }
     }
     assert_eq!(
@@ -114,13 +139,30 @@ fn core_mints_pkce_in_exactly_one_place() {
             .all(|(file, _)| file.ends_with("busbar-kernel/src/connections/pkce.rs")),
         "{definitions:?}"
     );
+    // The S256 challenge is computed in one place: the only production line hashing a verifier is pkce.rs's.
+    assert!(
+        s256_hashers.len() == 1
+            && s256_hashers[0].ends_with("busbar-kernel/src/connections/pkce.rs"),
+        "no second S256 implementation in core: {s256_hashers:?}"
+    );
+    // a71ebdc5f5 (hosted login drives the native auth doors): "core mints no PKCE for a door". The hosted
+    // login still mints through the one module, but only its state key and nonce; no production file in core
+    // calls the S256 function or mints a verifier.
     {
-        let caller = "busbar-core-oauth2/src/hosted_login.rs";
+        let hosted = "busbar-core-oauth2/src/hosted_login.rs";
         assert!(
-            callers.iter().any(|f| f.ends_with(caller)),
-            "{caller} calls the one module: {callers:?}"
+            state_minters.iter().any(|f| f.ends_with(hosted)),
+            "{hosted} mints its state and nonce through the one module: {state_minters:?}"
         );
     }
+    assert!(
+        callers.is_empty(),
+        "core mints no PKCE challenge (a door or plugin mints its own): {callers:?}"
+    );
+    assert!(
+        verifier_minters.is_empty(),
+        "core mints no PKCE verifier (a door or plugin mints its own): {verifier_minters:?}"
+    );
     // E01 phase 2: the caller-connection login sends a plugin no PKCE value, so its store mints no challenge.
     assert!(
         !callers
@@ -131,7 +173,7 @@ fn core_mints_pkce_in_exactly_one_place() {
 }
 
 #[test]
-#[ignore = "owner: W2-SW-AUTH hosted login (#275); re-checked 2026-11-20 (NO-SKIP-AUTH): the hosted login still runs the legacy door (busbar-kernel auth/login.rs door_login_call over AuthCalls), AuthPort::login has no production caller outside the caller-connection flow (connections/store.rs) and login_facts::login_failure has none at all, so no hosted REDIRECT BEGIN/COMPLETE reaches an auth port yet (the caller-connection arms above run)"]
+#[ignore = "owner: W2-SW-AUTH hosted login (#275): since a71ebdc5f5 the hosted login drives the native auth doors (begin_redirect and complete_redirect, core mints no PKCE); this arm, a hosted REDIRECT BEGIN and COMPLETE through an auth port, is not written yet"]
 fn hosted_redirect_login_arms() {
     todo!("owner: W2-SW-AUTH (C-LOGIN-PKCE hosted login arm)")
 }

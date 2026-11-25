@@ -119,6 +119,9 @@ pub mod inspect;
 pub mod instance;
 #[deny(unsafe_code)]
 pub mod refusal;
+/// The released lines, compiled in from pins/ (RELEASE-ENGINE).
+#[deny(unsafe_code)]
+pub mod released;
 #[deny(unsafe_code)]
 pub mod scan;
 mod upstream_paths;

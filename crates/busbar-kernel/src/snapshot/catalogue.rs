@@ -349,6 +349,20 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         "Metering cells coalesced into a per-bucket overflow sentinel because the write-behind accumulator was at its cap (sustained store outage); totals preserved, per-key attribution collapsed",
     ),
     row(
+        RUN_SPEND_UNPOSTED_TOTAL,
+        Counter,
+        &[],
+        None,
+        "Committed run-final cells this node's admission view did not take (no cell of the bucket held here, a cell already on a later window, or a count that does not fit); the spend is in the store, but this node's cap sees it only when it next installs the bucket",
+    ),
+    row(
+        crate::governance::batch::run_riders::RUN_RIDER_UNKNOWN_TOTAL,
+        Counter,
+        &[],
+        None,
+        "Money rider ends told to the run book that named no run entry riding in it (never issued, or ended already); counted, nothing marked bound, billed or settled",
+    ),
+    row(
         MONEY_RESULTS_REFUSED_TOTAL,
         Counter,
         &["site"],
@@ -458,20 +472,6 @@ pub const HOST_METRICS: &[MetricDecl] = &[
     ),
     // Governance and durability.
     row(
-        UNIT_CHECKPOINTS_TERMINAL,
-        Gauge,
-        &[],
-        Some(Unit::Count),
-        "Finished governed units whose spend awaits settlement in the store (the admission gate's terminal backlog, capped at 20,000) (scrape-time)",
-    ),
-    row(
-        UNIT_CHECKPOINTS_TERMINAL_OLDEST_AGE_SECONDS,
-        Gauge,
-        &[],
-        Some(Unit::Seconds),
-        "Seconds since the oldest finished governed unit still awaiting settlement arrived, as of the last settlement pass (0 when none waits) (scrape-time)",
-    ),
-    row(
         GOVERNED_ADMISSIONS_LIVE,
         Gauge,
         &[],
@@ -484,20 +484,6 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         &["state"],
         None,
         "Store slot-queue entries by state (free, in_flight, in_doubt, resolved_uncollected, reconcile); the states add up to the pending operations",
-    ),
-    row(
-        RECOVERY_ADOPTION_HELD_TOTAL,
-        Counter,
-        &[],
-        None,
-        "Operations of a permanently retired writer that boot adoption held for an operator instead of posting, because the ledger receipt is absent and every ledger cell they write already holds a row",
-    ),
-    row(
-        RECOVERY_ADOPTION_HELD_OPERATIONS,
-        Gauge,
-        &[],
-        Some(Unit::Count),
-        "Operations of permanently retired writers this node currently holds for an operator, as of its last recovery adoption pass; one leaves when an operator resolves it",
     ),
     row(
         AUDIT_STAGE_FAILURES_TOTAL,
@@ -728,13 +714,13 @@ pub const HOST_METRICS: &[MetricDecl] = &[
         None,
         "Build identity: always 1, labelled with the running version",
     ),
-    // SEC-01: passthrough refused at use.
+    // BYOK-MODEL rule 8: a Caller-source attempt refused for want of the caller's key.
     row(
-        PASSTHROUGH_REFUSED_TOTAL,
+        CALLER_CREDENTIAL_REFUSED_TOTAL,
         Counter,
-        &["lock"],
+        &["cause"],
         None,
-        "Attempts refused before dialling because they would relay the caller's credential (upstream_credentials: passthrough), by lock: plane (the plane does not admit passthrough) or credential (the credential is Busbar's own, or was not judged foreign)",
+        "Passthrough attempts refused for the caller's own upstream key, by cause: absent (no key on the carrier its passthrough member reads, refused before dialling) or refused (the key was not accepted by the upstream or the member's outbound auth)",
     ),
 ];
 

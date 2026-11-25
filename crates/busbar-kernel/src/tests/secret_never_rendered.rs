@@ -19,7 +19,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use busbar_contract::config::UpstreamCreds;
 use busbar_contract::dest::DestinationId;
 use busbar_contract::secure::SecureVec;
 use busbar_plugin_abi::fail::failed::F_UNAVAILABLE;
@@ -229,7 +228,7 @@ fn spec() -> NativeBindingSpec {
         auth_instance: 21,
         credential_namespace: 1,
         style_flags: 0,
-        mode: UpstreamCreds::Own,
+        source: crate::auth_bindings::caller_source::UpstreamCredentialSource::Operator,
         cache_max_s: None,
     }
 }
@@ -391,12 +390,12 @@ async fn the_per_hop_binding_and_the_route_carrying_it_secret_never_rendered_in_
     let port = source(&[Source::Outage, Source::Value]);
     let binding = binding(Arc::clone(&port), report);
     assert!(
-        binding.credential(cx(), &input()).await.is_err(),
+        binding.credential(cx(), &input(), None).await.is_err(),
         "the outage"
     );
     tokio::time::advance(Duration::from_millis(1)).await;
     let credential = binding
-        .credential(cx(), &input())
+        .credential(cx(), &input(), None)
         .await
         .expect("the value after the outage");
     let value = &credential.answer().headers[0].1;
@@ -493,7 +492,7 @@ async fn fails_closed_and_names_the_member(answer: Source) {
         // Fails closed: every attempt is refused, none presents a credential, however often it is asked.
         for _ in 0..2 {
             assert!(
-                failing.credential(cx(), &input()).await.is_err(),
+                failing.credential(cx(), &input(), None).await.is_err(),
                 "an unresolvable credential is never presented"
             );
             tokio::time::advance(Duration::from_millis(1)).await;
@@ -533,7 +532,7 @@ async fn fails_closed_and_names_the_member(answer: Source) {
             Ok(SelectedCredential::Required(selected)) => {
                 assert_eq!(&*selected.key().member, "m0");
                 assert!(
-                    selected.credential(cx(), &input()).await.is_err(),
+                    selected.credential(cx(), &input(), None).await.is_err(),
                     "the failing member's row presents nothing"
                 );
             }

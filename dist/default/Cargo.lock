@@ -355,11 +355,12 @@ dependencies = [
 [[package]]
 name = "busbar-auth-header"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=d7606ffc84405362091a760ed85b6d68f22e3194#d7606ffc84405362091a760ed85b6d68f22e3194"
+source = "git+https://github.com/GetBusbar/busbar-auth-header?rev=9faf9b86a4bb93b3ba10064c3384faaff614616e#9faf9b86a4bb93b3ba10064c3384faaff614616e"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
  "sonic-rs",
+ "zeroize",
 ]
 
 [[package]]
@@ -639,7 +640,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-complexity"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-complexity?rev=037654cdc651b363eeda74634c0976ea366c15b5#037654cdc651b363eeda74634c0976ea366c15b5"
+source = "git+https://github.com/GetBusbar/busbar-hook-complexity?rev=4687c7f1e36e1ec014c786e8a7104b9de278b803#4687c7f1e36e1ec014c786e8a7104b9de278b803"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -649,7 +650,7 @@ dependencies = [
 [[package]]
 name = "busbar-hook-ranking"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-hook-ranking?rev=a9d678dfe60e07484c2aaf7aa35a4375cabfdc17#a9d678dfe60e07484c2aaf7aa35a4375cabfdc17"
+source = "git+https://github.com/GetBusbar/busbar-hook-ranking?rev=2512bbb1796a6819c6fc8542ace00edf9ae3848e#2512bbb1796a6819c6fc8542ace00edf9ae3848e"
 dependencies = [
  "busbar-plugin-abi",
  "serde",
@@ -801,7 +802,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-agents"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=d9ae65a85439c2d4ef9945b1f5687b2fe67fd0e9#d9ae65a85439c2d4ef9945b1f5687b2fe67fd0e9"
+source = "git+https://github.com/GetBusbar/busbar-plane-a2a?rev=26b47cb45be6cc33fbcdf759187d61ab3d465bc0#26b47cb45be6cc33fbcdf759187d61ab3d465bc0"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
@@ -820,7 +821,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-decisions"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=449197dea3e61bafe5c4ce1d283cbeaa6acbb448#449197dea3e61bafe5c4ce1d283cbeaa6acbb448"
+source = "git+https://github.com/GetBusbar/busbar-plane-decisions?rev=44907dd39227f24e5f642c17feb361358c01cd5f#44907dd39227f24e5f642c17feb361358c01cd5f"
 dependencies = [
  "base64 0.22.1",
  "busbar-plugin-abi",
@@ -833,7 +834,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-models"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=3dec6ca8917f019e8354d6908b11cd76e9b2e181#3dec6ca8917f019e8354d6908b11cd76e9b2e181"
+source = "git+https://github.com/GetBusbar/busbar-plane-llm?rev=fad8093054879fab4249b829652d175dbc8508f6#fad8093054879fab4249b829652d175dbc8508f6"
 dependencies = [
  "agui-sdk",
  "base64 0.22.1",
@@ -854,7 +855,7 @@ dependencies = [
 [[package]]
 name = "busbar-plane-streams"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=9f163cc8d13435980dd6f6df42688d42bb865934#9f163cc8d13435980dd6f6df42688d42bb865934"
+source = "git+https://github.com/GetBusbar/busbar-plane-streaming?rev=eb62e0a1c62acb9f9d592f40c8e42b3257d86d80#eb62e0a1c62acb9f9d592f40c8e42b3257d86d80"
 dependencies = [
  "base64 0.22.1",
  "bumpalo",
@@ -978,7 +979,7 @@ dependencies = [
 [[package]]
 name = "busbar-secret-file"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=a2f9a60dfdd869d894753647820bfb15809e156f#a2f9a60dfdd869d894753647820bfb15809e156f"
+source = "git+https://github.com/GetBusbar/busbar-secret-file?rev=f428ab9b3d3b1612c023a3418cba54a980eb4c13#f428ab9b3d3b1612c023a3418cba54a980eb4c13"
 dependencies = [
  "busbar-plugin-abi",
  "libc",
@@ -1034,14 +1035,13 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=9f38add1535d6e162a8e862c938a4f7a07ec4c73#9f38add1535d6e162a8e862c938a4f7a07ec4c73"
+source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=af2650ed958e4be96413ab7e7a318cef6ff20549#af2650ed958e4be96413ab7e7a318cef6ff20549"
 dependencies = [
  "busbar-plugin-abi",
  "bytes",
  "h2",
  "http",
  "http-body",
- "httparse",
  "hyper",
  "serde",
  "sonic-rs",

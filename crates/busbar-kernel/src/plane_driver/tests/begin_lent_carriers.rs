@@ -11,8 +11,10 @@
 use crate::plane_driver::port::{HttpHead, HttpIn};
 use std::sync::Arc;
 
-/// The fields a caller's SDK sends, each credential carrier beside the request's own fields.
+/// The fields a caller's SDK sends, each credential carrier beside the request's own fields. The carriers beyond
+/// core's own are the distribution's, stated as the root states them at assembly.
 fn head() -> Vec<(String, Vec<u8>)> {
+    crate::plane_driver::port::distribution_credentials::stated();
     vec![
         ("content-type".to_owned(), b"application/json".to_vec()),
         ("x-api-key".to_owned(), b"bbk_caller-key".to_vec()),

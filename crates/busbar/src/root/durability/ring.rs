@@ -52,6 +52,7 @@ impl AuditRing {
     }
 
     /// Push unless an equal record (full-struct equality) is already in the view.
+    #[cfg(test)]
     pub(crate) fn push_unique(&mut self, record: AuditRecord) -> bool {
         if self.as_slice().iter().any(|existing| existing == &record) {
             return false;

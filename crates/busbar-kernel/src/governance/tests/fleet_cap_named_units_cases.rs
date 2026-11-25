@@ -79,7 +79,6 @@ fn lane() -> String {
 
 fn limit(metric: LimitMetric, amount: u64, of: Option<&'static str>) -> LimitCfg {
     LimitCfg {
-        selected: None,
         of,
         metric,
         amount,
@@ -581,6 +580,9 @@ async fn a_child_is_not_refused_when_the_fleet_reaches_a_smaller_named_cap_of_th
 async fn a_count_cap_added_mid_window_counts_what_the_window_already_holds() {
     install_fixture();
     let store = crate::real_store::core().await;
+    // THE COLD COMMIT (FX-B8; was each node's `flush_budgets`, a no-op since the switch): the
+    // nodes' tails commit as journal node 1's rows; the fleet reads the window's store total.
+    let mut cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
     let (a, b) = (node(&store).await, node(&store).await);
     let k = key("vk_bfleet_cap_appears");
     const BEFORE: u64 = 5;
@@ -593,7 +595,7 @@ async fn a_count_cap_added_mid_window_counts_what_the_window_already_holds() {
             "unit of work {n} is admitted with no count cap"
         );
     }
-    a.flush_budgets().await;
+    cold.commit().await;
 
     let capped = rates(vec![
         limit(LimitMetric::Requests, 1_000_000, None),
@@ -627,6 +629,9 @@ async fn a_count_cap_added_mid_window_counts_what_the_window_already_holds() {
 async fn a_count_cap_added_mid_window_on_a_node_holding_a_grant_counts_the_fleets_window() {
     install_fixture();
     let store = crate::real_store::core().await;
+    // THE COLD COMMIT (FX-B8; was each node's `flush_budgets`, a no-op since the switch): the
+    // nodes' tails commit as journal node 1's rows; the fleet reads the window's store total.
+    let mut cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
     let (a, b) = (node(&store).await, node(&store).await);
     let k = key("vk_bfleet_cap_appears_held");
     const ON_A: u64 = 5;
@@ -643,8 +648,7 @@ async fn a_count_cap_added_mid_window_on_a_node_holding_a_grant_counts_the_fleet
         work_on(&b, &uncapped, &k).await,
         "node B's unit of work is admitted with no count cap: B now holds requests credit"
     );
-    a.flush_budgets().await;
-    b.flush_budgets().await;
+    cold.commit().await;
 
     let capped = rates(vec![
         limit(LimitMetric::Requests, 1_000_000, None),
@@ -677,6 +681,9 @@ async fn a_count_cap_added_mid_window_on_a_node_holding_a_grant_counts_the_fleet
 async fn a_budget_added_mid_window_counts_the_spend_the_window_already_holds() {
     install_fixture();
     let store = crate::real_store::core().await;
+    // THE COLD COMMIT (FX-B8; was each node's `flush_budgets`, a no-op since the switch): the
+    // nodes' tails commit as journal node 1's rows; the fleet reads the window's store total.
+    let mut cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
     let (a, b) = (node(&store).await, node(&store).await);
     let k = key("vk_bfleet_budget_appears");
     const BEFORE_CENTS: u64 = 3;
@@ -688,7 +695,7 @@ async fn a_budget_added_mid_window_counts_the_spend_the_window_already_holds() {
             "unit of work {n} on node A is admitted with no budget"
         );
     }
-    a.flush_budgets().await;
+    cold.commit().await;
 
     let budgeted = rates_with_fee(
         vec![
@@ -951,6 +958,9 @@ async fn a_cap_removed_and_restored_in_one_window_keeps_its_carry() {
 async fn a_cap_removed_and_restored_charges_the_work_done_while_it_was_removed() {
     install_fixture();
     let store = crate::real_store::core().await;
+    // THE COLD COMMIT (FX-B8; was each node's `flush_budgets`, a no-op since the switch): the
+    // nodes' tails commit as journal node 1's rows; the fleet reads the window's store total.
+    let mut cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
     let (a, b) = (node(&store).await, node(&store).await);
     let k = key("vk_bfleet_removed_charged");
     const RESTORED: u64 = 10;
@@ -983,8 +993,7 @@ async fn a_cap_removed_and_restored_charges_the_work_done_while_it_was_removed()
             "unit of widgets work {n} on node B is admitted while widgets are uncapped"
         );
     }
-    a.flush_budgets().await;
-    b.flush_budgets().await;
+    cold.commit().await;
 
     // Then the widgets cap is restored, as it was.
     let after = split_work_of([&a, &b], &widgets_capped, &k, "widgets", 4 * RESTORED).await;
@@ -1297,6 +1306,9 @@ fn with_cost(handle: &crate::state::AppHandle, cost: &Arc<CostBasis>) -> Arc<cra
 async fn a_node_idle_through_a_cap_removal_spends_no_pre_removal_credit_once_restored() {
     install_fixture();
     let store = crate::real_store::core().await;
+    // THE COLD COMMIT (FX-B8; was each node's `flush_budgets`, a no-op since the switch): the
+    // nodes' tails commit as journal node 1's rows; the fleet reads the window's store total.
+    let mut cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
     let a = node(&store).await;
     let b = Arc::new(node(&store).await);
     let k = key("vk_bfleet_idle_restored");
@@ -1333,8 +1345,7 @@ async fn a_node_idle_through_a_cap_removal_spends_no_pre_removal_credit_once_res
             "unit of widgets work {n} on node A is admitted while widgets are uncapped"
         );
     }
-    a.flush_budgets().await;
-    b.flush_budgets().await;
+    cold.commit().await;
 
     // Then the widgets cap is restored, as it was.
     handle.swap(with_cost(&handle, &widgets_capped)).await;
@@ -1491,6 +1502,9 @@ async fn an_idle_node_s_credit_across_a_bucket_losing_every_cap_and_regaining_it
 ) {
     install_fixture();
     let store = crate::real_store::core().await;
+    // THE COLD COMMIT (FX-B8; was each node's `flush_budgets`, a no-op since the switch): the
+    // nodes' tails commit as journal node 1's rows; the fleet reads the window's store total.
+    let mut cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
     let a = node(&store).await;
     let b = Arc::new(node(&store).await);
     let k = key("vk_bfleet_idle_every_cap");
@@ -1526,8 +1540,7 @@ async fn an_idle_node_s_credit_across_a_bucket_losing_every_cap_and_regaining_it
             "unit of widgets work {n} on node A is admitted with no limit"
         );
     }
-    a.flush_budgets().await;
-    b.flush_budgets().await;
+    cold.commit().await;
 
     // Then the widgets cap returns, as it was.
     handle.swap(with_cost(&handle, &widgets_capped)).await;
@@ -1681,7 +1694,12 @@ const FLOOR_RAISE_ON_A: u64 = 10;
 /// five of them; both flush. The window has counted eleven requests and A holds one unspent, so
 /// the ledger must hold at least twelve: one of the two A owes is already absorbed by B's request
 /// made while requests were uncapped. Answers the cap list and the requests admitted.
-async fn owed_across_a_floor_raise(a: &GovState, b: &GovState, k: &VirtualKey) -> (CostBasis, u64) {
+async fn owed_across_a_floor_raise(
+    a: &GovState,
+    b: &GovState,
+    k: &VirtualKey,
+    cold: &mut crate::governance::cold_commit::ColdNode,
+) -> (CostBasis, u64) {
     let capped = rates(vec![
         limit(LimitMetric::Requests, FLOOR_RAISE_CAP, None),
         limit(LimitMetric::Unit(GADGET_POINTS), 1_000_000, None),
@@ -1707,8 +1725,7 @@ async fn owed_across_a_floor_raise(a: &GovState, b: &GovState, k: &VirtualKey) -
         );
         admitted += 1;
     }
-    a.flush_budgets().await;
-    b.flush_budgets().await;
+    cold.commit().await;
     // Then the requests cap is restored, as it was.
     for n in 1..=FLOOR_RAISE_ON_A - 5 {
         assert!(
@@ -1717,8 +1734,7 @@ async fn owed_across_a_floor_raise(a: &GovState, b: &GovState, k: &VirtualKey) -
         );
         admitted += 1;
     }
-    a.flush_budgets().await;
-    b.flush_budgets().await;
+    cold.commit().await;
     (capped, admitted)
 }
 
@@ -1730,9 +1746,12 @@ async fn owed_across_a_floor_raise(a: &GovState, b: &GovState, k: &VirtualKey) -
 async fn a_return_after_a_floor_raise_never_lowers_held_below_the_window_s_count() {
     install_fixture();
     let store = crate::real_store::core().await;
+    // THE COLD COMMIT (FX-B8; was each node's `flush_budgets`, a no-op since the switch): the
+    // nodes' tails commit as journal node 1's rows; the fleet reads the window's store total.
+    let mut cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
     let (a, b) = (node(&store).await, node(&store).await);
     let k = key("vk_bfleet_floored_return_tick");
-    let (capped, admitted) = owed_across_a_floor_raise(&a, &b, &k).await;
+    let (capped, admitted) = owed_across_a_floor_raise(&a, &b, &k, &mut cold).await;
 
     tick(&a, &capped, NOW).await;
     let held = requests_held(&store).await;
@@ -1765,9 +1784,12 @@ async fn a_return_after_a_floor_raise_never_lowers_held_below_the_window_s_count
 async fn a_shutdown_return_after_a_floor_raise_never_lowers_held_below_the_window_s_count() {
     install_fixture();
     let store = crate::real_store::core().await;
+    // THE COLD COMMIT (FX-B8; was each node's `flush_budgets`, a no-op since the switch): the
+    // nodes' tails commit as journal node 1's rows; the fleet reads the window's store total.
+    let mut cold = crate::governance::cold_commit::ColdNode::open(&store, 1).await;
     let (a, b) = (node(&store).await, node(&store).await);
     let k = key("vk_bfleet_floored_return_shutdown");
-    let (capped, admitted) = owed_across_a_floor_raise(&a, &b, &k).await;
+    let (capped, admitted) = owed_across_a_floor_raise(&a, &b, &k, &mut cold).await;
 
     a.release_fleet_caps(&capped).await;
     let held = requests_held(&store).await;

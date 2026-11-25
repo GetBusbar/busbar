@@ -27,6 +27,7 @@ fn binding(
             })
             .into_iter()
             .collect(),
+        caller_credential_sets: Vec::new(),
     }
 }
 

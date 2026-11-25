@@ -9,7 +9,12 @@
 //! Order-independence holds for refusals too: each cell sums its credits (positive tail deltas) and
 //! its debits (negative tail deltas) apart, so a sum overflows exactly when the total of one sign
 //! leaves the range, whatever the order; the net (credit + debit) never overflows. Metering counts
-//! are never negative, so the same holds for them.
+//! are summed per class as ONE signed sum: they are never negative except a held session's SIGNED
+//! remainder (B2b, `MoneyTail::add_session_meter`), which returns what its running tails
+//! published. A class that nets to zero leaves its row and a row that counts nothing leaves the
+//! batch. Bound: a metering overflow refusal is order-independent while every tail of a class has
+//! one sign; with a remainder it is refused only when a partial sum leaves the i128 micro-unit range,
+//! which no real usage reaches (one class would need above 1.7e32 micro-units).
 
 use std::collections::BTreeMap;
 
@@ -163,13 +168,19 @@ impl MoneyBatch {
     }
 
     fn add_meter(&mut self, identity: &MeterIdentity, delta: &MeterDelta) {
-        let row = match self.meters.get(identity) {
+        let mut row = match self.meters.get(identity) {
             Some(held) => held
                 .checked_sum(delta)
                 .expect("metering sum checked before any row changed"),
             None => delta.clone(),
         };
-        self.meters.insert(identity.clone(), row);
+        // A signed session remainder can net a class, or the whole row, to zero (B2E).
+        row.usage_units.retain(|_, n| !n.is_zero());
+        if row.is_zero() {
+            self.meters.remove(identity);
+        } else {
+            self.meters.insert(identity.clone(), row);
+        }
     }
 
     /// The per node-cell net deltas the writer adds, in key order; a cell that nets to zero is

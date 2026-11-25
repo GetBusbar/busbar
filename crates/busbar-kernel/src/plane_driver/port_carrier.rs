@@ -190,6 +190,10 @@ impl<M: Members + ?Sized> Members for Mapped<'_, M> {
     fn connect_required(&self) -> Option<Box<str>> {
         self.inner.connect_required()
     }
+
+    fn caller_carrier(&self) -> Option<Box<str>> {
+        self.inner.caller_carrier()
+    }
 }
 
 /// What a plane instance's sessions need of the carrier: its channels, the configured upstreams, the signal registry
@@ -563,9 +567,7 @@ impl CarrierSession {
                 queue.extend(Self::apply(task, answer, ran, resolver, effects, books).await?);
                 continue;
             }
-            let lent = follow
-                .as_mut()
-                .filter(|_| id != 0 && !exchange.cut && !task.selected_attempts());
+            let lent = follow.as_mut().filter(|_| id != 0 && !exchange.cut);
             let Some(lent) = lent else {
                 tracing::debug!(
                     exchange = id,
@@ -800,6 +802,16 @@ impl CarrierSession {
                 window = Some(super::timing::traced_now() + FORWARD_WINDOW);
             }
             let deadline = window.map_or(expires, |at| at.min(expires));
+            // MEDIA-OWNED (REALTIME-CALLS-CORE): a call whose life is its media session's outlives its
+            // connection and its deadline, so its request's cut is waited on here: a cancel core decides
+            // (a revocation, a drain, a reset, its owner's retirement, a failed delivery) closes its media
+            // sessions at once rather than at its next piece. Read each pass: the mark is set by the answer
+            // that ends the response, which this loop may be the one to deliver.
+            let cut = task
+                .data()
+                .filter(|data| data.binding().media_owned())
+                .and_then(|_| effects.client())
+                .and_then(|sink| sink.cut());
             let event = tokio::select! {
                 biased;
                 ending = super::port_session::core_ending(effects) => {
@@ -810,6 +822,14 @@ impl CarrierSession {
                         Self::write_last(ran, effects).await;
                     }
                     return Ok(None);
+                }
+                () = async {
+                    match &cut {
+                        Some(cut) => cut.cancelled().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    return Ok(Some(MediaEnd::ClientGone));
                 }
                 event = self.wait(
                     &mut task.held,
@@ -850,10 +870,13 @@ impl CarrierSession {
                 Event::Channel(exchange, Some(ChannelMsg::Message(bytes))) => {
                     task.piece(FROM_UPSTREAM, exchange, P_TEXT | P_FIN, &bytes, effects)?
                 }
-                // A rendezvous leg's piece, from the side its holder states. Never on exchange 0 (the client's
-                // and the walk's): a holder there is let go as one that ended.
+                // A rendezvous leg's piece, from the side its holder states. On exchange 0 only a dialled leg's
+                // (FROM_UPSTREAM): the attempt's exchange 0 IS the datagram leg core dialled (§12.13,
+                // `port_upstream`), so its pieces are its far end's, never the walk's reply (`Task::piece`). A
+                // caller's leg (FROM_CLIENT) is never delivered on exchange 0, the client request's: a holder
+                // there is let go as one that ended.
                 Event::Channel(exchange, Some(ChannelMsg::Piece { from, flags, bytes }))
-                    if exchange != 0 =>
+                    if exchange != 0 || from == FROM_UPSTREAM =>
                 {
                     // MEDIA-ANSWER-FIRST R2, the inert window: until a walk admitted a member, only the
                     // core-written stream heads of an accepted rendezvous exchange reach the plane; the

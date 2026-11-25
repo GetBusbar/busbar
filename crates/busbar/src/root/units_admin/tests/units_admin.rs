@@ -47,7 +47,7 @@ fn cloned_admin_carrier_keeps_original_empty_request_and_exact_query_presence() 
     use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
     use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 
-    let process = ProcessAdmission::new(2);
+    let process = ProcessAdmission::new(1);
     let lease = process.try_enter(AdmissionClass::Data).unwrap();
     let fields = [
         ("x-original", b"\xff".as_slice()),
@@ -88,7 +88,7 @@ fn admin_http_body_projection_retains_same_snapshot_without_copying() {
     use busbar_kernel::inbound::request_snapshot::{ChargedRequestSnapshot, SnapshotInput};
     use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 
-    let process = ProcessAdmission::new(2);
+    let process = ProcessAdmission::new(1);
     let lease = process.try_enter(AdmissionClass::Data).unwrap();
     let snapshot = ChargedRequestSnapshot::capture(
         SnapshotInput {
@@ -169,6 +169,50 @@ fn debug_redacts_the_presented_credential_and_the_header_it_arrived_in() {
             "snapshot content leaked in Debug: {rendered}"
         );
     }
+}
+
+/// G04: the retired header is the one the distribution states, never a word the root spells: a head
+/// presenting only the stated header is refused as the retired one, one carrying a non-empty Bearer
+/// beside it is judged on Authorization, and with no header stated nothing is the retired header (the
+/// ordinary door refuses it all the same).
+#[test]
+fn the_retired_header_is_the_one_the_distribution_states() {
+    const STATED: &str = "x-old-operator-carrier";
+    assert!(presents_retired_header_only_in(
+        Some(STATED),
+        [(STATED, &b"secret"[..])]
+    ));
+    assert!(presents_retired_header_only_in(
+        Some(STATED),
+        [("X-Old-Operator-Carrier", &b"secret"[..])]
+    ));
+    assert!(presents_retired_header_only_in(
+        Some(STATED),
+        [(STATED, &b"secret"[..]), ("authorization", &b"Bearer "[..])]
+    ));
+    assert!(!presents_retired_header_only_in(
+        Some(STATED),
+        [
+            (STATED, &b"secret"[..]),
+            ("authorization", &b"Bearer tok"[..])
+        ]
+    ));
+    assert!(!presents_retired_header_only_in(
+        Some(STATED),
+        [("x-admin-token", &b"secret"[..])]
+    ));
+    for head in [
+        &[(STATED, &b"secret"[..])][..],
+        &[("x-admin-token", &b"secret"[..])][..],
+        &[][..],
+    ] {
+        assert!(!presents_retired_header_only_in(None, head.iter().copied()));
+    }
+    assert_eq!(
+        retired_header_message_for(STATED),
+        "the x-old-operator-carrier header is no longer accepted, send the token as \
+         `Authorization: Bearer <token>`"
+    );
 }
 
 #[test]
@@ -2024,14 +2068,17 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
         busbar_contract::test_units::UNIT_INPUT.to_string(),
         1_000u64,
     )]);
+    // THE COLD COMMIT (FX-SWEEP; was `flush_budgets`, a no-op since the switch, deleted by FX-B8):
+    // the usage's tail is committed by a fresh node's real money writer, and the row is read
+    // through the one reader (the shared row has no writer since the switch).
+    let mut node = crate::cold_commit::ColdNode::open(&core, 1).await;
     gov.record_usage(&app.cost, &key, "", &lane, &input, now);
-    gov.flush_budgets().await;
+    assert!(node.commit().await > 0, "the usage left in a money tail");
 
-    let stored = core
-        .ledger()
-        .get_usage(&key.id, 0)
+    let stored = busbar_kernel::governance::batch::bucket_totals(&core, &key.id, 0)
         .await
-        .expect("the row reads");
+        .expect("the row reads")
+        .plain;
     assert_eq!(
         stored.lanes.len(),
         1,
@@ -2097,7 +2144,7 @@ async fn the_ledger_paths_answer_counts_times_card_and_survive_a_restart() {
             .expect("governance builds"),
     );
     restarted
-        .hydrate_budgets_async(&app.cost, now)
+        .hydrate_node_budgets(&app.cost, 9_001, now)
         .await
         .expect("the boot hydrates");
     assert_eq!(

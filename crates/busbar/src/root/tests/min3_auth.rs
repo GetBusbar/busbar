@@ -380,6 +380,7 @@ async fn admin_fixture() -> (
                 admin_scope: Some("full".into()),
                 verbs: None,
                 plane_grants: Default::default(),
+                caller_credential_sets: Vec::new(),
             },
         )]),
     )]));

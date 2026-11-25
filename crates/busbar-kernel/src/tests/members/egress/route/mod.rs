@@ -243,7 +243,7 @@ impl Node {
             stated_ceiling_secs: 0,
             error_body_max: DEFAULT_ERROR_BODY_MAX,
             request_body_max: crate::config::limits::default_request_body_max_bytes(),
-            passthrough_admitted: true,
+            caller_fields: None,
         }
     }
 
@@ -463,6 +463,7 @@ fn request(member: &str, member_set: &str, attempt_no: u32) -> OutboundRequest {
         scope: None,
         no_member_auth: false,
         open_body: false,
+        origin_path: false,
     }
 }
 

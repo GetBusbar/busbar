@@ -6,8 +6,11 @@
 use super::*;
 
 impl GovState {
+    /// One UTC day's metering rows, read through THE ONE reader
+    /// ([`crate::governance::batch::metering_totals`]): the frozen shared rows plus every node's
+    /// rows, in `list_metering`'s shape and order (exactly `list_metering` on a shared-only store).
     pub async fn metering_for_async(&self, bucket: u64) -> RecordStoreResult<Vec<MeteringRow>> {
-        self.core_store()?.ledger().list_metering(bucket).await
+        crate::governance::batch::metering_totals(self.core_store()?, bucket).await
     }
 
     pub async fn usage_for_async(
@@ -220,14 +223,6 @@ impl GovState {
     ) -> RecordStoreResult<BudgetCell> {
         let live = {
             let cells = self.budget.read(bucket_id);
-            if cells
-                .get(bucket_id)
-                .is_some_and(|cell| cell.correction.is_some())
-            {
-                return Err(RecordStoreError(
-                    "usage correction outcome unresolved".into(),
-                ));
-            }
             cells
                 .get(bucket_id)
                 .filter(|cell| cell.window_start == window)
@@ -244,12 +239,14 @@ impl GovState {
         bucket_id: &str,
         window: u64,
     ) -> RecordStoreResult<BudgetCell> {
-        let core = self.core_store()?;
-        let (row, eras) = core
-            .ledger()
-            .get_usage_pair(bucket_id, &era_bucket(bucket_id), window)
-            .await?;
-        durable_cell(bucket_id, row, eras, window)
+        // THE ONE reader: frozen shared base + every node's rows + every correction row, in the
+        // shapes `get_usage_pair` returns. Its observation total is not taken here: every caller
+        // adds `observation_total_async` itself, as it did beside the shared read. A segment
+        // below zero reads as 0 (its deficit is the cold tick's to repair, `ColdTick::deficits`).
+        let totals =
+            crate::governance::batch::bucket_totals(&self.core_store_handle()?, bucket_id, window)
+                .await?;
+        durable_cell(bucket_id, totals.plain, totals.dated, window)
     }
 }
 
@@ -257,3 +254,7 @@ impl GovState {
 fn store_error(error: &dyn std::fmt::Display) -> RecordStoreError {
     crate::cold::governance::runtime::native_runtime_store_error(error)
 }
+
+#[cfg(test)]
+#[path = "tests/admin_usage_cold_tests.rs"]
+mod admin_usage_cold_tests;
