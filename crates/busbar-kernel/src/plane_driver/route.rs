@@ -154,6 +154,11 @@ pub struct OutboundRequest {
     /// The exchange opened its body (UP_OPEN): the head states no body length, the body is sent without
     /// its end, and only an orderly close ends it ([`busbar_contract::conn::OpenDesc::open_body`]).
     pub open_body: bool,
+    /// The exchange stated its target origin-relative (UP_ORIGIN_PATH, plane revision 2; DESIGN-RULING
+    /// XD-MCP-4): the far end resolves `target` against the member's own origin (its url's scheme and
+    /// authority), never under its url, and sends nothing for a target not of the one form. The default,
+    /// `false`, joins `target` under the member's url.
+    pub origin_path: bool,
 }
 
 /// THE ROUTE THE KERNEL RESOLVED FOR A UNIT, as its in-session hooks are scoped: the member set label its
