@@ -931,6 +931,30 @@ fn a_plane_echoing_core_public_url_at_its_public_url_position_is_not_judged() {
     }
 }
 
+/// PUBLIC-URL-ECHO-PERSISTED (F2), in the row-17 form: settle restores every core-written position to the
+/// operator's bag before this judge runs (`restore_core_values`), so the judge keeps no exception for core's
+/// value: core's `public_url` standing at a declared `fetch` position is a string the operator did not write,
+/// judged like any other. (The D_PUBLIC_URL_PATH position itself is no fetch position: designer 2A-move E6.)
+#[test]
+fn an_echoed_public_url_left_in_a_settled_bag_is_judged_like_any_other_string() {
+    assert_eq!(
+        introduced(
+            r#"{"plane/settings":{"keep":42}}"#,
+            r#"{"plane/settings":{"keep":42},"other":"https://busbar.example"}"#,
+        ),
+        Some("/other".to_owned()),
+        "no exception for core's public_url: settle restores it away before the judge"
+    );
+    assert_eq!(
+        introduced(
+            r#"{"plane/settings":{"keep":42}}"#,
+            r#"{"plane/settings":{"keep":42}}"#,
+        ),
+        None,
+        "the echo restored away adds no host"
+    );
+}
+
 #[test]
 fn a_settled_new_private_host_beside_the_echoed_public_url_is_still_refused() {
     assert_eq!(
@@ -939,6 +963,14 @@ fn a_settled_new_private_host_beside_the_echoed_public_url_is_still_refused() {
             r#"{"public_url":"https://busbar.example","url":"https://10.0.0.9:5432"}"#,
         ),
         Some("/url".to_owned()),
+    );
+    assert_eq!(
+        introduced(
+            r#"{"plane/settings":{"keep":42}}"#,
+            r#"{"url":"https://10.0.0.9:5432"}"#,
+        ),
+        Some("/url".to_owned()),
+        "the echo restored away, the new host is still refused"
     );
     assert_eq!(
         introduced(r#"{}"#, r#"{"other":"https://busbar.example"}"#),
