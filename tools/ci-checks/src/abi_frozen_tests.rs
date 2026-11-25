@@ -1,62 +1,130 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! `abi-frozen`: a change to the frozen interface pin needs the owner's ruling in the commit.
+//! `abi-frozen`: a change to the frozen interface pin, or to any path that guards it, needs the owner's ruling
+//! in the commit.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::abi_frozen::{abi_frozen, findings, is_ruling, Commit};
+use super::abi_frozen::{
+    abi_frozen, findings, is_ruling, Changed, Commit, Objects, FROZEN, GUARDED,
+};
 
 fn blob(sha: &str) -> Option<String> {
     Some(sha.to_owned())
+}
+
+/// The guarded objects of one revision with `frozen` at `ci/abi.frozen` and every other path absent.
+fn only_frozen(frozen: Option<String>) -> Objects {
+    let mut objects = vec![None; GUARDED.len()];
+    objects[0] = frozen;
+    objects
+}
+
+/// Whether `commit` changes the frozen pin.
+fn changes_frozen(commit: &Commit) -> bool {
+    commit.changed().contains(&FROZEN)
 }
 
 #[test]
 fn a_commit_changes_the_frozen_pin_only_when_it_differs_from_every_parent() {
     let plain = |frozen, parent| Commit {
         id: "c".into(),
-        frozen,
-        parents: vec![parent],
+        guarded: only_frozen(frozen),
+        parents: vec![only_frozen(parent)],
     };
-    assert!(plain(blob("b"), blob("a")).changes_frozen(), "an edit");
-    assert!(plain(blob("a"), None).changes_frozen(), "an addition");
-    assert!(plain(None, blob("a")).changes_frozen(), "a deletion");
-    assert!(!plain(blob("a"), blob("a")).changes_frozen(), "untouched");
+    assert!(changes_frozen(&plain(blob("b"), blob("a"))), "an edit");
+    assert!(changes_frozen(&plain(blob("a"), None)), "an addition");
+    assert!(changes_frozen(&plain(None, blob("a"))), "a deletion");
+    assert!(!changes_frozen(&plain(blob("a"), blob("a"))), "untouched");
     let root = Commit {
         id: "r".into(),
-        frozen: blob("a"),
+        guarded: only_frozen(blob("a")),
         parents: Vec::new(),
     };
     assert!(
-        root.changes_frozen(),
+        changes_frozen(&root),
         "a root commit that has the file adds it"
     );
     let merge = |frozen, ours, theirs| Commit {
         id: "m".into(),
-        frozen,
-        parents: vec![ours, theirs],
+        guarded: only_frozen(frozen),
+        parents: vec![only_frozen(ours), only_frozen(theirs)],
     };
     assert!(
-        !merge(blob("b"), blob("a"), blob("b")).changes_frozen(),
+        !changes_frozen(&merge(blob("b"), blob("a"), blob("b"))),
         "a merge carrying a side's change in: the side's commit is judged"
     );
     assert!(
-        merge(blob("c"), blob("a"), blob("b")).changes_frozen(),
+        changes_frozen(&merge(blob("c"), blob("a"), blob("b"))),
         "a merge resolving it to what neither side had"
     );
 }
 
+/// Z1: a guarded path other than the frozen file is judged only once the interface is frozen (the frozen file
+/// is in the commit or a parent); before the freeze the move edits it freely.
+#[test]
+fn a_guarded_path_is_judged_only_once_the_interface_is_frozen() {
+    let kind_rs = GUARDED
+        .iter()
+        .position(|path| *path == "crates/busbar-plugin-abi/src/kind.rs")
+        .expect("kind.rs is guarded");
+    let with = |frozen: Option<String>, kind: &str| {
+        let mut objects = only_frozen(frozen);
+        objects[kind_rs] = blob(kind);
+        objects
+    };
+    let before = Commit {
+        id: "b".into(),
+        guarded: with(None, "k2"),
+        parents: vec![with(None, "k1")],
+    };
+    assert!(before.changed().is_empty(), "before the freeze");
+    let after = Commit {
+        id: "a".into(),
+        guarded: with(blob("f"), "k2"),
+        parents: vec![with(blob("f"), "k1")],
+    };
+    assert_eq!(after.changed(), [GUARDED[kind_rs]], "after the freeze");
+    let unfreezing = Commit {
+        id: "u".into(),
+        guarded: with(None, "k2"),
+        parents: vec![with(blob("f"), "k1")],
+    };
+    assert_eq!(
+        unfreezing.changed(),
+        [FROZEN, GUARDED[kind_rs]],
+        "deleting the frozen file is judged with everything it carries"
+    );
+}
+
+/// Every guarded file is a path of this repository (a rename would leave the guard on nothing); `pins` is
+/// the released-lines directory the first qa promotion writes.
+#[test]
+fn every_guarded_file_is_in_this_tree() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for path in GUARDED {
+        if path == "pins" {
+            continue;
+        }
+        assert!(root.join(path).is_file(), "{path} is not in the tree");
+    }
+    assert_eq!(GUARDED[0], FROZEN, "the frozen file is the freeze marker");
+}
+
 #[test]
 fn a_change_without_an_owner_ruling_is_a_finding_and_one_with_it_is_not() {
+    let change = |id: &str, rulings: Vec<String>| Changed {
+        id: id.to_owned(),
+        paths: vec![FROZEN],
+        rulings,
+    };
     let changed = [
-        ("aaa".to_owned(), Vec::new()),
-        (
-            "bbb".to_owned(),
-            vec!["ONE-INTERFACE-MOVE-THEN-FREEZE".to_owned()],
-        ),
-        ("ccc".to_owned(), vec![String::new()]),
-        ("ddd".to_owned(), vec!["two words".to_owned()]),
+        change("aaa", Vec::new()),
+        change("bbb", vec!["ONE-INTERFACE-MOVE-THEN-FREEZE".to_owned()]),
+        change("ccc", vec![String::new()]),
+        change("ddd", vec!["two words".to_owned()]),
     ];
     let found = findings(&changed);
     assert_eq!(found.len(), 3, "{found:?}");

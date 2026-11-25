@@ -39,8 +39,10 @@
 //! - `core-boundary`, `plugin-boundary <repo-dir>`: the core/plugin boundary rules S1-S10 (`boundary.rs`).
 //! - `no-known-red`: no known-red, baseline or allow-failure list of failing tests (TST-8, busbar#280;
 //!   `known_red.rs`).
-//! - `abi-frozen <from> <to>`: no commit of the pushed range changes `ci/abi.frozen` (the frozen plugin
-//!   interface) without an `Owner-Ruling: <inbox id>` trailer (INTERFACE-MOVE freeze; `abi_frozen.rs`). Run on
+//! - `abi-frozen <from> <to>`: after the freeze, no commit of the pushed range changes `ci/abi.frozen` (the
+//!   frozen plugin interface) or any other guarded path (the pin, the freeze and pin tests, fp.rs, kind.rs, the
+//!   C header asserts, this rule with its tests and wiring, `pins/`) without an `Owner-Ruling: <inbox id>`
+//!   trailer (INTERFACE-MOVE freeze; `abi_frozen.rs` `GUARDED`). Run on
 //!   the dev pipeline over the pushed range and on the green-tag move over the range the tag moves across.
 //! - `no-uncompiled-tests`: every `.rs` file under `dist/default/tests` and `crates/*/tests` is compiled by a Cargo target (`uncompiled_tests.rs`).
 //! - `no-stubs`: no `todo!(` or `unimplemented!(` in crates/ or the repo's utility crates, no `#[ignore` in crates/ beyond the named
