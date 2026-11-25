@@ -79,29 +79,29 @@ fn user_pseudonym_stable() {
     let mut published = [0u8; 32];
     busbar_contract::crypto::hkdf_sha256(deployment, &seed, USER_KEY_INFO, &mut published)
         .expect("HKDF-SHA256 over a 32-byte key");
-    assert_eq!(key, published, "K_user is the published HKDF derivation");
+    assert_eq!(*key, published, "K_user is the published HKDF derivation");
 
     let on = configured(RecordsUser::Pseudonymous, &[]);
     assert!(on.keeps_user());
     let first = on
-        .user_of(Some(&key), "alice@example.com")
+        .user_of(Some(&*key), "alice@example.com")
         .expect("a pseudonym");
     let again = on
-        .user_of(Some(&key), "alice@example.com")
+        .user_of(Some(&*key), "alice@example.com")
         .expect("a pseudonym");
     assert_eq!(first, again, "stable");
-    let mac = busbar_contract::crypto::hmac_sha256(&key, b"alice@example.com").unwrap();
+    let mac = busbar_contract::crypto::hmac_sha256(&key[..], b"alice@example.com").unwrap();
     assert_eq!(first, format!("u_{}", hex::encode(&mac[..16])));
     assert_eq!(first.len(), 2 + 32);
     assert!(
         !first.contains("alice"),
         "the value is not in its pseudonym"
     );
-    assert_ne!(on.user_of(Some(&key), "bob@example.com").unwrap(), first);
+    assert_ne!(on.user_of(Some(&*key), "bob@example.com").unwrap(), first);
 
     let elsewhere = signer.derived_key(b"dep_fedcba9876543210", USER_KEY_INFO);
     assert_ne!(
-        on.user_of(Some(&elsewhere), "alice@example.com").unwrap(),
+        on.user_of(Some(&*elsewhere), "alice@example.com").unwrap(),
         first,
         "pseudonyms differ across deployments"
     );
@@ -116,13 +116,13 @@ fn user_pseudonym_stable() {
     // the deployment-keyset writer, not by this record projection.
     let replacement = busbar_kernel_audit::AuditSigningKey::from_seed(&[0x43; 32]);
     let rotated = replacement.derived_key(deployment, USER_KEY_INFO);
-    let rotated_user = on.user_of(Some(&rotated), "alice@example.com").unwrap();
+    let rotated_user = on.user_of(Some(&*rotated), "alice@example.com").unwrap();
     assert_ne!(
         rotated_user, first,
         "a keyset change starts a new pseudonym era"
     );
     assert_eq!(
-        on.user_of(Some(&rotated), "alice@example.com").unwrap(),
+        on.user_of(Some(&*rotated), "alice@example.com").unwrap(),
         rotated_user
     );
 
@@ -245,9 +245,12 @@ fn changed_keyset_changes_user_pseudonym() {
     let rotated = busbar_kernel_audit::AuditSigningKey::from_seed(&[12; 32]);
     let deployment = b"dep_0123456789abcdef";
     assert_ne!(
-        on.user_of(Some(&first.derived_key(deployment, USER_KEY_INFO)), "alice"),
         on.user_of(
-            Some(&rotated.derived_key(deployment, USER_KEY_INFO)),
+            Some(&*first.derived_key(deployment, USER_KEY_INFO)),
+            "alice"
+        ),
+        on.user_of(
+            Some(&*rotated.derived_key(deployment, USER_KEY_INFO)),
             "alice"
         ),
         "a keyset change marks a pseudonym discontinuity within the same deployment"

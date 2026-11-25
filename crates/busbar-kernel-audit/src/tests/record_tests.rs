@@ -185,11 +185,30 @@ fn a_derived_secret_is_one_per_key_and_label_and_never_the_seed() {
         a.derived_secret(label),
         AuditSigningKey::from_seed(&[4u8; 32]).derived_secret(label)
     );
-    assert_ne!(a.derived_secret(label), seed);
+    assert_ne!(*a.derived_secret(label), seed);
     let chain = crate::record::AuditChain::default();
     assert_eq!(chain.derived_secret(label), None);
     assert_eq!(
         chain.signing_with(again).derived_secret(label),
         Some(a.derived_secret(label))
+    );
+}
+
+/// SA-8: the secrets derived from the deployment key (the caller-ref material and `records.user`'s
+/// `K_user`) are returned in the wiping type, never as a plain array.
+#[test]
+fn derived_audit_secrets_are_held_wiped() {
+    fn held_wiped<T>(_: &T) -> bool {
+        std::mem::needs_drop::<T>()
+            && std::any::type_name::<T>().contains("busbar_contract::secure::SecureArray<32>")
+    }
+    let key = crate::sign::AuditSigningKey::from_seed(&[3u8; 32]);
+    assert!(
+        held_wiped(&key.derived_secret(b"label")),
+        "derived_secret returns SecureArray"
+    );
+    assert!(
+        held_wiped(&key.derived_key(b"salt", b"info")),
+        "derived_key returns SecureArray"
     );
 }
