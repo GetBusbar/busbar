@@ -449,7 +449,7 @@ impl LoginGuard {
     /// callback whose cookie decodes spends one, a replayed or mismatched one included, so it is
     /// never unlimited:
     ///
-    /// 1. THE NODE CEILING: at most [`LoginLimitsPolicy::callback_ceiling_per_minute`] callbacks a
+    /// 1. THE NODE CEILING: at most [`LoginLimitsPolicy::begin_ceiling_per_minute`] callbacks a
     ///    minute on this node, whatever their sources (also with the per-source limiter
     ///    disabled). Its count is the callbacks' own, apart from the begins', so a begin flood
     ///    never refuses an honest callback;
@@ -463,7 +463,7 @@ impl LoginGuard {
     #[must_use]
     pub fn callback_throttled(&self, method: &str, source: ClientSource, now: u64) -> Option<u64> {
         let policy = self.policy();
-        let ceiling = policy.callback_ceiling_per_minute();
+        let ceiling = policy.begin_ceiling_per_minute();
         // Held to the count, so concurrent callbacks never pass the ceiling together.
         let mut callbacks = lock(&self.callbacks);
         if callbacks.full(ceiling, now) {
@@ -486,7 +486,7 @@ impl LoginGuard {
     /// refused before its begin step (and the login cookie it mints), else `None` and it is
     /// counted:
     ///
-    /// 1. THE NODE CEILING: at most [`LoginLimitsPolicy::credential_ceiling_per_minute`] credential
+    /// 1. THE NODE CEILING: at most [`LoginLimitsPolicy::begin_ceiling_per_minute`] credential
     ///    begins a minute on this node, whatever their sources (also with the per-source limiter
     ///    disabled), counted apart from the redirect begins and callbacks and from the credential
     ///    submissions, so no flood of one refuses another;
@@ -503,7 +503,7 @@ impl LoginGuard {
         now: u64,
     ) -> Option<u64> {
         let policy = self.policy();
-        let ceiling = policy.credential_ceiling_per_minute();
+        let ceiling = policy.begin_ceiling_per_minute();
         // Held to the count, so concurrent begins never pass the ceiling together.
         let mut begins = lock(&self.credential_begins);
         if begins.full(ceiling, now) {
@@ -528,22 +528,34 @@ impl LoginGuard {
         None
     }
 
-    /// THE CREDENTIAL SUBMISSION'S NODE CEILING: `Some(retry_after_secs)` when this node already
-    /// took [`LoginLimitsPolicy::credential_ceiling_per_minute`] credential form submissions in the
-    /// minute, whatever their sources and also with the per-source limiter disabled: this one is
-    /// refused before its single-use claim (a core store call), the limiter's per-account store
-    /// calls and the plugin. Else `None`, and it is counted. Its count is the submissions' own,
-    /// apart from every begin and callback. The per-source and per-account limits follow in
-    /// [`judge`]. Logged (BUSBAR-4071, `limiter=credential_submit_ceiling`) and audited
-    /// `auth.login_throttled` under `source:node`, as the other ceilings' refusals are.
-    #[must_use]
-    pub fn credential_submit_throttled(&self, method: &str, now: u64) -> Option<u64> {
+    /// THE CREDENTIAL SUBMISSION, before its single-use claim (2B-features 17:20 C1, R5-FINDINGS
+    /// 11): `Err(retry_after_secs)` when it is refused before the claim (a core store call), the
+    /// limiter's per-account store calls and the plugin; else `Ok`, with the sender's per-source
+    /// reservation that [`judge_admitted`] settles. In the order the redirect callback takes:
+    ///
+    /// 1. THE NODE CEILING, checked: at most [`LoginLimitsPolicy::begin_ceiling_per_minute`]
+    ///    credential form submissions a minute on this node, whatever their sources (also with the
+    ///    per-source limiter disabled), its count apart from every begin and callback;
+    /// 2. PER SOURCE: the sender's failure and submission budget ([`node::SourceTable::reserve`];
+    ///    an unknown source skips it, as before);
+    /// 3. only then is the ceiling spent, so a source over its own budget (one cookie replayed for
+    ///    its whole life) never spends the node's.
+    ///
+    /// Logged and audited as a begin throttle: BUSBAR-4071 `limiter=credential_submit_ceiling`
+    /// under `source:node`, or BUSBAR-4033 under the source.
+    pub fn credential_submit_admitted(
+        &self,
+        method: &str,
+        source: ClientSource,
+        now: u64,
+    ) -> Result<SourceAdmission, u64> {
         let policy = self.policy();
-        let ceiling = policy.credential_ceiling_per_minute();
+        let ceiling = policy.begin_ceiling_per_minute();
+        // Held to the count, so concurrent submissions never pass the ceiling together.
         let mut submits = lock(&self.credential_submits);
         if submits.full(ceiling, now) {
             drop(submits);
-            return Some(self.throttled_begin(
+            return Err(self.throttled_begin(
                 &policy,
                 method,
                 "node",
@@ -551,8 +563,85 @@ impl LoginGuard {
                 now,
             ));
         }
-        submits.count(now);
-        None
+        match self.source_admitted(&policy, source, now) {
+            Ok(admitted) => {
+                submits.count(now);
+                Ok(admitted)
+            }
+            Err(label) => {
+                drop(submits);
+                Err(self.source_refused(&policy, method, &label, now))
+            }
+        }
+    }
+
+    /// The per-source step of one credential submission from `source`: its failure reservation
+    /// (none for an unknown source, or with the per-source limiter disabled), or `Err(label of the
+    /// bucket)` when the source spent its failure or submission budget. Writes nothing.
+    fn source_admitted(
+        &self,
+        policy: &LoginLimitsPolicy,
+        source: ClientSource,
+        now: u64,
+    ) -> Result<SourceAdmission, String> {
+        let ClientSource::Known(ip) = source else {
+            return Ok(SourceAdmission(None));
+        };
+        if !policy.source.enabled {
+            return Ok(SourceAdmission(None));
+        }
+        let tightened = self.tightened(policy, now);
+        let reserved = lock(&self.sources).reserve(ip, policy, tightened, now);
+        match reserved {
+            Ok(ticket) => Ok(SourceAdmission(Some(ticket))),
+            Err(node::SourceRefusal::Failures(b) | node::SourceRefusal::Submissions(b)) => {
+                Err(b.label())
+            }
+        }
+    }
+
+    /// Log, audit and count one credential submission a source's budget refused; its
+    /// `Retry-After`.
+    fn source_refused(
+        &self,
+        policy: &LoginLimitsPolicy,
+        method: &str,
+        label: &str,
+        now: u64,
+    ) -> u64 {
+        let retry_after_secs = policy.retry_after_secs(method);
+        let first = self.audit(
+            "auth.login_throttled",
+            method,
+            &crate::cold::auth::login::source_principal(label),
+            policy.source.failures.window_secs,
+            node::AuditBudget::Shared,
+            now,
+        );
+        if first {
+            diag_warn!(LOGIN_THROTTLED_SOURCE, method = %method, source = %label,
+                retry_after = retry_after_secs,
+                "credential sign-in throttled: the source spent its budget");
+        } else {
+            diag_debug!(LOGIN_THROTTLED_SOURCE, method = %method, source = %label,
+                "credential sign-in throttled: the source spent its budget");
+        }
+        crate::cold::auth::login::throttled_metric(method, "source");
+        metrics::counter!(
+            LOGIN_ATTEMPTS_TOTAL,
+            "method" => method.to_owned(),
+            "outcome" => "throttled"
+        )
+        .increment(1);
+        retry_after_secs
+    }
+
+    /// Return a credential submission's per-source reservation unspent: its claim store could not
+    /// answer, which is no failure of the sender's.
+    pub fn refund_admission(&self, admitted: &SourceAdmission) {
+        if let Some(ticket) = &admitted.0 {
+            lock(&self.sources).refund(ticket);
+        }
     }
 
     /// THE LOGIN AUDIT GATE for a row the hosted flow writes itself: `true` when one row of
@@ -691,8 +780,9 @@ impl crate::state::App {
     }
 }
 
-/// One credential submission, as the hosted flow hands it over.
-#[derive(Debug, Clone)]
+/// One credential submission, as the hosted flow hands it over. Its `Debug` prints no submitted
+/// value and not the state (2B-features 17:20 C5).
+#[derive(Clone)]
 pub struct CredentialAttempt {
     /// The method (`identity-providers.<name>`) the login cookie names.
     pub method: String,
@@ -703,6 +793,32 @@ pub struct CredentialAttempt {
     /// Who sent it.
     pub source: ClientSource,
 }
+
+impl std::fmt::Debug for CredentialAttempt {
+    /// The method, the posted field NAMES and the source; never a value or the state.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CredentialAttempt")
+            .field("method", &self.method)
+            .field("state", &"<redacted>")
+            .field(
+                "fields",
+                &self
+                    .form
+                    .iter()
+                    .map(|(k, _)| k.as_str())
+                    .collect::<Vec<_>>(),
+            )
+            .field("source", &self.source)
+            .finish()
+    }
+}
+
+/// A credential submission's per-source step, taken before its single-use claim
+/// ([`LoginGuard::credential_submit_admitted`]): the sender's failure reservation (none for an
+/// unknown source or with the per-source limiter disabled), settled by [`judge_admitted`] or
+/// returned by [`LoginGuard::refund_admission`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceAdmission(Option<node::SourceTicket>);
 
 /// What the limiter and the plugin came to; the hosted flow renders it.
 #[derive(Debug, Clone, PartialEq)]
@@ -819,10 +935,31 @@ fn outcome_label(v: &CredentialVerdict) -> &'static str {
     }
 }
 
-/// Judge one credential submission and, when it is admitted, run it.
+/// Judge one credential submission and, when it is admitted, run it: its per-source step, then
+/// [`judge_admitted`]. The hosted flow takes the per-source step itself, before the single-use
+/// claim ([`LoginGuard::credential_submit_admitted`]), and calls [`judge_admitted`].
 pub async fn judge(cx: Context<'_>, attempt: CredentialAttempt) -> CredentialVerdict {
+    let policy = cx.guard.policy();
+    match cx.guard.source_admitted(&policy, attempt.source, cx.now) {
+        Ok(admitted) => judge_admitted(cx, attempt, admitted).await,
+        Err(label) => CredentialVerdict::Throttled {
+            retry_after_secs: cx
+                .guard
+                .source_refused(&policy, &attempt.method, &label, cx.now),
+        },
+    }
+}
+
+/// Judge and, when it is admitted, run one credential submission whose per-source step
+/// `admitted` already took: the method's breaker, its declared form, the account's fleet-wide
+/// budget, then the plugin. A refusal that is no failure of the sender's returns `admitted`.
+pub async fn judge_admitted(
+    cx: Context<'_>,
+    attempt: CredentialAttempt,
+    admitted: SourceAdmission,
+) -> CredentialVerdict {
     let method = attempt.method.clone();
-    let verdict = judge_inner(cx, attempt).await;
+    let verdict = judge_inner(cx, attempt, admitted).await;
     metrics::counter!(
         LOGIN_ATTEMPTS_TOTAL,
         "method" => method,
@@ -832,7 +969,11 @@ pub async fn judge(cx: Context<'_>, attempt: CredentialAttempt) -> CredentialVer
     verdict
 }
 
-async fn judge_inner(cx: Context<'_>, attempt: CredentialAttempt) -> CredentialVerdict {
+async fn judge_inner(
+    cx: Context<'_>,
+    attempt: CredentialAttempt,
+    admitted: SourceAdmission,
+) -> CredentialVerdict {
     let guard = cx.guard;
     let policy = guard.policy();
     let method = attempt.method.as_str();
@@ -841,17 +982,22 @@ async fn judge_inner(cx: Context<'_>, attempt: CredentialAttempt) -> CredentialV
     let store_now = crate::store::now();
     let retry_after_secs = policy.retry_after_secs(method);
     let window = policy.account_for(method).window_secs;
+    // The per-source reservation the submission took before its claim: returned by every refusal
+    // that is no failure of the sender's, kept (a failure) by a declined credential.
+    let refund_source = |guard: &LoginGuard| guard.refund_admission(&admitted);
 
     let open = lock(&guard.breakers)
         .get(method)
         .is_some_and(|b| b.open(now));
     if open {
+        refund_source(guard);
         return CredentialVerdict::Unavailable {
             retry_after_secs: Some(node::BREAKER_OPEN_SECS),
         };
     }
 
     let Some(form) = cx.door.declared_form(method).await else {
+        refund_source(guard);
         return CredentialVerdict::Unavailable {
             retry_after_secs: None,
         };
@@ -861,11 +1007,13 @@ async fn judge_inner(cx: Context<'_>, attempt: CredentialAttempt) -> CredentialV
         Err(DuplicateField(name)) => {
             tracing::debug!(method = %method, field = %name,
                 "credential sign-in refused: a declared field was posted more than once");
+            refund_source(guard);
             return CredentialVerdict::Malformed;
         }
     };
 
     let Some(keyer) = cx.keyer.as_ref() else {
+        refund_source(guard);
         if !guard.no_key_warned.swap(true, Ordering::Relaxed) {
             diag_warn!(LOGIN_LIMITER_NO_KEY, method = %method,
                 "credential sign-in refused: no auth.signing_key is configured to key the login \
@@ -879,6 +1027,7 @@ async fn judge_inner(cx: Context<'_>, attempt: CredentialAttempt) -> CredentialV
         };
     };
     let Some(store) = cx.store else {
+        refund_source(guard);
         guard.store_failed("no core store");
         return CredentialVerdict::Unavailable {
             retry_after_secs: None,
@@ -892,43 +1041,6 @@ async fn judge_inner(cx: Context<'_>, attempt: CredentialAttempt) -> CredentialV
         Some(f) => {
             principal_buf[3..].copy_from_slice(&f.as_bytes()[..8]);
             std::str::from_utf8(&principal_buf).unwrap_or("fp:none")
-        }
-    };
-
-    // Per source, this node.
-    let source_ticket = match attempt.source {
-        ClientSource::Known(ip) if policy.source.enabled => {
-            let tightened = guard.tightened(&policy, now);
-            match lock(&guard.sources).reserve(ip, &policy, tightened, now) {
-                Ok(ticket) => Some(ticket),
-                Err(node::SourceRefusal::Failures(b) | node::SourceRefusal::Submissions(b)) => {
-                    let label = b.label();
-                    let first = guard.audit(
-                        "auth.login_throttled",
-                        method,
-                        &crate::cold::auth::login::source_principal(&label),
-                        policy.source.failures.window_secs,
-                        node::AuditBudget::Shared,
-                        now,
-                    );
-                    if first {
-                        diag_warn!(LOGIN_THROTTLED_SOURCE, method = %method, source = %label,
-                            retry_after = retry_after_secs,
-                            "credential sign-in throttled: the source spent its budget");
-                    } else {
-                        diag_debug!(LOGIN_THROTTLED_SOURCE, method = %method, source = %label,
-                            "credential sign-in throttled: the source spent its budget");
-                    }
-                    crate::cold::auth::login::throttled_metric(method, "source");
-                    return CredentialVerdict::Throttled { retry_after_secs };
-                }
-            }
-        }
-        _ => None,
-    };
-    let refund_source = |guard: &LoginGuard| {
-        if let Some(t) = &source_ticket {
-            lock(&guard.sources).refund(t);
         }
     };
 
@@ -1098,22 +1210,27 @@ impl CredentialDoor for AppDoor<'_> {
     }
 }
 
-/// Judge and run one credential submission against the running app.
+/// Judge and run one credential submission against the running app, its per-source step
+/// `admitted` already taken before its claim ([`LoginGuard::credential_submit_admitted`]), at
+/// `now` (the submission's one clock read).
 pub async fn credential_attempt(
     app: &crate::state::App,
     attempt: CredentialAttempt,
+    admitted: SourceAdmission,
+    now: u64,
 ) -> CredentialVerdict {
     let gov = app.governance.as_deref();
     let door = AppDoor(app);
-    judge(
+    judge_admitted(
         Context {
             guard: &app.login_guard,
             store: gov.and_then(|g| g.core_store().ok()),
             keyer: gov.and_then(|g| g.login_account_keyer()),
             door: &door,
-            now: crate::store::now(),
+            now,
         },
         attempt,
+        admitted,
     )
     .await
 }

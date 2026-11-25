@@ -125,34 +125,16 @@ impl LoginLimitsPolicy {
     /// (`per_source.max_submissions_per_minute`), 600 by default. Each begin calls a login plugin
     /// under one of the node's few offload permits; this bounds them when the sources are many or
     /// cannot be told apart.
+    ///
+    /// THE ONE CAP OF EVERY NODE CEILING (2B-features 17:20, one name): the redirect callbacks,
+    /// the credential begins and the credential form submissions each take a ceiling of their
+    /// own at this same cap, each its own count, so a flood of one never refuses another.
     #[must_use]
     pub fn begin_ceiling_per_minute(&self) -> u32 {
         self.source
             .submissions_per_minute
             .saturating_mul(BEGIN_CEILING_MULTIPLE)
             .max(1)
-    }
-
-    /// THE NODE-WIDE CALLBACK CEILING: the most redirect sign-in callbacks this node takes in one
-    /// minute, whatever their sources and also with the per-source limiter disabled: the same cap
-    /// as [`Self::begin_ceiling_per_minute`] (600 by default), counted apart from the begins so a
-    /// begin flood never refuses an honest callback. Each callback whose cookie decodes reaches the
-    /// single-use claim (a core store call); this bounds a login cookie replayed for its life.
-    #[must_use]
-    pub fn callback_ceiling_per_minute(&self) -> u32 {
-        self.begin_ceiling_per_minute()
-    }
-
-    /// THE NODE-WIDE CREDENTIAL CEILINGS: the most credential sign-in begins, and apart from them
-    /// the most credential form submissions, this node takes in one minute, whatever their sources
-    /// and also with the per-source limiter disabled: the same cap as
-    /// [`Self::begin_ceiling_per_minute`] (600 by default), each counted apart from the redirect
-    /// begins and callbacks. Each submission reaches the single-use claim (a core store call)
-    /// before the limiter's per-source step; this bounds a credential login cookie posted again
-    /// and again.
-    #[must_use]
-    pub fn credential_ceiling_per_minute(&self) -> u32 {
-        self.begin_ceiling_per_minute()
     }
 
     /// The `Retry-After` of EVERY throttled answer for `method`, whichever limiter tripped: its

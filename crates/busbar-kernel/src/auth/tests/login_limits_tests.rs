@@ -1811,7 +1811,7 @@ fn a_credential_ceiling_refusal_is_audited_and_warned_though_the_shared_budget_i
     let mut policy = LoginLimitsPolicy::default();
     policy.source.enabled = false;
     policy.source.submissions_per_minute = 2;
-    let ceiling = policy.credential_ceiling_per_minute();
+    let ceiling = policy.begin_ceiling_per_minute();
     let minute = T0 - T0 % 60;
     let source = |i: u32| ClientSource::Known(std::net::IpAddr::V4((0x0e00_0000 + i).into()));
     let guard = LoginGuard::with_sink(capture_unhidden);
@@ -1822,10 +1822,9 @@ fn a_credential_ceiling_refusal_is_audited_and_warned_though_the_shared_budget_i
             guard.credential_begin_throttled("r6-credential-begin", Some(source(i)), minute),
             None
         );
-        assert_eq!(
-            guard.credential_submit_throttled("r6-credential-submit", minute),
-            None
-        );
+        assert!(guard
+            .credential_submit_admitted("r6-credential-submit", source(i), minute)
+            .is_ok());
     }
     let warns = warns_of(|| {
         for t in 1..3 {
@@ -1838,8 +1837,8 @@ fn a_credential_ceiling_refusal_is_audited_and_warned_though_the_shared_budget_i
                 )
                 .is_some());
             assert!(guard
-                .credential_submit_throttled("r6-credential-submit", minute + u64::from(t))
-                .is_some());
+                .credential_submit_admitted("r6-credential-submit", past, minute + u64::from(t))
+                .is_err());
         }
     });
     for method in ["r6-credential-begin", "r6-credential-submit"] {
