@@ -725,6 +725,11 @@ pub(super) struct Open {
     /// checkpoint record carries it, and the unit bills only [`Self::last`], the usage accepted.
     unread: Option<ReasonCode>,
 
+    /// The unit was told its usage went unread ([`MoneySeam::unread`]): its one
+    /// `plane-usage-unread` row is written. Apart from [`Self::unread`], which an already ledgered
+    /// unit's record can no longer carry: a ledgered unit is told once too.
+    unread_told: bool,
+
     /// The `on_exhaustion: finish` limit this live session last ran past, and the overshoot in micros
     /// already counted against it: a crossing is audited once, and each checkpoint counts only
     /// what it adds.
@@ -820,6 +825,7 @@ impl Open {
             laned: false,
             dialled: false,
             unread: None,
+            unread_told: false,
             overshoot: None,
             unit_overshoot: smallvec::SmallVec::new(),
             published: crate::governance::batch::SessionCursor::new(),
@@ -2438,16 +2444,26 @@ impl MoneySeam for PlaneMoney {
         }
     }
 
+    /// Decided once per unit, from one shard lock (reviewer 1 RULING X4 Q-A): a unit the seam
+    /// holds is told the first time only (an open unit also keeps `reason` for its terminal
+    /// record; an already ledgered one is marked on its own entry). A unit the seam no longer (or
+    /// never) holds has nothing left to mark: no row, per statement, and no memory of it is kept.
     fn unread(&self, ctx: &UnitCtx, reason: ReasonCode) -> bool {
-        match self.shard(ctx.key).get_mut(&ctx.key) {
-            Some(open) if !open.ledgered => {
-                let first = open.unread.is_none();
+        let told = self.shard(ctx.key).get_mut(&ctx.key).map(|open| {
+            if !open.ledgered {
                 open.unread.get_or_insert(reason);
-                first
             }
-            // No open ordinary unit: nothing is left to mark, the row is still owed.
-            _ => true,
-        }
+            !std::mem::replace(&mut open.unread_told, true)
+        });
+        let Some(first) = told else {
+            crate::diagnostics::diag_debug!(
+                crate::diagnostics::PLANE_USAGE_UNREAD,
+                unit = ctx.key.get(),
+                "usage unread for a unit no longer held: nothing left to mark, no row"
+            );
+            return false;
+        };
+        first
     }
 
     fn lane(&self, ctx: &UnitCtx) -> Option<String> {
