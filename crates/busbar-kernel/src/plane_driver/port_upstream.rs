@@ -943,9 +943,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
     // The client side's core-decided end (its key revoked, disabled, rotated or expired, a drain):
     // a far end that holds its reply open is let go at the cut, as for a client gone, and not only
     // when it next speaks; the unit then settles once, billed what its plane stated before it.
-    let cut = effects
-        .client()
-        .and_then(|sink: &dyn ClientSink| sink.cut());
+    let cut = client_cut(effects);
     loop {
         let next = tokio::select! {
             biased;
@@ -962,12 +960,7 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                 fed.gone = true;
                 return Ok(fed);
             }
-            () = async {
-                match &cut {
-                    Some(cut) => cut.cancelled().await,
-                    None => std::future::pending().await,
-                }
-            } => {
+            () = cut_fired(cut.as_ref()) => {
                 fed.gone = true;
                 return Ok(fed);
             }
@@ -1044,6 +1037,23 @@ async fn feed_on<K: Calls + ?Sized, R: UpChunks>(
                 return Ok(fed);
             }
         }
+    }
+}
+
+/// The client side's core-decided end ([`ClientSink::cut`]), where it has one: read once per walk
+/// or reply, as the session's client side states it.
+fn client_cut(effects: &dyn Effects) -> Option<tokio_util::sync::CancellationToken> {
+    effects
+        .client()
+        .and_then(|sink: &dyn ClientSink| sink.cut())
+}
+
+/// Resolves once `cut` fires; never where there is none. Every wait of a walk on a far end races it,
+/// so a far end that holds its reply (or its reply's head) is let go at the cut, as for a client gone.
+async fn cut_fired(cut: Option<&tokio_util::sync::CancellationToken>) {
+    match cut {
+        Some(cut) => cut.cancelled().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1160,6 +1170,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
     let mut attempts = 0_u32;
     // The wants the later members are walked under, once a walk-continuing failure raised a need.
     let mut raised: Option<Wants> = None;
+    // The client side's core-decided end: a far end the walk waits on for its reply is let go at it.
+    let cut = client_cut(effects);
     routed(effects, None);
     'attempts: loop {
         let Some(member) = members.next(raised.as_ref().unwrap_or(wants)).await else {
@@ -1215,8 +1227,17 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 break 'sent fed;
             };
             effects.dialled();
-            let Ok(reply) = crate::router::timed_upstream(send.open(&member, exchange)).await
-            else {
+            // ADMITTED-UNIT: the far end's reply is awaited against the cut, so a unit cut
+            // before its far end answered (its preparation dropped, its request ended) is not
+            // held until that far end next speaks: the far end is let go (the open is dropped)
+            // and the session ends at the cut, settled by its owner. The open's result is
+            // matched where it is produced, so no binding of it (its reply borrows `send`)
+            // outlives this statement into the follow exchanges below.
+            let Ok(reply) = (tokio::select! {
+                biased;
+                () = cut_fired(cut.as_ref()) => return Err(SessionError::Cut),
+                opened = crate::router::timed_upstream(send.open(&member, exchange)) => opened,
+            }) else {
                 tracing::warn!(member = %member.upstream, attempt = attempts, unsent = ?members.unsent(), "the upstream send ended before its first reply");
                 if let Some(url) = members.connect_required() {
                     if let Some(client) =
@@ -1278,7 +1299,18 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 fed.window.ended = false;
                 effects.dialled();
                 fed.on = next.id;
-                let Ok(reply) = send.follow(&member, next).await else {
+                // A further exchange's reply is awaited against the cut as the first one is;
+                // what the replies before it fed stays the unit's, as for a client gone.
+                let followed = tokio::select! {
+                    biased;
+                    () = cut_fired(cut.as_ref()) => None,
+                    followed = send.follow(&member, next) => Some(followed),
+                };
+                let Some(followed) = followed else {
+                    fed.gone = true;
+                    break;
+                };
+                let Ok(reply) = followed else {
                     fed.broken = true;
                     break;
                 };
