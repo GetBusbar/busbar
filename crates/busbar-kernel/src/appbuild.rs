@@ -3076,9 +3076,17 @@ async fn build_app_native(
     // The build's LAST fallible step (Designer 2A-sec 22:17 c1): a reload whose keys change names
     // them in the marker only now, once every other step of the build succeeded, and BEFORE the
     // published rotation installs them for sealing (Designer 2A-sec 22:02 P1). A failed write
-    // refuses the apply; a build that failed earlier never named them.
+    // refuses the apply; a build that failed earlier never named them. What it named is carried
+    // with the built candidate (its transaction reservation): should the candidate not be
+    // published, the transaction's one exit that drops it restores the marker (Designer 2A-sec
+    // 22:34 g2).
     if let Some((marker, kids)) = name_last {
-        name_before_sealing(marker.as_deref(), &kids).await?;
+        let named = name_before_sealing(marker.as_deref(), &kids).await?;
+        if let (Some(marker), Some(named), Some(held)) =
+            (marker, named, app.publication_generation.as_ref())
+        {
+            held.carry_named(marker, named);
+        }
     }
     Ok((
         app,
