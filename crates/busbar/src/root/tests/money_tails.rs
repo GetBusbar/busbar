@@ -200,6 +200,7 @@ async fn committed(book: &TailBook) -> OwnTotals {
         .writer
         .lock()
         .await
+        .writer
         .own()
         .clone()
 }
