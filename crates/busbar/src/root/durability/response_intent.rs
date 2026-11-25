@@ -359,6 +359,8 @@ impl ResponseScope {
 impl Drop for ResponseScope {
     fn drop(&mut self) {
         let state = self.state.get_mut();
+        // The stop that ended the response, read before this end adds its own.
+        let stopped = self.watch.cancellation();
         if !state.published {
             self.cancel.cancel(ResponseStop::Cancelled);
         }
@@ -369,12 +371,13 @@ impl Drop for ResponseScope {
             state.record.take()
         {
             if line.outcome.unit_end == busbar_contract::caps::Outcome::Completed {
-                let reason = match self.watch.cancellation() {
+                let reason = match stopped {
                     Some(ResponseStop::Deadline) => ReasonCode::DeadlineExceeded,
-                    Some(ResponseStop::Cancelled | ResponseStop::CarrierRetired) | None => {
+                    Some(ResponseStop::Cancelled | ResponseStop::CarrierRetired) => {
                         ReasonCode::ClientGone
                     }
-                    Some(_) => ReasonCode::Internal,
+                    // No earlier stop: the server's own send failed.
+                    Some(_) | None => ReasonCode::Internal,
                 };
                 line.outcome.unit_end =
                     busbar_contract::caps::Outcome::Failed(StepName::Encode, reason);
