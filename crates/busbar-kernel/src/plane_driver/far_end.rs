@@ -651,6 +651,15 @@ impl Default for UnitRoute {
 }
 
 impl Egress {
+    /// RC2 (designer 2A-sec-B 16:32): every member set holding a Caller-source native binding has its own route in
+    /// [`Self::caller_fields`]. RED STUB: not yet judged.
+    ///
+    /// # Errors
+    /// The refusal text naming the first such set with no route.
+    pub fn caller_routes_cover(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     #[must_use]
     pub fn budget_secs(&self, member_set: &str) -> u64 {
         budget_secs(&self.member_sets, member_set)
