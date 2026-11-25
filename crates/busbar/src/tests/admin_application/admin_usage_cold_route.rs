@@ -8,7 +8,7 @@
 //! on the served native admin listener, over the Store boot admitted.
 
 use crate::root::test_plugins as plugins;
-use busbar_contract::json::{self, JsonValueTrait as _};
+use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 use busbar_kernel::governance::persistence::node_cells::{
     family_index_put, family_put, Counter, UsageCell, NODE_USAGE,
 };
