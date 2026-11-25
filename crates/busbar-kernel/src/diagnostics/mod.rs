@@ -306,11 +306,11 @@ diagnostics! {
         "A plugin declared an operator-infrastructure need over a framed transport that names no config-declared target (`target_from`), a shape the 1.6.0 ABI retired. The operator-infrastructure class is a property of a target the operator configured, never a plugin's choice. The need is refused, naming the transport; the first refusal per instance is logged and audited.",
         "Upgrade the plugin to a release built against busbar 1.6.0. A plugin author declares `target_from` on an operator-infrastructure need.";
 
-    /// A plugin call broke an ABI rule and was refused; flagged once per process and audited.
+    /// The plane JUDGE refusal of the operator-infrastructure egress class (and the offered-name rule): a call that broke an ABI rule and was refused.
     PLUGIN_CALL_REFUSED_ABI_RULE = 6014, Plugins, Actionable, "plugin-call-refused-abi-rule", "1.6.0", false,
         "A plugin call was refused by an ABI rule",
-        "A plugin asked for `dest.judge` under the operator-infrastructure egress class, which the ABI does not allow (content-named hosts are judged in the default or open-web class), or under an egress class outside the defined set (refused before any lookup, with no address returned). The call is refused; the first refusal in the process is logged and audited.",
-        "Upgrade the plugin to a release built against busbar 1.6.0, or report the plugin to its author.";
+        "A plane's JUDGE intent named the operator-infrastructure egress class (2). That class belongs to a target the operator configured, never to a host a plane names, and it refuses no private address, so the plane JUDGE refuses it: the session is cut as the plane's fault, before any lookup and with no verdict returned. Content-named hosts are judged in the default, provider, open-web or loopback-allowed class. The same code covers the offered-name rule: a TLS name a plugin offers that is not the dialled host is refused. Each plane JUDGE refusal is logged.",
+        "Fix the plane to judge a destination it names in the default or open-web class, never in the operator-infrastructure class. For a plugin, upgrade it to a release built against busbar 1.6.0, or report it to its author.";
 
     /// RETIRED in 1.6.0: nothing emits it. The 1.6.0 ABI has no UPGRADE_VERIFY_OFF flag for a plugin to request.
     PLUGIN_USES_DEPRECATED_ABI_VALUE = 6015, Plugins, Actionable, "plugin-uses-deprecated-abi-value", "1.6.0", true,
@@ -368,6 +368,24 @@ diagnostics! {
         => config_media_route_hooked(plane, route) "plane instance `{plane}` route {route} takes media sessions (`{plane}.routes.{route}.media.listen`) and hooks reach its walks; a walk after a media session's answer cannot be shown to hooks, so remove the route's media listen address or the hooks that reach the plane instance",
         example "calls:\n  hooks: [screen]\n  routes:\n    \"2\": { media: { listen: 127.0.0.1 } }",
         detail "plane instance `calls` route 2 takes media sessions (`calls.routes.2.media.listen`) and hooks reach its walks; a walk after a media session's answer cannot be shown to hooks, so remove the route's media listen address or the hooks that reach the plane instance";
+
+    /// S-PATH-CLAIMS: two plugin route declarations of one generation claim one path and method (the one path-claim rule, `path_claims::first_overlap`, at assembly). Refused before any listener mounts.
+    CONFIG_PATH_CLAIM_OVERLAP = 3175, Config, Fatal, "config-path-claim-overlap", "1.6.0", false,
+        "Two plugin instances claim one route path",
+        "Every plugin route (an export instance's scope or route, a hook's route) is judged when the configuration is assembled, before any listener mounts it. Two declarations overlap when they name one method on one path, the path compared with parameter names dropped (`{id}` and `{name}` are one parameter) and letter case ignored. The plugin route table is one table that both listeners read, so an operator route and a data route on one path and method overlap too. Two owners of one route would leave one of them silently unserved or make the mount fail, so the configuration is refused and nothing is mounted.",
+        "Keep one of the two instances the message names, or move one of the routes to another path. A hook's routes sit under `/hooks/<instance>/` and an export's under `/exports/<instance>/`; only the scrape sink claims a free path such as `/metrics`."
+        => config_path_claim_overlap(second, method, path, first) "{second} cannot claim {method} {path}: {first} already claims it, and a path and method are served by one owner (patterns that differ only in a parameter's name or in letter case are one path)",
+        example "export instance prom-a declares GET /observations\nexport instance prom-b declares GET /Observations",
+        detail "export instance \"prom-b\" cannot claim GET /Observations: export instance \"prom-a\" already claims it, and a path and method are served by one owner (patterns that differ only in a parameter's name or in letter case are one path)";
+
+    /// S-PATH-CLAIMS: a plugin route is declared at a path its instance may not claim (form, core's paths, or outside the prefix the instance owns alone; `plugin_routes::confine`, at assembly). Refused before any listener mounts.
+    CONFIG_PATH_UNCLAIMABLE = 3176, Config, Fatal, "config-path-unclaimable", "1.6.0", false,
+        "A plugin route is declared at a path it may not claim",
+        "Every plugin route's path is judged when the configuration is assembled, before any listener mounts it. It is refused when it is not a canonical path (it starts with `/`; it has no empty, `.` or `..` segment and no trailing `/`; it holds no percent-encoding, backslash, `?`, `#`, space or control character; a parameter is a whole `{name}` segment and a catch-all a whole `{*name}` segment, the last one), when it is one of core's own paths (the admin API surface, the health probes, `/stats`, the token and connect paths, the delegated-credential surface and every path the installed issuer mounts, compared without letter case), or when it lies outside the prefix its instance owns alone. A hook owns `/hooks/<instance>/` and an export `/exports/<instance>/`; a parameter or catch-all may sit only there, so no route can shadow core or another instance. The scrape sink alone may also claim a literal path outside `/hooks` and `/exports`.",
+        "Declare the route under the instance's own prefix, or at a literal path core does not serve. A plugin you did not write is refused as installed: report the message to its publisher."
+        => config_path_unclaimable(detail) "{detail}",
+        example "export instance prom (the scrape sink) declares GET /{*rest}",
+        detail "plugin \"prom\" cannot register /{*rest} — a parameter or catch-all is claimable only under /exports/prom/*, the prefix the instance owns alone";
 
     /// A store image does not declare FB_ATOMIC_COMMIT; it is refused at `check` and at open (ruling 3, M17).
     CONFIG_STORE_NOT_ATOMIC = 3180, Config, Fatal, "config-store-not-atomic", "1.6.0", false,
@@ -797,13 +815,13 @@ diagnostics! {
     /// A plane member's upstream credential is no longer presented: its lease ended unrenewed, or its source confirmed it revoked.
     UPSTREAM_CREDENTIAL_LAPSED = 8027, Governance, Actionable, "upstream-credential-lapsed", "1.6.0", false,
         "A plane member's upstream credential lapsed or was revoked at its source",
-        "A plane member's upstream credential is no longer presented, so every hop on the member is refused (credential_unavailable). Cause lease-expired: its lease_ttl_ms ran out with no successful refresh (reported when the lease ends, whether or not a hop arrives). Cause revoked-at-source: the source answered not-found or permission-denied twice, one second apart, so busbar dropped the credential at once instead of riding out an outage. Reported once per lapse and audited as upstream_credential.refresh, rejected. Refreshes continue; the first that succeeds presents the credential again.",
+        "A plane member's upstream credential is no longer presented, so every hop on the member is refused (credential_unavailable). Cause lease-expired: its lease_ttl_ms ran out with no successful refresh (reported when the lease ends, whether or not a hop arrives). Cause revoked-at-source: the source answered not-found or permission-denied twice, one second apart, so busbar dropped the credential at once instead of riding out an outage. Reported once per lapse and audited as upstream_credential.refresh, rejected. Refreshes continue; the first that succeeds presents the credential again. The same cause revoked-at-source applies to a plugin instance's secret: when a reference the plugin reads through its secret handle is answered not-found or permission-denied twice, one second apart, the held value is dropped (it stays masked in the plugin's logs), the plugin's next read is refused, and each dropped value is audited as its own plugin.credential.revoke row, rejected (several values dropped in one poll are several rows), naming the instance and the source module, never the value; the first unconfirmed answer before it stays BUSBAR-8028, audited plugin.credential.rotate, degraded.",
         "For revoked-at-source, this is expected after deleting the secret or removing busbar's access to it; restore it to resume. For lease-expired, see the BUSBAR-8026 lines for the member: they name the source and the error. A longer lease_ttl_ms rides out longer outages; a shorter one revokes faster.";
 
     /// A plugin instance's own rotated credential could not be applied; the running instance is kept.
     PLUGIN_CREDENTIAL_ROTATION_FAILED = 8028, Governance, Actionable, "plugin-credential-rotation-failed", "1.6.0", false,
         "A plugin's rotated credential could not be applied",
-        "busbar re-reads every secret reference a running plugin instance has resolved through its secret handles every 30 seconds (a value with a lease renews at its lease end instead). When the source answers different bytes (a rotated token file, for example a workload-identity token), the instance's next request takes the new value with no reload, and the value it replaced stays masked in its logs. This failed: the reference could not be re-read (cause unresolvable). The running instance keeps the value it holds and the change is retried on the next poll. Reported at most once a minute per instance and audited as plugin.credential.rotate, degraded; an applied change, and the first good poll after a failure, are audited as applied.",
+        "busbar re-reads every secret reference a running plugin instance has resolved through its secret handles every 30 seconds (a value with a lease renews at its lease end instead). When the source answers different bytes (a rotated token file, for example a workload-identity token), the instance's next request takes the new value with no reload, and the value it replaced stays masked in its logs. This failed: the reference could not be re-read (cause unresolvable): a transient read failure, or the first not-found or permission-denied answer, which is not yet confirmed (a second such answer, one second later, drops the value and is BUSBAR-8027). The running instance keeps the value it holds and the change is retried on the next poll. Reported at most once a minute per instance and audited as plugin.credential.rotate, degraded; an applied change, and the first good poll after a failure, are audited as applied.",
         "Check the reference and the error field: the source (the file, the variable or the backend) could not be read. Fix it at the source. If the old material expires first, the plugin's own calls fail until the new material is read.";
 
     PLUGIN_TICK_FAILED in busbar_contract::diagnostic;
@@ -1019,7 +1037,7 @@ diagnostics! {
     PLANE_JUDGE_UNAVAILABLE = 7108, Plane, Actionable, "plane-judge-unavailable", "1.6.0", false,
         "A plane's destination judge is not installed (every JUDGE answers internal)",
         "A plane asked core to judge a destination (the JUDGE intent) and the process has no destination judge installed, so core answered `DEST_INTERNAL` (fail closed) for it, and every later JUDGE answers the same until a judge is installed. The plane never learns an address, and a plane that dials nothing is unaffected. busbar logs this once per process.",
-        "Install the destination judge the process builds at boot (the egress guard that backs `dest.judge`), then restart. Until then a plane that depends on JUDGE refuses the destinations it would have judged.";
+        "Install the destination judge the process builds at boot (the egress guard that backs plane JUDGE), then restart. Until then a plane that depends on JUDGE refuses the destinations it would have judged.";
 
     /// A plane reported USAGE for a class its Statement never declared; core drops it and audits `plane_usage_undeclared`.
     PLANE_USAGE_UNDECLARED = 7110, Plane, Actionable, "plane-usage-undeclared", "1.6.0", false,
@@ -1038,6 +1056,12 @@ diagnostics! {
         "A plane nested into a route another plane instance claims (the nest is refused)",
         "Plane isolation is enforced: a unit may nest only into routes its own plane instance claims. A nest whose selected route is claimed by another plane instance, with no operator `child_dispatch` grant naming that route, is refused before anything runs, opens money or reserves input, whatever that route's auth class. Each refusal is audited as `nest_refused` (verdict `refused`) under the parent's principal, naming the parent unit, the asking and the selected instance.",
         "If the plane is meant to call another plane's route, the operator grants it explicitly with a hook `child_dispatch` grant naming that plane, operation and target. Otherwise fix the plane to nest only into its own routes.";
+
+    /// A plane instance asked core to resolve more names through JUDGE than its allowance; core refuses the lookup and counts it.
+    PLANE_JUDGE_RATE_LIMITED = 7114, Plane, Actionable, "plane-judge-rate-limited", "1.6.0", false,
+        "A plane instance is past its JUDGE lookup rate (lookups past it are refused)",
+        "A plane instance asked core to judge destinations that need a name lookup (the JUDGE intent with `JUDGE_RESOLVE`) faster than its allowance: 64 lookups a second per plane instance, in bursts of 128. The lookup is not made: core answers `DEST_UNRESOLVABLE`, counts the refusal, audits it as `plane_judge_rate_limited` at most once a minute per plane instance (the row names the instance and states the refusals held since the last row, never the destination), and the plane's other work is unaffected. A judgement the name alone decides needs no lookup and costs none of the allowance. This bound sits on top of the limit on lookups in flight at once. busbar logs this once per process; later refusals log at debug.",
+        "Fix the plane to judge fewer names, or to remember an answer instead of asking again for the same destination. A plane that stays inside 64 lookups a second never sees this.";
 
     /// A plane answer stated a retired interface word (INTERFACE-MOVE coded refusal); the loader refuses the answer.
     PLANE_RETIRED_WORD = 7115, Plane, Actionable, "plane-retired-word", "1.6.0", false,
@@ -1910,6 +1934,30 @@ diagnostics! {
         "A revoke writes one entry to the identity store; the store did not take it, so the token is not revoked.",
         "Restore the core store and retry the revoke.";
 
+    /// `POST /auth/token` refused: self-serve minting is disabled by `auth.policy.self_mint` (403).
+    TOKEN_EXCHANGE_SELF_MINT_DISABLED = 4060, Auth, BenignRecurring, "token-exchange-self-mint-disabled", "1.6.0", false,
+        "Token-exchange refused: self-serve minting is disabled",
+        "A verified identity asked `POST /auth/token` for a self-serve key, but `auth.policy.self_mint` is false. The caller gets a 403 with this code and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#self_mint_disabled`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix). Nothing is minted. Only a caller the data chain verified reaches this refusal.",
+        "Nothing, if self-serve minting is meant to be off. To let users mint their own keys, set `auth.policy.self_mint` to true.";
+
+    /// `POST /auth/token` refused: no role of the identity is bound to a group under its identity provider (403).
+    TOKEN_EXCHANGE_UNBOUND = 4061, Auth, BenignRecurring, "token-exchange-unbound", "1.6.0", false,
+        "Token-exchange refused: no self-serve grant for this identity",
+        "A verified identity asked `POST /auth/token` for a self-serve key, but none of its roles is bound under the identity provider that verified it, or the bound role names no `group` to charge. The caller gets a 403 with this code and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#unbound`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix). Nothing is minted. Only a caller the data chain verified reaches this refusal.",
+        "Add a role binding with a `group` for the identity's role under that identity provider, or leave the identity without a self-serve key.";
+
+    /// `POST /auth/token` refused: the key the identity would mint is over the mint ceiling (403).
+    TOKEN_EXCHANGE_OVER_CEILING = 4062, Auth, BenignRecurring, "token-exchange-over-ceiling", "1.6.0", false,
+        "Token-exchange refused: the key would be over the mint ceiling",
+        "A verified identity asked `POST /auth/token` for a self-serve key that `auth.policy` does not allow: its TTL, binding mode or scopes exceed the block or per-role mint ceilings. The caller gets a 403 with this code (the ceiling that bit is not named to the caller) and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#over_ceiling`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix). Nothing is minted.",
+        "Raise the ceiling in `auth.policy` (`max_ttl`, `binding_modes`, the per-role `mint_ceilings`) if the grant is intended, or narrow the role binding.";
+
+    /// `POST /auth/token` refused: the verified identity's replay claim was already won (401).
+    TOKEN_EXCHANGE_REPLAY_LOST = 4063, Auth, Actionable, "token-exchange-replay-lost", "1.6.0", false,
+        "Token-exchange refused: the credential was already exchanged",
+        "A verified identity's single-use credential had already been claimed by an earlier exchange, so this one is refused. The caller still receives the one uniform unverified 401, so a replay learns nothing about the credential; the node logs this code at WARN at most once per principal per 60 seconds and the admin audit log records `self_serve.mint` as `rejected` on `exchange:<module>#replay_lost`, at most once per principal per 60 seconds (repeats are counted: the next row for that key, written at its next refusal or by itself within two windows, ends its resource in `;suppressed=<n>`, so an exact-match filter on the resource misses those rows; match on the `exchange:<module>#<reason>` prefix).",
+        "Nothing for a single replay. Repeated rows for one principal point to a client that exchanges the same credential twice or to a captured credential being replayed; revoke the credential at the identity provider.";
+
     /// A login limiter is disabled by config.
     LOGIN_LIMITER_DISABLED = 4037, Auth, Actionable, "login-limiter-disabled", "1.6.0", false,
         "A login attempt limiter is disabled",
@@ -2191,6 +2239,13 @@ diagnostics! {
         "The durability journal refuses to stage spend (the store's in-flight queue is exhausted, or its flush is stalled or over its budget). /readyz answers 503 and GET /info readiness names this reason with the time the refusal began (since_ms).",
         "Check the store's latency and availability; readiness returns once the journal stages again.";
 
+    /// The store refused a durability journal commit group with no effect; the journal sends it again
+    /// on every flush and does not advance until it is accepted (M16).
+    JOURNAL_GROUP_REFUSED = 1019, Durability, Actionable, "journal-group-refused", "1.6.0", false,
+        "The store refused a journal commit with no effect; the journal waits on it",
+        "The store refused a group of durability journal records with no effect: nothing was applied, no record is lost or written twice, and the journal sends the same group again on every flush. Until the store accepts it the journal does not advance, and once its flush has stalled past the stall limit money-bearing work is refused (BUSBAR-1016). The line names the node; the kind of refusal (size: the encoded commit request is larger than the request bound the store declares, so it was not sent; refused: the store refused it, for example a store instance that accepts less than the bound it declares; overloaded: the store was busy or not attached; fenced or stale: this writer's authority or its queue slot moved); the bound the store declares (declared); the encoded size of the refused request (encoded); the runs in the group; and how many groups were refused since the journal opened (refused). It is reported once per run of refusals; the next group the store applies re-arms it.",
+        "For size or refused, the store must accept every request up to the bound it declares: raise the store's request size limit, or correct the bound its plugin declares. For overloaded, check the store's health and availability. For fenced, another writer took over this dataset; see the store's writer lines. If it repeats and the stall does not clear, keep the log lines and the store as evidence.";
+
     /// Readiness reason: a configured plane's door did not open.
     READINESS_PLANE_NOT_OPEN = 7112, Plane, Actionable, "readiness-plane-not-open", "1.6.0", false,
         "Not ready: a configured plane is not open",
@@ -2217,11 +2272,12 @@ diagnostics! {
         "Admissions on this fleet cap bucket are REFUSED until the window ends; the cap is never skipped. Either its stored record was written by a pre-release 1.6.0 build and this release cannot read it (the same pre-release store BUSBAR-9029 describes), or the cap's unit list is invalid: it names a unit twice or names an impossible unit name (Error::UnitList). The refusal is reported once per bucket and window; no spend is dropped and none is charged twice.",
         "For a pre-release record, follow the remedy of BUSBAR-9029: start this release on a fresh store, or start the pre-release build that wrote the store, let it settle its units and stop it gracefully, then start this release. For an invalid unit list, correct the fleet cap's unit list in the configuration (list each unit once, using real unit names) and reload; admissions on the bucket resume when the window ends or the cap is corrected.";
 
-    /// A ledger total read below zero: treated as zero and repaired once by a signed correction row.
-    LEDGER_TOTAL_BELOW_ZERO = 8033, Governance, Actionable, "ledger-total-below-zero", "1.6.0", false,
-        "A ledger total read below zero",
-        "A ledger total, the frozen base plus every node's signed rows plus the corrections, was read below zero. The reading is treated as zero, and the total is repaired ONCE by a signed correction row (reason \"below-zero repair\") written on the cold tick. It is reported once per cell and window with the bucket and the deficit (b is the bucket, d the amount below zero).",
-        "Nothing to do: the repair is already made. The audit row of the below-zero repair correction records the bucket, the window and the deficit; read it there. If it repeats for the same bucket after a restart, keep the store and the log lines as evidence.";
+    /// RETIRED before 1.6.0 shipped: nothing emits it (a code travels with its emitter). The number is
+    /// kept so a log line from a development build still resolves; the emitter's branch allocates its own.
+    LEDGER_TOTAL_BELOW_ZERO = 8033, Governance, Actionable, "ledger-total-below-zero", "1.6.0", true,
+        "A ledger total read below zero — RETIRED",
+        "RETIRED. Nothing emits this code: 1.6.0 never reads a ledger total below zero. A node's per-node ledger row is never written below zero, and a stored row below zero is refused as a corrupt per-node ledger row, so no sum of them reads below zero.",
+        "Nothing emits this code.";
 
     /// A money step at a unit's end answered an error; its money was not carried and the step is retried.
     MONEY_RESULT_REFUSED = 8034, Governance, Actionable, "money-result-refused", "1.6.0", false,
@@ -2484,4 +2540,34 @@ pub fn export_loss(first: bool, instance: &str) {
         EXPORT_LOSS_UNCONFIRMED
     };
     tracing::warn!(target: EXPORT_LOSS_TARGET, diag = %diagnostic.banner(), instance, "export observation requires attention");
+}
+
+/// One disk-lane fault of an export instance, logged once per condition by its latch
+/// (`export::disk_faults`). `code` is the instance plugin's declared code for `number`; without
+/// one the line is still written, carrying only the `fault` word. `lost`: an open or append
+/// failure (lines of this export are being dropped) logs at error; a rotation fault loses nothing
+/// and logs at warn. Written under [`EXPORT_LOSS_TARGET`], so it never feeds an exporter.
+pub fn export_disk_fault(
+    code: Option<crate::plugin_text::PluginCode>,
+    fault: &'static str,
+    number: u16,
+    lost: bool,
+    instance: &str,
+    path: &str,
+    os: &str,
+) {
+    match (code, lost) {
+        (Some(code), true) => {
+            tracing::error!(target: EXPORT_LOSS_TARGET, diag = %code, instance, path, fault, number, error = os, "export file cannot be written; lines of this export are being dropped")
+        }
+        (None, true) => {
+            tracing::error!(target: EXPORT_LOSS_TARGET, instance, path, fault, number, error = os, "export file cannot be written; lines of this export are being dropped")
+        }
+        (Some(code), false) => {
+            tracing::warn!(target: EXPORT_LOSS_TARGET, diag = %code, instance, path, fault, number, error = os, "export file rotation failed; no lines were lost")
+        }
+        (None, false) => {
+            tracing::warn!(target: EXPORT_LOSS_TARGET, instance, path, fault, number, error = os, "export file rotation failed; no lines were lost")
+        }
+    }
 }

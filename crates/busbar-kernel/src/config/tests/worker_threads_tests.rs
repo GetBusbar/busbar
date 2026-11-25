@@ -28,7 +28,7 @@ fn the_stated_count_is_the_count_and_unset_is_one_per_core() {
         ("worker_threads: 2\n", 2),
         ("worker_threads: 1\n", 1),
         ("worker_threads: 3\n", 3),
-        ("worker_threads: 65535\n", MAX_WORKER_THREADS),
+        ("worker_threads: 128\n", 128),
         ("usage_flush_interval_ms: 100\n", data_workers()),
         ("worker_threads: null\n", data_workers()),
     ] {
@@ -41,9 +41,9 @@ fn the_stated_count_is_the_count_and_unset_is_one_per_core() {
     }
 }
 
-/// Never more than the scheduler can run.
+/// Never more than the cap (128, as 1.5.5).
 #[test]
-fn the_count_is_held_to_the_scheduler_ceiling() {
+fn the_default_count_is_held_to_the_cap() {
     assert!(data_workers() <= MAX_WORKER_THREADS);
 }
 
@@ -66,26 +66,41 @@ fn zero_and_a_non_number_are_refused_naming_the_key() {
     }
 }
 
-/// A count above the scheduler ceiling is refused when the configuration is read, naming the key
-/// and the range, never silently run as a different count (PM-DECIDES-1124 item 13).
+/// A count above the cap is NOT refused when the configuration is read (a 1.5.5 configuration that
+/// stated 256 booted and ran 128): it loads as stated and runs as the cap, said once at boot
+/// (`worker_count_held`). Before DT1-WORKER-CAP this refused above 65,535 naming "1 to 65535".
 #[test]
-fn a_count_above_the_ceiling_is_refused_naming_the_key_and_the_range() {
-    for bad in [
-        "worker_threads: 65536\n",
-        "worker_threads: 18446744073709551615\n",
-    ] {
-        let error = advanced(bad).expect_err(bad);
-        assert!(
-            error.contains("advanced.worker_threads") && error.contains("1 to 65535"),
-            "{bad}: the refusal names the key and the range: {error}"
+fn a_count_above_the_cap_loads_and_is_reported_as_held() {
+    use super::sections::{worker_count_held, WorkerSource};
+    let n = |v: usize| std::num::NonZeroUsize::new(v);
+    for stated in ["129", "65536", "18446744073709551615"] {
+        let carried = advanced(&format!("worker_threads: {stated}\n")).expect("loads");
+        let value = carried.worker_threads.expect("stated").get();
+        assert_eq!(data_workers_for(None, carried.worker_threads, None), 128);
+        assert_eq!(
+            worker_count_held(None, carried.worker_threads, None),
+            Some((WorkerSource::Key, value))
         );
     }
     assert_eq!(
-        advanced("worker_threads: 65535\n")
-            .expect("the ceiling itself loads")
-            .worker_threads
-            .map(std::num::NonZeroUsize::get),
-        Some(MAX_WORKER_THREADS)
+        worker_count_held(None, n(128), None),
+        None,
+        "128 is not held"
+    );
+    assert_eq!(worker_count_held(None, None, None), None);
+    assert_eq!(
+        worker_count_held(n(200), n(300), n(400)),
+        Some((WorkerSource::Launch, 200)),
+        "the source that decides is the one said"
+    );
+    assert_eq!(
+        worker_count_held(n(2), n(300), None),
+        None,
+        "a source that does not decide is not said"
+    );
+    assert_eq!(
+        worker_count_held(None, None, n(400)),
+        Some((WorkerSource::Fallback, 400))
     );
 }
 
@@ -115,5 +130,45 @@ fn a_settings_patch_naming_the_key_is_refused_as_1_5_5_refused_it() {
             .to_string()
             .starts_with("worker_threads: unknown field `worker_threads`, expected "),
         "{error}"
+    );
+}
+
+/// DT1-WORKER-CAP: one cap for every source, as 1.5.5 and the August tree held it (128). A count
+/// stated above it by the key, `BUSBAR_WORKER_THREADS` or `TOKIO_WORKER_THREADS` runs 128; 128 runs
+/// 128; the key is not refused above it (a 1.5.5 configuration that stated 256 must still boot).
+#[test]
+fn a_stated_count_above_128_runs_128_from_every_source() {
+    let n = |v: usize| std::num::NonZeroUsize::new(v);
+    for stated in [129, 200, 10_000, 65_535] {
+        let key = advanced(&format!("worker_threads: {stated}\n"))
+            .unwrap_or_else(|e| panic!("the key {stated} loads, it is held at run time: {e}"));
+        assert_eq!(
+            key.worker_threads,
+            n(stated),
+            "the key keeps what was stated"
+        );
+        assert_eq!(
+            data_workers_for(n(stated), None, None),
+            128,
+            "launch variable {stated}"
+        );
+        assert_eq!(
+            data_workers_for(None, key.worker_threads, None),
+            128,
+            "key {stated}"
+        );
+        assert_eq!(
+            data_workers_for(None, None, n(stated)),
+            128,
+            "fallback variable {stated}"
+        );
+    }
+    assert_eq!(data_workers_for(n(128), None, None), 128);
+    assert_eq!(data_workers_for(None, n(128), None), 128);
+    assert_eq!(data_workers_for(None, None, n(128)), 128);
+    assert_eq!(
+        data_workers_for(n(127), None, None),
+        127,
+        "below the cap is run as stated"
     );
 }

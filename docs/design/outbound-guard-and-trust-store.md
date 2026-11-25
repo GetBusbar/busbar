@@ -65,9 +65,16 @@ security:
 
 * **The operator-infrastructure class is a property of a configured target**, never a plugin's
   choice:
-  * `dest.judge` asked under `EGRESS_OPERATOR_INFRASTRUCTURE` is refused (BUSBAR-6014, logged once
-    per process, audited). Content-named hosts are judged in the default or open-web class.
-    `DEST_REFUSE_PRIVATE` lets a plugin ask for a judgement stricter than the deployment's.
+  * A plane JUDGE under `EGRESS_OPERATOR_INFRASTRUCTURE` is refused where the session reads it
+    (`port_session.rs`, beside the check that the class is one of the five): the session is cut as the
+    plane's fault, before the guard is asked, and the refusal is logged under the published code
+    BUSBAR-6014 (the plane JUDGE refusal). Content-named hosts are judged in the default or open-web
+    class. `JUDGE_REFUSE_PRIVATE` lets a plane ask for a judgement stricter than the deployment's.
+    JUDGE only answers a verdict; nothing dials because of it. The guard that answers it also judges
+    every dial.
+  * A plane instance's JUDGE name lookups are rate limited (64 a second, bursts of 128; BUSBAR-7114),
+    on top of the resolver's bound of 64 lookups in flight, so a plane cannot use JUDGE as a DNS side
+    channel.
   * An operator-infrastructure need over a framed transport (`http`, `grpc`) with no `target_from`
     is refused at declaration (BUSBAR-6017).
   * A carrier need (`tcp`, `unix`) in this class without `target_from` is still honoured in 1.6.x;
@@ -184,8 +191,9 @@ outbound:
 | 5048 | egress-tls-anchor-expired-withdrawn | The sweep withdrew an expired anchor |
 | 5049 | egress-tls-anchor-file-changed | An anchor file changed; restart to apply |
 | 5051 | egress-dial-refused | An outbound dial was refused |
-| 6014 | plugin-call-refused-abi-rule | `dest.judge` under operator-infrastructure |
+| 6014 | plugin-call-refused-abi-rule | Plane JUDGE under operator-infrastructure |
 | 6017 | plugin-declares-retired-abi-value | An untargeted framed operator-infrastructure need (Fatal) |
+| 7114 | plane-judge-rate-limited | A plane instance past its JUDGE lookup rate |
 
 Retired in 1.6.0, emitted by nothing: 3025, 3134, 3135, 3410 (the global allowlist and its
 migration), and 5045.

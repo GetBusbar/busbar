@@ -12,7 +12,7 @@ A plane asked core to judge a destination (the JUDGE intent) and the process has
 
 ## How to fix it
 
-Install the destination judge the process builds at boot (the egress guard that backs `dest.judge`), then restart. Until then a plane that depends on JUDGE refuses the destinations it would have judged.
+Install the destination judge the process builds at boot (the egress guard that backs plane JUDGE), then restart. Until then a plane that depends on JUDGE refuses the destinations it would have judged.
 
 ---
 

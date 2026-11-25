@@ -1503,8 +1503,9 @@ impl std::io::Write for LogBuf {
     }
 }
 
-/// #359 SEC-L5: a refused self-serve subject's control characters are escaped in its log line, so
-/// a caller-chosen principal id cannot forge a second log line.
+/// #359 SEC-L5, CODES-C4 (designer 2A): a subject core judged unsafe to write is not written to a
+/// log either: its log line states only its length and the reason, so a caller-chosen principal id
+/// can neither forge a second log line nor put its text in the log.
 #[test]
 fn a_refused_subject_cannot_forge_a_log_line() {
     let buf = LogBuf::default();
@@ -1521,6 +1522,11 @@ fn a_refused_subject_cannot_forge_a_log_line() {
     });
     assert!(matches!(refused, Err(ExchangeError::BadSubject)));
     let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
-    assert_eq!(text.lines().count(), 1, "one escaped line: {text:?}");
-    assert!(text.contains(r"evil\n"), "the newline is escaped: {text:?}");
+    assert_eq!(text.lines().count(), 1, "one line: {text:?}");
+    assert!(
+        !text.contains("evil") && !text.contains("forged"),
+        "the unsafe subject is not in the log: {text:?}"
+    );
+    assert!(text.contains("len=38"), "its length is: {text:?}");
+    assert!(text.contains("control_char"), "and the reason: {text:?}");
 }

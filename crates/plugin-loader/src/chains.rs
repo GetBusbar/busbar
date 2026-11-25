@@ -1584,11 +1584,22 @@ impl Registry {
         // R1-CHECK-ENDPOINTS 3a in the row-17 form: the bag written back is the operator's bag on the next boot,
         // where it decides private reach (`judge_operator_reach`, the same reading): a value at a declared `fetch`
         // endpoint position may name only a host the operator's own bag already names at one.
+        // Core's own values core writes into the bag (the plane's D_PUBLIC_URL_PATH = core's `public_url`, which
+        // the operator wrote in core's settings): echoed back unchanged at that position they add no host
+        // (R1 3a fix e2220d4db3, in the row-17 form).
+        let core_written: Vec<(&str, &str)> = match s.public_url {
+            Some(url) if described.kind == KindCode::Plane => described
+                .paths(busbar_plugin_abi::plane::tag::D_PUBLIC_URL_PATH)
+                .map(|pointer| (pointer, url))
+                .collect(),
+            _ => Vec::new(),
+        };
         if let Some(pointer) = crate::instance::operator_hosts::settled_unwritten_host(
             operator.as_ref(),
             &settled,
             described.endpoint_paths(),
             &secret_paths,
+            &core_written,
         ) {
             return Err(introduced_host_refused(s.name, &pointer));
         }
