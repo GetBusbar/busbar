@@ -18,9 +18,14 @@ const MANIFEST: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.
 
 /// `key`'s value in the manifest's `[table]`, its quotes taken off.
 fn packaging(table: &str, key: &str) -> Option<String> {
+    packaging_in(MANIFEST, table, key)
+}
+
+/// `key`'s value in `manifest`'s `[table]`, its quotes taken off.
+fn packaging_in(manifest: &str, table: &str, key: &str) -> Option<String> {
     let header = format!("[{table}]");
     let mut inside = false;
-    for line in MANIFEST.lines() {
+    for line in manifest.lines() {
         let code = line.split('#').next().unwrap_or("").trim();
         if code.starts_with('[') {
             inside = code == header;
@@ -236,4 +241,76 @@ fn a_build_whose_packaging_states_no_list_does_not_start() {
             .is_err_and(|refused| refused.contains("retired_header")),
         "no retired header stated"
     );
+}
+
+/// n1 (2A-sec, 23:03): the core-only download is shipped (designs/TWO-DOWNLOADS), built from the core
+/// manifest `crates/busbar/Cargo.toml`, and a plane dropped into it reaches the same client credentials. So
+/// the core manifest states both tables, the same lists the distribution states, and the core-only binary
+/// starts on them (never refused for want of a list) with every field withheld from a dropped-in plane.
+#[test]
+fn the_core_only_download_states_the_distributions_lists_and_withholds_them_from_a_dropped_in_plane(
+) {
+    let core = std::fs::read_to_string(concat!(env!("BUSBAR_CORE_DIR"), "/Cargo.toml"))
+        .expect("the core-only download's manifest is readable");
+    let fields_of = |manifest: &str| -> Vec<String> {
+        packaging_in(
+            manifest,
+            "package.metadata.busbar.client-credentials",
+            "fields",
+        )
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect()
+    };
+    let retired_of = |manifest: &str| {
+        packaging_in(
+            manifest,
+            "package.metadata.busbar.operator-auth",
+            "retired_header",
+        )
+    };
+    let (core_fields, core_retired) = (fields_of(&core), retired_of(&core));
+    assert_eq!(
+        core_fields,
+        fields_of(MANIFEST),
+        "the core manifest states the distribution's `[package.metadata.busbar.client-credentials] fields`"
+    );
+    assert_eq!(
+        core_retired,
+        retired_of(MANIFEST),
+        "the core manifest states the distribution's `[package.metadata.busbar.operator-auth] retired_header`"
+    );
+    // The core-only binary states them at assembly as `main` does: it starts, and holds them.
+    let fields: Vec<&str> = core_fields.iter().map(String::as_str).collect();
+    crate::root::min3_auth::state_client_credentials_from(&fields, core_retired.as_deref())
+        .expect("the core-only download starts on the lists its manifest states");
+    for field in core_fields.iter().chain(core_retired.iter()) {
+        for name in [field.clone(), field.to_ascii_uppercase()] {
+            let http = HttpIn::new(
+                HttpHead::Text {
+                    method: "POST".into(),
+                    path: "/v1/any".into(),
+                    query: String::new(),
+                    headers: vec![
+                        (name.clone(), b"client-secret".to_vec()),
+                        ("x-trace".to_owned(), b"1".to_vec()),
+                    ],
+                },
+                bytes::Bytes::new(),
+                1,
+            );
+            let mut lent = Vec::new();
+            http.each_header(|lent_name, _| lent.push(lent_name.to_ascii_lowercase()));
+            assert_eq!(
+                lent,
+                ["x-trace"],
+                "`{name}` is never lent to a dropped-in plane"
+            );
+            assert!(
+                is_client_credential(&name),
+                "`{name}` is never handed to an adopting transport"
+            );
+        }
+    }
 }
