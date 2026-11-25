@@ -330,3 +330,23 @@ fn each_instance_counts_its_own_coded_refusals_and_logs_its_first() {
     );
     assert_eq!((noisy.total(), quiet.total()), (5, 1));
 }
+
+/// J3: a retired describe item or a retired fact bit is the retired-word refusal the registry codes at admission
+/// (BUSBAR-7115); any other describe refusal is not.
+#[test]
+fn a_retired_describe_word_is_coded_as_a_retired_word() {
+    let mut r = class_describe(0);
+    r.put(D_ATTEMPT_CLASS, b"tokens.in").unwrap();
+    let refused = decode_describe(Records::new(r.as_bytes()), p::ALL, 0).unwrap_err();
+    assert!(crate::adapters::plane::retired_describe(refused));
+    let fact = decode_describe(
+        Records::new(class_describe(0).as_bytes()),
+        p::ALL,
+        u64::from(FB_ATTEMPT_USAGE),
+    )
+    .unwrap_err();
+    assert!(crate::adapters::plane::retired_describe(fact));
+    assert!(!crate::adapters::plane::retired_describe(
+        usage_class(2).unwrap_err()
+    ));
+}

@@ -224,6 +224,10 @@ pub const COUNTER: &str = "counter";
 /// counts it; the kernel catalogues it.
 pub const HOOK_PROJECT_OVER_CAP_TOTAL: &str = "busbar_hook_project_over_cap_total";
 
+/// Plane answers the host refused because they stated a word the plugin interface retired (BUSBAR-7115) or opened
+/// work without a valid run lifetime (BUSBAR-7116), process-wide. The loader counts it; the kernel catalogues it.
+pub const PLANE_RETIRED_WORD_REFUSALS_TOTAL: &str = "busbar_plane_retired_word_refusals_total";
+
 /// One billable class a plane ledgers and the unit family its count is in — the family vocabulary
 /// the plane's own meter-class declarations use (`token`, `duration`, `count`, `byte`, …).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
