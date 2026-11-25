@@ -161,6 +161,42 @@ pub const fn base_of(kind: KindCode) -> &'static [u16] {
     }
 }
 
+/// The common record tags (`records::tag`, 0x0000..=0x00FF; same meaning in every kind): every image of every
+/// kind understands them, so `Additions::knows` answers true for each. Kept here, not in `records.rs`, so the
+/// hashed core block is unchanged. Retired numbers (0x000A, 0x0048, 0x004A, 0x004B, 0x004D) are not listed.
+pub const COMMON: &[u16] = &[
+    crate::records::tag::TEXT,
+    crate::records::tag::FAIL,
+    crate::records::tag::TOKEN,
+    crate::records::tag::NEED,
+    crate::records::tag::NEED_RES,
+    crate::records::tag::FACT,
+    crate::records::tag::FACT_TEXT,
+    crate::records::tag::PAIR,
+    crate::records::tag::INSTANCE,
+    crate::records::tag::CONFIG,
+    crate::records::tag::CORE_CFG,
+    crate::records::tag::ERROR,
+    crate::records::tag::D_METHODS,
+    crate::records::tag::D_FACTS,
+    crate::records::tag::D_SCHEMA,
+    crate::records::tag::D_MAX_OUT,
+    crate::records::tag::D_CEILING,
+    crate::records::tag::D_SECRET_PATH,
+    crate::records::tag::D_TRUST_PATH,
+    crate::records::tag::D_METRIC,
+    crate::records::tag::D_REF_PATH,
+    crate::records::tag::D_ERRORS,
+    crate::records::tag::D_FORMATS,
+    crate::records::tag::D_ENDPOINT_PATH,
+    crate::records::tag::METRIC,
+    crate::records::tag::REC_PRED,
+    crate::records::tag::REC_PUT,
+    crate::records::tag::REC_DEL,
+    crate::records::tag::ENDPOINT,
+    crate::records::tag::BOOT_LINE,
+];
+
 /// The ADDED items one admitted image may receive (row 24 C), assembled once at load from its kind's
 /// BASE tags, its ADDED table and the revision its stamp states; consulted where the instance is
 /// assembled, never per request. Copy, no allocation.
@@ -174,7 +210,7 @@ pub struct Additions {
 }
 
 impl Additions {
-    /// The empty set: no BASE tag and no ADDED item, so it knows no tag.
+    /// The empty set: no BASE tag and no ADDED item, (it still knows the `COMMON` record tags).
     pub const NONE: Additions = Additions {
         base: &[],
         items: &[],
@@ -196,11 +232,19 @@ impl Additions {
         Additions { base, items, mask }
     }
 
-    /// Whether the image knows `tag`: a BASE tag of its kind, which every image of the fingerprint knows,
-    /// or an ADDED one that arrived at or below the image's revision. Any other tag (another kind's, or a
-    /// number the kind never declared) is not known (d2A R2). Core never sends an unknown one, and an
-    /// unknown tag in an answer stays a grammar fault.
+    /// Whether the image knows `tag`: a common record tag (`COMMON`, understood by every image of every
+    /// kind: R4), a BASE tag of its kind, which every image of the fingerprint knows, or an ADDED one that
+    /// arrived at or below the image's revision. Any other tag (another kind's, or a number the kind never
+    /// declared) is not known (d2A R2). Core never sends an unknown one, and an unknown tag in an answer
+    /// stays a grammar fault.
     pub const fn knows(&self, tag: u16) -> bool {
+        let mut c = 0;
+        while c < COMMON.len() {
+            if COMMON[c] == tag {
+                return true;
+            }
+            c += 1;
+        }
         let mut i = 0;
         while i < self.items.len() {
             if self.items[i].tag == tag {
