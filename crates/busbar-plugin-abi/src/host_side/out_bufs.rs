@@ -303,8 +303,8 @@ impl RawWrite for HostOut {
 /// record opened, filled and back-patched in this buffer (`put_nested_in`, `put_metric_in`), with no scratch
 /// allocation on the §8.8 encoder path. A nested write that runs out of room is truncated, which zeroes it.
 impl Writer for HostOut {
-    fn put_records(&mut self, _: &crate::records::Reply) -> Result<(), Full> {
-        Ok(())
+    fn put_records(&mut self, records: &crate::records::Reply) -> Result<(), Full> {
+        crate::records::put_records_in(self, records)
     }
     fn put_parts(&mut self, tag: u16, parts: &[&[u8]]) -> Result<(), Full> {
         put_parts(self, tag, parts)
