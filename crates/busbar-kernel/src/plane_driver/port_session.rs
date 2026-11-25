@@ -2270,6 +2270,11 @@ pub struct Task<'k, K: Calls + ?Sized> {
     /// ([`super::port_intents::Resolver::refused_open`]): a deferred FORWARD stated after it is dropped
     /// ([`Self::piece`]). `None` for a session run with no resolver.
     refused_open: Option<&'k super::port_intents::RefusedOpen>,
+    /// R13-RUNBILL: the plane instance's declared fee units (indices in the declaration's classes) and whether the
+    /// session is a recovery poll, from its resolver ([`super::port_intents::Resolver::run_fees`]): what an
+    /// answer's USAGE rows are routed by ([`super::port_intents::route_run_usage`]). No fee unit and a caller's
+    /// session for a session run with no resolver.
+    run_fees: (&'k [u32], bool),
     session: Option<K::Session>,
     once: Once,
     usage: SessionUsage,
@@ -2464,6 +2469,9 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             calls,
             walk_refusals: resolver.and_then(|resolver| resolver.walk_refusals()),
             refused_open: resolver.map(|resolver| resolver.refused_open()),
+            run_fees: resolver
+                .map(|resolver| resolver.run_fees())
+                .unwrap_or((&[], false)),
             session: Some(session),
             once,
             usage,
@@ -2528,6 +2536,7 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
             calls,
             walk_refusals: None,
             refused_open: None,
+            run_fees: (&[], false),
             session: Some(session),
             once,
             usage,
@@ -3352,6 +3361,8 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         // RUN-ONCE: the USAGE rows of an answer that states RUN_USAGE are its run's final usage (the
         // creator's, by the run's binding), never this unit's: judged as every USAGE first (class, scale,
         // source), then moved onto the RUN_USAGE intent, so the session's usage below keeps none of them.
+        // R13-RUNBILL: but the rows of the plane's declared fee-unit classes are this request's fee report
+        // and stay on it; a recovery poll (no caller) states none. Routed on every answer.
         if answer
             .intents
             .iter()
@@ -3359,11 +3370,17 @@ impl<'k, K: Calls + ?Sized> Task<'k, K> {
         {
             self.validated_usage(&answer)
                 .inspect_err(|_| self.session = None)?;
-            super::port_intents::route_run_usage(&mut answer).map_err(|violation| {
-                self.session = None;
-                SessionError::Violation(violation)
-            })?;
         }
+        let (fee_units, recovery) = self.run_fees;
+        let fees = super::port_intents::RunFees {
+            classes: &self.declaration.classes,
+            fee_units,
+            recovery,
+        };
+        super::port_intents::route_run_usage(&mut answer, fees).map_err(|violation| {
+            self.session = None;
+            SessionError::Violation(violation)
+        })?;
         let usage = self
             .validated_usage(&answer)
             .inspect_err(|_| self.session = None)?;

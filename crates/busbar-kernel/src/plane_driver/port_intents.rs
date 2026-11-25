@@ -119,6 +119,34 @@ impl Lent {
     }
 }
 
+/// R13-RUNBILL: which USAGE rows of an answer are the answering request's fee report ([`route_run_usage`]): the
+/// plane's declared fee units, by their indices in its declared classes, the ONE list assembled as its driver
+/// binds ([`super::port::PortDriver::fee_units`], the list every unit's `FeeRefund::PlaneFeeUnits` is drawn
+/// from), and whether the answer is a recovery poll's. `Default`: no fee unit, a caller's answer.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RunFees<'a> {
+    /// The plane's declared usage classes, in its declaration's order (the session's frozen declaration).
+    pub classes: &'a [busbar_ports::plane::UsageClass],
+    /// The indices in `classes` of the plane's declared fee units.
+    pub fee_units: &'a [u32],
+    /// The answer is a recovery poll's (`RQ_RECOVERY`): it has no caller, so no request holds a fee.
+    pub recovery: bool,
+}
+
+impl RunFees<'_> {
+    /// Whether `class` is one of the plane's declared fee-unit classes: the declared class at one of the fee
+    /// units' indices.
+    #[must_use]
+    pub fn is_fee(&self, class: &str) -> bool {
+        self.fee_units.iter().any(|at| {
+            usize::try_from(*at)
+                .ok()
+                .and_then(|at| self.classes.get(at))
+                .is_some_and(|declared| *declared.class == *class)
+        })
+    }
+}
+
 /// RUN-ONCE: routes the USAGE rows of an answer that states RUN_USAGE to the run it names. The rows leave the
 /// answer (the stating unit bills none of them: they are the creator's, by the run's binding) and ride the
 /// answer's one [`Intent::RunUsage`] instead, one row per class with its last running total, in class order.
@@ -126,7 +154,7 @@ impl Lent {
 /// is `BadRecords`, and a row that is not SRC_REPORTED is `Usage(Source)`: a run's final usage is what the
 /// far end reported, never an estimate or a floor (the unread form is the usage-unread record). Called on
 /// every answer as it is checked, before its usage reaches the session.
-pub fn route_run_usage(answer: &mut Answer) -> Result<(), Violation> {
+pub fn route_run_usage(answer: &mut Answer, _fees: RunFees<'_>) -> Result<(), Violation> {
     let mut runs = answer
         .intents
         .iter()
@@ -1015,6 +1043,9 @@ pub struct Resolver<'h> {
     books: Option<&'h dyn super::port_serve::Books>,
     /// A recovery poll's polled work reference ([`Self::with_recovery`]): the session has no caller.
     polled: Option<&'h str>,
+    /// R13-RUNBILL: the indices of the plane instance's declared fee units in its declared classes
+    /// ([`Self::with_fee_units`]); empty (the default): none.
+    fee_units: &'h [u32],
     /// The PUSH_TARGETs the pending admission's screen judged, by [`Intent::PushTargetJudged`] slot: each taken
     /// once, when admission writes it; dropped with the session when the request is refused first.
     judged: std::sync::Mutex<Vec<Option<crate::push::held::JudgedTarget>>>,
@@ -1084,6 +1115,7 @@ impl<'h> Resolver<'h> {
             handle: std::sync::Mutex::new(Handle::Unset),
             books: None,
             polled: None,
+            fee_units: &[],
             judged: std::sync::Mutex::new(Vec::new()),
             opened_run: std::sync::OnceLock::new(),
             refused_open: RefusedOpen::default(),
@@ -1098,6 +1130,21 @@ impl<'h> Resolver<'h> {
     pub fn with_recovery(mut self, polled: Option<&'h str>) -> Self {
         self.polled = polled;
         self
+    }
+
+    /// R13-RUNBILL: the plane instance's declared fee units, by their indices in its declared classes
+    /// ([`super::port::PortDriver::fee_units`], assembled once as its driver binds): the USAGE rows of those classes
+    /// are the answering request's fee report, never a run's usage ([`route_run_usage`]).
+    #[must_use]
+    pub fn with_fee_units(mut self, fee_units: &'h [u32]) -> Self {
+        self.fee_units = fee_units;
+        self
+    }
+
+    /// The plane instance's declared fee units ([`Self::with_fee_units`]) and whether the session is a recovery
+    /// poll ([`Self::with_recovery`]): what the session's task routes a RUN_USAGE answer's rows by.
+    pub(super) fn run_fees(&self) -> (&'h [u32], bool) {
+        (self.fee_units, self.polled.is_some())
     }
 
     pub(super) fn with_credential(
@@ -3787,7 +3834,7 @@ mod run_usage_tests {
 
     use super::super::port_session::{Answer, UsageItem, Violation};
     use super::super::usage::UsageInvalid;
-    use super::{route_run_usage, Intent};
+    use super::{route_run_usage, Intent, RunFees};
 
     fn usage(class: &str, amount: u64, source: u32) -> UsageItem {
         UsageItem {
@@ -3820,7 +3867,7 @@ mod run_usage_tests {
             usage("gadgets", 8, SRC_REPORTED),
         ];
         let mut answer = stating(rows.clone(), &["wk-1"]);
-        route_run_usage(&mut answer).expect("one RUN_USAGE with reported rows");
+        route_run_usage(&mut answer, RunFees::default()).expect("one RUN_USAGE with reported rows");
         assert!(
             answer.usage.is_empty(),
             "the stating unit bills none of the run's usage"
@@ -3846,7 +3893,7 @@ mod run_usage_tests {
     fn usage_without_run_usage_stays_on_the_stating_unit() {
         let rows = vec![usage("widgets", 18, SRC_REPORTED)];
         let mut answer = stating(rows.clone(), &[]);
-        route_run_usage(&mut answer).expect("no RUN_USAGE");
+        route_run_usage(&mut answer, RunFees::default()).expect("no RUN_USAGE");
         assert_eq!(answer.usage, rows);
         assert!(answer.intents.is_empty());
     }
@@ -3855,7 +3902,7 @@ mod run_usage_tests {
     fn a_second_run_usage_in_one_answer_is_refused() {
         let mut answer = stating(vec![usage("widgets", 18, SRC_REPORTED)], &["wk-1", "wk-2"]);
         assert_eq!(
-            route_run_usage(&mut answer),
+            route_run_usage(&mut answer, RunFees::default()),
             Err(Violation::BadRecords),
             "at most one RUN_USAGE per answer"
         );
@@ -3873,7 +3920,7 @@ mod run_usage_tests {
                 &["wk-1"],
             );
             assert_eq!(
-                route_run_usage(&mut answer),
+                route_run_usage(&mut answer, RunFees::default()),
                 Err(Violation::Usage(UsageInvalid::Source)),
                 "no estimate or floor in a run's final usage (source {source})"
             );
@@ -3890,7 +3937,7 @@ mod run_usage_tests {
             ],
             &["wk-1"],
         );
-        route_run_usage(&mut answer).expect("one RUN_USAGE");
+        route_run_usage(&mut answer, RunFees::default()).expect("one RUN_USAGE");
         let [Intent::RunUsage { rows, .. }] = answer.intents.as_slice() else {
             panic!("one RUN_USAGE intent");
         };
@@ -3907,10 +3954,130 @@ mod run_usage_tests {
     #[test]
     fn a_run_final_with_no_usage_rows_is_a_zero_final() {
         let mut answer = stating(Vec::new(), &["wk-1"]);
-        route_run_usage(&mut answer).expect("a terminal run that used nothing");
+        route_run_usage(&mut answer, RunFees::default()).expect("a terminal run that used nothing");
         let [Intent::RunUsage { rows, .. }] = answer.intents.as_slice() else {
             panic!("one RUN_USAGE intent");
         };
         assert!(rows.is_empty());
+    }
+
+    // R13-RUNBILL (Q1, 2A-move c1/c2): the rows of the plane's declared fee-unit classes are the answering
+    // request's fee report and stay on it; only the other rows are the run's usage. Executor: none (sync).
+
+    /// The plane's declared classes: the fee unit first, then two usage classes.
+    fn declared() -> Vec<busbar_ports::plane::UsageClass> {
+        [busbar_contract::plane::PER_REQUEST, "widgets", "gadgets"]
+            .into_iter()
+            .map(|class| busbar_ports::plane::UsageClass {
+                class: class.into(),
+                unit: 0,
+                expected_units: None,
+            })
+            .collect()
+    }
+
+    /// The declared fee unit, as its driver binds it: index 0 of [`declared`].
+    const FEE_UNITS: &[u32] = &[0];
+
+    fn caller(classes: &[busbar_ports::plane::UsageClass]) -> RunFees<'_> {
+        RunFees {
+            classes,
+            fee_units: FEE_UNITS,
+            recovery: false,
+        }
+    }
+
+    fn recovery(classes: &[busbar_ports::plane::UsageClass]) -> RunFees<'_> {
+        RunFees {
+            recovery: true,
+            ..caller(classes)
+        }
+    }
+
+    #[test]
+    fn a_declared_fee_unit_row_stays_on_the_answering_request_and_only_the_other_rows_are_the_runs()
+    {
+        let classes = declared();
+        let fee = usage(busbar_contract::plane::PER_REQUEST, 1, SRC_REPORTED);
+        let rows = vec![
+            fee.clone(),
+            usage("widgets", 18, SRC_REPORTED),
+            usage("gadgets", 8, SRC_REPORTED),
+        ];
+        let mut answer = stating(rows.clone(), &["wk-1"]);
+        route_run_usage(&mut answer, caller(&classes)).expect("one RUN_USAGE with reported rows");
+        assert_eq!(
+            answer.usage,
+            vec![fee],
+            "the fee-unit row is the stating request's fee report: it stays on the unit, so its fee is kept"
+        );
+        let [Intent::RunUsage { rows: stated, .. }] = answer.intents.as_slice() else {
+            panic!("one RUN_USAGE intent: {:?}", answer.intents);
+        };
+        // The run's rows (what its receipt digest is taken over) carry no fee-unit class.
+        assert_eq!(*stated, vec![rows[2].clone(), rows[1].clone()]);
+    }
+
+    #[test]
+    fn the_reported_source_rule_judges_only_the_rows_the_run_takes() {
+        let classes = declared();
+        // A fee-unit row of another source is the request's to judge (as every USAGE is), not the run's.
+        let mut answer = stating(
+            vec![
+                usage(busbar_contract::plane::PER_REQUEST, 1, 2),
+                usage("widgets", 18, SRC_REPORTED),
+            ],
+            &["wk-1"],
+        );
+        route_run_usage(&mut answer, caller(&classes))
+            .expect("the run's rows are reported; the fee-unit row is not the run's");
+        assert_eq!(
+            answer.usage,
+            vec![usage(busbar_contract::plane::PER_REQUEST, 1, 2)]
+        );
+        // A moved row that is not reported still refuses the run's final.
+        let mut answer = stating(
+            vec![
+                usage(busbar_contract::plane::PER_REQUEST, 1, SRC_REPORTED),
+                usage("widgets", 18, 2),
+            ],
+            &["wk-1"],
+        );
+        assert_eq!(
+            route_run_usage(&mut answer, caller(&classes)),
+            Err(Violation::Usage(UsageInvalid::Source))
+        );
+    }
+
+    #[test]
+    fn a_fee_unit_row_on_a_recovery_answer_is_bad_records() {
+        let classes = declared();
+        for runs in [&["wk-1"][..], &[][..]] {
+            let mut answer = stating(
+                vec![
+                    usage(busbar_contract::plane::PER_REQUEST, 1, SRC_REPORTED),
+                    usage("widgets", 18, SRC_REPORTED),
+                ],
+                runs,
+            );
+            assert_eq!(
+                route_run_usage(&mut answer, recovery(&classes)),
+                Err(Violation::BadRecords),
+                "a recovery poll has no caller, so no request to hold a fee (RUN_USAGE: {runs:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_recovery_answer_with_no_fee_unit_row_hands_the_run_every_row() {
+        let classes = declared();
+        let rows = vec![usage("widgets", 18, SRC_REPORTED)];
+        let mut answer = stating(rows.clone(), &["wk-1"]);
+        route_run_usage(&mut answer, recovery(&classes)).expect("a recovery final");
+        assert!(answer.usage.is_empty());
+        let [Intent::RunUsage { rows: stated, .. }] = answer.intents.as_slice() else {
+            panic!("one RUN_USAGE intent");
+        };
+        assert_eq!(*stated, rows);
     }
 }
