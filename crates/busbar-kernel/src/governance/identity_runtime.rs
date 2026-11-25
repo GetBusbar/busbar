@@ -489,6 +489,14 @@ impl GovState {
         }
         Ok(())
     }
+    /// SA-16 seam: the boot's at-rest re-seal pass.
+    pub async fn boot_rewrap_credentials_async(
+        &self,
+        now: u64,
+    ) -> RecordStoreResult<super::at_rest::Rewrap> {
+        self.rewrap_credentials_async(now).await
+    }
+
     pub async fn rewrap_credentials_async(
         &self,
         now: u64,

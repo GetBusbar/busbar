@@ -600,3 +600,54 @@ mod immutable_store {
         }
     }
 }
+
+/// SA-16 (2A-sec CHANGE c1): the boot's re-seal pass is the one kernel function that arms the
+/// refusal, and boot calls it. Over a memory store: the pass re-seals the legacy plain row, and a
+/// plain row planted after it is refused (counted, never used). An unkeyed node's boot pass arms
+/// nothing: keys installed later still read plain.
+#[tokio::test]
+async fn the_boot_reseal_pass_reseals_a_legacy_row_then_refuses_a_planted_one() {
+    let (store, public_id, secret) = legacy_store().await;
+    let g = node(store.clone(), 1, None).await;
+    g.refresh_async().await.unwrap();
+    assert_eq!(read(&g, &public_id), (secret.clone(), true));
+
+    let pass = g.boot_rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!((pass.resealed, pass.pending), (1, 0), "{pass:?}");
+    let sealed = row(&store).await;
+    assert_eq!(kid_of(&sealed.secret), keys(1, None).kid());
+    assert_eq!(read(&g, &public_id), (secret.clone(), true));
+
+    // A store writer plants a second credential of the same key, in the clear.
+    let mut planted = sealed.clone();
+    planted.meta.id = "cred_planted".to_string();
+    planted.meta.public_id = "AKIA_PLANTED".to_string();
+    planted.meta.slot = 1;
+    planted.secret = "v1:plain:planted-by-a-store-writer".to_string().into();
+    store.identity().put_credential(&planted).await.unwrap();
+    g.refresh_async().await.unwrap();
+    let counted = Counted::default();
+    let refused = metrics::with_local_recorder(&counted, || read(&g, "AKIA_PLANTED"));
+    assert_eq!(
+        refused,
+        (String::new(), false),
+        "a planted plain row authenticated"
+    );
+    assert_eq!(
+        counted.get("busbar_credential_at_rest_plain_refused_total{}"),
+        1
+    );
+    assert_eq!(read(&g, &public_id), (secret.clone(), true));
+
+    // A later (reload) pass does not seal the planted value either.
+    let again = g.rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!(again.resealed, 0, "{again:?}");
+
+    // An unkeyed boot pass arms nothing.
+    let (store, public_id, secret) = legacy_store().await;
+    let unkeyed = GovState::new_with_core(store, None, None).await.unwrap();
+    unkeyed.boot_rewrap_credentials_async(now()).await.unwrap();
+    unkeyed.set_at_rest_keys(Some(keys(1, None)));
+    unkeyed.refresh_async().await.unwrap();
+    assert_eq!(read(&unkeyed, &public_id), (secret, true));
+}
