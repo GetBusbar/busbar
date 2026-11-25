@@ -3549,7 +3549,6 @@ async fn settlement_after_head(
         bearer(token),
     );
     let seat = rig.seat_of(&request).clone();
-    let app = Arc::clone(request.binding().app());
     let authorization = match verify(&mut request).await {
         Ok(authorization) => authorization,
         Err(failed) => panic!("the keyed route refused stream {stream}: {failed:?}"),
@@ -3564,9 +3563,10 @@ async fn settlement_after_head(
                 panic!("stream {stream}: the allocation registers: {refused:?}")
             })
             .with_downgrades(Arc::clone(&rig.gov));
+    let owner = Arc::new(owner);
     let (handle, unit, ordinary) = match installer.node.install_native(
         &mut allocation,
-        Arc::new(owner),
+        Arc::clone(&owner),
         Arc::clone(&installer.post),
         &installer.billing,
         classes,
@@ -3593,7 +3593,7 @@ async fn settlement_after_head(
         cut,
         handle,
         ordinary,
-        app,
+        owner,
     )
 }
 
