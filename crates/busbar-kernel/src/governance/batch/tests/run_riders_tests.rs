@@ -51,15 +51,21 @@ struct Seen {
     sent: Mutex<Vec<PreparedCandidate>>,
     paused: AtomicBool,
     released: tokio::sync::Notify,
+    /// The commit bound this store DECLARES (`max_commit_bytes`), if any.
+    bound: Option<usize>,
 }
 
 impl Seen {
     fn new() -> Arc<Self> {
+        Self::declaring(None)
+    }
+    fn declaring(bound: Option<usize>) -> Arc<Self> {
         Arc::new(Self {
             inner: MemoryBackend::default(),
             sent: Mutex::new(Vec::new()),
             paused: AtomicBool::new(false),
             released: tokio::sync::Notify::new(),
+            bound,
         })
     }
     fn sent(&self) -> Vec<PreparedCandidate> {
@@ -94,6 +100,9 @@ impl PersistenceBackend for Seen {
     }
     fn clock(&self, dataset: DatasetId) -> Call<'_, ClockObservation> {
         self.inner.clock(dataset)
+    }
+    fn max_commit_bytes(&self) -> Option<usize> {
+        self.bound
     }
     fn commit(&self, prepared: PreparedCandidate, key: CommitKey) -> Call<'_, Decision> {
         Box::pin(async move {
@@ -484,44 +493,44 @@ async fn a_never_terminal_run_bills_its_create_fee_and_a_late_final_bills_nothin
     );
 }
 
-/// Where audit lines go in one variant: nowhere, the same Store, or an exporter.
+/// Where audit lines go in one variant: nowhere, a row on the money Store itself, or the kernel's
+/// real audit seam (the plane driver's `AuditSink`, `CoreAudit`: the queue the audit chain and
+/// every export stream drain; IX-J REVIEW 15:53 CHANGE 7, no stand-in vector).
 #[derive(Clone, Copy, Debug)]
 enum Audit {
     Off,
-    On,
-    Exported,
+    SameStore,
+    Sink,
 }
 
 /// One create and one final, with audit lines written as `audit` says; the Store's bill.
 async fn billed_with(audit: Audit) -> BTreeMap<UsageCell, i128> {
     let seen = Seen::new();
     let store = store(&seen).await;
-    let exported = Mutex::new(Vec::<String>::new());
-    let line = |store: Arc<CoreStore>, text: &'static str| {
-        let exported = &exported;
-        async move {
-            match audit {
-                Audit::Off => {}
-                Audit::Exported => exported.lock().unwrap().push(text.into()),
-                Audit::On => {
-                    let prepared =
-                        PreparedCandidate::new(busbar_contract::persistence::Candidate {
-                            id: store.next_id().unwrap(),
-                            codec: busbar_contract::persistence::CANDIDATE_VERSION,
-                            predicates: Vec::new(),
-                            mutations: vec![Mutation::Put {
-                                address: Address {
-                                    namespace: AUDIT,
-                                    key: text.as_bytes().to_vec(),
-                                },
-                                value: busbar_contract::Secret::new(text.as_bytes().to_vec()),
-                            }],
-                            time: None,
-                            result: busbar_contract::Secret::new(Vec::new()),
-                        })
-                        .unwrap();
-                    let _ = store.submit(prepared).await;
-                }
+    let line = |store: Arc<CoreStore>, text: &'static str| async move {
+        match audit {
+            Audit::Off => {}
+            Audit::Sink => {
+                use crate::plane_driver::AuditSink as _;
+                crate::plane_driver::CoreAudit.record(text, INSTANCE, "success", MEMBER);
+            }
+            Audit::SameStore => {
+                let prepared = PreparedCandidate::new(busbar_contract::persistence::Candidate {
+                    id: store.next_id().unwrap(),
+                    codec: busbar_contract::persistence::CANDIDATE_VERSION,
+                    predicates: Vec::new(),
+                    mutations: vec![Mutation::Put {
+                        address: Address {
+                            namespace: AUDIT,
+                            key: text.as_bytes().to_vec(),
+                        },
+                        value: busbar_contract::Secret::new(text.as_bytes().to_vec()),
+                    }],
+                    time: None,
+                    result: busbar_contract::Secret::new(Vec::new()),
+                })
+                .unwrap();
+                let _ = store.submit(prepared).await;
             }
         }
     };
@@ -534,15 +543,24 @@ async fn billed_with(audit: Audit) -> BTreeMap<UsageCell, i128> {
     stored(&store).await
 }
 
-/// Design point 10: the money batch stands alone: audit off, on (same Store) or exported, the
-/// bills are equal, and they are the create fee, the ordinary tail and the run exactly once.
+/// Design point 10: the money batch stands alone: audit off, written as rows on the money Store
+/// itself, or emitted through the kernel's real audit seam (`CoreAudit`, which feeds the audit
+/// chain and every export stream): the bills are equal, and they are the create fee, the ordinary
+/// tail and the run exactly once. Named for what it proves (IX-J REVIEW 15:53 CHANGE 7): no
+/// exporter plugin runs here; it proves no audit path is coupled to the money candidate.
 #[tokio::test]
-async fn a_runs_bills_are_equal_with_audit_off_on_and_exported() {
+async fn a_runs_bills_are_equal_with_audit_off_on_the_money_store_and_through_the_audit_sink() {
     let off = billed_with(Audit::Off).await;
-    let on = billed_with(Audit::On).await;
-    let exported = billed_with(Audit::Exported).await;
-    assert_eq!(off, on, "audit on the same Store changes no bill");
-    assert_eq!(off, exported, "audit to an exporter changes no bill");
+    let same_store = billed_with(Audit::SameStore).await;
+    let sink = billed_with(Audit::Sink).await;
+    assert_eq!(
+        off, same_store,
+        "audit rows on the same Store change no bill"
+    );
+    assert_eq!(
+        off, sink,
+        "audit through the kernel's audit seam changes no bill"
+    );
     let all = [
         unit(250_000),
         unit(250_000),
@@ -715,16 +733,19 @@ async fn a_final_refused_alone_still_closes_at_the_ceiling_and_frees_its_slot() 
             expires_at: None,
         })
     });
-    let work = StoreWork::new(
-        crate::real_store::core().await,
-        binder,
-        Arc::new(move || wall.load(Ordering::SeqCst)),
-    )
-    .with_bounds(WorkBounds {
-        max_live: 1,
-        ..WorkBounds::DEFAULT
-    });
+    let work = Arc::new(
+        StoreWork::new(
+            crate::real_store::core().await,
+            binder,
+            Arc::new(move || wall.load(Ordering::SeqCst)),
+        )
+        .with_bounds(WorkBounds {
+            max_live: 1,
+            ..WorkBounds::DEFAULT
+        }),
+    );
     work.set_recovery_ready(true);
+    let lane = RunWorkLane::new(Arc::clone(&work));
     let who = Namespace {
         plugin: "plane-widgets".into(),
         name: INSTANCE.into(),
@@ -739,7 +760,8 @@ async fn a_final_refused_alone_still_closes_at_the_ceiling_and_frees_its_slot() 
     book.bind(id.clone(), binding());
     let bind = book.board();
     book.rode(bind[0].id, Rode::Committed);
-    assert_eq!(after_commit(&mut book, &work).await.written, 1);
+    after_commit(&mut book, &lane).await;
+    assert_eq!(lane.run().await.written, 1);
     opening
         .committed(std::time::Instant::now() + PATIENCE)
         .await
@@ -768,7 +790,8 @@ async fn a_final_refused_alone_still_closes_at_the_ceiling_and_frees_its_slot() 
         "never boarded beside the riding final"
     );
     book.rode(final_ride[0].id, Rode::Refused("TooLarge".into()));
-    let _ = after_commit(&mut book, &work).await;
+    after_commit(&mut book, &lane).await;
+    let _ = lane.run().await;
     assert_eq!(
         book.stats().unwritable,
         1,
@@ -784,8 +807,336 @@ async fn a_final_refused_alone_still_closes_at_the_ceiling_and_frees_its_slot() 
     let close = book.board();
     assert_eq!(close.len(), 1);
     book.rode(close[0].id, Rode::Committed);
-    let _ = after_commit(&mut book, &work).await;
+    after_commit(&mut book, &lane).await;
+    let _ = lane.run().await;
     assert_eq!(book.stats().closed, 1, "closed once, unread");
     work.open_run(&caller, &alice, "/runs/2", 60)
         .expect("the closed run freed its slot");
+}
+
+/// IX-J REVIEW 15:53 CHANGE 5 (work rows off the money tick): the run work rows live on a store
+/// that HANGS (every commit parked) while the money store answers. The money tick's
+/// `after_commit` makes no store call: it returns at once, and the money commits go on, tick
+/// after tick, past the stall limit, with the latch never stalled. The lane's step (beside the
+/// writer) is the one that waits; once the work store answers, the run keeps its exactly-once
+/// order: its row is written only after its binding committed, its create may then dispatch,
+/// and only its committed receipt settles it (its live slot frees on that step, not before).
+#[tokio::test(start_paused = true)]
+async fn a_hung_work_store_never_delays_the_money_commit_and_the_run_keeps_its_order() {
+    use crate::host_work::{RecoveryBinding, WorkBounds};
+    use crate::plane_driver::port_auth::subject_identity;
+    use crate::plane_driver::port_intents::Namespace;
+    use crate::plane_driver::port_work::Binder;
+
+    let seen = Seen::new();
+    let money_store = store(&seen).await;
+    let rows = Seen::new();
+    let rows_backend: Arc<dyn PersistenceBackend> = rows.clone();
+    let binder: Arc<Binder> = Arc::new(|subject: &str, _: u64| {
+        Ok(RecoveryBinding {
+            principal: subject.to_owned(),
+            generation: "g1".into(),
+            created_at: 7,
+            expires_at: None,
+        })
+    });
+    let work = Arc::new(
+        StoreWork::new(
+            crate::real_store::core_over(rows_backend).await,
+            binder,
+            Arc::new(|| 1_000_000),
+        )
+        .with_bounds(WorkBounds {
+            max_live: 1,
+            ..WorkBounds::DEFAULT
+        }),
+    );
+    work.set_recovery_ready(true);
+    let lane = RunWorkLane::new(Arc::clone(&work));
+    let who = Namespace {
+        plugin: "plane-widgets".into(),
+        name: INSTANCE.into(),
+        instance: 1,
+        slot: 0,
+    };
+    let caller = who.caller();
+    let alice = subject_identity("alice");
+    let opening = work.open_run(&caller, &alice, "/runs/1", 60).unwrap();
+    let reference = opening.run();
+    let id = RunId::new(INSTANCE, reference).unwrap();
+
+    let latch = MoneyLatch::new(
+        Duration::from_millis(100),
+        1_000_000,
+        tokio::time::Instant::now(),
+    );
+    let mut money = MoneyWriter::open(Arc::clone(&money_store), 7, Arc::clone(&latch))
+        .await
+        .expect("a fresh node opens");
+    let mut book = RunBook::new();
+    book.bind(id.clone(), binding());
+    let fee = unit(250_000);
+    let bound = tick(&mut book, &mut money, std::slice::from_ref(&fee)).await;
+    assert_eq!(bound.end, TickEnd::Applied, "{bound:?}");
+    assert!(book.bound(INSTANCE, &reference), "the binding committed");
+    after_commit(&mut book, &lane).await;
+
+    // The work store hangs: the lane's step parks on its first commit.
+    rows.pause(true);
+    let from = rows.sent().len();
+    let ordinary: Vec<MoneyTail> = (1..=4).map(|n| unit(n * 1_000)).collect();
+    let step = lane.run();
+    let ticks = async {
+        let mut spins = 0_u32;
+        while rows.sent().len() == from {
+            spins += 1;
+            assert!(spins < 100_000, "the lane's step sends the run's work row");
+            tokio::task::yield_now().await;
+        }
+        for tail in &ordinary {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            let outcome = tick(&mut book, &mut money, std::slice::from_ref(tail)).await;
+            assert_eq!(
+                outcome.end,
+                TickEnd::Applied,
+                "the money commit goes on while the work store hangs: {outcome:?}"
+            );
+            tokio::time::timeout(Duration::from_millis(100), after_commit(&mut book, &lane))
+                .await
+                .expect("the money tick never waits for a work-row store call");
+            assert!(
+                !latch.observe(tokio::time::Instant::now()),
+                "the hung work store never feeds the money stall latch"
+            );
+        }
+        assert!(
+            latch.limit() < Duration::from_secs(4),
+            "the work store hung longer than the stall limit"
+        );
+        rows.pause(false);
+    };
+    let (flush, ()) = tokio::join!(step, ticks);
+    assert_eq!(
+        flush.written, 1,
+        "the row is written once the work store answers"
+    );
+    opening
+        .committed(std::time::Instant::now() + PATIENCE)
+        .await
+        .expect("the run is recorded: its create may dispatch");
+
+    let usage = RunUsage {
+        run: id.clone(),
+        evidence: [1; 32],
+        units: [("widgets".to_string(), Count::from_micros(3_000_000))]
+            .into_iter()
+            .collect(),
+    };
+    let fin = RunTail::stated(&binding(), &usage, &reading(), 7).unwrap();
+    let run_tail = fin.tail().clone();
+    book.close(fin);
+    let billed = tick(&mut book, &mut money, &[]).await;
+    assert_eq!(billed.end, TickEnd::Applied, "{billed:?}");
+    assert_eq!(book.stats().billed, 1);
+    after_commit(&mut book, &lane).await;
+    assert!(
+        work.open_run(&caller, &alice, "/runs/2", 60).is_err(),
+        "the live slot is the run's until the lane's step settles its receipt"
+    );
+    let _ = lane.run().await;
+    work.open_run(&caller, &alice, "/runs/3", 60)
+        .expect("the committed receipt settled the run and freed its slot");
+
+    let mut all = vec![fee];
+    all.extend(ordinary);
+    all.push(run_tail);
+    assert_eq!(
+        stored(&money_store).await,
+        expected(all.iter()),
+        "every tail and the run billed exactly once"
+    );
+}
+
+/// IX-D REVIEW 15:26 CHANGE 5, second half: a rider end told to the book for an id it never
+/// issued (or one already ended) is COUNTED (`RunStats::unknown`), never ignored; it marks
+/// nothing bound or billed. A correction's id (below `RUN_RIDER_IDS`) is another owner's and is
+/// never told to the book, so it is not counted here.
+#[tokio::test]
+async fn a_rider_end_the_book_never_issued_is_counted_not_ignored() {
+    use crate::governance::batch::final_flush::commit::Refusal;
+    let seen = Seen::new();
+    let store = store(&seen).await;
+    let money = writer(&store, 9).await;
+    let mut book = RunBook::new();
+    book.bind(run(), binding());
+    let boarded = book.board();
+    assert_eq!(boarded.len(), 1);
+    let own = boarded[0].id;
+    let outcome = |riders: Vec<RiderEnd>| TickOutcome {
+        chunks: 0,
+        committed: Vec::new(),
+        refused: Vec::new(),
+        riders,
+        end: TickEnd::Applied,
+        watermark: money.watermark(),
+    };
+    ended(
+        &mut book,
+        &outcome(vec![
+            RiderEnd::Committed(RiderId(own.wrapping_add(1) | RUN_RIDER_IDS)),
+            RiderEnd::Refused {
+                id: RiderId(RUN_RIDER_IDS + 4_242),
+                refusal: Refusal::TooLarge,
+            },
+            RiderEnd::Committed(RiderId(RUN_RIDER_IDS - 1)),
+        ]),
+        None,
+    );
+    assert_eq!(
+        book.stats().unknown,
+        2,
+        "two ends of ids the book never issued, counted"
+    );
+    assert_eq!(book.riding(), 1, "the book's own rider still rides");
+    assert!(!book.bound(INSTANCE, &REFERENCE));
+
+    ended(
+        &mut book,
+        &outcome(vec![RiderEnd::Committed(RiderId(own))]),
+        None,
+    );
+    assert!(
+        book.bound(INSTANCE, &REFERENCE),
+        "its own end binds the run"
+    );
+    ended(
+        &mut book,
+        &outcome(vec![RiderEnd::Committed(RiderId(own))]),
+        None,
+    );
+    assert_eq!(
+        book.stats().unknown,
+        3,
+        "the same end told twice is counted"
+    );
+    assert_eq!(book.stats().bound, 1, "and binds nothing twice");
+}
+
+/// The log lines written while a [`Logs`] is this thread's default subscriber (the coded lines).
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Logs {
+    /// Capture this thread's log lines until the guard drops.
+    fn capture(&self) -> tracing::subscriber::DefaultGuard {
+        let writer = self.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_target(false)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        guard
+    }
+    fn coded(&self, code: &str) -> Vec<String> {
+        String::from_utf8(self.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(code))
+            .map(String::from)
+            .collect()
+    }
+}
+
+/// ONE REFUSAL, ONE CODE, AT THE JOIN (designer 1A-switch FREEZE BLOCKER 6 / IX-J REVIEW 15:53
+/// CHANGE 6, money doctor's order to IXJ3): a RUN final whose rider alone encodes over the store's
+/// DECLARED commit bound is refused by MW's REAL writer (`TooLarge`) and handed to its owner; the
+/// run book codes it ONCE (BUSBAR-8035, `Unwritable`, naming the run) and the writer codes it
+/// never (no BUSBAR-8036: the writer codes tails only). The ordinary tail beside it commits once,
+/// and nothing of the run is written. NEEDS SW-MW2 (money/SW-MW2 8715430faf) at the integration:
+/// before it the writer also codes a refused rider's money as 8036, so this is red on IX-J alone.
+#[tokio::test]
+async fn a_run_rider_the_writer_refuses_is_coded_once_8035_and_never_8036() {
+    use crate::governance::batch::final_flush::commit::Refusal;
+    let seen = Seen::declaring(Some(80 * 1024));
+    let store = store(&seen).await;
+    let mut money = writer(&store, 7).await;
+    // A chain of long bucket names times many unit classes: the run tail's cells alone encode
+    // far over the declared bound.
+    let chain: Vec<String> = (0..8)
+        .map(|at| format!("group:widgets-{at}-{}@day", "w".repeat(1_500)))
+        .collect();
+    let wide = RunBinding::new(chain.clone(), LANE, MEMBER).unwrap();
+    let usage = RunUsage {
+        run: run(),
+        evidence: [9; 32],
+        units: (0..16)
+            .map(|class| {
+                (
+                    format!("widgets-{class}-{}", "u".repeat(200)),
+                    Count::from_micros(1_000_000),
+                )
+            })
+            .collect(),
+    };
+    let wide_reading = RunReading {
+        windows: chain
+            .iter()
+            .map(|bucket| (bucket.clone(), WINDOW))
+            .collect(),
+        era: dated(),
+        meter: meter(),
+    };
+    let mut book = RunBook::new();
+    book.close(RunTail::stated(&wide, &usage, &wide_reading, 7).unwrap());
+    let ordinary = unit(250_000);
+
+    let logs = Logs::default();
+    let capture = logs.capture();
+    let outcome = tick(&mut book, &mut money, std::slice::from_ref(&ordinary)).await;
+    drop(capture);
+
+    assert_eq!(outcome.end, TickEnd::Applied, "{outcome:?}");
+    assert!(
+        matches!(
+            outcome.riders.as_slice(),
+            [RiderEnd::Refused {
+                refusal: Refusal::TooLarge,
+                ..
+            }]
+        ),
+        "the run rider is refused alone and handed to its owner: {:?}",
+        outcome.riders
+    );
+    assert!(outcome.refused.is_empty(), "a rider is not a tail");
+    assert_eq!(book.stats().unwritable, 1, "the lost bill is counted");
+    let coded = logs.coded("BUSBAR-8035");
+    assert_eq!(coded.len(), 1, "its owner codes it once: {coded:?}");
+    assert!(
+        coded[0].contains(&run().to_string()),
+        "the line names the run: {}",
+        coded[0]
+    );
+    let tails = logs.coded("BUSBAR-8036");
+    assert!(
+        tails.is_empty(),
+        "the writer never codes a rider as a tail: {tails:?}"
+    );
+    assert_eq!(
+        stored(&store).await,
+        expected([ordinary].iter()),
+        "nothing of the run is written; the tail beside it commits once"
+    );
 }
