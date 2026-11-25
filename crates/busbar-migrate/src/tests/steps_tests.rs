@@ -115,7 +115,7 @@ fn a_store_less_1_5_5_config_names_the_store_1_5_5_implied() {
 /// config with no `auth:` block, or a null one, as an open relay. The upgrade writes the explicit
 /// spelling of what 1.5.5 served, `auth: {chain: [anonymous]}` with the binding that keeps its reach
 /// (`role_bindings.anonymous."*": {allowed_pools: ["*"]}`), and reports one BUSBAR-8014 line. A
-/// config that writes its own `auth:` block, open or not, gets no item and no change.
+/// config whose own chain names a member gets no item and no change.
 #[test]
 fn a_1_5_5_config_with_no_auth_block_gets_the_explicit_open_chain_and_its_reach() {
     use busbar_contract::yaml::{self, Value, ValueExt};
@@ -176,6 +176,80 @@ fn a_1_5_5_config_with_no_auth_block_gets_the_explicit_open_chain_and_its_reach(
         assert!(
             !report.iter().any(|line| line.contains(&code)),
             "{report:?}"
+        );
+    }
+}
+
+/// Designer 2A, YAML-3.0-MOVE r3 ruling (MATCH, 24 Nov): 1.5.5 read its data chain with
+/// `#[serde(default)]` and ran an EMPTY one as the open front door, however the document spelled it
+/// (1.5.5 `config/mod.rs:680-683`, `main.rs:3057-3066`). Every spelling upgrades to the ONE form a
+/// config with no `auth:` block gets: `chain: [anonymous]`, the binding that keeps the 1.5.5 reach,
+/// and one BUSBAR-8014 line naming the spelling found; the rest of the block is kept as written.
+#[test]
+fn every_1_5_5_spelling_of_the_empty_chain_upgrades_to_the_open_chain_and_its_reach() {
+    use busbar_contract::yaml::{self, Value, ValueExt};
+    let code = busbar_kernel::diagnostics::OPEN_RELAY_NO_AUTH
+        .banner()
+        .to_string();
+    let words = |value: &Value| {
+        value.as_sequence().map(|items| {
+            items
+                .iter()
+                .filter_map(ValueExt::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+    };
+    for (auth, spelling) in [
+        ("auth:\n  chain: []\n", "`auth.chain: []`"),
+        ("auth: {chain: []}\n", "`auth.chain: []`"),
+        ("auth:\n  chain:\n", "`auth.chain:` written with no value"),
+        ("auth: {}\n", "an `auth:` block with no `chain:`"),
+        (
+            "auth:\n  admin_auth: [corp]\n",
+            "an `auth:` block with no `chain:`",
+        ),
+    ] {
+        let source = format!("listen: x\n{auth}store: {{module: sqlite}}\n");
+        let (written, report) = upgrade(&source, &facts());
+        let tree: Value = yaml::from_str(&written).unwrap();
+        let block = tree.at("auth");
+        assert_eq!(
+            words(block.at("chain")),
+            Some(vec!["anonymous".to_owned()]),
+            "the open chain is written for {auth:?}: {written}"
+        );
+        assert_eq!(
+            words(
+                block
+                    .at("role_bindings")
+                    .at("anonymous")
+                    .at("*")
+                    .at("allowed_pools")
+            ),
+            Some(vec!["*".to_owned()]),
+            "the 1.5.5 reach (every pool) is written for {auth:?}: {written}"
+        );
+        if auth.contains("admin_auth") {
+            assert_eq!(
+                words(block.at("admin_auth")),
+                Some(vec!["corp".to_owned()]),
+                "the admin chain is kept as written: {written}"
+            );
+        }
+        let items: Vec<&String> = report.iter().filter(|line| line.contains(&code)).collect();
+        assert_eq!(
+            items.len(),
+            1,
+            "one BUSBAR-8014 line for {auth:?}: {report:?}"
+        );
+        assert!(
+            items[0].contains(spelling)
+                && items[0].contains("open relay")
+                && items[0].contains("chain: [keys]"),
+            "the item names the spelling found ({spelling}), what was written and how to close \
+             it: {}",
+            items[0]
         );
     }
 }
