@@ -808,3 +808,24 @@ fn tc5_the_held_caller_key_is_read_in_place_never_copied_and_wiped_once() {
         "the one held line (and nothing else of the head) is wiped once, when the unit drops it"
     );
 }
+
+/// XADMIN-TOKEN (2A-sec ruling 25 Nov 07:05): core names no plugin's credential field. The fields withheld from
+/// callers for carrying a credential to Busbar are the ones an auth image states (its D_CARRIER) or the build states
+/// (the retired operator header), decided at config apply: neither the closed framing list nor the BUSBAR-3186 text
+/// spells the admin-tokens plugin's header.
+#[test]
+fn core_names_no_auth_plugins_credential_field() {
+    let plugin_field = ["x-admin", "token"].join("-");
+    for (file, source) in [
+        (
+            "auth_bindings/caller_source.rs",
+            include_str!("caller_source.rs"),
+        ),
+        ("diagnostics/mod.rs", include_str!("../diagnostics/mod.rs")),
+    ] {
+        assert!(
+            !source.to_ascii_lowercase().contains(&plugin_field),
+            "{file} names `{plugin_field}`, a field the admin-tokens plugin and the build state"
+        );
+    }
+}
