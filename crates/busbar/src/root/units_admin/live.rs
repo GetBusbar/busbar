@@ -477,7 +477,7 @@ fn stream_scope(
     format!("audit-stream.{chain}\n{filters}")
 }
 
-/// `410 cursor_expired`: resume the stream of `scope` from `restart`, named by a tagged v4 id like
+/// `410 cursor_expired`: resume the stream of `scope` from `restart`, named by a tagged v1 id like
 /// every other id this stream hands out.
 fn audit_restart(restart: &AuditPosition, scope: &str) -> Response {
     let Some(id) = restart.mint(scope) else {
@@ -549,7 +549,7 @@ impl AuditFeed {
         let scope = self.scope();
         let mut events = Vec::with_capacity(page.items.len());
         for (entry, at) in page.items.iter().zip(&page.positions) {
-            // Every event id is a tagged v4 cursor; one that cannot be minted ends the stream
+            // Every event id is a tagged v1 cursor; one that cannot be minted ends the stream
             // (Unavailable) rather than name an event by something a reconnect would refuse.
             let id = at.mint(&scope).ok_or(AuditReadError::Unavailable)?;
             if let Ok(data) = json::to_vec(entry) {
@@ -684,7 +684,7 @@ pub(crate) async fn audit_stream(
         .map(|key| AuditPosition::parse_in(key, &scope))
     {
         None => None,
-        // One cursor format: an id of a form from before v4 is never read; the stream restarts.
+        // One cursor format: an id of an untagged (pre-release) form is never read; the stream restarts.
         Some(None) if last.as_deref().is_some_and(AuditPosition::is_legacy_key) => {
             // A restart is a cursor too: none is minted where it would not verify on every node
             // that serves (Designer 2A 15:10 row 4).
