@@ -200,8 +200,6 @@ fn cut_end(ran: bool) -> busbar_kernel::plane_driver::UnitEnd {
 /// Node's book until its [`DataSettlement`] takes it over, the unit's end is this value's. It holds
 /// what that end needs as the preparation makes it: the unit's node handle and stream owner, its
 /// money slot, its pending authority, its session's cut and task.
-// RED: not wired yet, and its drop settles nothing (the fix commit gives it both).
-#[allow(dead_code)]
 pub(super) struct PreHead {
     node: NativeNodeHandle,
     stream: Arc<StreamOwner>,
@@ -218,7 +216,6 @@ pub(super) struct PreHead {
     armed: bool,
 }
 
-#[allow(dead_code)]
 impl PreHead {
     /// The guard of the unit just installed as `node`, of the request whose stream owner is
     /// `stream`; its money slot `ordinary` settled through `billing` where the install made one.
@@ -272,6 +269,138 @@ impl PreHead {
     /// The unit's node handle goes to its connection's slot with the preparation's failure.
     pub(super) fn handed_out(&mut self) {
         self.handed = true;
+    }
+
+    /// Whether the unit's session ran, as the preparation read it from what it joined.
+    pub(super) fn session_ran(&mut self, ran: bool) {
+        self.ran = ran;
+    }
+
+    /// The preparation elected the unit's end itself and requested its money (a session that
+    /// ended with no head): nothing is left for the guard.
+    pub(super) fn ended(&mut self) {
+        self.armed = false;
+    }
+
+    /// The unit's [`DataSettlement`] takes its end over, with the session still to be joined (if
+    /// it is): the guard is disarmed in the same step, so the end is never nobody's.
+    pub(super) fn taken_over(
+        &mut self,
+    ) -> Option<tokio::task::JoinHandle<Result<NativeServed, ServeError>>> {
+        self.armed = false;
+        self.work.take()
+    }
+}
+
+/// PLACE: a guard dropped armed (the preparation's future dropped while it waits for the head or
+/// its session, a panic in it, or an early error after the install) ends its unit here, once, as
+/// [`DataSettlement`]'s drop does: it awaits nothing and takes no lock, fires the unit's cut and
+/// moves the parts into one task on the drained detached set. The task joins the session, elects
+/// the end (unregistered: not ran unless the session reported a ran end), retires the carrier
+/// itself when the node handle was never handed to a slot (nothing was fed to a writer), bills the
+/// cut (502, cut) only when the session admitted the unit, else bills nothing, and seals. The
+/// terminal, the money intent and the carrier receipt are each first-wins: no double settle.
+impl Drop for PreHead {
+    fn drop(&mut self) {
+        if !std::mem::take(&mut self.armed) {
+            return;
+        }
+        if let Some(cut) = &self.cut {
+            cut.cancel();
+        }
+        if tokio::runtime::Handle::try_current().is_err() {
+            tracing::error!(
+                "a DATA unit was dropped before its head with no runtime to settle it: its unit \
+                 is left to boot recovery"
+            );
+            return;
+        }
+        let end = PreHeadEnd {
+            node: self.node.clone(),
+            stream: Arc::clone(&self.stream),
+            billing: self.billing.take(),
+            ordinary: self.ordinary.take(),
+            pending: self.pending.take(),
+            work: self.work.take(),
+            ran: self.ran,
+            handed: self.handed,
+        };
+        busbar_contract::work_count::tally(busbar_contract::work_count::Work::TaskSpawn);
+        drop(busbar_kernel::detached::spawn_detached(end.settle()));
+    }
+}
+
+/// What a dropped [`PreHead`] settles its unit with, in its own task.
+struct PreHeadEnd {
+    node: NativeNodeHandle,
+    stream: Arc<StreamOwner>,
+    billing: Option<PortBilling>,
+    ordinary: Option<Arc<NativeOrdinaryTerminalSlot>>,
+    pending: Option<Arc<NativeDataPending>>,
+    work: Option<tokio::task::JoinHandle<Result<NativeServed, ServeError>>>,
+    ran: bool,
+    handed: bool,
+}
+
+impl PreHeadEnd {
+    async fn settle(self) {
+        let (ran, failed) = match self.work {
+            Some(work) => match work.await {
+                Ok(Ok(served)) => (matches!(served.into_parts().0, Served::Ran(_)), false),
+                Ok(Err(_)) | Err(_) => (false, true),
+            },
+            None => (self.ran, false),
+        };
+        if let Err(error) = self.node.unregistered(ran, failed) {
+            tracing::warn!(
+                error = %error,
+                "a DATA unit dropped before its head found no entry to elect its end on"
+            );
+        }
+        if !self.handed {
+            if let Err(error) = self
+                .node
+                .carrier_retired(super::NativeCarrierRetired::never_handed(self.stream))
+            {
+                tracing::warn!(
+                    error = %error,
+                    "a DATA unit dropped before its head found no entry to retire its carrier on"
+                );
+            }
+        }
+        let admitted = self
+            .pending
+            .as_ref()
+            .and_then(|pending| pending.admitted())
+            .filter(|admitted| admitted.selected.is_none());
+        let settled = match (admitted, &self.ordinary) {
+            // The session admitted the unit: its money closes as the cut it is (502, cut).
+            (Some(admitted), Some(ordinary)) => ordinary
+                .request_terminal(&admitted.request, cut_end(ran))
+                .map_err(|_| InputError::Invalid)
+                .map(|()| {
+                    // Transferred and sealed together, as the headless end does; a refused stage
+                    // leaves the entry its custody for the Node pulse.
+                    if matches!(self.node.seal_ended(), Ok(false)) {
+                        if let Some(billing) = &self.billing {
+                            crate::root::money_result::money_result(
+                                &crate::root::money_result::SITE_LISTENER_NO_HEAD,
+                                admitted.request.unit(),
+                                ordinary.money_refusals_logged(),
+                                &billing.drive_ordinary_terminal(ordinary),
+                            );
+                        }
+                    }
+                }),
+            // Nothing admitted (no session, or one that admitted nothing): no bill, the line only.
+            _ => self.node.seal_ended().map(drop),
+        };
+        if let Err(error) = settled {
+            tracing::warn!(
+                error = %error,
+                "a DATA unit dropped before its head was not sealed: the Node pulse retries its stage"
+            );
+        }
     }
 }
 
@@ -1378,9 +1507,24 @@ pub(super) async fn prepare_for(
             classes.clone(),
         )
         .map_err(|(error, handle)| match handle {
-            Some(handle) => DataPrepareError::HeldNode { error, handle },
+            Some(handle) => {
+                // PLACE: the entry was made and its install refused after: its end is the guard's,
+                // its handle goes to the connection's slot with the failure.
+                let mut guard = PreHead::new(handle.clone(), Arc::clone(&stream_owner), None, None);
+                guard.handed_out();
+                drop(guard);
+                DataPrepareError::HeldNode { error, handle }
+            }
             None => DataPrepareError::Input(error),
         })?;
+    // PLACE: from here until its settlement takes it over, the unit's end is this guard's: a
+    // preparation dropped or failed in between ends its unit once, place and entry included.
+    let mut guard = PreHead::new(
+        native_node.clone(),
+        Arc::clone(&stream_owner),
+        Some(billing.clone()),
+        Some(ordinary.clone()),
+    );
     unit.money.bind_charges(charges);
     // The id the unit's sealed record carries: every answer of this unit is stamped with it.
     let unit_id = node.unit_id(unit.ctx.key);
@@ -1434,6 +1578,7 @@ pub(super) async fn prepare_for(
                 })
                 .map_err(|_| InputError::Invalid)?,
         );
+        guard.holds_pending(Arc::clone(&pending));
         native_node.bind_pending(pending.clone())?;
         let snapshot = pending.snapshot();
         let header_extent = snapshot
@@ -1463,6 +1608,7 @@ pub(super) async fn prepare_for(
         // The unit's own cut under the request's: the request's end fires it, and so does a failed
         // delivery (`DataSettlement::finish`) without ending the request's other waiters.
         let cut = binding.cancellation().child_token();
+        guard.holds_cut(cut.clone());
         let sink = Arc::new(Sink {
             ending: Some(binding.ending()),
             source: lease.storage().clone(),
@@ -1505,7 +1651,7 @@ pub(super) async fn prepare_for(
         let measured = timing.clone();
         // DIAG-XD-MCP (B5-MCP): the request's own cancellation, read when its session ends with no head.
         let request_cut = binding.cancellation();
-        let mut work = tokio::spawn(async move {
+        let work = tokio::spawn(async move {
             let _header_credit = header_credit;
             let serving = async move {
                 seat.driver
@@ -1562,6 +1708,9 @@ pub(super) async fn prepare_for(
             state.body.take();
             served
         });
+        // The guard holds the session from its spawn: a preparation dropped while it waits for
+        // the head or for the session leaves the session to the guard's drop to cut and join.
+        guard.holds_work(work);
         // The listener retains this future until completion. On cancellation we close the
         // unpublished response receivers, then join the session's task before settling.
         // Dropping a JoinHandle cannot establish that an upstream effect stopped.
@@ -1574,11 +1723,11 @@ pub(super) async fn prepare_for(
         let Some(head) = head else {
             drop(head_rx);
             drop(body_rx);
-            let ran = work
+            let ran = guard
+                .joined()
                 .await
-                .ok()
-                .and_then(Result::ok)
                 .is_some_and(|served| matches!(served.into_parts().0, Served::Ran(_)));
+            guard.session_ran(ran);
             // No response was published: freeze the original terminal for the Node join.
             native_node.unregistered(ran, false)?;
             if let Some(admitted) = pending.admitted() {
@@ -1597,13 +1746,15 @@ pub(super) async fn prepare_for(
                     );
                 }
             }
+            // The end was elected and its money requested here: nothing is left for the guard.
+            guard.ended();
             return Err(InputError::Invalid);
         };
         let mut output_authority = None;
         let mut refused = None;
         let first_write = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let mut attempts = 0;
-        let (mut response, status, ran, work, retirement) = match head {
+        let (mut response, status, ran, retirement) = match head {
             Ok((status, headers, credit)) => {
                 let mut response = Response::new(Body::new(DataBody {
                     receiver: body_rx,
@@ -1621,14 +1772,10 @@ pub(super) async fn prepare_for(
                 if let Some(pipe) = pipe.as_ref().filter(|pipe| pipe.switched()) {
                     response.extensions_mut().insert(pipe.kinds());
                 }
-                (response, status.as_u16(), false, Some(work), None)
+                (response, status.as_u16(), false, None)
             }
             Err(_) => {
-                let result = (&mut work)
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .map(NativeServed::into_parts);
+                let result = guard.joined().await.map(NativeServed::into_parts);
                 match result {
                     // A REFUSAL DECIDED AFTER MONEY: the unit was admitted and is executing (a
                     // checkpoint's cut, a plane's or core's refusal after the walk), and its session
@@ -1660,7 +1807,7 @@ pub(super) async fn prepare_for(
                             data_route.challenge(),
                         );
                         let status = response.status().as_u16();
-                        (response, status, false, None, Some(retirement))
+                        (response, status, false, Some(retirement))
                     }
                     Some((Served::Refused(decided), retirement)) => {
                         refused = Some(refused_outcome(&decided));
@@ -1676,7 +1823,7 @@ pub(super) async fn prepare_for(
                         let status = response.status().as_u16();
                         let physical = retirement.refuse().map_err(|_| InputError::Invalid)?;
                         output_authority = Some(DataAuthority::Refused(physical));
-                        (response, status, false, None, None)
+                        (response, status, false, None)
                     }
                     result => {
                         let (ran, retirement) = match result {
@@ -1688,6 +1835,7 @@ pub(super) async fn prepare_for(
                             }
                             None => (false, None),
                         };
+                        guard.session_ran(ran);
                         // DIAG-XD-MCP (B5-MCP): the empty 502, logged nowhere else.
                         tracing::warn!(
                             plane = %serving_plane,
@@ -1698,7 +1846,7 @@ pub(super) async fn prepare_for(
                         );
                         let mut response = Response::new(Body::empty());
                         *response.status_mut() = StatusCode::BAD_GATEWAY;
-                        (response, 502, ran, None, retirement)
+                        (response, 502, ran, retirement)
                     }
                 }
             }
@@ -1724,7 +1872,7 @@ pub(super) async fn prepare_for(
             settlement: Some(DataSettlement {
                 authority: pending,
                 billing,
-                work,
+                work: guard.taken_over(),
                 cut,
                 retirement,
                 ran,
@@ -1747,9 +1895,16 @@ pub(super) async fn prepare_for(
         })
     }
     .await;
-    result.map_err(|error| DataPrepareError::HeldNode {
-        error,
-        handle: native_node,
+    result.map_err(|error| {
+        // An early error after the install: the handle goes to the connection's slot with the
+        // failure (its supervisor sends the carrier receipt), and the guard, still armed unless the
+        // preparation elected the end itself, ends the unit as it is dropped here.
+        guard.handed_out();
+        drop(guard);
+        DataPrepareError::HeldNode {
+            error,
+            handle: native_node,
+        }
     })
 }
 
