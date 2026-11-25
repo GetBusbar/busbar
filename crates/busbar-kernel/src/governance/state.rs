@@ -635,8 +635,10 @@ impl GovState {
     /// participant), metered on the fee lane `charge` landed on, `"<plane>\u{1f}"`, where the
     /// usage page prices them at the plane's fee. The admission charged them to the budget cells;
     /// this files them on the metering row, so `/admin/usage` states what the budget book holds.
-    /// `kept` is a subset of what `charge` charged; `per_request` is left out (it rides the metered
-    /// request's count). A charge on the flat base (no fee lane) meters nothing here.
+    /// `kept` is a subset of what `charge` charged, `per_request` among them (R12-FILED-REQ, reviewer
+    /// 1 08:25: a plane row's metered request count is never priced as `per_request`, so the kept
+    /// unit is filed here, once per admission). A charge on the flat base (no fee lane) meters
+    /// nothing here.
     pub(crate) fn meter_kept_fee_units(
         &self,
         key: &VirtualKey,
@@ -647,7 +649,6 @@ impl GovState {
         let Some(fee_lane) = charge.fee_lane() else {
             return Ok(());
         };
-        let kept = kept.without(FeeUnits::REQUEST);
         self.meter_classes(
             key,
             fee_lane,

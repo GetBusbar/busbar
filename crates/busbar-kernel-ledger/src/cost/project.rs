@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 
 use crate::cost::rate::RateCard;
 use crate::cost::{
-    split_plane_lane, whole, EntryKey, HistoryView, Money, MoneyError, Tally, PER_REQUEST,
-    PLANE_LANE_SEP, STANDARD_TIER_BP,
+    split_plane_lane, whole, EntryKey, HistoryView, Money, MoneyError, Tally, PLANE_LANE_SEP,
+    STANDARD_TIER_BP,
 };
 
 /// ONE METERING ROW, AS ITS READER HOLDS IT: the lane it was metered on, its counts by class, its
@@ -79,19 +79,21 @@ impl<'r> MeteredRow<'r> {
                 Some(self.requests),
             );
         }
-        let per_request = [(PER_REQUEST, whole(self.requests))];
+        // R12-FILED-REQ (reviewer 1 08:25): a plane row's request count is NOT priced. A metered
+        // request is not a kept fee: the admission's last participant meters the fee units it
+        // KEPT (its `per_request` among them) once, as classes of the plane's fee-lane row, so
+        // the fee lane prices those classes alone.
         let (fee_classes, lane_classes) = if subject.is_empty() {
             (Some(&self.classes), None)
         } else {
             (None, Some(&self.classes))
         };
-        folded(per_request.into_iter(), fee_classes).try_for_each(|n| n.map(drop))?;
         folded(counted(&self.counts), lane_classes).try_for_each(|n| n.map(drop))?;
         // The plane's fee lane, `"<plane>\u{1f}"`, is this row's own lane up to its separator.
         let fee_lane = &self.lane[..plane.len() + PLANE_LANE_SEP.len_utf8()];
         visit(
             fee_lane,
-            &mut folded(per_request.into_iter(), fee_classes).map_while(Result::ok),
+            &mut folded(std::iter::empty(), fee_classes).map_while(Result::ok),
             None,
         )?;
         if folded(counted(&self.counts), lane_classes).next().is_some() {
@@ -250,7 +252,7 @@ mod tests {
     /// five requests prices at nothing; its fee-lane row prices its fee classes alone, once each.
     #[test]
     fn a_plane_rows_request_count_is_not_priced_as_per_request() {
-        use crate::cost::{plane_fee_lane, PlaneFees, MICROS_PER_CENT, PER_SESSION};
+        use crate::cost::{plane_fee_lane, PlaneFees, MICROS_PER_CENT, PER_REQUEST, PER_SESSION};
         let rate_card = RateCard::absent(5).with_plane_fees([(
             "p",
             PlaneFees {
