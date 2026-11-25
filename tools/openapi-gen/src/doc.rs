@@ -953,41 +953,6 @@ pub fn openapi_doc() -> serde_json::Value {
         }
     }
 
-    // H1: writes whose `Idempotency-Key` the router's preconditions layer (busbar-core-admin
-    // src/v1/json/generation.rs `preconditions` -> `idempotent`) retains and replays, declared
-    // where a client sends it. Self-idempotent verbs and `/config/settings` declare their own.
-    const LAYER_IDEMPOTENT: &[(&str, &str)] = &[("/hooks/{name}", "put")];
-    for (path, method) in LAYER_IDEMPOTENT {
-        if let Some(op) = paths
-            .get_mut(&ap(path))
-            .and_then(|p| p.get_mut(*method))
-            .and_then(|op| op.as_object_mut())
-        {
-            let param = json!({
-                "name": "Idempotency-Key", "in": "header", "required": false,
-                "schema": {"type": "string", "minLength": 1, "maxLength": 128,
-                           "pattern": "^[A-Za-z0-9._:-]+$"},
-                "description": "Optional replay identity: 1..128 ASCII letters, digits, dot, \
-                                underscore, colon or hyphen; a malformed value is 400 \
-                                `invalid_request`, never ignored. The authenticated principal and \
-                                key bind the exact method, path, query and body bytes in the \
-                                Store before the write runs. An identical retry answers the \
-                                original outcome with `idempotent-replayed` and changes nothing, \
-                                even when its If-Match is stale by then; other bytes are 409 \
-                                `idempotency_mismatch`; a request still running is 409 \
-                                `idempotency_in_flight` with Retry-After. No Store: 503, nothing \
-                                done. A failed response does not prove no effect: retry with the \
-                                same key and bytes, never a new key."
-            });
-            match op.get_mut("parameters").and_then(|p| p.as_array_mut()) {
-                Some(params) => params.push(param),
-                None => {
-                    op.insert("parameters".to_string(), json!([param]));
-                }
-            }
-        }
-    }
-
     use crate::schema as sview;
     let mut gen = schemars::generate::SchemaSettings::draft2020_12()
         .with(|s| {
@@ -1521,6 +1486,7 @@ pub fn openapi_doc() -> serde_json::Value {
     crate::contract_metadata::complete(&mut paths, &mut schemas);
     crate::contract_metadata::plane_grants(&mut schemas);
     crate::contract_metadata::listener_surfaces(&mut paths, &mut schemas);
+    layer_idempotency_keys(&mut paths);
 
     for (path, item) in paths.iter_mut() {
         let Some(item) = item.as_object_mut() else {
@@ -1579,6 +1545,57 @@ pub fn openapi_doc() -> serde_json::Value {
 
 /// `components.x-busbar-reasons`: every reason of the closed table with the code and status it
 /// rides on, whether it is retryable, and the schema of its `details` (ADMIN-API-1.6 section 1.2).
+/// The `Idempotency-Key` of every write the admin router's preconditions layer (busbar-core-admin
+/// src/v1/json/generation.rs `preconditions` -> `idempotent`) retains and replays, read from the
+/// router's own rule (`VerbRow::layer_idempotent`), never from a list kept here. Runs once every
+/// operation is in place; an operation that already declares the header with more to say about
+/// its own request modes (`PUT /config/settings`) keeps its declaration.
+fn layer_idempotency_keys(paths: &mut serde_json::Map<String, serde_json::Value>) {
+    for row in busbar_core_admin::verb::admin_rows().filter(|row| row.layer_idempotent()) {
+        let method = row.method.to_ascii_lowercase();
+        let Some(op) = paths
+            .get_mut(row.path)
+            .and_then(|item| item.get_mut(method.as_str()))
+            .and_then(|op| op.as_object_mut())
+        else {
+            continue;
+        };
+        let declared = op
+            .get("parameters")
+            .and_then(|p| p.as_array())
+            .is_some_and(|params| {
+                params
+                    .iter()
+                    .any(|p| p["in"] == "header" && p["name"] == "Idempotency-Key")
+            });
+        if declared {
+            continue;
+        }
+        let param = json!({
+            "name": "Idempotency-Key", "in": "header", "required": false,
+            "schema": {"type": "string", "minLength": 1, "maxLength": 128,
+                       "pattern": "^[A-Za-z0-9._:-]+$"},
+            "description": "Optional replay identity: 1..128 ASCII letters, digits, dot, \
+                            underscore, colon or hyphen; a malformed value is 400 \
+                            `invalid_request`, never ignored. The authenticated principal and \
+                            key bind the exact method, path, query and body bytes in the \
+                            Store before the write runs. An identical retry answers the \
+                            original outcome with `idempotent-replayed` and changes nothing, \
+                            even when its If-Match is stale by then; other bytes are 409 \
+                            `idempotency_mismatch`; a request still running is 409 \
+                            `idempotency_in_flight` with Retry-After. No Store: 503, nothing \
+                            done. A failed response does not prove no effect: retry with the \
+                            same key and bytes, never a new key."
+        });
+        match op.get_mut("parameters").and_then(|p| p.as_array_mut()) {
+            Some(params) => params.push(param),
+            None => {
+                op.insert("parameters".to_string(), json!([param]));
+            }
+        }
+    }
+}
+
 fn reasons_component() -> serde_json::Value {
     use busbar_kernel::admin::reasons::{retryable, REASONS};
     let mut table = serde_json::Map::new();

@@ -149,3 +149,64 @@ fn put_hooks_name_declares_the_idempotency_key_its_layer_honours() {
         "the If-Match declaration stays"
     );
 }
+
+/// IDEMPOTENCY-FROM-ROUTER (2A-sec ruling on H1): every write the router's preconditions layer
+/// retains and replays under `Idempotency-Key` declares the header, with THE ONE grammar, once.
+/// The set is the router's own rule (`busbar_core_admin::verb::VerbRow::layer_idempotent`, the
+/// predicate `preconditions` applies), never a list kept beside it.
+#[test]
+fn every_write_the_router_layer_replays_declares_the_idempotency_key() {
+    let doc = busbar_openapi_gen::openapi_doc();
+    // A legacy verb always reaches the router (the root hands it to the codec), so every legacy
+    // write that keeps no key of its own is one the layer replays.
+    for row in busbar_core_admin::verb::LEGACY_VERBS {
+        if !matches!(row.method, "GET" | "HEAD") && !row.self_idempotent {
+            assert!(
+                row.layer_idempotent(),
+                "{} {} reaches the router's preconditions layer",
+                row.method,
+                row.path
+            );
+        }
+    }
+    let declares_the_key = |row: &busbar_core_admin::verb::VerbRow| {
+        let method = row.method.to_ascii_lowercase();
+        let operation = &doc["paths"][row.path][method.as_str()];
+        let keys: Vec<_> = operation["parameters"]
+            .as_array()
+            .map(|parameters| {
+                parameters
+                    .iter()
+                    .filter(|parameter| {
+                        parameter["in"] == "header" && parameter["name"] == "Idempotency-Key"
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        keys.len() == 1
+            && keys[0]["required"] == false
+            && keys[0]["schema"]["type"] == "string"
+            && keys[0]["schema"]["minLength"] == 1
+            && keys[0]["schema"]["maxLength"] == 128
+            && keys[0]["schema"]["pattern"] == "^[A-Za-z0-9._:-]+$"
+    };
+    let replayed: Vec<_> = busbar_core_admin::verb::admin_rows()
+        .filter(|row| row.layer_idempotent())
+        .collect();
+    assert!(
+        !replayed.is_empty(),
+        "the router's layer replays some admin write"
+    );
+    let undeclared: Vec<String> = replayed
+        .iter()
+        .filter(|row| !declares_the_key(**row))
+        .map(|row| format!("{} {} ({})", row.method, row.path, row.name))
+        .collect();
+    assert!(
+        undeclared.is_empty(),
+        "every write the router's preconditions layer replays declares one optional \
+         Idempotency-Key (1..128 of A-Z a-z 0-9 . _ : -); {} of {} do not: {undeclared:#?}",
+        undeclared.len(),
+        replayed.len()
+    );
+}
