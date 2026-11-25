@@ -22,8 +22,7 @@ use crate::governance::{
 
 impl GovState {
     /// The sink's boot replay, for `attach_unit_checkpoint_sink`: every unit the Store holds,
-    /// validated, a selected running unit advanced to its recovered terminal, and its audit
-    /// rebuilt, with the revision each unit had on the Store. Off the request path: called once,
+    /// validated, and its audit rebuilt, with the revision each unit had on the Store. Off the request path: called once,
     /// at the sink's boot attach.
     pub(crate) async fn replay_unit_checkpoints(
         &self,
@@ -37,25 +36,6 @@ impl GovState {
         let mut lookup = sink.audit_lookup(&recovered);
         for snapshot in &mut recovered {
             snapshot.validate()?;
-            if let Some(partitions) = &mut snapshot.partitions {
-                if !snapshot.ended || partitions.fee.pending() {
-                    partitions.recover_running();
-                    snapshot.ended = true;
-                    snapshot.revision = snapshot
-                        .revision
-                        .checked_add(1)
-                        .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
-                }
-            }
-            if snapshot.partitions.is_some() && snapshot.terminal.is_none() {
-                snapshot.terminal = Some(self.unit_terminal_events(snapshot)?);
-                snapshot.revision = snapshot
-                    .revision
-                    .checked_add(1)
-                    .ok_or_else(|| error("unit checkpoint revision exhausted"))?;
-                snapshot.validate()?;
-            }
-            self.validate_selected_terminal(snapshot)?;
             sink.recover_with_lookup(snapshot, &mut lookup).await?;
         }
         Ok((recovered, persisted_versions))
@@ -127,16 +107,9 @@ impl GovState {
                 items.len(),
                 items
                     .iter()
-                    .filter(|item| {
-                        item.failed.is_none()
-                            && item.snapshot.terminal.is_some()
-                            && !item.awaiting_terminal_reader
-                    })
+                    .filter(|item| item.failed.is_none() && item.snapshot.terminal.is_some())
                     .count(),
-                items
-                    .iter()
-                    .filter(|item| item.awaiting_terminal_reader)
-                    .count(),
+                0,
             );
         }
         // A running item is done once persisted; a failed one leaves the batch.
@@ -145,7 +118,7 @@ impl GovState {
                 failed.push((item.id, why));
                 false
             }
-            None => item.snapshot.terminal.is_some() && !item.awaiting_terminal_reader,
+            None => item.snapshot.terminal.is_some(),
         });
 
         // T: select every terminal operation of the batch before driving any, in one keep.
@@ -339,12 +312,8 @@ impl GovState {
                         failed.push((item.id, why));
                         continue;
                     }
-                    let removed = pending.remove(&item.id);
+                    pending.remove(&item.id);
                     drop(pending);
-                    // A selected entry's hold leaves with it, its counts reloaded first.
-                    if let Some(mut removed) = removed {
-                        self.give_back_entry_hold(&item.snapshot.targets, removed.take_unit_hold());
-                    }
                     for event in item.snapshot.terminal.iter().flatten() {
                         self.forget_confirmed_recovery(event.operation_id);
                     }
@@ -375,7 +344,6 @@ impl GovState {
         intents: &mut Vec<(usize, RecoveryEvent)>,
         mut receipts: Option<&mut crate::governance::recovery::UnitReceiptSnapshot>,
     ) -> RecordStoreResult<()> {
-        self.validate_selected_terminal(snapshot)?;
         for initial in snapshot.terminal.iter().flatten() {
             match receipts.as_deref_mut() {
                 Some(receipts) => {
@@ -540,17 +508,6 @@ impl GovState {
 }
 
 impl PendingGuard<'_> {
-    /// The ended, memory-selected entries' ids, in book order. Off the request path: read once
-    /// per pass by `flush_unit_checkpoints_until` (the flusher's tick, drain and shutdown).
-    pub(crate) fn memory_order(&self) -> Vec<[u8; 16]> {
-        self.inner
-            .entries
-            .iter()
-            .filter(|(_, entry)| entry.is_memory_selected() && entry.snapshot().ended)
-            .map(|(id, _)| *id)
-            .collect()
-    }
-
     /// Every entry's custody facts at exit: id, ended, persisted revision, staged revision,
     /// principal and group. A cold walk: only `unit_checkpoint_states`, for a non-retired exit's
     /// classification and the drain report.

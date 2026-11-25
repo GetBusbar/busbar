@@ -425,9 +425,6 @@ use busbar_contract::records::{RecordStoreError, RecordStoreResult};
 /// checkpoint Store).
 pub(crate) fn unit_checkpoint_validate(snapshot: &UnitCheckpoint) -> RecordStoreResult<()> {
     let error = |message: &'static str| RecordStoreError::fixed(message);
-    if let Some(partitions) = &snapshot.partitions {
-        partitions.validate(snapshot)?;
-    }
     if let Some(evidence) = &snapshot.measurement {
         evidence
             .validate(snapshot)
@@ -505,19 +502,6 @@ pub(crate) fn unit_checkpoint_counts_events<T>(
             events.push(event);
         }
     }
-    Ok(events)
-}
-
-/// `unit_checkpoint_counts`: a selected terminal unit's recovery vector, collected from the
-/// children `fill` feeds, once per sealed or measured terminal.
-pub(crate) fn unit_checkpoint_selected_events<T>(
-    fill: impl FnOnce(&mut dyn FnMut(T) -> RecordStoreResult<()>) -> RecordStoreResult<()>,
-) -> RecordStoreResult<Vec<T>> {
-    let mut events = Vec::new();
-    fill(&mut |event: T| {
-        events.push(event);
-        Ok(())
-    })?;
     Ok(events)
 }
 

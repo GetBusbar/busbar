@@ -1204,52 +1204,6 @@ pub(crate) fn refusal_of(
     refusals.for_port(route, error)
 }
 
-/// Preserve the current authority's refusal vocabulary at the original route renderer.
-fn selected_refusal(
-    route: u32,
-    failure: &super::port_egress::SelectedFailure,
-    refusals: &dyn RefusalMap,
-) -> (ClientRefusal, bool) {
-    use super::port_egress::SelectedFailure;
-    use crate::governance::selected_policy::SelectedPolicyRefusal;
-    use busbar_contract::caps::ReasonCode;
-    use busbar_plugin_abi::fail::refused::{R_NO_ROUTE, R_POLICY, R_RATE_LIMITED};
-
-    match failure {
-        SelectedFailure::Quota => return (refusals.for_core(route, R_RATE_LIMITED), false),
-        SelectedFailure::NoSend
-        | SelectedFailure::Policy(SelectedPolicyRefusal::StalePolicyTarget) => {
-            return (refusals.for_core(route, R_NO_ROUTE), false);
-        }
-        SelectedFailure::Policy(SelectedPolicyRefusal::CurrentAuthority(reason)) => {
-            if let Some(code) = reason.auth_code() {
-                return (refusals.for_auth(route, code), false);
-            }
-        }
-        SelectedFailure::Policy(SelectedPolicyRefusal::CurrentGroup(
-            ReasonCode::ScopeDenied | ReasonCode::GroupFrozen,
-        )) => return (refusals.for_core(route, R_POLICY), false),
-        _ => {}
-    }
-    (
-        refusals.for_port(
-            route,
-            &PortError::Failed {
-                code: if matches!(failure, SelectedFailure::Backend) {
-                    busbar_plugin_abi::fail::failed::F_UNAVAILABLE
-                } else {
-                    busbar_plugin_abi::fail::failed::F_INTERNAL
-                },
-                text: "".into(),
-                retry_after_s: None,
-                backend_status: None,
-                error: None,
-            },
-        ),
-        true,
-    )
-}
-
 /// Ties a request builder's two borrowed inputs to the one lifetime of the [`PlaneIn`] it returns (a closure
 /// with elided reference parameters would give each its own, and the result borrows both).
 fn one_lifetime<'a, F>(build: F) -> F
@@ -2620,14 +2574,6 @@ async fn drive_session(
                 decision: refusal,
             }))
         }
-        Err(SessionError::SelectedRefused(error)) => {
-            let (refusal, failed) = selected_refusal(req.route, &error.0, refusals);
-            Ok(Served::Refused(Refused {
-                items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
-                failed,
-                decision: refusal,
-            }))
-        }
         Err(SessionError::HookRefused(refusal)) => Ok(Served::Refused(Refused {
             items: super::port_auth::refuse_request(port, req, body, &refusal, effects),
             failed: false,
@@ -2737,8 +2683,6 @@ fn session_ending(ran: &Result<Ran, SessionError>) -> SessionEnding {
         Err(SessionError::HookRefused(refusal) | SessionError::AdmissionRefused(refusal)) => {
             ("refused", Some(Reason::Refused(refusal.code)))
         }
-        // Its code is the refusal core renders for it (`selected_refusal`).
-        Err(SessionError::SelectedRefused(_)) => ("refused", None),
         Err(SessionError::Port(PortError::Refused { code, .. })) => {
             ("refused", Some(Reason::Refused(*code)))
         }

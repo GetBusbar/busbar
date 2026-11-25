@@ -925,9 +925,7 @@ pub struct AdmitGrant {
     /// admission's last fee participant in the step that publishes its counts, else by
     /// `GovState::settle_unit_hold` once that participant ended), resized by a retry
     /// ([`GovState::resize_unit_hold`]), and released by the drop on every other end (a refund,
-    /// a cancel, a drain, a panic). A selected unit's hold leaves the grant at its terminal
-    /// transfer ([`Self::take_units`]): from then on its pending checkpoint entry owns it, because
-    /// its counts may post after the grant's last participant ended.
+    /// a cancel, a drain, a panic).
     unit_hold: std::sync::Mutex<Option<unit_window::UnitHold>>,
     /// THE SWITCH: the live-admission counts of the cells this admission charged, left when the
     /// grant drops (the admission's end).
@@ -967,13 +965,6 @@ impl AdmitGrant {
         if let Some(hold) = hold {
             hold.release();
         }
-    }
-
-    /// The unit of work's hold, taken out of the grant (nothing is released): a selected unit's
-    /// terminal transfer hands it to the checkpoint entry that will post its counts. `None`: the
-    /// grant holds nothing (or already handed its hold on).
-    pub(crate) fn take_units(&self) -> Option<unit_window::UnitHold> {
-        self.unit_hold().take()
     }
 
     /// Whether the grant holds part of a capped window.
@@ -2004,44 +1995,6 @@ impl Default for PendingMetering {
 }
 
 impl PendingMetering {
-    /// All rows of one selected unit, staged before any mutation. Selected attribution never
-    /// enters the overflow sentinel; the caller retains the whole terminal on refusal.
-    fn try_accrue_selected(
-        &self,
-        principal: &str,
-        additions: impl IntoIterator<Item = (MeterIdentity, MeterCounts)>,
-    ) -> Result<std::sync::MutexGuard<'_, HashMap<MeterIdentity, MeterCounts>>, CountError> {
-        let mut map = self
-            .shard_for(principal)
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let mut staged = std::collections::BTreeMap::<MeterIdentity, MeterCounts>::new();
-        for (key, add) in additions {
-            if key.0 != principal
-                || key.role != add.pricing.as_ref().map(|pricing| pricing.identity())
-            {
-                return Err(CountError::Malformed);
-            }
-            let value = staged.entry(key).or_insert_with_key(|key| {
-                map.get(key).cloned().unwrap_or_else(|| MeterCounts {
-                    pricing: add.pricing.as_ref().map(|pricing| pricing.zeroed()),
-                    ..Default::default()
-                })
-            });
-            value.try_merge(&add)?;
-        }
-        let added = staged.keys().filter(|key| !map.contains_key(*key)).count();
-        if map
-            .len()
-            .checked_add(added)
-            .is_none_or(|count| count > MAX_PENDING_METERING_PER_SHARD)
-        {
-            return Err(CountError::OutOfRange);
-        }
-        map.extend(staged);
-        Ok(map)
-    }
-
     pub fn new() -> Self {
         Self {
             shards: Box::new(std::array::from_fn(|_| {

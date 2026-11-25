@@ -915,45 +915,6 @@ fn a_command_registration_is_judged_by_its_own_kind_not_the_pool_selection() {
     }
 }
 
-/// PM ruling (1) on #462: the admitted request keeps its selection, and the current-key
-/// re-check fails closed once the key no longer holds it.
-#[test]
-fn a_key_narrowed_after_admission_loses_the_selected_walk() {
-    use crate::governance::GovState;
-    use crate::plane_driver::{EndPost, PlaneMoney};
-    struct Posted;
-    impl EndPost for Posted {
-        fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
-    }
-    let (routes, selected) = selected_rig("a");
-    let (ctx, _lease) = context_with_key(54, pool_scoped("scoped", &["a"]));
-    let walk = RequestWalk::new(&ctx).unwrap();
-    let receipt = allocation(ctx)
-        .with_selection(selected)
-        .forward(&routes, &walk, None)
-        .unwrap();
-    let store = futures::executor::block_on(crate::real_store::core());
-    let gov =
-        Arc::new(futures::executor::block_on(GovState::new_with_core(store, None, None)).unwrap());
-    let money = PlaneMoney::new(gov, Arc::new(Posted));
-    let admitted = money
-        .admit_existing(
-            receipt.begin().unwrap(),
-            Arc::from([]),
-            crate::plane_driver::money::FeeRefund::CallerStatus,
-        )
-        .unwrap();
-    let member = format!("seat{PLANE_LANE_SEP}a");
-    assert!(routes.allows_current_pair(&admitted, admitted.key(), "seat", &member));
-    for narrowed in [pool_scoped("scoped", &["b"]), pool_scoped("scoped", &[])] {
-        assert!(
-            !routes.allows_current_pair(&admitted, &narrowed, "seat", &member),
-            "a key narrowed to {:?} kept the selected walk",
-            narrowed.allowed_scopes
-        );
-    }
-}
-
 /// Section pools over registrations `m1`, `m2`: `p` is `member_granted`, `q` is ordinary.
 fn section_routes(scope_kind: &str) -> RequestRoutes {
     let upstreams = table(&[definition("m1", false), definition("m2", false)]);
@@ -1038,36 +999,6 @@ fn member_granted_gates_any_declared_kind_on_its_members() {
         Err(AdmissionError::Scope),
         "a member-granted set's own name is no grant"
     );
-}
-
-/// Test 32, current half: the current-key re-check uses the same R5 rule, so a key narrowed
-/// from m1 to m2 loses m1.
-#[test]
-fn a_narrowed_member_grant_loses_the_member_on_the_current_check() {
-    use crate::governance::GovState;
-    use crate::plane_driver::{EndPost, PlaneMoney};
-    struct Posted;
-    impl EndPost for Posted {
-        fn post(&self, _: &crate::teller::UnitCtx, _: crate::teller::Ended) {}
-    }
-    let routes = section_routes("pool");
-    let (ctx, _lease) = context_with_key(66, pool_scoped("member", &["m1"]));
-    let walk = RequestWalk::new(&ctx).unwrap();
-    let receipt = allocation(ctx).forward(&routes, &walk, Some("p")).unwrap();
-    let store = futures::executor::block_on(crate::real_store::core());
-    let gov =
-        Arc::new(futures::executor::block_on(GovState::new_with_core(store, None, None)).unwrap());
-    let money = PlaneMoney::new(gov, Arc::new(Posted));
-    let admitted = money
-        .admit_existing(
-            receipt.begin().unwrap(),
-            Arc::from([]),
-            crate::plane_driver::money::FeeRefund::CallerStatus,
-        )
-        .unwrap();
-    let m1 = format!("seat{PLANE_LANE_SEP}m1");
-    assert!(routes.allows_current_pair(&admitted, admitted.key(), "p", &m1));
-    assert!(!routes.allows_current_pair(&admitted, &pool_scoped("member", &["m2"]), "p", &m1));
 }
 
 /// v1.6 `a_scope_local_unit_resolves_the_one_entry_the_grant_reaches_and_routes_nowhere`

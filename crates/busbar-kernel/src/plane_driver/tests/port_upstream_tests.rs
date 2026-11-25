@@ -198,7 +198,6 @@ type PieceLog = Mutex<Vec<(u32, u32, u32, Vec<u8>)>>;
 
 #[derive(Default)]
 struct Plane {
-    selected: bool,
     /// The usage classes the plane declared at describe (none unless a test states them).
     classes: &'static [&'static str],
     request: Vec<It>,
@@ -224,11 +223,7 @@ impl Calls for Plane {
 
     fn usage_metadata(&self) -> (u64, Arc<[busbar_ports::plane::UsageClass]>, Arc<[Box<str>]>) {
         (
-            if self.selected {
-                busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES
-            } else {
-                0
-            },
+            0,
             self.classes
                 .iter()
                 .map(|class| busbar_ports::plane::UsageClass {
@@ -310,21 +305,6 @@ impl Calls for Plane {
             .unwrap()
             .pop_front()
             .unwrap_or_default();
-        if self.selected
-            && !items
-                .iter()
-                .any(|item| matches!(item, It::Attempt(ATT_DECLINE, _, _)))
-        {
-            use busbar_plugin_abi::fallback_usage as wire;
-            let selected = wire::selected_from_admission(t.admission).unwrap().unwrap();
-            sink(PlaneOut::SelectedResource(selected));
-            let mut records = busbar_plugin_abi::records::Reply::new();
-            wire::write_prepared_estimates(&mut records, selected, &[]).unwrap();
-            let record = Records::new(records.as_bytes()).next().unwrap().unwrap();
-            sink(PlaneOut::PreparedEstimates(
-                wire::decode_prepared(record).unwrap(),
-            ));
-        }
         play(&items, sink);
         Ok(())
     }
@@ -471,74 +451,6 @@ fn reply(status: u16, body: &[u8]) -> Result<UpReply, SendFailed> {
         headers: vec![(b"content-type".to_vec(), b"application/json".to_vec())],
         body: body.to_vec(),
     })
-}
-
-#[test]
-fn selected_quota_skips_do_not_damage_the_breaker_and_infrastructure_stops() {
-    use crate::plane_driver::port_egress::{
-        OwnedPreparation, SelectedFailure, SelectedOpen, SelectedSendError,
-    };
-    struct Refuse(bool);
-    impl UpSend for Refuse {
-        type Rest<'a> = Whole;
-
-        async fn open<'a>(
-            &'a mut self,
-            _: &'a Candidate,
-            _: UpExchange,
-        ) -> Result<UpOpen<Whole>, SendFailed> {
-            panic!("no legacy send")
-        }
-        async fn open_selected(
-            &mut self,
-            _: OwnedPreparation,
-        ) -> Result<SelectedOpen<Whole>, SelectedSendError> {
-            Err(SelectedSendError(if self.0 {
-                SelectedFailure::Quota
-            } else {
-                SelectedFailure::Backend
-            }))
-        }
-    }
-    for quota in [true, false] {
-        let plane = Plane {
-            selected: true,
-            request: vec![It::Forward],
-            upstream: Mutex::new(VecDeque::from([
-                vec![It::Attempt(ATT_DECLINE, 0, 0)],
-                vec![It::UpMethod("POST"), It::UpPath("/"), It::UpEnd],
-                vec![It::UpMethod("POST"), It::UpPath("/"), It::UpEnd],
-            ])),
-            ..Plane::default()
-        };
-        let mut members = walk(&["declined", "blocked", "later"]);
-        let (mut task, _) = Task::begin(&plane, &req(), b"", &Quiet).unwrap();
-        let result = run_attempts(
-            &mut task,
-            &Wants::default(),
-            "chat",
-            "m",
-            &mut members,
-            &mut Refuse(quota),
-            &Quiet,
-        );
-        if quota {
-            assert!(matches!(
-                result,
-                Ok(Attempted::Exhausted {
-                    attempts: 3,
-                    local_quota: true
-                })
-            ));
-            assert_eq!(members.declined, ["declined", "blocked", "later"]);
-        } else {
-            assert!(matches!(result, Err(SessionError::SelectedRefused(_))));
-            assert_eq!(members.declined, ["declined"]);
-            assert_eq!(members.queue.len(), 1);
-        }
-        assert!(members.failed.is_empty());
-        assert!(members.served.is_empty());
-    }
 }
 
 fn target() -> TargetIn<'static> {
@@ -1593,26 +1505,6 @@ fn a_client_that_went_away_stops_the_reading() {
     .unwrap();
     assert_eq!(flags_fed(&plane), vec![P_HEAD]);
     assert!(seen.lock().unwrap().is_empty(), "no chunk was read");
-}
-
-/// The attempt walk's DATA guard is exactly as narrow as it must be: a session with no native DATA
-/// unit runs either walk; a DATA unit with a resource selection runs only the selected-attempt
-/// cohort; a DATA unit with no selection (its route selects nothing) runs only the ordinary walk.
-#[test]
-fn a_data_unit_runs_the_attempt_walk_only_in_the_cohort_its_selection_names() {
-    use super::attempts_driven;
-    assert!(attempts_driven(None, false));
-    assert!(attempts_driven(None, true));
-    assert!(attempts_driven(Some(true), true));
-    assert!(
-        !attempts_driven(Some(true), false),
-        "a selection never runs the borrowed sender"
-    );
-    assert!(attempts_driven(Some(false), false));
-    assert!(
-        !attempts_driven(Some(false), true),
-        "no selection to prepare the cohort from"
-    );
 }
 
 /// W_SIGHT is read as the FACT 1 it is stated as; any other shape, or its absence, is no sighting.

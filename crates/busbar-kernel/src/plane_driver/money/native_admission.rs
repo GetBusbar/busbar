@@ -17,10 +17,6 @@ pub enum NativeAdmissionError {
     Parent(ReasonCode),
     Declaration,
     StorageCapacity,
-    SelectedTerminalRequired,
-    /// A selected unit declares a session class its own request's rate card cannot price on the
-    /// lane session usage is filed on: refused before any money is held, never served unpriced.
-    SelectedSessionUnpriced,
     Custody(busbar_contract::records::RecordStoreError),
 }
 
@@ -45,7 +41,6 @@ impl From<crate::governance::fee_debt::FeeDebtRefusal> for NativeAdmissionError 
 pub struct AdmissionRollback {
     money: Arc<PlaneMoney>,
     request: Option<AdmittedRequest>,
-    selected: Option<Arc<super::native_terminal::TerminalSlot>>,
     // The Node-owned original slot. Drop records intent there and takes no other lock.
     ordinary: Option<Arc<super::NativeOrdinaryTerminalSlot>>,
 }
@@ -85,22 +80,14 @@ impl Drop for AdmissionRollback {
                 slot.startup_cancelled(&request);
                 return;
             }
-            if let Some(slot) = &self.selected {
-                if let Err(error) = self.money.abort_selected_startup(&request, slot) {
-                    // Refusal leaves the exact Open and checkpoint owner intact. Surface the
-                    // failure to the existing response confirmation rather than losing facts.
-                    slot.publish(Err(crate::cold::selected_startup_refusal(&error)));
-                }
-            } else {
-                let _ = self.money.settle_admitted(
-                    &request,
-                    UnitEnd {
-                        caller_status: 500,
-                        cut: false,
-                        refused_unspent: true,
-                    },
-                );
-            }
+            let _ = self.money.settle_admitted(
+                &request,
+                UnitEnd {
+                    caller_status: 500,
+                    cut: false,
+                    refused_unspent: true,
+                },
+            );
             request.context().retire();
         }
     }
@@ -175,218 +162,10 @@ impl PlaneMoney {
         {
             return Err(NativeAdmissionError::NotLive);
         }
-        let selected = if let Some(native) = &open.native {
-            if native.work.is_some() {
-                return Err(NativeAdmissionError::SelectedTerminalRequired);
-            }
-            let parts = native
-                .checkpoint()
-                .partitions
-                .as_ref()
-                .ok_or(NativeAdmissionError::Declaration)?;
-            if parts.disposition
-                != crate::governance::unit_checkpoint::partitions::Disposition::Running
-                || !parts.attempts.is_empty()
-                || parts.session.is_some()
-                || parts.far_end_answered
-                || parts.caller_bytes_committed
-                || parts.final_target.is_some()
-            {
-                return Err(NativeAdmissionError::SelectedTerminalRequired);
-            }
-            Some(native.terminal.clone())
-        } else {
-            None
-        };
         Ok(AdmissionRollback {
             money: self.clone(),
             request: Some(request.clone()),
-            selected,
             ordinary: open.ordinary_terminal.clone(),
-        })
-    }
-
-    /// Bind the retained Task's declaration before the admitted phase can expose host effects.
-    /// Routing supplies its actual captured generation and complete reachable attempt ceiling;
-    /// neither value substitutes for the checked allocation or the original monetary grant.
-    pub fn admit_existing_selected(
-        self: &Arc<Self>,
-        request: CommittingRequest,
-        declaration: super::super::port_session::RequestDeclaration,
-        routing_generation: crate::registry::Generation,
-        attempt_limit: std::num::NonZeroU32,
-        fee: FeeRefund,
-    ) -> Result<native_attempt::NativeRequestMoney, NativeAdmissionError> {
-        use crate::governance::unit_checkpoint::{
-            partitions::{Disposition, PartitionedUsageV1, SessionOrigin, MAX_PREPARATIONS},
-            SelectedActivationError,
-        };
-        if !request.is_live()
-            || !request.context().same_unit(declaration.context())
-            || !declaration.context().is_live()
-            || request.context().generation().routing_generation() != Some(routing_generation)
-        {
-            return Err(NativeAdmissionError::NotLive);
-        }
-        if !request.accepts_governance(&self.gov) {
-            return Err(NativeAdmissionError::Phase(AdmissionError::Principal));
-        }
-        if !declaration.selected() || attempt_limit.get() as usize > MAX_PREPARATIONS {
-            return Err(NativeAdmissionError::Declaration);
-        }
-        let declared = declaration.declaration();
-        let classes: Arc<[String]> = declaration
-            .classes()
-            .iter()
-            .map(|class| class.class.to_string())
-            .collect();
-        // The checkpoint's class names are made shared text once, here: the attempt and physical
-        // sets share the declared set's names, and every later copy of the checkpoint (each
-        // accepted update starts from one) copies no name.
-        let shared = |name: &str| busbar_contract::kept::Text::from(Arc::<str>::from(name));
-        let declared_classes: std::collections::BTreeSet<busbar_contract::kept::Text> =
-            classes.iter().map(|class| shared(class)).collect();
-        let attempt_classes = declared_classes
-            .iter()
-            .filter(|class| declared.is_attempt_class(class))
-            .cloned()
-            .collect();
-        let physical_classes = declared
-            .physical_classes()
-            .filter(|class| declared.is_attempt_class(class))
-            .map(|class| {
-                declared_classes
-                    .get(class)
-                    .cloned()
-                    .unwrap_or_else(|| shared(class))
-            })
-            .collect();
-        // The instance's name is the caller's own, shared.
-        let instance = request.context().instance_name();
-        // The instance's lane is the one its admission spelled: the unit's money and its session
-        // origin read that same text.
-        let session_lane = request.context().instance_lane().clone();
-        // A SELECTED SESSION IS NEVER SERVED UNPRICED. Session usage is filed on `session_lane`
-        // (`observe_session`); every class the plane may report there (each declared class that
-        // is neither an attempt class nor an original fee class) must price on that lane under
-        // this request's own rate card, by the one resolution the checkpoint and settlement use
-        // (`lane_pricing`/`class_price`). Otherwise the unit is refused here, before any hold,
-        // Open or checkpoint exists. A request that charges no money is priced at nothing.
-        if request.charges_money() {
-            let pricing = request
-                .cost()
-                .rate_card()
-                .lane_pricing(session_lane.as_str());
-            let unpriced = classes.iter().enumerate().any(|(index, class)| {
-                !u32::try_from(index).is_ok_and(|index| fee.is_fee(index))
-                    && !declared.is_attempt_class(class)
-                    && matches!(
-                        pricing.class_price(class),
-                        busbar_kernel_ledger::cost::ClassPrice::Unpriced
-                    )
-            });
-            if unpriced {
-                return Err(NativeAdmissionError::SelectedSessionUnpriced);
-            }
-        }
-        let lane = super::Lane::shared(session_lane.clone());
-        let request_set = shared(request.member_set());
-        let plan = request
-            .cost()
-            .plan_chain(request.key())
-            .ok_or(NativeAdmissionError::MissingChain)?;
-        let money = UnitMoney {
-            key: request.key().clone(),
-            cost: request.cost().clone(),
-            member_set: request.member_set().to_owned(),
-            lane,
-            classes,
-            arrived: request.arrived(),
-            fee,
-            charge: Default::default(),
-        };
-        // HARD BUDGETS OF A UNIT (design d): the unit of work's estimates, stated by its plane
-        // before its money is asked, are reserved on every budget of a unit they reach, inside
-        // the admission's critical section; each attempt then resizes the one hold to its own
-        // stated estimates (`NativeRequestMoney::prepare`). A selected unit's counts may post
-        // after its last fee participant ended (its terminal checkpoint is kept pending while
-        // its fee is), so the hold does not stay with the grant to the end: the terminal transfer
-        // hands it to the checkpoint entry, and the apply that posts the counts gives it back
-        // under the shard guards that publish them (`finish_selected_checkpoint_held`). No
-        // estimate holds nothing.
-        let grant = {
-            let mut estimates = smallvec::SmallVec::<[(&str, Count); 8]>::new();
-            estimates.extend(request.estimates().each());
-            self.gov
-                .try_admit_estimated_as(
-                    &money.cost,
-                    &money.key,
-                    &money.member_set,
-                    money.arrived,
-                    Some(&plan),
-                    request.charges_money(),
-                    &estimates,
-                )
-                .map_err(|blocked| NativeAdmissionError::Blocked(Box::new(blocked)))?
-        };
-        let key = request.unit();
-        let pending = PendingAdmission::new(self.gov.clone(), money, grant);
-        self.install_native_pending_with(key, pending, |open| {
-            let parts = PartitionedUsageV1 {
-                version: 1,
-                request_set,
-                routing_generation: routing_generation.get(),
-                attempt_limit: attempt_limit.get(),
-                declared_classes,
-                attempt_classes,
-                physical_classes,
-                session_origin: SessionOrigin {
-                    instance,
-                    lane: session_lane,
-                    provider: None,
-                },
-                fee: open.fee.selected_fee().0,
-                session: None,
-                attempts: Vec::new(),
-                far_end_answered: false,
-                caller_bytes_committed: false,
-                disposition: Disposition::Running,
-                final_target: None,
-            };
-            let snapshot = self
-                .selected_checkpoint_snapshot(key, open, parts)
-                .map_err(NativeAdmissionError::Custody)?;
-            self.gov
-                .activate_selected_checkpoint(snapshot, |accepted| {
-                    open.native =
-                        Some(native_attempt::NativeMoney::admitted(accepted, declaration));
-                    let admitted = request
-                        .admitted(
-                            open.money.clone(),
-                            open.grant
-                                .as_ref()
-                                .expect("new admission holds its grant")
-                                .clone(),
-                            self.gov.clone(),
-                            self.book.clone(),
-                            open.identity.clone(),
-                        )
-                        .map_err(NativeAdmissionError::Phase)?;
-                    Ok(native_attempt::NativeRequestMoney {
-                        terminal: open
-                            .native
-                            .as_ref()
-                            .expect("selected checkpoint installed")
-                            .terminal
-                            .clone(),
-                        money: self.clone(),
-                        request: admitted,
-                    })
-                })
-                .map_err(|error| match error {
-                    SelectedActivationError::Custody(error) => NativeAdmissionError::Custody(error),
-                    SelectedActivationError::Publish(error) => error,
-                })
         })
     }
 

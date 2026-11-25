@@ -32,9 +32,6 @@ const UNITCP: &[u8] = b"busbar.unitcp.v1";
 const JOURNAL: &[u8] = b"busbar.journal4\0";
 const INJECTED: &[u8] = b"a27c concurrent request-path append";
 
-#[path = "unit_checkpoint_selected_tests.rs"]
-mod selected_partitions;
-
 /// What the interposer does with a running-unit checkpoint candidate.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -574,7 +571,6 @@ fn unit(revision: u64) -> UnitCheckpoint {
         audit: Some(b"{}".to_vec().into()),
         measurement: None,
         unread: None,
-        partitions: None,
     }
 }
 fn selected_revision(backend: &Mem) -> Option<u64> {
@@ -1296,4 +1292,58 @@ async fn a_batch_carries_its_originals_through_p_and_pops_them_in_r() {
         assert_eq!(heads(&fixture.backend), 0);
     })
     .await;
+}
+
+/// Ported from the selected suite (unit_checkpoint_selected_tests.rs, deleted with the selected
+/// path): its ordinary arm. An ordinary unit's terminal budget rows follow its signed snapshot's
+/// recipe (era lanes, or arrival-day cohort lanes when dated), and the sealed terminal persists
+/// and replays unchanged.
+#[tokio::test]
+async fn terminal_budget_rows_use_the_signed_snapshot_recipe_and_preserve_old_operations() {
+    use crate::governance::{cohort_lane, era_bucket, era_lane, BudgetEra, GovState};
+    let gov = GovState::new_with_core(crate::real_store::core().await, None, None)
+        .await
+        .unwrap();
+    let mut ordinary = unit(1);
+    ordinary.ended = true;
+    let fixture = fixture().await;
+    for dated in [false, true] {
+        let mut snapshot = ordinary.clone();
+        snapshot.budget_by_arrival_day = dated;
+        snapshot.id[0] = u8::from(dated);
+        // Place arrival on the last second of the epoch day, independent of the receipt clock.
+        snapshot.arrived = 86_399;
+        let events = gov.unit_terminal_events(&snapshot).unwrap();
+        let usage = events
+            .iter()
+            .filter(|e| e.kind == RecoveryKind::Usage)
+            .flat_map(|e| GovState::legacy_usage_values(e).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(usage.len(), 2);
+        let (plain, dated_row) = (&usage[0], &usage[1]);
+        assert_eq!(dated_row.0, era_bucket(&plain.0));
+        assert_eq!(dated_row.1, plain.1);
+        assert!(!plain.2.lanes.is_empty());
+        assert_eq!(plain.2.lanes.len(), dated_row.2.lanes.len());
+        for (source, target) in plain.2.lanes.iter().zip(&dated_row.2.lanes) {
+            let name = if dated {
+                cohort_lane(BudgetEra::at(snapshot.era(), 86_399), &source.lane)
+            } else {
+                era_lane(snapshot.era(), &source.lane)
+            };
+            assert_eq!(target.lane, name);
+            assert_eq!(source.usage_units, target.usage_units);
+        }
+        snapshot.terminal = Some(events);
+        fixture.sink.persist(&snapshot).await.unwrap();
+        let recovered = fixture
+            .sink
+            .replay()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.id == snapshot.id)
+            .unwrap();
+        assert_eq!(recovered, snapshot);
+    }
 }

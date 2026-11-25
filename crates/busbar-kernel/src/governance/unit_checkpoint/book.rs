@@ -80,17 +80,7 @@ pub(crate) struct Pending {
     sealed_here: bool,
     /// The unit's live audit line, carried from the root's seal (SHUTDOWN-HANG F1a). RAM only.
     audit: Option<Carried>,
-    memory_selected: bool,
-    fee_completion: Option<Arc<super::partitions::SelectedFeeCompletion>>,
-    awaiting_terminal_reader: bool,
-    terminal_signal: Option<Arc<super::TerminalSignal>>,
     ordinary_signal: Option<Arc<super::ordinary_completion::OrdinarySignal>>,
-    /// A selected unit's hold on the capped windows of its budgets of a unit (design d), owned
-    /// here from its terminal transfer until the apply that posts its counts gives it back, under
-    /// the shard guards that published them. Dropped with the entry otherwise: an entry that
-    /// leaves the book without its counts applied here (its durable custody reloaded them first)
-    /// gives the hold back exactly once.
-    unit_hold: Option<crate::governance::unit_window::UnitHold>,
 }
 
 /// One entry's custody facts at a non-retired exit (SHUTDOWN-HANG §5).
@@ -134,28 +124,8 @@ impl Pending {
             recovered,
             sealed_here: false,
             audit: None,
-            memory_selected: false,
-            fee_completion: None,
-            awaiting_terminal_reader: false,
-            terminal_signal: None,
             ordinary_signal: None,
-            unit_hold: None,
         }
-    }
-
-    /// The entry owns `hold` (a selected unit's, handed over at its terminal transfer).
-    pub(super) fn with_unit_hold(
-        mut self,
-        hold: Option<crate::governance::unit_window::UnitHold>,
-    ) -> Self {
-        self.unit_hold = hold;
-        self
-    }
-
-    /// The hold this entry owns, taken out (nothing is released): the caller gives it back
-    /// under the shard guards of the cells it holds.
-    pub(crate) fn take_unit_hold(&mut self) -> Option<crate::governance::unit_window::UnitHold> {
-        self.unit_hold.take()
     }
 
     pub(super) fn with_ordinary_signal(
@@ -163,30 +133,6 @@ impl Pending {
         signal: Arc<super::ordinary_completion::OrdinarySignal>,
     ) -> Self {
         self.ordinary_signal = Some(signal);
-        self
-    }
-
-    pub(super) fn selected(snapshot: UnitCheckpoint, durable: bool, pending_hot: bool) -> Self {
-        let mut entry = Self::new(snapshot, None, pending_hot);
-        entry.memory_selected = !durable;
-        entry
-    }
-
-    pub(crate) fn is_memory_selected(&self) -> bool {
-        self.memory_selected
-    }
-
-    pub(super) fn with_fee_completion(
-        mut self,
-        completion: Option<Arc<super::partitions::SelectedFeeCompletion>>,
-    ) -> Self {
-        self.fee_completion = completion;
-        self.awaiting_terminal_reader = true;
-        self
-    }
-
-    pub(super) fn require_terminal_reader(mut self) -> Self {
-        self.awaiting_terminal_reader = true;
         self
     }
 
@@ -500,17 +446,14 @@ impl PendingGuard<'_> {
         let oldest = std::cell::Cell::new(None::<u64>);
         let order = crate::off_path::governance::runtime::unit_checkpoint_book_flush_order(
             self.inner.entries.iter(),
-            // A memory-selected entry is never flushed: it falls in neither group.
             |e: &Pending| {
                 if e.snapshot.ended {
                     let arrived = e.snapshot.arrived;
                     oldest.set(Some(oldest.get().map_or(arrived, |at| at.min(arrived))));
                 }
-                !e.memory_selected && e.snapshot.ended
+                e.snapshot.ended
             },
-            |e: &Pending| {
-                !e.memory_selected && !e.snapshot.ended && e.persisted != Some(e.snapshot.revision)
-            },
+            |e: &Pending| !e.snapshot.ended && e.persisted != Some(e.snapshot.revision),
         );
         self.terminal.note_oldest_arrival(oldest.get());
         order
@@ -534,90 +477,6 @@ pub(crate) struct PendingEdit<'a> {
 }
 
 impl PendingEdit<'_> {
-    pub(super) fn terminal_signal(&mut self) -> Arc<super::TerminalSignal> {
-        self.entry
-            .terminal_signal
-            .get_or_insert_with(Default::default)
-            .clone()
-    }
-    pub(super) fn matches_terminal_signal(
-        &self,
-        expected: Option<&Arc<super::TerminalSignal>>,
-    ) -> bool {
-        match expected {
-            Some(expected) => self
-                .entry
-                .terminal_signal
-                .as_ref()
-                .is_some_and(|actual| Arc::ptr_eq(actual, expected)),
-            None => self
-                .entry
-                .terminal_signal
-                .as_ref()
-                .is_none_or(|signal| !signal.claimed.load(Ordering::Acquire)),
-        }
-    }
-    pub(super) fn notify_terminal(&self) {
-        if let Some(signal) = &self.entry.terminal_signal {
-            signal.notify();
-        }
-    }
-    pub(super) fn awaiting_terminal_reader(&self) -> bool {
-        self.entry.awaiting_terminal_reader
-    }
-    pub(super) fn terminal_reader_accepted(&mut self) {
-        self.entry.awaiting_terminal_reader = false;
-    }
-    pub(super) fn is_memory_selected(&self) -> bool {
-        self.entry.memory_selected
-    }
-    /// The hold the entry owns, taken out for the apply that posts its counts.
-    pub(super) fn take_unit_hold(&mut self) -> Option<crate::governance::unit_window::UnitHold> {
-        self.entry.unit_hold.take()
-    }
-    /// The hold handed back to the entry: the apply was refused, so the counts are still to post.
-    pub(super) fn put_unit_hold(&mut self, hold: Option<crate::governance::unit_window::UnitHold>) {
-        if hold.is_some() {
-            self.entry.unit_hold = hold;
-        }
-    }
-    pub(super) fn resolve_fee(&mut self) -> Result<bool, super::RecordStoreError> {
-        let result = self.resolve_fee_inner();
-        if !matches!(result, Ok(false)) {
-            self.notify_terminal();
-        }
-        result
-    }
-    fn resolve_fee_inner(&mut self) -> Result<bool, super::RecordStoreError> {
-        let Some(parts) = self.entry.snapshot.partitions.as_ref() else {
-            return Ok(true);
-        };
-        if !parts.fee.pending() {
-            return Ok(true);
-        }
-        let Some(result) = self
-            .entry
-            .fee_completion
-            .as_ref()
-            .and_then(|observer| observer.observe())
-        else {
-            return Ok(false);
-        };
-        let mut snapshot = self.entry.snapshot.clone();
-        snapshot.revision = snapshot
-            .revision
-            .checked_add(1)
-            .ok_or_else(|| super::error("selected fee revision exhausted"))?;
-        let parts = snapshot.partitions.as_mut().expect("selected fee owner");
-        parts.fee = super::partitions::CapturedFee::ResolvedOwner {
-            basis: parts.fee.basis().clone(),
-            result,
-        };
-        super::partitions::validate_successor(&self.entry.snapshot, &snapshot)?;
-        self.replace_snapshot(snapshot);
-        self.entry.fee_completion = None;
-        Ok(true)
-    }
     pub(super) fn snapshot(&self) -> &UnitCheckpoint {
         &self.entry.snapshot
     }

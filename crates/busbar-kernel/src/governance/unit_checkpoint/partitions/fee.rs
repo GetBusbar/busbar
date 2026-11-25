@@ -116,22 +116,6 @@ impl CapturedFee {
     pub fn pending(&self) -> bool {
         matches!(self, Self::PendingOwner { .. })
     }
-    pub(super) fn recover(&mut self) {
-        if let Self::PendingOwner { basis } = self {
-            *self = Self::RecoveredUnknown {
-                basis: basis.clone(),
-            };
-        }
-    }
-    pub(super) fn follows(&self, old: &Self) -> bool {
-        self == old
-            || (matches!(old, Self::PendingOwner { .. })
-                && matches!(
-                    self,
-                    Self::ResolvedOwner { .. } | Self::RecoveredUnknown { .. }
-                )
-                && self.basis() == old.basis())
-    }
 }
 
 mod era {

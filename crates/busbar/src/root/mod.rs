@@ -272,6 +272,3 @@ pub(crate) mod store_double;
 #[cfg(test)]
 #[path = "tests/real_store.rs"]
 pub(crate) mod real_store;
-pub(crate) mod selected_report;
-#[cfg(test)]
-mod selected_report_tests;

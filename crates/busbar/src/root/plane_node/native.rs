@@ -725,10 +725,7 @@ impl NativeUnit {
             lane,
             attribution,
             usage,
-        } = self.ordinary.ordinary_usage()?
-        else {
-            return None;
-        };
+        } = self.ordinary.ordinary_usage()?;
         let classes = self.ordinary.ordinary_classes()?;
         // The fee's one result: until every participant ended it is not known, and the line
         // waits for the next pulse rather than freeze a fee it cannot state.

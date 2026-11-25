@@ -277,7 +277,6 @@ fn unit() -> UnitCheckpoint {
         audit: Some(json::to_vec(&audit).unwrap().into()),
         measurement: None,
         unread: None,
-        partitions: None,
     }
 }
 
@@ -2028,59 +2027,31 @@ fn test_commit_key() -> busbar_contract::persistence::CommitKey {
     .expect("a slot below MAX_SLOTS with a sequence from 1 is a valid key")
 }
 
-#[tokio::test]
-async fn selected_recovery_keeps_signed_partition_and_rejects_replayed_attribution_change() {
-    let fixture = ActualStore::new();
-    let core = fixture.open().await;
-    let host = format!(
-        "selected-audit-{}",
-        hex::encode(busbar_kernel::door::op_id().0)
+/// Ported from root/selected_report_tests.rs (deleted with the selected report): a running audit
+/// row written before the identity was captured reads with none, and a captured identity round-trips.
+#[test]
+fn historical_running_audit_does_not_invent_selected_identity() {
+    let encoded = br#"{"incarnation":3,"principal":"payer","op_class":"chat","origin":"direct","parent":null,"wall":100,"mono":4,"destination":null,"rate_card":null,"policy_epoch":0,"hooks":[]}"#;
+    let mut audit: crate::root::durability::RunningAudit =
+        busbar_contract::json::parse(encoded).unwrap();
+    assert!(audit.selected_identity.is_none());
+    audit.selected_identity = Some(crate::root::durability::SelectedAuditIdentity {
+        node: 7,
+        boot_nonce: [9; 16],
+        user: Some("captured-user".into()),
+        labels: vec![("purpose".into(), "original".into())],
+        minted_via: None,
+        delegate: None,
+    });
+    let serialized = busbar_contract::json::to_vec(&audit).unwrap();
+    let decoded: crate::root::durability::RunningAudit =
+        busbar_contract::json::parse(&serialized).unwrap();
+    let identity = decoded.selected_identity.unwrap();
+    assert_eq!(identity.node, 7);
+    assert_eq!(identity.boot_nonce, [9; 16]);
+    assert_eq!(identity.user.as_deref(), Some("captured-user"));
+    assert_eq!(
+        identity.labels,
+        [("purpose".to_owned(), "original".to_owned())]
     );
-    let book = opened(core, &host).await;
-    let mut report = crate::root::selected_report_tests::terminal();
-    let facts = super::super::RunningAudit {
-        selected_identity: Some(super::super::SelectedAuditIdentity {
-            node: book.lock().unwrap().record.node(),
-            boot_nonce: [7; 16],
-            user: Some("original-user".into()),
-            labels: vec![("purpose".into(), "original".into())],
-            minted_via: None,
-            delegate: None,
-        }),
-        incarnation: 7,
-        principal: report.principal.clone(),
-        op_class: "checkpoint.selected".into(),
-        origin: "client".into(),
-        parent: None,
-        wall: report.arrived,
-        mono: 91,
-        destination: None,
-        rate_card: None,
-        policy_epoch: 3,
-        hooks: Vec::new(),
-    };
-    report.audit = Some(json::to_vec(&facts).unwrap().into());
-    let sink = unit_checkpoint_sink(&book);
-    sink.recover_audit(&report).await.unwrap();
-    let (_, audit) = book
-        .evidence
-        .find_audit(report.unit, 7)
-        .await
-        .unwrap()
-        .unwrap();
-    let view = busbar_kernel::governance::unit_checkpoint::partitions::ValidatedSelectedCheckpoint::try_from(&report).unwrap();
-    let expected = crate::root::selected_report::selected_billing(&view).unwrap();
-    assert_eq!(audit.unit.billing.as_ref(), Some(&expected));
-    assert!(audit.usage.lines.is_empty());
-    assert_eq!(audit.unit.boot_nonce, [7; 16]);
-    assert_eq!(audit.unit.records.user.as_deref(), Some("original-user"));
-    sink.recover_audit(&report).await.unwrap();
-    report.partitions.as_mut().unwrap().attempts[0]
-        .usage
-        .provider = Some("another-provider".into());
-    assert!(
-        sink.recover_audit(&report).await.is_err(),
-        "same identity cannot adopt a different partition"
-    );
-    stop(&book);
 }

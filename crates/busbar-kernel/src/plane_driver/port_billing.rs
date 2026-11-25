@@ -86,18 +86,6 @@ impl PortBilling {
         self.money.settle_admitted(request, end)
     }
 
-    pub fn admit_existing_selected(
-        &self,
-        request: CommittingRequest,
-        declaration: super::port_session::RequestDeclaration,
-        generation: Generation,
-        attempt_limit: std::num::NonZeroU32,
-        fee: FeeRefund,
-    ) -> Result<super::NativeRequestMoney, NativeAdmissionError> {
-        self.money
-            .admit_existing_selected(request, declaration, generation, attempt_limit, fee)
-    }
-
     #[must_use]
     pub fn new(
         money: Arc<PlaneMoney>,

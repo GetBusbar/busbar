@@ -71,7 +71,6 @@ fn laneless_unit(cm: &CostBasis, key: &VirtualKey, now: u64, id: u8) -> UnitChec
         audit: Some(b"{}".to_vec().into()),
         measurement: None,
         unread: None,
-        partitions: None,
     }
 }
 

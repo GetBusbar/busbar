@@ -35,9 +35,7 @@ const TAG: &str = "unit.accrued";
 const MEASUREMENT_TAG: &str = "measurement.accrued";
 const PARTITIONED_TAG: &str = "unit.partitioned.v1";
 fn checkpoint_tag(snapshot: &UnitCheckpoint) -> &'static str {
-    if snapshot.partitions.is_some() {
-        PARTITIONED_TAG
-    } else if snapshot.measurement.is_some() {
+    if snapshot.measurement.is_some() {
         MEASUREMENT_TAG
     } else {
         TAG
@@ -567,13 +565,12 @@ impl StoreUnitCheckpoints {
         {
             return Err(refusal("host measurement evidence exceeds bound"));
         }
-        if (head.version == 2) != (tag == Some(PARTITIONED_TAG)) {
+        // A selected checkpoint (a pre-release record: no released build wrote one) is refused by
+        // name, never read.
+        if tag == Some(PARTITIONED_TAG) || head.version == 2 {
             return Err(refusal(
-                "checkpoint head version differs from its signed domain",
+                crate::governance::unit_checkpoint::partitions::RETIRED_PARTITIONS,
             ));
-        }
-        if tag == Some(PARTITIONED_TAG) {
-            crate::governance::unit_checkpoint::partitions::check_encoded(encoded)?;
         }
         let snapshot: UnitCheckpoint = busbar_contract::json::parse(encoded).map_err(error)?;
         snapshot.validate()?;
@@ -1051,7 +1048,7 @@ impl StoreUnitCheckpoints {
                 continue;
             };
             let head = Head {
-                version: if snapshot.partitions.is_some() { 2 } else { 1 },
+                version: 1,
                 node: self.evidence.node,
                 sequence: record.node_seq,
                 revision: snapshot.revision,
@@ -1122,11 +1119,6 @@ impl StoreUnitCheckpoints {
                 return Err(refusal(
                     "running money checkpoint would overwrite selected custody",
                 ));
-            }
-            if selected.partitions.is_some() || snapshot.partitions.is_some() {
-                crate::governance::unit_checkpoint::partitions::validate_successor(
-                    &selected, snapshot,
-                )?;
             }
         }
         let encoded = crate::off_path::governance::runtime::unit_checkpoint_store_encode(snapshot)
@@ -1228,17 +1220,13 @@ impl StoreUnitCheckpoints {
         if selected != *snapshot {
             return Err(refusal("terminal running money custody changed"));
         }
-        let retired = if snapshot.partitions.is_none() {
-            super::persistence::recovery::terminal_receipts(
-                &self.evidence.store,
-                self.evidence.node,
-                snapshot.terminal.as_deref().unwrap_or_default(),
-            )
-            .await
-            .map_err(error)?
-        } else {
-            Vec::new()
-        };
+        let retired = super::persistence::recovery::terminal_receipts(
+            &self.evidence.store,
+            self.evidence.node,
+            snapshot.terminal.as_deref().unwrap_or_default(),
+        )
+        .await
+        .map_err(error)?;
         Ok(Some(Row {
             snapshot: snapshot.clone(),
             record,

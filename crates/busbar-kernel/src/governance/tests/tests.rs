@@ -6736,7 +6736,6 @@ fn exhausted_unit(
         audit: Some(b"{}".to_vec().into()),
         measurement: None,
         unread: None,
-        partitions: None,
     }
 }
 
