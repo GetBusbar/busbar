@@ -954,3 +954,27 @@ fn the_served_audit_keys_response_is_the_trusted_key_input() {
         "one page of several is not the key set"
     );
 }
+
+/// FORMATS2 (designer 1A-switch (a), FORMATS-PUBLISHED-NAMES: unreachable read arms go): no
+/// 1.6.0 node publishes a record under the dev builds' digest recipes `v2`, `v4`, `v5`, `v6` (1.5.5
+/// named no recipe), so the verifier has no arm for them; the selected-billing link recipe takes a
+/// name no build wrote before (a dev build published `busbar.audit.link.v2`).
+#[test]
+fn retired_recipe_names_are_refused_and_the_billing_link_has_a_fresh_name() {
+    for retired in [
+        "busbar.audit.digest.v2",
+        "busbar.audit.digest.v4",
+        "busbar.audit.digest.v5",
+        "busbar.audit.digest.v6",
+        "busbar.audit.link.v2",
+    ] {
+        assert!(recipe(retired).is_err(), "{retired} still has a read arm");
+    }
+    for kept in [
+        "busbar.audit.digest.v7",
+        "busbar.audit.link.v1",
+        "busbar.audit.billing_link.v1",
+    ] {
+        assert!(recipe(kept).is_ok(), "{kept} has no read arm");
+    }
+}
