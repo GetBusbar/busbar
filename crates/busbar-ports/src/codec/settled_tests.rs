@@ -27,7 +27,7 @@ fn cfg(w: &mut Reply, section: u32, name: &str, value: &[u8]) {
 }
 
 fn settled(w: &Reply) -> Result<Option<SettledOut<'_>>, RecErr> {
-    settled_records(Records::new(w.as_bytes()), true)
+    settled_records(Records::new(w.as_bytes()), None)
 }
 
 #[test]
@@ -41,30 +41,36 @@ fn converting_open_without_config_is_unchanged_and_canonical_open_refuses_core_f
     const CANONICAL: bool = false;
     let empty = open();
     // #432: a converting open that answers no CONFIG leaves the bag unchanged; core settles it as bound.
+    assert!(for_purpose(
+        Records::new(empty.as_bytes()),
+        CONVERT_UNSTAMPED,
+        KindCode::Store
+    )
+    .unwrap()
+    .is_none());
     assert!(
-        for_purpose(Records::new(empty.as_bytes()), CONVERT_UNSTAMPED, false)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        for_purpose(Records::new(empty.as_bytes()), CANONICAL, false)
+        for_purpose(Records::new(empty.as_bytes()), CANONICAL, KindCode::Store)
             .unwrap()
             .is_none()
     );
     let mut w = open();
     w.put(tag::CONFIG, b"{}").unwrap();
-    assert!(
-        for_purpose(Records::new(w.as_bytes()), CONVERT_UNSTAMPED, false)
-            .unwrap()
-            .is_some()
-    );
+    assert!(for_purpose(
+        Records::new(w.as_bytes()),
+        CONVERT_UNSTAMPED,
+        KindCode::Store
+    )
+    .unwrap()
+    .is_some());
     cfg(&mut w, core_cfg::LIFT, "", br#""/token""#);
-    assert!(for_purpose(Records::new(w.as_bytes()), CANONICAL, false).is_err());
-    assert!(
-        for_purpose(Records::new(w.as_bytes()), CONVERT_UNSTAMPED, false)
-            .unwrap()
-            .is_some()
-    );
+    assert!(for_purpose(Records::new(w.as_bytes()), CANONICAL, KindCode::Store).is_err());
+    assert!(for_purpose(
+        Records::new(w.as_bytes()),
+        CONVERT_UNSTAMPED,
+        KindCode::Store
+    )
+    .unwrap()
+    .is_some());
 }
 
 /// A canonical open converting an older section of a stamped document may hand back the operator's root as
@@ -80,12 +86,12 @@ fn canonical_open_admits_only_trust_approval_core_fragments() {
         "billing",
         br#"{"root":{"mechanism":"jws_issuer_key","key":"k"}}"#,
     );
-    let got = for_purpose(Records::new(w.as_bytes()), CANONICAL, false)
+    let got = for_purpose(Records::new(w.as_bytes()), CANONICAL, KindCode::Store)
         .unwrap()
         .expect("the conversion's CONFIG");
     assert_eq!(got.core_cfg.count(), 1);
     cfg(&mut w, core_cfg::LIMITS, "", b"{}");
-    assert!(for_purpose(Records::new(w.as_bytes()), CANONICAL, false).is_err());
+    assert!(for_purpose(Records::new(w.as_bytes()), CANONICAL, KindCode::Store).is_err());
 }
 
 #[test]
@@ -174,7 +180,7 @@ fn an_answer_without_a_leading_instance_is_refused() {
     let mut w = Reply::new();
     w.put(tag::CONFIG, b"{}").unwrap();
     assert!(settled(&w).is_err());
-    assert!(settled_records(Records::new(&[]), false).is_err());
+    assert!(settled_records(Records::new(&[]), Some(KindCode::Store)).is_err());
 }
 
 #[test]
@@ -249,11 +255,47 @@ fn only_export_open_admits_a_trailing_custody_record() {
             },
         )
         .unwrap();
-    assert!(for_purpose(Records::new(reply.as_bytes()), false, true)
-        .unwrap()
-        .is_none());
+    assert!(
+        for_purpose(Records::new(reply.as_bytes()), false, KindCode::Export)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(
-        for_purpose(Records::new(reply.as_bytes()), false, false).err(),
+        for_purpose(Records::new(reply.as_bytes()), false, KindCode::Store).err(),
         Some(RecErr::Unknown(CUSTODY))
     );
+}
+
+/// INTERFACE-MOVE row 26: an auth open may end its answer with its AUTHORIZATION_ENDPOINT statement, after any
+/// CONFIG; the settled part stops before it (the auth decoder judges it). No other kind's open may: there the
+/// same number is another kind's record, and out of place.
+#[test]
+fn only_an_auth_open_admits_a_trailing_authorization_statement() {
+    use busbar_plugin_abi::auth::tag::AUTHORIZATION_ENDPOINT;
+    const BAG: &[u8] = br#"{"issuer":"https://idp.example.com"}"#;
+    let mut reply = open();
+    reply.put(tag::CONFIG, BAG).unwrap();
+    reply
+        .put_text(AUTHORIZATION_ENDPOINT, "https://idp.example.com/authorize")
+        .unwrap();
+    let got = for_purpose(Records::new(reply.as_bytes()), false, KindCode::Auth)
+        .expect("an auth open may state its authorization endpoint last")
+        .expect("the CONFIG before it is the settled bag");
+    assert_eq!(got.config, BAG);
+    for kind in [
+        KindCode::Store,
+        KindCode::Secret,
+        KindCode::Hook,
+        KindCode::Export,
+        KindCode::Plane,
+        KindCode::Transport,
+    ] {
+        assert_eq!(
+            for_purpose(Records::new(reply.as_bytes()), false, kind).err(),
+            Some(RecErr::Unknown(AUTHORIZATION_ENDPOINT)),
+            "{kind:?}"
+        );
+    }
+    // Kind-blind (limits only) reads up to it as well.
+    assert!(settled(&reply).is_ok());
 }

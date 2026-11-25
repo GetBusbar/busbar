@@ -106,6 +106,7 @@ fn configure_every_plane(app: &mut busbar_kernel::state::App) {
         instance: PROBE_PLANE,
         section: PROBE_TERM,
         kinds: &[PROBE_KIND],
+        price_optional: &[],
         classes: &[],
         legacy: false,
         required_sections: &[],

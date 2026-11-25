@@ -351,3 +351,53 @@ async fn serving_longer_than_the_budget_cuts_nothing_before_the_first_signal() {
     assert_eq!(code, 0, "nothing was cut, so the writer retires");
     assert_eq!(drain.detached(), 0, "no detach before the first broadcast");
 }
+
+// ---- FIX ROUND 6 B (features doctor): the stop path writes the login audit gate's held count ----
+//
+// Ported onto dev's one writer (2B-features 20:15 P2, P3): the guard is kept in the process
+// refresher, as `LoginGuard::kept` keeps the node's, so the drain's `refresh::last_pass` reaches it.
+
+static LOGIN_STOP_ROWS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn capture_login_stop(action: &str, resource: &str, _: &'static str, _: &str) {
+    LOGIN_STOP_ROWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((action.into(), resource.into()));
+}
+
+/// A guard holds a suppressed count of its current minute (so no sweep may write it yet); the
+/// stop's audit drain, awaited, writes it as one `auth.login_throttled.suppressed` row before the
+/// last audit flush. Its own result concerns the process's audit log, not this guard's sink.
+#[tokio::test(flavor = "current_thread")]
+async fn the_audit_drain_writes_a_login_count_the_gate_still_holds() {
+    let guard = std::sync::Arc::new(busbar_kernel::auth::login_limits::LoginGuard::with_sink(
+        capture_login_stop,
+    ));
+    let kept = std::sync::Arc::downgrade(&guard)
+        as std::sync::Weak<dyn busbar_kernel::refresh::Refreshable>;
+    busbar_kernel::refresh::keep(
+        kept,
+        std::time::Instant::now() + std::time::Duration::from_secs(3600),
+    )
+    .expect("the process refresher keeps the guard");
+    let now = busbar_kernel::store::now();
+    assert!(guard.admit_audit("auth.login_failed", "login:idp:declined:drain", now));
+    for _ in 0..2 {
+        assert!(!guard.admit_audit("auth.login_failed", "login:idp:declined:drain", now));
+    }
+    let _drained = drain_audit_queue().await;
+    let summaries: Vec<String> = LOGIN_STOP_ROWS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|(action, _)| action == "auth.login_throttled.suppressed")
+        .map(|(_, count)| count.clone())
+        .collect();
+    assert_eq!(
+        summaries,
+        ["2"],
+        "the stop's audit drain writes the count the gate still held, once"
+    );
+    drop(guard);
+}

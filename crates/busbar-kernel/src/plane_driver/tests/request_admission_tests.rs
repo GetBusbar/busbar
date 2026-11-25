@@ -488,11 +488,11 @@ fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
         assert!(view
             .budgets
             .iter()
-            .any(|bucket| bucket.pool.as_deref() == Some("p")));
+            .any(|bucket| bucket.member_set.as_deref() == Some("p")));
         assert!(view
             .budgets
             .iter()
-            .all(|bucket| bucket.pool.as_deref() != Some("q")));
+            .all(|bucket| bucket.member_set.as_deref() != Some("q")));
         assert_eq!(view.rate_headroom, Some(0.8));
     }
     let other_store = futures::executor::block_on(crate::real_store::core());
@@ -548,11 +548,11 @@ fn real_admission_view_keeps_selected_pool_and_rejects_retired_authority() {
     assert!(child_view
         .budgets
         .iter()
-        .any(|bucket| bucket.pool.as_deref() == Some("p")));
+        .any(|bucket| bucket.member_set.as_deref() == Some("p")));
     assert!(child_view
         .budgets
         .iter()
-        .all(|bucket| bucket.pool.as_deref() != Some("q")));
+        .all(|bucket| bucket.member_set.as_deref() != Some("q")));
     money.settle_end_as(
         child.unit(),
         UnitEnd {

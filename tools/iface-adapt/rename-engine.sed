@@ -20,7 +20,6 @@ s/busbar_plugin_abi::Export([^A-Za-z_0-9])/busbar_kind_export::Export\1/g
 s/busbar_plugin_abi::Plane([^A-Za-z_0-9])/busbar_kind_plane::Plane\1/g
 s/busbar_plugin_abi::Transport([^A-Za-z_0-9])/busbar_kind_transport::Transport\1/g
 # 3. Single-kind modules that leave the shared crate.
-s/busbar_plugin_abi::fallback_usage/busbar_kind_plane::fallback_usage/g
 s/busbar_plugin_abi::resource_admission/busbar_kind_plane::resource_admission/g
 s/busbar_plugin_abi::memio/busbar_kind_transport_hyper::memio/g
 # 4. The grouped imports (the shapes the engine has).

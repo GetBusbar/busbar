@@ -417,6 +417,9 @@ mod admin_telemetry;
 #[path = "admin_application/plugin_artifact_cas.rs"]
 mod admin_plugin_artifact_cas;
 
+#[path = "admin_application/authorization_origin_reload.rs"]
+mod admin_authorization_origin_reload;
+
 #[path = "admin_application/installed_schema.rs"]
 mod admin_installed_schema;
 

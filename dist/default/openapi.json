@@ -11394,12 +11394,54 @@
         },
         "noun": "plane_push_failed"
       },
+      "plane_push_held_refused": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_held_refused"
+      },
       "plane_push_refused": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"
         },
         "noun": "plane_push_refused"
+      },
+      "plane_push_target_deleted": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_target_deleted"
+      },
+      "plane_push_target_removed": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_target_removed"
+      },
+      "plane_push_target_replaced": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_target_replaced"
+      },
+      "plane_push_target_set": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_target_set"
+      },
+      "plane_push_target_unopened": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plane_push_target_unopened"
       },
       "plane_record_write": {
         "data_schema": {
@@ -11423,6 +11465,13 @@
         "noun": "plane_usage_undeclared"
       },
       "plugin.admitted.untrusted": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plugin"
+      },
+      "plugin.authorization_origin_changed": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"
@@ -11485,6 +11534,13 @@
         },
         "noun": "plugin"
       },
+      "plugin.private_reach_refused": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plugin"
+      },
       "plugin.refusals": {
         "data_schema": {
           "additionalProperties": true,
@@ -11541,6 +11597,13 @@
         },
         "noun": "provision_refused"
       },
+      "self_serve.adopt": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "self_serve"
+      },
       "self_serve.mint": {
         "data_schema": {
           "additionalProperties": true,
@@ -11582,6 +11645,13 @@
           "type": "object"
         },
         "noun": "ticket_signing_rotated"
+      },
+      "transport_residue_closed": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "transport_residue_closed"
       },
       "trust_approve": {
         "data_schema": {

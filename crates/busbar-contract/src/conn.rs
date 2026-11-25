@@ -825,12 +825,6 @@ impl HeadDefaults {
     }
 }
 
-/// THE CREDENTIAL A UNIT LENDS its passthrough member (the kernel's caller-credential lending): the
-pub trait LendCredential: Send + Sync {
-    /// The credential `unit`'s caller presented, while the unit runs; `None` when it presented
-    fn lent(&self, unit: u64) -> Option<crate::redacted::SharedSecret>;
-}
-
 /// THE OPENER'S SEALED FIELDS (TSEAL): a field of this name in an open's fields is the HOST'S,
 pub const SEALED_FIELDS_FIELD: &str = "busbar-sealed-fields";
 

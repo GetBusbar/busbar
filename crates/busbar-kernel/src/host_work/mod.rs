@@ -151,15 +151,9 @@ pub fn reference_text(r: &Reference) -> String {
     hex::encode(r)
 }
 
-#[must_use]
-pub fn parse_reference(text: &[u8]) -> Option<Reference> {
-    if text.len() != 32 || !text.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        return None;
-    }
-    let mut r = [0u8; 16];
-    hex::decode_to_slice(text, &mut r).ok()?;
-    Some(r)
-}
+// A work reference text (32 lowercase hex digits) as its 16 bytes: the ONE parser; busbar-ports owns it (a plane's
+// RUN_USAGE run is read through it at decode, J1a, and busbar-ports is below the kernel).
+pub use busbar_ports::codec::plane::parse_work_reference as parse_reference;
 
 /// One handle, as the book and its row hold it.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -14,7 +14,18 @@ pub(crate) struct Reservation {
     prior: Weak<App>,
     owner: Weak<Context>,
     published: AtomicBool,
+    /// What the candidate's build named in the at-rest key marker before its keys are installed
+    /// for sealing (Designer 2A-sec 22:34 g2): carried with the built candidate, restored by
+    /// compare-and-set at the transaction's exit when the candidate is not published.
+    named: std::sync::Mutex<Vec<NamedKeys>>,
 }
+
+/// One at-rest key marker write a candidate's build made (`AtRestMarker::name_before_sealing`):
+/// the marker and what it named before and after.
+type NamedKeys = (
+    Arc<crate::governance::at_rest::marker::AtRestMarker>,
+    crate::governance::at_rest::marker::Named,
+);
 
 impl Reservation {
     pub(crate) fn epoch(&self) -> u64 {
@@ -45,6 +56,19 @@ impl Reservation {
 
     pub(crate) fn publish(&self) {
         self.published.store(true, Ordering::Release);
+    }
+
+    /// Carry what the candidate's build named in the at-rest key marker (Designer 2A-sec 22:34
+    /// g2): [`Context::restore_unpublished`] restores it should this candidate not be published.
+    pub(crate) fn carry_named(
+        &self,
+        marker: Arc<crate::governance::at_rest::marker::AtRestMarker>,
+        named: crate::governance::at_rest::marker::Named,
+    ) {
+        self.named
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((marker, named));
     }
 }
 
@@ -84,9 +108,41 @@ impl Context {
             prior: Arc::downgrade(&expected),
             owner: Arc::downgrade(self),
             published: AtomicBool::new(false),
+            named: std::sync::Mutex::new(Vec::new()),
         });
         *held = Some(Arc::clone(&reservation));
         Ok(reservation)
+    }
+
+    /// THE ONE EXIT that drops an unpublished candidate (Designer 2A-sec 22:34 g2): when the
+    /// transaction ends and its candidate was not published (its build, or a step after the build,
+    /// failed; or it answered without committing), what that candidate's build named in the
+    /// at-rest key marker is restored, each write by compare-and-set ([`AtRestMarker::unname`]):
+    /// its keys were never installed for sealing, so the unchanged running config stays bootable.
+    /// A marker a later write moved is left as it is. A restore that fails is logged; the
+    /// transaction's answer is unchanged. Off the request path: the config transaction's own task.
+    ///
+    /// [`AtRestMarker::unname`]: crate::governance::at_rest::marker::AtRestMarker::unname
+    pub(crate) async fn restore_unpublished(&self) {
+        let held = self.reservation.lock().await.clone();
+        let Some(reservation) = held.filter(|reservation| reservation.pending()) else {
+            return;
+        };
+        let named = std::mem::take(
+            &mut *reservation
+                .named
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for (marker, named) in named.into_iter().rev() {
+            if let Err(error) = marker.unname(named).await {
+                tracing::warn!(
+                    error = %error,
+                    "auth.signing_key: the at-rest key marker could not be restored after the \
+                     failed apply"
+                );
+            }
+        }
     }
 }
 

@@ -1115,3 +1115,7 @@ mod openapi_evolution;
 /// DOCS160-GUARD: every docs term exists in what the 1.6.0 binary declares.
 #[path = "docs_terms.rs"]
 mod docs_terms;
+
+/// FINISH-g4-plugin-login T6: the docs say native hosted sign-in is served.
+#[path = "hosted_login_docs.rs"]
+mod hosted_login_docs;

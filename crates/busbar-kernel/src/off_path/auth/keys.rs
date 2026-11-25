@@ -135,11 +135,12 @@ pub(crate) mod self_keys {
                 .await
                 .map_err(|detail| ExchangeError::MintFailed(detail.into()))?;
 
-            mint_provisioned_self_key(
+            mint_provisioned_self_key_through(
                 Arc::clone(&self.gov),
                 op,
                 principal,
                 &self.provider,
+                self.unnamed,
                 self.allowed_scopes.as_deref(),
                 exp,
                 now,
@@ -148,11 +149,36 @@ pub(crate) mod self_keys {
         }
     }
 
+    /// The token exchange's mint of a provisioned self key (an unnamed binding is adopted).
+    #[cfg(test)]
     pub(crate) async fn mint_provisioned_self_key(
         gov: Arc<GovState>,
         op: crate::governance::SelfMintOp,
         principal: &Principal,
         provider: &str,
+        allowed_scopes: Option<&[busbar_contract::records::ScopeRef]>,
+        exp: u64,
+        now: u64,
+    ) -> Result<IssuedKey, ExchangeError> {
+        mint_provisioned_self_key_through(
+            gov,
+            op,
+            principal,
+            provider,
+            crate::governance::UnnamedBinding::Adopt,
+            allowed_scopes,
+            exp,
+            now,
+        )
+        .await
+    }
+
+    pub(crate) async fn mint_provisioned_self_key_through(
+        gov: Arc<GovState>,
+        op: crate::governance::SelfMintOp,
+        principal: &Principal,
+        provider: &str,
+        unnamed: crate::governance::UnnamedBinding,
         allowed_scopes: Option<&[busbar_contract::records::ScopeRef]>,
         exp: u64,
         now: u64,
@@ -165,6 +191,7 @@ pub(crate) mod self_keys {
             op,
             &principal.id,
             provider,
+            unnamed,
             allowed_scopes,
             exp,
             now,

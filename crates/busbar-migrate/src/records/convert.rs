@@ -13,7 +13,7 @@ use busbar_contract::records::{
 };
 use busbar_contract::secure::SecureString;
 
-use super::{AuditRow, Metering, Native, Refusal, Seal, SelfId, Units, UsageCell};
+use super::{AuditRow, Metering, Native, Refusal, Seal, SelfKeys, Units, UsageCell};
 
 /// The largest 1.5.5 whole-unit counter 1.6.0 stores: `u64::MAX / 10^6`.
 pub const MAX_WHOLE_UNITS: u64 = u64::MAX / 1_000_000;
@@ -148,7 +148,7 @@ pub(super) fn row(
     key: &[u8],
     value: &[u8],
     seal: Option<Seal<'_>>,
-    self_id: Option<SelfId<'_>>,
+    self_id: Option<SelfKeys<'_>>,
     grant_kind: Option<&str>,
 ) -> Result<Row, Refusal> {
     let tag = cells::tag_of(key).unwrap_or(0);
@@ -217,7 +217,7 @@ pub(super) fn row(
 /// `grant_kind` is the stored scope kind of its grant ([`super::Inputs::grant_kind`]).
 fn key_row(
     cols: &Cols<'_>,
-    self_id: Option<SelfId<'_>>,
+    self_id: Option<SelfKeys<'_>>,
     grant_kind: Option<&str>,
 ) -> Result<(VirtualKey, bool), Refusal> {
     // Column 3 is the 1.5.5 grant: its stored scope kind is the one the plane declaring the 1.5.5

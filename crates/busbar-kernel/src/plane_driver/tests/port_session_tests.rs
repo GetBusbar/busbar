@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use busbar_plugin_abi::plane::{
     ATT_DECLINE, ATT_HARD, ATT_RELAY, ATT_RETRY, AUDIT_APPLIED, AUDIT_REJECTED, FROM_CLIENT,
-    FROM_CORE, FROM_UPSTREAM, SRC_ESTIMATED, SRC_REPORTED,
+    FROM_CORE, FROM_UPSTREAM, SRC_REPORTED,
 };
 use busbar_ports::plane::{PlaneIn, PlaneOut, TargetIn};
 use busbar_ports::{FactRef, FactVal, PortError};
@@ -28,7 +28,7 @@ enum It {
     Prepared(
         &'static [(
             &'static str,
-            busbar_plugin_abi::fallback_usage::EstimateValue,
+            busbar_ports::codec::fallback_wire::EstimateValue,
         )],
     ),
     /// [`It::Prepared`] stated for attempt `n`: a retry's preparation names its own attempt.
@@ -36,7 +36,7 @@ enum It {
         u32,
         &'static [(
             &'static str,
-            busbar_plugin_abi::fallback_usage::EstimateValue,
+            busbar_ports::codec::fallback_wire::EstimateValue,
         )],
     ),
     /// UP_NEW: opens upstream exchange `n` on the session's current target.
@@ -76,7 +76,7 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
     for it in items {
         sink(match it {
             It::Prepared(entries) | It::PreparedAt(_, entries) => {
-                use busbar_plugin_abi::fallback_usage as wire;
+                use busbar_ports::codec::fallback_wire as wire;
                 let attempt = match it {
                     It::PreparedAt(attempt, _) => *attempt,
                     _ => 1,
@@ -121,16 +121,16 @@ fn play(items: &[It], sink: &mut dyn FnMut(PlaneOut<'_>)) {
                 outbound: 0,
             },
             It::AttemptUsage => {
-                PlaneOut::AttemptUsage(busbar_plugin_abi::fallback_usage::AttemptUsage {
+                PlaneOut::AttemptUsage(busbar_ports::codec::fallback_wire::AttemptUsage {
                     attempt: 1,
                     class: "tokens",
                     amount: 7,
                     scale: 0,
-                    source: busbar_plugin_abi::fallback_usage::UsageSource::Reported,
+                    source: busbar_ports::codec::fallback_wire::UsageSource::Reported,
                 })
             }
             It::SelectedResource | It::SelectedResourceAt(_) => {
-                PlaneOut::SelectedResource(busbar_plugin_abi::fallback_usage::SelectedResource {
+                PlaneOut::SelectedResource(busbar_ports::codec::fallback_wire::SelectedResource {
                     attempt: match it {
                         It::SelectedResourceAt(attempt) => *attempt,
                         _ => 1,
@@ -326,7 +326,7 @@ fn an_unsolicited_upstream_echo_releases_neither_emits_nor_usage() {
 /// A session handle that says when it was dropped (a drop without `end` is a cancel).
 #[test]
 fn complete_preparation_requires_every_declared_class_before_any_effect() {
-    use busbar_plugin_abi::fallback_usage::{self as wire, EstimateValue};
+    use busbar_ports::codec::fallback_wire::{self as wire, EstimateValue};
     const COMPLETE: &[(&str, EstimateValue)] = &[
         ("tokens", EstimateValue::Unknown),
         (
@@ -340,7 +340,7 @@ fn complete_preparation_requires_every_declared_class_before_any_effect() {
     const PARTIAL: &[(&str, EstimateValue)] = &[("tokens", EstimateValue::Unknown)];
     for (entries, valid) in [(PARTIAL, false), (COMPLETE, true)] {
         let script = Script {
-            facts: busbar_plugin_abi::plane::FB_PREPARED_ESTIMATES,
+            facts: busbar_ports::codec::fallback_wire::words::FB_PREPARED_ESTIMATES,
             classes: ["tokens", "requests"]
                 .into_iter()
                 .map(|class| busbar_ports::plane::UsageClass {
@@ -384,7 +384,7 @@ fn complete_preparation_requires_every_declared_class_before_any_effect() {
 #[test]
 fn later_forward_rejects_prior_attempt_owned_session_usage() {
     let script = Script {
-        facts: busbar_plugin_abi::plane::FB_ATTEMPT_USAGE,
+        facts: busbar_ports::codec::fallback_wire::words::FB_ATTEMPT_USAGE,
         classes: vec![busbar_ports::plane::UsageClass {
             class: "tokens".into(),
             unit: busbar_plugin_abi::plane::UNIT_COUNT,
@@ -572,7 +572,7 @@ fn a_forward_with_its_wants_is_one_forward() {
     let (task, first) = Task::begin(&script, &req(), b"", &fx).unwrap();
     let forward = first.forward.unwrap();
     assert!(forward.stream);
-    assert_eq!(forward.wants, vec![(0x100, FactVal::U(7))]);
+    assert_eq!(forward.wants().to_vec(), vec![(0x100, FactVal::U(7))]);
     assert!(first.client.is_empty());
     assert!(task.open());
 }
@@ -650,7 +650,10 @@ fn a_deferred_forward_in_a_from_core_answer_is_the_first_forward() {
     let (mut task, first) = Task::begin(&script, &req(), b"", &fx).unwrap();
     assert!(first.forward.is_none());
     let answer = task.piece(FROM_CORE, 0, 0, b"", &fx).unwrap();
-    assert_eq!(answer.forward.unwrap().wants, vec![(0x104, FactVal::U(3))]);
+    assert_eq!(
+        answer.forward.unwrap().wants().to_vec(),
+        vec![(0x104, FactVal::U(3))]
+    );
 }
 
 /// C-PLANE-DEFERRED-FORWARD (ABI-MIN3-INTERFACE §14; the arm busbar-plugin-test `c_plane_deferred_forward.rs`
@@ -1096,10 +1099,8 @@ fn usage_is_cumulative_across_answers_and_the_last_value_stands() {
     let script = Script {
         classes: declared(&[TOKENS]),
         request: vec![It::Usage(TOKENS, 5, 0, SRC_REPORTED)],
-        end: vec![
-            It::Usage(TOKENS, 9, 0, SRC_REPORTED),
-            It::Usage(TOKENS, 2, 0, SRC_ESTIMATED),
-        ],
+        // INTERFACE-MOVE row 20 (doctor-authorised): reported is the one source; the last value stands.
+        end: vec![It::Usage(TOKENS, 9, 0, SRC_REPORTED)],
         ..Script::default()
     };
     pieces(&script, vec![vec![It::Usage(TOKENS, 7, 0, SRC_REPORTED)]]);
@@ -1115,7 +1116,7 @@ fn usage_is_cumulative_across_answers_and_the_last_value_stands() {
         .iter()
         .map(|r| (r.amount, r.source))
         .collect();
-    assert_eq!(kept, vec![(9, SRC_REPORTED), (2, SRC_ESTIMATED)]);
+    assert_eq!(kept, vec![(9, SRC_REPORTED)]);
 }
 
 /// The usage classes a scripted plane declares at describe (unit 0: no attempt-usage rule applies).

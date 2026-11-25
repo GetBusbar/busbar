@@ -21,7 +21,6 @@ use busbar_contract::plane::metric_labels;
 use busbar_plugin_abi::fail::fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S};
 use busbar_plugin_abi::fail::refused::R_INVALID;
 use busbar_plugin_abi::fail::{failed, CallError, FaultReason};
-use busbar_plugin_abi::fallback_usage::{self as attempt_wire, SelectedResource};
 use busbar_plugin_abi::host_side::answer::{
     top_level, Answer, DeferredAnswer, MetricObsIn, Refusal, Unwalked,
 };
@@ -37,10 +36,15 @@ use busbar_plugin_abi::records::{
 };
 use busbar_plugin_abi::types::{Bytes, Slice, Status, Str};
 use busbar_plugin_abi::vocab::route1;
+use busbar_ports::codec::fallback_wire::words::{
+    tag as rt, FB_ATTEMPT_USAGE, FB_PREPARED_ESTIMATES,
+};
+use busbar_ports::codec::fallback_wire::{self as attempt_wire, SelectedResource};
 
 use crate::instance::ErrorBook;
 use busbar_ports::codec::fallback_usage::Declaration;
-use busbar_ports::codec::plane::decode_provider_schema;
+use busbar_ports::codec::plane::{decode_provider_schema, decode_run_usage};
+use busbar_ports::plane::wants::{is_want, ACCEPT_NEEDS_MAX, STICKY_KEY_MAX};
 use busbar_ports::plane::{
     core_carrier, route_who, route_who_of, HeadSpan, PlaneIn, PlaneOut, PlanePort, PlaneSession,
     RouteInfo, RouteMedia, TargetIn, UsageClass,
@@ -92,6 +96,9 @@ pub struct PlaneDescribe {
     /// is decoded, so a session that freezes its declaration shares them and copies none.
     pub usage_classes: Arc<[UsageClass]>,
     pub attempt_classes: Arc<[Box<str>]>,
+    /// INTERFACE-MOVE row 10: the declared usage classes that state UC_PRICE_OPTIONAL (they may stay unpriced
+    /// and then cost nothing); every other declared class is price-required, judged once at config apply.
+    pub price_optional: Vec<Box<str>>,
     pub tick_s: Option<u64>,
     /// D_ADMIN_OPENAPI: the OpenAPI fragment of the ROUTE_ADMIN routes, for K8's admin document merge (round 8).
     pub admin_openapi: Option<Box<str>>,
@@ -180,6 +187,14 @@ pub struct PlaneDescribe {
     /// D_UPSTREAM_CARRIER*: the head fields the plane's upstream protocol carries a credential in, in describe
     /// order (lowercase exact names, at most 16, none twice). Core unions them into its declared carrier set.
     pub upstream_carriers: Vec<Box<str>>,
+    /// D_HELD_PUSH, at most once: the plane's sessions state PUSH_TARGET and the held PUSH; core assembles held
+    /// push for the instance only then. `false`: the plane states it not (a describe written before the item).
+    pub held_push: bool,
+    /// D_PROTOCOL_CALLER_CARRIER*: per protocol word (one of [`Self::protocols`]), the head fields a caller may present
+    /// its own upstream credential on, in describe (preference) order: at most
+    /// `plane::CALLER_CARRIERS_PER_PROTOCOL` per word, no field twice for one word, header place only, no proof flag.
+    /// Empty: no protocol of the plane can be a Caller source.
+    pub caller_carriers: Vec<busbar_ports::plane::ProtocolCallerCarrier>,
 }
 
 /// D_MOUNT's grammar: `/` then one or more `/`-separated segments of RFC 3986 unreserved characters
@@ -288,6 +303,16 @@ const SESSION_CEILING_MAX_S: u64 = u64::MAX / 1_000_000_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DescribeInvalid(pub &'static str);
 
+/// Whether a describe refusal names a word the plugin interface retired: a retired describe item
+/// (`describe.retired`, on the plane's `RETIRED_TAGS`) or a retired fact bit (CN1, INTERFACE-MOVE row 1-I). The
+/// registry's admission codes it as the retired-word refusal (BUSBAR-7115) besides refusing the image.
+pub(crate) fn retired_describe(refused: DescribeInvalid) -> bool {
+    matches!(
+        refused.0,
+        "describe.retired" | "describe.attempt_usage" | "describe.prepared_estimates"
+    )
+}
+
 /// Decodes the plane describe items under the §8.6 describe rules. `methods`/`facts` are the image's D_METHODS
 /// and D_FACTS. Generic items (tags below 0x0100) are the registry's and are skipped here. D_PROTOCOL_AUTH is
 /// judged here (shape, declared word, one per word) and read by core from the describe's items.
@@ -297,18 +322,21 @@ pub fn decode_describe(
     facts: u64,
 ) -> Result<PlaneDescribe, DescribeInvalid> {
     // CN1 (designer ruling DELETE): attempt usage and prepared estimates are not served. A plane
-    // that declares either fact is refused at load, and the refusal names the fact.
-    if facts & p::FB_ATTEMPT_USAGE != 0 {
+    // that declares either fact is refused at load, and the refusal names the fact. INTERFACE-MOVE row 1-I:
+    // both bits are retired values of the plane interface (`p::RETIRED_VALUES`), refused here for ever.
+    if facts & FB_ATTEMPT_USAGE != 0 {
         return Err(DescribeInvalid("describe.attempt_usage"));
     }
-    if facts & p::FB_PREPARED_ESTIMATES != 0 {
+    if facts & FB_PREPARED_ESTIMATES != 0 {
         return Err(DescribeInvalid("describe.prepared_estimates"));
     }
     let mut d = PlaneDescribe::default();
     // The two class lists grow here as the describe is read and become the describe's shared
     // lists once it is whole.
     let mut usage_classes: Vec<UsageClass> = Vec::new();
-    let mut attempt_classes: Vec<Box<str>> = Vec::new();
+    // INTERFACE-MOVE row 1-I: D_ATTEMPT_CLASS is retired (a describe stating it is refused below), so no image
+    // declares an attempt class.
+    let attempt_classes: Vec<Box<str>> = Vec::new();
     let mut protocol_auth_words: Vec<&str> = Vec::new();
     let mut resource_routes: Vec<(u32, Vec<Box<str>>)> = Vec::new();
     // D_ROUTE_CHARGES bodies, judged once the routes, their admissions and the classes are known.
@@ -401,7 +429,7 @@ pub fn decode_describe(
             }
             t::D_USAGE_CLASS => {
                 let bad = DescribeInvalid("describe.usage_class");
-                if facts & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0
+                if facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0
                     && usage_classes.len() >= attempt_wire::MAX_CLASSES
                 {
                     return Err(bad);
@@ -409,7 +437,7 @@ pub fn decode_describe(
                 let (u, tail) = rec.pod_tail::<p::UsageClassRec>().map_err(|_| bad)?;
                 let class = class_text(tail).map_err(|_| bad)?;
                 let e = u.expected_units;
-                if u._r != 0
+                if u.flags & !p::UC_PRICE_OPTIONAL != 0
                     || !(p::UNIT_COUNT..=p::UNIT_CHARACTERS).contains(&u.unit)
                     || p::RETIRED_VALUES.contains(&("UNIT_TOKENS", u.unit))
                     || !(e.is_nan() || (e.is_finite() && e >= 0.0))
@@ -417,19 +445,14 @@ pub fn decode_describe(
                 {
                     return Err(bad);
                 }
+                if u.flags & p::UC_PRICE_OPTIONAL != 0 {
+                    d.price_optional.push(class.into());
+                }
                 usage_classes.push(UsageClass {
                     class: class.into(),
                     unit: u.unit,
                     expected_units: (!e.is_nan()).then_some(e),
                 });
-            }
-            t::D_ATTEMPT_CLASS => {
-                let class = attempt_wire::class_text(rec.body)
-                    .map_err(|_| DescribeInvalid("describe.attempt_class"))?;
-                if attempt_classes.len() >= attempt_wire::MAX_CLASSES {
-                    return Err(DescribeInvalid("describe.attempt_class"));
-                }
-                attempt_classes.push(class.into());
             }
             t::D_ADMIN_OPENAPI => {
                 let bad = DescribeInvalid("describe.admin_openapi");
@@ -652,6 +675,9 @@ pub fn decode_describe(
                 }
                 d.issue_routes.push(fact.value);
             }
+            t::D_PROTOCOL_CALLER_CARRIER => {
+                d.caller_carriers.push(caller_carrier(rec)?);
+            }
             t::D_UPSTREAM_CARRIER => {
                 let bad = DescribeInvalid("describe.upstream_carrier");
                 let name = rec.text().map_err(|_| bad)?;
@@ -684,6 +710,11 @@ pub fn decode_describe(
             t::D_ENDING => {
                 if !rec.body.is_empty() || std::mem::replace(&mut d.ending, true) {
                     return Err(DescribeInvalid("describe.ending"));
+                }
+            }
+            t::D_HELD_PUSH => {
+                if !rec.body.is_empty() || std::mem::replace(&mut d.held_push, true) {
+                    return Err(DescribeInvalid("describe.held_push"));
                 }
             }
             t::D_METRIC_LABEL => {
@@ -810,6 +841,21 @@ pub fn decode_describe(
     if registration_default.is_some_and(|word| !d.protocols.iter().any(|d| d.as_ref() == word)) {
         return Err(DescribeInvalid("describe.registration_default_protocol"));
     }
+    // D_PROTOCOL_CALLER_CARRIER: each names one of this image's D_PROVIDER_PROTOCOL words, at most
+    // CALLER_CARRIERS_PER_PROTOCOL per word, no field twice for one word.
+    for (at, one) in d.caller_carriers.iter().enumerate() {
+        let same_word = d.caller_carriers[..at]
+            .iter()
+            .filter(|earlier| earlier.protocol == one.protocol);
+        if !d.protocols.iter().any(|word| *word == one.protocol)
+            || same_word.clone().count() >= p::CALLER_CARRIERS_PER_PROTOCOL
+            || same_word
+                .clone()
+                .any(|earlier| earlier.carrier.field == one.carrier.field)
+        {
+            return Err(DescribeInvalid("describe.protocol_caller_carrier"));
+        }
+    }
     // D_PROTOCOL_AUTH: each names one of this image's D_PROVIDER_PROTOCOL words, at most once.
     for (at, word) in protocol_auth_words.iter().enumerate() {
         if !d.protocols.iter().any(|d| d.as_ref() == *word)
@@ -885,8 +931,7 @@ pub fn decode_describe(
     d.attempt_classes = attempt_classes.into();
     Declaration::new(facts, &d.usage_classes, &d.attempt_classes)
         .map_err(|_| DescribeInvalid("describe.attempt_class"))?;
-    if facts & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0 && methods & p::M_UPSTREAM == 0
-    {
+    if facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0 && methods & p::M_UPSTREAM == 0 {
         return Err(DescribeInvalid("describe.attempt_upstream"));
     }
     d.provider_schema = decode_provider_schema(describe)
@@ -1118,6 +1163,40 @@ fn protocol_auth<'a>(body: &'a [u8]) -> Result<&'a str, DescribeInvalid> {
     Ok(word)
 }
 
+/// One D_PROTOCOL_CALLER_CARRIER: Pod `auth::CarrierRec`, then nested TEXT protocol word (`[A-Za-z0-9._-]{1,128}`) and
+/// the auth kind's carrier grammar ([`super::auth::decode_carrier`], the one function), a head field with no proof
+/// flag. Whether the word is declared, and the per-word bound, are judged once the describe is whole.
+fn caller_carrier(
+    rec: Rec<'_>,
+) -> Result<busbar_ports::plane::ProtocolCallerCarrier, DescribeInvalid> {
+    let bad = DescribeInvalid("describe.protocol_caller_carrier");
+    let (head, tail) = rec
+        .pod_tail::<busbar_plugin_abi::auth::CarrierRec>()
+        .map_err(|_| bad)?;
+    let mut parts = Records::new(tail);
+    let word = match parts.next() {
+        Some(Ok(r)) if r.tag == g::TEXT => r.text().map_err(|_| bad)?,
+        _ => return Err(bad),
+    };
+    let carrier = super::auth::decode_carrier(&head, &mut parts).map_err(|_| bad)?;
+    if !word_ok(word, 128)
+        || carrier.place != busbar_ports::auth::CarrierPlace::Header
+        || carrier.proof
+        // DC_SCHEME is only `Bearer`, and only on `authorization` (kinds/plane.rs D_PROTOCOL_CALLER_CARRIER): the
+        // reading core's carrier parser gives that field and no other.
+        || carrier
+            .scheme
+            .as_deref()
+            .is_some_and(|scheme| scheme != "Bearer" || &*carrier.field != "authorization")
+    {
+        return Err(bad);
+    }
+    Ok(busbar_ports::plane::ProtocolCallerCarrier {
+        protocol: word.into(),
+        carrier,
+    })
+}
+
 /// Which call answered. It decides what the answer may hold (§8.6). `Piece` carries `from`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Call {
@@ -1138,6 +1217,17 @@ pub enum Call {
 #[derive(Default)]
 struct Seen {
     forward: bool,
+    /// A RENDEZVOUS RV_ACCEPT stood in a `request` or `piece(FROM_CORE)` answer: the W_* wants of the walk the
+    /// session will forward after its answer may follow it (MEDIA-ANSWER-FIRST, INTERFACE-MOVE row 25).
+    accepted: bool,
+    /// More than one RV_ACCEPT stood in this answer: wants beside them state no one walk.
+    accepted_twice: bool,
+    /// A want followed the accept: the walk is stated, and no accept may follow it.
+    accept_stated: bool,
+    /// The W_* keys stated beside the accept, one bit each (`key & 0x1F`; W_NEEDS repeats): each once.
+    accept_keys: u32,
+    /// The W_NEEDS stated beside the accept: at most [`ACCEPT_NEEDS_MAX`].
+    accept_needs: usize,
     expect: bool,
     intent: bool,
     client: bool,
@@ -1159,6 +1249,10 @@ struct Seen {
     output: bool,
     /// OUTPUT_UNREAD stated (once per answer, with its client records).
     unread: bool,
+    /// USAGE_UNREAD stated (once per answer, INTERFACE-MOVE row 11).
+    usage_unread: bool,
+    /// RUN_USAGE stated (once per answer, INTERFACE-MOVE row 2).
+    run_usage: bool,
     selected: bool,
     prepared: bool,
     channel: bool,
@@ -1176,6 +1270,8 @@ struct Seen {
     fields: u64,
     /// The projection fact ids stated (PJ_MEMBER..=PJ_TEXT_COMPLETE), one bit each, each once.
     projected: u32,
+    /// DATA-PUSH-HELD-TARGET: a held PUSH was stated (at most one per answer).
+    held_push: bool,
 }
 
 /// The most D_PROJECT_KEY items a plane declares (judged at describe, so at check): the PROJECT_FIELD
@@ -1345,7 +1441,7 @@ fn decode_recording(
         items += 1;
     })?;
     if call == Call::Upstream
-        && declaration.facts() & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0
+        && declaration.facts() & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0
     {
         tally_walk();
         declaration
@@ -1362,6 +1458,108 @@ fn decode_recording(
     }
     tally_walk();
     walk(call, demux, declaration, exchange, recs, &mut hand)
+}
+
+/// The plane answers refused because they stated a word the plugin interface retired (BUSBAR-7115
+/// `plane-retired-word`, INTERFACE-MOVE "Coded refusals") or opened work without a valid run lifetime (BUSBAR-7116),
+/// process-wide. Counted on the refusal path only; exported as `busbar_plane_retired_word_refusals_total`.
+static RETIRED_WORD_REFUSALS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// How many plane answers this process refused for a retired interface word or an invalid run lifetime
+/// (BUSBAR-7115 / 7116): the value [`note_retired_word`] exports on `busbar_plane_retired_word_refusals_total`.
+pub fn retired_word_refusals() -> u64 {
+    RETIRED_WORD_REFUSALS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// One plane instance's count of coded refusals (BUSBAR-7115 / 7116): the rate limit of that instance's lines, so
+/// one noisy plane never hides another instance's first refusal. Diagnostics only, never a decision.
+#[derive(Debug, Default)]
+pub struct RetiredRefusals(core::sync::atomic::AtomicU64);
+
+impl RetiredRefusals {
+    pub const fn new() -> Self {
+        Self(core::sync::atomic::AtomicU64::new(0))
+    }
+
+    /// Counts one refusal of this instance; `true` = its line is written: the instance's first refusal, then
+    /// each power of two of its count.
+    pub fn count(&self) -> bool {
+        let count = self.0.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+        count.is_power_of_two()
+    }
+
+    /// The refusals this instance counted.
+    pub fn total(&self) -> u64 {
+        self.0.load(core::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// A retired interface word one refused answer stated: a retired record number, or a retired usage source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetiredWord {
+    Tag(u16),
+    UsageSource(u32),
+}
+
+/// The first retired word `recs` states at its top level, if any: a record number on the plane kind's retired
+/// list, or a USAGE / EXPECT stating a usage source the move retired (2 estimated, 3 floor).
+pub fn retired_word(recs: Records<'_>) -> Option<RetiredWord> {
+    recs.filter_map(Result::ok).find_map(|rec| {
+        if p::RETIRED_TAGS.contains(&rec.tag) {
+            return Some(RetiredWord::Tag(rec.tag));
+        }
+        if rec.tag != t::USAGE && rec.tag != t::EXPECT {
+            return None;
+        }
+        let source = rec.pod_tail::<p::UsageRec>().ok()?.0.source;
+        p::RETIRED_VALUES
+            .iter()
+            .any(|&(name, value)| name.starts_with("SRC_") && value == source)
+            .then_some(RetiredWord::UsageSource(source))
+    })
+}
+
+/// The coded refusal of a plane answer that stated a retired word: the plane sees only the generic plane fault
+/// its answer already is; the operator log gets BUSBAR-7115 (instance and word, never the answer's bytes),
+/// rate-limited per instance (`refusals`, [`RetiredRefusals::count`]): each instance's first refusal, then each
+/// power of two of its count, with the count. The same coded refusal for a WORK_OPEN whose run lifetime is missing,
+/// 0 or past 30 days (BUSBAR-7116 `plane-run-lifetime-invalid`), counted with the retired words. Every refusal
+/// moves the process count, exported as `busbar_plane_retired_word_refusals_total`. The codes are the catalogue's
+/// (`busbar_contract::diagnostic`), never spelled here.
+#[cold]
+fn note_retired_word(who: &str, refusals: &RetiredRefusals, recs: Records<'_>) {
+    let word = retired_word(recs);
+    if word.is_none() && !bad_run_lifetime(recs) {
+        return;
+    }
+    RETIRED_WORD_REFUSALS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    metrics::counter!(busbar_contract::plane::PLANE_RETIRED_WORD_REFUSALS_TOTAL)
+        .absolute(retired_word_refusals());
+    if !refusals.count() {
+        return;
+    }
+    let count = refusals.total();
+    match word {
+        Some(word) => {
+            let diag = busbar_contract::diagnostic::PLANE_RETIRED_WORD;
+            busbar_contract::diag_warn!(
+                diag,
+                instance = who,
+                word = ?word,
+                refusals = count,
+                "a plane stated a word the plugin interface retired: its answer is refused"
+            );
+        }
+        None => {
+            let diag = busbar_contract::diagnostic::PLANE_RUN_LIFETIME_INVALID;
+            busbar_contract::diag_warn!(
+                diag,
+                instance = who,
+                refusals = count,
+                "a plane opened work without a run lifetime of 1 second to 30 days: its answer is refused"
+            );
+        }
+    }
 }
 
 /// One pass over a plane answer's records (`perf/work-budget.toml`: one per plane answer).
@@ -1403,6 +1601,8 @@ impl From<Refusal> for Judged {
 /// refused exactly as the envelope-then-decode order refused it.
 #[allow(clippy::too_many_arguments)]
 fn one_walk(
+    who: &str,
+    refusals: &RetiredRefusals,
     call: Call,
     answer: Unwalked<'_>,
     demux: bool,
@@ -1424,6 +1624,7 @@ fn one_walk(
                 sink,
                 record,
             )
+            .inspect_err(|_| note_retired_word(who, refusals, recs))
         })
         .map_err(Judged::from)
 }
@@ -1496,6 +1697,8 @@ pub(crate) fn judge_recorded(
         DeferredAnswer::Unwalked(answer) => {
             tally_answer(false);
             one_walk(
+                "",
+                &RetiredRefusals::new(),
                 call,
                 answer,
                 false,
@@ -1536,15 +1739,15 @@ fn walk<'o>(
             return Err(FaultReason::UnknownTag(t::CHANNEL));
         }
         let feature = match rec.tag {
-            t::SELECTED_RESOURCE => p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES,
-            t::PREPARED_ESTIMATES => p::FB_PREPARED_ESTIMATES,
-            t::ATTEMPT_USAGE | t::ATTEMPT_USAGE_END => p::FB_ATTEMPT_USAGE,
+            rt::SELECTED_RESOURCE => FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES,
+            rt::PREPARED_ESTIMATES => FB_PREPARED_ESTIMATES,
+            rt::ATTEMPT_USAGE | rt::ATTEMPT_USAGE_END => FB_ATTEMPT_USAGE,
             _ => 0,
         };
         if feature != 0 && declaration.facts() & feature == 0 {
             return Err(misplaced(rec.tag));
         }
-        if matches!(rec.tag, t::ATTEMPT_USAGE | t::ATTEMPT_USAGE_END)
+        if matches!(rec.tag, rt::ATTEMPT_USAGE | rt::ATTEMPT_USAGE_END)
             && matches!(call, Call::Piece(_))
             && exchange != Some(0)
         {
@@ -1642,14 +1845,20 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         g::METRIC => true,
         g::FACT | g::FACT_TEXT => call != Call::Demux && call != Call::Tick,
         t::USAGE | t::AUDIT => session,
-        t::SELECTED_RESOURCE | t::PREPARED_ESTIMATES => call == Call::Upstream,
-        t::ATTEMPT_USAGE | t::ATTEMPT_USAGE_END => {
+        t::USAGE_UNREAD => session && !core::mem::replace(&mut s.usage_unread, true),
+        t::RUN_USAGE => session && !core::mem::replace(&mut s.run_usage, true),
+        rt::SELECTED_RESOURCE | rt::PREPARED_ESTIMATES => call == Call::Upstream,
+        rt::ATTEMPT_USAGE | rt::ATTEMPT_USAGE_END => {
             call == Call::Piece(p::FROM_UPSTREAM) || call == Call::End
         }
         t::STORE | t::DELETE => flow || call == Call::End,
+        // A held PUSH (its tail opens with PUSH_REF): a request, piece or end answer's, once; never a tick's.
+        t::PUSH if held_push(rec) => {
+            (flow || call == Call::End) && !core::mem::replace(&mut s.held_push, true)
+        }
         t::PUSH => flow || call == Call::End || call == Call::Tick,
+        t::PUSH_TARGET => flow,
         t::EMIT => session || call == Call::Tick,
-        t::OBSERVE => flow || call == Call::End,
         t::SIGHT => flow || call == Call::End,
         t::COMMIT | t::WAKE_AT | t::DETACH | t::SIGNAL | t::FINISH | t::HANDLE => flow,
         t::RESPOND | t::BODY | t::MSG | t::END | t::TRAILERS => flow,
@@ -1673,8 +1882,8 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         t::OUTPUT_UNREAD => flow && !core::mem::replace(&mut s.unread, true),
         t::ATTEMPT => call == Call::Upstream || call == Call::Piece(p::FROM_UPSTREAM),
         t::CHANNEL => flow || call == Call::Probe || call == Call::Channel,
-        t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => flow,
-        t::WORK | t::RENDEZVOUS | t::OBS_SCOPE | t::CH_READY | t::I_ISSUE_FOR_RESOURCE => flow,
+        t::LOOKUP | t::ENTITLE | t::JUDGE | t::TRUST => flow,
+        t::WORK | t::RENDEZVOUS | t::CH_READY | t::I_ISSUE_FOR_RESOURCE => flow,
         t::MEMBER_SET_HEALTH | t::CREDENTIAL => flow,
         t::DEMUX => call == Call::Demux && !core::mem::replace(&mut s.demux, true),
         _ => return Err(FaultReason::UnknownTag(tag)),
@@ -1701,22 +1910,22 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
             }
         }
         t::EXPECT => s.expect = true,
-        t::SELECTED_RESOURCE => {
+        rt::SELECTED_RESOURCE => {
             if core::mem::replace(&mut s.selected, true) {
                 return bad;
             }
         }
-        t::PREPARED_ESTIMATES => {
+        rt::PREPARED_ESTIMATES => {
             if core::mem::replace(&mut s.prepared, true) {
                 return bad;
             }
         }
-        t::ATTEMPT_USAGE => {
+        rt::ATTEMPT_USAGE => {
             if s.attempt_end {
                 return bad;
             }
         }
-        t::ATTEMPT_USAGE_END => {
+        rt::ATTEMPT_USAGE_END => {
             if core::mem::replace(&mut s.attempt_end, true) {
                 return bad;
             }
@@ -1739,9 +1948,24 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
         | t::UP_BODY
         | t::UP_MSG => s.up = true,
         t::UP_END | t::UP_CUT | t::EX_MSG | t::UP_OPEN => s.up = true,
-        t::LOOKUP | t::ENTITLE | t::JUDGE | t::SIGN | t::TRUST => s.intent = true,
-        t::WORK | t::CHANNEL | t::RENDEZVOUS | t::OBS_SCOPE | t::OBSERVE => s.intent = true,
+        t::LOOKUP | t::ENTITLE | t::JUDGE | t::TRUST => s.intent = true,
+        t::RENDEZVOUS => {
+            s.intent = true;
+            if matches!(call, Call::Request | Call::Piece(p::FROM_CORE))
+                && rec.pod_tail::<p::RendezvousRec>().map_err(fault)?.0.flags == p::RV_ACCEPT
+            {
+                // The wants after an accept are its walk alone (row 25): an accept after them states no one walk.
+                if s.accept_stated {
+                    return bad;
+                }
+                s.accepted_twice |= core::mem::replace(&mut s.accepted, true);
+            }
+        }
+        t::WORK | t::CHANNEL => s.intent = true,
         t::I_ISSUE_FOR_RESOURCE | t::MEMBER_SET_HEALTH | t::CREDENTIAL => s.intent = true,
+        // DATA-PUSH-HELD-TARGET: both are answered by core (P_PUSH) before anything else.
+        t::PUSH_TARGET => s.intent = true,
+        t::PUSH if held_push(rec) => s.intent = true,
         t::ATTEMPT => {
             let a: p::AttemptRec = rec.pod_tail::<p::AttemptRec>().map_err(fault)?.0;
             let decline = a.verdict == p::ATT_DECLINE;
@@ -1753,27 +1977,66 @@ fn place(call: Call, s: &mut Seen, rec: &Rec<'_>) -> Result<(), FaultReason> {
             s.no_client |= matches!(a.verdict, p::ATT_RETRY | p::ATT_HARD | p::ATT_DECLINE);
         }
         g::FACT | g::FACT_TEXT => {
-            let key = rec.pod_tail::<FactTextRec>().map_err(fault)?.0.key;
+            let (fact, text) = rec.pod_tail::<FactTextRec>().map_err(fault)?;
+            let key = fact.key;
             if is_want(key) {
-                // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT"). The one want a
-                // `piece(FROM_UPSTREAM)` answer may state without it is W_NEEDS, the raised need of a failure
-                // that continues the walk (checked once the whole answer is read).
-                if !s.forward {
+                // A want follows FORWARD (§8.6 "FORWARD, then wants as FACT/FACT_TEXT"), or an RV_ACCEPT of a
+                // `request` or `piece(FROM_CORE)` answer: the walk the session will forward after its answer
+                // (row 25). The one want a `piece(FROM_UPSTREAM)` answer may state without either is W_NEEDS,
+                // the raised need of a failure that continues the walk (checked once the whole answer is read).
+                if !s.forward && !s.accepted {
                     if key != p::W_NEEDS || call != Call::Piece(p::FROM_UPSTREAM) {
                         return bad;
                     }
                     s.raised = true;
+                } else if !s.forward {
+                    // Beside the accept the walk is stated once (row 25, M1): beside one accept, each want once
+                    // (W_NEEDS may repeat), never resolved to the first or the last.
+                    if s.accepted_twice {
+                        return bad;
+                    }
+                    s.accept_stated = true;
+                    // Only the wants core reads, each in its shape (M2), and at most ACCEPT_NEEDS_MAX needs
+                    // (each need's own shape is judged by `need`).
+                    let read = match key {
+                        p::W_MEMBER
+                        | p::W_CAPABILITY
+                        | p::W_UPSTREAM
+                        | p::W_STICKY
+                        | p::W_AFFINITY => tag == g::FACT_TEXT,
+                        p::W_STREAM | p::W_SIGHT => tag == g::FACT,
+                        p::W_NEEDS => {
+                            s.accept_needs += 1;
+                            s.accept_needs <= ACCEPT_NEEDS_MAX
+                        }
+                        _ => false,
+                    };
+                    if !read {
+                        return bad;
+                    }
+                    // One sticky key: W_STICKY and the retired W_AFFINITY state it alike, so they share a bit and
+                    // beside one accept stand once between them, within the bound (MC1, MC4).
+                    if matches!(key, p::W_STICKY | p::W_AFFINITY) && text.len() > STICKY_KEY_MAX {
+                        return bad;
+                    }
+                    if key != p::W_NEEDS {
+                        let sticky = if key == p::W_AFFINITY {
+                            p::W_STICKY
+                        } else {
+                            key
+                        };
+                        let bit = 1_u32 << (sticky & 0x1F);
+                        if s.accept_keys & bit != 0 {
+                            return bad;
+                        }
+                        s.accept_keys |= bit;
+                    }
                 }
             }
         }
         _ => {}
     }
     Ok(())
-}
-
-/// W_* keys (0x100..=0x1FF): the wants a FORWARD states.
-fn is_want(key: u32) -> bool {
-    (0x100..0x200).contains(&key)
 }
 
 /// One record as its `PlaneOut` item, with its pod and tail rules (§8.6).
@@ -1892,15 +2155,26 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             }
         }
         g::CONVERSATION => PlaneOut::Conversation(body),
-        t::SELECTED_RESOURCE => PlaneOut::SelectedResource(attempt_wire::decode_selected(*rec)?),
-        t::PREPARED_ESTIMATES => PlaneOut::PreparedEstimates(attempt_wire::decode_prepared(*rec)?),
-        t::ATTEMPT_USAGE => PlaneOut::AttemptUsage(attempt_wire::decode_attempt_usage(*rec)?),
-        t::ATTEMPT_USAGE_END => PlaneOut::AttemptUsageEnd(attempt_wire::decode_attempt_end(*rec)?),
+        rt::SELECTED_RESOURCE => PlaneOut::SelectedResource(attempt_wire::decode_selected(*rec)?),
+        rt::PREPARED_ESTIMATES => PlaneOut::PreparedEstimates(attempt_wire::decode_prepared(*rec)?),
+        rt::ATTEMPT_USAGE => PlaneOut::AttemptUsage(attempt_wire::decode_attempt_usage(*rec)?),
+        rt::ATTEMPT_USAGE_END => PlaneOut::AttemptUsageEnd(attempt_wire::decode_attempt_end(*rec)?),
+        // INTERFACE-MOVE row 11: one reason byte of the wire set (UR_UNREADABLE, UR_TRUNCATED).
+        t::USAGE_UNREAD => {
+            let [reason] = *body else {
+                return Err(RecErr::Size);
+            };
+            check(matches!(reason, p::UR_UNREADABLE | p::UR_TRUNCATED))?;
+            PlaneOut::UsageUnread { reason }
+        }
         t::USAGE | t::EXPECT => {
             let (u, tail) = rec.pod_tail::<p::UsageRec>()?;
             let class = class_text(tail)?;
-            check(u.scale <= 9 && (p::SRC_REPORTED..=p::SRC_FLOOR).contains(&u.source))?;
+            check(u.scale <= 9)?;
+            // INTERFACE-MOVE row 20: usage is reported (SRC_REPORTED) or marked unread (USAGE_UNREAD); the
+            // retired sources 2 and 3 are refused (BUSBAR-7115). EXPECT's source is reserved: 0.
             if rec.tag == t::USAGE {
+                check(u.source == p::SRC_REPORTED)?;
                 PlaneOut::Usage {
                     class,
                     amount: u.amount,
@@ -1908,7 +2182,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                     source: u.source,
                 }
             } else {
-                check(u.source == p::SRC_ESTIMATED)?;
+                check(u.source == 0)?;
                 PlaneOut::Expect {
                     class,
                     amount: u.amount,
@@ -1939,8 +2213,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 resource: utf8(resource)?,
             }
         }
-        t::OBS_SCOPE => obs_scope(rec)?,
-        t::OBSERVE => observe(rec)?,
+        t::RUN_USAGE => PlaneOut::RunUsage(decode_run_usage(body)?),
         t::LOOKUP => {
             let (l, key) = rec.pod_tail::<p::LookupRec>()?;
             let chain = l.flags & p::LK_CHAIN != 0;
@@ -1976,6 +2249,41 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
             PlaneOut::Delete {
                 flags: d.value,
                 key,
+            }
+        }
+        t::PUSH if held_push(rec) => {
+            // DATA-PUSH-HELD-TARGET: the held push names a target's reference and task (PUSH_REF) and a body,
+            // and nothing else: no address, method or header is expressible.
+            let (push, tail) = rec.pod_tail::<p::PushRec>()?;
+            let recs = Records::new(tail);
+            order(recs, &[(t::PUSH_REF, 1, 1), (t::BODY, 1, 1)])?;
+            PlaneOut::PushHeld {
+                ttl_s: push.ttl_s,
+                recs,
+            }
+        }
+        t::PUSH_TARGET => {
+            let (target, tail) = rec.pod_tail::<p::PushTargetRec>()?;
+            let recs = Records::new(tail);
+            match target.flags {
+                0 => order(
+                    recs,
+                    &[
+                        (g::H_METHOD, 1, 1),
+                        (t::PUSH_URL, 1, 1),
+                        (t::PUSH_TRUST, 0, 1),
+                        (t::PUSH_REF, 1, 1),
+                        (g::PAIR, 0, usize::MAX),
+                    ],
+                )?,
+                p::PT_DELETE => order(recs, &[(t::PUSH_REF, 1, 1)])?,
+                _ => return Err(RecErr::Size),
+            }
+            PlaneOut::PushTarget {
+                check: target.check,
+                flags: target.flags,
+                ttl_s: target.ttl_s,
+                recs,
             }
         }
         t::PUSH => {
@@ -2100,15 +2408,6 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         }
 
         t::I_ISSUE_FOR_RESOURCE => issue(rec)?,
-        t::SIGN => {
-            let (sg, payload) = rec.pod_tail::<p::SignRec>()?;
-            check(sg.flags == p::SIGN_JWS_COMPACT || sg.flags == p::SIGN_JWS_DETACHED)?;
-            PlaneOut::Sign {
-                check: sg.check,
-                flags: sg.flags,
-                payload,
-            }
-        }
         t::CHANNEL => channel(rec)?,
         t::CH_READY => {
             let (u, tail) = rec.pod_tail::<U32Rec>()?;
@@ -2138,9 +2437,22 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
         t::WORK => {
             let (w, tail) = rec.pod_tail::<p::WorkRec>()?;
             let mut n = Nested::new(tail);
-            let (target, reference) = match w.op {
-                p::WORK_OPEN => (Some(n.bounded(t::WK_TARGET, 512)?), None),
-                p::WORK_FIND | p::WORK_SETTLE => (None, Some(n.bounded(t::WK_REF, 128)?)),
+            let (target, reference, lifetime_s) = match w.op {
+                p::WORK_OPEN => {
+                    let target = n.bounded(t::WK_TARGET, 512)?;
+                    // INTERFACE-MOVE row 2: the run states its lifetime, 1..=30 days (BUSBAR-7116).
+                    let lifetime = n.one(t::WK_LIFETIME)?.ok_or(RecErr::Size)?;
+                    let life = Rec {
+                        tag: t::WK_LIFETIME,
+                        body: lifetime,
+                    }
+                    .pod::<U32Rec>()?;
+                    check(life._r == 0 && run_lifetime_ok(life.value))?;
+                    (Some(target), None, Some(life.value))
+                }
+                p::WORK_FIND | p::WORK_SETTLE => {
+                    (None, Some(n.bounded(t::WK_REF, p::WK_REF_MAX)?), None)
+                }
                 _ => return Err(RecErr::Size),
             };
             n.done()?;
@@ -2149,6 +2461,7 @@ fn item<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
                 op: w.op,
                 target,
                 reference,
+                lifetime_s,
             }
         }
         tag => return Err(RecErr::Unknown(tag)),
@@ -2258,6 +2571,18 @@ fn output_unread<'o>(rec: &Rec<'o>, declaration: Declaration<'o>) -> Result<Plan
     Ok(PlaneOut::OutputUnread)
 }
 
+/// DATA-PUSH-HELD-TARGET: whether a PUSH record is the held push (its nested tail opens with PUSH_REF). An
+/// addressed push opens with H_METHOD. A record too short to tell is not held; its own decode refuses it.
+fn held_push(rec: &Rec<'_>) -> bool {
+    rec.tag == t::PUSH
+        && rec
+            .pod_tail::<p::PushRec>()
+            .ok()
+            .and_then(|(_, tail)| Records::new(tail).next())
+            .and_then(Result::ok)
+            .is_some_and(|first| first.tag == t::PUSH_REF)
+}
+
 fn check(ok: bool) -> Result<(), RecErr> {
     if ok {
         Ok(())
@@ -2297,6 +2622,26 @@ fn fact(key: u32, v: FactRef<'_>) -> PlaneOut<'_> {
     } else {
         PlaneOut::Fact(key, v)
     }
+}
+
+/// A run lifetime a WORK_OPEN may state (INTERFACE-MOVE row 2): 1..=RUN_LIFETIME_MAX_S seconds.
+fn run_lifetime_ok(seconds: u32) -> bool {
+    (1..=p::RUN_LIFETIME_MAX_S).contains(&seconds)
+}
+
+/// Whether `recs` holds a WORK_OPEN whose run lifetime is missing or outside [`run_lifetime_ok`].
+fn bad_run_lifetime(recs: Records<'_>) -> bool {
+    recs.filter_map(Result::ok)
+        .filter(|rec| rec.tag == t::WORK)
+        .filter_map(|rec| rec.pod_tail::<p::WorkRec>().ok())
+        .filter(|(w, _)| w.op == p::WORK_OPEN)
+        .any(|(_, tail)| {
+            let lifetime = Records::new(tail)
+                .filter_map(Result::ok)
+                .find(|r| r.tag == t::WK_LIFETIME)
+                .and_then(|r| r.pod::<U32Rec>().ok());
+            !lifetime.is_some_and(|l| l._r == 0 && run_lifetime_ok(l.value))
+        })
 }
 
 fn digest(b: &[u8]) -> Result<[u8; 32], RecErr> {
@@ -2384,72 +2729,6 @@ impl<'o> Nested<'o> {
     fn done(&self) -> Result<(), RecErr> {
         check(self.bytes.is_empty())
     }
-}
-
-/// OBS_SCOPE: OBS_SCOPE_ID (ATTACH, CLOSE only), then OBS_REQUIRE* class texts.
-fn obs_scope<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
-    let (o, tail) = rec.pod_tail::<p::ObsScopeRec>()?;
-    check((p::OBS_CREATE..=p::OBS_CLOSE).contains(&o.op))?;
-    let mut n = Nested::new(tail);
-    let scope = n.one(t::OBS_SCOPE_ID)?.map(digest).transpose()?;
-    check(scope.is_some() == (o.op != p::OBS_CREATE))?;
-    let require = n.rest();
-    for r in require {
-        let r = r?;
-        check(r.tag == t::OBS_REQUIRE)?;
-        class_text(r.body)?;
-    }
-    Ok(PlaneOut::ObsScope {
-        check: o.check,
-        op: o.op,
-        scope,
-        require,
-    })
-}
-
-/// OBSERVE: OBS_SCOPE_ID, OBS_EVENT, OBS_COMPONENT, OBS_REVISION?, OBS_COUNT*, OBS_EVIDENCE?, in that order.
-fn observe<'o>(rec: &Rec<'o>) -> Result<PlaneOut<'o>, RecErr> {
-    let (o, tail) = rec.pod_tail::<p::ObserveRec>()?;
-    check((p::OBS_PROVISIONAL..=p::OBS_FINAL).contains(&o.state) && o._r == 0)?;
-    let mut n = Nested::new(tail);
-    let scope = digest(n.one(t::OBS_SCOPE_ID)?.ok_or(RecErr::Size)?)?;
-    let mut field = |tag, max: usize| -> Result<Option<&'o [u8]>, RecErr> {
-        let b = n.one(tag)?;
-        check(b.is_none_or(|b| b.len() <= max))?;
-        Ok(b)
-    };
-    let event = field(t::OBS_EVENT, 128)?.ok_or(RecErr::Size)?;
-    let component = field(t::OBS_COMPONENT, 128)?.ok_or(RecErr::Size)?;
-    let revision = field(t::OBS_REVISION, 128)?;
-    check(revision.is_some() || o.revision_order == 0)?;
-    let start = n.bytes;
-    let mut len = 0;
-    while let Some(count) = n.one(t::OBS_COUNT)? {
-        let (u, class) = Rec {
-            tag: t::OBS_COUNT,
-            body: count,
-        }
-        .pod_tail::<p::UsageRec>()?;
-        class_text(class)?;
-        check(u.scale <= 9)?;
-        len += size(count.len());
-    }
-    let counts = Records::new(&start[..len]);
-    let evidence = n.one(t::OBS_EVIDENCE)?;
-    check(evidence.is_none_or(|e| e.len() <= 256))?;
-    n.done()?;
-    Ok(PlaneOut::Observe {
-        check: o.check,
-        state: o.state,
-        rated_subject: o.rated_subject,
-        revision_order: o.revision_order,
-        scope,
-        event,
-        component,
-        revision,
-        counts,
-        evidence,
-    })
 }
 
 /// TRUST: SERVES (TR_PARTY, TR_ITEM?), STATE (TR_PARTY), VERIFY (TR_PARTY, TR_PAYLOAD, TR_SIGNATURES).
@@ -2645,6 +2924,8 @@ pub struct PlaneAdapter<N: Needs> {
     latch: AtomicBool,
     /// This instance's projection-cap refusals (MET-05): the count their WARN is rate-limited by.
     over_cap_refusals: core::sync::atomic::AtomicU64,
+    /// This instance's coded refusals (BUSBAR-7115 / 7116): the count their WARN is rate-limited by (J3).
+    retired_refusals: RetiredRefusals,
 }
 
 impl<N: Needs> PlaneAdapter<N> {
@@ -2663,6 +2944,7 @@ impl<N: Needs> PlaneAdapter<N> {
             errors,
             latch: AtomicBool::new(false),
             over_cap_refusals: core::sync::atomic::AtomicU64::new(0),
+            retired_refusals: RetiredRefusals::new(),
         }
     }
 
@@ -2789,7 +3071,14 @@ impl<N: Needs> PlaneAdapter<N> {
             sink,
             &mut |observation| self.record_metric(observation),
         )
-        .map_err(|r| PortError::Call(CallError::Fault(r)))
+        .map_err(|r| {
+            note_retired_word(
+                &self.proxy.instance().name,
+                &self.retired_refusals,
+                answer.records(),
+            );
+            PortError::Call(CallError::Fault(r))
+        })
     }
 
     /// An answer of `call` as the plane shim returned it (`Envelope`): judged whole already, or an unwalked OK
@@ -2821,6 +3110,8 @@ impl<N: Needs> PlaneAdapter<N> {
             }
         };
         one_walk(
+            &self.proxy.instance().name,
+            &self.retired_refusals,
             call,
             answer,
             demux,
@@ -3047,8 +3338,16 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
         &self.describe.upstream_carriers
     }
 
+    fn caller_carriers(&self) -> &[busbar_ports::plane::ProtocolCallerCarrier] {
+        &self.describe.caller_carriers
+    }
+
     fn ending(&self) -> bool {
         self.describe.ending
+    }
+
+    fn held_push(&self) -> bool {
+        self.describe.held_push
     }
 
     fn refusal_envelope(&self, route: u32) -> bool {
@@ -3165,8 +3464,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
     ) -> Result<(), PortError> {
         let max_out = self.live()?;
         let view = target(tgt);
-        let enabled =
-            self.proxy.instance().facts & (p::FB_ATTEMPT_USAGE | p::FB_PREPARED_ESTIMATES) != 0;
+        let enabled = self.proxy.instance().facts & (FB_ATTEMPT_USAGE | FB_PREPARED_ESTIMATES) != 0;
         let selected = if enabled {
             attempt_wire::selected_from_admission(tgt.admission)
                 .map_err(|r| PortError::Call(CallError::Fault(fault(r))))?
@@ -3177,7 +3475,7 @@ impl<N: Needs> PlanePort for PlaneAdapter<N> {
             || selected.is_some_and(|selected| selected.attempt != tgt.attempt)
         {
             return Err(PortError::Call(CallError::Fault(misplaced(
-                t::SELECTED_RESOURCE,
+                rt::SELECTED_RESOURCE,
             ))));
         }
         sync_out(max_out, |out| {
@@ -3484,6 +3782,97 @@ mod tests {
         assert!(push(2, 0, false).is_err(), "a second CA");
         assert!(push(0, 2, false).is_err(), "a second reference");
         assert!(push(0, 1, true).is_err(), "a reference after the headers");
+    }
+
+    /// DATA-PUSH-HELD-TARGET: a held PUSH (its tail opens with PUSH_REF) names a held target's reference and its
+    /// task in that PUSH_REF, then a body, and nothing else: an address, a method or a header is not expressible
+    /// in it (malformed). It decodes as the held push, never as an addressed one. A PUSH_TARGET set states the
+    /// address, the task and the headers to present; a delete states the task alone; any other flag is
+    /// malformed. At most one held PUSH per answer, and none on a tick.
+    #[test]
+    fn a_held_push_names_a_reference_and_a_task_only_and_a_target_its_address() {
+        let held_tail = |extra: Option<u16>| {
+            let mut tail = Reply::new();
+            tail.put_text(t::PUSH_REF, "0123456789abcdef0123456789abcdef.task-1")
+                .unwrap();
+            match extra {
+                Some(t::PUSH_URL) => tail
+                    .put_text(t::PUSH_URL, "https://callback.example/")
+                    .unwrap(),
+                Some(g::H_METHOD) => tail.put_text(g::H_METHOD, "POST").unwrap(),
+                Some(g::PAIR) => tail
+                    .put_pair(g::PAIR, "authorization", b"Bearer x")
+                    .unwrap(),
+                _ => {}
+            }
+            tail.put(t::BODY, b"{}").unwrap();
+            let mut out = Reply::new();
+            out.put_pod_tail(t::PUSH, &p::PushRec { ttl_s: 0 }, tail.as_bytes())
+                .unwrap();
+            out
+        };
+        let held = |extra: Option<u16>| {
+            let out = held_tail(extra);
+            let rec = Records::new(out.as_bytes()).next().unwrap().unwrap();
+            item(&rec).map(|out| matches!(out, PlaneOut::PushHeld { .. }))
+        };
+        assert_eq!(
+            held(None),
+            Ok(true),
+            "reference and task, body: the held push"
+        );
+        for extra in [t::PUSH_URL, g::H_METHOD, g::PAIR] {
+            assert!(
+                held(Some(extra)).is_err(),
+                "{extra:#x} is not expressible in a held push"
+            );
+        }
+        let target = |flags: u32, set: bool| {
+            let mut tail = Reply::new();
+            if set {
+                tail.put_text(g::H_METHOD, "POST").unwrap();
+                tail.put_text(t::PUSH_URL, "https://callback.example/")
+                    .unwrap();
+            }
+            tail.put_text(t::PUSH_REF, "task-1").unwrap();
+            if set {
+                tail.put_pair(g::PAIR, "authorization", b"Bearer x")
+                    .unwrap();
+            }
+            let mut out = Reply::new();
+            out.put_pod_tail(
+                t::PUSH_TARGET,
+                &p::PushTargetRec {
+                    check: 1,
+                    flags,
+                    ttl_s: 3600,
+                },
+                tail.as_bytes(),
+            )
+            .unwrap();
+            let rec = Records::new(out.as_bytes()).next().unwrap().unwrap();
+            item(&rec).map(|_| ())
+        };
+        assert!(target(0, true).is_ok(), "a set");
+        assert!(target(p::PT_DELETE, false).is_ok(), "a delete");
+        assert!(target(0, false).is_err(), "a set without an address");
+        assert!(
+            target(p::PT_DELETE, true).is_err(),
+            "a delete with an address"
+        );
+        assert!(target(4, true).is_err(), "an unknown flag");
+        let one = held_tail(None);
+        let mut two = Reply::new();
+        for rec in Records::new(one.as_bytes()).chain(Records::new(one.as_bytes())) {
+            let rec = rec.unwrap();
+            two.put(rec.tag, rec.body).unwrap();
+        }
+        assert_eq!(
+            run(Call::Request, &two),
+            Err(bad(t::PUSH)),
+            "at most one held push"
+        );
+        assert_eq!(run(Call::Tick, &one), Err(bad(t::PUSH)), "never on a tick");
     }
 
     /// A1 open request body (design 4.3): the open-body tag (0x0178) is an empty record of the `upstream`
@@ -4306,6 +4695,18 @@ mod tests {
     fn work(r: &mut Reply, op: u32, inner_tag: u16, text: &str) {
         let mut inner = Reply::new();
         inner.put_text(inner_tag, text).unwrap();
+        // INTERFACE-MOVE row 2: a WORK_OPEN states its run lifetime.
+        if op == p::WORK_OPEN {
+            inner
+                .put_pod(
+                    t::WK_LIFETIME,
+                    &U32Rec {
+                        value: 3_600,
+                        _r: 0,
+                    },
+                )
+                .unwrap();
+        }
         r.put_pod_tail(t::WORK, &p::WorkRec { check: 1, op }, inner.as_bytes())
             .unwrap();
     }
@@ -4403,7 +4804,7 @@ mod tests {
         r.put_text(t::D_PROVIDER_PROTOCOL, "word-a").unwrap();
         let class = p::UsageClassRec {
             unit: p::UNIT_COUNT,
-            _r: 0,
+            flags: 0,
             expected_units: f64::NAN,
         };
         r.put_pod_tail(t::D_USAGE_CLASS, &class, b"tokens.in")
@@ -4438,7 +4839,7 @@ mod tests {
             route(&mut r, 1, POST, 0, p::CALLER_HOLDER, "/v1/chat");
             let class = p::UsageClassRec {
                 unit,
-                _r: 0,
+                flags: 0,
                 expected_units: f64::NAN,
             };
             r.put_pod_tail(t::D_USAGE_CLASS, &class, b"tokens.in")
@@ -4789,7 +5190,7 @@ mod tests {
             &p::UsageRec {
                 amount: 10,
                 scale: 0,
-                source: p::SRC_ESTIMATED,
+                source: 0,
             },
             b"tokens",
         )
@@ -4808,6 +5209,206 @@ mod tests {
         let mut r3 = Reply::new();
         r3.put_fact(p::W_MEMBER, 1).unwrap();
         assert_eq!(run(Call::Request, &r3), Err(bad(g::FACT)));
+    }
+
+    /// INTERFACE-MOVE row 25 (MEDIA-ANSWER-FIRST, SDP-NO-TICKET-WALK): an answer that accepts an offer (RENDEZVOUS
+    /// RV_ACCEPT) and states no FORWARD may carry, after the accept, the W_* wants of the walk it will forward, where
+    /// a FORWARD could stand (`request`, `piece(FROM_CORE)`): the walk's member is admitted with the request, once.
+    /// Anywhere else a want with no FORWARD stays a fault: before the accept, after an RV_REMOTE, in a
+    /// `piece(FROM_CLIENT)` answer.
+    #[test]
+    fn an_accept_carries_the_wants_of_the_walk_it_will_forward() {
+        fn rendezvous(r: &mut Reply, flags: u32) {
+            r.put_pod_tail(
+                t::RENDEZVOUS,
+                &p::RendezvousRec { exchange: 1, flags },
+                b"offer",
+            )
+            .unwrap();
+        }
+        let mut accepted = Reply::new();
+        rendezvous(&mut accepted, p::RV_ACCEPT);
+        accepted.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        assert_eq!(
+            run(Call::Request, &accepted).unwrap(),
+            ["other", "want 0x106"],
+            "the accept's walk names its member"
+        );
+        assert!(run(Call::Piece(p::FROM_CORE), &accepted).is_ok());
+        assert_eq!(
+            run(Call::Piece(p::FROM_CLIENT), &accepted),
+            Err(bad(g::FACT_TEXT))
+        );
+        // A want before the accept follows nothing.
+        let mut early = Reply::new();
+        early.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        rendezvous(&mut early, p::RV_ACCEPT);
+        assert_eq!(run(Call::Request, &early), Err(bad(g::FACT_TEXT)));
+        // The far end's answer (RV_REMOTE) opens no walk.
+        let mut remote = Reply::new();
+        rendezvous(&mut remote, p::RV_REMOTE);
+        remote.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        assert_eq!(
+            run(Call::Piece(p::FROM_CORE), &remote),
+            Err(bad(g::FACT_TEXT))
+        );
+        // A FORWARD beside the accept is still a FORWARD beside an intent.
+        let mut both = Reply::new();
+        rendezvous(&mut both, p::RV_ACCEPT);
+        forward(&mut both);
+        both.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        assert_eq!(run(Call::Request, &both), Err(bad(t::FORWARD)));
+    }
+
+    /// INTERFACE-MOVE row 25, M1/M2: the walk an accept states is stated once, beside one accept, and only in words
+    /// core reads. Each W_* key at most once (a second W_MEMBER, naming another member or the same, is a fault);
+    /// wants beside two accepts, or an accept after the wants, state no one walk; an unknown W_* key, a text W_STREAM
+    /// or a number W_MEMBER is a fault; at most 16 needs.
+    #[test]
+    fn an_accepts_walk_is_stated_once_and_only_in_words_core_reads() {
+        fn accept(r: &mut Reply) {
+            r.put_pod_tail(
+                t::RENDEZVOUS,
+                &p::RendezvousRec {
+                    exchange: 1,
+                    flags: p::RV_ACCEPT,
+                },
+                b"offer",
+            )
+            .unwrap();
+        }
+        for second in ["voice-b", "voice-a"] {
+            let mut r = Reply::new();
+            accept(&mut r);
+            r.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+            r.put_fact_text(p::W_MEMBER, second).unwrap();
+            assert_eq!(run(Call::Request, &r), Err(bad(g::FACT_TEXT)), "{second}");
+        }
+        let mut two = Reply::new();
+        accept(&mut two);
+        accept(&mut two);
+        two.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        assert_eq!(run(Call::Request, &two), Err(bad(g::FACT_TEXT)));
+        let mut late = Reply::new();
+        accept(&mut late);
+        late.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        accept(&mut late);
+        assert_eq!(
+            run(Call::Piece(p::FROM_CORE), &late),
+            Err(bad(t::RENDEZVOUS))
+        );
+        let mut unknown = Reply::new();
+        accept(&mut unknown);
+        unknown.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+        unknown.put_fact_text(0x01F0, "x").unwrap();
+        assert_eq!(run(Call::Request, &unknown), Err(bad(g::FACT_TEXT)));
+        let mut text_stream = Reply::new();
+        accept(&mut text_stream);
+        text_stream.put_fact_text(p::W_STREAM, "1").unwrap();
+        assert_eq!(run(Call::Request, &text_stream), Err(bad(g::FACT_TEXT)));
+        let mut number_member = Reply::new();
+        accept(&mut number_member);
+        number_member.put_fact(p::W_MEMBER, 1).unwrap();
+        assert_eq!(run(Call::Request, &number_member), Err(bad(g::FACT)));
+        let keys: [Box<str>; 1] = [Box::from("window")];
+        let needs = |count: usize| {
+            let mut r = Reply::new();
+            accept(&mut r);
+            r.put_fact_text(p::W_MEMBER, "voice-a").unwrap();
+            r.put_fact(p::W_STREAM, 1).unwrap();
+            for _ in 0..count {
+                r.put_fact_text(p::W_NEEDS, "window=900").unwrap();
+            }
+            run_wanting(Call::Request, &keys, &r)
+        };
+        assert_eq!(
+            needs(16).map(|seen| seen.len()),
+            Ok(19),
+            "the bound is a walk"
+        );
+        assert_eq!(needs(17), Err(bad(g::FACT_TEXT)));
+    }
+
+    /// INTERFACE-MOVE row 25, MC1/MC4 (designer 2A-move 16:06): the adapter proves the accept's walk whole, once,
+    /// and the kernel takes it as proved. W_STICKY and W_AFFINITY beside one accept state two sticky keys: a fault,
+    /// never resolved to W_STICKY. A sticky key past 256 bytes beside the accept is a fault here (the kernel no
+    /// longer judges it a second time), never a walk resolved without it. One of either, within the bound, is read.
+    #[test]
+    fn an_accepts_sticky_key_is_one_key_within_its_bound() {
+        fn accepting(wants: &[(u32, &str)]) -> Result<Vec<String>, FaultReason> {
+            let mut r = Reply::new();
+            r.put_pod_tail(
+                t::RENDEZVOUS,
+                &p::RendezvousRec {
+                    exchange: 1,
+                    flags: p::RV_ACCEPT,
+                },
+                b"offer",
+            )
+            .unwrap();
+            for (key, value) in wants {
+                r.put_fact_text(*key, value).unwrap();
+            }
+            run(Call::Request, &r)
+        }
+        for both in [
+            [(p::W_STICKY, "s"), (p::W_AFFINITY, "a")],
+            [(p::W_AFFINITY, "a"), (p::W_STICKY, "s")],
+        ] {
+            assert_eq!(accepting(&both), Err(bad(g::FACT_TEXT)), "{both:?}");
+        }
+        let long = "s".repeat(257);
+        for key in [p::W_STICKY, p::W_AFFINITY] {
+            assert_eq!(
+                accepting(&[(p::W_MEMBER, "m"), (key, &long)]),
+                Err(bad(g::FACT_TEXT)),
+                "{key:#x}"
+            );
+            let bounded = "s".repeat(256);
+            assert!(accepting(&[(p::W_MEMBER, "m"), (key, &bounded)]).is_ok());
+        }
+    }
+
+    /// INTERFACE-MOVE row 25, MC5: an accept's walk never stands beside an ATTEMPT. The accept's wants are read in a
+    /// `request` or `piece(FROM_CORE)` answer only, and an ATTEMPT stands only in an `upstream` or
+    /// `piece(FROM_UPSTREAM)` answer: the pair cannot arrive, so the kernel skips nothing. In a
+    /// `piece(FROM_UPSTREAM)` answer the one want is the raised W_NEEDS of a failure, never an accept's walk.
+    #[test]
+    fn an_accepts_walk_never_stands_beside_an_attempt() {
+        for call in [Call::Request, Call::Piece(p::FROM_CORE)] {
+            for verdict in [p::ATT_OK, p::ATT_RETRY, p::ATT_HARD] {
+                let mut r = Reply::new();
+                r.put_pod_tail(
+                    t::RENDEZVOUS,
+                    &p::RendezvousRec {
+                        exchange: 1,
+                        flags: p::RV_ACCEPT,
+                    },
+                    b"offer",
+                )
+                .unwrap();
+                r.put_fact_text(p::W_MEMBER, "m").unwrap();
+                attempt(&mut r, verdict);
+                assert_eq!(run(call, &r), Err(bad(t::ATTEMPT)), "{call:?} {verdict}");
+            }
+        }
+        let mut upstream = Reply::new();
+        upstream
+            .put_pod_tail(
+                t::RENDEZVOUS,
+                &p::RendezvousRec {
+                    exchange: 1,
+                    flags: p::RV_ACCEPT,
+                },
+                b"offer",
+            )
+            .unwrap();
+        upstream.put_fact_text(p::W_MEMBER, "m").unwrap();
+        attempt(&mut upstream, p::ATT_RETRY);
+        assert_eq!(
+            run(Call::Piece(p::FROM_UPSTREAM), &upstream),
+            Err(bad(g::FACT_TEXT))
+        );
     }
 
     #[test]

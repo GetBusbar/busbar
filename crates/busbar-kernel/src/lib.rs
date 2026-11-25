@@ -544,6 +544,7 @@ pub fn base_data_core_lines(
         &crate::plugin_routes::PluginRouteTable::default(),
         &app.plane_slots,
         Vec::new(),
+        crate::auth::login::LoginRoutes::of(app),
     )
     .1
     .routes()

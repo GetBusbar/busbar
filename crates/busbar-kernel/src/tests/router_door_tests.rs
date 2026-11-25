@@ -32,6 +32,7 @@ fn a_door_route_is_recorded_at_the_bar_it_declares() {
         &crate::plugin_routes::PluginRouteTable::default(),
         &Default::default(),
         vec![door(RouteAuth::Key)],
+        crate::auth::login::LoginRoutes::default(),
     )
     .1;
     let row = table
@@ -49,6 +50,7 @@ fn adding_an_instance_owned_route_preserves_existing_bars_and_exact_method_scope
         &crate::plugin_routes::PluginRouteTable::default(),
         &Default::default(),
         vec![door(RouteAuth::Key)],
+        crate::auth::login::LoginRoutes::default(),
     );
     let prepared = crate::router::PreparedListener {
         router,

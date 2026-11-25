@@ -13,12 +13,37 @@ use busbar_contract::records::{RecordStoreError, RecordStoreResult, VirtualKey};
 
 use crate::governance::{
     binding_generation, committed_key, rendered_error, store_error, GovState, IdentityClaimKey,
-    SelfMintError, SelfMintRefusal, SigningMaterial, BINDING_MARKER_PREFIX, SELF_KEY_BINDING_MODE,
-    SELF_KEY_GROUP_PREFIX, VK_ID_PREFIX,
+    SelfMintError, SelfMintRefusal, SigningMaterial, UnnamedBinding, BINDING_MARKER_PREFIX,
+    SELF_KEY_BINDING_MODE, SELF_KEY_GROUP_PREFIX, VK_ID_PREFIX,
 };
 
-/// The admin-log action of a refused self mint.
+/// The admin-log action of a self mint: its refusals (here) and its issued keys
+/// (`crate::auth::login::self_key_minted_row`).
 pub(crate) const SELF_SERVE_MINT_ACTION: &str = "self_serve.mint";
+
+/// The admin-log action of a provider-less binding's adoption by the provider that minted through
+/// it first ([`audited_adoption`]).
+pub(crate) const SELF_SERVE_ADOPT_ACTION: &str = "self_serve.adopt";
+
+/// Audit and log one adoption of a provider-less self-serve binding (a 1.5.5 upgrade whose
+/// configuration named several self-minting providers) by `provider`, after it is committed: one
+/// `self_serve.adopt` / applied row on the subject naming the provider, and one WARN line
+/// (BUSBAR-4072). Neither names the key.
+fn audited_adoption(user_sub: &str, provider: &str) {
+    crate::diag_warn!(
+        crate::diagnostics::SELF_KEY_BINDING_ADOPTED,
+        subject = %user_sub,
+        provider = %provider,
+        "a self-serve key that names no identity provider (carried from 1.5.5) was adopted by the \
+         provider that signed its subject in first; every other provider is now refused for it"
+    );
+    crate::audit::auditlog::emit_admin_hostless_now(
+        SELF_SERVE_ADOPT_ACTION,
+        &format!("subject:{user_sub}#provider:{provider}"),
+        crate::audit_ring::OUTCOME_APPLIED,
+        user_sub,
+    );
+}
 
 /// Whether `key` is `user_sub`'s self-serve binding, wherever an admin moved it: a user-bound row
 /// for that IdP subject, or a legacy 1.5.5 row (no `idp_subject`) in the subject's own group.
@@ -38,11 +63,13 @@ pub(crate) fn is_self_binding_of(key: &VirtualKey, user_sub: &str) -> bool {
 
 /// The hold a live (non-tombstoned) self binding puts on a self mint through `provider`: revoked
 /// (denylisted), disabled, or minted through another identity provider. A tombstone holds
-/// nothing: an admin DELETE is the reset. A legacy row with no provider is adopted, not held.
+/// nothing: an admin DELETE is the reset. A legacy row with no provider (`unnamed`, see
+/// [`UnnamedBinding`]) is adopted by the token exchange, never by a hosted sign-in.
 pub(crate) fn hold_reason(
     key: &VirtualKey,
     denied: bool,
     provider: &str,
+    unnamed: UnnamedBinding,
 ) -> Option<SelfMintRefusal> {
     if key.deleted_at.is_some() {
         None
@@ -50,10 +77,20 @@ pub(crate) fn hold_reason(
         Some(SelfMintRefusal::Revoked)
     } else if !key.enabled {
         Some(SelfMintRefusal::Disabled)
-    } else if key.idp_provider.as_deref().is_some_and(|p| p != provider) {
+    } else if another_providers(key, provider, unnamed) {
         Some(SelfMintRefusal::OtherProvider)
     } else {
         None
+    }
+}
+
+/// Whether `key` is another provider's for a mint through `provider`: it names another one, or it
+/// names none and this mint does not adopt an unnamed binding (a hosted sign-in: the subject text
+/// alone does not say the key was this provider's).
+fn another_providers(key: &VirtualKey, provider: &str, unnamed: UnnamedBinding) -> bool {
+    match key.idp_provider.as_deref() {
+        Some(named) => named != provider,
+        None => unnamed == UnnamedBinding::Refuse,
     }
 }
 
@@ -116,6 +153,7 @@ impl GovState {
         id: &str,
         user_sub: &str,
         provider: &str,
+        unnamed: UnnamedBinding,
     ) -> Result<Arc<VirtualKey>, SelfMintError> {
         let identity = self.core_store()?.identity();
         let Some(key) = identity
@@ -131,7 +169,7 @@ impl GovState {
         if denied {
             self.refresh_order.patch(|| self.denylist.insert(id));
         }
-        if let Some(reason) = hold_reason(&key, denied, provider) {
+        if let Some(reason) = hold_reason(&key, denied, provider, unnamed) {
             return Err(self.refuse_self_mint(user_sub, provider, reason, Some(id)));
         }
         Ok(Arc::new(key))
@@ -144,6 +182,7 @@ impl GovState {
         &self,
         user_sub: &str,
         provider: &str,
+        unnamed: UnnamedBinding,
         rows: &[VirtualKey],
     ) -> RecordStoreResult<Option<(SelfMintRefusal, Option<String>)>> {
         if self.subject_held(user_sub) {
@@ -156,7 +195,7 @@ impl GovState {
             .filter(|k| k.deleted_at.is_none() && is_self_binding_of(k, user_sub))
         {
             let denied = self.denylist.contains(&key.id) || identity.is_denied(&key.id).await?;
-            if let Some(reason) = hold_reason(key, denied, provider) {
+            if let Some(reason) = hold_reason(key, denied, provider, unnamed) {
                 if found
                     .as_ref()
                     .is_none_or(|(held, _)| reason.precedence() > held.precedence())
@@ -320,7 +359,7 @@ impl GovState {
         now: u64,
     ) -> Result<(VirtualKey, String), SelfMintError> {
         let scopes = crate::off_path::governance::state::member_set_scopes(allowed_sets);
-        self.issue_self_scoped(user_sub, provider, scopes, exp, now)
+        self.issue_self_scoped(user_sub, provider, UnnamedBinding::Adopt, scopes, exp, now)
             .await
     }
 
@@ -328,6 +367,7 @@ impl GovState {
         &self,
         user_sub: &str,
         provider: &str,
+        unnamed: UnnamedBinding,
         allowed_scopes: Option<Vec<busbar_contract::records::ScopeRef>>,
         exp: u64,
         now: u64,
@@ -343,7 +383,10 @@ impl GovState {
             .identity_claim(IdentityClaimKey::Subject(user_sub.into()))
             .await;
         let rows = self.core_store()?.identity().self_keys(user_sub).await?;
-        if let Some((reason, key_id)) = self.self_mint_refusal(user_sub, provider, &rows).await? {
+        if let Some((reason, key_id)) = self
+            .self_mint_refusal(user_sub, provider, unnamed, &rows)
+            .await?
+        {
             return Err(self.refuse_self_mint(user_sub, provider, reason, key_id.as_deref()));
         }
         // A locally observed enabled binding is an expectation, not permission
@@ -356,7 +399,7 @@ impl GovState {
             Some(existing) => {
                 let _key = self.identity_key_guard(&existing.id).await;
                 let existing = self
-                    .read_self_binding(&existing.id, user_sub, provider)
+                    .read_self_binding(&existing.id, user_sub, provider, unnamed)
                     .await?;
                 let new_scopes = allowed_scopes;
 
@@ -372,6 +415,9 @@ impl GovState {
                         .await?;
                     let updated = committed_key(&commit, &updated.id)?;
                     self.publish_identity(commit);
+                    if adopt {
+                        audited_adoption(user_sub, provider);
+                    }
                     let generation = binding_generation(&updated.generation_hash);
                     let token = material.signer.mint(&updated.id, exp, generation);
                     Ok((updated, token))
@@ -410,7 +456,7 @@ impl GovState {
         now: u64,
     ) -> Result<(VirtualKey, String), SelfMintError> {
         let scopes = crate::off_path::governance::state::member_set_scopes(allowed_sets);
-        self.refresh_self_scoped(user_sub, provider, scopes, exp, now)
+        self.refresh_self_scoped(user_sub, provider, UnnamedBinding::Adopt, scopes, exp, now)
             .await
     }
 
@@ -418,6 +464,7 @@ impl GovState {
         &self,
         user_sub: &str,
         provider: &str,
+        unnamed: UnnamedBinding,
         allowed_scopes: Option<Vec<busbar_contract::records::ScopeRef>>,
         exp: u64,
         now: u64,
@@ -433,16 +480,23 @@ impl GovState {
             .identity_claim(IdentityClaimKey::Subject(user_sub.into()))
             .await;
         let rows = self.core_store()?.identity().self_keys(user_sub).await?;
-        if let Some((reason, key_id)) = self.self_mint_refusal(user_sub, provider, &rows).await? {
+        if let Some((reason, key_id)) = self
+            .self_mint_refusal(user_sub, provider, unnamed, &rows)
+            .await?
+        {
             return Err(self.refuse_self_mint(user_sub, provider, reason, key_id.as_deref()));
         }
         let previous = match Self::current_self_binding(&rows, user_sub) {
             Some(existing) => Some(
-                self.read_self_binding(&existing.id, user_sub, provider)
+                self.read_self_binding(&existing.id, user_sub, provider, unnamed)
                     .await?,
             ),
             None => None,
         };
+        // A refresh over a binding that names no provider stamps this one on it: an adoption.
+        let adopt = previous
+            .as_ref()
+            .is_some_and(|previous| previous.idp_provider.is_none());
         let epoch = previous
             .as_ref()
             .map(|key| {
@@ -464,6 +518,9 @@ impl GovState {
                 previous.as_deref(),
             )
             .await?;
+        if adopt {
+            audited_adoption(user_sub, provider);
+        }
         Ok(out)
     }
 }

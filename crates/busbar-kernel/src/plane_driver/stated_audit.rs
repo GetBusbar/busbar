@@ -41,7 +41,7 @@ use super::port_money::{write_audit, AuditRow};
 use super::port_serve::Books;
 use super::usage::{Ending, SessionUsage, UsageInvalid};
 use super::{AuditSink, Checkpoint};
-use crate::auth::login_limits::node::AuditGate;
+use crate::auth::login_limits::node::{AuditBudget, AuditGate};
 use crate::auth::native_chain::ANONYMOUS;
 
 /// The window an identical stated rejected row is written once in: the audit gate's minute.
@@ -139,6 +139,7 @@ impl StatedAudits {
             &row.action,
             &subject,
             STATED_WINDOW_SECS,
+            AuditBudget::Shared,
             now,
         );
         if let Some(count) = decision.summary {

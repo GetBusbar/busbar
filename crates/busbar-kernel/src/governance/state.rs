@@ -965,6 +965,13 @@ impl GovState {
             .map(|m| crate::auth::login_limits::key::StateKey::derive(m.signer.secret_bytes()))
     }
 
+    /// The key pair a redirect login's plugin STATE is sealed under, derived from the configured
+    /// signing key.
+    pub(crate) fn login_seal_key(&self) -> Option<crate::auth::login_seal::LoginSeal> {
+        self.signing_material()
+            .and_then(|m| crate::auth::login_seal::LoginSeal::derive(m.signer.secret_bytes()))
+    }
+
     pub(crate) fn signing_material(&self) -> Option<Arc<SigningMaterial>> {
         self.signing
             .read()
@@ -1348,7 +1355,7 @@ impl GovState {
             let state = busbar_contract::hooks::BudgetBucketState {
                 bucket_id: bucket.bucket_id.to_string(),
                 budget_group: bucket.group_name.map(String::from),
-                pool: bucket.scope.map(|s| s.value.clone()),
+                member_set: bucket.scope.map(|s| s.value.clone()),
                 spend_micros_at_current_rate: spend_micros,
                 remaining_micros,
                 window_start: window,

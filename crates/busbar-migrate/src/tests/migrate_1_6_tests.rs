@@ -882,3 +882,37 @@ fn open_chain_spelling_answers_for_every_shape_of_the_data_chain() {
         );
     }
 }
+
+/// FINISH-g4 round 4 (3): 1.5.5 built a hosted login's redirect from top-level `public_url:` and
+/// refused a `browser_login` without it (v1.5.5 crates/busbar/src/config_validate/mod.rs:1098);
+/// 1.6.0 reads the same key, so the upgrade carries it as written beside the kept `browser_login`
+/// block (MIGRATOR-AT-BOOT, P155-04), and writes none where 1.5.5 had none.
+#[test]
+fn a_hosted_login_keeps_its_public_url_and_its_browser_login() {
+    let hosted = "identity-providers:\n  sso:\n    module: idp-ref\n    settings: { issuer: \"https://idp.example\" }\n    \
+                  browser_login: { client_id: busbar-web }\n";
+    let (after, report) = passes(
+        &format!("public_url: \"https://busbar.example.com\"\n{hosted}"),
+        &facts(),
+    )
+    .unwrap();
+    assert_eq!(
+        after.at("public_url").as_str(),
+        Some("https://busbar.example.com"),
+        "{report:?}"
+    );
+    assert_eq!(
+        after.at("identity-providers").at("sso").at("browser_login"),
+        &value("{}"),
+        "the button stays"
+    );
+    assert!(
+        !report.iter().any(|line| line.contains("public_url")),
+        "carried as written, no change line: {report:?}"
+    );
+    let (after, _) = passes(hosted, &facts()).unwrap();
+    assert!(
+        after.get("public_url").is_none(),
+        "no public_url is invented for a document 1.5.5 itself refused"
+    );
+}

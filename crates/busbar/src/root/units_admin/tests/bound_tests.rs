@@ -23,6 +23,7 @@ fn plane(key: &'static str, record_kinds: &'static [&'static str]) -> PlaneDecla
         signing_domain: None,
         signing_kid_prefix: None,
         owned_config_sections: &[],
+        price_optional: &[],
         billable_classes: &[],
         class_parents: &[],
         fee_units: &[],

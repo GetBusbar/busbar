@@ -131,6 +131,7 @@ static FACTS_PLANE: busbar_kernel::plane_driver::registry::PlaneDeclaration =
         signing_domain: None,
         signing_kid_prefix: None,
         owned_config_sections: &["example_extras"],
+        price_optional: &[],
         billable_classes: &[busbar_kernel::plane_driver::registry::BillableClass {
             class: "calls",
             family: "count",
@@ -184,6 +185,7 @@ static SUMS_PLANE: busbar_kernel::plane_driver::registry::PlaneDeclaration =
         signing_domain: None,
         signing_kid_prefix: None,
         owned_config_sections: &[],
+        price_optional: &[],
         billable_classes: &[
             busbar_kernel::plane_driver::registry::BillableClass {
                 class: "widgets",

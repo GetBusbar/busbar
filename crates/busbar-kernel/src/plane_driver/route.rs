@@ -3,9 +3,8 @@
 
 use std::future::Future;
 
-use busbar_contract::caps::{Pass, ReasonCode, Route};
+use busbar_contract::caps::{Pass, ReasonCode, RefusalCode, Route};
 use busbar_contract::kept::Text;
-use busbar_contract::plane::codes::RefusalCode;
 
 use super::HeadFields;
 

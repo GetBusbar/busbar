@@ -156,3 +156,76 @@ pub(crate) fn not_server_name(error: &dyn Display) -> crate::native_dial::Native
 pub(crate) fn native_failed(stage: u64, error: &dyn Display) -> crate::native_dial::NativeFailure {
     crate::native_dial::NativeFailure::at(stage, format!("{error}"))
 }
+
+/// Row 18, OUTBOUND RESIDUE: dialled sessions core closed because the far end's bytes ran past a
+/// complete answer (the request-desync class): the process count. Exported at the crate root
+/// (`busbar_core_connector::RESIDUE_CLOSED`, T6): this is its one definition.
+pub static RESIDUE_CLOSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The audit action of a dialled session closed on its leftover bytes.
+const AUDIT_RESIDUE_CLOSED: &str = "transport_residue_closed";
+
+/// One audit row per instance per window.
+const RESIDUE_WINDOW_S: u64 = 60;
+
+/// The window each instance (by its registry slot, < 2^24) last wrote its row in: ONE MARK PER
+/// INSTANCE (T3, designer 2A 15:31; a cell shared by slots let two alternating instances write a row
+/// per event). Locked only on this cold path, after a session was already closed.
+static RESIDUE_AUDITED: std::sync::Mutex<Option<foldhash::HashMap<u32, u64>>> =
+    std::sync::Mutex::new(None);
+
+/// The most instances the limiter remembers; past it, those not in the current window are forgotten
+/// (and, were all of them in it, every mark: the bound holds, at worst one extra row each).
+const RESIDUE_REMEMBERED: usize = 4096;
+
+/// The first reading the windows are counted from.
+static RESIDUE_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// A DIALLED SESSION CLOSED ON ITS LEFTOVER BYTES: counted always; for an instance (`slot`, its
+/// configured name), one warning and one audit record per window, judged by the call's reading `now`.
+/// Never the bytes, a header or caller data.
+#[cold]
+pub(crate) fn residue_closed(instance: Option<(u32, &str)>, now: std::time::Instant) {
+    use std::sync::atomic::Ordering;
+    RESIDUE_CLOSED.fetch_add(1, Ordering::Relaxed);
+    let Some((slot, name)) = instance else {
+        return;
+    };
+    if !residue_due(slot, now) {
+        return;
+    }
+    tracing::warn!(
+        instance = %name,
+        "transport_residue_closed: the far end sent bytes past a complete answer; the dialled session is closed and never reused"
+    );
+    busbar_kernel::audit_ring::AUDIT.record_by(
+        AUDIT_RESIDUE_CLOSED,
+        &format!("instance:{name}"),
+        busbar_kernel::audit_ring::OUTCOME_REJECTED,
+        "system",
+    );
+}
+
+/// Whether the instance in `slot` writes its warning and audit record of a residue close now: once
+/// per window per instance, judged by the call's reading `now`.
+#[cold]
+pub(crate) fn residue_due(slot: u32, now: std::time::Instant) -> bool {
+    use foldhash::HashMapExt as _;
+    let epoch = *RESIDUE_EPOCH.get_or_init(|| now);
+    let window = now.saturating_duration_since(epoch).as_secs() / RESIDUE_WINDOW_S;
+    let mut marks = RESIDUE_AUDITED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let marks = marks.get_or_insert_with(foldhash::HashMap::new);
+    if marks.get(&slot) == Some(&window) {
+        return false;
+    }
+    if marks.len() >= RESIDUE_REMEMBERED && !marks.contains_key(&slot) {
+        marks.retain(|_, at| *at == window);
+        if marks.len() >= RESIDUE_REMEMBERED {
+            marks.clear();
+        }
+    }
+    marks.insert(slot, window);
+    true
+}

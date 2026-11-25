@@ -238,6 +238,8 @@ mod against_the_contract {
             );
             assert_eq!(a.len(), b.len(), "blob {at}");
         }
+        // FFI-ARGS-PAIRS-UNSOUND: both mark the same blobs pair lists.
+        assert_eq!(mine.pair_mask(), theirs.pair_mask(), "pair mask");
     }
 
     /// My frame against the contract's packer, at one clock reading.
@@ -405,6 +407,8 @@ mod against_the_contract {
         check(&auth::verify_frame(&req), |at, cross| {
             busbar_plugin_abi::auth::pack::verify(at, &req, |call| cross(call));
         });
+        // The headers (blob 0) are the one pair list, and marked so.
+        assert_eq!(auth::verify_frame(&req).call(Mono::NONE).pair_mask(), 0b1);
     }
 
     fn plane_req<'a>(headers: &'a [Pair<'a>]) -> busbar_plugin_abi::plane::PlaneReq<'a> {
@@ -430,6 +434,13 @@ mod against_the_contract {
         let headers = headers();
         let req = plane_req(&headers);
         let body = b"{\"model\":\"m\"}";
+        assert_eq!(
+            plane::request_frame(&req, body)
+                .call(Mono::NONE)
+                .pair_mask(),
+            0b1,
+            "the headers (blob 0) are the one pair list"
+        );
         check(&plane::request_frame(&req, body), |at, cross| {
             busbar_plugin_abi::plane::pack::request(at, &req, Bytes::new(body), |call| cross(call));
         });
@@ -464,6 +475,11 @@ mod against_the_contract {
             admission: Bytes::new(b"admission"),
         };
         let frame = plane::target_frame(&target);
+        assert_eq!(
+            frame.call(Mono::NONE).pair_mask(),
+            0b1,
+            "the params (blob 0) are the one pair list"
+        );
         check(&frame, |at, cross| {
             busbar_plugin_abi::plane::pack::upstream(at, &target, |call| cross(call));
         });
