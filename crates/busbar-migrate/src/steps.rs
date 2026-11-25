@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+use busbar_contract::yaml::{self, Value};
+
 use crate::change::{Change, Grammar};
 use crate::templates::Template;
 use crate::{
@@ -160,7 +162,59 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
     if patched != text {
         template.parity(&patched, &after, work.facts.env, "config.yaml")?;
     }
-    Ok(patched)
+    Ok(correct_pools_comment(&patched))
+}
+
+/// The phrase the 1.5.5 shipped sample's comment carried, false in 1.6 (omitted = no pools).
+const POOLS_COMMENT_1_5_5: &str = "allowed_pools omitted = ALL pools";
+
+/// The words docs/configuration.md uses for the same fact.
+const POOLS_COMMENT_1_6: &str = "allowed_pools omitted = NO pools (write [\"*\"] for all)";
+
+/// Where the comment on `line` starts: a `#` at the line's start or after whitespace, outside a
+/// quoted span. A line whose quotes this cannot read (an apostrophe in a plain scalar) yields a
+/// later `#` or none: the text is then left as written.
+fn comment_start(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut at = 0;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        match quote {
+            Some(b'"') if byte == b'\\' => at += 1,
+            Some(open) if byte == open => quote = None,
+            Some(_) => {}
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None if byte == b'#' && (at == 0 || bytes[at - 1].is_ascii_whitespace()) => {
+                return Some(at);
+            }
+            None => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// Correct, in `text`, the 1.5.5 shipped sample's comment `allowed_pools omitted = ALL pools`: only
+/// that exact phrase, only after a comment's `#`, every other byte as written (the comment just
+/// grows). It is written once, over the finished text, not per key. A rewrite that would change
+/// what the document reads as (a `#` line inside a block scalar) is not made.
+fn correct_pools_comment(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 64);
+    for line in text.split_inclusive('\n') {
+        match comment_start(line) {
+            Some(at) if line[at..].contains(POOLS_COMMENT_1_5_5) => {
+                out.push_str(&line[..at]);
+                out.push_str(&line[at..].replace(POOLS_COMMENT_1_5_5, POOLS_COMMENT_1_6));
+            }
+            _ => out.push_str(line),
+        }
+    }
+    let reads = |source: &str| yaml::from_str::<Value>(source).ok();
+    match (reads(text), reads(&out)) {
+        (Some(before), Some(after)) if yaml::same_tree(&before, &after) => out,
+        _ => text.to_owned(),
+    }
 }
 
 #[cfg(test)]
