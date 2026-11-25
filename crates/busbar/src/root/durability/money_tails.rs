@@ -678,8 +678,9 @@ impl TailBook {
         // order (a create's binding before a final of its run stated after it). A book that is full
         // refuses an op, counted (`RunStats::full`): a refused binding never commits, so its create
         // is refused and nothing is dispatched; a refused final is stated again by the next read.
+        let node = writer.node();
         for op in self.take_inbox() {
-            runs.apply(op);
+            runs.apply(op, node);
         }
         let closed = seam::advance_generation();
         // The outbox stamp moves to the writer BEFORE the outbox is taken: a tail handed after
@@ -703,7 +704,6 @@ impl TailBook {
         // a row only an earlier process bound, by the expiry scan of the generation serving its
         // instance.
         let (run_works, leaving) = self.run_works();
-        let node = writer.node();
         if !run_works.is_empty() {
             let answered = self
                 .lookup
@@ -937,6 +937,10 @@ impl busbar_kernel::plane_driver::port_intents::RunUsageSink for MoneyRuns {
 
     fn bind(&self, run: RunId, binding: RunBinding) -> bool {
         self.book.push_run(RunOp::Bind { run, binding })
+    }
+
+    fn unsent(&self, run: RunId) -> bool {
+        self.book.push_run(RunOp::Unsent { run })
     }
 
     fn state<'a>(

@@ -1244,6 +1244,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
             // sent to the far end. The plane is handed its outcome and the first exchange its answer opens (the
             // call that carries the local offer) is the attempt's send; none = nothing goes to the far end.
             let (exchange, mut fed) = if datagram_leg(&exchange) {
+                // GEMLEAK: a datagram leg is dialled through the media rendezvous: the far end is reached.
+                resolver.reached();
                 let answer = dial_leg(task, &exchange, resolver, effects).await?;
                 let mut fed = Fed::default();
                 answered(task, &mut fed, answer, Some(resolver), books, effects).await?;
@@ -1261,6 +1263,8 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 break 'sent fed;
             };
             effects.dialled();
+            // GEMLEAK: the create may reach the far end now: a run it opened is never closed unsent.
+            resolver.reached();
             // ADMITTED-UNIT: the far end's reply is awaited against the cut, so a unit cut
             // before its far end answered (its preparation dropped, its request ended) is not
             // held until that far end next speaks: the far end is let go (the open is dropped)
@@ -1332,6 +1336,7 @@ pub async fn run_attempts<K: Calls + ?Sized, M: Members + ?Sized, S: UpSend>(
                 // reply in hand closed its window, not the unit's screening, so it opens a new one.
                 fed.window.ended = false;
                 effects.dialled();
+                resolver.reached();
                 fed.on = next.id;
                 // A further exchange's reply is awaited against the cut as the first one is;
                 // what the replies before it fed stays the unit's, as for a client gone.
