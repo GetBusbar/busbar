@@ -1206,6 +1206,113 @@ async fn a_failed_boot_restore_does_not_fork_the_chain_at_seq_one() {
     );
 }
 
+/// The admin_authorization_origin_reload flake (503 "the audit Store is unavailable" on the first
+/// `/admin/audit` read after boot, loops 40767, 40776, 40782 and 40789): a Store-path audit list
+/// is not one snapshot (it reads the owner descriptor, the chain index, then each chain, each read
+/// generation-guarded), and this node's own drain (the boot's queued rows, drained by the serve
+/// tick) appended between those reads, so the list answered `Conflict`. Every append this node
+/// makes to the audit history is made by a drain holding `driving`; a Store list holds it too, so
+/// no drain of this node starts while any read of the list is at the Store. Observed at the
+/// Store itself, on every read the list makes.
+#[tokio::test]
+async fn no_drain_of_this_node_can_append_while_a_store_audit_list_is_reading() {
+    use busbar_contract::persistence::*;
+    use std::sync::atomic::AtomicUsize;
+    type Attached = Arc<std::sync::OnceLock<Arc<NativeAudit>>>;
+    struct Watching {
+        inner: Arc<dyn PersistenceBackend>,
+        native: Attached,
+        armed: Arc<AtomicBool>,
+        reads: Arc<AtomicUsize>,
+        drain_free: Arc<AtomicUsize>,
+    }
+    impl Watching {
+        /// One read the armed list makes at the Store: could this node's drain begin now?
+        fn observe(&self) {
+            if !self.armed.load(Ordering::SeqCst) {
+                return;
+            }
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            let native = self.native.get().expect("the native audit is attached");
+            if native.storage.driving.try_lock().is_ok() {
+                self.drain_free.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+    impl PersistenceBackend for Watching {
+        fn info(&self) -> BackendInfo {
+            self.inner.info()
+        }
+        fn read(&self, r: Arc<Read>) -> Call<'_, ReadResult> {
+            self.observe();
+            self.inner.read(r)
+        }
+        fn scan(&self, r: Arc<Scan>) -> Call<'_, Page> {
+            self.observe();
+            self.inner.scan(r)
+        }
+        fn clock(&self, d: DatasetId) -> Call<'_, ClockObservation> {
+            self.inner.clock(d)
+        }
+        fn commit(
+            &self,
+            c: PreparedCandidate,
+            key: busbar_contract::persistence::CommitKey,
+        ) -> Call<'_, Decision> {
+            self.inner.commit(c, key)
+        }
+    }
+    let native: Attached = Arc::default();
+    let armed = Arc::new(AtomicBool::new(false));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let drain_free = Arc::new(AtomicUsize::new(0));
+    let store = crate::real_store::core_over(Arc::new(Watching {
+        inner: crate::real_store::native_backend().await,
+        native: native.clone(),
+        armed: armed.clone(),
+        reads: reads.clone(),
+        drain_free: drain_free.clone(),
+    }))
+    .await;
+    let h = native_over(store).await;
+    assert!(
+        native.set(h.native.clone()).is_ok(),
+        "attached once, before any read is watched"
+    );
+    h.emit(
+        ADMIN_LOG,
+        audit_suffix(100, "hook.register", "hook:listed", "applied", "admin"),
+    )
+    .await;
+
+    armed.store(true, Ordering::SeqCst);
+    let page = h
+        .log
+        .list_after_store(&AuditQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await;
+    armed.store(false, Ordering::SeqCst);
+
+    assert_eq!(
+        page.expect("the Store list answers").items.len(),
+        1,
+        "the list serves the appended row"
+    );
+    assert!(
+        reads.load(Ordering::SeqCst) > 0,
+        "the list read the Store (it was observed)"
+    );
+    assert_eq!(
+        drain_free.load(Ordering::SeqCst),
+        0,
+        "a drain of this node could have appended between the Store list's reads ({} of {} reads)",
+        drain_free.load(Ordering::SeqCst),
+        reads.load(Ordering::SeqCst),
+    );
+}
+
 use crate::audit::boot_verify_golden::{AD_1 as LEGACY_1, AD_2 as LEGACY_2};
 
 #[tokio::test]
