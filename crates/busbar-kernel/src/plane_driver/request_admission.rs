@@ -643,6 +643,10 @@ pub struct RequestAllocation {
     /// The unit's route charges a money unit (DESIGN-REFINE MONEY-DECLARED-UNITS): its one
     /// admission judges a price and a budget. `false` only by [`Self::counted`].
     charges: bool,
+    /// The fee units the unit's route charges (designer 1A CHANGE (a)): its admission fee is the
+    /// sum of their fees, and its budget downgrade read judges that fee. Every fee unit until told
+    /// otherwise by [`Self::charging`] (fails closed, as a route that states no charges).
+    fee_units: busbar_kernel_ledger::cost::FeeUnits,
     fleet_admission: Option<tokio::sync::OwnedMutexGuard<()>>,
     armed: bool,
 }
@@ -668,6 +672,7 @@ impl RequestAllocation {
             selection: None,
             downgrades: None,
             charges: true,
+            fee_units: busbar_kernel_ledger::cost::FeeUnits::EVERY,
             fleet_admission: None,
             armed: true,
         })
@@ -688,6 +693,13 @@ impl RequestAllocation {
     #[must_use]
     pub fn counted(mut self) -> Self {
         self.charges = false;
+        self
+    }
+    /// The fee units the unit's route charges ([`crate::auth::route_record::RouteRecord::fee_units`]),
+    /// read once from its record.
+    #[must_use]
+    pub fn charging(mut self, units: busbar_kernel_ledger::cost::FeeUnits) -> Self {
+        self.fee_units = units;
         self
     }
     /// BUDGET-FLEET-CAP: before the plane's admission callback runs, top up this node's fleet
@@ -774,6 +786,7 @@ impl RequestAllocation {
             command: None,
             selection: self.selection.clone(),
             charges: self.charges,
+            fee_units: self.fee_units,
             estimates: super::usage::UnitEstimates::default(),
             _fleet_admission: self.fleet_admission.take(),
             armed: true,
@@ -815,6 +828,7 @@ impl RequestAllocation {
                 &self.key,
                 &routes.instance,
                 at.name(),
+                self.fee_units,
                 self.arrived,
             ) else {
                 break;
@@ -865,6 +879,8 @@ pub struct RequestMemberSetReceipt {
     selection: Option<Arc<SelectedResources>>,
     /// The unit's route charges a money unit ([`RequestAllocation::counted`]).
     charges: bool,
+    /// The fee units the unit's route charges ([`RequestAllocation::charging`]).
+    fee_units: busbar_kernel_ledger::cost::FeeUnits,
     /// The unit of work's estimates, known when its money is asked (design d): its admission
     /// reserves them on every budget of a unit they reach. Empty until the session states them.
     estimates: super::usage::UnitEstimates,
@@ -944,6 +960,10 @@ impl CommittingRequest {
     /// price and no budget judged ([`RequestAllocation::counted`]).
     pub fn charges_money(&self) -> bool {
         self.route.charges
+    }
+    /// The fee units the unit's route charges ([`RequestAllocation::charging`]).
+    pub fn fee_units(&self) -> busbar_kernel_ledger::cost::FeeUnits {
+        self.route.fee_units
     }
     /// The unit of work's estimates (design d): what its admission reserves on every budget of a
     /// unit they reach. Empty: none known, so the unit's budgets of a unit are settle-only.

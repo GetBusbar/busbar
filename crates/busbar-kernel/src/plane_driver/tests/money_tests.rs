@@ -1383,6 +1383,79 @@ async fn a_sessions_line_carries_reported_and_floor_counts_never_an_estimate() {
     assert_eq!(usage(&r).await.0, Count::from(7u64));
 }
 
+/// The spend, in cents, of the key's total window.
+async fn spent(gov: &GovState, cost: &CostBasis, key: &VirtualKey) -> i64 {
+    gov.derived_bucket_usage_async(cost, &key.id, WINDOW_TOTAL, true, NOW)
+        .await
+        .expect("usage")
+        .spend_cents
+}
+
+/// R11-FEE r1 (reviewer 1, with designer 1A CHANGE (a)): the fee refund is per LEG. A route that
+/// states no charges is charged every fee unit (`per_request` 3 + `per_session` 40); a unit of it
+/// that reports `per_request` alone keeps the 3 it reported and is refunded the 40 it did not.
+#[tokio::test]
+async fn an_every_route_that_reports_per_request_alone_keeps_3_and_is_refunded_40() {
+    use busbar_contract::plane::{PER_REQUEST, PER_SESSION};
+    use busbar_kernel_ledger::cost::{plane_fee_lane, PlaneFees};
+    let fees = crate::config::PlaneFeesMap::from([(
+        "sp".to_string(),
+        PlaneFees {
+            per_request: 3,
+            per_session: 40,
+        },
+    )]);
+    let cost = Arc::new(cost_model(None, 0).with_plane_fees(&fees));
+    let pool = plane_fee_lane("sp");
+    let key = key();
+    let gov = Arc::new(
+        GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .expect("gov"),
+    );
+    let money = PlaneMoney::new(gov.clone(), Arc::new(Posted::default()));
+    let grant = gov
+        .try_admit(&cost, &key, &pool, NOW)
+        .expect("a route stating no charges is admitted");
+    assert_eq!(
+        spent(&gov, &cost, &key).await,
+        3 + 40,
+        "admission charges every fee unit"
+    );
+    money.open_admitted(
+        UnitKey::new(1),
+        UnitMoney {
+            key: key.clone(),
+            cost: cost.clone(),
+            member_set: pool.clone(),
+            lane: "m".into(),
+            classes: Arc::from(vec![
+                "input".to_string(),
+                PER_REQUEST.to_string(),
+                PER_SESSION.to_string(),
+            ]),
+            arrived: NOW,
+            fee: FeeRefund::PlaneFeeUnits(Arc::from(vec![1, 2])),
+            charge: grant.charge().clone(),
+        },
+        Arc::new(grant),
+    );
+    let _ = money.checkpoint(
+        &ctx(1),
+        &[UnitCount {
+            class: 1,
+            source: UNITS_REPORTED,
+            amount: 1,
+        }],
+    );
+    money.settle_end(UnitKey::new(1), 200);
+    assert_eq!(
+        spent(&gov, &cost, &key).await,
+        3,
+        "the reported per_request is kept; the unreported per_session is refunded"
+    );
+}
+
 #[tokio::test]
 async fn a_delayed_session_refunds_only_the_fee_its_admission_charged() {
     use busbar_contract::plane::PER_SESSION;
@@ -1443,7 +1516,9 @@ async fn a_delayed_session_refunds_only_the_fee_its_admission_charged() {
         money.session_ended(&ctx(1));
         money.settle_end(UnitKey::new(1), 101);
         cold.commit().await;
-        let old_spend = if answered { 43 } else { 40 };
+        // Charged both fee units (3 + 40), the answered session reports per_session alone: its
+        // per_request 3 is given back (per leg, reviewer 1 r1).
+        let old_spend = if answered { 40 + 40 } else { 40 };
         for (bucket, period, at, expected) in [
             ("k", WINDOW_TOTAL, next, old_spend + 40),
             ("group:g@month", "month", arrived, old_spend),

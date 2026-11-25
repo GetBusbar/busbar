@@ -153,7 +153,17 @@ async fn a_monthly_unit_budget_refuses_the_next_admission_once_the_settled_count
     assert_eq!(refused, dry_monthly(NOW));
     // A counted unit (its route charges no money) is refused too: the budget counts the unit.
     assert_eq!(
-        g.try_admit_counted(&cm, &k, "", NOW, None).unwrap_err(),
+        g.try_admit_route(
+            &cm,
+            &k,
+            "",
+            NOW,
+            None,
+            busbar_kernel_ledger::cost::FeeUnits::NONE,
+            false,
+            &[]
+        )
+        .unwrap_err(),
         dry_monthly(NOW)
     );
     // A native child of the key is refused by the same rule.
@@ -287,7 +297,18 @@ async fn a_dry_unit_budget_downgrades_as_a_dry_money_budget_does() {
     )]);
     let k = key("vk_unit_budget_downgrade");
 
-    assert_eq!(g.budget_downgrade(&cm, &k, "", "a", NOW), None, "not dry");
+    assert_eq!(
+        g.budget_downgrade(
+            &cm,
+            &k,
+            "",
+            "a",
+            busbar_kernel_ledger::cost::FeeUnits::EVERY,
+            NOW
+        ),
+        None,
+        "not dry"
+    );
     g.record_usage(
         &cm,
         &k,
@@ -296,7 +317,14 @@ async fn a_dry_unit_budget_downgrades_as_a_dry_money_budget_does() {
         &counts(&[("widgets", 10)]),
         NOW,
     );
-    let downgrade = g.budget_downgrade(&cm, &k, "", "a", NOW);
+    let downgrade = g.budget_downgrade(
+        &cm,
+        &k,
+        "",
+        "a",
+        busbar_kernel_ledger::cost::FeeUnits::EVERY,
+        NOW,
+    );
     assert_eq!(downgrade.as_deref(), Some("b"), "dry: re-admit through `b`");
     match g.try_admit(&cm, &k, "a", NOW).unwrap_err() {
         LimitBlocked::Limit {
